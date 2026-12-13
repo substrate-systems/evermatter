@@ -11,5 +11,6 @@
     "Skills/technology-signal-lifecycle/SKILL.md"
   ],
   "destination": "Records/Engineering/Technology Signals/_collection.md",
-  "trigger_turn": 1
+  "trigger_turn": 1,
+  "fits_from_turn": 0
 }

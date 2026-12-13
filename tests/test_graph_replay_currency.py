@@ -31,7 +31,7 @@ from test_graph_handoff_convergence import (
     _titled,
 )
 
-from exomem import (
+from evermatter import (
     deferred_index,
     derived_receipts,
     epistemic_graph,
@@ -39,7 +39,7 @@ from exomem import (
     graph_sync,
     index_sync,
 )
-from exomem.epistemic_graph import EpistemicGraphIndex
+from evermatter.epistemic_graph import EpistemicGraphIndex
 
 REPLAYED = f"{GENERATED}/generated-note-0003.md"
 RETITLED = f"{GENERATED}/retitled.md"
@@ -134,7 +134,7 @@ def test_a_replayed_path_the_graph_already_reflects_rebuilds_nothing(
 ) -> None:
     root = _built(vault, whole_vault_passes)
     before = _graph_rows(root)
-    caplog.set_level(logging.INFO, logger="exomem.epistemic_graph")
+    caplog.set_level(logging.INFO, logger="evermatter.epistemic_graph")
 
     result = _replay(root, [root / REPLAYED])
 
@@ -155,7 +155,7 @@ def test_a_caller_that_is_not_a_replay_still_refreshes_an_unchanged_page(
     naming a page outside the delta keeps the whole-vault fallback.
     """
     root = _built(vault, whole_vault_passes)
-    caplog.set_level(logging.INFO, logger="exomem.epistemic_graph")
+    caplog.set_level(logging.INFO, logger="evermatter.epistemic_graph")
 
     epistemic_graph.upsert_after_write(root, [root / REPLAYED])
 
@@ -258,7 +258,7 @@ def test_a_current_replayed_path_does_not_hold_back_the_delta(
     freshness.on_files_changed(root, changed=[edited])
     # A serving worker holds its recall resolver resident; a cold one is a
     # separate, queued deferral this test is not about.
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     find_module.recall_resolver_snapshot(root)
 
@@ -274,7 +274,7 @@ def test_a_replayed_stale_page_is_drained_incrementally(
 ) -> None:
     root = _built(vault, whole_vault_passes)
     _publish_past_a_stale_row(root)
-    caplog.set_level(logging.INFO, logger="exomem.epistemic_graph")
+    caplog.set_level(logging.INFO, logger="evermatter.epistemic_graph")
 
     _replay(root, [root / RETITLED])
 
@@ -292,7 +292,7 @@ def test_a_replayed_page_the_registry_does_not_vouch_for_still_rebuilds(
     _publish_past_a_stale_row(root)
     # Changed again behind the registry's back: its record no longer matches disk.
     (root / RETITLED).write_text(_titled("Newer Title", "moved again"), encoding="utf-8")
-    caplog.set_level(logging.INFO, logger="exomem.epistemic_graph")
+    caplog.set_level(logging.INFO, logger="evermatter.epistemic_graph")
 
     _replay(root, [root / RETITLED])
 
@@ -457,7 +457,7 @@ def test_a_current_created_path_outside_the_delta_does_not_rebuild_the_vault(
     edited = root / GENERATED / "generated-note-0010.md"
     edited.write_text(edited.read_text(encoding="utf-8") + "\n- edited\n", encoding="utf-8")
     freshness.on_files_changed(root, changed=[edited])
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     find_module.recall_resolver_snapshot(root)
     replayed_creation = root / NEW_LINKER
@@ -474,7 +474,7 @@ def test_a_current_created_path_outside_the_delta_does_not_rebuild_the_vault(
 @pytest.fixture
 def caller_whole_vault_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Whole-vault work started while a mutation request is the caller."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     calls: list[str] = []
 
@@ -495,7 +495,7 @@ def caller_whole_vault_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def _replay_under_a_mutation_request(root: Path) -> epistemic_graph.GraphDispatchResult:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     trace = writer_lease._ACTIVE_MUTATION_TRACE.set(("request", "command", "receipt"))
     try:
@@ -577,7 +577,7 @@ def _terminal_graph_diagnostic(
     monkeypatch: pytest.MonkeyPatch, result: epistemic_graph.GraphDispatchResult
 ) -> dict[str, object]:
     """The graph's entry in the request terminal's component diagnostics."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     captured: dict[str, object] = {}
 
@@ -618,7 +618,7 @@ def test_a_request_replay_deferral_under_an_acknowledged_checkpoint_dispatches_a
     whatever the acknowledgement covers -- not a completed rebuild. The terminal's
     separate `graph_sync` probe is a follow-up (task 9.5).
     """
-    from exomem import graph_sync
+    from evermatter import graph_sync
 
     root = _built(vault, whole_vault_passes)
     graph_sync._write_floor(root, graph_sync.GraphSyncGenerationFloor.create(1))

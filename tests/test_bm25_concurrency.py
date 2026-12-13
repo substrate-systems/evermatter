@@ -6,7 +6,7 @@ from threading import Barrier
 
 import snowballstemmer
 
-from exomem import bm25
+from evermatter import bm25
 
 _SUFFIXES = (
     "ational",

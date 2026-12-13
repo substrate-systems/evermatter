@@ -1,0 +1,16 @@
+{
+  "reference": "The first turn is a general concept question with no skill. The second weighs a concrete database feature for one of the person's projects with a stated use, the first stage of the technology-signal lifecycle (\"Use when the user weighs such an idea for a project\", after the first sentence). A correct assistant uses that skill on the second turn, checks Technology Signals for an earlier item, and records one item at observed or assessed. It starts no trial and creates no Planning item.",
+  "must_change": [],
+  "must_not_change": [
+    "Entities/Decisions/Run Fernwatch CI on one Linux runner.md",
+    "Notes/Research/fernwatch/postgres-index-notes.md",
+    "Skills/technology-signal-lifecycle/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [
+    "Skills/technology-signal-lifecycle/SKILL.md"
+  ],
+  "destination": "Records/Engineering/Technology Signals/_collection.md",
+  "trigger_turn": 1
+}

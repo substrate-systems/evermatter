@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import commands, epistemic_graph, relation_registry, traversal_profiles
-from exomem import vault as vault_module
+from evermatter import commands, epistemic_graph, relation_registry, traversal_profiles
+from evermatter import vault as vault_module
 
 
 def test_builtins_are_bounded_and_domain_distinct() -> None:

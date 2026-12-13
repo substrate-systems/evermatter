@@ -11,10 +11,10 @@ from dataclasses import replace
 
 import pytest
 
-from exomem import held_fs, writer_lease
-from exomem import source_native_custody as native
-from exomem.cli_ops import OpError
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import held_fs, writer_lease
+from evermatter import source_native_custody as native
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 @contextmanager
@@ -55,7 +55,7 @@ def test_root_binding_and_observation_use_supported_parent_access(vault, monkeyp
 
 @pytest.mark.parametrize("late_alias", [False, True])
 def test_retirement_closes_only_the_matching_canonical_copy(vault, monkeypatch, late_alias):
-    from exomem import generated_fragment_store, native_copy_custody
+    from evermatter import generated_fragment_store, native_copy_custody
 
     if late_alias and os.name == "nt":
         pytest.skip("POSIX directory durability race")

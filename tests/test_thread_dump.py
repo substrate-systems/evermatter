@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from exomem import thread_dump
+from evermatter import thread_dump
 
 pytestmark = pytest.mark.skipif(
     not hasattr(signal, "SIGUSR1") or not os.path.isdir("/proc/self/task"),
@@ -59,7 +59,7 @@ def test_a_thread_started_after_naming_shows_its_own_name_in_proc():
     script = """
 import threading
 from pathlib import Path
-from exomem import thread_dump
+from evermatter import thread_dump
 thread_dump.name_os_threads()
 names = {}
 def look():

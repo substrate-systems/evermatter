@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph, relation_queue, relation_registry
-from exomem.governance.principal import library_scope
+from evermatter import epistemic_graph, relation_queue, relation_registry
+from evermatter.governance.principal import library_scope
 
 
 def _write_page(
@@ -313,7 +313,7 @@ def test_dismissed_shared_open_question_resurfaces_when_the_other_page_changes(
     # that produced it — exactly the failure `_evidence_signal_version` exists
     # to prevent, but here with a real graph-backed generator rather than a
     # stubbed one.
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     question = "Why is the tail latency spiky?"
     _write_page(tmp_path, "alpha", f"## Open Question\n- id: q-alpha\n\n{question}")
@@ -353,7 +353,7 @@ def test_dismissed_shared_open_question_resurfaces_when_the_other_page_changes(
 
 
 def test_registry_retirement_changes_an_already_built_relation_queue(tmp_path: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     source_a = _write_page(
         tmp_path, "alpha", "See [[Knowledge Base/Notes/Insights/beta]].", status="closed-locally"

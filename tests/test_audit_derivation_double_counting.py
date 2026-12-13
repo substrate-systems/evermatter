@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit as audit_module
+from evermatter import audit as audit_module
 
 _FOLDER_BY_TYPE = {
     "insight": "Knowledge Base/Notes/Insights",
@@ -376,7 +376,7 @@ def test_cycle_detection_terminates_on_a_longer_self_referential_chain(tmp_path:
 def test_truncation_is_visible_when_the_depth_cap_is_hit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DERIVATION_MAX_DEPTH", "2")
+    monkeypatch.setenv("EVERMATTER_DERIVATION_MAX_DEPTH", "2")
 
     # A chain of 6 hops, well past the depth-2 cap.
     prior: str | None = None
@@ -403,7 +403,7 @@ def test_edge_budget_cap_is_reported_and_is_the_sole_cause(
     True) every walk would complete cleanly and no `truncated` finding would
     ever be emitted -- there would be nothing left to bound it.
     """
-    monkeypatch.setenv("EXOMEM_DERIVATION_MAX_EDGES", "5")
+    monkeypatch.setenv("EVERMATTER_DERIVATION_MAX_EDGES", "5")
 
     prior: str | None = None
     for i in range(5):  # 4 edges per full walk of the deepest node; well under depth=12

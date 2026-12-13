@@ -8,7 +8,7 @@ from test_collection_store_typed_storage import bulk, create, exact, migrate, ro
 from test_collection_store_writer import CID, manifest_text
 from test_collection_store_writer import store as store
 
-from exomem.collection_store import connection, index_migrations, typed_storage
+from evermatter.collection_store import connection, index_migrations, typed_storage
 
 
 def test_native_migration_catches_a_concurrent_update_and_retains_history_after_reopen(store):

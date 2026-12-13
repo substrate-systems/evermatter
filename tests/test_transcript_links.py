@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import (
+from evermatter import (
     extract,
     media_jobs,
     media_processing,
@@ -29,7 +29,7 @@ from exomem import (
     transcript_links,
     transcript_match,
 )
-from exomem import vault as vault_module
+from evermatter import vault as vault_module
 
 SECONDS = 300.0
 CUE_SECONDS = 5.0
@@ -123,7 +123,7 @@ def speech(monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture
 def vault(duplicate_index: Path) -> Path:
     """The fixture vault with its full-text index and graph built, as a running service keeps them."""
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     epistemic_graph.EpistemicGraphIndex(duplicate_index).rebuild_all()
     return duplicate_index
@@ -207,13 +207,31 @@ def supplied_recording(vault: Path, speech, *, second_version: bool = False):
 
 
 def unlink(vault: Path, recording, kept: list[str]) -> None:
-    """A person's agent removes links from the recording's page, as a confirmed curation edit does."""
-    from exomem import set_frontmatter_field
+    """A person's agent removes links from the recording's page by a curation edit, the route that an append-only
+    Evidence page offers: it proposes the edit, the person confirms it, and it applies the sealed bytes."""
+    from evermatter import curation
 
-    set_frontmatter_field.set_pointer_field(
-        vault, path=Path(recording.sidecar_path).as_posix(), field="transcripts", value=kept,
-        why="these subtitles belong to another recording", expected_hash=None,
+    rel = Path(recording.sidecar_path).as_posix()
+    step = {
+        "step_id": "unlink-transcript",
+        "kind": "edit",
+        "args": {
+            "path": rel,
+            "why": "these subtitles belong to another recording",
+            "operation": {
+                "kind": "patch_frontmatter", "field": "transcripts", "value": kept,
+                "expected_hash": vault_module.content_hash((vault / rel).read_text(encoding="utf-8")),
+            },
+        },
+    }
+    proposed = curation.propose(vault, {"version": 1, "title": "Unlink a transcript", "steps": [step]})
+    result = curation.apply(
+        vault, run_id=proposed["run_id"], plan_id=proposed["plan_id"],
+        expected_plan_fingerprint=proposed["plan_fingerprint"], why="The person confirmed it.",
     )
+    while result["phase"] == "executing":
+        result = curation.resume(vault, run_id=proposed["run_id"], plan_id=proposed["plan_id"])
+    assert result["phase"] == "completed", result
 
 
 @needs_decoder
@@ -281,9 +299,24 @@ def test_removing_the_link_in_the_file_itself_queues_the_same_transcription(vaul
     sidecar.write_text(content.replace(f'transcripts: ["{link(subtitles)}"]', "transcripts: []", 1), encoding="utf-8")
     assert page(vault, recording)[0]["transcripts"] == []
 
-    media_processing.reconcile_media(vault, vault / recording.path, explicit=False)
+    media_processing.reconcile_all_media(vault)  # the sweep a running service makes, not a call for this file
     queued = media_jobs.MediaJobStore(vault).get_by_binary(vault / recording.path)
     assert queued is not None and queued.do_ocr and queued.reprocess
+
+
+@needs_decoder
+def test_a_removed_link_that_cannot_queue_its_transcription_is_not_reconciled_again(vault, speech, monkeypatch):
+    """With speech switched off the undo cannot queue. A sweep that kept returning to the page would hash the whole
+    recording and take the vault's write lock on every pass, for as long as speech stays off."""
+    recording, subtitles, _copy = supplied_recording(vault, speech)
+    sidecar = vault / recording.sidecar_path
+    content = sidecar.read_text(encoding="utf-8")
+    sidecar.write_text(content.replace(f'transcripts: ["{link(subtitles)}"]', "transcripts: []", 1), encoding="utf-8")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "documents,ocr,frames")
+
+    assert [media_processing.reconcile_all_media(vault) for _ in range(2)] == [0, 0]
+    assert media_jobs.MediaJobStore(vault).get_by_binary(vault / recording.path) is None
+    assert page(vault, recording)[0]["text_from"] == link(subtitles)  # the supplied text stays until speech is on
 
 
 @needs_decoder
@@ -319,7 +352,7 @@ def test_new_bytes_for_a_recording_keep_its_links_and_get_the_speech_engine(vaul
 
 @needs_decoder
 def test_moving_the_transcript_that_supplied_the_text_queues_nothing(vault, speech):
-    from exomem import move_file
+    from evermatter import move_file
 
     recording, subtitles, _copy = supplied_recording(vault, speech)
     moved = Path(subtitles.path).parent / "Moved" / Path(subtitles.path).name
@@ -357,7 +390,7 @@ def test_one_filing_call_with_both_files_gives_the_recording_the_subtitles_text(
     import hashlib
     import uuid
 
-    from exomem import client_artifacts, commands
+    from evermatter import client_artifacts, commands
 
     payloads = {"talk.wav": wav(), "talk.srt": srt(speech["talk"]).encode()}
     names = ["talk.wav", "talk.srt"] if recording_first else ["talk.srt", "talk.wav"]
@@ -395,7 +428,7 @@ def test_one_source_capture_with_both_files_gives_the_recording_the_subtitles_te
     import hashlib
     import uuid
 
-    from exomem import client_artifacts, commands, writer_lease
+    from evermatter import client_artifacts, commands, writer_lease
 
     payloads = {"talk.wav": wav(), "talk.srt": srt(speech["talk"]).encode()}
     names = ["talk.wav", "talk.srt"] if recording_first else ["talk.srt", "talk.wav"]
@@ -478,7 +511,7 @@ RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
 
 def restrict(vault: Path, glob: str, *, ceiling: int | None = None) -> None:
     """A governance scope over `glob` and, with `ceiling`, a rule that caps what an external reader sees of it."""
-    from exomem.governance import egress, membership, policy
+    from evermatter.governance import egress, membership, policy
 
     governance = vault / "Knowledge Base" / "_Governance"
     (governance / "scopes").mkdir(parents=True, exist_ok=True)
@@ -498,7 +531,7 @@ def restrict(vault: Path, glob: str, *, ceiling: int | None = None) -> None:
 
 @pytest.fixture(autouse=True)
 def _fresh_governance():
-    from exomem.governance import egress, membership, policy
+    from evermatter.governance import egress, membership, policy
 
     yield
     policy._CACHE.clear()
@@ -565,9 +598,9 @@ def test_a_scope_added_between_the_comparison_and_the_commit_transcribes_the_rec
 def test_a_reader_who_may_not_see_a_linked_transcript_sees_the_recording_without_any_link_to_it(vault, speech):
     import json
 
-    from exomem import commands
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter import commands
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
     recording, subtitles, _second = supplied_recording(vault, speech)
     restrict(vault, "**/talk.srt*", ceiling=egress.LEVEL_NONE)
@@ -672,7 +705,7 @@ def test_a_transcript_that_changed_before_the_commit_is_compared_again(vault, sp
 def test_a_comparison_that_fails_leaves_the_recording_to_the_speech_engine(vault, speech, monkeypatch, caplog, failure):
     """An engine that cannot run is expected, and the log shows it as a warning. Any other failure is a defect,
     which the log shows as an error with its traceback, wherever in the comparison it happens."""
-    from exomem import document_containers, lexstore
+    from evermatter import document_containers, lexstore
 
     def raises(error: Exception):
         def fail(*_args, **_kwargs):
@@ -719,7 +752,7 @@ def test_a_vault_without_recordings_says_so_from_an_index(vault, monkeypatch):
     path order reads every page to answer no, and SQLite counts that as a search, so the plan must name the type."""
     import contextlib
 
-    from exomem import lexstore, media_types
+    from evermatter import lexstore, media_types
 
     store = lexstore.get_store(vault)
     real = store._query_connection
@@ -749,14 +782,34 @@ def test_a_vault_without_recordings_says_so_from_an_index(vault, monkeypatch):
 def test_a_build_without_phrase_search_queues_no_comparison_and_ends_one_already_queued(vault, monkeypatch):
     """A search that is switched off never answers. Queueing a comparison it can never finish, or returning the
     stage for a retry, would retry the stage without end."""
-    from exomem import lexstore, media_types
+    from evermatter import lexstore, media_types
 
     monkeypatch.setattr(lexstore, "pages_of_types", lambda *_args, **_kwargs: ["Notes/talk.wav.md"])  # a recording
     talk = "\n".join(invented_talk(1))
     assert transcript_links.worth_comparing(vault, media_types.SUBTITLES, talk) is True
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     assert transcript_links.worth_comparing(vault, media_types.SUBTITLES, talk) is False
-    assert transcript_links.compare_published(vault, "Notes/talk.srt.md") == []  # ended with no link, not retried
+
+
+@needs_decoder
+def test_a_build_without_fts5_samples_no_recording_and_retries_no_stage(vault, speech, monkeypatch):
+    """A SQLite build without FTS5 keeps the page catalogue, so step 1 still sees the free subtitles, but neither
+    step can find a transcript. Sampling a recording would spend speech recognition on a comparison that cannot
+    match, and a stage that asks to be retried would never end."""
+    from evermatter import lexstore
+
+    subtitles = file(vault, "talk.srt", srt(speech["talk"]).encode())
+    run_worker(vault)
+    monkeypatch.setattr(lexstore, "fts5_available", lambda: False)
+    assert transcript_links.free_transcripts(vault)  # the catalogue still answers
+    recording = file(vault, "talk.wav", wav())
+    run_worker(vault)
+
+    fields, _body = page(vault, recording)
+    assert speech["sampled"] == [] and speech["transcribed"] == ["talk.wav"]
+    assert "transcripts" not in fields
+    assert transcript_links.compare_published(vault, Path(subtitles.sidecar_path).as_posix()) == []
+    assert media_jobs.MediaJobStore(vault).pending_jobs() == []
 
 
 @needs_decoder
@@ -772,7 +825,7 @@ def test_a_vault_whose_subtitles_all_belong_to_recordings_takes_no_sample(vault,
 def test_a_resumed_transcription_is_not_sampled_again(vault, speech):
     import json
 
-    from exomem import onnx_asr_runtime
+    from evermatter import onnx_asr_runtime
 
     file(vault, "talk.srt", srt(speech["talk"]).encode())
     run_worker(vault)
@@ -843,7 +896,7 @@ def test_a_document_in_a_script_without_spaces_is_linked(vault, speech):
 def test_attached_speech_is_compared_with_the_transcripts_already_filed(vault, speech):
     import hashlib
 
-    from exomem import commands
+    from evermatter import commands
 
     notes = file(vault, "talk-notes.txt", "\n".join(speech["talk"]).encode())
     run_worker(vault)
@@ -894,7 +947,7 @@ def test_a_comparison_whose_worker_stopped_runs_again(vault, speech):
 
 @needs_decoder
 def test_the_link_reads_as_one_relation_from_both_pages_and_the_page_tells_a_match_from_a_persons_link(vault, speech):
-    from exomem import epistemic_graph, set_frontmatter_field
+    from evermatter import epistemic_graph, set_frontmatter_field
 
     recording, subtitles, second = supplied_recording(vault, speech, second_version=True)
     unlink(vault, recording, [link(subtitles)])
@@ -924,8 +977,8 @@ def test_the_link_reads_as_one_relation_from_both_pages_and_the_page_tells_a_mat
 def test_the_search_ranks_the_right_transcript_first_beside_an_excerpt_a_recording_and_unrelated_transcripts(tmp_path):
     """The phrase search returns at most eight pages with the right one first, even beside a short excerpt of the
     same talk, which ranks higher on the one sample it holds, and a recording whose page holds the same words."""
-    from exomem import lexstore
-    from exomem.init import init_vault
+    from evermatter import lexstore
+    from evermatter.init import init_vault
 
     vault = tmp_path / "vault"
     init_vault(vault)

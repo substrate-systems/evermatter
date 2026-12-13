@@ -16,7 +16,7 @@ from pathlib import Path
 import dreamer_fixture as fx
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     dreamer,
     dreamer_families,
@@ -25,9 +25,9 @@ from exomem import (
     review_state,
     upkeep,
 )
-from exomem import schema as schema_module
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.writer_lease import invoke_command
+from evermatter import schema as schema_module
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.writer_lease import invoke_command
 
 EPISODE_A = "ep-" + "a1" * 16
 EPISODE_B = "ep-" + "b2" * 16
@@ -104,7 +104,7 @@ def _observed(vault: Path, *paths: str) -> None:
 
 
 def _tool(vault: Path, name: str, **kwargs):
-    from exomem.command_surface import resolve_command
+    from evermatter.command_surface import resolve_command
 
     command = resolve_command(name, commands.PRODUCT_COMMANDS)
     assert command is not None

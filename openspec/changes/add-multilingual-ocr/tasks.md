@@ -17,8 +17,10 @@ The pull request merges only after 2.1 and 2.2 pass.
 
 ## 3. Installed acceptance
 
-- [ ] 3.1 On a personal install, install the listed models, set the variable and confirm `evermatter doctor` passes `ocr.always_langs`.
-- [ ] 3.2 Process five public non-Latin pictures in a disposable vault. Verify each is found by its own words through `search_memory`.
+- [x] 3.1 On a personal install, install the listed models, set the variable and confirm `evermatter doctor` passes `ocr.always_langs`.
+  Outcome: with the listed models installed, `ocr.always_langs` passes.
+- [x] 3.2 Process five public non-Latin pictures in a disposable vault. Verify each is found by its own words through `search_memory`.
+  Outcome: Arabic, Russian, Hindi and Thai public pages were found by their own words on 0.226.0. Tesseract alone kept too few words of the Japanese page; on 0.228.0 with the second reader on, the same page was found by its own words.
 
 ## 4. Existing pictures
 

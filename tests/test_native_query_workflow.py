@@ -6,8 +6,8 @@ from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 from test_query_engine_cursors import THIRD, after, page, query, setup
 
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import route
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import route
 
 
 def test_native_numeric_cursor_survives_snapshot_close_and_uses_exact_overflow_boundaries(store):

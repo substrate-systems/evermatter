@@ -7,10 +7,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import embedding_index, embeddings, semantic_index
-from exomem import find as find_module
-from exomem.clip_index import CLIP_DIM, ClipIndex
-from exomem.ranking_config import RankingConfig
+from evermatter import embedding_index, embeddings, semantic_index
+from evermatter import find as find_module
+from evermatter.clip_index import CLIP_DIM, ClipIndex
+from evermatter.ranking_config import RankingConfig
 
 
 def _write_page(root: Path, rel: str, body: str) -> Path:
@@ -48,7 +48,7 @@ def test_disabled_write_purges_raw_record_vectors_without_loading_model(
     state = semantic_index.build_parent_index_state(tmp_path, raw)
     index.upsert_semantic_units(state, _vector(), 1.0)
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(
         embeddings,
         "get_model",
@@ -64,7 +64,7 @@ def test_disabled_write_purges_raw_record_vectors_without_loading_model(
     # Import failure has the same model-free purge guarantee.
     index.upsert_file("Knowledge Base/Records/Health/Training Log.md", ["raw"], _vector(), 2.0)
     index.upsert_semantic_units(state, _vector(), 2.0)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", True)
     unavailable = embeddings.upsert_after_write_status(tmp_path, [raw])
 
@@ -185,7 +185,7 @@ def test_live_upsert_refuses_and_purges_a_path_that_drifts_before_unit_publish(
         "Knowledge Base/Notes/drifting.md",
         "- [finding] current before drift ^current",
     )
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
     monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args: ["page chunk"])
@@ -238,9 +238,9 @@ def test_find_vector_lane_pre_filters_raw_record_rows_before_top_k_and_hydration
         return real_get(path, vault_root)
 
     monkeypatch.setattr(find_module._CACHE, "get", no_raw_hydration)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     monkeypatch.setattr(
         embeddings,
         "embed_texts",
@@ -295,8 +295,8 @@ def test_find_unit_vector_lane_pre_filters_raw_record_parents_before_top_k(
         return real_get(path, vault_root)
 
     monkeypatch.setattr(find_module._CACHE, "get", no_raw_hydration)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     monkeypatch.setattr(
         embeddings,
         "embed_texts",
@@ -350,8 +350,8 @@ def test_find_clip_lane_pre_filters_raw_record_sidecars_before_top_k(
         return real_get(path, vault_root)
 
     monkeypatch.setattr(find_module._CACHE, "get", no_raw_hydration)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(embeddings, "embed_clip_text", lambda _query: np.eye(1, CLIP_DIM)[0])
     find_module.clear_cache()
 

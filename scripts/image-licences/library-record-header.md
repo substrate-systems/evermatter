@@ -71,9 +71,9 @@ Steps 7 to 9 are manual checks that the generator does not run. Run them in the 
 
    ```python
    import importlib, pkgutil, sys
-   import exomem
+   import evermatter
 
-   for module in pkgutil.walk_packages(exomem.__path__, "exomem."):
+   for module in pkgutil.walk_packages(evermatter.__path__, "evermatter."):
        try:
            importlib.import_module(module.name)
        except Exception as error:  # a module whose extra the image lacks cannot import

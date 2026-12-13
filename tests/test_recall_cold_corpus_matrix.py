@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import commands, embedding_index, embeddings, lexstore, memory_refs, readiness, warmup
+from evermatter import commands, embedding_index, embeddings, lexstore, memory_refs, readiness, warmup
 
 _PAGE = "Knowledge Base/Sources/Sessions/2026-05-05-metabolism-curriculum-design.md"
 _OTHER_PAGE = "Knowledge Base/Sources/Sessions/2026-05-06-later-session.md"
@@ -30,7 +30,7 @@ def _unit_vector() -> np.ndarray:
 
 def _seed_page_vector(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Store one vector for the page and encode every query to that vector."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
     vector = _unit_vector()
     monkeypatch.setattr(embeddings, "embed_texts", lambda _texts, *, is_query: [vector])
@@ -75,8 +75,8 @@ def _settle(index: embeddings.EmbeddingIndex) -> None:
 
 @pytest.fixture
 def managed_vault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setenv("EXOMEM_EAGER_BOOT", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    monkeypatch.setenv("EVERMATTER_EAGER_BOOT", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
     _seed_page_vector(vault, monkeypatch)
     lexstore.ensure_fresh(vault)
     # A managed recall never builds the reference sidecar on its own thread.
@@ -218,7 +218,7 @@ def test_a_managed_pack_raises_instead_of_loading_a_cold_matrix(
     managed_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A deep ask's pack waited on the very load its own find had just started."""
-    from exomem import corpus_aware, recall_space
+    from evermatter import corpus_aware, recall_space
 
     index = embeddings.get_embedding_index(managed_vault)
     index.upsert_file(_OTHER_PAGE, ["later session"], _unit_vector()[None, :], 1.0)
@@ -251,7 +251,7 @@ def test_a_save_skips_its_overlap_advisory_instead_of_loading_a_cold_matrix(
     managed_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A save that arrived first after a promotion paid the whole load, about 100 s here."""
-    from exomem import corpus_aware
+    from evermatter import corpus_aware
 
     # The encoder is stubbed (`_seed_page_vector`); only the matrix is cold here.
     monkeypatch.setattr(embeddings, "advisory_passages_fit", lambda _texts: True)

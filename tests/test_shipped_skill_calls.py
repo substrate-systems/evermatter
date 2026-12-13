@@ -19,10 +19,10 @@ import pytest
 
 from markdown_it import MarkdownIt
 
-from exomem import commands
-from exomem.public_surface import DOORS, PASSTHROUGH_COMMANDS, help_for, public_surface
+from evermatter import commands
+from evermatter.public_surface import DOORS, PASSTHROUGH_COMMANDS, help_for, public_surface
 
-SCHEMA = Path(__file__).resolve().parents[1] / "src" / "exomem" / "_scaffold" / "_Schema"
+SCHEMA = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "_scaffold" / "_Schema"
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "mcp_tool_schemas.json"
 
 # A door operation is spelled `<area>.<action>` in lowercase snake case: the format the doors publish.

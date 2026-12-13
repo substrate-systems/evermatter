@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import mutation_terminal
-from exomem import structured_collections as collections
-from exomem.collection_store import chain, connection, tokens
-from exomem.governance.principal import library_scope
+from evermatter import mutation_terminal
+from evermatter import structured_collections as collections
+from evermatter.collection_store import chain, connection, tokens
+from evermatter.governance.principal import library_scope
 
 CID = "2db90f18-70df-4e41-986e-2d7d7db1caca"
 KEY = "11111111-1111-4111-8111-111111111111"
@@ -68,7 +68,7 @@ def manifest_path(profile="records"):
 
 @pytest.fixture
 def store(tmp_path):
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store.writer import CollectionWriter
 
     root = tmp_path / "vault"
     (root / "Knowledge Base").mkdir(parents=True)
@@ -168,7 +168,7 @@ def test_a_parent_archive_finds_its_active_child_by_index_in_a_json_encoded_coll
     """Defect: in a collection whose rows the store keeps as JSON (each migrated collection), the
     indexed lookup of the items that name a parent misses them, so archiving that parent leaves an
     active child behind."""
-    from exomem.collection_store import typed_storage
+    from evermatter.collection_store import typed_storage
 
     create(store, "planning")
     assert typed_storage.collection_encoding(store.connection, CID) == typed_storage.JSON_V1
@@ -215,7 +215,7 @@ def test_revise_is_guarded_and_keeps_manifest_history(store, profile):
 
 
 def test_store_manifest_changes_refresh_the_shared_claims_projection(store):
-    from exomem import due_state
+    from evermatter import due_state
 
     due_state.reconcile(store.root)
     made = create(store)
@@ -271,7 +271,7 @@ def test_held_resume_discard_do_not_advance_generation_or_audit(store):
 
 def test_commit_survives_lost_transport_ledger_and_retry_after_reopen(store, monkeypatch):
     # A replay does no page lookup, so the first reply would hold a lookup warning the replay never repeats.
-    monkeypatch.setattr("exomem.collection_store.related_pages.for_write", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.collection_store.related_pages.for_write", lambda *a, **kw: None)
     create(store)
     args = dict(item={"title": "One"}, item_key=KEY, why="observe", request_id="lost-ledger")
     receipt = store.append_record(CID, **args)
@@ -284,7 +284,7 @@ def test_commit_survives_lost_transport_ledger_and_retry_after_reopen(store, mon
                          if key not in {"due_state", "capture_sweep"}}
     assert json.loads(stored) == canonical_receipt
     store.handle.close()
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store.writer import CollectionWriter
 
     with connection.open_writer(path, lease_check=lambda: True) as handle:
         reopened = CollectionWriter(root, handle)
@@ -343,7 +343,7 @@ def test_preparation_checks_sources_then_rolls_back_the_complete_write(store):
 
 @pytest.mark.parametrize("profile", ["records", "planning"])
 def test_acknowledged_item_is_readable_with_sources_and_exact_body(store, profile):
-    from exomem import get_page
+    from evermatter import get_page
 
     create(store, profile)
     source = "Knowledge Base/Sources/sample.md"
@@ -381,7 +381,7 @@ def test_acknowledged_item_is_readable_with_sources_and_exact_body(store, profil
 
 
 def _race_worker(path, root, key, ready, go, output):
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store.writer import CollectionWriter
 
     with connection.open_writer(Path(path), lease_check=lambda: True) as handle:
         ready.put(True)
@@ -431,7 +431,7 @@ def test_two_process_writers_natural_key_race_is_serialized(store):
 def test_builtin_store_writer_is_available():
     import importlib.util
 
-    assert importlib.util.find_spec("exomem.collection_store.writer") is not None, (
+    assert importlib.util.find_spec("evermatter.collection_store.writer") is not None, (
         "built-in store writer is missing"
     )
 
@@ -499,7 +499,7 @@ def test_hold_pending_hash_matches_rendered_held_bytes(store):
 
 
 def test_provenance_is_rechecked_at_precommit(store, monkeypatch):
-    from exomem import vault
+    from evermatter import vault
 
     create(store)
     source = "Knowledge Base/Sources/sample.md"
@@ -551,8 +551,8 @@ def test_canonical_origin_binds_row_values_and_body_without_generated_item_proof
     """A store row must bind its own logical body and values, and reject changed retained input."""
     from test_origin_bindings import _write
 
-    from exomem import provenance
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import provenance
+    from evermatter.governance.principal import owner_principal, request_scope
 
     with request_scope(owner_principal(surface="mcp")):
         created = create(store, profile)
@@ -579,8 +579,8 @@ def test_bulk_origin_rejects_a_changed_input_without_advancing_canonical_rows(st
     """Bulk writes must authenticate their canonical body just like single-row writes."""
     from test_origin_bindings import _PATH, _write
 
-    from exomem import provenance
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import provenance
+    from evermatter.governance.principal import owner_principal, request_scope
 
     with request_scope(owner_principal(surface="mcp")):
         created = create(store)

@@ -17,7 +17,7 @@ exec "$2" -I -c "$3" "$1"
 '''
 _PROBE = '''import json, sys
 from pathlib import Path
-from exomem.cloud_mount import open_mount_root
+from evermatter.cloud_mount import open_mount_root
 outcome = {}
 for name, read_only in (("writable", False), ("readonly", True), ("writable", True), ("readonly", False), ("plain", False)):
     try:

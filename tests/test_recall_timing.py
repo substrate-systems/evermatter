@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from exomem.recall_timing import CURRENT, Interval, Trace
+from evermatter.recall_timing import CURRENT, Interval, Trace
 
 
 @pytest.mark.parametrize("reuse_first", [False, True])
 def test_an_actual_encode_interval_is_never_reported_as_skipped(reuse_first: bool) -> None:
-    from exomem.find_types import FindTimings
+    from evermatter.find_types import FindTimings
 
     timings = FindTimings()
     if reuse_first:
@@ -189,8 +189,8 @@ def test_search_reads_no_role_state_and_carries_no_due_state(
 
     from test_artifact_role_projection import method, write
 
-    from exomem import artifact_role_state, command_surface, commands, due_state
-    from exomem.governance import principal
+    from evermatter import artifact_role_state, command_surface, commands, due_state
+    from evermatter.governance import principal
 
     write(tmp_path, method())
     with principal.library_scope():
@@ -224,8 +224,8 @@ def test_private_adapter_observes_real_owner_and_admitted_calls_without_disclosi
     from synth_vault import gen_dense_vault
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem import command_surface, commands, due_state, find_types
-    from exomem.governance import principal
+    from evermatter import command_surface, commands, due_state, find_types
+    from evermatter.governance import principal
 
     gen_dense_vault(tmp_path, 12)
     write_scope(tmp_path, paths="Notes/**")
@@ -261,7 +261,7 @@ def test_managed_unit_timing_preserves_hits_and_has_no_parent_conflicts(
     from recall_latency_adapter import instrument
     from test_semantic_unit_recall import _write_page
 
-    from exomem import find, find_types
+    from evermatter import find, find_types
 
     _write_page(tmp_path, "harbor", body="- [config] Harbor gauges follow the tide. ^gauges")
     warm_managed_cell(tmp_path)
@@ -283,8 +283,8 @@ def test_managed_unit_timing_preserves_hits_and_has_no_parent_conflicts(
 
 
 def test_whole_call_timing_includes_tail_after_find(monkeypatch, tmp_path: Path) -> None:
-    from exomem import call_spans, commands
-    from exomem.governance import principal
+    from evermatter import call_spans, commands
+    from evermatter.governance import principal
 
     # The command boundary, not a reconstructed find snapshot, closes the clock.
     def find(*args, **kwargs):
@@ -309,7 +309,7 @@ def test_whole_call_timing_includes_tail_after_find(monkeypatch, tmp_path: Path)
 
 @pytest.mark.parametrize("status", ["release_restricted", "governed_projection"])
 def test_whole_call_finalization_keeps_public_suppression_exact(status: str) -> None:
-    from exomem import call_spans, recall_timing
+    from evermatter import call_spans, recall_timing
 
     result = {"hits": [], "timings_suppressed": {"status": status}}
     with recall_timing.measure_recall(True) as trace:
@@ -322,8 +322,8 @@ def test_result_only_reset_preserves_warm_pages_and_retrieval_results(tmp_path: 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     from synth_vault import gen_dense_vault
 
-    from exomem import commands, find, lexstore
-    from exomem.governance import principal
+    from evermatter import commands, find, lexstore
+    from evermatter.governance import principal
 
     gen_dense_vault(tmp_path, 12)
     lexstore.ensure_fresh(tmp_path)

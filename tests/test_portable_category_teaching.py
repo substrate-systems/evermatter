@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from exomem import commands, semantic_authoring, semantic_language_registry, semantic_units
+from evermatter import commands, semantic_authoring, semantic_language_registry, semantic_units
 
 CORE_KEYS = tuple(sorted(semantic_language_registry.core_registry().core_categories))
 

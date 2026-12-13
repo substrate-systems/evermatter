@@ -2,11 +2,7 @@
 
 ### Requirement: Case-Insensitive Collision Detection
 
-Exomem SHALL detect a case-insensitive collision with an existing file before
-writing, and SHALL disambiguate through the mechanism the `slug` style uses, so a
-write never silently overwrites an unrelated note. A `title` name in a `root`
-vault instead follows the `vault-layout` requirement "Derived names are unique
-across the vault".
+Evermatter SHALL detect a collision within a folder by case folding and NFKC normalisation before writing. A `nested` vault SHALL number the new file through the mechanism the `slug` style uses. A `title` name in a `root` vault follows the `vault-layout` requirement "Derived names are unique across the vault" and its numbering rule. Entity creation follows "Entity Creation Refuses A Filename Clash" for a filename already held in the destination folder.
 
 #### Scenario: Titles differing only by case do not overwrite each other
 
@@ -14,6 +10,13 @@ across the vault".
 - **WHEN** a note titled `budget review` is written
 - **THEN** the existing file's content is unchanged
 - **AND** the new note is written under a disambiguated name
+
+#### Scenario: A title that NFKC folds onto an existing name is numbered
+
+- **GIVEN** a `nested` vault configured with filename style `title` containing `検索の失敗（再現）.md`
+- **WHEN** a note titled `検索の失敗（再現）` is written
+- **THEN** the new note is written as `検索の失敗(再現)-2.md`
+- **AND** both notes stay readable by their paths, because no folder holds two names with one NFKC form
 
 #### Scenario: A root vault numbers a colliding title name with a suffix in brackets
 

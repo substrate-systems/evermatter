@@ -20,9 +20,9 @@ from test_collection_store_service import OWNER, call
 from test_collection_store_writer import CID
 from test_records_recall_policy import _manifest
 
-from exomem import call_ledger, commands, move_file, pointer_write, repoint_links, writer_lease
-from exomem import server as server_module
-from exomem.governance.principal import request_scope
+from evermatter import call_ledger, commands, move_file, pointer_write, repoint_links, writer_lease
+from evermatter import server as server_module
+from evermatter.governance.principal import request_scope
 
 NOTE = "Knowledge Base/Notes/Insights/autovacuum-thresholds-prevent-table-bloat.md"
 MOVED_NOTE = "Knowledge Base/Notes/Insights/Postgres/autovacuum-thresholds-prevent-table-bloat.md"
@@ -98,8 +98,8 @@ def test_a_sealed_link_rewrite_leaves_out_a_referrer_a_restricted_caller_cannot_
 ) -> None:
     """A curation link rewrite that filters only a connector-limited caller, so the plan of a
     restricted caller outside any connector limit lists and binds a page withheld from it."""
-    from exomem import repoint_links
-    from exomem.governance import egress
+    from evermatter import repoint_links
+    from evermatter.governance import egress
 
     hidden = "Knowledge Base/Notes/Withheld/tuning-draft.md"
     _with_identity(vault, NOTE)
@@ -143,7 +143,7 @@ def test_a_move_whose_commit_fails_leaves_no_pointer_record(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A record created before a commit that then fails: it names a write that never happened."""
-    from exomem import private_state, semantic_writes
+    from evermatter import private_state, semantic_writes
 
     _with_identity(vault, NOTE)
     evidence = _write(vault, EVIDENCE, f"---\ntype: evidence\n---\n\nMeasured in {_link(NOTE)}.\n")
@@ -229,10 +229,10 @@ def test_a_preview_names_the_outcome_of_rows_the_collection_store_keeps(env, mon
 def connector(vault: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """A call to one public tool of a local server, as a connected agent makes it."""
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     call_ledger.reset_chain_cache()
     mcp = server_module.build_server(require_auth=False)
 
@@ -369,8 +369,8 @@ def test_a_reclassified_source_does_not_say_how_many_pages_it_repointed(vault: P
     """A lineage entry that lists the pointer-write records, so any reader of the Source counts
     the append-only pages the correction repointed, withheld ones included; or a revert that can
     no longer find those records once the page names only the correction."""
-    from exomem import private_state
-    from exomem.vault import parse_frontmatter
+    from evermatter import private_state
+    from evermatter.vault import parse_frontmatter
 
     def newest_entry(rel: str) -> dict:
         return parse_frontmatter((vault / rel).read_text(encoding="utf-8"))[0]["moved_from"][-1]

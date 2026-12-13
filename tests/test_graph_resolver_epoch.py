@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import deferred_index, graph_sync, recall_policy, vault
+from evermatter import deferred_index, graph_sync, recall_policy, vault
 
 
 @pytest.mark.parametrize("include_kb", [False, True], ids=["sibling-only", "mixed-batch"])
@@ -186,7 +186,7 @@ def test_actual_move_fences_both_endpoints_and_names_the_bytes_the_rename_instal
 ) -> None:
     from test_semantic_lifecycle_writers import _source, _write
 
-    from exomem import move_file, writer_lease
+    from evermatter import move_file, writer_lease
 
     prefix = "Journal" if outside_kb else "Knowledge Base/Notes/Insights"
     old_rel, new_rel = f"{prefix}/before.md", f"{prefix}/after.md"
@@ -234,7 +234,7 @@ def test_actual_move_fences_both_endpoints_and_names_the_bytes_the_rename_instal
 def test_caught_move_child_rollback_restores_the_rename_and_epoch(tmp_path, monkeypatch):
     from test_semantic_lifecycle_writers import _source, _write
 
-    from exomem import move_file
+    from evermatter import move_file
 
     old_rel = "Knowledge Base/Notes/Insights/before.md"
     new_rel = "Knowledge Base/Notes/Insights/after.md"
@@ -266,7 +266,7 @@ def test_caught_move_child_rollback_restores_the_rename_and_epoch(tmp_path, monk
 def test_uncertain_child_outcome_keeps_the_move_and_full_repair(tmp_path, monkeypatch, committed):
     from test_semantic_lifecycle_writers import _source, _write
 
-    from exomem import move_file
+    from evermatter import move_file
 
     old_rel = "Knowledge Base/Notes/Insights/before.md"
     new_rel = "Knowledge Base/Notes/Insights/after.md"
@@ -308,7 +308,7 @@ def test_uncertain_child_outcome_keeps_the_move_and_full_repair(tmp_path, monkey
 def test_post_rename_failure_keeps_the_floor_and_recovery_custody(tmp_path, monkeypatch):
     from test_semantic_lifecycle_writers import _source, _write
 
-    from exomem import move_file
+    from evermatter import move_file
 
     old_rel = "Knowledge Base/Notes/Insights/before.md"
     new_rel = "Knowledge Base/Notes/Insights/after.md"

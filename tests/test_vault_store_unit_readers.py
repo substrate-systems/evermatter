@@ -19,7 +19,7 @@ from test_vault_store_migration import build_indexes, migrate_apply, vault  # no
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, full_reads, restrict_external
 
-from exomem import (
+from evermatter import (
     context_refs,
     dreamer_families,
     dreamer_store,
@@ -28,10 +28,10 @@ from exomem import (
     unit_embeds,
     unit_moves,
 )
-from exomem.governance import egress
-from exomem.governance.principal import library_scope, request_scope
-from exomem.graph_released import governed_reads
-from exomem.vault_store import (
+from evermatter.governance import egress
+from evermatter.governance.principal import library_scope, request_scope
+from evermatter.graph_released import governed_reads
+from evermatter.vault_store import (
     projector,
     read,
     relationships,

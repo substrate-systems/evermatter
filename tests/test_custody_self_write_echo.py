@@ -23,7 +23,7 @@ from types import SimpleNamespace
 import lifecycle_fixtures as fixtures
 import pytest
 
-from exomem import (
+from evermatter import (
     file_watcher,
     freshness,
     graph_sync,
@@ -32,9 +32,9 @@ from exomem import (
     records,
     writer_lease,
 )
-from exomem import find as find_module
-from exomem import move_file as move_file_module
-from exomem import vault as vault_module
+from evermatter import find as find_module
+from evermatter import move_file as move_file_module
+from evermatter import vault as vault_module
 
 _WAIT_SECONDS = 20.0
 
@@ -64,11 +64,11 @@ class _Observed:
 @pytest.fixture
 def watched(vault: Path, monkeypatch: pytest.MonkeyPatch):
     """A seeded Planning and Records vault under a started watcher, fast ack on."""
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     # Neither test reads the lexical catalogue. A live one starts a background
     # repair per seeding write, and that repair races the watcher's own
     # publication into a lag no test here can wait out.
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     pending_recall.reset()
     find_module.clear_cache()
     file_watcher.clear_self_write_registry()

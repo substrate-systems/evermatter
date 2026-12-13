@@ -46,9 +46,9 @@ def main():
     os.chdir(ROOT)
     os.environ.pop("PYTHONPATH", None)
     for name, value in {
-        "EXOMEM_STATE_ROOT": str(ROOT / "state"),
-        "EXOMEM_CONFIG_PATH": str(ROOT / "config-absent.json"),
-        "EXOMEM_LOG_DIR": str(ROOT / "logs"),
+        "EVERMATTER_STATE_ROOT": str(ROOT / "state"),
+        "EVERMATTER_CONFIG_PATH": str(ROOT / "config-absent.json"),
+        "EVERMATTER_LOG_DIR": str(ROOT / "logs"),
         "HF_HOME": str(ROOT / "hf"),
         "HF_HUB_CACHE": str(ROOT / "hf/hub"),
         "HF_HUB_OFFLINE": "1",
@@ -57,16 +57,16 @@ def main():
         "OMP_NUM_THREADS": "1",
         "MKL_NUM_THREADS": "1",
         "TOKENIZERS_PARALLELISM": "false",
-        "EXOMEM_SENSING": "on",
-        "EXOMEM_DISABLE_RELEVANCE_CHECK": "1",
-        "EXOMEM_DISABLE_WARMUP": "1",
-        "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-        "EXOMEM_DISABLE_CLIP": "1",
+        "EVERMATTER_SENSING": "on",
+        "EVERMATTER_DISABLE_RELEVANCE_CHECK": "1",
+        "EVERMATTER_DISABLE_WARMUP": "1",
+        "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+        "EVERMATTER_DISABLE_CLIP": "1",
     }.items():
         os.environ[name] = value
     import pytest
-    from exomem import claims, find, model_cache, sensed_model, sensing, sensing_ledger
-    from exomem import sensor_worker, sensing_nli, state_migration
+    from evermatter import claims, find, model_cache, sensed_model, sensing, sensing_ledger
+    from evermatter import sensor_worker, sensing_nli, state_migration
 
     spec = importlib.util.spec_from_file_location("audit_fixture", args.audit_helper)
     helper = importlib.util.module_from_spec(spec)
@@ -100,11 +100,11 @@ def main():
             "sensor_worker_child",
             "claims",
         ):
-            path = Path(importlib.import_module("exomem." + name).__file__).resolve()
+            path = Path(importlib.import_module("evermatter." + name).__file__).resolve()
             assert (
                 path.is_relative_to(Path(sys.prefix).resolve()) and "site-packages" in path.parts
             ), path
-            assert path.read_bytes() == archive.read("exomem/" + name + ".py")
+            assert path.read_bytes() == archive.read("evermatter/" + name + ".py")
             installed[name] = str(path.relative_to(Path(sys.prefix).resolve()))
     assert "torch" not in sys.modules
     save(
@@ -144,7 +144,7 @@ def main():
     )
     state_migration.migrate_vault_state_offline(vault, authority=authority)
     state_migration.reset_state_resolution_cache_for_tests()
-    os.environ["EXOMEM_VAULT_PATH"] = str(vault)
+    os.environ["EVERMATTER_VAULT_PATH"] = str(vault)
     patch = pytest.MonkeyPatch()
     helper._install(vault, patch, [("Notes/Insights/cache-a.md", "Notes/Insights/cache-b.md", 0.8)])
     fixture = claims.VERIFICATION_FIXTURES["stance-v2-multilingual"][0]

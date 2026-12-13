@@ -6,13 +6,13 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from exomem import embeddings, readiness
-from exomem import find as find_module
+from evermatter import embeddings, readiness
+from evermatter import find as find_module
 
 
 def test_live_embedding_slices_oversized_file_in_order(vault, monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_LIVE_EMBED_MAX_CHUNKS", "3")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_LIVE_EMBED_MAX_CHUNKS", "3")
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
     readiness.reset()
@@ -62,7 +62,7 @@ def test_encode_batch_size_follows_the_device_and_bounds_peak_memory(monkeypatch
     must not be one global constant shared with accelerators — an oversized CPU
     batch would silently halve hosted tenant density.
     """
-    monkeypatch.delenv("EXOMEM_EMBED_BATCH", raising=False)
+    monkeypatch.delenv("EVERMATTER_EMBED_BATCH", raising=False)
 
     assert embeddings.encode_batch_size(SimpleNamespace(device="cpu")) == 8
     # A model object that never exposed `device` must not accidentally take the
@@ -71,14 +71,14 @@ def test_encode_batch_size_follows_the_device_and_bounds_peak_memory(monkeypatch
     for accelerated in ("cuda", "cuda:0", "CUDA:1", "mps"):
         assert embeddings.encode_batch_size(SimpleNamespace(device=accelerated)) == 32
 
-    monkeypatch.setenv("EXOMEM_EMBED_BATCH", "4")
+    monkeypatch.setenv("EVERMATTER_EMBED_BATCH", "4")
     assert embeddings.encode_batch_size(SimpleNamespace(device="cpu")) == 4
     assert embeddings.encode_batch_size(SimpleNamespace(device="cuda")) == 4
 
     # A malformed or nonsensical override falls back to the device default
     # rather than encoding one chunk at a time or crashing an indexing run.
     for bad in ("", "   ", "0", "-8", "many"):
-        monkeypatch.setenv("EXOMEM_EMBED_BATCH", bad)
+        monkeypatch.setenv("EVERMATTER_EMBED_BATCH", bad)
         assert embeddings.encode_batch_size(SimpleNamespace(device="cpu")) == 8
 
 
@@ -91,9 +91,9 @@ def test_service_int8_releases_execution_between_serial_inferences(
     monkeypatch, service, quantization, expected_turn_sizes,
 ) -> None:
     """Foreground fairness must apply between the ONNX backend's actual calls."""
-    monkeypatch.setenv("EXOMEM_EMBED_BATCH", "3")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1" if service else "0")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1" if service else "legacy")
+    monkeypatch.setenv("EVERMATTER_EMBED_BATCH", "3")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1" if service else "0")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1" if service else "legacy")
     turns = []
     active = False
 

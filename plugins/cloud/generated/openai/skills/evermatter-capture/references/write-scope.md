@@ -39,7 +39,7 @@ Mixing layers dilutes their epistemic discipline. Evidence holds exact proof-bea
 Sources hold material reasoned from. Keep the layers honest and the categories stay useful.
 
 Never encode a file into a tool argument: the encoding bills as model output. Pass a file handle in `files` of
-`save_source` or `save_evidence`, or hold the bytes with `upload_files` ([tools](tools.md)). Never write into
+`save_source` or `save_evidence`, or a file on your disk as `upload={path}` ([tools](tools.md)). Never write into
 `Sources/` or `Evidence/` straight to disk: the governed route records custody.
 
 ## Writeable paths (managed root only)

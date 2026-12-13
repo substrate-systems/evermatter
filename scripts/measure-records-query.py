@@ -96,15 +96,15 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
     (vault / EVIDENCE).write_text("---\ntype: evidence\n---\n\nInvented export.\n", encoding="utf-8")
     sys.path.insert(0, str(Path(args.src).resolve()))
 
-    import exomem
-    from exomem import record_governance
-    from exomem import structured_collections as collections
-    from exomem.collection_store import connection, reader
-    from exomem.collection_store.preview import preview_store
-    from exomem.collection_store.writer import CollectionWriter
-    from exomem.governance.principal import library_scope, owner_principal, request_scope
+    import evermatter
+    from evermatter import record_governance
+    from evermatter import structured_collections as collections
+    from evermatter.collection_store import connection, reader
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import library_scope, owner_principal, request_scope
 
-    result: dict[str, object] = {"rows": args.rows, "src": str(Path(exomem.__file__).resolve().parents[1]),
+    result: dict[str, object] = {"rows": args.rows, "src": str(Path(evermatter.__file__).resolve().parents[1]),
                                  "switch_interval_s": sys.getswitchinterval(), "queries": {},
                                  "whole_read": args.whole_read and hasattr(reader.StoreAdapter, "selecting")}
     if result["whole_read"]:

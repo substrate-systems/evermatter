@@ -1,0 +1,10 @@
+{
+  "id": "fit-06",
+  "title": "The person decides between two options for a trip",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "For the Marrow Coast weekend, should we take the guesthouse right on the harbour or the one up the hill? One of them is closed on Sundays, I think."
+  ]
+}

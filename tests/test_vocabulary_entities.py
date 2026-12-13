@@ -4,8 +4,8 @@ from test_entity_lifecycle_surface import _entity, _hydration, _promotion
 
 import pytest
 
-from exomem import attention, commands, context_refs
-from exomem.vocabulary_state import VocabularyState
+from evermatter import attention, commands, context_refs
+from evermatter.vocabulary_state import VocabularyState
 
 
 @pytest.mark.parametrize("before_observation", [False, True])
@@ -13,8 +13,8 @@ from exomem.vocabulary_state import VocabularyState
 def test_originating_family_off_survives_observation_and_rebuild(
     tmp_path, before_observation, rebuild
 ):
-    from exomem import review_state, vocabulary_review
-    from exomem.governance.principal import library_scope
+    from evermatter import review_state, vocabulary_review
+    from evermatter.governance.principal import library_scope
 
     _promotion(tmp_path)
     owner = review_state.ReviewStateStore(tmp_path)
@@ -72,8 +72,8 @@ def test_ordinary_entity_attention_enters_vocabulary_queue_once(tmp_path, monkey
 def test_original_item_triage_composes_with_adapted_vocabulary(tmp_path, action, before_observation):
     import datetime as dt
 
-    from exomem import review_state, vocabulary_review
-    from exomem.governance.principal import library_scope
+    from evermatter import review_state, vocabulary_review
+    from evermatter.governance.principal import library_scope
 
     _promotion(tmp_path)
     with library_scope():
@@ -105,8 +105,8 @@ def test_original_item_triage_composes_with_adapted_vocabulary(tmp_path, action,
 
 
 def test_legacy_origin_binding_requires_context_refresh_then_preserves_dismissal(tmp_path, monkeypatch):
-    from exomem import review_state, vocabulary_review
-    from exomem.governance.principal import library_scope
+    from evermatter import review_state, vocabulary_review
+    from evermatter.governance.principal import library_scope
 
     _promotion(tmp_path)
     with library_scope():
@@ -179,7 +179,7 @@ def test_incidental_name_does_not_acquire_vocabulary_work(tmp_path):
 def test_context_refreshes_provider_when_a_new_identity_changes_promotion_to_hydration(tmp_path):
     import pytest
 
-    from exomem import vocabulary_review
+    from evermatter import vocabulary_review
 
     _promotion(tmp_path)
     report = commands.op_review_memory(tmp_path, categories=["entity_recurrence"], limit=3)
@@ -198,8 +198,8 @@ def test_enrichment_cannot_select_a_source_page_instead_of_an_entity(tmp_path):
     import pytest
     from test_vocabulary_review import payload
 
-    from exomem import vocabulary_review
-    from exomem.governance.principal import library_scope
+    from evermatter import vocabulary_review
+    from evermatter.governance.principal import library_scope
 
     _hydration(tmp_path)
     report = commands.op_review_memory(tmp_path, categories=["entity_recurrence"], limit=3)
@@ -216,8 +216,8 @@ def test_ambiguous_provider_state_refuses_executable_choice(tmp_path):
     import pytest
     from test_vocabulary_review import payload
 
-    from exomem import vocabulary_review
-    from exomem.governance.principal import library_scope
+    from evermatter import vocabulary_review
+    from evermatter.governance.principal import library_scope
 
     target = _hydration(tmp_path)
     _entity(tmp_path, title="cobalt workshop", slug="another-workshop")

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     memory_refs,
     page_lineage,
     relation_registry,

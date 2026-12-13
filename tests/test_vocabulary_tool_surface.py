@@ -12,7 +12,7 @@ from starlette.testclient import TestClient
 
 
 def _command(name: str):
-    from exomem import commands
+    from evermatter import commands
 
     return next(command for command in commands.PRODUCT_COMMANDS if command.name == name)
 
@@ -143,8 +143,8 @@ def test_vocabulary_variants_are_declared_on_canonical_product_commands() -> Non
 
 
 def test_vocabulary_selectors_have_explicit_read_and_write_classification() -> None:
-    from exomem import commands
-    from exomem.governance import egress
+    from evermatter import commands
+    from evermatter.governance import egress
 
     schema = _command("schema_memory")
     triage = _command("triage_memory")
@@ -164,8 +164,8 @@ def test_vocabulary_selectors_have_explicit_read_and_write_classification() -> N
 
 
 def test_vocabulary_adapter_dispatches_only_its_bounded_arguments(monkeypatch) -> None:
-    import exomem
-    from exomem import commands
+    import evermatter
+    from evermatter import commands
 
     calls: list[tuple[str, dict]] = []
 
@@ -181,7 +181,7 @@ def test_vocabulary_adapter_dispatches_only_its_bounded_arguments(monkeypatch) -
         context=record("context"),
         decide=record("decide"),
     )
-    monkeypatch.setattr(exomem, "vocabulary_review", adapter, raising=False)
+    monkeypatch.setattr(evermatter, "vocabulary_review", adapter, raising=False)
     vault = Path("/tmp/vocabulary-tool-surface")
     ref = "exomem://review/vocabulary/item"
     decision = {
@@ -237,7 +237,7 @@ def test_vocabulary_adapter_dispatches_only_its_bounded_arguments(monkeypatch) -
 def test_entity_type_resolution_refuses_unrelated_schema_arguments(tmp_path: Path) -> None:
     import pytest
 
-    from exomem import commands
+    from evermatter import commands
 
     with pytest.raises(ValueError, match="ENTITY_TYPE_QUERY_REQUIRED"):
         commands.op_schema_memory(
@@ -264,10 +264,10 @@ def test_vocabulary_review_context_and_decision_reach_the_real_leaves(
     from jsonschema import validate
     from test_mcp_schema_fidelity import _build_server, _live_schemas
 
-    from exomem import commands, vocabulary_review
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.vocabulary_state import VocabularyState
-    from exomem.vocabulary_workflow import Evidence, make_item
+    from evermatter import commands, vocabulary_review
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.vocabulary_state import VocabularyState
+    from evermatter.vocabulary_workflow import Evidence, make_item
 
     target = "Knowledge Base/Entities/Organizations/acme.md"
     evidence = "Knowledge Base/Sources/Articles/acme.md"
@@ -313,7 +313,7 @@ def test_vocabulary_review_context_and_decision_reach_the_real_leaves(
     assert context["definitions"]["selected_relation"] is None
     assert result["state"] == "resolved_without_mutation"
     schemas = _live_schemas(_build_server(monkeypatch, tmp_path / "public-schema"))
-    from exomem.operation_entries import spell_call
+    from evermatter.operation_entries import spell_call
 
     name, arguments = spell_call(
         "triage_memory", {"ref": item.ref, "action": "decide-vocabulary", "decision": decision}, "public"
@@ -330,10 +330,10 @@ def test_public_vocabulary_contract_teaches_and_accepts_entity_instance_proposal
 ) -> None:
     import hashlib
 
-    from exomem import commands, vocabulary_review
-    from exomem.governance.principal import library_scope
-    from exomem.vocabulary_state import VocabularyState
-    from exomem.vocabulary_workflow import Evidence, make_item
+    from evermatter import commands, vocabulary_review
+    from evermatter.governance.principal import library_scope
+    from evermatter.vocabulary_state import VocabularyState
+    from evermatter.vocabulary_workflow import Evidence, make_item
 
     source = "Knowledge Base/Sources/Articles/example-institution.md"
     page = tmp_path / source
@@ -393,24 +393,24 @@ def test_entity_type_resolution_schema_and_dispatch_match_across_surfaces(
 ) -> None:
     from conftest import initialize_vault_state_offline
 
-    from exomem import commands
-    from exomem import server as server_module
-    from exomem.__main__ import main
-    from exomem.init import init_vault
+    from evermatter import commands
+    from evermatter import server as server_module
+    from evermatter.__main__ import main
+    from evermatter.init import init_vault
 
     vault = tmp_path / "vault"
     init_vault(vault)
     initialize_vault_state_offline(vault, source="vocabulary tool surface")
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     request = {
         "subject": "entity-types",
         "operation": "resolve-entity-type",
@@ -419,7 +419,7 @@ def test_entity_type_resolution_schema_and_dispatch_match_across_surfaces(
     }
     direct = commands.op_schema_memory(vault, **request)
     mcp = server_module.build_server(require_auth=False)
-    from exomem.operation_entries import spell_call
+    from evermatter.operation_entries import spell_call
 
     name, arguments = spell_call("schema_memory", request, "public")
     assert (name, arguments["operation"]) == ("inspect_memory", "schema.resolve_entity_type")
@@ -480,8 +480,8 @@ def test_entity_type_resolution_schema_and_dispatch_match_across_surfaces(
 
 
 def test_reconcile_repairs_vocabulary_projection_only_outside_dry_run(tmp_path, monkeypatch):
-    from exomem import commands, due_state, review_state, writer_lease
-    from exomem.vocabulary_state import VocabularyState
+    from evermatter import commands, due_state, review_state, writer_lease
+    from evermatter.vocabulary_state import VocabularyState
 
     monkeypatch.setattr(
         commands.reconcile_module, "reconcile",
@@ -507,8 +507,8 @@ def test_reconcile_repairs_vocabulary_projection_only_outside_dry_run(tmp_path, 
 
 
 def test_reconcile_reports_projection_failure_without_exposing_exception_text(tmp_path, monkeypatch):
-    from exomem import commands, due_state, review_state, writer_lease
-    from exomem.vocabulary_state import VocabularyState
+    from evermatter import commands, due_state, review_state, writer_lease
+    from evermatter.vocabulary_state import VocabularyState
 
     monkeypatch.setattr(
         commands.reconcile_module, "reconcile",

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import embeddings, find, graph_sync
+from evermatter import embeddings, find, graph_sync
 from scripts import relation_review_scale
 
 

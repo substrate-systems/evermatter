@@ -9,7 +9,7 @@ from dataclasses import replace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     held_fs,
     media_bindings,
@@ -19,7 +19,7 @@ from exomem import (
     originals,
     preserve,
 )
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
 
 def test_equal_ordinary_files_stay_distinct_until_their_paths_are_retired(vault, monkeypatch):
@@ -86,7 +86,7 @@ def test_damaged_companion_withdraws_inventory_instead_of_erasing_its_filing(vau
 @pytest.mark.parametrize("interrupted", [False, True])
 def test_file_publication_withdraws_before_install_and_only_a_complete_rollback_restores_it(vault, monkeypatch, interrupted):
     """A partial file batch must not leave pre-write eviction facts marked complete."""
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     with library_scope():
         item = preserve.preserve_stream(vault, scope="Archive", category="documents", filename="sample.txt",
@@ -139,7 +139,7 @@ def test_successful_file_publication_refreshes_only_the_changed_binding(vault, m
 
 def test_external_edit_withdraws_before_debounce_without_blocking_reads_or_new_filings(vault, monkeypatch):
     """Unknown inventory should retain local bytes while the ordinary archive remains usable."""
-    from exomem import file_watcher, freshness
+    from evermatter import file_watcher, freshness
 
     with library_scope():
         item = preserve.preserve_stream(vault, scope="Archive", category="documents", filename="sample.txt",

@@ -11,7 +11,7 @@ from test_collection_store_typed_storage import bulk, create, migrate, row_ids
 from test_collection_store_writer import CID
 from test_collection_store_writer import store as store
 
-from exomem.collection_store import (
+from evermatter.collection_store import (
     connection,
     edit_back,
     governance,
@@ -27,8 +27,8 @@ from exomem.collection_store import (
     views,
     writer,
 )
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope
 
 
 def before_timeline_facts(patch):

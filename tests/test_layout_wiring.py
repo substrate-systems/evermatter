@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import layout, product_invoke, server_runtime
-from exomem import vault as vault_module
-from exomem.__main__ import main
-from exomem.governance import projection_runtime
+from evermatter import layout, product_invoke, server_runtime
+from evermatter import vault as vault_module
+from evermatter.__main__ import main
+from evermatter.governance import projection_runtime
 
 KB = "Knowledge Base"
 RECORD = f"_Schema/{layout.RECORD_NAME}"
@@ -157,7 +157,7 @@ def test_serve_prints_the_refusal_code_and_the_remedy(
     vault: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     """`str(error)` carries the code and the message only: without the remedy the operator reads a dead end."""
-    from exomem import server
+    from evermatter import server
 
     _lay_out_schema_at_the_vault_root(vault)
     monkeypatch.setattr(server, "run", lambda **_kwargs: vault_module.resolve_vault())
@@ -175,9 +175,9 @@ def test_a_command_that_takes_a_root_vault_by_flag_reads_it_as_root(
     """A command that reads its vault path without `resolve_vault` read a root vault's managed root as `Knowledge Base/`.
 
     `personalize` refused a fresh root vault as "not initialised", and `doctor` reported its index, log and
-    project key registry as missing, both with `--vault` and with only `EXOMEM_VAULT_PATH`.
+    project key registry as missing, both with `--vault` and with only `EVERMATTER_VAULT_PATH`.
     """
-    from exomem import init
+    from evermatter import init
 
     vault = tmp_path / "flat"
     init.init_vault(vault, initialize_state=False, vault_layout="root")
@@ -187,9 +187,9 @@ def test_a_command_that_takes_a_root_vault_by_flag_reads_it_as_root(
         ([], str(vault)),
     ):
         if env is None:
-            monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+            monkeypatch.delenv("EVERMATTER_VAULT_PATH", raising=False)
         else:
-            monkeypatch.setenv("EXOMEM_VAULT_PATH", env)
+            monkeypatch.setenv("EVERMATTER_VAULT_PATH", env)
         layout.bind(tmp_path)  # a process that has served something else: the command must move it
         assert main(["personalize", *spelling, "--dry-run", "--json"]) == 0
         assert json.loads(capsys.readouterr().out)["vault"] == str(vault)
@@ -198,3 +198,74 @@ def test_a_command_that_takes_a_root_vault_by_flag_reads_it_as_root(
         checks = {check["id"]: check for check in json.loads(capsys.readouterr().out)["checks"]}
         for check_id in ("vault.index", "vault.log", "vault.project_keys"):
             assert checks[check_id]["status"] == "pass", checks[check_id]
+
+
+def _an_invalid_record(vault: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    _write(vault, RECORD, "layout: root\nunmanaged: Reference\n")
+    return RECORD
+
+
+def _a_busy_store(vault: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    from evermatter.collection_store import connection
+
+    def busy(_vault_root: Path):
+        raise connection.busy("the store is busy")
+
+    monkeypatch.setattr(layout, "bind", busy)
+    return "Retry shortly"
+
+
+def _a_damaged_manifest(vault: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    from evermatter import state_migration
+
+    def damaged(vault_root: Path):
+        raise state_migration.StateMigrationManifestError(vault_root / state_migration.MANIFEST_NAME, "not JSON")
+
+    monkeypatch.setattr(layout, "bind", damaged)
+    return "the state migration manifest is unreadable or invalid"
+
+
+# The record names a fix; a busy store is a normal, passing state, so its refusal names a retry and no repair; a
+# damaged manifest keeps its own reason, which no retry fixes.
+_FAILED_BINDS = {
+    "an invalid record": _an_invalid_record,
+    "a busy store": _a_busy_store,
+    "a damaged manifest": _a_damaged_manifest,
+}
+
+
+@pytest.mark.parametrize("fail", _FAILED_BINDS.values(), ids=_FAILED_BINDS.keys())
+def test_a_page_command_refuses_a_root_vault_whose_layout_it_cannot_read(
+    tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch, fail
+) -> None:
+    """The binding of `--vault` swallows a failed read, so `backfill-media` read a root vault as `nested` and
+    reported "no Knowledge Base/ directory; nothing to back-fill" as a success."""
+    from evermatter import init, kbdir
+
+    vault = tmp_path / "flat"
+    init.init_vault(vault, initialize_state=False, vault_layout="root")
+    kbdir.unbind()
+    named = fail(vault, monkeypatch)
+
+    assert main(["backfill-media", "--vault", str(vault), "--dry-run"]) == 1
+
+    heard = capsys.readouterr()
+    assert named in heard.err
+    assert "nothing to back-fill" not in heard.out + heard.err
+
+
+def test_a_subcommand_that_reads_pages_without_the_fence_refuses_a_root_vault_whose_layout_it_cannot_read(
+    tmp_path: Path, capsys
+) -> None:
+    """`backup run` calls no `require`, so after the binding of `--vault` failed it read a root vault as `nested`,
+    and its sampled restore checked none of the vault's notes."""
+    from evermatter import init, kbdir
+
+    vault = tmp_path / "flat"
+    init.init_vault(vault, initialize_state=False, vault_layout="root")
+    kbdir.unbind()
+    _write(vault, RECORD, "layout: root\nunmanaged: Reference\n")
+
+    assert main(["backup", "run", "--vault", str(vault)]) == 1
+
+    assert RECORD in capsys.readouterr().err

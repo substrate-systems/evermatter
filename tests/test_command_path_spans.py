@@ -16,8 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import call_spans, commands, due_state, lexstore
-from exomem.governance.principal import RequestPrincipal
+from evermatter import call_spans, commands, due_state, lexstore
+from evermatter.governance.principal import RequestPrincipal
 
 PAGE = "Knowledge Base/Notes/Insights/one.md"
 
@@ -112,9 +112,9 @@ def test_an_encode_names_the_module_that_asked_and_separates_waiting(
 ) -> None:
     import numpy as np
 
-    from exomem import embeddings, recall_space, runtime_resources
+    from evermatter import embeddings, recall_space, runtime_resources
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     now_ns = 0
 
     @contextlib.contextmanager
@@ -145,7 +145,7 @@ def test_an_encode_names_the_module_that_asked_and_separates_waiting(
     ))
     # A caller whose frame belongs to an Evermatter module, without importing one
     # that would need a model: the attribution reads the frame's module name.
-    namespace = {"__name__": "exomem.context_pack", "embeddings": embeddings}
+    namespace = {"__name__": "evermatter.context_pack", "embeddings": embeddings}
     exec("def ask():\n    return embeddings.embed_texts(['a', 'ccc', 'bb'])\n", namespace)
     with recall_space.selecting("previous-model" if previous else embeddings.MODEL_NAME):
         for _ in range(2):
@@ -163,7 +163,7 @@ def test_an_encode_names_the_module_that_asked_and_separates_waiting(
 
 @pytest.mark.parametrize("phase", ["empty", "admission", "execution", "encode"])
 def test_failed_encodes_report_only_attempted_intervals(token, monkeypatch, phase) -> None:
-    from exomem import embeddings, runtime_resources
+    from evermatter import embeddings, runtime_resources
 
     now_ns = 0
 
@@ -216,12 +216,12 @@ def test_a_search_query_waiting_for_its_lane_reports_the_wait(token, monkeypatch
 
     import numpy as np
 
-    from exomem import embeddings, runtime_resources
+    from evermatter import embeddings, runtime_resources
 
     model = SimpleNamespace(
         concurrent_encodes=True, encode=lambda texts, **_kwargs: np.ones((len(texts), 1), dtype=np.float32)
     )
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_MODEL", model)
     monkeypatch.setattr(embeddings, "get_model", lambda: model)
     monkeypatch.setattr(embeddings, "_prefixes", lambda *_args: ("", ""))
@@ -249,7 +249,7 @@ def test_a_search_query_waiting_for_its_lane_reports_the_wait(token, monkeypatch
 def test_resident_activation_encodes_separate_entry_and_body(token, monkeypatch, separate) -> None:
     import numpy as np
 
-    from exomem import embeddings
+    from evermatter import embeddings
 
     now_ns = 0
 
@@ -268,7 +268,7 @@ def test_resident_activation_encodes_separate_entry_and_body(token, monkeypatch,
         return np.asarray([[1.0]], dtype=np.float32)
 
     model = SimpleNamespace(encode=encode)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "time", SimpleNamespace(perf_counter_ns=lambda: now_ns))
     monkeypatch.setattr(embeddings, "_MODEL", model)
     monkeypatch.setattr(embeddings, "_ACTIVATION_MODEL", model)
@@ -289,7 +289,7 @@ def test_resident_activation_encodes_separate_entry_and_body(token, monkeypatch,
 
 
 def test_a_direct_read_names_its_phases(vault: Path, token: str) -> None:
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     found = commands.op_find(vault, query="metabolism")
     hit = (found["hits"] if isinstance(found, dict) else found)[0]

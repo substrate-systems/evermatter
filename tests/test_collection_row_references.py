@@ -9,12 +9,12 @@ from test_collection_store_governance import _record_writer
 from test_collection_store_writer import store as store
 from test_governance_egress import write_rule, write_scope
 
-from exomem import commands
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.writer_lease import invoke_command
+from evermatter import commands
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.writer_lease import invoke_command
 
 SITES = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 SKILLS = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
@@ -230,7 +230,7 @@ def test_a_reference_names_its_target_by_collection_id_only(store, declaration):
 
 def test_a_declaration_is_refused_on_a_collection_that_keeps_its_rows_in_files(tmp_path):
     """A file-mode collection has no row index to resolve through, so the declaration must not be accepted."""
-    from exomem import records
+    from evermatter import records
 
     vault = tmp_path / "vault"
     (vault / "Knowledge Base").mkdir(parents=True)
@@ -253,7 +253,7 @@ def test_a_shared_collection_type_cannot_declare_a_reference():
     """A relation binds two collections that one owner keeps, so a type that declared one would bind every user's."""
     import yaml
 
-    from exomem.collection_store import types
+    from evermatter.collection_store import types
 
     data = yaml.safe_load(types.declaration_text("records"))
     data["name"] = "linked-records"

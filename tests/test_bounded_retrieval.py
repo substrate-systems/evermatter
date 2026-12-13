@@ -13,8 +13,8 @@ from typing import Any
 
 import pytest
 
-from exomem import bm25, embedding_index, freshness, lexstore, readiness, semantic_index
-from exomem import find as find_module
+from evermatter import bm25, embedding_index, freshness, lexstore, readiness, semantic_index
+from evermatter import find as find_module
 
 pytestmark = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="this SQLite build lacks FTS5"
@@ -170,7 +170,7 @@ def test_warm_hybrid_unit_recall_never_builds_all_parent_records(
         )
     _seed_live_freshness(tmp_path, pages)
     lexstore.ensure_fresh(tmp_path)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(readiness, "should_defer", lambda lane: lane == "embeddings")
 
     def forbidden(*_args: Any, **_kwargs: Any) -> Any:

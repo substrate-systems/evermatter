@@ -14,9 +14,9 @@ from pathlib import Path
 import pytest
 from record_fixtures import ledger_item, setup_ledger_collection
 
-from exomem import access, record_governance, records
-from exomem.governance import lifecycle
-from exomem.governance import policy as policy_module
+from evermatter import access, record_governance, records
+from evermatter.governance import lifecycle
+from evermatter.governance import policy as policy_module
 
 COLLECTION = "Knowledge Base/Records/Publications/_collection.md"
 
@@ -116,7 +116,7 @@ def _age(vault: Path) -> None:
 
 def _no_graph_rebuild(monkeypatch: pytest.MonkeyPatch) -> None:
     """The derived-graph rebuild sometimes runs on the calling thread and re-reads items."""
-    from exomem import graph_sync
+    from evermatter import graph_sync
 
     monkeypatch.setattr(graph_sync, "start_registered", lambda *a, **k: None)
     monkeypatch.setattr(graph_sync, "join_registered_if_settled", lambda *a, **k: True)
@@ -124,7 +124,7 @@ def _no_graph_rebuild(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def item_reads(monkeypatch: pytest.MonkeyPatch) -> _Counts:
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     _no_graph_rebuild(monkeypatch)
 
@@ -152,7 +152,7 @@ def item_reads(monkeypatch: pytest.MonkeyPatch) -> _Counts:
 
 
 def _warm_then_count(tmp_path: Path, seen, size: int, operation) -> tuple[int, int]:
-    from exomem import record_item_cache
+    from evermatter import record_item_cache
 
     record_item_cache.clear()
     vault = tmp_path / f"reads-{size}"
@@ -169,7 +169,7 @@ def _warm_then_count(tmp_path: Path, seen, size: int, operation) -> tuple[int, i
 def test_repeat_append_does_not_reread_unchanged_items(
     tmp_path: Path, item_reads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import record_item_cache
+    from evermatter import record_item_cache
 
     monkeypatch.setattr(record_item_cache, "RACY_WINDOW_NS", 0)
     op = lambda vault: records.append_record(  # noqa: E731
@@ -183,7 +183,7 @@ def test_repeat_append_does_not_reread_unchanged_items(
 def test_repeat_inspect_does_not_reread_unchanged_items(
     tmp_path: Path, item_reads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import record_item_cache
+    from evermatter import record_item_cache
 
     monkeypatch.setattr(record_item_cache, "RACY_WINDOW_NS", 0)
     op = lambda vault: record_governance.inspect_collection(vault, COLLECTION)  # noqa: E731
@@ -196,8 +196,8 @@ def test_repeat_inspect_does_not_reread_unchanged_items(
 
 
 def _container_hash(vault: Path) -> str:
-    from exomem import record_formats
-    from exomem import structured_collections as collections
+    from evermatter import record_formats
+    from evermatter import structured_collections as collections
 
     manifest = collections.load_manifest(vault, vault / COLLECTION)
     return record_formats.load_adapter(vault, manifest).read().snapshot
@@ -215,7 +215,7 @@ def test_same_size_edit_with_restored_mtime_changes_the_container_hash(
     import os
     import sys
 
-    from exomem import record_item_cache
+    from evermatter import record_item_cache
 
     if sys.platform == "win32":
         pytest.skip("stat generations are not trusted on this platform")
@@ -239,8 +239,8 @@ def test_same_size_edit_with_restored_mtime_changes_the_container_hash(
 def test_out_of_band_edit_makes_a_guarded_append_stale(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import record_item_cache
-    from exomem.structured_collections import CollectionError
+    from evermatter import record_item_cache
+    from evermatter.structured_collections import CollectionError
 
     monkeypatch.setattr(record_item_cache, "RACY_WINDOW_NS", 0)
     record_item_cache.clear()
@@ -269,7 +269,7 @@ def _stat_calls_for_append(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size
     import os
     import threading as _threading
 
-    from exomem import record_item_cache
+    from evermatter import record_item_cache
 
     _no_graph_rebuild(monkeypatch)
     monkeypatch.setattr(record_item_cache, "RACY_WINDOW_NS", 0)
@@ -318,7 +318,7 @@ def test_append_parses_the_manifest_yaml_a_bounded_number_of_times(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One append re-resolves its manifest many times; identical bytes parse once."""
-    from exomem import structured_collections as collections
+    from evermatter import structured_collections as collections
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -340,7 +340,7 @@ def test_inspect_snapshots_the_collection_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The guard refresh a client pays between appends reads the collection one time."""
-    from exomem import record_formats
+    from evermatter import record_formats
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -362,8 +362,8 @@ def test_inspect_snapshots_the_collection_once(
 
 
 def _refused_item_census(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from exomem import record_formats
-    from exomem import structured_collections as collections
+    from evermatter import record_formats
+    from evermatter import structured_collections as collections
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -381,7 +381,7 @@ def _refused_item_census(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def _visibility_error(vault: Path, manifest, census) -> str:
-    from exomem.structured_collections import CollectionError
+    from evermatter.structured_collections import CollectionError
 
     with pytest.raises(CollectionError) as error:
         record_governance.require_mutation_visibility(vault, manifest, census=census)
@@ -405,7 +405,7 @@ def test_empty_census_is_not_proof_of_visibility(
 def test_census_of_another_directory_is_not_proof_of_visibility(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     vault, manifest, _census = _refused_item_census(tmp_path, monkeypatch)
     elsewhere = vault / "Knowledge Base/Elsewhere"
@@ -421,7 +421,7 @@ def test_own_census_still_sees_a_refused_item_without_a_fresh_scan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The snapshot's own census keeps the fast path: it refuses, and does not rescan the tree."""
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     vault, manifest, census = _refused_item_census(tmp_path, monkeypatch)
     captures = 0
@@ -442,9 +442,9 @@ def test_own_census_still_sees_a_refused_item_without_a_fresh_scan(
 def test_own_census_skips_the_fresh_scan_when_nothing_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import record_formats
-    from exomem import structured_collections as collections
-    from exomem import vault as vault_module
+    from evermatter import record_formats
+    from evermatter import structured_collections as collections
+    from evermatter import vault as vault_module
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -475,8 +475,8 @@ def test_untrusted_platform_reads_by_content(
     """Where ctime does not move on a write, nothing is cached and a same-size edit is seen."""
     import os
 
-    from exomem import record_item_cache
-    from exomem import vault as vault_module
+    from evermatter import record_item_cache
+    from evermatter import vault as vault_module
 
     monkeypatch.setattr(vault_module, "STAT_GENERATION_TRUSTED", False)
     monkeypatch.setattr(record_item_cache, "RACY_WINDOW_NS", 0)
@@ -507,7 +507,7 @@ def test_untrusted_platform_reads_by_content(
 
 
 def test_parsed_frontmatter_memo_is_read_only() -> None:
-    from exomem import record_item_cache
+    from evermatter import record_item_cache
 
     record_item_cache.clear()
     frontmatter, _body, _marker = record_item_cache.parsed_frontmatter(

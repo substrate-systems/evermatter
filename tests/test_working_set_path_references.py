@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 from test_working_set_index import _seed_structure
 
-from exomem import commands, lexstore, working_set_index, working_set_runtime
+from evermatter import commands, lexstore, working_set_index, working_set_runtime
 
 MARIT = "Knowledge Base/Entities/People/Marit Solheim.md"
 PROJECT_PAGES = {

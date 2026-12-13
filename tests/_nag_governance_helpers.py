@@ -15,8 +15,8 @@ from __future__ import annotations
 import datetime as dt
 from pathlib import Path
 
-from exomem import corpus_aware
-from exomem import find as find_module
+from evermatter import corpus_aware
+from evermatter import find as find_module
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
 SCRATCH = "Knowledge Base/Notes/Research/Infrastructure/nag-scratch.md"

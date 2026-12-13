@@ -28,20 +28,20 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import attention as attention_module
-from exomem import audit as audit_module
-from exomem import commands as commands_module
-from exomem import context_pack as context_pack_module
-from exomem import contradiction_stance as stance_module
-from exomem import corpus_aware as corpus_aware_module
-from exomem import embeddings as embeddings_module
-from exomem import epistemic_graph as epistemic_graph_module
-from exomem import find as find_module
-from exomem import recall_policy
-from exomem import review_state as review_state_module
-from exomem.audit import AuditFinding
-from exomem.find import Hit
-from exomem.vault import content_hash
+from evermatter import attention as attention_module
+from evermatter import audit as audit_module
+from evermatter import commands as commands_module
+from evermatter import context_pack as context_pack_module
+from evermatter import contradiction_stance as stance_module
+from evermatter import corpus_aware as corpus_aware_module
+from evermatter import embeddings as embeddings_module
+from evermatter import epistemic_graph as epistemic_graph_module
+from evermatter import find as find_module
+from evermatter import recall_policy
+from evermatter import review_state as review_state_module
+from evermatter.audit import AuditFinding
+from evermatter.find import Hit
+from evermatter.vault import content_hash
 
 _TODAY = dt.date(2026, 6, 27)
 _BODY = "Zylo narwhal quokka substrate measure-not-judge authored contradiction body."
@@ -100,9 +100,9 @@ def _install_vectors(
     ceiling: float = 0.95,
 ) -> None:
     """Patch `all_vectors` so each already-seeded key pair has exactly `cos`."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_CONTRADICTION_FLOOR", str(floor))
-    monkeypatch.setenv("EXOMEM_DUP_THRESHOLD", str(ceiling))
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_FLOOR", str(floor))
+    monkeypatch.setenv("EVERMATTER_DUP_THRESHOLD", str(ceiling))
     dim = 2 * len(pairs)
     vecs: dict[str, np.ndarray] = {}
     order: list[str] = []
@@ -448,9 +448,9 @@ def test_asserted_entries_survive_an_inverted_band(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An inverted band disables the proximity sweep; an authored edge needs no band."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_CONTRADICTION_FLOOR", "0.99")
-    monkeypatch.setenv("EXOMEM_DUP_THRESHOLD", "0.5")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_FLOOR", "0.99")
+    monkeypatch.setenv("EVERMATTER_DUP_THRESHOLD", "0.5")
     b = _seed(vault, "Notes/Insights/ib-b.md")
     a = _seed(vault, "Notes/Insights/ib-a.md", relations=[f"contradicts {_link(b)}"])
     _build_graph(vault)
@@ -480,7 +480,7 @@ def test_an_ineligible_endpoint_is_not_surfaced(vault: Path) -> None:
 
 
 def test_asserted_entries_are_not_capped(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_CONTRADICTION_TOP_N", "1")
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_TOP_N", "1")
     keys = []
     for index in range(3):
         other = _seed(vault, f"Notes/Insights/cap-b{index}.md")
@@ -596,7 +596,7 @@ def test_competing_response_reports_the_item_identity_not_the_pair(rivals) -> No
     assert result["ref"] == ref
     assert result["fingerprint"] == item.fingerprint
     assert result["pairs"][0]["fingerprint"] != item.fingerprint
-    assert result["pairs"][0]["ref"].startswith("exomem://review/")
+    assert result["pairs"][0]["ref"].startswith("evermatter://review/")
 
 
 def test_competing_stance_is_recorded_on_the_pair_identity(rivals) -> None:
@@ -909,9 +909,9 @@ def _dups(vault: Path, self_key: str, other_key: str, cosine: float) -> list:
 
 @pytest.fixture
 def write_time(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_CONTRADICTION_FLOOR", "0.5")
-    monkeypatch.setenv("EXOMEM_DUP_THRESHOLD", "0.95")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_FLOOR", "0.5")
+    monkeypatch.setenv("EVERMATTER_DUP_THRESHOLD", "0.95")
     return vault
 
 
@@ -1043,9 +1043,9 @@ def test_pack_proximity_pairs_are_labelled_and_follow_asserted(
     c = _seed(vault, "Notes/Insights/pp-c.md")
     d = _seed(vault, "Notes/Insights/pp-d.md")
     _build_graph(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_CONTRADICTION_FLOOR", "0.5")
-    monkeypatch.setenv("EXOMEM_DUP_THRESHOLD", "0.95")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_FLOOR", "0.5")
+    monkeypatch.setenv("EVERMATTER_DUP_THRESHOLD", "0.95")
 
     cosines = {frozenset((c, d)): 0.85, frozenset((a, b)): 0.9}
 

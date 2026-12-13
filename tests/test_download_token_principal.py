@@ -18,10 +18,10 @@ import pytest
 from starlette.requests import Request
 from starlette.testclient import TestClient
 
-from exomem import commands, server, server_transfer, upload_tokens
-from exomem import vault as vault_module
-from exomem.governance import egress, membership, policy, scrubber
-from exomem.governance import principal as principal_module
+from evermatter import commands, server, server_transfer, upload_tokens
+from evermatter import vault as vault_module
+from evermatter.governance import egress, membership, policy, scrubber
+from evermatter.governance import principal as principal_module
 
 SECRET = "synthetic-upload-secret-0123456789abcdef"
 PRIVATE_SIGNING_ROOT = "synthetic-private-signing-root-0123456789abcdef"
@@ -49,10 +49,10 @@ def _clear_governance_caches():
 @pytest.fixture(autouse=True)
 def _transfer_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", SECRET)
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", PRIVATE_SIGNING_ROOT)
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://memory.example")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", SECRET)
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", PRIVATE_SIGNING_ROOT)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://memory.example")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
 
 def _reset_caches() -> None:
@@ -225,7 +225,7 @@ def test_marked_raw_orphan_is_downloadable_only_by_the_owner_without_policy(vaul
 
 def test_raw_preservation_release_revocation_and_held_download(vault: Path, monkeypatch) -> None:
     """Release covers one live recipient and the exact bytes sent, never a swapped snapshot."""
-    from exomem.writer_lease import invoke_command
+    from evermatter.writer_lease import invoke_command
 
     govern = next(command for command in commands.PRODUCT_COMMANDS if command.name == "govern_memory")
 
@@ -267,7 +267,7 @@ def test_raw_preservation_release_revocation_and_held_download(vault: Path, monk
 
     from dataclasses import replace
 
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     read = reserved_paths.read_generic_bytes
 
@@ -288,9 +288,9 @@ def test_non_private_signer_keeps_legacy_transfer_for_the_owner(vault, monkeypat
     """Static-bearer deployments serve the owner's protected original through the
     owner-audience capability, and cannot forge a full principal."""
     if signing_root is None:
-        monkeypatch.delenv("EXOMEM_JWT_SIGNING_KEY")
+        monkeypatch.delenv("EVERMATTER_JWT_SIGNING_KEY")
     else:
-        monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", signing_root)
+        monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", signing_root)
     local = principal_module.owner_principal(surface="library")
     with principal_module.request_scope(local):
         saved = commands.op_preserve_evidence(
@@ -316,10 +316,10 @@ def test_raw_transfer_rechecks_verified_session_purpose_and_closure(vault: Path,
 
     from test_authorization_session_lifecycle import NOW, _custody, _file_connection
 
-    from exomem.governance import authorization_session_authority as authority
-    from exomem.governance import authorization_session_lifecycle as lifecycle
-    from exomem.governance import raw_protection
-    from exomem.writer_lease import invoke_command
+    from evermatter.governance import authorization_session_authority as authority
+    from evermatter.governance import authorization_session_lifecycle as lifecycle
+    from evermatter.governance import raw_protection
+    from evermatter.writer_lease import invoke_command
 
     database = tmp_path / "sessions.sqlite"
     connection, migration = _file_connection(database)
@@ -368,7 +368,7 @@ def test_raw_transfer_rechecks_verified_session_purpose_and_closure(vault: Path,
     assert released.content == (vault / saved["path"]).read_bytes()
     private = tmp_path / "private-copy"
     private.mkdir(mode=0o700)
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     copied = reserved_paths.copy_generic_file(vault, saved["path"], private / "original")
     read_bytes = Path.read_bytes
@@ -448,12 +448,12 @@ def test_cf_access_rest_round_trip_through_the_dispatcher(
     scrubber rewrites high-entropy runs in unlabelled fields. A bound token
     must survive it intact, or a non-owner receives a dead capability."""
     _withhold(vault, audience=CF_AUDIENCE)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "synthetic-rest-key-0123456789")
-    monkeypatch.setenv("EXOMEM_CF_ACCESS_TEAM_DOMAIN", "team.cloudflareaccess.example")
-    monkeypatch.setenv("EXOMEM_CF_ACCESS_AUD", "synthetic-aud")
-    monkeypatch.setattr("exomem.cf_access.make_jwks_client", lambda _team: object())
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "synthetic-rest-key-0123456789")
+    monkeypatch.setenv("EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "team.cloudflareaccess.example")
+    monkeypatch.setenv("EVERMATTER_CF_ACCESS_AUD", "synthetic-aud")
+    monkeypatch.setattr("evermatter.cf_access.make_jwks_client", lambda _team: object())
     monkeypatch.setattr(
-        "exomem.cf_access.verified_claims",
+        "evermatter.cf_access.verified_claims",
         lambda token, **_kw: {"iss": CF_ISSUER, "sub": CF_SUBJECT} if token == "cf-jwt" else None,
     )
     client = _client()
@@ -678,7 +678,7 @@ def test_non_ascii_bearer_resolves_to_no_principal(header: bytes) -> None:
 
 @pytest.mark.parametrize("header", NON_ASCII_BEARERS, ids=NON_ASCII_IDS)
 def test_non_ascii_bearer_is_refused_on_rest(vault: Path, monkeypatch: pytest.MonkeyPatch, header: bytes) -> None:
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "synthetic-rest-key-0123456789")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "synthetic-rest-key-0123456789")
     client = _unraising_client()
 
     response = client.post(
@@ -700,12 +700,12 @@ NON_UTF8_BYTES = b"AB\xfeCD"
 
 
 def _cf_rest_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "synthetic-rest-key-0123456789")
-    monkeypatch.setenv("EXOMEM_CF_ACCESS_TEAM_DOMAIN", "team.cloudflareaccess.example")
-    monkeypatch.setenv("EXOMEM_CF_ACCESS_AUD", "synthetic-aud")
-    monkeypatch.setattr("exomem.cf_access.make_jwks_client", lambda _team: object())
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "synthetic-rest-key-0123456789")
+    monkeypatch.setenv("EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "team.cloudflareaccess.example")
+    monkeypatch.setenv("EVERMATTER_CF_ACCESS_AUD", "synthetic-aud")
+    monkeypatch.setattr("evermatter.cf_access.make_jwks_client", lambda _team: object())
     monkeypatch.setattr(
-        "exomem.cf_access.verified_claims",
+        "evermatter.cf_access.verified_claims",
         lambda token, **_kw: {"iss": CF_ISSUER, "sub": CF_SUBJECT} if token == "cf-jwt" else None,
     )
     return _client()
@@ -796,7 +796,7 @@ def test_exact_unit_read_refuses_withheld_undecodable_like_missing(vault: Path) 
 
 @pytest.mark.parametrize("helper", ["get_page", "get_frontmatter"])
 def test_page_helpers_refuse_withheld_undecodable_like_missing(vault: Path, helper: str) -> None:
-    from exomem import get_frontmatter, get_page
+    from evermatter import get_frontmatter, get_page
 
     _withhold(vault, audience=CF_AUDIENCE)
     call = {

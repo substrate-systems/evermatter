@@ -15,13 +15,13 @@ from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path,
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
-from exomem import request_budget
-from exomem.collection_store import connection, governance, reader_gate
-from exomem.collection_store.preview import preview_store
-from exomem.governance import authorization_session_authority
-from exomem.governance import store as authority_store
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import runtime, sqlite
+from evermatter import request_budget
+from evermatter.collection_store import connection, governance, reader_gate
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance import authorization_session_authority
+from evermatter.governance import store as authority_store
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import runtime, sqlite
 
 
 def test_query_reader_allows_private_temp_membership(store):
@@ -211,7 +211,7 @@ def test_timeout_observer_retains_setup_dependency_and_preserves_reader_cleanup(
     """Authorization setup expiry must identify its input without altering a query or its cleanup."""
     import gc
 
-    from exomem.query_engine import route
+    from evermatter.query_engine import route
 
     observe_query_timeouts = runpy.run_path(str(
         Path(__file__).parents[1] / "scripts" / "_recipient_query_observer.py"
@@ -289,7 +289,7 @@ def test_query_observer_retains_invalid_cursor_cause_without_its_value(store, tm
     """A copied-service cursor failure needs its native cause without logging the cursor or rows."""
     import gc
 
-    from exomem.query_engine import route
+    from evermatter.query_engine import route
 
     observe_query_timeouts = runpy.run_path(str(
         Path(__file__).parents[1] / "scripts" / "_recipient_query_observer.py"

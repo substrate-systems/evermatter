@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from exomem import vault_skills
+from evermatter import vault_skills
 
 SUMMARY_LIMIT = 200
 

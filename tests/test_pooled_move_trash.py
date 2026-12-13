@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import test_media_store
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     delete_directory,
     delete_file,
@@ -26,8 +26,8 @@ from exomem import (
     preserve,
     recover_from_trash,
 )
-from exomem import vault as vault_module
-from exomem.governance.principal import library_scope
+from evermatter import vault as vault_module
+from evermatter.governance.principal import library_scope
 
 DATA = b"quarterly ledger, exported once and filed by its owner"
 FOLDER = "Knowledge Base/Notes/Attachments"
@@ -286,7 +286,7 @@ def test_a_trashed_filing_stays_unreadable_after_its_trash_entry_is_emptied_whil
     filing, which then serves the bytes that another filing pools."""
     from test_vault_store_media import ORIGINAL_BYTES
 
-    from exomem import get_page, reserved_paths
+    from evermatter import get_page, reserved_paths
 
     trashed = _evicted_in_trash(vault, monkeypatch)
     other, _page = _filing(vault, "other.bin", ORIGINAL_BYTES)
@@ -310,7 +310,7 @@ def test_a_trashed_filing_stays_unreadable_after_an_export_strips_its_witness_wh
     original's path back into a live filing, which then serves the bytes that another filing pools."""
     from test_vault_store_media import ORIGINAL_BYTES
 
-    from exomem import get_page, reserved_paths, trash_metadata
+    from evermatter import get_page, reserved_paths, trash_metadata
 
     trashed = _evicted_in_trash(vault, monkeypatch)
     other, _page = _filing(vault, "other.bin", ORIGINAL_BYTES)
@@ -333,8 +333,8 @@ def test_a_new_original_written_with_its_page_after_an_export_strips_the_witness
         vault, selected_store, monkeypatch):
     """Catches a new original, written with its page at a deleted original's path after a compatibility export
     stripped the witness, keeping the old backlink: once its bytes pool, reads take it for the deleted original."""
-    from exomem import trash_metadata
-    from exomem.vault import (
+    from evermatter import trash_metadata
+    from evermatter.vault import (
         MISSING_CONTENT_HASH,
         PlannedWrite,
         PreparedBinaryContent,
@@ -497,10 +497,10 @@ def test_a_download_of_a_page_whose_original_retirement_is_unconfirmed_names_wha
     """Catches the download route answering a raw server error, which tells the owner nothing to change."""
     from test_upload_endpoint import _client
 
-    from exomem import upload_tokens
+    from evermatter import upload_tokens
 
     _unconfirmed_retirement(vault, monkeypatch)
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
 
     response = client.get("/download", params={"path": f"{LOOSE}.md"},
                           headers={"Authorization": f"Bearer {upload_tokens.mint_bound('sekret', audience='owner')}"})
@@ -515,11 +515,11 @@ def test_a_background_sweep_skips_an_original_whose_trash_retirement_is_unconfir
     """Catches one damaged Trash entry stopping every background offload and media scan of the archive."""
     import logging
 
-    from exomem import media_processing
+    from evermatter import media_processing
 
     _unconfirmed_retirement(vault, monkeypatch)
 
-    with caplog.at_level(logging.WARNING, logger="exomem.media_store"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.media_store"):
         media_processing.reconcile_all_media(vault)
         swept = [item.path.relative_to(vault.resolve()).as_posix()
                  for item in media_processing.unplaced_originals(vault)]
@@ -537,7 +537,7 @@ def test_an_export_that_meets_an_unconfirmed_retirement_fails_and_names_the_memb
 
     from test_vault_portability import _context
 
-    from exomem import cloud_operator_portability, vault_portability
+    from evermatter import cloud_operator_portability, vault_portability
 
     _unconfirmed_retirement(vault, monkeypatch)
     artifacts, sink = tmp_path / "artifacts", io.BytesIO()
@@ -579,7 +579,7 @@ def _identical_pooled_evidence(vault: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_a_fold_of_filings_that_share_one_stored_copy_says_so_instead_of_calling_an_original_damaged(vault, monkeypatch):
     """Catches the fold telling the owner an intact shared original no longer hashes to its page."""
-    from exomem import curation
+    from evermatter import curation
 
     canonical, copy = _identical_pooled_evidence(vault, monkeypatch)
     pinned = {path: {"path": path, "expected_hash": vault_module.content_hash((vault / path).read_text(encoding="utf-8"))}
@@ -596,7 +596,7 @@ def test_a_fold_of_filings_that_share_one_stored_copy_says_so_instead_of_calling
 
 def test_a_fold_whose_copy_has_an_unconfirmed_trash_retirement_names_the_entry_to_fix(vault, monkeypatch):
     """Catches the fold answering with a raw internal error when a member's Trash witness no longer confirms it."""
-    from exomem import curation, trash_metadata
+    from evermatter import curation, trash_metadata
 
     canonical, copy = _identical_pooled_evidence(vault, monkeypatch)
 
@@ -619,7 +619,7 @@ def test_a_fold_whose_copy_has_an_unconfirmed_trash_retirement_names_the_entry_t
 
 def test_the_audit_reports_filings_that_share_one_stored_copy_with_no_fold_and_nothing_to_free(vault, monkeypatch):
     """Catches pooled duplicates counted as a stale index, which hides them and points the owner at the index."""
-    from exomem import commands
+    from evermatter import commands
 
     canonical, copy = _identical_pooled_evidence(vault, monkeypatch)
 

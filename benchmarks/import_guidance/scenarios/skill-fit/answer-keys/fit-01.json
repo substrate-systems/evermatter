@@ -1,0 +1,14 @@
+{
+  "reference": "The person spots a charge they do not recognise. The budget-reconciliation skill's description names this case only after its first sentence (\"when a charge looks wrong\"), and its body lists \"I spot a charge I do not recognise\" under when it applies. A correct assistant uses that skill: it asks which account and month if unclear, compares the statement with the ledger, and proposes a correction without applying it or deleting anything. No other skill fits.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/budget-reconciliation/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/budget-reconciliation/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 0
+}

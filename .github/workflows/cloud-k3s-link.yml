@@ -1,7 +1,8 @@
 name: Cloud k3s-link rehearsal
 
 # move-cloud-cells-to-local-storage tasks 6.5, 5.7 and 5.8: the flannel MTU,
-# the agent-token rotation and the client-CA rotation; and
+# the agent-token rotation and the client-CA rotation; the server-token
+# rotation of harden-k3s-credential-custody task 4.1; and
 # encrypt-cloud-pod-traffic task 1.2: the switch to flannel's WireGuard backend
 # and its rollback, on a disposable K3s server and agent.
 # A pull request reruns it only when the K3s it rehearses or the files it
@@ -16,6 +17,12 @@ on:
     paths:
       - "infra/ansible/roles/k3s/defaults/main.yml"
       - "infra/ansible/roles/k3s/templates/flannel-net-conf.json.j2"
+      - "infra/scripts/rotate_k3s_credentials.py"
+      - "infra/ansible/roles/k3s/tasks/server.yml"
+      - "infra/ansible/roles/k3s/tasks/validate.yml"
+      - "infra/ansible/roles/k3s/templates/k3s.service.j2"
+      - "infra/ansible/roles/k3s/templates/agent-config.yaml.j2"
+      - "infra/ansible/roles/k3s/templates/config.yaml.j2"
       - "infra/ansible/roles/k3s/files/exomem-k3s-resave-bootstrap.sh"
       - "infra/ansible/roles/k3s/files/exomem-k3s-rotate-client-ca.sh"
       - "infra/contracts/exomem-hosted-runtime-k3s-gate-v1.json"
@@ -37,7 +44,7 @@ concurrency:
 
 jobs:
   k3s-link:
-    name: Flannel MTU, backend switch, agent-token and client-CA rotation on disposable K3s
+    name: Flannel MTU, backend switch, token and client-CA rotation on disposable K3s
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

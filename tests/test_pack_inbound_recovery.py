@@ -14,11 +14,11 @@ from pathlib import Path
 
 import pytest
 
-from exomem import context_pack, freshness, lexstore
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.find_types import Hit
-from exomem.list_inbound_links import list_inbound_links
+from evermatter import context_pack, freshness, lexstore
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.find_types import Hit
+from evermatter.list_inbound_links import list_inbound_links
 
 ANCHOR = "Knowledge Base/Notes/anchor.md"
 OUTLINKED = "Knowledge Base/Notes/outlinked.md"
@@ -204,7 +204,7 @@ def test_a_pack_miss_starts_one_background_build_that_publishes_without_a_reconc
 ) -> None:
     """The reconcile pass is minutes away: a demanded miss must not wait for it.
     A second miss, or that pass itself, must not start a second build of the vault."""
-    monkeypatch.delenv("EXOMEM_DISABLE_RESOLVER_WARM")
+    monkeypatch.delenv("EVERMATTER_DISABLE_RESOLVER_WARM")
     real_build = vault_module._build_inbound_index
     started, release = threading.Event(), threading.Event()
     builders: list[str] = []
@@ -235,7 +235,7 @@ def test_a_pack_that_misses_only_while_a_patch_is_pending_does_not_start_a_rebui
     """Each write leaves a short window before its patch runs. A whole-vault rebuild per
     pack in that window would cost more than the patch that closes it."""
     assert vault_module.prime_inbound_index(served, eager=True)
-    monkeypatch.delenv("EXOMEM_DISABLE_RESOLVER_WARM")
+    monkeypatch.delenv("EVERMATTER_DISABLE_RESOLVER_WARM")
     real_build = vault_module._build_inbound_index
     builds: list[int] = []
 
@@ -281,7 +281,7 @@ def test_cold_resolver_pack_is_marked_incomplete_and_never_builds_it(
 def test_the_background_owner_rebuilds_the_resolver_a_pack_found_missing(
     served: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_RESOLVER_WARM")
+    monkeypatch.delenv("EVERMATTER_DISABLE_RESOLVER_WARM")
     find_module.evict_resolver_caches(served)
     paths, incomplete = _pack_gaps(served)
     assert paths == []

@@ -13,14 +13,14 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 
-from exomem import server_auth
-from exomem.auth_sessions import (
+from evermatter import server_auth
+from evermatter.auth_sessions import (
     ACCESS_TOKEN_TTL_SECONDS,
     SessionAuthority,
     SessionIdentity,
     SessionStoreUnavailable,
 )
-from exomem.runtime_readiness import build_runtime_readiness
+from evermatter.runtime_readiness import build_runtime_readiness
 
 
 class AtomicStore:
@@ -79,7 +79,7 @@ def _stale_authority(
     allowed_github_user_id: int | None = None,
     store: AtomicStore | None = None,
 ) -> tuple[SessionAuthority, AtomicStore, Any, Any]:
-    from exomem.session_validation_cache import (
+    from evermatter.session_validation_cache import (
         SessionStoreTelemetry,
         SessionValidationCache,
     )
@@ -124,8 +124,8 @@ async def _issue_offline(authority: SessionAuthority) -> tuple[str, Any, str]:
 async def test_hosted_validation_cache_contention_does_not_delay_exact_receipt(tmp_path, monkeypatch):
     from dataclasses import replace
 
-    from exomem import write_intake_access
-    from exomem.governance.principal import (
+    from evermatter import write_intake_access
+    from evermatter.governance.principal import (
         ClientBinding,
         OriginSessionBinding,
         local_owner_principal,
@@ -179,7 +179,7 @@ async def _exact_payload():
 
 @pytest.mark.anyio
 async def test_delayed_authoritative_success_cannot_reseed_a_replaced_generation(tmp_path, monkeypatch):
-    from exomem.auth_sessions import _validation_cache_io
+    from evermatter.auth_sessions import _validation_cache_io
 
     authority, _, cache, _ = _stale_authority(tmp_path, now=[1000.0])
     bearer, record = await _issue(authority)
@@ -214,7 +214,7 @@ async def test_store_outage_serves_recent_validation_and_marks_degraded(
     assert await authority.validate(bearer) == issued
 
     store.fail_get = True
-    with caplog.at_level(logging.WARNING, logger="exomem.auth_sessions"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.auth_sessions"):
         assert await authority.validate(bearer) == issued
 
     assert telemetry.snapshot() == {"state": "degraded", "stale_served_count": 1}
@@ -484,13 +484,13 @@ def test_server_auth_wires_replica_local_cache_and_grace(
 ) -> None:
     state_dir = tmp_path / "state"
     values = {
-        "EXOMEM_JWT_SIGNING_KEY": "stable-signing-root",
-        "EXOMEM_OAUTH_STORAGE_URL": "https://coordinator.example",
-        "EXOMEM_OAUTH_STORAGE_NAMESPACE": "personal-main",
-        "EXOMEM_OAUTH_STORAGE_TOKEN": "coordinator-secret",
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(state_dir),
-        "EXOMEM_WRITER_LEASE_REPLICA_ID": "laptop",
-        "EXOMEM_SESSION_STALE_GRACE_SECONDS": "123",
+        "EVERMATTER_JWT_SIGNING_KEY": "stable-signing-root",
+        "EVERMATTER_OAUTH_STORAGE_URL": "https://coordinator.example",
+        "EVERMATTER_OAUTH_STORAGE_NAMESPACE": "personal-main",
+        "EVERMATTER_OAUTH_STORAGE_TOKEN": "coordinator-secret",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(state_dir),
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID": "laptop",
+        "EVERMATTER_SESSION_STALE_GRACE_SECONDS": "123",
     }
     for key, value in values.items():
         monkeypatch.setenv(key, value)
@@ -515,12 +515,12 @@ def test_server_auth_uses_exact_fastmcp_storage_key_and_zero_grace_omits_cache(
             captured.update(path=path, encryption_key=encryption_key)
 
     values = {
-        "EXOMEM_JWT_SIGNING_KEY": "stable-signing-root",
-        "EXOMEM_OAUTH_STORAGE_URL": "https://coordinator.example",
-        "EXOMEM_OAUTH_STORAGE_NAMESPACE": "personal-main",
-        "EXOMEM_OAUTH_STORAGE_TOKEN": "coordinator-secret",
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path),
-        "EXOMEM_WRITER_LEASE_REPLICA_ID": "laptop",
+        "EVERMATTER_JWT_SIGNING_KEY": "stable-signing-root",
+        "EVERMATTER_OAUTH_STORAGE_URL": "https://coordinator.example",
+        "EVERMATTER_OAUTH_STORAGE_NAMESPACE": "personal-main",
+        "EVERMATTER_OAUTH_STORAGE_TOKEN": "coordinator-secret",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path),
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID": "laptop",
     }
     for key, value in values.items():
         monkeypatch.setenv(key, value)
@@ -533,7 +533,7 @@ def test_server_auth_uses_exact_fastmcp_storage_key_and_zero_grace_omits_cache(
     assert enabled._validation_cache is not None
 
     captured.clear()
-    monkeypatch.setenv("EXOMEM_SESSION_STALE_GRACE_SECONDS", "0")
+    monkeypatch.setenv("EVERMATTER_SESSION_STALE_GRACE_SECONDS", "0")
     disabled = server_auth.build_session_authority(base_url="https://memory.example")
     assert disabled._validation_cache is None
     assert disabled._stale_grace_seconds == 0
@@ -564,10 +564,10 @@ def test_server_auth_binds_the_allowed_account_into_session_validation(
     from fastmcp import settings
 
     monkeypatch.setattr(settings, "home", tmp_path)
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "stable-signing-root")
-    monkeypatch.delenv("EXOMEM_OAUTH_STORAGE_URL", raising=False)
-    monkeypatch.delenv("EXOMEM_WRITER_LEASE_URL", raising=False)
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "stable-signing-root")
+    monkeypatch.delenv("EVERMATTER_OAUTH_STORAGE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_URL", raising=False)
     for raw, expected in (("123456", 123456), (" 123456 ", 123456), ("", None), ("x", None)):
-        monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", raw)
+        monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", raw)
         authority = server_auth.build_session_authority(base_url="https://memory.example")
         assert authority.allowed_github_user_id == expected

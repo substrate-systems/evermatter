@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     file_watcher,
     index_sync,
@@ -16,7 +16,7 @@ from exomem import (
     semantic_language_registry,
     semantic_writes,
 )
-from exomem import (
+from evermatter import (
     audit as audit_module,
 )
 
@@ -386,7 +386,7 @@ def test_watcher_reports_posthoc_after_one_index_fanout_and_preserves_bytes(
     monkeypatch.setattr(index_sync, "upsert_after_write", upsert)
     watcher = file_watcher.FileWatcher(tmp_path)
 
-    with caplog.at_level("WARNING", logger="exomem.file_watcher"):
+    with caplog.at_level("WARNING", logger="evermatter.file_watcher"):
         watcher._record(page, deleted=False)
         watcher._flush()
 

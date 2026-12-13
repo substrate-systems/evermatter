@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import semantic_writes
+from evermatter import semantic_writes
 
 
 def _page(page_id: str, *, title: str, relations: str = "") -> str:

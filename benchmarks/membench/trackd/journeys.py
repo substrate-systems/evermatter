@@ -31,7 +31,7 @@ vault first (2026-07-31, this worktree, lexical env below):
 Product-contract notes encoded in the journey bodies:
 
 - The FIRST compiled note in a fresh vault commits under the automatic
-  bootstrap relation disposition (src/exomem/semantic_contract.py lines
+  bootstrap relation disposition (src/evermatter/semantic_contract.py lines
   2618-2633); replacements qualify via the auto-written ``supersedes``
   frontmatter relation (vocabulary/packs/core/relations.yaml: supersedes origins include
   frontmatter), so J1/J2 never need the validate-then-commit dance.
@@ -82,13 +82,13 @@ def _write_clock_hook(workdir: Path, instant: dt.datetime) -> Path:
         "import importlib.abc as _abc\n"
         "import importlib.machinery as _machinery\n"
         "import os as _os\n"
-        "_raw_instant = _os.environ.get('EXOMEM_TRACKD_INSTANT')\n"
+        "_raw_instant = _os.environ.get('EVERMATTER_TRACKD_INSTANT')\n"
         "if not _raw_instant:\n"
-        "    raise SystemExit('EXOMEM_TRACKD_INSTANT is required by Track D clock hook')\n"
+        "    raise SystemExit('EVERMATTER_TRACKD_INSTANT is required by Track D clock hook')\n"
         "try:\n"
         "    _instant = _dt.datetime.fromisoformat(_raw_instant)\n"
         "except ValueError as _error:\n"
-        "    raise SystemExit('EXOMEM_TRACKD_INSTANT is invalid for Track D clock hook') from _error\n"
+        "    raise SystemExit('EVERMATTER_TRACKD_INSTANT is invalid for Track D clock hook') from _error\n"
         "if _instant.tzinfo is None:\n"
         "    _instant = _instant.replace(tzinfo=_dt.UTC)\n"
         "_instant = _instant.astimezone().replace(microsecond=0)\n"
@@ -103,7 +103,7 @@ def _write_clock_hook(workdir: Path, instant: dt.datetime) -> Path:
         "        module.now = lambda: _instant\n"
         "class _TemporalFinder(_abc.MetaPathFinder):\n"
         "    def find_spec(self, fullname, path=None, target=None):\n"
-        "        if fullname != 'exomem.temporal':\n"
+        "        if fullname != 'evermatter.temporal':\n"
         "            return None\n"
         "        spec = _machinery.PathFinder.find_spec(fullname, path)\n"
         "        if spec is not None and spec.loader is not None:\n"
@@ -122,7 +122,7 @@ def journey_env(vault: Path, workdir: Path, instant: dt.datetime) -> dict[str, s
     Copies lexical_profile()'s settings (benchmarks/membench/adapters/
     exomem_local.py lines 43-62) and adds the vault/config/home isolation the
     product-flow harness uses (scripts/product_flow_benchmark.py lines
-    117-144). EXOMEM_VAULT_PATH is ALWAYS the benchmark temp vault.
+    117-144). EVERMATTER_VAULT_PATH is ALWAYS the benchmark temp vault.
     """
     from membench.adapters.exomem_local import lexical_profile
 
@@ -130,12 +130,12 @@ def journey_env(vault: Path, workdir: Path, instant: dt.datetime) -> dict[str, s
     env = {
         "PATH": "/usr/bin:/bin",
         "HOME": str(workdir),
-        "EXOMEM_VAULT_PATH": str(vault),
-        "EXOMEM_KB_DIRNAME": KB_DIRNAME,
-        "EXOMEM_CONFIG_PATH": str(workdir / "exomem-config.json"),
+        "EVERMATTER_VAULT_PATH": str(vault),
+        "EVERMATTER_KB_DIRNAME": KB_DIRNAME,
+        "EVERMATTER_CONFIG_PATH": str(workdir / "exomem-config.json"),
         "PYTHONPATH": os.pathsep.join((str(hook_dir), str(SRC_DIR))),
         "PYTHONUTF8": "1",
-        "EXOMEM_TRACKD_INSTANT": instant.isoformat(),
+        "EVERMATTER_TRACKD_INSTANT": instant.isoformat(),
         **lexical_profile().settings,
     }
     return apply_os_requirements(env, workdir)
@@ -223,7 +223,7 @@ def _json_payload(stdout: str) -> dict | None:
 
 
 class JourneyRunner:
-    """Drives ``python -m exomem ...`` subprocesses against one isolated vault."""
+    """Drives ``python -m evermatter ...`` subprocesses against one isolated vault."""
 
     def __init__(self, workdir: Path, *, instant: dt.datetime | None = None):
         self.workdir = Path(workdir)
@@ -239,7 +239,7 @@ class JourneyRunner:
             raise AssertionError("journey vault must never be a real client home")
 
     def run(self, *args: str) -> tuple[CommandRun, dict | None]:
-        argv = [sys.executable, "-m", "exomem", *args]
+        argv = [sys.executable, "-m", "evermatter", *args]
         t0 = time.perf_counter()
         proc = subprocess.run(
             argv,
@@ -897,13 +897,13 @@ def run_j3_weekly_review(workdir: Path, *, instant: dt.datetime | None = None) -
       ``remember`` rejects ``created``/``updated`` fields (UNKNOWN_PARAM) and
       ``edit_memory`` always re-bumps ``updated:`` to today. The journey
       therefore collapses the age edge with the product's documented gate-edge
-      knob ``EXOMEM_STALE_AGE_DAYS=0`` (recorded in the journey env), so the
+      knob ``EVERMATTER_STALE_AGE_DAYS=0`` (recorded in the journey env), so the
       stale queue measures the DORMANCY conjunct: an unlinked conclusion is
       flagged, well-linked decoys (>= 2 inbound wikilinks) are not.
     - The contradiction queue has TWO lanes and this profile exercises exactly
       one of them. The ASSERTED lane reads authored ``contradicts`` graph edges
       and is deterministic — it needs no embeddings, so the planted authored
-      pair surfaces under ``EXOMEM_DISABLE_EMBEDDINGS`` and IS scored. The
+      pair surfaces under ``EVERMATTER_DISABLE_EMBEDDINGS`` and IS scored. The
       PROXIMITY lane (the embedding-band sweep that finds UNSTATED tension) is
       still embeddings-gated, no-ops in this profile, and is declared an
       unsupported lane — never zero, and never folded into the asserted lane's
@@ -927,7 +927,7 @@ def run_j3_weekly_review(workdir: Path, *, instant: dt.datetime | None = None) -
     started = time.perf_counter()
     runner = JourneyRunner(workdir, instant=instant)
     # Declared product config: collapse the stale age edge (see docstring).
-    runner.env["EXOMEM_STALE_AGE_DAYS"] = "0"
+    runner.env["EVERMATTER_STALE_AGE_DAYS"] = "0"
     checks: list[JourneyCheck] = []
     planted: list[PlantedItem] = []
 

@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import pytest
 
-from exomem import record_formats, vault
-from exomem import structured_collections as collections
+from evermatter import record_formats, vault
+from evermatter import structured_collections as collections
 
 _SOURCE_TEMPLATE = (
     "---\n"

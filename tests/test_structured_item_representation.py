@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import record_formats
-from exomem import structured_collections as collections
+from evermatter import record_formats
+from evermatter import structured_collections as collections
 
 
 def _planning_manifest(*, recipes: str = "") -> str:

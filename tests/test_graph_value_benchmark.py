@@ -1079,7 +1079,7 @@ def test_index_command_keeps_frozen_launcher_prefix_and_builds_profile_indexes(
 def test_exomem_renderer_is_stable_under_public_fix_maintenance(
     tmp_path: Path,
 ) -> None:
-    from exomem.commands import op_maintain_memory
+    from evermatter.commands import op_maintain_memory
 
     corpus = bench.render_exomem(bench.load_manifest(), tmp_path / "exomem")
     before = bench.corpus_hash(corpus.root)
@@ -1449,7 +1449,7 @@ def test_full_media_probes_execute_public_process_search_and_read_paths() -> Non
         "media": media,
         "tolerances": {"score_absolute": 1e-9},
     }
-    from exomem import media_types
+    from evermatter import media_types
 
     modules = {
         name: {"available": True, "version": "fixture"}
@@ -2015,8 +2015,8 @@ def test_exomem_generated_registry_is_fully_classified(preferred: bool) -> None:
     manifest = bench.load_manifest()
     discovered = bench.exomem_registry_inventory()
     if preferred:
-        from exomem.command_surface import resolve_command
-        from exomem.commands import PRODUCT_COMMANDS
+        from evermatter.command_surface import resolve_command
+        from evermatter.commands import PRODUCT_COMMANDS
 
         discovered = {
             surface: [resolve_command(name, PRODUCT_COMMANDS).public_name for name in names]
@@ -2072,7 +2072,7 @@ def test_environment_fingerprint_records_pins_without_leaking_absolute_paths(
 
 
 def test_exomem_version_comes_from_the_source_runtime() -> None:
-    from exomem import __version__
+    from evermatter import __version__
 
     assert bench._exomem_version() == __version__
 
@@ -2214,7 +2214,7 @@ def test_fast_local_core_fixture_executes_every_required_lean_probe(tmp_path: Pa
 def test_lifecycle_rebuild_waits_for_registered_owner_without_hiding_failure(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, owner_result: str
 ) -> None:
-    from exomem import epistemic_graph, graph_sync
+    from evermatter import epistemic_graph, graph_sync
 
     busy = graph_sync.GraphRebuildInProgress()
     owner_error = (
@@ -2253,7 +2253,7 @@ def test_lifecycle_rebuild_waits_for_registered_owner_without_hiding_failure(
 def test_lifecycle_rebuild_preserves_non_owner_errors(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from exomem import epistemic_graph, graph_sync
+    from evermatter import epistemic_graph, graph_sync
 
     failure = RuntimeError("projection publication failed")
 
@@ -2273,7 +2273,7 @@ def test_lifecycle_rebuild_preserves_non_owner_errors(
 def test_lifecycle_rebuild_cannot_accept_old_outcome_under_new_owner(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from exomem import epistemic_graph, graph_sync
+    from evermatter import epistemic_graph, graph_sync
 
     busy = graph_sync.GraphRebuildInProgress()
 

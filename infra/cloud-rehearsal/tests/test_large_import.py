@@ -106,7 +106,7 @@ def test_notes_link_to_notes_and_attachments_that_exist(tmp_path):
     attachments = {e.path.rsplit("/", 1)[-1] for e in entries if e.path.startswith("attachments/")}
 
     texts = [(tmp_path / e.path).read_text() for e in entries if e.path.startswith("notes/area-")]
-    # A regex here reads only `note_text`'s own fixed `[[x]]` output; this environment cannot import exomem's parser.
+    # A regex here reads only `note_text`'s own fixed `[[x]]` output; this environment cannot import the product's parser.
     links = {target for text in texts for target in re.findall(r"(?<!!)\[\[([^\]|#]+)\]\]", text)}
     embeds = {target for text in texts for target in re.findall(r"!\[\[([^\]|#]+)\]\]", text)}
     assert links and links <= stems

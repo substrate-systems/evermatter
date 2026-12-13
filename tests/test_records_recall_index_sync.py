@@ -3,7 +3,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from exomem import deferred_index, index_sync, recall_policy, sidecar_store
+from evermatter import deferred_index, index_sync, recall_policy, sidecar_store
 
 
 def _records_manifest() -> str:
@@ -88,7 +88,7 @@ def test_recall_batch_never_reads_a_suppressed_record_body(
 def test_index_sync_routes_identity_and_semantic_paths_separately(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from exomem import embeddings, epistemic_graph, find, lexstore, memory_refs
+    from evermatter import embeddings, epistemic_graph, find, lexstore, memory_refs
 
     note = tmp_path / "Knowledge Base" / "Notes" / "note.md"
     manifest = tmp_path / "Knowledge Base" / "Records" / "Health" / "_collection.md"
@@ -215,7 +215,7 @@ def test_full_deferred_queue_purges_unsafe_legacy_identity(tmp_path: Path) -> No
 def test_index_sync_reports_a_failed_semantic_purge_for_reconcile(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from exomem import embeddings, epistemic_graph, find, lexstore, memory_refs
+    from evermatter import embeddings, epistemic_graph, find, lexstore, memory_refs
 
     page = tmp_path / "Knowledge Base" / "Notes" / "note.md"
     page.parent.mkdir(parents=True)
@@ -244,7 +244,7 @@ def test_index_sync_reports_a_failed_semantic_purge_for_reconcile(
 def test_delete_after_move_purges_claim_and_semantic_receipt_but_keeps_identity_cleanup(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from exomem import claims, embeddings, epistemic_graph, find, lexstore, memory_refs
+    from evermatter import claims, embeddings, epistemic_graph, find, lexstore, memory_refs
 
     old = tmp_path / "Knowledge Base" / "Notes" / "old.md"
     moved = tmp_path / "Knowledge Base" / "Notes" / "moved.md"

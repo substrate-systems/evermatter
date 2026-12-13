@@ -20,11 +20,11 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware.middleware import MiddlewareContext
 from mcp.types import CallToolRequest, CallToolRequestParams
 
-from exomem import capabilities, command_surface, writer_lease
-from exomem import server as server_module
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.governance import principal as principal_module
+from evermatter import capabilities, command_surface, writer_lease
+from evermatter import server as server_module
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.governance import principal as principal_module
 
 #: The wall-clock shape of every contention test in this file.
 #:
@@ -103,7 +103,7 @@ def test_reserved_path_preflight_precedes_retry_and_leaf_dispatch(
     kwargs: dict[str, object],
     code: str,
 ) -> None:
-    from exomem.commands import COMMANDS, PRODUCT_COMMANDS
+    from evermatter.commands import COMMANDS, PRODUCT_COMMANDS
 
     vault = tmp_path / "vault"
     (vault / "Knowledge Base").mkdir(parents=True)
@@ -144,7 +144,7 @@ def _write_editable_note(vault: Path, *, body: str = "Before") -> str:
 
 
 def test_edit_memory_validate_only_is_read_only() -> None:
-    from exomem.commands import invocation_is_read_only, product_commands_for
+    from evermatter.commands import invocation_is_read_only, product_commands_for
 
     command = next(
         item for item in product_commands_for("mcp") if item.name == "edit_memory"
@@ -156,7 +156,7 @@ def test_edit_memory_validate_only_is_read_only() -> None:
 
 
 def test_nested_edit_validate_only_is_read_only_only_for_supported_variants() -> None:
-    from exomem.commands import invocation_is_read_only, product_commands_for
+    from evermatter.commands import invocation_is_read_only, product_commands_for
 
     command = next(
         item for item in product_commands_for("mcp") if item.name == "edit_memory"
@@ -334,7 +334,7 @@ def test_invalid_batch_edit_fails_before_manager_or_mutation_boundary(
 
 
 def test_remember_validate_only_is_read_only() -> None:
-    from exomem.commands import invocation_is_read_only, product_commands_for
+    from evermatter.commands import invocation_is_read_only, product_commands_for
 
     command = next(
         item for item in product_commands_for("mcp") if item.name == "remember"
@@ -354,7 +354,7 @@ def test_remember_validate_only_is_read_only() -> None:
 
 
 def test_replace_memory_validate_only_is_read_only() -> None:
-    from exomem.commands import invocation_is_read_only, product_commands_for
+    from evermatter.commands import invocation_is_read_only, product_commands_for
 
     command = next(
         item for item in product_commands_for("mcp") if item.name == "replace_memory"
@@ -368,7 +368,7 @@ def test_replace_memory_validate_only_is_read_only() -> None:
 def test_replace_preview_is_advisory_and_bound_to_predecessor_without_writes(
     vault: Path,
 ) -> None:
-    from exomem.commands import op_replace_memory
+    from evermatter.commands import op_replace_memory
 
     old_path = _write_editable_note(vault)
     before = {
@@ -408,7 +408,7 @@ def test_replace_preview_is_advisory_and_bound_to_predecessor_without_writes(
 
 
 def test_replace_memory_prepares_and_decides_neighbour_experiment_domain(vault: Path) -> None:
-    from exomem.commands import op_replace_memory
+    from evermatter.commands import op_replace_memory
 
     old_path = _write_editable_note(vault)
     kwargs = {
@@ -461,7 +461,7 @@ def test_replace_memory_prepares_and_decides_neighbour_experiment_domain(vault: 
 def test_replace_commit_rejects_when_predecessor_changed_after_preview(
     vault: Path,
 ) -> None:
-    from exomem.commands import op_replace_memory
+    from evermatter.commands import op_replace_memory
 
     old_path = _write_editable_note(vault)
     kwargs = {
@@ -492,7 +492,7 @@ def test_replace_commit_rejects_when_predecessor_changed_after_preview(
 def test_replace_commit_accepts_the_bound_preview_after_fresh_revalidation(
     vault: Path,
 ) -> None:
-    from exomem.commands import op_replace_memory
+    from evermatter.commands import op_replace_memory
 
     old_path = _write_editable_note(vault)
     old = vault / old_path
@@ -525,8 +525,8 @@ def test_bound_replace_preview_bypasses_writer_authority_boundary_and_receipts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.commands import product_commands_for
-    from exomem.mutation_lock import VaultMutationCoordinator
+    from evermatter.commands import product_commands_for
+    from evermatter.mutation_lock import VaultMutationCoordinator
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -582,7 +582,7 @@ def test_bound_replace_preview_bypasses_writer_authority_boundary_and_receipts(
 
 @pytest.mark.parametrize("operation", ("create", "append"))
 def test_manage_memory_file_validate_only_is_read_only(operation: str) -> None:
-    from exomem.commands import invocation_is_read_only, product_commands_for
+    from evermatter.commands import invocation_is_read_only, product_commands_for
 
     command = next(
         item
@@ -599,7 +599,7 @@ def test_manage_memory_file_validate_only_is_read_only(operation: str) -> None:
 
 
 def test_validate_only_row_edit_previews_without_mutating(vault: Path) -> None:
-    from exomem.commands import op_edit_memory
+    from evermatter.commands import op_edit_memory
 
     path = _write_editable_note(vault, body="- Example [take: ]")
 
@@ -724,8 +724,8 @@ def test_real_edit_semantic_preflight_failure_releases_mutation_boundary(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import semantic_writes
-    from exomem.commands import product_commands_for
+    from evermatter import semantic_writes
+    from evermatter.commands import product_commands_for
 
     path = _write_editable_note(vault)
     command = next(
@@ -788,7 +788,7 @@ def test_real_edit_replays_after_terminal_acknowledgement_loss(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     path = _write_editable_note(vault)
     interrupt = True
@@ -927,7 +927,7 @@ def test_mcp_retry_scope_uses_stable_verified_principal_across_bearer_rotation(
 
 
 def test_mcp_explicit_metadata_key_survives_lost_response_and_preserves_mismatch(vault, source_schema, monkeypatch):
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     interrupt = True
 
@@ -975,8 +975,8 @@ def test_programmatic_mcp_context_has_no_explicit_metadata(monkeypatch):
 @pytest.mark.parametrize("explicit", [False, True])
 @pytest.mark.parametrize("standing_grant", [False, True])
 def test_identity_authority_precedes_saved_terminal_and_key_mismatch(vault, source_schema, monkeypatch, explicit, standing_grant):
-    from exomem.commands import product_commands_for
-    from exomem.governance import policy
+    from evermatter.commands import product_commands_for
+    from evermatter.governance import policy
 
     governance = policy.governance_root(vault)
     scope = governance / "scopes" / "capture.yaml"
@@ -1114,7 +1114,7 @@ def test_a_retry_keeps_the_replayed_field_that_the_reply_defines(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The episode resume reply lists its replayed leaves in `replayed`: the marker must not overwrite it."""
-    from exomem import episode_workflow
+    from evermatter import episode_workflow
 
     command = SimpleNamespace(
         name="maintain_memory",
@@ -1141,7 +1141,7 @@ def test_a_retry_keeps_the_replayed_field_that_the_reply_defines(
 
 
 def test_maintain_audit_is_read_only_for_common_invocation_boundary() -> None:
-    from exomem.commands import invocation_is_read_only, product_commands_for
+    from evermatter.commands import invocation_is_read_only, product_commands_for
 
     command = next(
         item for item in product_commands_for("mcp") if item.name == "maintain_memory"
@@ -1159,7 +1159,7 @@ def test_maintain_audit_is_read_only_for_common_invocation_boundary() -> None:
 
 
 def _remote_maintain(surface: str):
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     command = next(
         item for item in product_commands_for("mcp") if item.name == "maintain_memory"
@@ -1235,7 +1235,7 @@ def test_remote_export_apply_is_refused_before_manager_dispatch(
 
 
 def _legacy_alias(name: str):
-    from exomem.commands import COMMANDS
+    from evermatter.commands import COMMANDS
 
     return next(item for item in COMMANDS if item.name == name)
 
@@ -1314,7 +1314,7 @@ def test_remote_unknown_maintenance_selector_preserves_coverage_refusal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     command = next(
         item for item in product_commands_for("mcp") if item.name == "maintain_memory"
@@ -1345,7 +1345,7 @@ def test_mcp_write_maintenance_returns_terminal_operator_refusal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     command = next(
         item for item in product_commands_for("mcp") if item.name == "maintain_memory"
@@ -1398,7 +1398,7 @@ def test_remote_maintenance_reads_and_local_writes_reach_manager_dispatch(
 ) -> None:
     from contextlib import nullcontext
 
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     command = next(
         item for item in product_commands_for("mcp") if item.name == "maintain_memory"
@@ -1435,7 +1435,7 @@ def test_remote_maintenance_reads_and_local_writes_reach_manager_dispatch(
 
 
 def test_all_public_audit_routes_are_classified_read_only() -> None:
-    from exomem.commands import (
+    from evermatter.commands import (
         commands_for,
         invocation_is_read_only,
         product_commands_for,
@@ -1457,7 +1457,7 @@ def test_all_public_audit_routes_bypass_a_held_mutation_boundary(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.commands import commands_for, product_commands_for
+    from evermatter.commands import commands_for, product_commands_for
 
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=tmp_path / "state"),
@@ -1519,7 +1519,7 @@ def test_bound_mcp_tool_passes_retry_scope(monkeypatch) -> None:
         seen.update(command=cmd, injected=injected, kwargs=kwargs)
         return "ok"
 
-    monkeypatch.setattr("exomem.writer_lease.invoke_command", fake_invoke)
+    monkeypatch.setattr("evermatter.writer_lease.invoke_command", fake_invoke)
     assert bound(value=1) == "ok"
     assert seen["kwargs"] == {
         "value": 1,
@@ -1548,7 +1548,7 @@ def test_bound_mcp_tool_returns_public_operation_error_as_failure_content(
         },
     )
     monkeypatch.setattr(
-        "exomem.writer_lease.invoke_command",
+        "evermatter.writer_lease.invoke_command",
         lambda *args, **kwargs: (_ for _ in ()).throw(public_error),
     )
 
@@ -1564,7 +1564,7 @@ def test_bound_mcp_tool_returns_public_operation_error_as_failure_content(
 def test_bound_mcp_legacy_review_refusal_explains_confirmed_backfill(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.semantic_writes import SemanticWriteError
+    from evermatter.semantic_writes import SemanticWriteError
 
     def leaf(vault):  # noqa: ANN001, ARG001
         raise AssertionError("invoke seam should replace the leaf")
@@ -1576,7 +1576,7 @@ def test_bound_mcp_legacy_review_refusal_explains_confirmed_backfill(
         "lifecycle reviewed-none requires one unique stable page identity",
     )
     monkeypatch.setattr(
-        "exomem.writer_lease.invoke_command",
+        "evermatter.writer_lease.invoke_command",
         lambda *args, **kwargs: (_ for _ in ()).throw(refusal),
     )
 
@@ -1603,12 +1603,12 @@ def test_typed_mcp_remediations_name_tools_the_client_lists(
 ) -> None:
     from fastmcp import Client
 
-    from exomem.semantic_writes import SemanticWriteError
+    from evermatter.semantic_writes import SemanticWriteError
 
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
     server = server_module.build_server(require_auth=False)
 
     async def scenario(client):
@@ -1619,7 +1619,7 @@ def test_typed_mcp_remediations_name_tools_the_client_lists(
             raise_on_error=False,
         )
         monkeypatch.setattr(
-            "exomem.writer_lease.invoke_command",
+            "evermatter.writer_lease.invoke_command",
             lambda *args, **kwargs: (_ for _ in ()).throw(SemanticWriteError(
                 "RELATION_REVIEW_STABLE_ID_REQUIRED",
                 "lifecycle reviewed-none requires one unique stable page identity",
@@ -1663,9 +1663,9 @@ def test_an_entity_page_accepts_a_compact_observation_through_the_public_route(
     from fastmcp import Client
 
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
     entity = "Knowledge Base/Entities/Harbour Co-op.md"
     (vault / entity).parent.mkdir(parents=True, exist_ok=True)
     (vault / entity).write_text(
@@ -1704,7 +1704,7 @@ def test_bound_mcp_tool_does_not_flatten_unexpected_exception(
     command = SimpleNamespace(name="mutate", leaf=leaf, read_only=False, executor="cell")
     bound = command_surface.bind_vault(leaf, object(), command=command)
     monkeypatch.setattr(
-        "exomem.writer_lease.invoke_command",
+        "evermatter.writer_lease.invoke_command",
         lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("unexpected boom")),
     )
 
@@ -1716,7 +1716,7 @@ def test_bound_mcp_tool_keeps_lost_authority_a_native_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The error carries a public dict, yet it must not become a coded refusal."""
-    from exomem.governance.authorization_request import AuthorizationContextUnavailable
+    from evermatter.governance.authorization_request import AuthorizationContextUnavailable
 
     def leaf(vault):  # noqa: ANN001, ARG001
         raise AssertionError("invoke seam should replace the leaf")
@@ -1724,7 +1724,7 @@ def test_bound_mcp_tool_keeps_lost_authority_a_native_error(
     command = SimpleNamespace(name="mutate", leaf=leaf, read_only=False, executor="cell")
     bound = command_surface.bind_vault(leaf, object(), command=command)
     monkeypatch.setattr(
-        "exomem.writer_lease.invoke_command",
+        "evermatter.writer_lease.invoke_command",
         lambda *args, **kwargs: (_ for _ in ()).throw(AuthorizationContextUnavailable()),
     )
 
@@ -1767,7 +1767,7 @@ def test_fastmcp_busy_is_normal_tool_content_but_unexpected_fault_is_native(
             return {"available": True}
         raise failures.pop(0)
 
-    monkeypatch.setattr("exomem.writer_lease.invoke_command", fail_in_order)
+    monkeypatch.setattr("evermatter.writer_lease.invoke_command", fail_in_order)
 
     for _ in range(2):
         result = asyncio.run(mcp.call_tool("mutate", {}, run_middleware=False))
@@ -1841,7 +1841,7 @@ def test_call_trace_and_bound_tool_share_generated_request_id(
 def test_bound_process_media_status_skips_mutation_retry_scope(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     command = next(
         command for command in product_commands_for("mcp") if command.name == "process_media"
@@ -1859,7 +1859,7 @@ def test_bound_process_media_status_skips_mutation_retry_scope(
         calls.append(kwargs)
         return {"operation": kwargs["operation"]}
 
-    monkeypatch.setattr("exomem.writer_lease.invoke_command", fake_invoke)
+    monkeypatch.setattr("evermatter.writer_lease.invoke_command", fake_invoke)
 
     assert bound(operation="status") == {"operation": "status"}
     assert calls[-1]["implicit_idempotency_scope"] is None
@@ -1918,7 +1918,7 @@ def test_bound_remember_replays_after_terminal_acknowledgement_loss(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.commands import op_remember, product_commands_for
+    from evermatter.commands import op_remember, product_commands_for
 
     kwargs = {
         "content": (
@@ -2015,8 +2015,8 @@ def test_reviewed_transition_commits_when_the_clock_ticks_between_calls(
     flake rather than a defect.
     """
 
-    from exomem import edit as edit_module
-    from exomem import temporal
+    from evermatter import edit as edit_module
+    from evermatter import temporal
 
     path = _write_editable_note(vault)
     ticks = iter(
@@ -2196,8 +2196,8 @@ def test_store_filter_refusal_after_a_write_leaf_reports_an_unknown_outcome(
 
     The same-identity retry then replays the stored terminal without running the leaf again.
     """
-    from exomem.collection_store import connection
-    from exomem.governance import egress
+    from evermatter.collection_store import connection
+    from evermatter.governance import egress
 
     vault = tmp_path / "vault"
     (vault / "Knowledge Base").mkdir(parents=True)
@@ -2242,8 +2242,8 @@ def test_store_filter_refusal_after_a_write_leaf_reports_an_unknown_outcome(
 
 def test_stale_history_after_a_write_does_not_reexecute_the_leaf(tmp_path, monkeypatch):
     """A freshness signal after a write preserves its unknown outcome and same-identity recovery."""
-    from exomem.collection_store.governance import _StaleQueryHistoryProjection
-    from exomem.governance import egress
+    from evermatter.collection_store.governance import _StaleQueryHistoryProjection
+    from evermatter.governance import egress
 
     vault = tmp_path / "vault"
     (vault / "Knowledge Base").mkdir(parents=True)

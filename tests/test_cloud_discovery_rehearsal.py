@@ -10,9 +10,9 @@ from pathlib import Path
 
 def test_rehearsal_policy_command_runs_against_the_runtime_registry():
     """The control-plane environment lacks runtime dependencies; the remote command must use the image's public names."""
-    from exomem.command_surface import listed_names
-    from exomem.commands import product_commands_for
-    from exomem.operation_entries import DEFAULT_TOOL_SHAPE
+    from evermatter.command_surface import listed_names
+    from evermatter.commands import product_commands_for
+    from evermatter.operation_entries import DEFAULT_TOOL_SHAPE
 
     source = Path(__file__).resolve().parents[1] / "infra/cloud-rehearsal/src/cloud_rehearsal/scenarios.py"
     module = ast.parse(source.read_text())
@@ -21,7 +21,7 @@ def test_rehearsal_policy_command_runs_against_the_runtime_registry():
                                                           and target.id == "CLOUD_DISCOVERY_POLICY_COMMAND"
                                                           for target in node.targets))
     environment = {key: value for key, value in os.environ.items()
-                   if not key.startswith("EXOMEM_CLOUD_") and key not in {"EXOMEM_DISABLE_TIER2", "EXOMEM_MCP_TOOL_SHAPE"}}
+                   if not key.startswith("EVERMATTER_CLOUD_") and key not in {"EVERMATTER_DISABLE_TIER2", "EVERMATTER_MCP_TOOL_SHAPE"}}
     policy = json.loads(subprocess.check_output([sys.executable, "-c", command], env=environment, text=True))
 
     commands = product_commands_for("mcp", cloud=True)

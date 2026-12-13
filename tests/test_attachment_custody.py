@@ -42,9 +42,9 @@ from test_local_ingress_worker import (  # noqa: F401 - fixtures are used by nam
     real_worker,
 )
 
-from exomem import commands, local_ingress
-from exomem.auth_sessions import SessionIdentity
-from exomem.vault import parse_frontmatter
+from evermatter import commands, local_ingress
+from evermatter.auth_sessions import SessionIdentity
+from evermatter.vault import parse_frontmatter
 
 TRANSCRIPTION = "Appointment card: follow-up visit, room 4, bring the referral letter."
 
@@ -106,7 +106,7 @@ def _local_session(session_id: str, client_id: str = "home") -> Iterator[None]:
 
 @pytest.fixture
 def lease(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "lease"))
     monkeypatch.setattr(writer_lease, "get_manager", lambda: manager)
@@ -117,7 +117,7 @@ def _hold(
     vault: Path, payload: bytes, *, lane: str = "evidence", name: str = "card.png",
     content_type: str = "image/png",
 ) -> dict:
-    from exomem import held_uploads
+    from evermatter import held_uploads
 
     return held_uploads.hold(
         vault,
@@ -142,7 +142,7 @@ def _preserve(lease, vault: Path, files: list[dict], key: str, **extra: Any) -> 
 
 
 def _source_schema(vault: Path):
-    from exomem import schema
+    from evermatter import schema
 
     return schema.load_source_schema(vault)
 
@@ -209,7 +209,9 @@ def test_no_tool_schema_takes_a_local_path_for_a_file() -> None:
         assert not [n for n in names if _LOCAL_PATH_ARGUMENT.search(n)], name
     for name in _FILE_INTAKE_TOOLS:
         names = _schema_property_names(schemas[name]["inputSchema"])
-        assert not [n for n in names if "path" in n.lower() or "dir" in n.lower()], name
+        # `upload.path` is the one exception: the service only quotes it into the line the client runs, and
+        # never opens it; the bytes arrive by that send.
+        assert not [n for n in names if ("path" in n.lower() or "dir" in n.lower()) and n != "upload.path"], name
     for name in ("save_source", "save_evidence"):
         files = schemas[name]["inputSchema"]["properties"]["files"]
         assert list(files["items"]["properties"]) == [
@@ -237,8 +239,8 @@ def test_a_held_image_is_preserved_byte_for_byte_with_its_transcription(
         held = _hold(vault, original, name=filename, content_type=content_type)
         handle = held["file"]
         assert set(handle) == {"download_url", "file_id", "mime_type", "file_name"}
-        assert handle["download_url"].startswith("exomem-held:")
-        secret = handle["download_url"].removeprefix("exomem-held:")
+        assert handle["download_url"].startswith("evermatter-held:")
+        secret = handle["download_url"].removeprefix("evermatter-held:")
         assert secret not in handle["file_id"]
         assert held["hash"] == hashlib.sha256(original).hexdigest()
         assert held["size"] == len(original)
@@ -306,7 +308,7 @@ def test_a_hold_is_withheld_from_every_other_principal_and_survives_them(
 def test_a_spent_expired_or_unknown_hold_gets_one_answer(
     vault: Path, lease, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import held_uploads
+    from evermatter import held_uploads
 
     with _local_session("session-home"):
         spent = _hold(vault, _png(2, 2))["file"]
@@ -321,13 +323,13 @@ def test_a_spent_expired_or_unknown_hold_gets_one_answer(
         unknown = _preserve(
             lease,
             vault,
-            [{"download_url": "exomem-held:" + "A" * 43, "file_id": "held-unknown"}],
+            [{"download_url": "evermatter-held:" + "A" * 43, "file_id": "held-unknown"}],
             "unknown",
         )["files"][0]
         malformed = _preserve(
             lease,
             vault,
-            [{"download_url": "exomem-held:../../etc", "file_id": "held-malformed"}],
+            [{"download_url": "evermatter-held:../../etc", "file_id": "held-malformed"}],
             "malformed",
         )["files"][0]
 
@@ -335,6 +337,23 @@ def test_a_spent_expired_or_unknown_hold_gets_one_answer(
     assert {row["code"] for row in rows} == {"HELD_UPLOAD_UNAVAILABLE"}
     assert len({row["reason"] for row in rows}) == 1
     assert not (_evidence(vault) / "stale.png").exists()
+
+
+def test_a_hold_made_before_the_rename_still_redeems_under_the_old_scheme(
+    vault: Path, lease
+) -> None:
+    """A one-hour hold from before the rename may outlive the deploy; `exomem-held:` redeems it."""
+    from exomem import held_uploads
+
+    with _local_session("session-home"):
+        handle = dict(_hold(vault, _png(), name="old.png")["file"])
+        handle["download_url"] = held_uploads.PREVIOUS_HELD_SCHEME + handle[
+            "download_url"
+        ].removeprefix(held_uploads.HELD_SCHEME)
+        assert handle["download_url"].startswith("exomem-held:")
+        row = _preserve(lease, vault, [handle], "held-old-scheme")["files"][0]
+
+    assert row["state"] == "stored"
 
 
 def test_the_wrong_lane_is_named_and_leaves_the_hold_redeemable(vault: Path, lease) -> None:
@@ -376,7 +395,7 @@ def test_a_source_hold_is_captured_losslessly_by_capture_source(vault: Path, lea
 
 
 def test_held_bytes_that_changed_are_not_committed(vault: Path, lease) -> None:
-    from exomem import held_uploads, state_paths
+    from evermatter import held_uploads, state_paths
 
     with _local_session("session-home"):
         handle = _hold(vault, _png())["file"]
@@ -392,7 +411,7 @@ def test_held_bytes_that_changed_are_not_committed(vault: Path, lease) -> None:
 
 
 def test_a_byte_budget_refusal_does_not_spend_the_hold(vault: Path) -> None:
-    from exomem import held_uploads
+    from evermatter import held_uploads
 
     def over_budget(size: int) -> None:
         raise RuntimeError(f"{size} bytes is over this batch's budget")
@@ -408,7 +427,7 @@ def test_a_byte_budget_refusal_does_not_spend_the_hold(vault: Path) -> None:
 
 
 def test_holding_needs_a_local_grant(vault: Path) -> None:
-    from exomem import held_uploads
+    from evermatter import held_uploads
 
     with pytest.raises(held_uploads.HeldUploadError) as refused:
         _hold(vault, _png())
@@ -421,7 +440,7 @@ def test_holding_needs_a_local_grant(vault: Path) -> None:
 def test_a_transcription_naming_no_file_refuses_before_anything_is_held_or_staged(
     vault: Path, lease
 ) -> None:
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     with _local_session("session-home"):
         handle = _hold(vault, _png())["file"]
@@ -447,7 +466,7 @@ def test_a_transcription_is_written_nowhere_when_its_original_fails(vault: Path,
         result = _preserve(
             lease,
             vault,
-            [{"download_url": "exomem-held:" + "B" * 43, "file_id": "held-missing"}],
+            [{"download_url": "evermatter-held:" + "B" * 43, "file_id": "held-missing"}],
             "failed-original",
             transcriptions=[{"file_id": "held-missing", "text": TRANSCRIPTION}],
         )
@@ -534,9 +553,9 @@ def test_a_replaced_original_cannot_stand_for_a_duplicate(
 
 
 def test_a_held_markdown_file_is_preserved_byte_for_byte(vault: Path, lease) -> None:
-    from exomem import held_uploads
+    from evermatter import held_uploads
 
-    original = "# Trip notes\n\nMeet at the north gate at nine.\n".encode("utf-8")
+    original = b"# Trip notes\n\nMeet at the north gate at nine.\n"
     with _local_session("session-home"):
         held = held_uploads.hold(
             vault,
@@ -559,7 +578,7 @@ def test_repeated_file_ids_with_transcriptions_refuse_before_anything_is_staged(
     vault: Path, lease
 ) -> None:
     """A transcription cannot land on another original's page by sharing a label."""
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     with _local_session("session-home"):
         first = _hold(vault, _png(2, 2))["file"]
@@ -586,8 +605,8 @@ def test_repeated_file_ids_with_transcriptions_refuse_before_anything_is_staged(
 def test_a_failed_preserve_leaves_the_claimed_hold_redeemable(
     vault: Path, lease, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import client_artifacts
-    from exomem.preserve import PreserveError
+    from evermatter import client_artifacts
+    from evermatter.preserve import PreserveError
 
     real = client_artifacts.preserve_stream
 
@@ -649,7 +668,7 @@ def test_members_refuse_a_fetched_attachment_before_fetching_it(vault: Path, lea
 
 
 def test_members_refuse_a_transcription_instead_of_dropping_it(vault: Path, lease) -> None:
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     with _local_session("session-home"):
         handle = _hold(vault, _png())["file"]
@@ -665,7 +684,7 @@ def test_members_refuse_a_transcription_instead_of_dropping_it(vault: Path, leas
 def test_a_failed_capture_leaves_the_claimed_source_hold_redeemable(
     vault: Path, lease, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import add as add_module
+    from evermatter import add as add_module
 
     real = add_module.add
 
@@ -695,7 +714,7 @@ def test_a_failed_capture_leaves_the_claimed_source_hold_redeemable(
 
 
 def _store_dir(vault: Path) -> Path:
-    from exomem import held_uploads, state_paths
+    from evermatter import held_uploads, state_paths
 
     return state_paths.vault_state_dir(vault) / held_uploads.STORE_DIRNAME
 
@@ -703,14 +722,14 @@ def _store_dir(vault: Path) -> Path:
 def test_redemption_also_sweeps_expired_holds(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import held_uploads
+    from evermatter import held_uploads
 
     with _local_session("session-home"):
         _hold(vault, _png(), name="forgotten.png")
         now = held_uploads._now()
         monkeypatch.setattr(held_uploads, "_now", lambda: now + held_uploads.HOLD_TTL_SECONDS + 1)
         with pytest.raises(held_uploads.HeldUploadError):
-            held_uploads.redeem(vault, "exomem-held:" + "A" * 43, lane="evidence")
+            held_uploads.redeem(vault, "evermatter-held:" + "A" * 43, lane="evidence")
 
     assert list(_store_dir(vault).iterdir()) == []
 
@@ -718,7 +737,7 @@ def test_redemption_also_sweeps_expired_holds(
 def test_holds_are_capped_per_local_session(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import held_uploads
+    from evermatter import held_uploads
 
     monkeypatch.setattr(held_uploads, "HOLD_MAX_COUNT", 2)
     with _local_session("session-home"):
@@ -734,7 +753,7 @@ def test_holds_are_capped_per_local_session(
 
 
 def test_held_bytes_are_capped_at_one_largest_hold_per_local_session(vault: Path) -> None:
-    from exomem import held_uploads
+    from evermatter import held_uploads
 
     first = _png(2, 2)
     with _local_session("session-home"):
@@ -752,10 +771,12 @@ def test_held_bytes_are_capped_at_one_largest_hold_per_local_session(vault: Path
 def test_a_hold_that_does_not_fit_on_disk_is_refused_before_copying(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import held_uploads
+    from evermatter import held_uploads
 
     payload = _png(3, 3)
     real = shutil.disk_usage
+    # A served cell with no owner floor checks the free bytes against the file, which this test is about.
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setattr(held_uploads.shutil, "disk_usage",
                         lambda path: real(path)._replace(free=len(payload) - 1))
     with _local_session("session-home"):
@@ -783,7 +804,7 @@ async def test_attach_hold_then_preserve_over_the_local_listener(
     real_worker: _RealWorker,  # noqa: F811 - the imported fixture, by name
     vault: Path,
 ) -> None:
-    from exomem import server_auth
+    from evermatter import server_auth
 
     original = _jpeg()
     identity = SessionIdentity(github_user_id=OWNER_ID, github_login="example-owner")
@@ -994,13 +1015,13 @@ def _token_file(tmp_path: Path) -> Path:
 def test_attach_without_a_destination_holds_and_prints_the_handle(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], lane: str
 ) -> None:
-    from exomem.__main__ import _attach_main
+    from evermatter.__main__ import _attach_main
 
     source = tmp_path / "card.png"
     source.write_bytes(_png())
     seen: list[httpx.Request] = []
     handle = {
-        "download_url": "exomem-held:" + "C" * 43,
+        "download_url": "evermatter-held:" + "C" * 43,
         "file_id": "held-0123456789abcdef",
         "mime_type": "image/png",
         "file_name": "card.png",
@@ -1025,7 +1046,7 @@ def test_attach_without_a_destination_holds_and_prints_the_handle(
 
 
 def test_attach_refuses_a_source_lane_for_a_direct_evidence_preserve(tmp_path: Path) -> None:
-    from exomem.__main__ import _attach_main
+    from evermatter.__main__ import _attach_main
 
     source = tmp_path / "card.png"
     source.write_bytes(_png())
@@ -1049,7 +1070,7 @@ def test_attach_refuses_a_source_lane_for_a_direct_evidence_preserve(tmp_path: P
 
 def test_an_unknown_archive_mode_refuses_instead_of_being_read_as_members(vault: Path, lease) -> None:
     """A CLI or HTTP caller skips the schema enum; a typo must not be preserved as members."""
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     with _local_session("session-home"):
         handle = _hold(vault, _png())["file"]

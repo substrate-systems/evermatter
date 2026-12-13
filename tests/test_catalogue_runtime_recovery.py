@@ -13,7 +13,7 @@ import pytest
 from conftest import initialize_vault_state_offline
 from fastmcp import FastMCP
 
-from exomem import freshness, lexstore, readiness, server_assets, server_runtime, warmup
+from evermatter import freshness, lexstore, readiness, server_assets, server_runtime, warmup
 
 
 @pytest.mark.parametrize("during_startup", [True, False])
@@ -22,8 +22,8 @@ def test_readiness_only_traffic_recovers_a_failed_catalogue_publication(
 ) -> None:
     """A quiet replica must recover before admission and after it starts serving."""
     readiness.reset()
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
     monkeypatch.setattr(
         server_runtime, "CATALOGUE_RECOVERY_FIRST_BACKOFF_SECONDS", 0.05, raising=False
     )
@@ -34,7 +34,7 @@ def test_readiness_only_traffic_recovers_a_failed_catalogue_publication(
     page = vault / "Knowledge Base" / "probe.md"
     page.parent.mkdir(parents=True)
     page.write_text("# Probe\n\ninitialmarker\n", encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     initialize_vault_state_offline(vault, source="catalogue recovery fixture")
     for scope in freshness.SCOPES:
         freshness.seed(vault, scope, [(str(page), freshness.stat_signature(page))])

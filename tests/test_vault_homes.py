@@ -13,10 +13,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import audit, commands
-from exomem import note as note_module
-from exomem import vault as vault_module
-from exomem.governance.principal import library_scope
+from evermatter import audit, commands
+from evermatter import note as note_module
+from evermatter import vault as vault_module
+from evermatter.governance.principal import library_scope
 
 TODAY = dt.date(2026, 10, 26)
 KB = "Knowledge Base"
@@ -257,8 +257,8 @@ def test_a_compiled_page_outside_notes_is_refused(vault: Path) -> None:
 
 
 def test_a_home_saves_announces_and_restores_through_schema_memory(vault: Path) -> None:
-    from exomem import homes
-    from exomem.vocabulary import registry
+    from evermatter import homes
+    from evermatter.vocabulary import registry
 
     assert _save(vault, {"equipment": EQUIPMENT})["saved"]
     overlay = yaml.safe_load(homes.registry_path(vault).read_text(encoding="utf-8"))
@@ -302,8 +302,8 @@ def test_a_home_saves_announces_and_restores_through_schema_memory(vault: Path) 
     ],
 )
 def test_a_save_refuses_a_home_that_could_not_serve(vault: Path, entry: dict, code: str) -> None:
-    from exomem import homes
-    from exomem.vocabulary import registry
+    from evermatter import homes
+    from evermatter.vocabulary import registry
 
     _save(vault, {"equipment": EQUIPMENT})
     overlay = homes.registry_path(vault).read_bytes()
@@ -314,7 +314,7 @@ def test_a_save_refuses_a_home_that_could_not_serve(vault: Path, entry: dict, co
 
 
 def test_a_save_names_the_home_that_already_serves_a_key(vault: Path) -> None:
-    from exomem.vocabulary import registry
+    from evermatter.vocabulary import registry
 
     _save(vault, {"equipment": {**EQUIPMENT, "attributes": {**EQUIPMENT["attributes"], "projects": ["rig"]}}})
 
@@ -323,7 +323,7 @@ def test_a_save_names_the_home_that_already_serves_a_key(vault: Path) -> None:
 
 
 def test_a_home_folder_cannot_move_once_saved(vault: Path) -> None:
-    from exomem.vocabulary import registry
+    from evermatter.vocabulary import registry
 
     _save(vault, {"equipment": EQUIPMENT})
 
@@ -369,7 +369,7 @@ def test_a_home_in_the_same_governance_scope_as_the_default_is_accepted(vault: P
 def test_a_home_that_moves_the_page_into_another_vocabulary_instance_is_refused(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.vocabulary import instances
+    from evermatter.vocabulary import instances
 
     # Only the home's folder is bound to a private vocabulary instance; governance scopes agree.
     monkeypatch.setattr(
@@ -547,7 +547,7 @@ def test_a_pending_note_in_a_nested_home_does_not_reduce_the_parent_count(vault:
 
 
 def test_deep_home_counts_do_not_depend_on_registry_key_order(vault: Path) -> None:
-    from exomem import homes, indexes
+    from evermatter import homes, indexes
 
     _save(vault, {
         "z-parent": {"label": "Workshop", "attributes": {
@@ -571,7 +571,7 @@ def test_deep_home_counts_do_not_depend_on_registry_key_order(vault: Path) -> No
 
 
 def test_a_home_key_matching_a_type_keeps_both_counts(vault: Path) -> None:
-    from exomem import homes, indexes
+    from evermatter import homes, indexes
 
     _save(vault, {"research": EQUIPMENT})
     _remember(vault, title="Pump pressure", note_type="insight", topics=["equipment"])

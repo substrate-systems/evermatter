@@ -20,7 +20,7 @@ def test_verifier_uses_parent_built_child_runtime_environment() -> None:
     )
     assert "--asr-probe-child" in source
     assert "cuda_runtime_child_env(os.environ)" in source
-    assert 'env["EXOMEM_ASR_DEVICE"] = "cuda"' in source
+    assert 'env["EVERMATTER_ASR_DEVICE"] = "cuda"' in source
     assert "_verify_runtime_distributions" in source
     assert "bounded CPU fallback is not a pass" in source
     assert "list(segments)" in source
@@ -52,7 +52,7 @@ def test_verifier_rejects_native_runtime_below_floor(monkeypatch: pytest.MonkeyP
 
 
 def test_verifier_rejects_shadowed_selected_native_path(monkeypatch, tmp_path: Path) -> None:
-    from exomem import asr_runtime
+    from evermatter import asr_runtime
 
     wheel_root = tmp_path / "site-packages" / "nvidia"
     monkeypatch.setattr(asr_runtime, "_nvidia_roots", lambda: [wheel_root])

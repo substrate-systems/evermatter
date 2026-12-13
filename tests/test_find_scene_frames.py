@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import find as find_mod
-from exomem import find_candidates
-from exomem import lexstore, preserve, scene_frames, semantic_contract
-from exomem.find_types import ParsedPage
-from exomem.embeddings import Scene
-from exomem.find import find
+from evermatter import find as find_mod
+from evermatter import find_candidates
+from evermatter import lexstore, preserve, scene_frames, semantic_contract
+from evermatter.find_types import ParsedPage
+from evermatter.embeddings import Scene
+from evermatter.find import find
 
 
 class _FakeImg:

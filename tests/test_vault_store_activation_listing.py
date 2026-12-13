@@ -15,7 +15,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, vault  # noqa: F401
 from test_vault_store_read_write import NEW, put, stored, writer  # noqa: F401
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     context_catalogue,
     find,
@@ -24,7 +24,7 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem.vault_store import mode, write
+from evermatter.vault_store import mode, write
 
 ARCHIVED = "Knowledge Base/_archive/Gamma Old.md"
 TRASHED = "Knowledge Base/_trash/Gamma Gone.md"
@@ -69,12 +69,12 @@ def test_a_page_is_listed_as_soon_as_it_is_committed(stored, writer):  # noqa: F
 def test_activation_packet_keeps_stored_evidence_without_waiting_for_a_file_candidate(
     stored, writer, monkeypatch, remembered_container,  # noqa: F811
 ):
-    from exomem import context_refs, document_containers, readiness, request_budget
-    from exomem import vault as vault_module
-    from exomem.cli_ops import OpError
-    from exomem.governance import connector_boundary, egress
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.vault_store import read
+    from evermatter import context_refs, document_containers, readiness, request_budget
+    from evermatter import vault as vault_module
+    from evermatter.cli_ops import OpError
+    from evermatter.governance import connector_boundary, egress
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.vault_store import read
 
     write.commit(writer, put(NEW, PAGE))
     file_path = "Reference/Unverified member.md"

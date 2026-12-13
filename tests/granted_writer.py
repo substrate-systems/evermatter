@@ -16,10 +16,10 @@ from pathlib import Path
 import pytest
 from conftest import initialize_vault_state_offline
 
-from exomem import state_migration
-from exomem.activation_manifest import ensure_manifest
-from exomem.governance import connector_boundary, egress, membership, policy
-from exomem.governance.principal import (
+from evermatter import state_migration
+from evermatter.activation_manifest import ensure_manifest
+from evermatter.governance import connector_boundary, egress, membership, policy
+from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
     RequestPrincipal,

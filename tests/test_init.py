@@ -12,9 +12,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import activation_conventions, activation_manifest, memory_refs, state_migration
-from exomem import init as init_module
-from exomem import vault as vault_module
+from evermatter import activation_conventions, activation_manifest, memory_refs, state_migration
+from evermatter import init as init_module
+from evermatter import vault as vault_module
 
 
 def test_init_scaffolds_a_fresh_vault(tmp_path: Path) -> None:
@@ -147,9 +147,9 @@ def test_force_init_reconciles_organizations_without_overwriting_entity_index(
     text = entity_index.read_text(encoding="utf-8")
     assert "# Entity Catalog" in text
     assert "Custom operator prose." in text
-    assert "People]] (0) — curated" in text
+    assert "- People (0) — curated" in text
     assert "## Recent\n\nKeep this section." in text
-    assert "Entities/Organizations/|Organizations]] (0)" in text
+    assert "- Organizations (0)" in text
 
 
 def test_force_init_creates_folders_from_an_existing_entity_type_registry(
@@ -188,16 +188,16 @@ def test_init_refuses_existing_kb_without_force(tmp_path: Path) -> None:
 
 
 def test_init_makes_a_resolvable_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """After init, resolve_vault() finds it via EXOMEM_VAULT_PATH."""
+    """After init, resolve_vault() finds it via EVERMATTER_VAULT_PATH."""
     init_module.init_vault(tmp_path)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path))
     assert vault_module.resolve_vault() == tmp_path
 
 
 def test_init_via_cli(tmp_path: Path) -> None:
-    """`python -m exomem init --vault <path>` scaffolds and returns 0;
+    """`python -m evermatter init --vault <path>` scaffolds and returns 0;
     a second run refuses (returns 1)."""
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
     assert main(["init", "--vault", str(tmp_path)]) == 0
     assert (vault_module.shipped_schema_target(tmp_path) / "SKILL.md").exists()
@@ -211,12 +211,12 @@ def test_init_vault_accepts_writes_and_stays_clean(
     """End-to-end: a freshly-init'd vault accepts an `add` and audits clean —
     proves the scaffold ships the sub-indexes (Sources/Notes/Entities/index.md)
     the writers require, not just the folders."""
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     import datetime as dt
 
-    from exomem import add as add_module
-    from exomem import audit as audit_module
-    from exomem import schema
+    from evermatter import add as add_module
+    from evermatter import audit as audit_module
+    from evermatter import schema
 
     init_module.init_vault(tmp_path)
     ss = schema.load_source_schema(tmp_path)
@@ -251,7 +251,7 @@ def test_refresh_rewrites_a_stale_shipped_doc(tmp_path: Path) -> None:
     """install-skill redeploys its copy every upgrade; init is skipped once the
     KB exists, so the vault copy froze at the version that created it. Both are
     live — product_invoke resolves the vault copy, agents read the deployed one."""
-    from exomem import init as init_module
+    from evermatter import init as init_module
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -268,7 +268,7 @@ def test_refresh_rewrites_a_stale_shipped_doc(tmp_path: Path) -> None:
 
 def test_refresh_is_a_no_op_when_already_current(tmp_path: Path) -> None:
     """No churn on a current vault — the file watcher sees no spurious mtimes."""
-    from exomem import init as init_module
+    from evermatter import init as init_module
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -283,7 +283,7 @@ def test_refresh_never_touches_per_vault_configuration(tmp_path: Path) -> None:
     This is the line between the two halves of _Schema: shipped governance docs
     are product-owned, the YAML registries are per-vault configuration.
     """
-    from exomem import init as init_module
+    from evermatter import init as init_module
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -307,7 +307,7 @@ def test_refresh_never_touches_per_vault_configuration(tmp_path: Path) -> None:
 
 
 def test_refresh_on_a_vault_without_a_knowledge_base_is_inert(tmp_path: Path) -> None:
-    from exomem import init as init_module
+    from evermatter import init as init_module
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -316,8 +316,8 @@ def test_refresh_on_a_vault_without_a_knowledge_base_is_inert(tmp_path: Path) ->
 
 
 def test_refresh_refuses_a_symlinked_shipped_schema_ancestor(tmp_path: Path) -> None:
-    from exomem import init as init_module
-    from exomem.workflow_contracts import WorkflowContractError
+    from evermatter import init as init_module
+    from evermatter.workflow_contracts import WorkflowContractError
 
     vault = tmp_path / "vault"
     outside = tmp_path / "outside"

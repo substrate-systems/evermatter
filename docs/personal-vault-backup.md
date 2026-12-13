@@ -27,7 +27,7 @@ The file is JSON. Each key under `vaults` is the absolute path of one vault.
 {
   "vaults": {
     "/path/to/vault": {
-      "repository": "/mnt/backup/exomem-repository",
+      "repository": "/mnt/backup/evermatter-repository",
       "password_file": "~/.config/exomem/backup-password",
       "environment_file": "~/.config/exomem/backup-credentials",
       "include_originals": true,

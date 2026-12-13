@@ -20,7 +20,7 @@ catalog and OS file cache:
     find/result cache before the call (see `reset_cold_sample_caches` below);
     a hot sample repeats the unchanged request with that cache left live.
   - Connector RTT and startup/catalog construction are excluded: the harness
-    runs in-process against `exomem.commands.op_find`, and a bounded
+    runs in-process against `evermatter.commands.op_find`, and a bounded
     catalog-warm-up retry (see `wait_for_catalog_ready`) happens BEFORE any
     lane is timed.
 
@@ -68,11 +68,11 @@ SRC = HERE.parent / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from exomem import cli_ops  # noqa: E402
-from exomem import commands as commands_module  # noqa: E402
-from exomem import find as find_module  # noqa: E402
-from exomem import freshness as freshness_module  # noqa: E402
-from exomem.vault import walk_vault_md  # noqa: E402
+from evermatter import cli_ops  # noqa: E402
+from evermatter import commands as commands_module  # noqa: E402
+from evermatter import find as find_module  # noqa: E402
+from evermatter import freshness as freshness_module  # noqa: E402
+from evermatter.vault import walk_vault_md  # noqa: E402
 
 SAMPLE_COUNT = 30
 CORPUS_BUCKET_SIZE = 500
@@ -153,7 +153,7 @@ def reset_cold_sample_caches(module: Any = find_module) -> dict[str, int]:
     if reset is None:
         raise RuntimeError(
             "find.reset_page_and_result_caches() is missing. The category recall "
-            "latency harness needs a narrow reset seam in src/exomem/find.py that "
+            "latency harness needs a narrow reset seam in src/evermatter/find.py that "
             "clears ONLY the parsed-page cache (_CACHE) and the hot find/result "
             "cache (_FIND_CACHE), preserving the resolver cache (_RESOLVER_CACHE), "
             "the freshness registry, the semantic catalog, and the OS file cache. "

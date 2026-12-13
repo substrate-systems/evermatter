@@ -23,9 +23,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, embeddings, find_policy, readiness, writer_lease
-from exomem import find as find_module
-from exomem.kbdir import kb_dirname
+from evermatter import commands, embeddings, find_policy, readiness, writer_lease
+from evermatter import find as find_module
+from evermatter.kbdir import kb_dirname
 
 
 @pytest.fixture(autouse=True)
@@ -126,9 +126,9 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             f"---\ntype: note\ntitle: {title}\nupdated: 2026-09-01\n---\n\n# {title}\n\n{body}\n",
             encoding="utf-8",
         )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     monkeypatch.setattr(embeddings, "ranking_enabled", lambda: True)
     monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
     embeddings.clear_embedding_indexes()

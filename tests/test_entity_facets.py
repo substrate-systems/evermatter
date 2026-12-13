@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import commands, entity_candidates
-from exomem import link as link_module
+from evermatter import commands, entity_candidates
+from evermatter import link as link_module
 
 TODAY = dt.date(2026, 9, 28)
 

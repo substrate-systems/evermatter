@@ -20,7 +20,7 @@ from test_plan_progress_review import (
 )
 from test_working_set_state import _anchor
 
-from exomem import (
+from evermatter import (
     audit,
     due_state,
     plan_progress,
@@ -30,11 +30,11 @@ from exomem import (
     working_set_index,
     working_set_state,
 )
-from exomem import structured_collections as collections
-from exomem.collection_store import governance
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import structured_collections as collections
+from evermatter.collection_store import governance
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 def _log_manifest(text):
@@ -116,7 +116,7 @@ def test_current_state_uses_canonical_contract_when_manifest_view_is_stale(store
 
 
 def test_planning_command_inventory_reads_canonical_store_collections(store):
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     create(store, "planning")
     with preview_store(store.root, store.handle):
@@ -143,7 +143,7 @@ def test_outcome_audit_joins_canonical_rows_without_manifest_or_item_views(store
 
 
 def test_progress_review_executes_canonical_saved_evidence_without_views(store):
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     store.create_collection(RECORDS_COLLECTION, _records_manifest(), why="create", scaffold=False)
     store.create_collection(PLANNING_COLLECTION, _PLANNING_MANIFEST, why="create", scaffold=False)
@@ -300,8 +300,8 @@ def test_store_routing_decides_a_summary_collections_items_in_one_statement(stor
 
 def test_shared_index_cannot_replace_an_active_remote_canonical_snapshot(store):
     """Maintenance must preserve both the active authority and its previous sidecar."""
-    from exomem import planning
-    from exomem.governance.principal import current_principal
+    from evermatter import planning
+    from evermatter.governance.principal import current_principal
 
     create(store, "planning")
     store.append_record(CID, item={"title": "One"}, item_key=KEY, why="plan")
@@ -348,9 +348,9 @@ def test_occurrence_disposition_returns_runnable_canonical_guards_under_policy(s
     from granted_writer import grant_writer
     from test_governance_egress import SCOPE_ID
 
-    from exomem import records_disposition
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter import records_disposition
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     text = manifest_text().replace("    count: {type: integer}",
                                   "    sources: {type: array, items: {type: string}}")
@@ -376,7 +376,7 @@ def test_occurrence_disposition_returns_runnable_canonical_guards_under_policy(s
 @pytest.mark.parametrize("withheld", ["field", "held"])
 def test_occurrence_disposition_withholds_canonical_guards_for_partial_readers(store, withheld):
     """Every current row can be visible while a protected field or held candidate still prevents full-state guards."""
-    from exomem import records_disposition
+    from evermatter import records_disposition
 
     text = manifest_text().replace("    count:", "    sources: {type: array, items: {type: string}}\n    count:")
     if withheld == "field":
@@ -447,7 +447,7 @@ def test_write_delta_keeps_hidden_log_rows_but_serve_matches_rows_absent(store, 
         assert due_state.served_entries(store.root, today=dt.date(2026, 10, 1)) == absent
         claims = due_state._recompute_claims(store.root)
         assert [item["key"] for item in claims[manifest_path()]["items"]] == [KEY]
-        from exomem.plan_memory import plan_memory
+        from evermatter.plan_memory import plan_memory
 
         completed = plan_memory(store.root, "triage", collection=OTHER, plan_id=KEY,
                                 transition={"status": "completed"}, why="finish",
@@ -520,8 +520,8 @@ def test_current_plan_state_uses_the_committed_row_and_withholds_its_stale_view(
     """A completed or hidden plan must not regain its old status from its view."""
     from test_due_state_bulk_carriers import _command
 
-    from exomem import writer_lease
-    from exomem.plan_memory import plan_memory
+    from evermatter import writer_lease
+    from evermatter.plan_memory import plan_memory
 
     create(store, "planning")
     with preview_store(store.root, store.handle), request_scope(owner_principal()):

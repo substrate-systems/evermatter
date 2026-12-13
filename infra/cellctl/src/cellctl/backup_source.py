@@ -8,7 +8,10 @@ image's, so it never drifts from cell-init's.
 
 The command names a function in another package, so this module imports
 only the standard library: the product suite (tests/test_backup_vault_check.py) loads it by path
-and runs the command against the real exomem package.
+and runs the command against the real product package.
+
+The Job runs in the cell's own image, which can predate the `evermatter` command and package, so the
+commands below keep the `exomem` names that every cell image has.
 
 The media census is the same kind of command: it names `exomem cell-media-census`
 in the cell image, which prints the record the cell wrote (tests/test_media_drain_record.py runs it,

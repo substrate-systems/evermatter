@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 from governance_projection_support import verified_namespace
 
-from exomem.governance import projected_retrieval, projection_store, projections
-from exomem.governance.decisions import Decision
+from evermatter.governance import projected_retrieval, projection_store, projections
+from evermatter.governance.decisions import Decision
 
 
 def _key() -> projections.ProjectionNamespaceKey:
@@ -255,7 +255,7 @@ def test_vector_dimension_and_finiteness_are_closed() -> None:
 def test_only_the_admitted_transcript_variant_contributes_passage_vectors(tmp_path) -> None:
     from dataclasses import replace
 
-    from exomem.governance import transcript_banks
+    from evermatter.governance import transcript_banks
 
     path = "Knowledge Base/Sources/Session/gate-log.md"
     text = "[0:03] The gate opened.\n[0:09] The ranger shut it."
@@ -298,8 +298,8 @@ def test_collection_removes_one_bank_link_and_exact_republication_repairs_corrup
 
     import pytest
 
-    from exomem import state_paths
-    from exomem.governance import transcript_banks
+    from evermatter import state_paths
+    from evermatter.governance import transcript_banks
 
     text = "[0:03] The gate opened.\n[0:09] The ranger shut it."
     source = replace(

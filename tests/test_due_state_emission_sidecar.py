@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import due_state, review_state
+from evermatter import due_state, review_state
 
 PAGE = "Knowledge Base/Notes/Insights/one.md"
 SIGNAL_ID = review_state.item_id(PAGE)
@@ -173,7 +173,7 @@ def test_the_ledger_is_read_fresh_from_disk_by_another_process(tmp_path: Path) -
     _persist(tmp_path)
     due_state.mark_emitted({"total": 2, "top": []}, vault_root=tmp_path)
     code = (
-        "import json, sys; from pathlib import Path; from exomem import due_state; "
+        "import json, sys; from pathlib import Path; from evermatter import due_state; "
         "print(json.dumps(due_state.emission_ledger(Path(sys.argv[1]))))"
     )
     out = subprocess.run(

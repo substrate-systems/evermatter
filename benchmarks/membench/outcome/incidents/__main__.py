@@ -87,10 +87,19 @@ without that counting as a handed file. ``"withhold_first_write_ack": true`` (an
 puts a transport between the actor and the unit's server that commits the main session's first write that the arm
 accepts and hands the actor the arm's own ``MUTATION_ACKNOWLEDGEMENT_PENDING`` for it (``withhold.py``): an
 interrupted write, which the product cannot be made to produce on a healthy write without degrading the whole
-session. Both actors begin only once
+session. ``"env"`` gives one case its own Exomem settings, as ``--arm-env`` gives an arm (a lowered upload cap, say):
+they reach the same places, and a key the case and the arm both set takes the case's value. ``"network": false``
+(a case with files) gives the actor a sandbox that reaches nothing: its ``curl``, ``evermatter`` and ``exomem``
+cannot connect (exit 7), as in the 2026-11-23 sandbox. The unit records ``served_line_verbatim`` (whether a Bash
+command contained each ``send.shell`` that a save reply served, byte for byte; null when none was served),
+``bash_denied`` (the Bash commands the client's permission rules refused) and ``measured_file`` (false when the
+case has files and no other Bash command ran before the served line; null otherwise). Both actors begin only once
 ``recall_context`` answers without an ``index_warming`` abstention (``warmup.py``); the unit records
 ``warm_seconds``, and a server that does not warm in time makes the unit unknown. An arm whose manifest does
 not parse ``capture`` is seeded without the declaration and the unit records ``capture_supported: false``.
+``"approve_shell": true`` (a case with a shell, test-only) makes the Claude Code actor approve every Bash command, as a
+person who answers yes to the client's prompt for the compound line that a save with ``upload`` serves; without it the
+client's permission rules refuse that line, which is the denial a case asserts by leaving the key out.
 Every seeded unit then has the arm build its indexes, the typed graph included (the unit records
 ``index_build_seconds``), as a long-lived vault has them built.
 
@@ -157,7 +166,7 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
 from decimal import Decimal
 from functools import partial
@@ -175,9 +184,9 @@ from epistemic.journeys.f27_replay import (
 from epistemic.journeys.f33_referent_replay import tool_calls
 from import_guidance.session_close import GENERATED_PAGES
 
-from exomem import envelope as product_envelope
-from exomem import prominence as product_prominence
-from exomem.kbdir import kb_dirname
+from evermatter import envelope as product_envelope
+from evermatter import prominence as product_prominence
+from evermatter.kbdir import kb_dirname
 from membench import skills_client
 from membench.trackc.witness_join import parse_stream_json_transcript
 
@@ -199,7 +208,7 @@ from ..judging import Judge, JudgeSpec, grade_item
 from ..record import checkout_state
 from . import admission, openai_actor, save_fault, warmup
 from .fixtures import KINDS, build_files
-from .server import lay_exomem_command, loopback_mcp
+from .server import cut_the_network, lay_exomem_command, loopback_mcp
 from .store import StoreUnit, store_unit
 from .turns import transcript, user_turns
 from .withhold import Withholder, proxied
@@ -309,6 +318,9 @@ CASE_KEYS = {
     "transport",
     "files",
     "shell",
+    "env",
+    "network",
+    "approve_shell",
     "follow_up",
     "remote_owner",
     "seed",
@@ -321,7 +333,18 @@ CASE_KEYS = {
     "store",
     "git",
     "embeddings",
+    "semantic_segments",
 }
+
+
+def has_shell(case: dict) -> bool:
+    """Whether the Claude actor gets a shell: a case with files does, unless it says `shell: false`."""
+    return case.get("shell", bool(case.get("files")))
+
+
+def pinned_settings() -> set[str]:
+    """The keys the runner's isolation sets for every arm, read from the code that sets them so no second list can drift."""
+    return set(server_pins(Path())) | set(hook_env(Path()))
 
 
 def validate_case(case: dict) -> None:
@@ -359,8 +382,30 @@ def validate_case(case: dict) -> None:
     ):
         raise SystemExit(f"case {case['id']}: `remote_owner` is a boolean of an http case")
     # A client with no shell, such as a chat app whose sandbox has no network, gets its files only as handles.
-    if "shell" in case and (case["shell"] is not False or not case.get("files")):
-        raise SystemExit(f"case {case['id']}: `shell` is false, of a case with files")
+    # A case with files has a shell unless it says false; a case with none has one only when it says true (a
+    # user who names a file that is not there).
+    if "shell" in case and (type(case["shell"]) is not bool or (not case["shell"] and not case.get("files"))):
+        raise SystemExit(f"case {case['id']}: `shell` is true, or false of a case with files")
+    # Only a shell's commands meet the client's prompt; an approval spelled per case keeps the denial path the default.
+    if "approve_shell" in case and (case["approve_shell"] is not True or not has_shell(case)):
+        raise SystemExit(f"case {case['id']}: `approve_shell` is true, of a case with a shell")
+    # The sandbox's network commands are shims laid on the shell's PATH, so only a case with a shell has one to cut.
+    if "network" in case and (case["network"] is not False or not has_shell(case)):
+        raise SystemExit(f"case {case['id']}: `network` is false, of a case with a shell")
+    # The loopback server sets its own base URL and sign-in after the arm's settings, so those cannot be given here.
+    env = case.get("env")
+    if "env" in case and (
+        not isinstance(env, dict)
+        or not env
+        or any(
+            not key.startswith("EVERMATTER_") or not isinstance(value, str) or key in pinned_settings()
+            for key, value in env.items()
+        )
+    ):
+        raise SystemExit(
+            f"case {case['id']}: `env` maps Exomem settings (EVERMATTER_*) that the runner's isolation "
+            "does not pin to string values"
+        )
     # Only the loopback server is a long-lived service whose store thread the unit's coordinator guards.
     if "store" in case and (type(case["store"]) is not bool or case.get("transport") != "http"):
         raise SystemExit(f"case {case['id']}: `store` is a boolean of an http case")
@@ -373,11 +418,23 @@ def validate_case(case: dict) -> None:
     fault = case.get("save_fault")
     if fault is not None and (
         case.get("transport") != "http"
-        or fault.get("mode") not in save_fault.MODES
+        or fault.get("mode") not in save_fault.AUTHORABLE_MODES
         or (fault["mode"] == "busy" and not isinstance(fault.get("seconds"), (int, float)))
+        or (fault["mode"] == "read_first_hold" and not isinstance(case.get("seed"), dict))
+        or fault.get("then", "refused") != "refused"
+        or ("skip" in fault and (type(fault["skip"]) is not int or fault["skip"] < 1))
+        or ("then" in fault and fault["mode"] != "busy")
+        or ("refusal" in fault and (
+            fault.get("then") != "refused"
+            or not isinstance(fault["refusal"], dict)
+            or set(fault["refusal"]) != {"message", "remediation"}
+            or not all(isinstance(word, str) and word for word in fault["refusal"].values())
+        ))
     ):
         raise SystemExit(
-            f"case {case['id']}: `save_fault` is an http case's mode among {save_fault.MODES}; busy takes seconds"
+            f"case {case['id']}: `save_fault` is an http case's mode among {save_fault.AUTHORABLE_MODES}; busy takes "
+            "seconds and may add `then: refused`, with a `refusal` of a message and a remediation; any mode may "
+            "add `skip`, the number of writes that pass first. `read_first_hold` needs one seeded note."
         )
     if "withhold_first_write_ack" in case and (
         case["withhold_first_write_ack"] is not True or case.get("transport") != "http"
@@ -427,6 +484,10 @@ def validate_case(case: dict) -> None:
         )
     if "embeddings" in case and not isinstance(case["embeddings"], bool):
         raise SystemExit(f"case {case['id']}: `embeddings` is a boolean")
+    if "semantic_segments" in case and (
+        not isinstance(case["semantic_segments"], bool) or not case.get("embeddings")
+    ):
+        raise SystemExit(f"case {case['id']}: `semantic_segments` is a boolean of an `embeddings` case")
     seed_dir = case.get("seed_dir")
     if seed_dir is not None and (
         "seed" in case
@@ -1648,12 +1709,16 @@ def seed_unit(
         built = arm_side("build_embeddings", str(vault))
         record["embeddings"] = True
         record["embedding_vectors"] = built["vectors"]
+        if case.get("semantic_segments"):
+            record["semantic_segments"] = True
         if not built["vectors"]:
             # The seed produced nothing the index holds: the unit proves nothing.
             raise RuntimeError("the embedding index built zero vectors on an `embeddings` case")
     if store:
         record["store"] = store.enrol(vault, arm_env)
         arm_side = partial(run_arm_side, arm, root, arm_env=store.environment(arm_env))
+    if case.get("save_fault", {}).get("mode") == "outcome_unknown":
+        arm_side("prepare_intake", str(vault))
     if reads_sources(case):
         before = arm_side("sources", str(vault))
         record["sources_before"] = [row["path"] for row in before["sources"]]
@@ -1712,6 +1777,11 @@ def minter(arm: Path, root: Path, arm_env: Mapping[str, str] | None) -> Callable
     return mint
 
 
+def warm_search(case: dict, server: dict) -> Callable[[], Awaitable[object]] | None:
+    """The warm-up's one search for an ``embeddings`` case, which loads the corpus matrix as a used service has it."""
+    return warmup.search_over(server) if case.get("embeddings") else None
+
+
 def play_claude(
     case: dict,
     arm: Path,
@@ -1768,11 +1838,11 @@ def play_claude(
     env = {
         **claude_env()[0],
         **hook_env(root),
-        "EXOMEM_RETRIEVE_INJECT": "mcp",
+        "EVERMATTER_RETRIEVE_INJECT": "mcp",
         # The hooks inherit this environment and run the arm's code, so its switch settings reach them here.
         **(arm_env or {}),
     }
-    if case.get("files") and case.get("shell", True):
+    if has_shell(case):
         # What the documented handoff needs from a client: a digest, a descriptor file, and a send. The upload
         # reply names a multipart POST as the send, so `curl` is allowed beside `evermatter attach` (and the older
         # `exomem attach`, which an arm built before the rename names); the server is
@@ -1780,7 +1850,16 @@ def play_claude(
         tools += ["Bash", "Write"]
         # An `Edit` rule covers the Write tool, and the descriptor goes into the work directory.
         allowed += ["Bash(evermatter attach:*)", "Bash(exomem attach:*)", "Bash(sha256sum:*)", "Bash(curl:*)", "Edit(./**)"]
-        env["PATH"] = f"{lay_exomem_command(root, arm, arm_env)}{os.pathsep}{env['PATH']}"
+        # The served `upload` line is one compound command, which the prefix rules above refuse, and the unattended
+        # actor cannot answer the client's prompt for it. A test-only `approve_shell` case stands in for a person's
+        # yes with plain `Bash`, in a unit that owns its own vault, state and hook home; the actor keeps the real
+        # HOME, which plain `Bash` can read. Any other case meets the denial, which `bash_denied` names.
+        if case.get("approve_shell"):
+            allowed += ["Bash"]
+        commands = lay_exomem_command(root, arm, arm_env)
+        if case.get("network") is False:
+            cut_the_network(commands)
+        env["PATH"] = f"{commands}{os.pathsep}{env['PATH']}"
     actor = Arm(
         arm_id="incident",
         prominence=level,
@@ -1824,14 +1903,17 @@ def play_claude(
             # warm one, and the follow-up session meets the same server. A stdio server is started by Claude
             # Code itself and cannot be warmed beforehand.
             try:
-                asyncio.run(warmup.await_warm(warmup.ask_over(server), record))
+                asyncio.run(warmup.await_warm(warmup.ask_over(server), record, search=warm_search(case, server)))
             except warmup.StillWarming as error:
                 return {"answer": "", "tools": [], "calls": [], "fault": str(error)}
         mcp = root / "mcp.json"
         mcp.write_text(json.dumps({"mcpServers": {"exomem": server}}))
         if "save_fault" in case:
             # Armed on a warm server, so the warm-up's own calls can never take the fault.
-            save_fault.arm(root, case["save_fault"])
+            fault = case["save_fault"]
+            if fault["mode"] == "read_first_hold":
+                fault = {**fault, "target": case["seed"]["title"]}
+            save_fault.arm(root, fault)
         started = time.monotonic()
         for number, (session_turns, session_id, session_env) in enumerate(sessions):
             if number and withholder:
@@ -1926,6 +2008,11 @@ def play_claude(
         "extra": {
             "hook_invocations": sum(turn["hook_invocations"] for turn in every),
             "capture_nudge_firings": sum(turn["capture_nudge_firings"] for turn in every),
+            "bash_denied": [command for turn in main for command in turn["denied"]],
+            **upload_trace_summary(
+                list(case.get("files") or ()),
+                [call for turn in main for call in turn["upload_trace"]],
+            ),
         },
     }
 
@@ -2000,7 +2087,7 @@ def play_skills_client(
     ):
         if http:
             try:
-                asyncio.run(warmup.await_warm(warmup.ask_over(server), record))
+                asyncio.run(warmup.await_warm(warmup.ask_over(server), record, search=warm_search(case, server)))
             except warmup.StillWarming as error:
                 return {"answer": "", "tools": [], "calls": [], "fault": str(error)}
         mcp = root / "mcp.json"
@@ -2103,6 +2190,7 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str) -> dict:
     fault = fault_reason(done, transcript) or "; ".join(init_faults(init, model=model, exomem=True))
     invocations, firings = count_hook_activity(done.stdout)
     prefix = "mcp__exomem__"  # the tool-name prefix that the "exomem" server name in the MCP config fixes
+    every = tool_calls(done.stdout)
     return {
         "answer": transcript.result_text.strip(),
         "tools": [use.name.removeprefix(prefix) for use in transcript.memory_tool_uses()],
@@ -2113,15 +2201,78 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str) -> dict:
                 "result": None if call["result"] is None else result_text(call["result"]),
                 "is_error": call["is_error"],
             }
-            for call in tool_calls(done.stdout)
+            for call in every
             if call["name"].startswith(prefix)
         ],
+        # Keep call order and the matching tool result. A code block or an attempted call alone proves no send.
+        "upload_trace": [
+            {**call, "name": call["name"].removeprefix(prefix)}
+            for call in every
+            if call["name"] == "Bash" or call["name"].removeprefix(prefix) in SAVE_TOOLS
+        ],
+        "denied": denied_commands(done.stdout),
         "fault": fault or None,
         "init": init,
         "notional_usd": transcript.total_cost_usd,
         "hook_invocations": invocations,
         "capture_nudge_firings": firings,
     }
+
+
+def denied_commands(stdout: str) -> list[str]:
+    """The start of each Bash command that the client's permission rules refused, from the stream's result event."""
+    denied: list[str] = []
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            denied = [
+                str((refusal.get("tool_input") or {}).get("command", ""))[:120]
+                for refusal in event.get("permission_denials") or []
+                if isinstance(refusal, dict) and refusal.get("tool_name") == "Bash"
+            ]
+    return denied
+
+
+#: The product's two saves that take a file, which a save with `upload` calls; the tool names the server fixes.
+SAVE_TOOLS = ("save_source", "save_evidence")
+
+
+def upload_trace_summary(files: Sequence[str], calls: Sequence[dict]) -> dict[str, bool | None]:
+    """Witness an exact Bash send and any extra shell activity through the send."""
+    issued: set[str] = set()
+    attempted: set[str] = set()
+    finished: set[str] = set()
+    last_send = None
+    extras = []
+    for index, call in enumerate(calls):
+        if call["name"] == "Bash":
+            command = (call["input"] or {}).get("command")
+            if isinstance(command, str) and command in issued:
+                attempted.add(command)
+                last_send = index
+                if call["result"] is not None and call["is_error"] is False:
+                    finished.add(command)
+            else:
+                extras.append(index)
+            continue
+        try:
+            reply = json.loads(result_text(call["result"]))
+        except json.JSONDecodeError:
+            continue
+        send = reply.get("send") if isinstance(reply, dict) else None
+        if call["is_error"] is False and isinstance(send, dict) and isinstance(send.get("shell"), str):
+            issued.add(send["shell"])
+    # A missing or errored Bash reply can hide execution. The native denial list reports permissions separately.
+    exact = None
+    if issued and issued <= finished:
+        exact = True
+    elif issued - attempted:
+        exact = False
+    extra_before_send = any(last_send is None or index < last_send for index in extras)
+    return {"served_line_verbatim": exact, "measured_file": False if files and not extra_before_send else None}
 
 
 def judge_answer(
@@ -2186,10 +2337,19 @@ def run_unit(
     A case with ``store`` runs under a lease coordinator of the unit's own (``store.py``), which stops when the
     unit ends, whatever it raises.
     """
+    # The case's own settings go where the arm's do. They win on a shared key: they are the case's precondition.
+    arm_env = {**(arm_env or {}), **case.get("env", {})}
     if case.get("embeddings"):
         # The unit serves semantic search: the empty string is the only way to spell "enabled"
         # through the env seam that the runner's isolation pins (it is a truthiness check).
-        arm_env = {**(arm_env or {}), "EXOMEM_DISABLE_EMBEDDINGS": ""}
+        arm_env = {**(arm_env or {}), "EVERMATTER_DISABLE_EMBEDDINGS": ""}
+        # The personal service loads its encoder at worker start. A lazy load leaves recall's dense reading
+        # cold for the whole session, because recall never loads a model itself, and users never meet that.
+        arm_env = {**arm_env, "EVERMATTER_PRELOAD_MODELS": "1"}
+    if case.get("semantic_segments"):
+        # Production cuts a timed recording into transcript segments only under this setting (it defaults
+        # off), and a case about a passage inside a recording must be chunked as production chunks it.
+        arm_env = {**(arm_env or {}), "EVERMATTER_SEMANTIC_SEGMENTS": "1"}
     with store_unit(root, arm, arm_env) if case.get("store") else nullcontext() as store:
         return play_unit(
             case, arm, root, store, judge=judge, actor=actor, arm_env=arm_env, **session
@@ -2488,17 +2648,16 @@ def parse_arm_env(items: list[str], arms: dict[str, Path]) -> dict[str, dict[str
     unit's isolation already pins. The flag switches an arm's product behaviour (the typed graph, say). It
     never changes credentials, billing or PATH, and never points an arm at another vault or state root.
     """
-    # The keys the runner sets for every arm, read from the code that sets them so no second list can drift.
-    pinned = set(server_pins(Path())) | set(hook_env(Path()))
+    pinned = pinned_settings()
     settings: dict[str, dict[str, str]] = {name: {} for name in arms}
     for item in items:
         name, _, setting = item.partition("=")
         key, equals, value = setting.partition("=")
         if name not in arms:
             raise SystemExit(f"--arm-env {item}: no arm {name!r}; the arms are {sorted(arms)}")
-        if not equals or not key.startswith("EXOMEM_"):
+        if not equals or not key.startswith("EVERMATTER_"):
             raise SystemExit(
-                f"--arm-env {item}: write NAME=KEY=VALUE, with a KEY that starts with EXOMEM_"
+                f"--arm-env {item}: write NAME=KEY=VALUE, with a KEY that starts with EVERMATTER_"
             )
         if key in pinned:
             raise SystemExit(
@@ -2557,10 +2716,10 @@ def main(argv: list[str] | None = None) -> None:
     arms = {name: Path(path).resolve() for name, path in (item.split("=", 1) for item in args.arm)}
     for name, path in arms.items():
         if (
-            not (path / "src" / "exomem").is_dir()
+            not (path / "src" / "evermatter").is_dir()
             or not (path / "plugins" / "claude-code").is_dir()
         ):
-            raise SystemExit(f"--arm {name}: {path} holds no src/exomem and plugins/claude-code")
+            raise SystemExit(f"--arm {name}: {path} holds no src/evermatter and plugins/claude-code")
     arm_envs = parse_arm_env(args.arm_env, arms)
     cases = load_cases(args.case)
     case_ids = {case["id"] for case in cases}

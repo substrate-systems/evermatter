@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from exomem import epistemic_graph, relation_queue, relation_registry
+from evermatter import epistemic_graph, relation_queue, relation_registry
 
 
 def _proposal(**extensions):

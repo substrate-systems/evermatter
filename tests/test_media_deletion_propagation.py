@@ -16,11 +16,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import claims, embeddings, file_watcher, index_sync, scene_frames
-from exomem import delete_directory as delete_dir_module
-from exomem import delete_file as delete_module
-from exomem import reconcile as reconcile_module
-from exomem.embeddings import Scene
+from evermatter import claims, embeddings, file_watcher, index_sync, scene_frames
+from evermatter import delete_directory as delete_dir_module
+from evermatter import delete_file as delete_module
+from evermatter import reconcile as reconcile_module
+from evermatter.embeddings import Scene
 
 
 def _unit(i: int, dim: int = embeddings.CLIP_DIM) -> np.ndarray:
@@ -68,7 +68,7 @@ TODAY = dt.date(2026, 7, 24)
 def test_delete_after_remove_drops_clip_rows(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     rel = "Knowledge Base/Evidence/Rental/photos/a.jpg"
     idx = embeddings.ClipIndex(vault)
     idx.upsert(rel, _unit(0), 1.0)
@@ -88,7 +88,7 @@ def test_delete_after_remove_drops_clip_rows(
 def test_delete_after_remove_clip_extra_absent_delete_still_succeeds(
     vault: Path,
 ) -> None:
-    """EXOMEM_DISABLE_CLIP=1 (default suite env; stands in for a lean install
+    """EVERMATTER_DISABLE_CLIP=1 (default suite env; stands in for a lean install
     without the `embeddings` extra) must not break the rest of the delete."""
     rel = "Knowledge Base/Evidence/Rental/photos/a.jpg"
     (vault / "Knowledge Base/Evidence/Rental/photos").mkdir(parents=True, exist_ok=True)
@@ -103,7 +103,7 @@ def test_delete_after_remove_clip_extra_absent_delete_still_succeeds(
 
 
 def _picture_with_a_face(vault: Path, rel: str) -> None:
-    from exomem import face_groups, face_models, face_store, media_models
+    from evermatter import face_groups, face_models, face_store, media_models
 
     with closing(face_store.connect_index(vault)) as index:
         face_store.record_opt_in(index, at="2026-07-24T10:00:00+00:00", surface="test")
@@ -113,7 +113,7 @@ def _picture_with_a_face(vault: Path, rel: str) -> None:
 
 
 def _face_pages(vault: Path) -> list[str]:
-    from exomem import face_store
+    from evermatter import face_store
 
     with closing(sqlite3.connect(face_store.index_path(vault))) as index:
         return [page for (page,) in index.execute("SELECT DISTINCT page FROM faces")]
@@ -123,7 +123,7 @@ def test_delete_after_remove_drops_the_pictures_face_rows_in_the_clip_step(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Catches faces of a removed photo still matching a person."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     removed, kept = "Knowledge Base/Evidence/Rental/photos/a.jpg", "Knowledge Base/Evidence/Rental/photos/b.jpg"
     embeddings.ClipIndex(vault).upsert(removed, _unit(0), 1.0)
     _picture_with_a_face(vault, removed)
@@ -139,9 +139,9 @@ def test_a_face_store_that_cannot_drop_the_rows_is_retried_by_reconcile(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Catches the faces of a removed photo left for good after one failed cleanup."""
-    from exomem import face_groups, reconcile
+    from evermatter import face_groups, reconcile
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     rel = "Knowledge Base/Evidence/Rental/photos/a.jpg"  # Its file is gone, as after a removal.
     embeddings.ClipIndex(vault).upsert(rel, _unit(0), 1.0)
     _picture_with_a_face(vault, rel)
@@ -166,9 +166,9 @@ def test_an_unreadable_face_index_holds_back_no_removal_of_a_file_without_faces(
     vault: Path, monkeypatch: pytest.MonkeyPatch, note: str
 ) -> None:
     """Catches a damaged or newer face index stalling the removal or erasure of every non-picture file."""
-    from exomem import face_store
+    from evermatter import face_store
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     embeddings.ClipIndex(vault).upsert(note, _unit(0), 1.0)
     index = face_store.index_path(vault)
     index.parent.mkdir(parents=True, exist_ok=True)
@@ -185,7 +185,7 @@ def test_an_unreadable_face_index_holds_back_no_removal_of_a_file_without_faces(
 def test_delete_after_remove_clears_scene_frames(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     video = _video(vault)
     video_rel = video.resolve().relative_to(vault.resolve()).as_posix()
     pairs = scene_frames.write_scene_frames(
@@ -239,7 +239,7 @@ def test_delete_file_media_binary_enters_fanout(
     """Deleting the media BINARY directly (not its `.md` sidecar) must still
     fan out to the derived indexes — previously `delete_file` gated the whole
     fan-out on `rel_path.endswith(".md")` and silently skipped binaries."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     rel = "Knowledge Base/Notes/Clips/photo.jpg"
     target = vault / rel
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -270,7 +270,7 @@ def test_delete_file_media_binary_video_suppresses_frame_children(
     passed to register_self_delete so a future refactor that drops
     `+ frame_children` from delete_file's suppress_rels is caught (mirrors
     tests/test_semantic_lifecycle_writers.py:797-830's call-args style)."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     video = _video(vault, "Knowledge Base/Notes/Clips/meeting.mp4")
     video_rel = video.resolve().relative_to(vault.resolve()).as_posix()
     scene_frames.write_scene_frames(vault, video, [(_scene(5.0), _FakeImg())])
@@ -340,7 +340,7 @@ def test_delete_directory_media_binaries_enter_fanout(
     collection here (unlike delete_file's single-target path): the recursive
     walk itself visits `.frames/`, classifying the jpg as image media and its
     `.jpg.md` sidecar as markdown."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     directory = "Knowledge Base/Notes/Clips/doomed"
 
     photo_rel = f"{directory}/photo.jpg"
@@ -439,7 +439,7 @@ def test_reconcile_heals_clip_and_frame_orphans(
     """A vault that lost content through the pre-fix gap (CLIP rows and
     `.frames/` dirs left behind by a deletion that predates this fix) gets
     healed by reconcile — idempotently, not just for future deletes."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
 
     # Seed a CLIP orphan: a row for a path with no file on disk (as if the
     # binary had been deleted before this fix existed).
@@ -494,7 +494,7 @@ def test_reconcile_missing_rows_do_not_create_clip_sidecar_when_disabled(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Missing Markdown cleanup stays model-free when no CLIP sidecar exists."""
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     missing_rel = "Knowledge Base/Records/Health/items/missing.md"
     claim_index = claims.ClaimIndex(vault)
     with claim_index._connect() as conn:

@@ -18,11 +18,11 @@ import pytest
 from _public_call import public_call
 from starlette.testclient import TestClient
 
-from exomem import (
+from evermatter import (
     capture_carrier, commands, recall_summary, server, working_set_index, working_set_runtime,
 )
-from exomem.__main__ import main as cli_main
-from exomem.governance.principal import library_scope
+from evermatter.__main__ import main as cli_main
+from evermatter.governance.principal import library_scope
 
 TURN = "I'm planning to tow the Cargo Sled north — what are its constraints?"
 
@@ -46,7 +46,7 @@ PARITY_BLOCKS = (
 def activation_vault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     from test_working_set_index import _seed_planning, _seed_structure
 
-    from exomem import lexstore
+    from evermatter import lexstore
 
     _seed_structure(vault)
     _seed_planning(vault)
@@ -56,7 +56,7 @@ def activation_vault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     lexstore.ensure_fresh(vault)
     working_set_runtime.reset_caches_for_tests()
     working_set_index.WorkingSetIndex(vault).rebuild()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     return vault
 
 
@@ -78,7 +78,7 @@ def test_configured_role_content_stays_out_of_private_activation_diagnostics(
 
     import yaml
 
-    from exomem import call_spans, context_roles, latency_watch, query_log
+    from evermatter import call_spans, context_roles, latency_watch, query_log
 
     role_id = "Notes/Example Route.md"
     proposal = {
@@ -98,9 +98,9 @@ def test_configured_role_content_stays_out_of_private_activation_diagnostics(
     context_roles.override_path(activation_vault).write_text(yaml.safe_dump(proposal))
     context_roles.clear_cache()
     working_set_runtime.reset_caches_for_tests()
-    monkeypatch.setenv("EXOMEM_HOSTED_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "1")
     log_dir = tmp_path / "logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(log_dir))
     monkeypatch.setattr(query_log, "_disabled", lambda: False)
     watch = latency_watch.Watch(started_at=time.time() - 601)
     monkeypatch.setattr(latency_watch, "_WATCH", watch)
@@ -131,7 +131,7 @@ def test_unavailable_graph_diagnostics_cannot_delay_activation_past_its_deadline
     import threading
     import time
 
-    from exomem import deferred_index, epistemic_graph, request_budget
+    from evermatter import deferred_index, epistemic_graph, request_budget
 
     warm_managed_cell(activation_vault)
     caller = threading.get_ident()
@@ -171,12 +171,12 @@ def test_unavailable_graph_diagnostics_cannot_delay_activation_past_its_deadline
 def _surface_server(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
     for leaky in (
-        "EXOMEM_UPLOAD_TOKEN",
-        "EXOMEM_CF_ACCESS_TEAM_DOMAIN",
-        "EXOMEM_CF_ACCESS_AUD",
+        "EVERMATTER_UPLOAD_TOKEN",
+        "EVERMATTER_CF_ACCESS_TEAM_DOMAIN",
+        "EVERMATTER_CF_ACCESS_AUD",
     ):
         monkeypatch.delenv(leaky, raising=False)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     return server.build_server(require_auth=False)
 
 
@@ -210,7 +210,7 @@ def test_the_tool_is_registered_on_all_three_surfaces() -> None:
 def test_the_tool_stays_on_the_surface_under_the_kill_switch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_WORKING_SET", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WORKING_SET", "1")
     names = {
         command.name
         for command in commands.product_commands_for("mcp", expose_tier2=True)
@@ -221,7 +221,7 @@ def test_the_tool_stays_on_the_surface_under_the_kill_switch(
 def test_kill_switch_abstains_with_reason_disabled(
     activation_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_WORKING_SET", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WORKING_SET", "1")
     packet = commands.op_activate_context(activation_vault, turn=TURN)
 
     assert packet["abstained"] is True
@@ -286,7 +286,7 @@ def test_mcp_and_rest_return_the_same_relevant_due_identity(
     """Remote activation must retain a complete review identity through both dispatchers."""
     from test_working_set_index import _seed_planning, _seed_structure
 
-    from exomem import due_state, lexstore
+    from evermatter import due_state, lexstore
 
     mcp = _surface_server(monkeypatch)
     client = TestClient(mcp.http_app())
@@ -334,9 +334,9 @@ def test_mcp_due_omission_reaches_the_response_and_final_observation(
     from fastmcp import Client
     from test_working_set_index import _seed_planning, _seed_structure
 
-    from exomem import call_ledger, due_state, lexstore, query_log, request_budget
-    from exomem import vault as vault_module
-    from exomem.governance import egress
+    from evermatter import call_ledger, due_state, lexstore, query_log, request_budget
+    from evermatter import vault as vault_module
+    from evermatter.governance import egress
 
     mcp = _surface_server(monkeypatch)
     _seed_structure(vault)
@@ -360,9 +360,9 @@ def test_mcp_due_omission_reaches_the_response_and_final_observation(
     due_state.reset_serve_cache()
 
     logs = tmp_path / "logs"
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(logs))
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(logs))
-    monkeypatch.delenv("EXOMEM_DISABLE_CALL_LEDGER", raising=False)
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(logs))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(logs))
+    monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
     monkeypatch.setattr(query_log, "_disabled", lambda: False)
     monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, "5")
     request_budget.reset_resolution_cache()
@@ -533,7 +533,7 @@ def test_activation_never_consumes_the_due_state_emission(
     activation that carried the block would silently eat the next recall's
     delta — a read-only operation changing what a later read returns.
     """
-    from exomem import due_state as due_state_module
+    from evermatter import due_state as due_state_module
 
     block = {"totals": {"due": 2, "overdue": 1}, "items": []}
     monkeypatch.setattr(due_state_module, "served", lambda *_a, **_k: block)

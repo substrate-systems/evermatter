@@ -12,9 +12,9 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import capture_attempts, schema, writer_lease
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.vault_store import read
+from evermatter import capture_attempts, schema, writer_lease
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault_store import read
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="The offline-owner lease is Linux-only")
 

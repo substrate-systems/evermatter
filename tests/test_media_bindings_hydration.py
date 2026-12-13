@@ -10,7 +10,7 @@ from contextlib import closing
 import pytest
 from test_media_store import selected_store  # noqa: F401
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     held_fs,
     media_bindings,
@@ -20,7 +20,7 @@ from exomem import (
     preserve,
     reserved_paths,
 )
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
 
 def test_a_shared_hydration_stage_collision_preserves_the_file_and_releases_its_unused_reservation(

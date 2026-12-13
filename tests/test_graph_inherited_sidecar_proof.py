@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     deferred_index,
     epistemic_graph,
     freshness,
@@ -36,10 +36,10 @@ from exomem import (
     warmup,
     writer_lease,
 )
-from exomem import find as find_module
-from exomem import runtime_readiness as readiness_module
-from exomem import vault as vault_module
-from exomem.epistemic_graph import EpistemicGraphIndex
+from evermatter import find as find_module
+from evermatter import runtime_readiness as readiness_module
+from evermatter import vault as vault_module
+from evermatter.epistemic_graph import EpistemicGraphIndex
 
 GENERATED = "Knowledge Base/Notes/Generated"
 NOTE_COUNT = 40
@@ -243,7 +243,7 @@ def test_a_deadline_in_the_cold_membership_walk_does_not_poison_the_next_reader(
     inherited_vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """One request's optional deadline must not become a remembered false graph verdict."""
-    from exomem.working_set import BudgetExhausted
+    from evermatter.working_set import BudgetExhausted
 
     walking = False
     memberships = EpistemicGraphIndex._recall_memberships
@@ -345,7 +345,7 @@ def test_the_readiness_probe_never_runs_the_proof(
     root = inherited_vault
     proofs = _count_proofs(monkeypatch)
     manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "state"))
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
     monkeypatch.setattr(writer_lease, "get_manager", lambda: manager)
 
     generation = graph_sync.status(root)["generation"]

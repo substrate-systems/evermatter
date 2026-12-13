@@ -1,0 +1,10 @@
+{
+  "id": "fit-30",
+  "title": "A quick kitchen conversion",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "How many grams is a cup of plain flour?"
+  ]
+}

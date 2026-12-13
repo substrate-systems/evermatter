@@ -404,7 +404,7 @@ def test_find_fact_leaks_outside_gold_poison_pages_is_clean_on_the_full_corpus(t
 
 
 def test_c5_records_collection_queries_canonical_items(tmp_path) -> None:
-    from exomem.commands import op_record_memory
+    from evermatter.commands import op_record_memory
 
     manifest = build_corpus(tmp_path, distractor_count=0)
     rel = manifest.key_to_path["c5_records_latest_unavailable"]

@@ -9,11 +9,11 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from exomem import freshness
+from evermatter import freshness
 
 
 def _registry():
-    return importlib.import_module("exomem.entity_registry")
+    return importlib.import_module("evermatter.entity_registry")
 
 
 def _write(root: Path, rel: str, text: str) -> None:

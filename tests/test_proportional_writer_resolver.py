@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import call_spans, find, freshness, semantic_contract, vault
-from exomem.vault import WikilinkResolver
+from evermatter import call_spans, find, freshness, semantic_contract, vault
+from evermatter.vault import WikilinkResolver
 
 
 def _page(title: str, body: str = "") -> str:
@@ -25,7 +25,7 @@ def _page(title: str, body: str = "") -> str:
 
 @pytest.fixture(autouse=True)
 def _clean_process_caches(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     find.clear_cache()
     freshness.clear()
     semantic_contract.reset_corpus_context_cache()
@@ -89,7 +89,7 @@ def test_startup_writer_prime_avoids_repeated_membership_proof(
     warm_corpus: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The first writer can fork the warmed broad view without walking the vault again."""
-    from exomem import warmup
+    from evermatter import warmup
 
     warmup.prime_writer_resolver(warm_corpus)
 

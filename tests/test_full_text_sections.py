@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     audit,
     commands,
     delete_file,
@@ -24,8 +24,8 @@ from exomem import (
     reconcile,
     vault_portability,
 )
-from exomem import find as find_module
-from exomem.vault import parse_frontmatter
+from evermatter import find as find_module
+from evermatter.vault import parse_frontmatter
 
 PLANTED = "zorblax quillfeather"
 
@@ -47,8 +47,8 @@ def _document(size: int) -> str:
 
 @pytest.fixture(autouse=True)
 def _isolated_runtime(tmp_path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
 
@@ -102,7 +102,7 @@ def test_a_log_without_word_breaks_returns_a_bounded_passage_that_still_opens_th
     # One compact JSON record per line has no spaces, so each line is one "word": a passage of
     # MAX_WORDS_PER_CHUNK words around the match ran to hundreds of kilobytes in every hit.
     # The phrase sits inside a record longer than the bound, far from where its word starts.
-    record = '{"level":"INFO","logger":"exomem.mutation_lock","fields":{"wait_ms":1.33,"holder":"x"}}' * 6
+    record = '{"level":"INFO","logger":"evermatter.mutation_lock","fields":{"wait_ms":1.33,"holder":"x"}}' * 6
     lines = [f'{{"line":{number}}}{record}' for number in range(400)]
     lines[300] = f'{lines[300] * 10}{{"message":"{PLANTED}"}}{lines[300]}'
     text = "\n".join(lines)
@@ -263,7 +263,7 @@ def test_moving_a_page_without_its_original_moves_its_parts(vault, monkeypatch) 
 def test_a_later_part_withholds_an_origin_carrier_from_its_passage_and_window(vault, monkeypatch) -> None:
     from test_episode_recovery import _write_source_rule
 
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     page_rel, _text = _adopted_parted_source(vault, monkeypatch, beside_planted="<!-- exomem-origin:v1 SECRETNOTE -->")
     [hit] = find_module.find(vault, query=PLANTED)
@@ -334,8 +334,8 @@ def test_reconcile_reports_a_missing_part_of_a_recording_without_running_its_eng
 
 
 def test_a_part_belongs_to_the_scopes_of_its_source(vault, monkeypatch) -> None:
-    from exomem import find_corpus, memory_refs
-    from exomem.governance import membership, policy
+    from evermatter import find_corpus, memory_refs
+    from evermatter.governance import membership, policy
 
     stub, _text = _small_parted_source(vault, monkeypatch)
     page = vault / stub.sidecar_path
@@ -354,8 +354,8 @@ def test_a_part_belongs_to_the_scopes_of_its_source(vault, monkeypatch) -> None:
 
 
 def test_a_page_at_a_part_path_that_is_not_a_part_is_governed_as_itself(vault) -> None:
-    from exomem import find_corpus
-    from exomem.governance import membership, policy
+    from evermatter import find_corpus
+    from evermatter.governance import membership, policy
 
     kb = vault / "Knowledge Base" / "Notes"
     kb.mkdir(parents=True, exist_ok=True)
@@ -512,7 +512,7 @@ def test_a_multipart_read_opens_a_verified_prefix_without_releasing_an_unrelated
 @pytest.mark.skipif(os.name == "nt", reason="Windows uses content reads rather than generation guards")
 @pytest.mark.parametrize("link_kind", ["hardlink", "symlink"])
 def test_a_warm_multipart_window_stops_when_an_earlier_part_becomes_linked(vault, monkeypatch, link_kind) -> None:
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     monkeypatch.setattr(vault_module, "GENERATION_RACY_WINDOW_NS", 0)
     path = "Knowledge Base/Sources/workshop.md"
@@ -585,7 +585,7 @@ def governed_state(tmp_path, monkeypatch: pytest.MonkeyPatch):
 
     import test_governance_schema_migration_plan as migration_tests
 
-    for name in ("EXOMEM_DISABLE_EMBEDDINGS", "EXOMEM_DISABLE_CLIP", "EXOMEM_DISABLE_RANKING"):
+    for name in ("EVERMATTER_DISABLE_EMBEDDINGS", "EVERMATTER_DISABLE_CLIP", "EVERMATTER_DISABLE_RANKING"):
         monkeypatch.setenv(name, "1")
     vault = tmp_path / "vault"
     governance = vault / "Knowledge Base" / "_Governance"
@@ -617,8 +617,8 @@ def _enroll(vault) -> None:
 
     import test_governance_schema_migration_plan as migration_tests
 
-    from exomem import state_migration
-    from exomem.governance import schema_migration, store
+    from evermatter import state_migration
+    from evermatter.governance import schema_migration, store
 
     state_migration.migrate_vault_state_offline(
         vault, authority=state_migration.assert_offline_migration_authority(source="full text fixture")
@@ -636,21 +636,21 @@ def governed(governed_state):
 
 
 def _owner():
-    from exomem.governance.principal import owner_principal
+    from evermatter.governance.principal import owner_principal
 
     return owner_principal(surface="mcp")
 
 
 def _audience(audience_id: str):
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter.governance.principal import RequestPrincipal
 
     return RequestPrincipal(audience_id=audience_id, surface="mcp")
 
 
 def _projected_find(vault, query: str, who) -> dict:
     """`find` as `who` asks it, served from the catalog the last write published."""
-    from exomem.governance import projection_runtime
-    from exomem.governance.principal import request_scope
+    from evermatter.governance import projection_runtime
+    from evermatter.governance.principal import request_scope
 
     projection_runtime.preactivate_projection_runtime(vault)
     with request_scope(who):
@@ -658,7 +658,7 @@ def _projected_find(vault, query: str, who) -> dict:
 
 
 def _as_owner(call, *args, **kwargs):
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     with request_scope(_owner()):
         return call(*args, **kwargs)
@@ -743,8 +743,8 @@ def test_a_catalog_published_before_parts_gains_them_when_the_projector_refresh_
     import os
     import sqlite3
 
-    from exomem import state_paths
-    from exomem.governance import projections, projector_refresh
+    from evermatter import state_paths
+    from evermatter.governance import projections, projector_refresh
 
     vault = governed_state
     # As the release before parts published the catalog: the projector before this one, no part
@@ -776,15 +776,15 @@ def test_a_projector_refresh_measures_no_unchanged_projection_text_again(vault, 
     from governance_projection_support import verified_namespace
     from test_governance_clip_successor_publication import _vector_family, _vector_measurements
 
-    from exomem import embeddings
-    from exomem.governance import (
+    from evermatter import embeddings
+    from evermatter.governance import (
         catalog_publication,
         projection_measurement_store,
         projection_store,
         projections,
         schema_v4,
     )
-    from exomem.governance.policy import Policy
+    from evermatter.governance.policy import Policy
 
     stub, _text = _small_parted_source(vault, monkeypatch)
     old_key = projections.ProjectionNamespaceKey("a" * 64, projections.PROJECTOR_SCHEMA_VERSION - 1, 1)
@@ -816,7 +816,7 @@ def test_a_projector_refresh_measures_no_unchanged_projection_text_again(vault, 
         ),
     )
     measured: list[str] = []
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings, "embed_texts", lambda texts, **_options: measured.extend(texts) or [(0.0, 1.0) for _ in texts]
     )
@@ -857,7 +857,7 @@ def test_a_rebuilt_missing_part_becomes_searchable(governed, monkeypatch) -> Non
 
 
 def test_a_full_catalog_publishes_a_source_without_the_parts_that_do_not_fit(governed, monkeypatch, caplog) -> None:
-    from exomem.governance import projection_runtime, projections
+    from evermatter.governance import projection_runtime, projections
 
     projection_runtime.preactivate_projection_runtime(governed)
     held = len(projection_runtime.load_active_projection_runtime(governed).namespace.items)
@@ -901,9 +901,9 @@ def test_a_semantic_projected_hit_in_a_long_source_names_part_one_without_a_pass
     """
     from test_governance_projected_runtime_lanes import _runtime, _vector
 
-    from exomem import embeddings
-    from exomem.governance import catalog_publication, principal, projection_runtime, projections
-    from exomem.governance.policy import Policy
+    from evermatter import embeddings
+    from evermatter.governance import catalog_publication, principal, projection_runtime, projections
+    from evermatter.governance.policy import Policy
 
     stub, _text = _small_parted_source(vault, monkeypatch)
     key = projections.ProjectionNamespaceKey("f" * 64, projections.PROJECTOR_SCHEMA_VERSION, 1)
@@ -913,7 +913,7 @@ def test_a_semantic_projected_hit_in_a_long_source_names_part_one_without_a_pass
     )
     [row] = item.variants
     assert row.parts and row.head is not None
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "embed_texts", lambda texts, *, is_query: [[1.0, 0.0]])
 
     result = projection_runtime.find_projected_hits(

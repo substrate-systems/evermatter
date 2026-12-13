@@ -94,8 +94,8 @@ class Store:
     """The prototype: rows are authoritative, files are rendered from them."""
 
     def __init__(self, root: Path, manifest, sync_mode: str, synchronous: str) -> None:
-        from exomem import record_formats
-        from exomem import structured_collections as collections
+        from evermatter import record_formats
+        from evermatter import structured_collections as collections
 
         self.record_formats = record_formats
         self.collections = collections
@@ -256,11 +256,11 @@ def run(size: int, appends: int, mode: str, synchronous: str) -> dict[str, objec
 
     tmp = Path(tempfile.mkdtemp(prefix="exomem-sqlite-proto-"))
     try:
-        os.environ.setdefault("EXOMEM_STATE_ROOT", str(tmp / "state"))
+        os.environ.setdefault("EVERMATTER_STATE_ROOT", str(tmp / "state"))
         manifest_file = tmp / shared.COLLECTION
         manifest_file.parent.mkdir(parents=True)
         manifest_file.write_text(shared.MANIFEST, encoding="utf-8")
-        from exomem import structured_collections as collections
+        from evermatter import structured_collections as collections
 
         manifest = collections.load_manifest(tmp, manifest_file)
         store = Store(manifest_file.parent, manifest, mode, synchronous)

@@ -13,10 +13,10 @@ from starlette.testclient import TestClient
 from test_activate_context_surface import PARITY_BLOCKS, _run_cli, _surface_server
 from test_governance_egress import _external, _reset_governance_caches, write_rule, write_scope
 
-from exomem import commands, lexstore, query_log, working_set_index, working_set_runtime
-from exomem import request_budget
-from exomem.governance import egress
-from exomem.governance.principal import library_scope, request_scope
+from evermatter import commands, lexstore, query_log, working_set_index, working_set_runtime
+from evermatter import request_budget
+from evermatter.governance import egress
+from evermatter.governance.principal import library_scope, request_scope
 
 # This module tests the `anchors` packet, the rollback mode; `maps` is the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")
@@ -86,7 +86,7 @@ def test_two_task_requests_keep_their_claims_and_uncompiled_prose(
     material_vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     harvest, rival = material_fixtures._allocation_material(material_vault)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(material_vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(material_vault))
     focus = (
         "In harbor-study, what guides violet worksheet calibration? "
         "In orchard-survey: what guides shaded crates against heat damage?"
@@ -256,7 +256,7 @@ def test_old_calls_keep_their_packet_and_do_not_claim_agent_refresh(cvault: Path
 def test_unavailable_refresh_is_labelled_and_does_not_invent_intent(
     cvault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_WORKING_SET", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WORKING_SET", "1")
     packet = commands.op_activate_context(
         cvault, turn="review the Tidewater Grant", trigger="task_refresh", initiator="agent",
         conversation={"focus": "review the Harbor Lantern Budget"},
@@ -270,7 +270,7 @@ def test_declared_initiator_changes_no_context_and_logs_no_human_or_task_text(
     cvault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     logs = tmp_path / "activation-logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(logs))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(logs))
     monkeypatch.setattr(query_log, "_disabled", lambda: False)
     arguments = {
         "turn": "review the Tidewater Grant", "trigger": "task_refresh", "client": "codex",
@@ -309,7 +309,7 @@ def test_generated_mcp_cli_and_rest_share_refresh_semantics(
         "--focus", arguments["conversation"]["focus"], "--max-chars", "2000", "--json",
     ], capsys)
     assert code == 0, output
-    from exomem import recall_summary
+    from evermatter import recall_summary
 
     packets = (
         recall_summary.expand(result.structured_content),

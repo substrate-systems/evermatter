@@ -35,7 +35,7 @@ from test_app_export_import import (  # noqa: F401 -- `_private_journal_folder` 
     vault,
 )
 
-from exomem import (
+from evermatter import (
     adoption_run,
     cloud_import,
     export_expansion,
@@ -267,7 +267,7 @@ def peak():
 _MEASURE = _PEAK + """
 import io
 from pathlib import Path
-from exomem import export_notes, source_formats
+from evermatter import export_notes, source_formats
 fmt = {f.key: f for f in source_formats.formats(Path(sys.argv[3]))}["evernote-notes"]
 before = peak()
 with open(sys.argv[1], "rb") as stream:
@@ -294,7 +294,7 @@ def test_a_note_with_a_200_mib_resource_is_read_in_well_under_256_mib_of_memory(
     run = subprocess.run(
         [sys.executable, "-c", _MEASURE, str(export), str(tmp_path / "work"), str(vault)],
         capture_output=True, text=True, check=True, cwd=tmp_path,
-        env={"PYTHONPATH": ":".join(path for path in sys.path if path), "EXOMEM_STATE_ROOT": str(tmp_path / "state")})
+        env={"PYTHONPATH": ":".join(path for path in sys.path if path), "EVERMATTER_STATE_ROOT": str(tmp_path / "state")})
 
     export.unlink()  # a 280 MB file: do not leave it to the test folder's retention
     items, before, after = (int(value) for value in run.stdout.split())
@@ -304,7 +304,7 @@ def test_a_note_with_a_200_mib_resource_is_read_in_well_under_256_mib_of_memory(
 
 _MEASURE_STALL = _PEAK + """
 from pathlib import Path
-from exomem import export_notes, export_transcripts, source_formats
+from evermatter import export_notes, export_transcripts, source_formats
 fmt = {f.key: f for f in source_formats.formats(Path(sys.argv[3]))}["evernote-notes"]
 items, fault = 0, ""
 with open(sys.argv[1], "rb") as stream:
@@ -347,7 +347,7 @@ def test_an_enex_with_one_huge_comment_ends_as_partial_in_bounded_memory_and_kee
     run = subprocess.run(
         [sys.executable, "-c", _MEASURE_STALL, str(export), str(tmp_path / "work"), str(vault)],
         capture_output=True, text=True, check=True, cwd=tmp_path,
-        env={"PYTHONPATH": ":".join(path for path in sys.path if path), "EXOMEM_STATE_ROOT": str(tmp_path / "state")})
+        env={"PYTHONPATH": ":".join(path for path in sys.path if path), "EVERMATTER_STATE_ROOT": str(tmp_path / "state")})
 
     export.unlink()
     items, peak, faulted = run.stdout.split()
@@ -436,8 +436,8 @@ def test_a_mailbox_that_outlasts_one_call_resumes_at_the_next_message_and_files_
 
 def test_a_mailbox_read_that_only_sets_messages_aside_does_not_look_stalled_to_the_filer(vault: Path, monkeypatch) -> None:
     """Catches a long read of Spam and Trash that derives no file and moves no count, so the filer parks the import as stalled."""
-    from exomem import import_filing, write_intake
-    from exomem.governance import principal as principal_module
+    from evermatter import import_filing, write_intake
+    from evermatter.governance import principal as principal_module
 
     expand = export_expansion.expand
     # One message a call, so the read takes more calls in a row than the filer allows without movement.
@@ -607,8 +607,8 @@ def test_a_row_that_a_crash_cut_in_two_is_discarded_and_its_message_is_read_agai
 
 def test_a_failed_final_journal_sync_keeps_the_export_held_until_a_sync_succeeds(vault: Path, monkeypatch) -> None:
     """Catches filing after EOF when the last rows are readable but their sync still fails."""
-    from exomem import import_filing, write_intake
-    from exomem.governance.principal import owner_principal
+    from evermatter import import_filing, write_intake
+    from evermatter.governance.principal import owner_principal
 
     import_id = stage_export(vault, mbox([mail(number) for number in range(4)]), name="takeout.mbox")
     real = import_stage.append_expansion_rows
@@ -781,8 +781,8 @@ def test_a_derived_bytes_bound_below_the_export_stops_with_the_cap_code(vault: P
 
 def test_a_full_disk_while_writing_parks_the_import_with_a_free_space_need_and_a_later_call_resumes(vault: Path, monkeypatch) -> None:
     """Catches a full disk that fails the import as an internal error, or one that loses the item that met it."""
-    from exomem import import_filing, write_intake
-    from exomem.governance import principal as principal_module
+    from evermatter import import_filing, write_intake
+    from evermatter.governance import principal as principal_module
 
     import_id = stage_export(vault, mbox([mail(number) for number in range(4)]), name="takeout.mbox")
     real = export_expansion._publish

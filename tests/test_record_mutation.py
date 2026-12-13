@@ -16,8 +16,8 @@ from record_presentation_fixtures import manifest_text as presentation_manifest_
 from record_presentation_fixtures import setup_collection as setup_presentation_collection
 from record_presentation_fixtures import values as presentation_values
 
-from exomem import record_formats
-from exomem import structured_collections as collections
+from evermatter import record_formats
+from evermatter import structured_collections as collections
 
 
 def _activity_log(vault: Path) -> None:
@@ -47,7 +47,7 @@ item_presentation:
 
 
 def test_log_append_is_exact_splice_and_replay_is_idempotent(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -106,7 +106,7 @@ def test_log_append_is_exact_splice_and_replay_is_idempotent(tmp_path: Path) -> 
 
 
 def test_item_update_requires_both_guards_and_preserves_bom_and_body(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -145,7 +145,7 @@ def test_item_update_requires_both_guards_and_preserves_bom_and_body(tmp_path: P
 
 
 def test_dataset_mutation_refuses_without_writing(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_dataset_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -171,7 +171,7 @@ def test_dataset_mutation_refuses_without_writing(tmp_path: Path) -> None:
 
 
 def test_item_append_creates_only_one_deterministic_file(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -208,7 +208,7 @@ def test_item_append_creates_only_one_deterministic_file(tmp_path: Path) -> None
 def test_record_human_representation_is_written_atomically_and_path_stays_stable(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     setup_presentation_collection(tmp_path, presentation=False)
     manifest_path = tmp_path / "Knowledge Base/Records/Observed/_collection.md"
@@ -254,7 +254,7 @@ def test_record_human_representation_is_written_atomically_and_path_stays_stable
 def test_shared_presentation_render_failure_rolls_back_the_complete_append(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     setup_presentation_collection(tmp_path, presentation=False)
     manifest_path = tmp_path / "Knowledge Base/Records/Observed/_collection.md"
@@ -287,7 +287,7 @@ def test_shared_presentation_render_failure_rolls_back_the_complete_append(
 
 
 def test_log_update_replaces_only_target_block_and_direct_edit_is_stale(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -311,7 +311,7 @@ def test_log_update_replaces_only_target_block_and_direct_edit_is_stale(tmp_path
 
 
 def test_log_update_replaces_the_exact_resolved_block(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -339,7 +339,7 @@ def test_log_update_replaces_the_exact_resolved_block(tmp_path: Path) -> None:
 
 
 def test_aborted_log_append_round_trips_note_and_refuses_heading_delimiters(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -381,7 +381,7 @@ def test_aborted_log_append_round_trips_note_and_refuses_heading_delimiters(tmp_
 
 
 def test_audit_inspection_reports_direct_canonical_edit_gap(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -408,7 +408,7 @@ def test_audit_inspection_reports_direct_canonical_edit_gap(tmp_path: Path) -> N
 
 
 def test_create_collection_is_create_only_and_scaffolds_item_directory(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     _activity_log(tmp_path)
     manifest_path = "Knowledge Base/Records/New/_collection.md"
@@ -449,7 +449,7 @@ item_schema:
 def test_create_markdown_log_inside_an_existing_empty_collection_directory(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     _activity_log(tmp_path)
     collection = tmp_path / "Knowledge Base/Records/Project/Delivery Outcomes"
@@ -510,7 +510,7 @@ item_schema:
 def test_create_collection_without_scaffold_has_an_audited_absent_source_state(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     _activity_log(tmp_path)
     manifest_path = "Knowledge Base/Records/Manifest Only/_collection.md"
@@ -552,7 +552,7 @@ item_schema:
 def test_create_unscaffolded_markdown_log_has_an_audited_absent_source_state(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -579,7 +579,7 @@ def test_create_unscaffolded_markdown_log_has_an_audited_absent_source_state(
 def test_append_preserves_committed_batch_publication_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import records, vault
+    from evermatter import records, vault
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -616,7 +616,7 @@ def test_append_preserves_committed_batch_publication_state(
 
 
 def test_append_refuses_manual_equal_item_without_a_correlated_transition(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -639,7 +639,7 @@ def test_append_refuses_manual_equal_item_without_a_correlated_transition(tmp_pa
 
 
 def test_item_body_audit_shaped_prose_does_not_forge_an_audit_marker(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -669,7 +669,7 @@ def test_item_body_audit_shaped_prose_does_not_forge_an_audit_marker(tmp_path: P
 def test_mutable_record_ids_are_normalized_uuids_and_dataset_stays_unsupported(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -704,7 +704,7 @@ def test_mutable_record_ids_are_normalized_uuids_and_dataset_stays_unsupported(
 
 
 def test_log_body_refuses_and_partial_status_is_declarative(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -751,7 +751,7 @@ def test_log_body_refuses_and_partial_status_is_declarative(tmp_path: Path) -> N
 def test_item_container_hash_retries_after_append_and_manifest_object_drift_refuses(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -829,7 +829,7 @@ def test_append_without_a_key_derives_the_declared_natural_key(tmp_path: Path) -
     how to serialise it; the write path minted a random identity instead, so the
     substrate could not see that the same observation had arrived twice.
     """
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -856,7 +856,7 @@ def test_append_without_a_key_derives_the_declared_natural_key(tmp_path: Path) -
 
 
 def test_a_re_stated_append_replays_instead_of_duplicating(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -885,7 +885,7 @@ def test_a_re_stated_append_replays_instead_of_duplicating(tmp_path: Path) -> No
 
 
 def test_the_same_natural_key_with_different_content_refuses(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -915,7 +915,7 @@ def test_a_missing_natural_key_field_still_mints_a_random_identity(tmp_path: Pat
     Derivation is only sound when every declared field is present; an absent one
     must fall back to the pre-change behaviour rather than serialise a hole.
     """
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -949,7 +949,7 @@ def test_a_missing_natural_key_field_still_mints_a_random_identity(tmp_path: Pat
 
 
 def test_an_explicit_item_key_still_wins(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -980,7 +980,7 @@ def test_a_derived_twin_of_a_uuid4_keyed_item_refuses(tmp_path: Path) -> None:
     in the replay path matches and the collection would have silently held two
     records of one event under two identities.
     """
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -1014,7 +1014,7 @@ def test_a_derived_twin_of_a_uuid4_keyed_item_refuses(tmp_path: Path) -> None:
 
 
 def test_a_natural_key_conflict_names_every_existing_twin(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -1073,7 +1073,7 @@ def test_an_update_onto_another_items_natural_key_refuses(tmp_path: Path) -> Non
     appended to for that key again, so the write that created the problem is the
     only one that was allowed.
     """
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -1111,7 +1111,7 @@ def test_an_update_onto_another_items_natural_key_refuses(tmp_path: Path) -> Non
 
 def test_an_update_that_completes_a_null_key_part_onto_another_items_key_refuses(tmp_path: Path) -> None:
     # A null key part read as "no key to move" lets the update give one observation two identities.
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -1153,7 +1153,7 @@ def test_a_planning_update_onto_another_items_natural_key_refuses(tmp_path: Path
     sys.path.insert(0, str(Path(__file__).parent))
     from lifecycle_fixtures import PLANNING_PATH, queue_item, seed_vault
 
-    from exomem import planning, records
+    from evermatter import planning, records
 
     seed_vault(tmp_path)
     first = queue_item(tmp_path, "Batch 1")
@@ -1194,7 +1194,7 @@ def test_planning_triage_cannot_reach_title_the_declared_natural_key(
     sys.path.insert(0, str(Path(__file__).parent))
     from lifecycle_fixtures import PLANNING_PATH, queue_item, seed_vault
 
-    from exomem import planning, records
+    from evermatter import planning, records
 
     seed_vault(tmp_path)
     added = queue_item(tmp_path, "Batch 1")
@@ -1233,7 +1233,7 @@ def test_a_collection_keyed_on_a_triage_field_refuses_the_same_way(
     sys.path.insert(0, str(Path(__file__).parent))
     from lifecycle_fixtures import planning_manifest, seed_vault
 
-    from exomem import planning, records
+    from evermatter import planning, records
 
     seed_vault(tmp_path)
     keyed = "Knowledge Base/Planning/ByStatus/_collection.md"
@@ -1288,7 +1288,7 @@ def test_the_natural_key_refusal_tells_a_legacy_vault_how_to_recover(
     predate the check, and the caller needs to be told which two writes DO end
     it.
     """
-    from exomem.cli_ops import _REMEDIATION
+    from evermatter.cli_ops import _REMEDIATION
 
     remediation = _REMEDIATION["RECORD_NATURAL_KEY_CONFLICT"]
 
@@ -1308,7 +1308,7 @@ def _ledger(tmp_path: Path, *, source: str = "Entries") -> collections.Collectio
 
 
 def test_item_refusal_names_every_failing_field_in_one_response(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -1345,7 +1345,7 @@ def test_item_refusal_names_every_failing_field_in_one_response(tmp_path: Path) 
 
 
 def test_every_undeclared_field_is_named(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -1375,7 +1375,7 @@ def test_every_undeclared_field_is_named(tmp_path: Path) -> None:
 def test_markdown_log_still_refuses_a_line_break_and_names_the_nested_field(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -1410,7 +1410,7 @@ def test_markdown_log_still_refuses_a_line_break_and_names_the_nested_field(
 
 
 def test_markdown_log_refuses_a_line_break_in_a_heading_field(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -1431,7 +1431,7 @@ def test_markdown_log_refuses_a_line_break_in_a_heading_field(tmp_path: Path) ->
 
 
 def test_array_element_failure_is_addressed_by_index(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -1463,7 +1463,7 @@ def test_array_element_failure_is_addressed_by_index(tmp_path: Path) -> None:
 
 
 def test_nested_object_sub_field_failure_is_addressed_by_path(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     parsed = record_formats.load_adapter(tmp_path, manifest).read()
@@ -1492,7 +1492,7 @@ def test_nested_object_sub_field_failure_is_addressed_by_path(tmp_path: Path) ->
 def test_markdown_item_commits_multi_line_text_and_reads_it_back_identically(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     parsed = record_formats.load_adapter(tmp_path, manifest).read()
@@ -1518,7 +1518,7 @@ def test_markdown_item_commits_multi_line_text_and_reads_it_back_identically(
 
 
 def test_typed_markdown_item_fields_survive_the_round_trip(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     parsed = record_formats.load_adapter(tmp_path, manifest).read()
@@ -1540,7 +1540,7 @@ def test_typed_markdown_item_fields_survive_the_round_trip(tmp_path: Path) -> No
 def test_round_trip_refuses_when_serialisation_would_lose_a_field(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import records, vault
+    from evermatter import records, vault
 
     manifest = _ledger(tmp_path)
     parsed = record_formats.load_adapter(tmp_path, manifest).read()
@@ -1579,7 +1579,7 @@ def test_round_trip_refuses_when_serialisation_would_lose_a_field(
 def test_natural_key_value_supplied_as_item_key_refuses_with_remediation(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -1613,7 +1613,7 @@ def test_natural_key_value_supplied_as_item_key_refuses_with_remediation(
 def test_complete_natural_key_with_any_non_uuid_item_key_gets_remediation(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     parsed = record_formats.load_adapter(tmp_path, manifest).read()
@@ -1633,7 +1633,7 @@ def test_complete_natural_key_with_any_non_uuid_item_key_gets_remediation(
 
 
 def test_other_non_uuid_item_keys_keep_the_plain_refusal(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -1661,7 +1661,7 @@ def test_other_non_uuid_item_keys_keep_the_plain_refusal(tmp_path: Path) -> None
 def test_update_with_a_natural_key_value_as_item_key_gets_remediation(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -1707,7 +1707,7 @@ def _held_files(tmp_path: Path) -> list[Path]:
 
 
 def _held_payload(path: Path) -> dict[str, object]:
-    from exomem import vault
+    from evermatter import vault
 
     frontmatter, body, _marker = vault.parse_frontmatter(
         path.read_text(encoding="utf-8"), strict=True
@@ -1717,7 +1717,7 @@ def _held_payload(path: Path) -> dict[str, object]:
 
 
 def _refuse_append(tmp_path: Path, manifest, **kwargs: object):
-    from exomem import records
+    from evermatter import records
 
     parsed = record_formats.load_adapter(tmp_path, manifest).read()
     with pytest.raises(collections.CollectionError) as caught:
@@ -1802,7 +1802,7 @@ def test_declining_the_hold_refuses_plainly(tmp_path: Path) -> None:
 def test_a_hold_failure_does_not_mask_the_refusal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
 
@@ -1821,7 +1821,7 @@ def test_a_hold_failure_does_not_mask_the_refusal(
 
 
 def test_guard_refusals_never_hold(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
 
@@ -1839,7 +1839,7 @@ def test_guard_refusals_never_hold(tmp_path: Path) -> None:
 
 
 def test_natural_key_conflict_never_holds(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     parsed = record_formats.load_adapter(tmp_path, manifest).read()
@@ -1868,7 +1868,7 @@ def test_natural_key_conflict_never_holds(tmp_path: Path) -> None:
 def test_resuming_a_held_candidate_commits_once_and_removes_the_file(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     error = _refuse_append(tmp_path, manifest)
@@ -1896,7 +1896,7 @@ def test_resuming_a_held_candidate_commits_once_and_removes_the_file(
 def test_a_resumed_candidate_that_refuses_again_reuses_one_held_file(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     error = _refuse_append(tmp_path, manifest)
@@ -1920,7 +1920,7 @@ def test_a_resumed_candidate_that_refuses_again_reuses_one_held_file(
 
 
 def test_resuming_an_unknown_reference_names_the_argument(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
 
@@ -1937,7 +1937,7 @@ def test_resuming_an_unknown_reference_names_the_argument(tmp_path: Path) -> Non
 
 
 def test_resuming_a_reference_from_another_collection_refuses(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     error = _refuse_append(tmp_path, manifest)
@@ -1965,7 +1965,7 @@ def test_resuming_a_reference_from_another_collection_refuses(tmp_path: Path) ->
 def test_a_failed_cleanup_after_commit_warns_and_keeps_the_item(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     error = _refuse_append(tmp_path, manifest)
@@ -1992,7 +1992,7 @@ def test_a_failed_cleanup_after_commit_warns_and_keeps_the_item(
 def test_discarding_a_held_candidate_removes_it_without_touching_the_audit_chain(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     error = _refuse_append(tmp_path, manifest)
@@ -2012,7 +2012,7 @@ def test_discarding_a_held_candidate_removes_it_without_touching_the_audit_chain
 
 
 def test_discarding_an_unknown_reference_names_the_argument(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
 
@@ -2029,7 +2029,7 @@ def test_discarding_an_unknown_reference_names_the_argument(tmp_path: Path) -> N
 
 
 def test_a_refused_update_holds_the_changes_and_names_the_target(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     parsed = record_formats.load_adapter(tmp_path, manifest).read()
@@ -2066,7 +2066,7 @@ def test_a_refused_update_holds_the_changes_and_names_the_target(tmp_path: Path)
 
 def _ledger_query(tmp_path: Path) -> dict[str, object]:
     """The ledger's query payload without its wall-clock stamp."""
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     rendered = record_memory(
         tmp_path,
@@ -2081,7 +2081,7 @@ def _ledger_query(tmp_path: Path) -> dict[str, object]:
 def test_a_held_file_is_invisible_to_items_query_audit_census_and_recall(
     tmp_path: Path,
 ) -> None:
-    from exomem import recall_policy, records, vault
+    from evermatter import recall_policy, records, vault
 
     manifest = _ledger(tmp_path)
     parsed = record_formats.load_adapter(tmp_path, manifest).read()
@@ -2123,7 +2123,7 @@ def test_the_source_census_pin_bites_when_the_same_file_sits_under_the_item_sour
     tmp_path: Path,
 ) -> None:
     """The pins above are only worth having if they can fail."""
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     parsed = record_formats.load_adapter(tmp_path, manifest).read()
@@ -2154,7 +2154,7 @@ def test_the_source_census_pin_bites_when_the_same_file_sits_under_the_item_sour
 def test_the_recall_pin_bites_for_the_same_bytes_outside_the_records_layer(
     tmp_path: Path,
 ) -> None:
-    from exomem import recall_policy
+    from evermatter import recall_policy
 
     manifest = _ledger(tmp_path)
     _refuse_append(tmp_path, manifest)
@@ -2172,8 +2172,8 @@ def test_the_whole_journey_runs_through_the_record_memory_surface(tmp_path: Path
     """Create, append, query, refuse-and-hold, resume, all through the product command."""
     from record_fixtures import LEDGER_COLLECTION_PATH, LEDGER_MANIFEST_TEXT
 
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Activity\n", encoding="utf-8")
@@ -2251,7 +2251,7 @@ _LOG_HELD_DIRECTORY = "Knowledge Base/Records/Health/X3/Held"
 
 def _refuse_log_append(tmp_path: Path, **overrides: object):
     """Refuse one X3 (Markdown-log) append and return the error."""
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -2388,7 +2388,7 @@ def test_a_whole_candidate_round_trip_failure_reports_the_frontmatter_scope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No field is at fault when the whole block fails, so none is named."""
-    from exomem import records, vault
+    from evermatter import records, vault
 
     manifest = _ledger(tmp_path)
     parsed = record_formats.load_adapter(tmp_path, manifest).read()
@@ -2415,7 +2415,7 @@ def test_a_whole_candidate_round_trip_failure_reports_the_frontmatter_scope(
 
 def test_a_non_finite_number_is_held_and_resumes(tmp_path: Path) -> None:
     """`json.dumps` cannot carry NaN, so the held body tags it instead."""
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     parsed = record_formats.load_adapter(tmp_path, manifest).read()
@@ -2481,7 +2481,7 @@ def test_a_literal_tag_shaped_object_survives_the_held_round_trip(
     non-finite floats; without escaping, resume would restore it as a float and
     blame a field the caller wrote correctly.
     """
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     parsed = record_formats.load_adapter(tmp_path, manifest).read()
@@ -2517,7 +2517,7 @@ def test_a_literal_tag_shaped_object_survives_the_held_round_trip(
 
 def test_two_candidates_sharing_a_natural_key_re_hold_onto_one_file(tmp_path: Path) -> None:
     """Held identity is the item identity, so one blocked item is one file."""
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     parsed = record_formats.load_adapter(tmp_path, manifest).read()
@@ -2543,7 +2543,7 @@ def test_two_candidates_sharing_a_natural_key_re_hold_onto_one_file(tmp_path: Pa
 
 
 def _discard_receipt(tmp_path: Path) -> dict[str, object]:
-    from exomem import records
+    from evermatter import records
 
     manifest = _ledger(tmp_path)
     error = _refuse_append(tmp_path, manifest)
@@ -2557,7 +2557,7 @@ def _discard_receipt(tmp_path: Path) -> dict[str, object]:
 
 def test_a_discard_receipt_is_a_valid_record_receipt(tmp_path: Path) -> None:
     """A receipt no validator accepts is dropped by every consumer downstream."""
-    from exomem import mutation_terminal
+    from evermatter import mutation_terminal
 
     receipt = _discard_receipt(tmp_path)
 
@@ -2566,7 +2566,7 @@ def test_a_discard_receipt_is_a_valid_record_receipt(tmp_path: Path) -> None:
 
 
 def test_the_compact_terminal_projects_a_discard_receipt(tmp_path: Path) -> None:
-    from exomem import mutation_terminal
+    from evermatter import mutation_terminal
 
     receipt = _discard_receipt(tmp_path)
 
@@ -2586,7 +2586,7 @@ def test_the_compact_terminal_projects_a_discard_receipt(tmp_path: Path) -> None
 
 
 def test_governance_does_not_withhold_a_discard_receipt(tmp_path: Path) -> None:
-    from exomem import record_governance
+    from evermatter import record_governance
 
     receipt = _discard_receipt(tmp_path)
 
@@ -2600,7 +2600,7 @@ def test_governance_does_not_withhold_a_discard_receipt(tmp_path: Path) -> None:
 
 def test_writer_lease_treats_a_discard_receipt_as_a_receipt(tmp_path: Path) -> None:
     """`with_graph_outcome` must not smear graph state over a real receipt."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     receipt = _discard_receipt(tmp_path)
 

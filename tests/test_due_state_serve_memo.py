@@ -16,9 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import due_state
-from exomem.governance import egress
-from exomem.governance.principal import RequestPrincipal
+from evermatter import due_state
+from evermatter.governance import egress
+from evermatter.governance.principal import RequestPrincipal
 
 PAGE = "Knowledge Base/Notes/Insights/one.md"
 
@@ -120,7 +120,7 @@ def test_a_fresh_load_stays_separate_from_the_shared_snapshot_until_saved(
 def test_shared_projection_tracks_a_foreign_replacement_during_save(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import vault
+    from evermatter import vault
 
     _persist(tmp_path, "first")
     due_state._load_shared(tmp_path)
@@ -142,7 +142,7 @@ def test_shared_projection_tracks_a_foreign_replacement_during_save(
 def test_failed_projection_save_preserves_the_last_shared_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import vault
+    from evermatter import vault
 
     _persist(tmp_path, "first")
     before = due_state.load(tmp_path)
@@ -354,9 +354,9 @@ def test_an_expired_build_is_served_while_one_background_build_replaces_it(
     every ask, 1.5-3.5 s, because each found the 300 s build expired."""
     import threading
 
-    from exomem.governance import principal as principal_module
+    from evermatter.governance import principal as principal_module
 
-    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
     _persist(tmp_path)
     calls = _spy(monkeypatch)
     spied = due_state._served_entries_uncached

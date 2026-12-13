@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-from exomem import claims
+from evermatter import claims
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +22,7 @@ def test_real_verifier_workflow_is_revision_keyed_and_downloads_the_pin_manifest
     assert "allow_patterns=list(pin.artifact_files)" in text
     assert "_hash_resident_snapshot(pin)" in text
     assert "--extra nli" in text
-    assert "EXOMEM_RUN_REAL_NLI: \"1\"" in text
+    assert "EVERMATTER_RUN_REAL_NLI: \"1\"" in text
     assert "tests/test_frozen_verifier_real.py" in text
     assert "tests/test_sensing_real_pin.py" in text
 
@@ -31,9 +31,9 @@ def test_real_verifier_workflow_is_scoped_to_identity_and_behavior_changes() -> 
     text = WORKFLOW.read_text(encoding="utf-8")
 
     for path in (
-        "src/exomem/claims.py",
-        "src/exomem/sensing.py",
-        "src/exomem/sensing_nli.py",
+        "src/evermatter/claims.py",
+        "src/evermatter/sensing.py",
+        "src/evermatter/sensing_nli.py",
         "tests/test_sensing_real_pin.py",
         "tests/test_frozen_verifier_real.py",
         "tests/test_frozen_verifiers.py",

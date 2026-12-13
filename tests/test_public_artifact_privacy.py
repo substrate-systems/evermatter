@@ -22,8 +22,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import install_skill, package_skills, workflow_skills
-from exomem.public_artifact_privacy import (
+from evermatter import install_skill, package_skills, workflow_skills
+from evermatter.public_artifact_privacy import (
     BinaryProvenance,
     PublicArtifactPrivacyError,
     assert_public_artifacts_clean,
@@ -95,7 +95,7 @@ def test_repository_gate_does_not_read_ignored_maintainer_inputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repository = tmp_path / "synthetic-checkout"
-    package_file = repository / "src" / "exomem" / "generic.py"
+    package_file = repository / "src" / "evermatter" / "generic.py"
     ignored = repository / "scripts" / "generic" / "leakguard.txt"
     package_file.parent.mkdir(parents=True)
     ignored.parent.mkdir(parents=True)
@@ -822,7 +822,7 @@ def test_generic_public_builds_never_read_configured_live_vault(
     registry = private_vault / "Knowledge Base" / "_Schema" / "project-keys.yaml"
     registry.parent.mkdir(parents=True)
     registry.write_text("projects:\n  forbidden-canary: {}\n", encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(private_vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(private_vault))
 
     original_read_text = Path.read_text
     original_read_bytes = Path.read_bytes
@@ -969,7 +969,7 @@ def test_rebuild_wrapper_ignores_ambient_vault_without_explicit_flag(
     registry.parent.mkdir(parents=True)
     registry.write_text("projects:\n  must-not-ship: {}\n", encoding="utf-8")
     output = tmp_path / "generic-schema.zip"
-    env = {**os.environ, "EXOMEM_VAULT_PATH": str(vault)}
+    env = {**os.environ, "EVERMATTER_VAULT_PATH": str(vault)}
 
     completed = subprocess.run(
         [
@@ -995,13 +995,13 @@ def test_rebuild_wrapper_ignores_ambient_vault_without_explicit_flag(
 def test_default_package_does_not_implicitly_use_vault_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
     vault = tmp_path / "synthetic-vault"
     registry = vault / "Knowledge Base" / "_Schema" / "project-keys.yaml"
     registry.parent.mkdir(parents=True)
     registry.write_text("projects:\n  must-not-ship: {}\n", encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     output = tmp_path / "generic"
 
     assert main(["package-skills", "--out", str(output)]) == 0

@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import (
+from evermatter import (
     claims,
     corpus_aware,
     embeddings,
@@ -28,7 +28,7 @@ from exomem import (
     recall_space,
     sidecar_store,
 )
-from exomem import (
+from evermatter import (
     find as find_module,
 )
 
@@ -170,12 +170,12 @@ def test_checksum_stable_and_changes() -> None:
 
 
 def test_claim_level_gate_default_off(monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_CLAIM_LEVEL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
     assert claims.claim_level_enabled() is False
 
 
 def test_claim_level_gate_on(monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
     assert claims.claim_level_enabled() is True
 
 
@@ -209,8 +209,8 @@ def _seed_claim_md(
 
 @pytest.fixture
 def _claims_on(monkeypatch):
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "embed_texts", _fake_embed)
     claims.clear_claim_indexes()
 
@@ -232,8 +232,8 @@ def test_sidecar_upsert_get_and_all(vault: Path) -> None:
 
 
 def test_upsert_claims_after_write_noop_when_gate_off(vault: Path, monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_CLAIM_LEVEL", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     _seed_claim_md(vault, "Notes/Insights/g.md", type_="insight", h1="G", claim="A claim.")
     find_module.clear_cache()
     claims.clear_claim_indexes()
@@ -254,7 +254,7 @@ def test_upsert_claims_incremental_skips_unchanged(vault: Path, _claims_on) -> N
         calls["n"] += 1
         return real(texts, is_query=is_query)
 
-    import exomem.embeddings as emod
+    import evermatter.embeddings as emod
     orig = emod.embed_texts
     emod.embed_texts = _spy
     try:
@@ -386,7 +386,7 @@ def test_upsert_claims_drops_non_compiled(vault: Path, _claims_on) -> None:
 
 def test_claim_text_for_page_live_extraction_fallback(vault: Path, monkeypatch) -> None:
     # No sidecar built → falls back to live extraction from the parsed page.
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
     rel = _seed_claim_md(vault, "Notes/Insights/live.md", type_="insight", h1="Live", claim="Live extracted claim.")
     find_module.clear_cache()
     claims.clear_claim_indexes()
@@ -406,8 +406,8 @@ def test_detect_contradictions_attaches_no_polarity_even_when_gated(vault: Path,
     advisory is the overlap kind with no polarity clause — exactly as on the
     default path.
     """
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     cand_rel = _seed_claim_md(
         vault, "Notes/Insights/caching.md", type_="insight",
         h1="Caching improves latency", claim="Caching improves latency.",
@@ -447,8 +447,8 @@ def test_write_path_carries_no_polarity_mechanism_at_all() -> None:
 
 
 def test_detect_contradictions_gate_off_stays_byte_identical(vault: Path, monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_CLAIM_LEVEL", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     cand_rel = _seed_claim_md(
         vault, "Notes/Insights/c2.md", type_="insight",
         h1="Caching improves latency", claim="Caching improves latency.",
@@ -738,8 +738,8 @@ def test_rebuild_all_builds_real_claim_vectors(vault: Path, monkeypatch) -> None
     pytest.importorskip("sentence_transformers")
     pytest.importorskip("torch")
 
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     embeddings._IMPORT_FAILED = False
     claims.clear_claim_indexes()
     _seed_claim_md(vault, "Notes/Insights/real.md", type_="insight", h1="Real", claim="A real claim to embed.")

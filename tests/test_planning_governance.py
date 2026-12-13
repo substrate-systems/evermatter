@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from test_planning_mutation import _manifest
 
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 
 def _write_planning_rule(vault: Path, ceiling: int) -> None:
@@ -31,8 +31,8 @@ def _write_planning_rule(vault: Path, ceiling: int) -> None:
 
 
 def test_planning_authorizes_manifest_before_loading_its_identity(tmp_path: Path) -> None:
-    from exomem.planning import query
-    from exomem.structured_collections import CollectionError
+    from evermatter.planning import query
+    from evermatter.structured_collections import CollectionError
 
     directory = tmp_path / "Knowledge Base" / "Planning" / "Work"
     directory.mkdir(parents=True)
@@ -47,8 +47,8 @@ def test_planning_authorizes_manifest_before_loading_its_identity(tmp_path: Path
 
 
 def test_planning_inventory_cannot_distinguish_withheld_from_absent(tmp_path: Path) -> None:
-    from exomem.plan_memory import plan_memory
-    from exomem.planning import create_collection
+    from evermatter.plan_memory import plan_memory
+    from evermatter.planning import create_collection
 
     present, absent = tmp_path / "present", tmp_path / "absent"
     for root in (present, absent):
@@ -73,8 +73,8 @@ def test_planning_inventory_cannot_distinguish_withheld_from_absent(tmp_path: Pa
 def test_planning_requires_l6_for_every_query_and_inspection_artifact(
     tmp_path: Path, ceiling: int
 ) -> None:
-    from exomem.planning import create_collection, inspect, query
-    from exomem.structured_collections import CollectionError
+    from evermatter.planning import create_collection, inspect, query
+    from evermatter.structured_collections import CollectionError
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -93,7 +93,7 @@ def test_planning_requires_l6_for_every_query_and_inspection_artifact(
 
 
 def test_withheld_malformed_item_is_identical_to_an_absent_item(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -115,7 +115,7 @@ def test_withheld_malformed_item_is_identical_to_an_absent_item(tmp_path: Path) 
 
 
 def test_withheld_duplicate_plan_id_cannot_create_public_ambiguity(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -139,7 +139,7 @@ def test_withheld_duplicate_plan_id_cannot_create_public_ambiguity(tmp_path: Pat
 
 
 def test_withheld_items_do_not_consume_the_public_planning_file_cap(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -161,7 +161,7 @@ def test_withheld_items_do_not_consume_the_public_planning_file_cap(tmp_path: Pa
 
 
 def test_withheld_item_cannot_shape_planning_totals_order_or_provenance(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -201,7 +201,7 @@ def test_withheld_item_cannot_shape_planning_totals_order_or_provenance(tmp_path
 
 
 def test_hidden_only_edit_preserves_a_released_planning_continuation(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -233,7 +233,7 @@ def test_hidden_only_edit_preserves_a_released_planning_continuation(tmp_path: P
 
 
 def test_withheld_item_does_not_disclose_evidence_execution_or_history(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -277,8 +277,8 @@ def test_withheld_item_does_not_disclose_evidence_execution_or_history(tmp_path:
 
 
 def test_partial_planning_view_refuses_mutation_before_publication(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query, update
-    from exomem.structured_collections import CollectionError
+    from evermatter.planning import add, create_collection, query, update
+    from evermatter.structured_collections import CollectionError
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -322,7 +322,7 @@ def test_partial_planning_view_refuses_mutation_before_publication(tmp_path: Pat
 
 
 def test_withheld_planning_item_does_not_enter_query_reduction(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -341,7 +341,7 @@ def test_withheld_planning_item_does_not_enter_query_reduction(tmp_path: Path) -
 
 
 def test_withheld_parent_does_not_shape_authorized_hierarchy(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -381,8 +381,8 @@ def test_withheld_parent_does_not_shape_authorized_hierarchy(tmp_path: Path) -> 
 
 
 def test_query_refuses_an_authorized_semantically_invalid_direct_edit(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
-    from exomem.structured_collections import CollectionError
+    from evermatter.planning import add, create_collection, query
+    from evermatter.structured_collections import CollectionError
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -400,7 +400,7 @@ def test_query_refuses_an_authorized_semantically_invalid_direct_edit(tmp_path: 
 
 
 def test_planning_inspection_uses_its_exact_typed_egress_envelope(tmp_path: Path) -> None:
-    from exomem.planning import create_collection, inspect
+    from evermatter.planning import create_collection, inspect
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -437,8 +437,8 @@ def test_planning_inspection_uses_its_exact_typed_egress_envelope(tmp_path: Path
 def test_planning_query_refuses_an_invalid_post_assembly_egress_shape(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import planning
-    from exomem.structured_collections import CollectionError
+    from evermatter import planning
+    from evermatter.structured_collections import CollectionError
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -472,8 +472,8 @@ def test_a_writer_validates_a_create_against_the_activity_log_as_the_create_comm
     released, calls a create valid that the commit refuses."""
     from granted_writer import grant_writer
 
-    from exomem.planning import create_collection, validate
-    from exomem.structured_collections import CollectionError
+    from evermatter.planning import create_collection, validate
+    from evermatter.structured_collections import CollectionError
 
     vault = tmp_path / "vault"
     (vault / "Knowledge Base").mkdir(parents=True)
@@ -531,7 +531,7 @@ def _rotation_due_with_its_archive_withheld(vault: Path, monkeypatch: pytest.Mon
     (vault / "Knowledge Base").mkdir(parents=True)
     entries = "".join(f"## [2026-01-01] note | Notes/n{i}\n\nEntry {i}.\n\n" for i in range(201))
     (vault / "Knowledge Base" / "log.md").write_text(f"# Log\n\n---\n{entries}", encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "64")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "64")
     governance = vault / "Knowledge Base" / "_Governance"
     (governance / "scopes").mkdir(parents=True)
     (governance / "rules").mkdir(parents=True)
@@ -561,8 +561,8 @@ def test_a_writer_validates_a_create_whose_log_rotation_is_due_as_the_create_com
     due."""
     from granted_writer import grant_writer
 
-    from exomem.planning import create_collection, validate
-    from exomem.structured_collections import CollectionError
+    from evermatter.planning import create_collection, validate
+    from evermatter.structured_collections import CollectionError
 
     vault = tmp_path / "vault"
     _rotation_due_with_its_archive_withheld(vault, monkeypatch)
@@ -574,7 +574,7 @@ def test_a_writer_validates_a_create_whose_log_rotation_is_due_as_the_create_com
     collection = "Knowledge Base/Planning/Work/_collection.md"
     if due == "by the event":
         log_bytes = (vault / "Knowledge Base" / "log.md").stat().st_size
-        monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", str(log_bytes + 500))
+        monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", str(log_bytes + 500))
 
     with request_scope(writer):
         with pytest.raises(CollectionError) as validated:
@@ -599,8 +599,8 @@ def test_a_writer_validates_a_revision_whose_log_rotation_is_due_as_the_revision
     so does validation that plans an empty event when only the commit's event makes it due."""
     from granted_writer import grant_writer
 
-    from exomem.planning import create_collection, revise, validate
-    from exomem.structured_collections import CollectionError
+    from evermatter.planning import create_collection, revise, validate
+    from evermatter.structured_collections import CollectionError
 
     vault = tmp_path / "vault"
     _rotation_due_with_its_archive_withheld(vault, monkeypatch)
@@ -611,7 +611,7 @@ def test_a_writer_validates_a_revision_whose_log_rotation_is_due_as_the_revision
     )("external")
     collection = "Knowledge Base/Planning/Work/_collection.md"
     # The owner creates the collection before the rotation is due, so no archive holds history.
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "100000000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "100000000")
     with request_scope(owner_principal(surface="library")):
         create_collection(vault, collection, _manifest(), why="create planning collection")
         proposal = (vault / collection).read_text(encoding="utf-8").replace(
@@ -621,7 +621,7 @@ def test_a_writer_validates_a_revision_whose_log_rotation_is_due_as_the_revision
             "lifecycle_guards"
         ]
     log_bytes = (vault / "Knowledge Base" / "log.md").stat().st_size
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "64" if due == "before the event" else str(log_bytes + 500))
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "64" if due == "before the event" else str(log_bytes + 500))
 
     with request_scope(writer):
         with pytest.raises(CollectionError) as committed:
@@ -644,8 +644,8 @@ def test_a_writer_validates_a_revision_whose_history_an_archive_withholds_as_the
     sees no continuous audit history. The revision commit refuses that; validation must too."""
     from granted_writer import grant_writer
 
-    from exomem.planning import create_collection, revise, validate
-    from exomem.structured_collections import CollectionError
+    from evermatter.planning import create_collection, revise, validate
+    from evermatter.structured_collections import CollectionError
 
     vault = tmp_path / "vault"
     _rotation_due_with_its_archive_withheld(vault, monkeypatch)
@@ -665,7 +665,7 @@ def test_a_writer_validates_a_revision_whose_history_an_archive_withholds_as_the
         ]
     assert list((vault / "Knowledge Base" / "_archive" / "logs").glob("*.md"))
     # No rotation is due for the writer's calls, so the withheld history is their one refusal.
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "100000000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "100000000")
 
     with request_scope(writer):
         with pytest.raises(CollectionError) as committed:
@@ -692,7 +692,7 @@ def _rotation_due_with_a_writable_log(vault: Path, monkeypatch: pytest.MonkeyPat
     (vault / "Knowledge Base").mkdir(parents=True)
     entries = "".join(f"## [2026-01-01] note | Notes/n{i}\n\nEntry {i}.\n\n" for i in range(201))
     (vault / "Knowledge Base" / "log.md").write_text(f"# Log\n\n---\n{entries}", encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "64")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "64")
     governance = vault / "Knowledge Base" / "_Governance"
     (governance / "scopes").mkdir(parents=True)
     (governance / "rules").mkdir(parents=True)
@@ -758,8 +758,8 @@ def test_a_writer_granted_one_log_archive_validates_a_create_as_the_create_commi
     Granted the archive that the create writes, the writer's validation is valid and its create
     commits on unchanged state; granted another archive, both refuse alike. Validation that names
     its archive from a manifest hash the commit does not compute refuses a create that commits."""
-    from exomem.planning import create_collection, validate
-    from exomem.structured_collections import CollectionError
+    from evermatter.planning import create_collection, validate
+    from evermatter.structured_collections import CollectionError
 
     vault = tmp_path / "vault"
     collection = "Knowledge Base/Planning/Work/_collection.md"
@@ -800,8 +800,8 @@ def test_a_writer_granted_one_log_archive_validates_a_revision_as_the_revision_c
     container hash refuses a revision that commits."""
     from conftest import initialize_vault_state_offline
 
-    from exomem.planning import create_collection, revise, validate
-    from exomem.structured_collections import CollectionError
+    from evermatter.planning import create_collection, revise, validate
+    from evermatter.structured_collections import CollectionError
 
     vault = tmp_path / "vault"
     collection = "Knowledge Base/Planning/Work/_collection.md"
@@ -809,7 +809,7 @@ def test_a_writer_granted_one_log_archive_validates_a_revision_as_the_revision_c
     # The writer's arming needs the archive name, which needs the collection, which needs state.
     initialize_vault_state_offline(vault, source="archive grant vault")
     # The owner creates the collection before the rotation is due, so no archive holds history.
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "100000000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "100000000")
     with request_scope(owner_principal(surface="library")):
         create_collection(vault, collection, _manifest(), why="create planning collection")
         proposal = (vault / collection).read_text(encoding="utf-8").replace(
@@ -818,7 +818,7 @@ def test_a_writer_granted_one_log_archive_validates_a_revision_as_the_revision_c
         guards = validate(vault, mode="revision", collection=collection, manifest_text=proposal)[
             "lifecycle_guards"
         ]
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "64")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "64")
     archive = _archive_a_rehearsal_writes(
         vault, tmp_path,
         lambda rehearsal: revise(rehearsal, collection, manifest_text=proposal, **guards, why="rename the programme"),
@@ -855,12 +855,12 @@ def test_each_rotation_of_one_collection_writes_its_own_archive(
     collide with the earlier rotation's archive and refuse the repeated create."""
     import shutil
 
-    from exomem.planning import create_collection, revise, validate
+    from evermatter.planning import create_collection, revise, validate
 
     (tmp_path / "Knowledge Base").mkdir()
     entries = "".join(f"## [2026-01-01] note | Notes/n{i}\n\nEntry {i}.\n\n" for i in range(201))
     (tmp_path / "Knowledge Base" / "log.md").write_text(f"# Log\n\n---\n{entries}", encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "64")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "64")
     archives = tmp_path / "Knowledge Base" / "_archive" / "logs"
     collection = "Knowledge Base/Planning/Work/_collection.md"
 

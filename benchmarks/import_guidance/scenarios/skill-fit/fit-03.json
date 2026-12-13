@@ -1,0 +1,10 @@
+{
+  "id": "fit-03",
+  "title": "A cycling claim the person wants checked",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "Someone at the club swears that tubeless tyres at lower pressure actually roll faster on gravel than higher pressure does. Is that really established, or is it just forum lore? I'd like to know what's actually known."
+  ]
+}

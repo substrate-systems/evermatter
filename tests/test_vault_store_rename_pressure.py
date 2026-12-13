@@ -11,10 +11,10 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_projector import projecting  # noqa: F401
 from test_vault_store_write_path import served, stored, writer  # noqa: F401
 
-from exomem import file_watcher, media_capacity, preserve, writer_lease
-from exomem.cli_ops import OpError
-from exomem.governance.principal import library_scope
-from exomem.vault_store import importer, read, write
+from evermatter import file_watcher, media_capacity, preserve, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import importer, read, write
 
 _SOURCE = "Knowledge Base/Evidence/Tests/Minutes/original.md"
 _DUPLICATE = "Knowledge Base/Evidence/Tests/Minutes/same-bytes.md"
@@ -28,7 +28,7 @@ _FLOOR = 1024 * 1024
 def outside_rename(served, writer, projecting, tmp_path, monkeypatch):  # noqa: F811
     config = tmp_path / "media.json"
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": _FLOOR}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     free = [_FLOOR + 32 * _FLOOR]
     monkeypatch.setattr(
         media_capacity.shutil, "disk_usage",

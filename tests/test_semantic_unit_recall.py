@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     context_pack,
     embedding_index,
@@ -16,7 +16,7 @@ from exomem import (
     lexstore,
     semantic_index,
 )
-from exomem import find as find_module
+from evermatter import find as find_module
 
 
 def _write_page(
@@ -91,13 +91,13 @@ def test_managed_cold_and_warm_recall_keeps_unit_identity_and_bounds_parent_read
     """Managed unit and mixed calls preserve identity and bound canonical parent reads."""
     from test_governance_egress import _reset_caches, write_rule, write_scope
 
-    from exomem import memory_refs, semantic_units
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter import memory_refs, semantic_units
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     paths = [
         _write_page(tmp_path, f"harbor-{index:02d}", body=_rich(
             kind="decision", category="config", anchor="gauges",
@@ -177,11 +177,11 @@ def test_published_unit_release_removes_corpus_policy_reads_without_changing_hit
 
     from test_governance_egress import _reset_caches, write_rule, write_scope
 
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     write_scope(tmp_path, paths="Notes/held-*.md", name="Restricted readings", default_deny=True)
     write_rule(tmp_path, ceiling=egress.LEVEL_FULL, audience="partner")
     _reset_caches()
@@ -209,7 +209,7 @@ def test_published_unit_release_removes_corpus_policy_reads_without_changing_hit
             state = semantic_index.build_parent_index_state(tmp_path, path)
             index.upsert_semantic_units(state, np.stack([_vector(1.0, number / 200)]), 1.0)
         warm_managed_cell(tmp_path)
-        monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+        monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
         for who in callers:
             options = dict(query="harbor gauges", mode="hybrid", scope="kb-only",
                            graph=False, rerank=False, result_level=result_level, limit=3)
@@ -256,12 +256,12 @@ def test_managed_mixed_recall_bounds_reads_for_disjoint_page_and_unit_parents(
     """Older matching units must not add reads beyond the frozen mixed hit pool."""
     from test_governance_egress import _reset_caches, write_rule, write_scope
 
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal, request_scope
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     pages = []
     for number in range(6):
         pages.append(_write_page(
@@ -332,8 +332,8 @@ def test_managed_mixed_widening_reads_only_frozen_parents(
     """An outside reserve must not hydrate pages discarded by mixed fusion."""
     from test_governance_egress import _reset_caches, write_rule, write_scope
 
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal, request_scope
 
     pages = [_write_page(tmp_path, f"emberlamp-{n}", body="Routine calibration.")
              for n in range(inside_count)]
@@ -395,7 +395,7 @@ def test_managed_mixed_widening_keeps_primary_duplicates_and_stable_segments(
     """The reserve excludes all primary identities and keeps their vector evidence."""
     from test_governance_egress import _reset_caches, write_rule, write_scope
 
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
 
     weak = _write_page(tmp_path, "weak", body="Routine documentation.")
     strong = _write_page(tmp_path, "emberlamp", body="Emberlamp calibration.")
@@ -419,8 +419,8 @@ def test_managed_mixed_widening_keeps_primary_duplicates_and_stable_segments(
             # This fixture has pages but no rich semantic units.
             return []
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: FakeIndex())
     monkeypatch.setattr(embeddings, "embed_texts", lambda _texts, *, is_query: [[0.1, 0.2]])
     with request_scope(owner_principal()):
@@ -448,7 +448,7 @@ def test_managed_unit_selection_declines_unknown_carrier_coverage_without_readin
     """Missing coverage cannot authorize a carrier as prose or trigger a candidate scan."""
     import json
 
-    from exomem import ranking_config, readiness, structured_filters
+    from evermatter import ranking_config, readiness, structured_filters
 
     path = _write_page(tmp_path, "carrier-coverage", body="- [config] Harbor gauges stay bounded. ^gauges")
     _prepare_semantic_catalog(tmp_path, [path])
@@ -762,7 +762,7 @@ def test_unit_vector_lane_filters_exact_parents_after_bounded_ranking(
         body="- [config] strongest but ineligible ^draft-vector",
     )
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     index = embeddings.get_embedding_index(tmp_path)
     states = [
         semantic_index.build_parent_index_state(tmp_path, path) for path in (active, second, draft)
@@ -834,7 +834,7 @@ def test_unit_vector_category_filter_is_pushed_down_before_candidate_window(
     target_state = semantic_index.build_parent_index_state(tmp_path, target)
     index.upsert_semantic_units(target_state, np.stack([_vector(0.1, 1.0)]), 1.0)
     _prepare_semantic_catalog(tmp_path, pages)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings,
         "embed_texts",
@@ -955,7 +955,7 @@ def test_stale_unit_vector_coverage_marks_degradation_and_falls_back_to_lexical(
         "stale-fallback",
         body="- [config] current lexical fallback needle ^stable-fallback",
     )
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings,
         "embed_texts",
@@ -1004,8 +1004,8 @@ def test_vault_unit_vector_coverage_respects_kb_scoped_embedding_index(
     index = embeddings.get_embedding_index(tmp_path)
     kb_state = semantic_index.build_parent_index_state(tmp_path, kb_page)
     index.upsert_semantic_units(kb_state, np.stack([_vector(1.0)]), 1.0)
-    monkeypatch.delenv("EXOMEM_INDEX_SCOPE", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_INDEX_SCOPE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings,
         "embed_texts",
@@ -1037,7 +1037,7 @@ def test_unit_vector_failure_soft_falls_back_to_lexical(
         "vector-fallback",
         body="- [config] lexical fallback needle ^vector-fallback",
     )
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings,
         "embed_texts",
@@ -1155,7 +1155,7 @@ def test_finite_mixed_recall_keeps_hits_and_reports_only_proved_completeness(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, summary_available: bool,
 ) -> None:
     """A finite result stays identical and needs every represented parent's bound to claim completeness."""
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     paths = [_write_page(
         tmp_path, f"leading-{index}", body=f"- [config] windowmarker reading {index} ^reading",
     ) for index in range(4)]
@@ -1194,8 +1194,8 @@ def test_hybrid_mixed_recall_fills_finite_demand_without_a_candidate_window_warn
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A filled hybrid result from small parents must not inherit raw-window incompleteness."""
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     paths = [_write_page(
         tmp_path, f"ordinary-{index:03d}",
         body=f"- [config] windowmarker reading {index} ^reading",
@@ -1279,7 +1279,7 @@ def test_page_only_parent_unit_growth_keeps_keyword_metadata_work_bounded(
     """A represented page's nonmatching units must not become occurrence reads for its cap bound."""
     from recall_structural_counts import RequestCounts
 
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     for index in range(170):
         _write_page(
             tmp_path, f"ordinary-{index:03d}",
@@ -1365,7 +1365,7 @@ def test_zero_unit_parent_retains_only_a_snapshot_bound_structural_summary(
 
 def test_pending_zero_unit_parent_keeps_its_frozen_structural_bound(tmp_path: Path) -> None:
     """A later file edit must not replace a pending receipt's zero-unit summary."""
-    from exomem import find_corpus, pending_recall
+    from evermatter import find_corpus, pending_recall
 
     path = _write_page(tmp_path, "pending-parent", body="Ordinary calibration prose.")
     relative = path.relative_to(tmp_path).as_posix()
@@ -1404,7 +1404,7 @@ def test_pending_zero_unit_parent_keeps_its_frozen_structural_bound(tmp_path: Pa
 
 def test_mixed_relation_survivors_keep_the_original_unit_corpus_scores(tmp_path: Path) -> None:
     """A relation filter must remove ranked units without changing admitted BM25 corpus statistics."""
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     anchor = _write_page(tmp_path, "anchor", body="Reference page.")
     related = _write_page(
@@ -1441,7 +1441,7 @@ def test_mixed_relation_survivors_keep_the_original_unit_corpus_scores(tmp_path:
 
 def test_mixed_evidence_loss_keeps_empty_slots_and_the_original_annotation_target(tmp_path: Path) -> None:
     """Losing the selected count target must not refill its rank or move the count to another unit."""
-    from exomem.ranking_config import DEFAULT_RANKING
+    from evermatter.ranking_config import DEFAULT_RANKING
 
     page = _write_page(
         tmp_path, "ranked-units",

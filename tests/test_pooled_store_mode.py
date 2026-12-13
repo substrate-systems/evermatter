@@ -32,7 +32,7 @@ from test_vault_store_media import (  # noqa: F401 - fixtures
 )
 from test_vault_store_projector import NOTES
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     delete_file,
     list_trash,
@@ -43,11 +43,11 @@ from exomem import (
     originals,
     recover_from_trash,
 )
-from exomem import vault as vault_module
-from exomem.governance.principal import library_scope
-from exomem.vault_store import importer, projector, read
-from exomem.vault_store import media as store_media
-from exomem.vault_store import targets as store_targets
+from evermatter import vault as vault_module
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import importer, projector, read
+from evermatter.vault_store import media as store_media
+from evermatter.vault_store import targets as store_targets
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="The offline-owner lease is Linux-only")
 
@@ -235,8 +235,8 @@ def test_a_refused_record_retirement_is_reported_and_a_rerun_completes_it(
     vault, stored_original, original_thread, monkeypatch  # noqa: F811 - the store-mode suite's fixtures
 ):
     """Catches a conversion that reports a filing converted while its store record survives a refused commit."""
-    from exomem.vault_store import batch as store_batch
-    from exomem.vault_store.write import StoreConflict
+    from evermatter.vault_store import batch as store_batch
+    from evermatter.vault_store.write import StoreConflict
 
     rel = stored_original
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))

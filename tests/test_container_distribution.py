@@ -40,13 +40,13 @@ def test_dockerfile_has_a_fixed_nonroot_immutable_cloud_target() -> None:
         "FROM python:3.12-slim AS lean", 1
     )[0]
 
-    assert "ARG EXOMEM_RELEASE_BUILD_TIME" in cell
-    assert 'test -n "$EXOMEM_RELEASE_BUILD_TIME"' in cell
-    assert "EVERMATTER_RELEASE_BUILD_TIME=${EXOMEM_RELEASE_BUILD_TIME}" in cell
+    assert "ARG EVERMATTER_RELEASE_BUILD_TIME" in cell
+    assert 'test -n "$EVERMATTER_RELEASE_BUILD_TIME"' in cell
+    assert "EVERMATTER_RELEASE_BUILD_TIME=${EVERMATTER_RELEASE_BUILD_TIME}" in cell
     assert "EVERMATTER_CONTAINER_VARIANT=cloud" in cell
     assert "PYTHONDONTWRITEBYTECODE=1" in cell
     assert "USER 10001:10001" in cell
-    assert "ENTRYPOINT [\"exomem\"]" in cell
+    assert "ENTRYPOINT [\"evermatter\"]" in cell
     assert "VOLUME" not in cell
 
 
@@ -55,9 +55,9 @@ def test_cell_images_bake_and_serve_the_model_their_cells_encode_with() -> None:
     so the cloud image carries and names exactly the model its cells resolve:
     bge-m3, which a personal server also runs. The model's build stage fetches
     it and loads it offline at its declared width."""
-    from exomem import env_compat, recall_space
+    from evermatter import env_compat, recall_space
 
-    cloud_model = recall_space.configured_recall_model({"EXOMEM_CLOUD_CELL": "1"})
+    cloud_model = recall_space.configured_recall_model({"EVERMATTER_CLOUD_CELL": "1"})
     assert cloud_model == recall_space.PERSONAL_MODEL
     text = _read("Dockerfile")
 
@@ -120,7 +120,7 @@ def test_release_builds_cloud_images_natively_without_discovery_tags() -> None:
         for step in native["steps"]
         if step.get("uses", "").startswith("docker/build-push-action")
     ]
-    assert {step["id"] for step in builds} == {"cloud-build", "cellctl-build", "key-custodian-build", "protected-executor-build", "av-lgpl-build"}
+    assert {step["id"] for step in builds} == {"cloud-build", "cellctl-build", "key-custodian-build", "protected-executor-build", "release-verifier-build", "av-lgpl-build"}
     stage = next(step for step in builds if step["id"] == "av-lgpl-build")
     assert stage["with"]["outputs"] == "type=cacheonly"
     assert "env.DRY_RUN != 'true'" in stage["with"]["cache-to"]
@@ -201,7 +201,7 @@ def test_serialized_publisher_attests_every_role_built_elsewhere_after_recovery(
     assert "release-image-publication" in publisher["concurrency"]["group"]
     steps = {step["id"]: step for step in publisher["steps"] if "id" in step}
     assert "release_recovery.py images" in steps["recover"]["run"]
-    for role in ("cloud", "cellctl", "key-custodian", "protected-executor"):
+    for role in ("cloud", "cellctl", "key-custodian", "protected-executor", "release-verifier"):
         join = steps[f"{role}-build"]
         assert f'join-image --tag "$TAG" --image {role}' in join["run"]
         assert "env.DRY_RUN != 'true'" in join["if"]
@@ -282,7 +282,7 @@ def test_compose_pins_the_container_vault_path_whichever_name_the_env_file_uses(
     compose pins every spelling to /vault."""
     import yaml
 
-    from exomem import env_compat
+    from evermatter import env_compat
 
     service = yaml.safe_load(_read("compose.yaml"))["services"]["exomem"]
     pinned = service["environment"]
@@ -293,9 +293,9 @@ def test_compose_pins_the_container_vault_path_whichever_name_the_env_file_uses(
     ):
         container_env = {**dotenv, **pinned}
         renamed, conflicts = env_compat.rename_settings(container_env)
-        assert renamed["EXOMEM_VAULT_PATH"] == "/vault", dotenv
+        assert renamed["EVERMATTER_VAULT_PATH"] == "/vault", dotenv
         assert conflicts == [], dotenv
-    assert env_compat.emitted_name("EXOMEM_VAULT_PATH") in pinned
+    assert env_compat.emitted_name("EVERMATTER_VAULT_PATH") in pinned
 
 
 def test_docker_docs_explain_cuda_capability_and_os_tradeoffs() -> None:
@@ -317,6 +317,7 @@ def test_windows_service_scripts_gate_selected_profile_before_success() -> None:
 
     assert '[string]$Profile = "standard"' in install
     assert '"-Profile", $Profile' in install
+    # Release boundary: the installer's doctor call runs the service interpreter; the D5 removal review flips it.
     assert "exomem\", \"doctor\", \"--profile\", $Profile" in install
     assert install.index("exomem\", \"doctor\", \"--profile\", $Profile") < install.index("& $NssmPath install")
 
@@ -330,7 +331,7 @@ def test_windows_service_installer_supports_release_env_and_cuda() -> None:
 
     assert "[switch]$Release" in install
     assert "exomem-service-release" in install
-    assert "Install-ExomemPackage" in install
+    assert "Install-EvermatterPackage" in install
     assert "Repair-TorchCuda" in install
     assert "AppEnvironmentExtra" in install
     assert "Test-McpEndpoint -HostName $BindHost -EndpointPort $Port" in install
@@ -366,7 +367,7 @@ def test_installer_reuses_the_venv_the_service_already_runs() -> None:
     install = _read("scripts/install-service.ps1")
     common = _read("scripts/_service-common.ps1")
 
-    assert "Get-ExomemServiceRoot" in install
+    assert "Get-EvermatterServiceRoot" in install
     assert "Parameters" in common and "Application" in common
 
 
@@ -384,7 +385,7 @@ def test_upgrade_script_verifies_the_live_version_after_restart() -> None:
     version, or the restart silently came back on the old code."""
     upgrade = _read("scripts/upgrade.ps1")
 
-    assert "Install-ExomemPackage" in upgrade
+    assert "Install-EvermatterPackage" in upgrade
     assert "Repair-TorchCuda" in upgrade
     assert "/health" in upgrade
     assert "Version mismatch" in upgrade
@@ -400,13 +401,13 @@ def test_upgrade_script_verifies_the_live_version_after_restart() -> None:
 def test_unix_upgrade_script_exists_and_verifies_the_live_version() -> None:
     upgrade = _read("scripts/upgrade.sh")
 
-    assert "exomem_service_python" in upgrade
+    assert "evermatter_service_python" in upgrade
     assert "doctor --profile" in upgrade
     assert "/health" in upgrade
     assert "version mismatch" in upgrade
-    assert 'exomem_stop_service "$SERVICE_ID"' in upgrade
-    assert 'exomem_start_service "$UNIT_FILE" "$SERVICE_ID"' in upgrade
-    assert 'exomem_assert_service_restarted "$WORKER_BEFORE" "$WORKER_AFTER"' in upgrade
+    assert 'evermatter_stop_service "$SERVICE_ID"' in upgrade
+    assert 'evermatter_start_service "$UNIT_FILE" "$SERVICE_ID"' in upgrade
+    assert 'evermatter_assert_service_restarted "$WORKER_BEFORE" "$WORKER_AFTER"' in upgrade
 
     # Both service managers remain behind the selected-identity helper.
     common = _read("scripts/_service-common.sh")
@@ -418,7 +419,7 @@ def test_unix_restart_gates_doctor_on_the_service_venv() -> None:
     """restart.sh used to restart blind - no preflight at all."""
     restart = _read("scripts/restart.sh")
 
-    assert "exomem_service_python" in restart
+    assert "evermatter_service_python" in restart
     assert "doctor --profile" in restart
     assert "service NOT restarted" in restart
     # Must not gate the repo venv: a release install never runs it. Checked against

@@ -17,8 +17,8 @@ from pathlib import Path
 import pytest
 from rank_bm25 import BM25Okapi
 
-from exomem import bm25, lexstore
-from exomem import find as find_module
+from evermatter import bm25, lexstore
+from evermatter import find as find_module
 
 pytestmark = pytest.mark.skipif(not lexstore.fts5_available(), reason="this SQLite build lacks FTS5")
 

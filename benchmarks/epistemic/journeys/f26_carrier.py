@@ -85,7 +85,7 @@ class Envelope:
         timeout: float = 60.0,
         extra_env: Mapping[str, str] | None = None,
     ) -> str:
-        state_root = os.environ.get("EXOMEM_STATE_ROOT")
+        state_root = os.environ.get("EVERMATTER_STATE_ROOT")
         if not state_root:
             raise JourneyStepFailed(
                 "journey state root is absent; the installed envelope must use the seeded "
@@ -102,20 +102,20 @@ class Envelope:
                 # Documented configuration a journey varies deliberately, such
                 # as the prominence level f23 sweeps across its declared range.
                 # FIRST, so the pinned keys below win: a journey that could
-                # override `EXOMEM_VAULT_PATH` or re-enable embeddings would be
+                # override `EVERMATTER_VAULT_PATH` or re-enable embeddings would be
                 # measuring a different runtime than the harness set up, and the
                 # failure would look like a product one.
                 **dict(extra_env or {}),
-                "EXOMEM_DISABLE_EMBEDDINGS": "1",
+                "EVERMATTER_DISABLE_EMBEDDINGS": "1",
                 # State roots are part of a vault's identity. Keep the one that
                 # completed the seed migration when each journey step starts a
                 # fresh installed CLI process.
-                "EXOMEM_STATE_ROOT": state_root,
+                "EVERMATTER_STATE_ROOT": state_root,
                 # The envelope locates the vault from the environment, not from
                 # the working directory. Passing only ``cwd`` produced a
                 # well-formed refusal that looked like a product failure and was
                 # in fact a harness one.
-                "EXOMEM_VAULT_PATH": str(cwd),
+                "EVERMATTER_VAULT_PATH": str(cwd),
             },
         )
         if completed.returncode != 0:
@@ -182,7 +182,7 @@ JOURNEY_RELATION_TARGET = "Knowledge Base/Entities/Concepts/Local First Knowledg
 #: The vault a journey run starts from, relative to the repository root. Using
 #: the product's own sample vault keeps the precondition visible: the carrier is
 #: measured against a vault the product itself calls valid.
-SAMPLE_VAULT_PATH = "src/exomem/_sample_vault"
+SAMPLE_VAULT_PATH = "src/evermatter/_sample_vault"
 
 
 def seed_journey_vault(destination: Path, *, repo_root: Path) -> Path:
@@ -193,12 +193,12 @@ def seed_journey_vault(destination: Path, *, repo_root: Path) -> Path:
     state rather than from whatever the last run left behind.
     """
 
-    if not os.environ.get("EXOMEM_STATE_ROOT"):
+    if not os.environ.get("EVERMATTER_STATE_ROOT"):
         raise JourneyStepFailed(
-            "journey seed requires an explicit EXOMEM_STATE_ROOT outside the vault"
+            "journey seed requires an explicit EVERMATTER_STATE_ROOT outside the vault"
         )
     shutil.copytree(repo_root / SAMPLE_VAULT_PATH, destination)
-    from exomem import state_migration
+    from evermatter import state_migration
 
     authority = state_migration.assert_offline_migration_authority(
         source="epistemic installed-envelope journey seed"

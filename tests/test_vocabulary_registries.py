@@ -18,7 +18,7 @@ import yaml
 from _public_call import public_call
 from test_collection_store_writer import store as store
 
-from exomem import commands, entity_types, graph_sync, registry_history, relation_registry
+from evermatter import commands, entity_types, graph_sync, registry_history, relation_registry
 
 _VENUE = {
     "label": "Venue",
@@ -32,21 +32,21 @@ def _served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """An initialized vault and an in-process MCP server over it."""
     from conftest import initialize_vault_state_offline
 
-    from exomem import server as server_module
-    from exomem.init import init_vault
+    from evermatter import server as server_module
+    from evermatter.init import init_vault
 
     vault = tmp_path / "vault"
     init_vault(vault)
     initialize_vault_state_offline(vault, source="vocabulary registries")
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
     mcp = server_module.build_server(require_auth=False)
 
     def call(tool: str, arguments: dict) -> dict:
@@ -165,7 +165,7 @@ def test_a_first_use_registration_is_announced_and_marked_new(
 
 @pytest.fixture
 def owner_scope():
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     with library_scope():
         yield
@@ -212,7 +212,7 @@ def test_a_stale_hash_refuses_the_second_save(vault: Path) -> None:
 
 def _govern(vault: Path, *, scope_path: str = "Notes/Withheld/**") -> None:
     """A governed policy: one withheld folder for the `external` audience."""
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     governance = vault / "Knowledge Base" / "_Governance"
     (governance / "scopes").mkdir(parents=True, exist_ok=True)
@@ -231,8 +231,8 @@ def _govern(vault: Path, *, scope_path: str = "Notes/Withheld/**") -> None:
 
 
 def _reset_governance() -> None:
-    from exomem import find as find_module
-    from exomem.governance import egress, membership, policy
+    from evermatter import find as find_module
+    from evermatter.governance import egress, membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -242,7 +242,7 @@ def _reset_governance() -> None:
 
 @pytest.mark.parametrize("governed", [False, True])
 def test_a_restricted_save_becomes_a_pending_proposal(vault: Path, governed: bool) -> None:
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
     if governed:
         _govern(vault)
@@ -330,7 +330,7 @@ def test_effective_digest_ignores_entry_origin_but_tracks_meaning() -> None:
     """Moving an unchanged entry into an overlay must not invalidate vocabulary consumers."""
     from dataclasses import replace
 
-    from exomem.vocabulary.registry import Entry, effective_digest
+    from evermatter.vocabulary.registry import Entry, effective_digest
 
     shipped = Entry(key="venue", label="Venue", origin="pack")
     overlaid = replace(shipped, origin="vault")
@@ -346,8 +346,8 @@ def test_schema_watcher_invalidates_a_same_fingerprint_hand_edit(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An overlay edit hidden by file metadata must reach the next registry reader."""
-    from exomem import file_watcher
-    from exomem.vocabulary import registry
+    from evermatter import file_watcher
+    from evermatter.vocabulary import registry
 
     overlay = entity_types.extension_registry_path(vault)
     overlay.parent.mkdir(parents=True, exist_ok=True)
@@ -380,7 +380,7 @@ def test_schema_watcher_invalidates_a_same_fingerprint_hand_edit(
 def test_warm_registry_load_does_not_read_the_overlay_again(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.vocabulary import registry
+    from evermatter.vocabulary import registry
 
     path = entity_types.extension_registry_path(vault)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -403,14 +403,14 @@ def test_warm_registry_load_does_not_read_the_overlay_again(
 
 
 def test_cached_planning_values_do_not_read_unrelated_notes(store, monkeypatch) -> None:
-    from exomem import held_fs, reserved_paths
-    from exomem.collection_store.preview import preview_store
-    from exomem.planning_values import PlanningValues, registry_path
+    from evermatter import held_fs, reserved_paths
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.planning_values import PlanningValues, registry_path
 
     overlay = registry_path(store.root)
     overlay.parent.mkdir(parents=True, exist_ok=True)
     overlay.write_text(
-        "schema_version: 1\nentries:\n  status.waiting: {attributes: {class: open}}\n",
+        "schema_version: 1\nentries:\n  status.on-hold: {attributes: {class: open}}\n",
         encoding="utf-8",
     )
     unrelated = store.root / "Knowledge Base/Notes/Unrelated.md"
@@ -427,10 +427,53 @@ def test_cached_planning_values_do_not_read_unrelated_notes(store, monkeypatch) 
 
     with preview_store(store.root, store.handle):
         values = PlanningValues(store.root)
-        assert values.planning_class("waiting") == "open"
+        assert values.planning_class("on-hold") == "open"
         dependency = values.dependency
         monkeypatch.setattr(backend, "read", admit_selected_bytes)
         assert values.matches(dependency)
+
+
+def _planning_overlay(vault: Path, entries: dict) -> None:
+    from evermatter.planning_values import registry_path
+
+    overlay = registry_path(vault)
+    overlay.parent.mkdir(parents=True, exist_ok=True)
+    overlay.write_text(yaml.safe_dump({"schema_version": 1, "entries": entries}), encoding="utf-8")
+
+
+def test_a_vault_key_the_pack_later_ships_keeps_its_meaning_and_its_other_values(vault: Path) -> None:
+    """A pack that grows must not lock a vault out of the values it saved before the growth."""
+    from evermatter import planning_values
+    from evermatter.vocabulary import registry
+
+    _planning_overlay(vault, {
+        "status.waiting": {"attributes": {"class": "dropped"}},
+        "status.on-hold": {"attributes": {"class": "open", "awaits": True}},
+    })
+
+    values = planning_values.PlanningValues(vault, server_side=True)
+    assert values.planning_class("waiting") == "dropped"  # the vault's own meaning: stored items keep their class
+    assert values.planning_class("on-hold") == "open"
+    assert values.status_values(awaits=True) == ("on-hold",)
+    codes = {item["code"]: item["severity"] for item in registry.load(planning_values.SPEC, vault).findings}
+    assert codes == {"shadowed_planning_value": "warning"}
+
+
+def test_a_saved_waiting_status_with_the_shipped_class_gains_the_shipped_awaits(vault: Path) -> None:
+    """A vault that saved `waiting` as an open status before the pack shipped it would keep its items off the waiting list."""
+    from evermatter import planning_values
+    from evermatter.vocabulary import registry
+
+    _planning_overlay(vault, {
+        "status.waiting": {"attributes": {"class": "open"}},
+        "status.on-hold": {"attributes": {"class": "open"}},
+    })
+
+    values = planning_values.PlanningValues(vault, server_side=True)
+    assert values.status_values(awaits=True) == ("waiting",)
+    assert values.planning_class("on-hold") == "open"
+    codes = {item["code"]: item["severity"] for item in registry.load(planning_values.SPEC, vault).findings}
+    assert codes == {"redundant_planning_value": "warning"}
 
 
 @pytest.mark.parametrize("alias", ["hardlink", "parent-symlink"])
@@ -438,8 +481,8 @@ def test_cached_planning_values_do_not_read_unrelated_notes(store, monkeypatch) 
 def test_warm_registry_cache_does_not_admit_a_new_alias(
     vault: Path, tmp_path: Path, alias: str, overlay_present: bool
 ) -> None:
-    from exomem.vault import PathGuardError
-    from exomem.vocabulary import registry
+    from evermatter.vault import PathGuardError
+    from evermatter.vocabulary import registry
 
     path = entity_types.extension_registry_path(vault)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -468,7 +511,7 @@ def test_warm_registry_cache_does_not_admit_a_new_alias(
 
 def test_absent_cached_registry_observes_a_new_safe_overlay(vault: Path) -> None:
     """A hand-written override must replace the warmed pack-only vocabulary."""
-    from exomem.vocabulary import registry
+    from evermatter.vocabulary import registry
 
     path = entity_types.extension_registry_path(vault)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -487,7 +530,7 @@ def test_absent_cached_registry_observes_a_new_safe_overlay(vault: Path) -> None
 def test_absent_or_unresolved_principal_cannot_save(vault: Path, bound: bool) -> None:
     from contextlib import nullcontext
 
-    from exomem.governance.principal import most_restrictive_principal, request_scope
+    from evermatter.governance.principal import most_restrictive_principal, request_scope
 
     scope = request_scope(most_restrictive_principal(surface="mcp")) if bound else nullcontext()
     with scope, pytest.raises(ValueError, match="UNRESOLVED_PRINCIPAL"):
@@ -503,7 +546,7 @@ def test_absent_or_unresolved_principal_cannot_save(vault: Path, bound: bool) ->
 
 
 def test_remote_principal_does_not_grant_owner_writes(vault: Path) -> None:
-    from exomem.governance.principal import (
+    from evermatter.governance.principal import (
         RequestPrincipal,
         library_scope,
         request_scope,
@@ -535,9 +578,9 @@ def test_withheld_registry_is_not_loaded_for_private_dependent_operations(
     monkeypatch: pytest.MonkeyPatch,
     owner: bool,
 ) -> None:
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-    from exomem.vocabulary import contract, registry
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter.vocabulary import contract, registry
 
     monkeypatch.setattr(egress, "release_level_for_path_only", lambda *a, **kw: egress.LEVEL_NONE)
     monkeypatch.setattr(egress, "unrestricted_content_access", lambda *a, **kw: False)
@@ -571,8 +614,8 @@ def test_limited_owner_save_uses_admitted_overlay_without_approval(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal, request_scope
 
     monkeypatch.setattr(
         egress,
@@ -602,7 +645,7 @@ def test_limited_owner_save_uses_admitted_overlay_without_approval(
 def test_registry_publication_refuses_an_identical_bytes_replacement_of_the_installed_leaf(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     first = commands.op_schema_memory(
         vault, subject="entity-types", operation="save",
@@ -641,8 +684,8 @@ def test_registry_publication_refuses_an_identical_bytes_replacement_of_the_inst
 def test_public_registry_publication_rolls_back_when_policy_changes_after_install(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import vault as vault_module
-    from exomem.vocabulary.registry import RegistryError
+    from evermatter import vault as vault_module
+    from evermatter.vocabulary.registry import RegistryError
 
     first = commands.op_schema_memory(
         vault, subject="entity-types", operation="save",
@@ -733,13 +776,13 @@ def test_activated_v2_classifies_registry_history_as_derived_auxiliaries(tmp_pat
         install_unit_session_boundary,
     )
 
-    from exomem import reserved_paths, vocabulary_authority, vocabulary_gate
-    from exomem.governance.principal import library_scope, request_scope
+    from evermatter import reserved_paths, vocabulary_authority, vocabulary_gate
+    from evermatter.governance.principal import library_scope, request_scope
 
     install_unit_session_boundary(monkeypatch)
     # The existing authority fixture supplies session validity without a SQL session store.
     monkeypatch.setattr(
-        "exomem.governance.authorization_session_authority.active_session_purpose",
+        "evermatter.governance.authorization_session_authority.active_session_purpose",
         lambda *args, **kwargs: None,
     )
     root = tmp_path / "vault"
@@ -812,12 +855,15 @@ def test_taxonomy_restore_reports_both_axes_it_removes(vault):
         "source-kinds": ["field-notebook"],
         "domains": ["ornithology"],
     }
+    # The agent reads the receipt line, so it names the domain the restore also removed.
+    [line] = restored["vocabulary_receipt"]
+    assert "domains ornithology" in line and "source-kinds field-notebook" in line
 
 
 def test_legacy_relation_inference_save_queues_a_remote_nonowner(vault):
     """The legacy save flag must not bypass the owner rule for a remote audience."""
-    from exomem import relation_registry
-    from exomem.governance.principal import (
+    from evermatter import relation_registry
+    from evermatter.governance.principal import (
         RequestPrincipal,
         request_scope,
     )
@@ -851,7 +897,7 @@ def test_legacy_relation_inference_save_queues_a_remote_nonowner(vault):
 
 def test_file_policy_withholds_private_registry_definitions(vault):
     """A real path policy must withhold keys, hashes and collisions together."""
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     overlay = entity_types.extension_registry_path(vault)
     overlay.parent.mkdir(parents=True, exist_ok=True)
@@ -899,8 +945,8 @@ def test_file_policy_withholds_private_registry_definitions(vault):
 def test_a_racing_edit_survives_save_or_restore_without_false_history(
     vault: Path, monkeypatch: pytest.MonkeyPatch, operation: str, boundary: str
 ) -> None:
-    from exomem import vault as vault_module
-    from exomem.vocabulary import registry
+    from evermatter import vault as vault_module
+    from evermatter.vocabulary import registry
 
     first = commands.op_schema_memory(
         vault, subject="entity-types", operation="save",
@@ -935,7 +981,7 @@ def test_a_racing_edit_survives_save_or_restore_without_false_history(
 def test_a_racing_overlay_creation_survives_the_first_save(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.vocabulary import registry
+    from evermatter.vocabulary import registry
 
     path = entity_types.extension_registry_path(vault)
     hand_edit = "schema_version: 1\n# concurrent first overlay\n"
@@ -971,7 +1017,7 @@ def test_a_racing_overlay_creation_survives_the_first_save(
 def test_taxonomy_saves_cannot_redirect_registered_keys_or_aliases(
     vault: Path, subject: str, entries: dict, token: str, canonical: str
 ) -> None:
-    from exomem import source_taxonomy
+    from evermatter import source_taxonomy
 
     before = commands.op_schema_memory(vault, subject=subject, operation="inspect")
     proposal = {"upsert": entries}
@@ -995,14 +1041,14 @@ def test_taxonomy_saves_cannot_redirect_registered_keys_or_aliases(
 def test_admitted_remote_nonowners_cannot_read_owner_history_fields(
     vault: Path, subject: str
 ) -> None:
-    from exomem.governance.principal import (
+    from evermatter.governance.principal import (
         RequestPrincipal,
         library_scope,
         request_scope,
     )
 
     with library_scope():
-        from exomem import context_roles
+        from evermatter import context_roles
 
         commands.op_schema_memory(
             vault, subject=subject,
@@ -1018,7 +1064,7 @@ def test_admitted_remote_nonowners_cannot_read_owner_history_fields(
     assert owner["versions"][0]["why"] == "OWNER PRIVATE REASON"
     assert owner["versions"][0]["principal_kind"] == "owner"
     assert owner["versions"][0]["principal"]
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     with request_scope(RequestPrincipal(
         audience_id="tenant", surface="mcp", issuer_family="mcp-oauth:external",
@@ -1046,7 +1092,7 @@ def test_admitted_remote_nonowners_cannot_read_owner_history_fields(
     ],
 )
 def test_replacement_chains_must_end_in_an_active_candidate(vault: Path, delta: dict) -> None:
-    from exomem import source_taxonomy
+    from evermatter import source_taxonomy
 
     before = commands.op_schema_memory(vault, subject="domains", operation="inspect")
     with pytest.raises(ValueError, match="INVALID_REPLACEMENT"):
@@ -1060,7 +1106,7 @@ def test_replacement_chains_must_end_in_an_active_candidate(vault: Path, delta: 
 
 @pytest.mark.usefixtures("owner_scope")
 def test_final_candidate_chains_and_optional_replacements_remain_writable(vault: Path) -> None:
-    from exomem import source_taxonomy
+    from evermatter import source_taxonomy
 
     before = commands.op_schema_memory(vault, subject="domains", operation="inspect")
     saved = commands.op_schema_memory(
@@ -1087,8 +1133,8 @@ def test_final_candidate_chains_and_optional_replacements_remain_writable(vault:
 def test_a_first_relation_save_preserves_an_overlay_racing_root_preparation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import relation_registry
-    from exomem import vault as vault_module
+    from evermatter import relation_registry
+    from evermatter import vault as vault_module
 
     root = tmp_path / "new-vault"
     relation_registry.load_registry(root)
@@ -1160,8 +1206,8 @@ def test_crlf_edits_keep_legacy_hashes_and_exact_snapshot_restore_bytes(vault: P
 
 @pytest.mark.usefixtures("owner_scope")
 def test_canonical_status_meaning_cannot_be_shadowed_or_replaced(vault):
-    from exomem import lifecycle_statuses
-    from exomem.vocabulary import registry
+    from evermatter import lifecycle_statuses
+    from evermatter.vocabulary import registry
 
     before = commands.op_schema_memory(vault, subject="statuses", operation="inspect")
     for delta in (
@@ -1192,9 +1238,9 @@ def test_canonical_status_meaning_cannot_be_shadowed_or_replaced(vault):
 def test_withheld_status_definitions_do_not_change_public_statuses_or_reveal_aliases(
     vault: Path,
 ) -> None:
-    from exomem import lifecycle_statuses, semantic_contract
-    from exomem.cli_ops import OpError
-    from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+    from evermatter import lifecycle_statuses, semantic_contract
+    from evermatter.cli_ops import OpError
+    from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
     _govern(vault, scope_path="_Schema/statuses.yaml")
     _reset_governance()
@@ -1247,12 +1293,12 @@ def test_withheld_status_definitions_do_not_change_public_statuses_or_reveal_ali
 def test_malformed_status_does_not_require_private_definitions_for_search_or_audit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import audit
-    from exomem import find as find_module
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import audit
+    from evermatter import find as find_module
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     vault = tmp_path
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     path = "Knowledge Base/Notes/Insights/malformed-status.md"
     source = "---\ntype: insight\nstatus: true\n---\n\nHarbourquartz remains readable.\n"
     (vault / path).parent.mkdir(parents=True, exist_ok=True)
@@ -1275,8 +1321,8 @@ def test_malformed_status_does_not_require_private_definitions_for_search_or_aud
 def test_unknown_status_debt_is_reported_only_against_admitted_definitions(
     vault: Path,
 ) -> None:
-    from exomem import audit, lifecycle_statuses
-    from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+    from evermatter import audit, lifecycle_statuses
+    from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
     overlay = lifecycle_statuses.registry_path(vault)
     overlay.parent.mkdir(parents=True, exist_ok=True)
@@ -1316,7 +1362,7 @@ def test_unknown_status_debt_is_reported_only_against_admitted_definitions(
 def test_restore_refuses_corrupt_canonical_status_history_and_preserves_valid_bytes(
     vault: Path,
 ) -> None:
-    from exomem import lifecycle_statuses
+    from evermatter import lifecycle_statuses
 
     overlay = lifecycle_statuses.registry_path(vault)
     overlay.parent.mkdir(parents=True, exist_ok=True)
@@ -1424,3 +1470,23 @@ def test_a_new_relation_under_a_directed_parent_saves_without_a_warning(
     saved = _relation_save(call, "save-relations", "x.endorses", {"parent": "supports", "description": "Backs"})
 
     assert "warnings" not in saved
+
+
+def test_a_relation_saved_through_infer_without_a_direction_warns_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The infer save takes a whole overlay, and it saved a new relation symmetric without a word."""
+    vault, call = _served(tmp_path, monkeypatch)
+    inferred = call("schema_memory", {"subject": "relations", "operation": "infer"})
+    proposal = inferred["proposal"]
+    proposal["extensions"]["x.prescribes"] = dict(_PRESCRIBES)
+
+    saved = call("schema_memory", {
+        "subject": "relations", "operation": "infer", "save": True, "proposal": proposal,
+        "expected_hash": inferred["content_hash"], "why": "promote a relation the pages use",
+    })
+
+    [warning] = saved["warnings"]
+    assert warning.startswith("RELATION_DIRECTION_INHERITED: x.prescribes is symmetric, inherited from relates_to;")
+    assert "`direction: directed`" in warning
+    assert "x.prescribes" in relation_registry.load_registry(vault).extensions

@@ -13,10 +13,10 @@ from test_collection_store_import_exports import agent, finish, preserve_export
 from test_collection_store_importer import CID, importer, manifest_text, refused, run, setup, small
 from test_collection_store_writer import store as store  # noqa: F401 - the pytest fixture
 
-from exomem import commands
-from exomem.collection_store import import_markdown, typed_storage
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import commands
+from evermatter.collection_store import import_markdown, typed_storage
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
 
 LEDGER_FIELDS = (
     "  natural_key: [ref]\n  fields:\n"

@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands
-from exomem import schema as schema_module
-from exomem.governance.principal import library_scope
+from evermatter import commands
+from evermatter import schema as schema_module
+from evermatter.governance.principal import library_scope
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"
@@ -166,7 +166,7 @@ def test_edit_replace_move_delete_and_recover_keep_a_root_vault_flat(root_vault:
 
 def test_a_recording_outside_a_root_vault_is_refused_in_words(root_vault: Path) -> None:
     """The refusal named the managed root by its relative spelling, which is a dot in a `root` vault."""
-    from exomem import media_processing, speech_attach
+    from evermatter import media_processing, speech_attach
 
     with pytest.raises(media_processing.MediaProcessingError) as refused:
         speech_attach.resolve(root_vault, "../elsewhere/talk.m4a")

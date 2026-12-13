@@ -1,9 +1,17 @@
 """Each registered read answers a filtering caller as if its withheld pages were absent, and names none of them.
 
 OpenSpec join-page-visibility-in-the-store, task 2.7: the equality check and the canary run of the parity proof.
-Each registered read runs in store mode as the external caller in two layouts. Both withhold a homonym of a
-visible page, and one withholds most eligible pages. The canary run checks paths and titles. The equality check
-deletes the withheld content and asks again to catch changes in counts, ranks or resolution.
+Each registered read, enumerated from the registry, runs in store mode as the external caller in the drill's caller
+layouts. `homonym` withholds a few pages, one of them a namesake of a visible page; the drill's few-withheld layout
+withholds a subset of those pages, so it adds no case. `most-withheld` withholds most eligible pages, the namesake
+among them. The canary run checks paths and titles. The equality check deletes the withheld content and asks again
+to catch changes in counts, ranks or resolution.
+
+The differences that the check found on the base commit, and where each went: the store revision that
+`coordination_status` reports and the snapshot generation of `viewer_map` count commits, and the parity proof
+normalises revisions (`DIFFERENCES`); `comparable` normalises the timestamps, served-context ids, continuity mint
+fields and scan times; the hit order of the most-withheld `find`, `search` and `ask_memory` changed with the withheld
+matches, which task 5.1 fixed.
 """
 
 from __future__ import annotations
@@ -35,24 +43,25 @@ from test_vault_store_read_surface import (
 )
 from test_vault_store_readers import EXTERNAL
 
-from exomem import memory_refs, runtime_resources
-from exomem.collection_store import connection
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import (
+from evermatter import memory_refs, runtime_resources
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import (
     authorization_session_authority,
     authorization_session_lifecycle,
     egress,
     raw_protection,
 )
-from exomem.governance.principal import request_scope
-from exomem.vault_store import derivation, read, rederive, write
+from evermatter.governance.principal import request_scope
+from evermatter.vault_store import derivation, read, rederive, write
 
 pytestmark = pytest.mark.timeout(400)
 
 #: The fields of a registered read's answer that legitimately change when the withheld pages go, and why. An entry
-#: names a deliberate difference of the design or an exception that the read's contract states; nothing else belongs
-#: here. Each named field must still be present in the answer, so an entry cannot outlive its field.
-COMMIT_COUNTER = "the store revision counts commits, and deleting the withheld pages is one"
+#: names a deliberate difference of the design, an exception that the read's contract states, or a revision, cursor,
+#: receipt or timestamp that the parity proof normalises; nothing else belongs here. Each named field must still be
+#: present in the answer, so an entry cannot outlive its field.
+COMMIT_COUNTER = "a revision: the store revision counts commits, and deleting the withheld pages is one"
 DIFFERENCES: dict[str, tuple[tuple[tuple[str, ...], ...], str]] = {
     "coordination_status": ((("vault_store", "revision"),), COMMIT_COUNTER),
     "viewer_map": ((("snapshot", "generation"),), COMMIT_COUNTER),
@@ -293,7 +302,7 @@ def test_raw_duplicate_owners_share_authority_without_sharing_a_verdict(tmp_path
 
 
 @pytest.mark.parametrize("sample", sorted(READ_INVOCATIONS))
-@pytest.mark.parametrize("layout", ["few-withheld", "most-withheld"])
+@pytest.mark.parametrize("layout", ["homonym", "most-withheld"])
 def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault, monkeypatch, request, sample, layout):  # noqa: F811
     """A withheld page reaches a filtering caller by name, title, count, rank or link resolution."""
     assert sample in SAMPLES, f"registered read invocation {sample} has no sample"
@@ -340,18 +349,4 @@ def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault
     fields = DIFFERENCES.get(sample, ((), ""))[0]
     before = without(full, fields)
     after = without(absent, fields)
-    if sample in {"find", "search", "ask_memory"} and layout == "most-withheld" and before != after:
-        # Task 5.1 owns the shared hybrid rank. Compare every hit field and the rest of the reply first.
-        if isinstance(before, list) and isinstance(after, list):
-            before_hits, after_hits = before, after
-        else:
-            hit_field = "results" if sample == "search" else "hits"
-            assert without(before, ((hit_field,),)) == without(after, ((hit_field,),))
-            before_hits, after_hits = before[hit_field], after[hit_field]
-
-        def hit_key(hit):
-            return json.dumps(hit, sort_keys=True)
-
-        assert sorted(before_hits, key=hit_key) == sorted(after_hits, key=hit_key)
-        pytest.xfail(f"Task 5.1: {sample} changes visible hit order when withheld matches are removed")
     assert after == before

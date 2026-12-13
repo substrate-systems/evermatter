@@ -17,13 +17,13 @@ What moves is the vault directory, as a point-in-time copy. The source machine's
 
 Three machines take part:
 
-- **Source:** where the vault lives. It needs `tar`, `age` and `exomem`.
+- **Source:** where the vault lives. It needs `tar`, `age` and `evermatter`.
 - **Operator machine:** reaches the source and the node over SSH. It only ever carries ciphertext.
 - **Node:** holds the one-time key in `/dev/shm` and the ciphertext on disk, decrypts, and runs `kubectl` as the admin kubeconfig. Only the helper pod's exec runs as break-glass.
 
 The cell is down from step 5 to step 7, which takes minutes for a vault of a few gigabytes. Everything that can refuse the archive runs before step 5, so a refusal never costs downtime. Run the node steps in an interactive shell **without** `set -e`: a failed gate must leave the shell and its variables in place so that [recovery](#if-a-step-fails-after-step-5) can run. A cell on a Hetzner volume is backed up between 02:00 and 05:00 UTC, so don't start then. A cell on local storage is backed up hourly; step 5 checks that no backup is in progress.
 
-The unpacker is the reviewed commit's `src/exomem/cloud_import.py`. It uses only the standard library. Copy it to the source machine and to the node before starting, and record its SHA-256 on both.
+The unpacker is the reviewed commit's `src/evermatter/cloud_import.py`. It uses only the standard library. Copy it to the source machine and to the node before starting, and record its SHA-256 on both.
 
 ## What the cell's volume holds
 
@@ -47,11 +47,11 @@ On the source machine. Nothing here prints note names or content.
 set -o pipefail
 : "${VAULT:?absolute path of the source vault}"
 test -d "$VAULT/Knowledge Base"
-exomem --version
-exomem governance-schema status --vault "$VAULT" --json
+evermatter --version
+evermatter governance-schema status --vault "$VAULT" --json
 ```
 
-Record both version lines and the image digest of the owner's cell (step 5 prints it). Stop if `schema_version` is 4: a standalone cell cannot serve it. Take a copy of the vault back with `exomem governance-schema downmigrate` and import the copy instead.
+Record both version lines and the image digest of the owner's cell (step 5 prints it). Stop if `schema_version` is 4: a standalone cell cannot serve it. Take a copy of the vault back with `evermatter governance-schema downmigrate` and import the copy instead.
 
 Decide what stays out. `.git` history and a sync tool's trash are not notes. Attachments come in. Then count what the archive will hold. The pruned paths here must match the stream's `--exclude` options in step 4:
 

@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     add,
     artifact_lifecycle,
     deferred_index,
@@ -39,7 +39,7 @@ from exomem import (
     upload_stage,
     writer_lease,
 )
-from exomem import vault as vault_module
+from evermatter import vault as vault_module
 
 SMALL = 16 * 1024 * 1024
 LARGE = 512 * 1024 * 1024

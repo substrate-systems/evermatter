@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import find_corpus
-from exomem.governance import membership, policy
+from evermatter import find_corpus
+from evermatter.governance import membership, policy
 
 
 def _write_scope(vault: Path, name: str, text: str) -> Path:
@@ -243,16 +243,16 @@ def test_metadata_refs_follow_directory_and_selector_changes_without_clearing(mo
     )
     pol = policy.Policy(fingerprint="fixture", scopes={scope.id: scope})
     expected = frozenset({scope.id})
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Knowledge Base")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Knowledge Base")
     assert membership.evaluate_metadata(subject, pol) == (expected if excluded else frozenset())
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Notebook")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Notebook")
     assert membership.evaluate_metadata(subject, pol) == (frozenset() if excluded else expected)
     changed = ("Notebook/Notes/other.md",)
     edited = replace(scope, **{"exclude_refs" if excluded else "refs": changed})
     assert membership.evaluate_metadata(subject, replace(pol, scopes={scope.id: edited})) == (
         expected if excluded else frozenset()
     )
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Knowledge Base")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Knowledge Base")
     assert membership.evaluate_metadata(subject, pol) == (expected if excluded else frozenset())
 
 
@@ -362,7 +362,7 @@ def test_unresolvable_membership_makes_the_decision_fail_closed(
 ) -> None:
     """The caller contract: `_decide_path` must translate "unresolvable" into
     `None` — its established fail-closed signal — not into a level."""
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     _write_scope(
         vault,
@@ -1241,6 +1241,47 @@ def test_metadata_projection_keeps_residual_completion(vault: Path) -> None:
     assert membership.evaluate_metadata_selectors(subject, compiled) == frozenset()
 
 
+def test_unresolved_path_membership_skips_residual_probes(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from evermatter.vocabulary import instances
+
+    compiled = _residual_vault(vault)
+    path = "Knowledge Base/Notes/asset.bin"
+    is_dir = Path.is_dir
+
+    def check_directory(target: Path) -> bool:
+        assert target != vault / path, "an unresolved path check probed the artifact's kind"
+        return is_dir(target)
+
+    monkeypatch.setattr(Path, "is_dir", check_directory)
+    monkeypatch.setattr(
+        instances, "public_storage", lambda *_: pytest.fail("an unresolved path check probed public registry storage"),
+    )
+
+    outcome = membership.evaluate_path_only(vault, path, compiled, resolve_bytes=False)
+    assert outcome.state == "unresolved"
+    assert outcome.reason == "metadata_required"
+    assert outcome.scope_ids == frozenset()
+    assert outcome.possible_scope_ids is None
+
+
+def test_unread_metadata_retains_the_residual_until_membership_is_certain(vault: Path) -> None:
+    _residual_vault(vault)
+    _write_scope(vault, "path", f'governance_version: 1\nid: {_SECOND_RESIDUAL}\npaths: ["Notes/Placed/**"]\n')
+    compiled = policy.load(vault)
+
+    unplaced = membership.evaluate_path_only(
+        vault, "Knowledge Base/Notes/asset.bin", compiled, resolve_bytes=False, include_possible_scopes=True,
+    )
+    placed = membership.evaluate_path_only(
+        vault, "Knowledge Base/Notes/Placed/asset.bin", compiled, resolve_bytes=False, include_possible_scopes=True,
+    )
+
+    assert unplaced.scope_ids == frozenset()
+    assert unplaced.possible_scope_ids == {_MATTER, _RESIDUAL}
+    assert placed.scope_ids == {_SECOND_RESIDUAL}
+    assert placed.possible_scope_ids == {_MATTER, _SECOND_RESIDUAL}
+
+
 def test_a_page_leaves_the_residual_scope_once_another_scope_selects_it(vault: Path) -> None:
     compiled = _residual_vault(vault)
     page = _write_page(vault, "Knowledge Base/Notes/moving.md", "project: elsewhere")
@@ -1332,7 +1373,7 @@ def test_frame_inherits_from_parent_with_canonical_filename(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """On case-insensitive filesystems a parent reference can differ from the scoped spelling."""
-    from exomem import find_corpus
+    from evermatter import find_corpus
 
     _video_with_a_frame(vault)
     canonical = Path(_VIDEO).with_name("Clip.mp4.md").as_posix()

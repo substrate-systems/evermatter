@@ -15,9 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import freshness
-from exomem import vault as vault_module
-from exomem.vault import (
+from evermatter import freshness
+from evermatter import vault as vault_module
+from evermatter.vault import (
     InboundLink,
     clear_inbound_index,
     find_inbound_wikilinks,
@@ -130,7 +130,7 @@ def test_cached_inbound_overflow_only_reports_current_eligible_buckets(vault: Pa
 def test_patch_noop_under_kill_switch_then_self_heals(
     vault: Path, monkeypatch
 ) -> None:
-    """EXOMEM_DISABLE_EVENT_INDEXES makes the patch call a pure no-op (the
+    """EVERMATTER_DISABLE_EVENT_INDEXES makes the patch call a pure no-op (the
     cached entry is untouched), but the existing digest-keyed fallback in
     `_inbound_index` still detects the on-disk change and rebuilds on the
     next call — `find_inbound_wikilinks` stays byte-identical either way."""
@@ -143,7 +143,7 @@ def test_patch_noop_under_kill_switch_then_self_heals(
     # Seed live (kill switch not yet set).
     assert find_inbound_wikilinks(vault, target_rel) == []
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EVENT_INDEXES", "1")
     linker = notes / "kill-linker.md"
     linker.write_text("# L\n\n[[Notes/kill-target]]\n", encoding="utf-8")
     linker_rel = "Knowledge Base/Notes/kill-linker.md"
@@ -434,7 +434,7 @@ def test_patch_keeps_the_index_published_when_the_vault_is_reached_through_a_sym
     notes.mkdir(parents=True)
     root = tmp_path / "link"
     root.symlink_to(real)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
     target_rel = "Knowledge Base/Notes/sym-target.md"
     source_rel = "Knowledge Base/Notes/sym-source.md"
     (root / target_rel).write_text("# Target\n", encoding="utf-8")

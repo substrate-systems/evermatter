@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import deferred_index, epistemic_graph, graph_drain
+from evermatter import deferred_index, epistemic_graph, graph_drain
 
 
 @pytest.fixture(autouse=True)

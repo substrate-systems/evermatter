@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/exomem-capture-nudge.sh\""
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/evermatter-capture-nudge.sh\""
           }
         ]
       }
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/exomem-retrieve-nudge.sh\""
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/evermatter-retrieve-nudge.sh\""
           }
         ]
       }
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/exomem-continuation-checkpoint.sh\" --client claude"
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/evermatter-continuation-checkpoint.sh\" --client claude"
           }
         ]
       }
@@ -37,7 +37,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/exomem-continuation-checkpoint.sh\" --client claude"
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/evermatter-continuation-checkpoint.sh\" --client claude"
           }
         ]
       }
@@ -48,7 +48,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/exomem-continuation-checkpoint.sh\" --client claude"
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/evermatter-continuation-checkpoint.sh\" --client claude"
           }
         ]
       },

@@ -60,7 +60,7 @@ SHAPES: tuple[str, ...] = ("grouped", "nested")
 #: The server-side switch for the tool shape (design, "Decision": one build, the
 #: shape chosen by the process environment). A build that does not know it
 #: serves the grouped surface for every arm; ``require_distinct_shapes`` catches that.
-SHAPE_ENV = "EXOMEM_MCP_TOOL_SHAPE"
+SHAPE_ENV = "EVERMATTER_MCP_TOOL_SHAPE"
 
 #: The tool-search settings the client documents. ``false`` loads every schema
 #: up front, so the arms differ in what the model is shown and not in a
@@ -233,7 +233,7 @@ def seed_case(run: Path, case: Case, *, parent_env: Mapping[str, str], spec: Arm
         scratch.wipe()
     if completed.returncode != 0:
         raise StateError(f"seeding {case.case_id} failed: {completed.stderr.strip()[-600:]}")
-    from exomem.governance.principal import OWNER_AUDIENCE
+    from evermatter.governance.principal import OWNER_AUDIENCE
 
     seeded = {"case_id": case.case_id, "digest": tree_digest(target / "vault"),
               "state_digest": tree_digest(target / "state"),

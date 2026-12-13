@@ -20,7 +20,7 @@ lean 3-version matrix collects nothing here.
 BASELINE — how the floors were produced (do NOT hand-tune; re-measure):
     Model rev BAAI/bge-base-en-v1.5 (frozen), exomem 0.4.1, measured 2026-07-03
     on a sidecar-built copy of tests/fixtures (198 chunk vectors) via:
-        EXOMEM_VAULT_PATH=<tmp copy of tests/fixtures> \
+        EVERMATTER_VAULT_PATH=<tmp copy of tests/fixtures> \
           uv run --extra embeddings python scripts/eval_retrieval.py --report markdown
     (the copy's sidecar built first with get_embedding_index(vault).rebuild_all()).
     Measured hybrid, rerank OFF (exactly what this test evaluates), 26 golden queries:
@@ -46,9 +46,9 @@ import pytest
 pytest.importorskip("sentence_transformers")
 pytest.importorskip("torch")
 
-from exomem import embeddings as embeddings_module  # noqa: E402
-from exomem import epistemic_graph, find_candidates  # noqa: E402
-from exomem import find as find_module  # noqa: E402
+from evermatter import embeddings as embeddings_module  # noqa: E402
+from evermatter import epistemic_graph, find_candidates  # noqa: E402
+from evermatter import find as find_module  # noqa: E402
 
 # Reuse the offline eval harness verbatim — the gate must score identically to
 # `scripts/eval_retrieval.py` (same _canon, same _evaluate, same golden loader).
@@ -206,31 +206,31 @@ def test_golden_hybrid_ranking_clears_floors(
     proves the kill switch still clears the same floors. The gates compose.
 
     `vault` (conftest) copies tests/fixtures → a tmp dir and points
-    EXOMEM_VAULT_PATH at it; the repo fixtures are never mutated and the sidecar
+    EVERMATTER_VAULT_PATH at it; the repo fixtures are never mutated and the sidecar
     lands in the throwaway copy.
     """
-    from exomem import lexstore
+    from evermatter import lexstore
 
     if vec_quant == "binary":
         pytest.importorskip("sqlite_vec")
         # numpy is now the default backend; binary quantization lives ONLY in the
         # vec0 backend, so this promotion gate must opt into it explicitly — else
         # the QUANT flag would be silently ignored and the case would re-run numpy.
-        monkeypatch.setenv("EXOMEM_VEC_BACKEND", "sqlite-vec")
-        monkeypatch.setenv("EXOMEM_VEC_QUANT", "binary")
+        monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "sqlite-vec")
+        monkeypatch.setenv("EVERMATTER_VEC_QUANT", "binary")
     else:
         # `off` cases run the shipped default (numpy) — unset both so no stray
         # process env forces a backend.
-        monkeypatch.delenv("EXOMEM_VEC_BACKEND", raising=False)
-        monkeypatch.delenv("EXOMEM_VEC_QUANT", raising=False)
+        monkeypatch.delenv("EVERMATTER_VEC_BACKEND", raising=False)
+        monkeypatch.delenv("EVERMATTER_VEC_QUANT", raising=False)
     if lexical_backend == "fts5" and not lexstore.fts5_available():
         pytest.skip("this SQLite build lacks FTS5/trigram")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", lexical_backend)
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", lexical_backend)
     lexstore.reset_memo()
     lexstore.clear_stores()
     # Live vectors: lift the suite-wide disable (conftest autouse) and any
     # KB_MCP_ alias; leave CLIP off — the golden targets are all text notes.
-    for var in ("EXOMEM_DISABLE_EMBEDDINGS", "KB_MCP_DISABLE_EMBEDDINGS"):
+    for var in ("EVERMATTER_DISABLE_EMBEDDINGS", "KB_MCP_DISABLE_EMBEDDINGS"):
         monkeypatch.delenv(var, raising=False)
     embeddings_module._IMPORT_FAILED = False
     # The `vault` fixture already cleared these, but the delenv above widened the
@@ -278,16 +278,16 @@ def _enable_live_embeddings(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     """Shared embeddings-on setup for the typed-graph-lane tests below — the
     same numpy/fts5 default case `test_golden_hybrid_ranking_clears_floors`
     exercises above, factored out since two new tests need it identically."""
-    from exomem import lexstore
+    from evermatter import lexstore
 
-    monkeypatch.delenv("EXOMEM_VEC_BACKEND", raising=False)
-    monkeypatch.delenv("EXOMEM_VEC_QUANT", raising=False)
+    monkeypatch.delenv("EVERMATTER_VEC_BACKEND", raising=False)
+    monkeypatch.delenv("EVERMATTER_VEC_QUANT", raising=False)
     monkeypatch.setenv(
-        "EXOMEM_LEXICAL_BACKEND", "fts5" if lexstore.fts5_available() else "python"
+        "EVERMATTER_LEXICAL_BACKEND", "fts5" if lexstore.fts5_available() else "python"
     )
     lexstore.reset_memo()
     lexstore.clear_stores()
-    for var in ("EXOMEM_DISABLE_EMBEDDINGS", "KB_MCP_DISABLE_EMBEDDINGS"):
+    for var in ("EVERMATTER_DISABLE_EMBEDDINGS", "KB_MCP_DISABLE_EMBEDDINGS"):
         monkeypatch.delenv(var, raising=False)
     embeddings_module._IMPORT_FAILED = False
     embeddings_module.clear_embedding_indexes()
@@ -391,7 +391,7 @@ def test_typed_graph_lane_entries_still_resolve_in_fallback_mode(
 ) -> None:
     """Distinct second pass over the SAME typed-lane golden entries: with the
     graph sidecar ABSENT (this vault copy never runs rebuild_all, and
-    EXOMEM_DISABLE_GRAPH_INDEX is set as an explicit, defensive kill switch).
+    EVERMATTER_DISABLE_GRAPH_INDEX is set as an explicit, defensive kill switch).
 
     Two things are asserted, for the same reason as the typed-mode test above:
 
@@ -411,7 +411,7 @@ def test_typed_graph_lane_entries_still_resolve_in_fallback_mode(
        surface via vector/BM25 alone regardless of (1).
     """
     _enable_live_embeddings(vault, monkeypatch)
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     find_module.clear_cache()
     assert epistemic_graph.EpistemicGraphIndex(vault).available() is False
 

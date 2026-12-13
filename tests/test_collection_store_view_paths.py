@@ -23,14 +23,14 @@ from test_governance_egress import (
     write_scope,
 )
 
-from exomem import context_refs, reserved_paths, semantic_contract
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import authority, ownership
-from exomem.collection_store.connection import CollectionStoreError
-from exomem.collection_store.preview import preview_store
-from exomem.governance import egress
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import context_refs, reserved_paths, semantic_contract
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import authority, ownership
+from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance import egress
+from evermatter.governance.principal import owner_principal, request_scope
 
 WORK = "Knowledge Base/Records/Work"
 ITEMS = f"{WORK}/Items"
@@ -156,7 +156,7 @@ def test_restoring_a_folder_where_a_collection_lost_its_views_refuses_them(vault
         (vault.root / "Knowledge Base/Notes/Old" / name).parent.mkdir(parents=True, exist_ok=True)
         (vault.root / "Knowledge Base/Notes/Old" / name).write_text("Stale copy.\n")
     with preview_store(vault.root, vault.handle), request_scope(owner_principal()):
-        from exomem.delete_directory import delete_directory
+        from evermatter.delete_directory import delete_directory
 
         delete_directory(vault.root, path="Knowledge Base/Notes/Old", confirm=True, recursive=True)
         in_trash = next(path for path in (vault.root / "Knowledge Base/_trash").rglob("*Old") if path.is_dir())
@@ -169,7 +169,7 @@ def test_restoring_a_folder_where_a_collection_lost_its_views_refuses_them(vault
 
 def test_another_casing_of_the_knowledge_base_folder_is_refused_on_a_case_folding_volume(vault, monkeypatch):
     """`move_file` rebuilds a protected destination from the caller's own spelling of the folder."""
-    monkeypatch.setenv("EXOMEM_CASEFOLD_PATHS", "1")
+    monkeypatch.setenv("EVERMATTER_CASEFOLD_PATHS", "1")
     with preview_store(vault.root, vault.handle), pytest.raises(ValueError, match="COLLECTION_VIEW_PATH"):
         authority.refuse_view_paths(vault.root, (OPEN.replace("Knowledge Base", "knowledge base"),), ValueError)
 
@@ -193,8 +193,8 @@ def test_the_ownership_proof_refuses_a_path_that_names_no_vault_location_under_t
 
 
 def test_file_tools_keep_file_collections_and_open_no_store_without_a_marker(tmp_path, monkeypatch):
-    from exomem import commands, records
-    from exomem.collection_store import connection
+    from evermatter import commands, records
+    from evermatter.collection_store import connection
 
     for name in ("load_store_libraries", "open_reader", "open_writer"):
         monkeypatch.setattr(connection, name, lambda *a, **kw: pytest.fail("a file tool opened the store"))
@@ -454,7 +454,7 @@ def _volume_reporting_the_knowledge_base_recased(monkeypatch):
     Opens work in either casing, so the real walk runs and every spelling that it reports, to its
     folder filter as well as in its entries, is recased.
     """
-    monkeypatch.setenv("EXOMEM_CASEFOLD_PATHS", "1")
+    monkeypatch.setenv("EVERMATTER_CASEFOLD_PATHS", "1")
     walk = reserved_paths.open_generic_tree
 
     def recase(path):
@@ -488,7 +488,7 @@ def _leave_a_view_older_than_its_row(vault, monkeypatch):
 
 
 def _tombstone_a_row(vault, monkeypatch):
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     # The tombstone set holds the stored spelling of each reference, as lifecycle builds it.
     withdrawn = context_refs.stored(collections.record_ref(CID, KEY))
@@ -629,7 +629,7 @@ def test_an_unreadable_entry_refuses_the_aggregate_only_where_a_view_could_be(va
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_maintenance_never_reports_or_repairs_a_restricted_vault_aggregate(vault, dry_run):
     """A deleted hidden view must not change maintenance findings, counts or status."""
-    from exomem import commands, memory_refs, writer_lease
+    from evermatter import commands, memory_refs, writer_lease
 
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "maintain_memory")
 

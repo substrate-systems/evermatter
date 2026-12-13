@@ -19,9 +19,15 @@ from pathlib import Path
 from collection_ingest.mcp_session import isolated_env
 from epistemic.journeys.f27_replay import PLUGIN_DIR, custom_instructions_block, environment_floor
 
+from evermatter.env_compat import SETTING_PREFIXES
+
 from . import billing
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+#: What a child must not inherit: the product's settings under every name it reads, and any other
+#: legacy ``KB_*`` name. ``KB_`` alone missed ``EXOMEM_*``, which the product renames to ``EVERMATTER_*``.
+_INHERITED_SETTING_PREFIXES = (*SETTING_PREFIXES, "KB_")
 
 #: The actor model and effort every suite runs unless the operator names another.
 ACTOR_MODEL = "claude-sonnet-5-5"
@@ -73,11 +79,11 @@ def server_pins(
         server_root=checkout,
         extra={
             # No service credential and a private lease coordinator: nothing reaches a running service.
-            "EXOMEM_SERVICE_ENV": str(state / "no-service.env"),
-            "EXOMEM_LEASE_COORDINATOR_DB": str(state / "lease-coordinator.sqlite"),
+            "EVERMATTER_SERVICE_ENV": str(state / "no-service.env"),
+            "EVERMATTER_LEASE_COORDINATOR_DB": str(state / "lease-coordinator.sqlite"),
         },
     )
-    pins = {k: v for k, v in pins.items() if k.startswith("EXOMEM_") or k in _SERVER_KEYS}
+    pins = {k: v for k, v in pins.items() if k.startswith("EVERMATTER_") or k in _SERVER_KEYS}
     return {**pins, **(arm_env or {})}
 
 
@@ -85,7 +91,7 @@ def child_env(
     root: Path, checkout: Path = REPO_ROOT, arm_env: Mapping[str, str] | None = None
 ) -> dict[str, str]:
     """This process's environment without any inherited Exomem setting, plus the pins and ``arm_env``."""
-    base = {k: v for k, v in os.environ.items() if not k.startswith(("EXOMEM_", "KB_"))}
+    base = {k: v for k, v in os.environ.items() if not k.startswith(_INHERITED_SETTING_PREFIXES)}
     return {**base, **server_pins(root, checkout, arm_env)}
 
 
@@ -98,7 +104,7 @@ def claude_env() -> tuple[dict[str, str], tuple[str, ...]]:
     """
     floor, removed = environment_floor(os.environ)
     env = billing.claude_session_env(
-        {k: v for k, v in floor.items() if not k.startswith(("EXOMEM_", "KB_"))}
+        {k: v for k, v in floor.items() if not k.startswith(_INHERITED_SETTING_PREFIXES)}
     )
     env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     return env, removed
@@ -110,9 +116,9 @@ def hook_env(root: Path, session: str | None = None) -> dict[str, str]:
     The hook keeps its cooldowns in the hook home. ``session`` gives one session its own home,
     for sessions that must each start from the hook's initial state.
     """
-    pins = {k: v for k, v in server_pins(root).items() if k.startswith("EXOMEM_")}
+    pins = {k: v for k, v in server_pins(root).items() if k.startswith("EVERMATTER_")}
     home = root / "hook-home"
-    pins["EXOMEM_HOOK_HOME"] = str(home / session if session else home)
+    pins["EVERMATTER_HOOK_HOME"] = str(home / session if session else home)
     return pins
 
 
@@ -136,7 +142,7 @@ def lay_instruction_block(
 def product_version(root: Path) -> str:
     """``exomem --version`` as this checkout reports it, run under the pins."""
     done = subprocess.run(  # noqa: S603 - fixed argv
-        [sys.executable, "-m", "exomem", "--version"],
+        [sys.executable, "-m", "evermatter", "--version"],
         env=child_env(root),
         capture_output=True,
         text=True,
@@ -144,7 +150,7 @@ def product_version(root: Path) -> str:
     )
     if done.returncode != 0:
         raise SystemExit(
-            f"{sys.executable} -m exomem --version failed: {done.stderr.strip()[-300:]}"
+            f"{sys.executable} -m evermatter --version failed: {done.stderr.strip()[-300:]}"
         )
     return done.stdout.strip()
 
@@ -157,7 +163,7 @@ ARM_VAULT_LAYOUT = "nested"
 #: ``init_vault`` with ``ARM_VAULT_LAYOUT`` where the arm's ``init_vault`` takes a layout; an older
 #: arm takes none and makes that layout by default.
 _INIT_VAULT = (
-    "import inspect, sys; from pathlib import Path; from exomem.init import init_vault; "
+    "import inspect, sys; from pathlib import Path; from evermatter.init import init_vault; "
     "layout = {'vault_layout': sys.argv[2]} "
     "if 'vault_layout' in inspect.signature(init_vault).parameters else {}; "
     "init_vault(Path(sys.argv[1]), **layout)"
@@ -191,17 +197,17 @@ def mcp_server(
     """An ``--mcp-config`` server entry for the disposable Exomem of ``checkout`` under ``root``.
 
     ``instructionless`` starts the server through the skills-client launcher, which removes its
-    initialize instructions; ``surface`` sets the ``EXOMEM_SURFACE`` it serves.
+    initialize instructions; ``surface`` sets the ``EVERMATTER_SURFACE`` it serves.
     """
     from membench.skills_client import server_args
 
     fresh_vault(root, checkout, arm_env)
     return {
         "command": sys.executable,
-        "args": [*(server_args() if instructionless else ["-m", "exomem"]), "--transport", "stdio"],
+        "args": [*(server_args() if instructionless else ["-m", "evermatter"]), "--transport", "stdio"],
         "env": {
             **server_pins(root, checkout, arm_env),
-            **({"EXOMEM_SURFACE": surface} if surface else {}),
+            **({"EVERMATTER_SURFACE": surface} if surface else {}),
         },
     }
 
@@ -215,7 +221,7 @@ SERVER_EXIT_SECONDS = 60.0
 
 def server_alive(root: Path) -> bool:
     """Whether any process still serves the state root under ``root`` (its environment names it)."""
-    needle = f"EXOMEM_STATE_ROOT={server_pins(root)['EXOMEM_STATE_ROOT']}".encode()
+    needle = f"EVERMATTER_STATE_ROOT={server_pins(root)['EVERMATTER_STATE_ROOT']}".encode()
     for env_file in Path("/proc").glob("[0-9]*/environ"):
         try:
             if needle in env_file.read_bytes().split(b"\0"):

@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import envelope, mode, workflow_skills
+from evermatter import envelope, mode, workflow_skills
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,10 +31,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def config(tmp_path, monkeypatch):
     """Point the shared config at a throwaway file and clear the env overrides."""
     path = tmp_path / "config.json"
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(path))
-    monkeypatch.delenv("EXOMEM_PROMINENCE", raising=False)
-    monkeypatch.delenv("EXOMEM_SURFACE", raising=False)
-    monkeypatch.delenv("EXOMEM_HOSTED_CELL", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(path))
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
+    monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
+    monkeypatch.delenv("EVERMATTER_HOSTED_CELL", raising=False)
     return path
 
 
@@ -116,7 +116,7 @@ def test_derivation_matches_the_design_table(index: int, level: str) -> None:
 def test_derivation_is_pure_and_touches_no_configuration(tmp_path, monkeypatch) -> None:
     """`derive_envelope` is the attributable half of (level, overrides)."""
     missing = tmp_path / "never-written.json"
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(missing))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(missing))
 
     assert envelope.derive_envelope("balanced")["proactive_capture"] == "silent"
     assert not missing.exists()
@@ -131,7 +131,7 @@ def test_the_envelope_module_is_import_cheap() -> None:
             sys.executable,
             "-c",
             "import sys\n"
-            "from exomem import envelope\n"
+            "from evermatter import envelope\n"
             "assert envelope.derive_envelope('balanced')\n"
             "assert 'torch' not in sys.modules\n"
             "assert 'numpy' not in sys.modules\n",
@@ -253,7 +253,7 @@ def test_a_malformed_envelope_object_is_ignored_whole(config) -> None:
 
 
 def test_an_override_outlives_a_prominence_change_and_a_restart(config) -> None:
-    from exomem import prominence
+    from evermatter import prominence
 
     prominence.write_prominence("maximal")
     envelope.set_disposition("proactive_capture", "advisory")
@@ -273,7 +273,7 @@ def test_an_override_outlives_a_prominence_change_and_a_restart(config) -> None:
 
 
 def test_the_override_lives_in_the_shared_config_beside_mode_and_prominence(config) -> None:
-    from exomem import prominence
+    from evermatter import prominence
 
     prominence.write_prominence("light")
     mode.write_mode("quiet")
@@ -288,7 +288,7 @@ def test_the_override_lives_in_the_shared_config_beside_mode_and_prominence(conf
 
 
 def test_reset_restores_pure_derivation_for_the_named_class_only(config) -> None:
-    from exomem import prominence
+    from evermatter import prominence
 
     prominence.write_prominence("balanced")
     envelope.set_disposition("proactive_capture", "off")
@@ -304,7 +304,7 @@ def test_reset_restores_pure_derivation_for_the_named_class_only(config) -> None
 
 def test_deleting_the_envelope_object_restores_todays_shipped_behaviour(config) -> None:
     """The rollback pin: an absent key IS pure derivation."""
-    from exomem import prominence
+    from evermatter import prominence
 
     prominence.write_prominence("maximal")
     envelope.set_disposition("proactive_capture", "advisory")
@@ -330,7 +330,7 @@ def test_deleting_the_envelope_object_restores_todays_shipped_behaviour(config) 
 
 
 def test_reset_of_a_class_that_was_never_overridden_is_a_no_op(config) -> None:
-    from exomem import prominence
+    from evermatter import prominence
 
     prominence.write_prominence("balanced")
     envelope.reset_disposition("link_acceptance")
@@ -350,7 +350,7 @@ def bare_vault(tmp_path: Path) -> Path:
 
 
 def _served(vault: Path, profile: str = "compact") -> dict:
-    from exomem import commands
+    from evermatter import commands
 
     return commands.op_bootstrap(
         vault,
@@ -363,7 +363,7 @@ def _served(vault: Path, profile: str = "compact") -> dict:
 def test_bootstrap_serves_every_class_with_ceiling_and_provenance(
     config, bare_vault: Path, profile: str
 ) -> None:
-    from exomem import prominence
+    from evermatter import prominence
 
     prominence.write_prominence("balanced")
     envelope.set_disposition("link_acceptance", "off")
@@ -400,7 +400,7 @@ def test_bootstrap_serves_every_class_with_ceiling_and_provenance(
 
 
 def test_the_served_envelope_moves_with_the_active_level(config, bare_vault: Path) -> None:
-    from exomem import prominence
+    from evermatter import prominence
 
     prominence.write_prominence("off")
     assert _served(bare_vault)["classes"]["structural_suggestions"]["disposition"] == "off"

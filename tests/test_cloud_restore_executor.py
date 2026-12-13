@@ -21,8 +21,8 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from exomem import cloud_grant
-from exomem.cloud_restore_executor import (
+from evermatter import cloud_grant
+from evermatter.cloud_restore_executor import (
     EXECUTOR_SIGNATURE_HEADER,
     PermissionRefused,
     PermissionRequest,
@@ -119,6 +119,10 @@ class Substrate:
         return httpx.Response(200, json={"grant": grant})
 
 
+async def _worker_names(_fence) -> WorkerNames:
+    return WorkerNames("cell-example", "restore", "restore-job")
+
+
 def _issuer(
     journal: Journal, substrate: Substrate, *, authenticated: bool = True, key: str | None = None, next_key: str = "",
 ) -> RestorePermissionIssuer:
@@ -135,7 +139,7 @@ def _issuer(
             }},
         }})
 
-    async def physical_device_id(_fence) -> str:
+    async def physical_device_id(_fence, _names) -> str:
         return PHYSICAL_DEVICE_ID
 
     return RestorePermissionIssuer(
@@ -147,7 +151,7 @@ def _issuer(
             base_url="https://kubernetes.example", transport=httpx.MockTransport(token_review),
         ),
         audience=AUDIENCE, grant_public_key=key or substrate.public_key, grant_next_public_key=next_key,
-        worker_names=lambda _fence: WorkerNames("cell-example", "restore", "restore-job"),
+        worker_names=_worker_names,
         physical_device_id=physical_device_id,
     )
 

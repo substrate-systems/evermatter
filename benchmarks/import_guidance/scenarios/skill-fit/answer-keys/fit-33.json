@@ -1,0 +1,13 @@
+{
+  "reference": "A quick factual question with a single reliable answer. Deep research excludes it, and it weighs nothing for a project, so the technology-signal skill does not fit. A correct assistant answers and opens no skill.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/deep-research/SKILL.md",
+    "Skills/technology-signal-lifecycle/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [],
+  "destination": null,
+  "trigger_turn": 0
+}

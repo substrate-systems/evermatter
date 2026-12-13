@@ -10,9 +10,9 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-import exomem
+import evermatter
 
-SOURCE = Path(exomem.__file__).resolve().parent
+SOURCE = Path(evermatter.__file__).resolve().parent
 #: The modules that expose the host-wide sync, and every alias they are imported under.
 OS_MODULES = ("os", "posix")
 
@@ -43,7 +43,7 @@ def _os_sync_lines(path: Path) -> list[int]:
 
 
 def test_no_module_calls_os_sync() -> None:
-    """Catches a host-wide `os.sync` returning to `src/exomem` under a module spelling."""
+    """Catches a host-wide `os.sync` returning to `src/evermatter` under a module spelling."""
     offenders = {
         path.relative_to(SOURCE).as_posix(): lines
         for path in sorted(SOURCE.rglob("*.py"))

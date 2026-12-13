@@ -13,9 +13,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import extract, speech_tracks
-from exomem.asr_facts import AsrFacts
-from exomem.speaker_names import MAX_NAME_CHARS
+from evermatter import extract, speech_tracks
+from evermatter.asr_facts import AsrFacts
+from evermatter.speaker_names import MAX_NAME_CHARS
 
 RATE = 16000
 HOST = {"name": "Host", "stream": 0}

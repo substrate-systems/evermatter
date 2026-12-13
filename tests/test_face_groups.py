@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import face_groups, face_models, face_naming, face_scan, face_store, media_models
+from evermatter import face_groups, face_models, face_naming, face_scan, face_store, media_models
 
 # The id the face step records, so faces stored by `face_scan.commit` meet the same groups.
 MODEL = face_models.embedder_model_id()

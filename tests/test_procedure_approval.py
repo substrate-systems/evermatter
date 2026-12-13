@@ -17,14 +17,14 @@ from pathlib import Path
 
 import pytest
 
-from exomem import held_fs, memory_refs, procedure_approval, reserved_paths, state_migration
-from exomem.append_to_file import AppendError, append_to_file
-from exomem.create_file import CreateFileError, create_file
-from exomem.delete_file import DeleteFileError, delete_file
-from exomem.edit import EditError, edit
-from exomem.kbdir import kb_dirname
-from exomem.move_file import MoveFileError, move_file
-from exomem.recover_from_trash import RecoverError, recover_from_trash
+from evermatter import held_fs, memory_refs, procedure_approval, reserved_paths, state_migration
+from evermatter.append_to_file import AppendError, append_to_file
+from evermatter.create_file import CreateFileError, create_file
+from evermatter.delete_file import DeleteFileError, delete_file
+from evermatter.edit import EditError, edit
+from evermatter.kbdir import kb_dirname
+from evermatter.move_file import MoveFileError, move_file
+from evermatter.recover_from_trash import RecoverError, recover_from_trash
 
 KB = "Knowledge Base"
 INSIGHTS = f"{KB}/Notes/Insights"
@@ -785,7 +785,7 @@ def test_generic_routes_refuse_the_approvals_tree(vault: Path) -> None:
 def test_the_key_is_not_machine_local_state_so_migration_and_adoption_leave_it_alone(
     tmp_path: Path,
 ) -> None:
-    from exomem import procedure_approval as module
+    from evermatter import procedure_approval as module
 
     assert module.KEY_DESCRIPTOR not in state_migration.declared_descriptor_ids()
     vault = tmp_path / "vault"

@@ -12,12 +12,12 @@ def test_cell_image_preserves_encrypted_zip_without_runtime_or_network():
     script = '''
 import hashlib, io, json, os, subprocess, tempfile, uuid, zipfile
 from pathlib import Path
-from exomem import archive_members, cloud_import_envelope, cloud_import_job, init
+from evermatter import archive_members, cloud_import_envelope, cloud_import_job, init
 # The disposable container owns this tmpfs, including background index workers.
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
     root = Path(temporary)
-    os.environ.update(EXOMEM_STATE_ROOT=str(root / "state"), EXOMEM_WRITER_LEASE_STATE_DIR=str(root / "lease"),
-                      EXOMEM_CLOUD_CELL="1", EXOMEM_CLOUD_CELL_ID="abcdefghijklmnop", XDG_STATE_HOME=str(root / "host"))
+    os.environ.update(EVERMATTER_STATE_ROOT=str(root / "state"), EVERMATTER_WRITER_LEASE_STATE_DIR=str(root / "lease"),
+                      EVERMATTER_CLOUD_CELL="1", EVERMATTER_CLOUD_CELL_ID="abcdefghijklmnop", XDG_STATE_HOME=str(root / "host"))
     vault = root / "vault"
     init.init_vault(vault, initialize_state=False)
     archive = root / "export.zip"

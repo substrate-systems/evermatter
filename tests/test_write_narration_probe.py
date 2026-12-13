@@ -94,7 +94,7 @@ def test_the_recording_worker_reaches_no_real_state(tmp_path: Path) -> None:
     arm = recording.Arm("a", tmp_path / "checkout")
     env = recording.worker_env(arm, tmp_path / "scratch")
     assert env["PYTHONPATH"] == str(tmp_path / "checkout" / "src")
-    assert not any(key.startswith("EXOMEM_") for key in env)
+    assert not any(key.startswith("EVERMATTER_") for key in env)
     for key in ("HOME", "TMPDIR", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"):
         assert Path(env[key]).is_relative_to(tmp_path / "scratch")
 

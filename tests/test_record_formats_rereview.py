@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import query_data, record_formats
-from exomem import structured_collections as collections
+from evermatter import query_data, record_formats
+from evermatter import structured_collections as collections
 
 COLLECTION_ID = "c537f2c4-672a-4ddd-afcd-8d99e25f4019"
 

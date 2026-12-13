@@ -15,10 +15,10 @@ from pathlib import Path
 import pytest
 from test_curation_relocate import _StepWindow, propose_relocation
 
-from exomem import audit as audit_module
-from exomem import curation, due_state, name_drift, writer_lease
-from exomem.commands import PRODUCT_COMMANDS, op_attention
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter import audit as audit_module
+from evermatter import curation, due_state, name_drift, writer_lease
+from evermatter.commands import PRODUCT_COMMANDS, op_attention
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 AREA = "Knowledge Base/Notes/Research/Harbour"
 PEOPLE = "Knowledge Base/Entities/People"
@@ -278,8 +278,8 @@ def test_a_refused_link_rewrite_leaves_its_page_out_until_the_referrer_changes(
     step names no page; the page it would rename heads every later batch, also when a page
     outside the managed root links to it; or the page stays out after its referrer is repaired or
     deleted."""
-    from exomem import edit as edit_module
-    from exomem import note as note_module
+    from evermatter import edit as edit_module
+    from evermatter import note as note_module
 
     day = dt.date(2026, 8, 16)
     unit = "## Observations\n\n- [operating constraint] Keep retries bounded #reliability\n"
@@ -481,7 +481,7 @@ def test_a_scan_the_budget_stops_reports_no_total(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Failure caught: an unfinished scan reads as zero drift."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     def stopped(*_args, **_kwargs):
         raise request_budget.ReadBudgetExhausted()
@@ -501,7 +501,7 @@ def test_a_batch_too_large_to_seal_shrinks_and_names_the_pages_left_for_the_next
     refuses, with no way for the agent to make the batch smaller; or the batch is prepared, found
     too large and prepared again, when one read of its links sizes it before any step is prepared.
     Preparing is the cost here: on a large vault each step runs a semantic preflight."""
-    from exomem import curation
+    from evermatter import curation
 
     _invent(vault)
     ref = name_drift.item_ref(vault)

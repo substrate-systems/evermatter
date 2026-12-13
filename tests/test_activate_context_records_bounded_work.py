@@ -38,7 +38,7 @@ Every other candidate the audit considered (`_records_lane`,
 and `_from_neighbourhood`, `record_governance.effective_claims`) does not
 call `record_governance.query_collection`, `record_formats.query_collection`
 or `_LinkProjector.create` at all -- confirmed by reading each function
-body and by grepping the whole `src/exomem` tree for those three names.
+body and by grepping the whole `src/evermatter` tree for those three names.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ from uuid import UUID
 
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     freshness,
     lexstore,
@@ -58,9 +58,9 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.vault import walk_vault_md
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.vault import walk_vault_md
 
 
 def _seed_freshness_live(vault: Path) -> None:
@@ -243,8 +243,8 @@ def test_activation_planning_reach_does_not_walk_the_vault_for_a_malformed_paren
     )
     (coll_dir / "Items").mkdir()
 
-    from exomem import planning
-    from exomem import structured_collections as collections
+    from evermatter import planning
+    from evermatter import structured_collections as collections
 
     # The real writer refuses the dangerous shape outright.
     with pytest.raises(collections.CollectionError, match="parent must be a Planning reference"):

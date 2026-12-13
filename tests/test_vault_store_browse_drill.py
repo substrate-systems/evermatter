@@ -19,7 +19,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 
-from exomem.vault_store import write
+from evermatter.vault_store import write
 
 HUB = "Knowledge Base/Notes/Hub/Lantern Hub.md"
 KINDS = ("note", "note", "note", "insight", "idea")
@@ -45,7 +45,7 @@ root = Path(sys.argv[1])
 cells = json.loads(sys.argv[2])
 expected_src = sys.argv[3]
 
-import exomem
+import exomem  # an arm can be a checkout from before the rename: the old name resolves there and, through the alias, here
 assert exomem.__file__.startswith(expected_src), (exomem.__file__, expected_src)
 from exomem import call_spans, commands, find as find_module, lexstore
 from exomem.governance.principal import library_scope
@@ -124,22 +124,22 @@ def run_probe(store, source):
 
 
 def arms_from_environment():
-    """`name=path-to-src` pairs from EXOMEM_BROWSE_DRILL_ARMS; this tree alone when unset."""
-    named = os.environ.get("EXOMEM_BROWSE_DRILL_ARMS")
+    """`name=path-to-src` pairs from EVERMATTER_BROWSE_DRILL_ARMS; this tree alone when unset."""
+    named = os.environ.get("EVERMATTER_BROWSE_DRILL_ARMS")
     if not named:
         return {"tree": str(Path(__file__).resolve().parents[1] / "src")}
     return dict(item.split("=", 1) for item in named.split(","))
 
 
-@pytest.mark.skipif(not os.environ.get("EXOMEM_BROWSE_DRILL_REPORT"), reason="Explicit load drill")
+@pytest.mark.skipif(not os.environ.get("EVERMATTER_BROWSE_DRILL_REPORT"), reason="Explicit load drill")
 @pytest.mark.timeout(7200)
 def test_browse_load_drill(stored, writer):  # noqa: F811
     """Wall and CPU time, catalogue rows and view decodes of each browse cell, arm by arm."""
-    pages = int(os.environ.get("EXOMEM_BROWSE_DRILL_PAGES", "2000"))
-    samples = int(os.environ.get("EXOMEM_BROWSE_DRILL_SAMPLES", "7"))
+    pages = int(os.environ.get("EVERMATTER_BROWSE_DRILL_PAGES", "2000"))
+    samples = int(os.environ.get("EVERMATTER_BROWSE_DRILL_SAMPLES", "7"))
     arms = arms_from_environment()
     commit_drill_pages(writer, pages)
-    report_path = Path(os.environ["EXOMEM_BROWSE_DRILL_REPORT"])
+    report_path = Path(os.environ["EVERMATTER_BROWSE_DRILL_REPORT"])
     report = {"pages": pages, "samples": samples, "arms": arms, "cells": {}}
     found = {arm: [] for arm in arms}
     for _ in range(samples):

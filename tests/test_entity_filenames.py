@@ -10,9 +10,9 @@ import pytest
 import yaml
 from test_default_filename_style import _count_snapshots, _hold_the_title_index
 
-from exomem import link as link_module
-from exomem import note as note_module
-from exomem import vault as vault_module
+from evermatter import link as link_module
+from evermatter import note as note_module
+from evermatter import vault as vault_module
 
 TODAY = dt.date(2026, 5, 25)
 
@@ -94,6 +94,21 @@ def test_entity_filename_clash_by_case_between_different_titles_is_entity_exists
     assert [name for name in siblings if name.casefold() == "orbit lab.md"] == ["Orbit Lab.md"]
 
 
+def test_entity_filename_clash_with_a_fullwidth_named_file_is_entity_exists(vault: Path) -> None:
+    """Every door opens `A（B）.md` as `A(B).md`, so the plain name written beside it makes both unreadable."""
+    folder = (vault / _create(vault, "Orbit Lab").path).parent
+    older = folder / "検索融合（RRF）.md"
+    older.write_text("---\ntype: entity\ntitle: Unrelated older page\n---\n\nbody\n", encoding="utf-8")
+    before = older.read_bytes()
+
+    with pytest.raises(link_module.LinkError) as refused:
+        _create(vault, "検索融合（RRF）")
+
+    assert refused.value.code == "ENTITY_EXISTS"
+    assert older.read_bytes() == before
+    assert sorted(entry.name for entry in folder.iterdir() if "RRF" in entry.name) == [older.name]
+
+
 def test_explicit_slug_still_names_the_file(vault: Path) -> None:
     result = _create(vault, "Brûlerie Ötzberg", slug="brulerie-otzberg")
 
@@ -102,7 +117,7 @@ def test_explicit_slug_still_names_the_file(vault: Path) -> None:
 
 
 def _older_note_named_by_its_slug(vault: Path, title: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
     note_module.note(
         vault,
         content="## Claim\n\nAn invented claim for naming checks.\n",
@@ -111,7 +126,7 @@ def _older_note_named_by_its_slug(vault: Path, title: str, monkeypatch: pytest.M
         status="draft",
         today=TODAY,
     )
-    monkeypatch.delenv("EXOMEM_FILENAME_STYLE")
+    monkeypatch.delenv("EVERMATTER_FILENAME_STYLE")
 
 
 def test_an_entity_does_not_take_the_stem_of_an_older_page_with_its_title(

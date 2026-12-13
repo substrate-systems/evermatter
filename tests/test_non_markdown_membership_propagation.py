@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import reserved_paths
-from exomem.governance import egress, lifecycle, policy
-from exomem.governance.principal import RequestPrincipal, owner_principal
-from exomem.governance.tool import GovernanceError, op_govern_memory
+from evermatter import reserved_paths
+from evermatter.governance import egress, lifecycle, policy
+from evermatter.governance.principal import RequestPrincipal, owner_principal
+from evermatter.governance.tool import GovernanceError, op_govern_memory
 
 SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
@@ -238,7 +238,7 @@ def test_proposal_refuses_unresolved_scene_frames(vault: Path) -> None:
 
 
 def test_purpose_direction_is_conservative_for_unresolved_scene_frames(tmp_path: Path) -> None:
-    from exomem.governance import tool
+    from evermatter.governance import tool
 
     root = tmp_path / "vault"
     frame = root / "Knowledge Base/Evidence/call.mp4.frames/scene-001.jpg"
@@ -281,7 +281,7 @@ def test_purpose_direction_is_conservative_for_unresolved_scene_frames(tmp_path:
 def test_purpose_direction_is_conservative_for_unresolved_internal_tree_artifacts(
     tmp_path: Path, artifact_rel: str
 ) -> None:
-    from exomem.governance import tool
+    from evermatter.governance import tool
 
     root = tmp_path / "vault"
     artifact = root / artifact_rel

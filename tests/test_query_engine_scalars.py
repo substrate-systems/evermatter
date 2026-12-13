@@ -10,9 +10,9 @@ from fractions import Fraction
 
 import pytest
 
-from exomem.collection_store.query_indexes import build_projection_plan
-from exomem.query_engine.indexes import IndexKey, IndexSpec
-from exomem.query_engine.scalars import ScalarValueError, scalar_key
+from evermatter.collection_store.query_indexes import build_projection_plan
+from evermatter.query_engine.indexes import IndexKey, IndexSpec
+from evermatter.query_engine.scalars import ScalarValueError, scalar_key
 
 
 def projection_order(rows, kind):

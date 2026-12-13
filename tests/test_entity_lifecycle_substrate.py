@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import (
+from evermatter import (
     attention,
     audit,
     embeddings,

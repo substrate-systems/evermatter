@@ -94,7 +94,7 @@ class ExomemDirectProvider:
         vault = self._adapter._vault
         if vault is None:
             return
-        from exomem import graph_sync, lexstore
+        from evermatter import graph_sync, lexstore
 
         if not (graph_sync.drain_active_rebuilds(timeout=60.0) and lexstore.await_repairs_idle(vault, timeout=60.0)):
             raise RuntimeError("direct provider background work is still active")
@@ -112,7 +112,7 @@ class ExomemDirectProvider:
         """
         if self._context is None:
             return
-        from exomem import writer_lease
+        from evermatter import writer_lease
 
         state_dir = self._context.work_root / "leases"
         with writer_lease._MANAGERS_LOCK:
@@ -136,12 +136,12 @@ class ExomemDirectProvider:
 
     def readiness(self) -> list[LaneReadiness]:
         profile = self._profile or lme_profile()
-        disabled = bool(profile.settings.get("EXOMEM_DISABLE_EMBEDDINGS"))
+        disabled = bool(profile.settings.get("EVERMATTER_DISABLE_EMBEDDINGS"))
         if disabled:
             return [LaneReadiness(lane="semantic", requested=False, verified=False, method="doctor-check", evidence="semantic lane not requested")]
         if self._adapter._vault is None:
             raise RuntimeError("readiness called before setup")
-        from exomem import doctor
+        from evermatter import doctor
 
         report = doctor.doctor(vault=str(self._adapter._vault), profile="hybrid").as_dict()
         self.last_doctor_report = report

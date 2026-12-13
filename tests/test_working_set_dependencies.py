@@ -8,7 +8,7 @@ import pytest
 import test_compiled_history as history_fixtures
 import test_working_set_material as material_fixtures
 
-from exomem import (
+from evermatter import (
     commands,
     epistemic_graph,
     find,
@@ -19,7 +19,7 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem import (
+from evermatter import (
     vault as vault_module,
 )
 
@@ -202,8 +202,8 @@ def test_an_exact_dependency_through_a_shared_page_name_leaves_its_claim_partial
     working_set_index.WorkingSetIndex(root).rebuild()
     from test_governance_egress import _external
 
-    from exomem import unit_corrections
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import unit_corrections
+    from evermatter.governance.principal import owner_principal, request_scope
 
     with request_scope(owner_principal() if reader == "owner" else _external()):
         visible = unit_corrections.reader_view(root)
@@ -220,7 +220,7 @@ def test_an_exact_dependency_through_a_shared_page_name_leaves_its_claim_partial
 
 
 def _selected(root: Path, path: str, fragment: str):
-    from exomem import working_set
+    from evermatter import working_set
 
     unit = semantic_index.current_parent_index_state(root, path).document.resolve_fragment(fragment).unit
     hit = find._semantic_unit_hit(find._CACHE.get(root / path, root), unit, bm25_rank=1, bm25_score=1.0)
@@ -228,7 +228,7 @@ def _selected(root: Path, path: str, fragment: str):
 
 
 def _packet(root: Path, items, *, max_chars=4000, visible=None, roles=()):
-    from exomem import lifecycle_statuses, working_set
+    from evermatter import lifecycle_statuses, working_set
 
     return working_set.build_packet(
         items=items, anchors=(), roles=roles, current_state=(), ambiguity=(), missing=(),
@@ -331,7 +331,7 @@ def test_outgoing_discovery_discards_tentative_pointers_after_proof_loss(
 ) -> None:
     import time
 
-    from exomem import unit_corrections
+    from evermatter import unit_corrections
 
     root, _index, first, _second = exact_relations
     now = time.monotonic()
@@ -365,7 +365,7 @@ def test_withheld_target_neither_preserves_a_repeated_source_nor_consumes_contex
     from test_unit_correction_context import _publish
     from test_working_set_currency_security import _govern
 
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
 
     root, index, first, _second = exact_relations
     secret = "Knowledge Base/Notes/Patterns/withheld-envelope.md"
@@ -397,7 +397,7 @@ def test_withheld_outgoing_targets_do_not_exhaust_the_admitted_pointer_allowance
     from test_unit_correction_context import _publish
     from test_working_set_currency_security import _govern
 
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     root, index, _first, _second = exact_relations
     _write(root, "Knowledge Base/Notes/Patterns/withheld-envelope.md",
@@ -433,7 +433,7 @@ def test_restricted_reader_cannot_tell_a_withheld_dependency_page_from_a_deleted
     from test_unit_correction_context import _publish
     from test_working_set_currency_security import _govern
 
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     root, index, _first, _second = exact_relations
     envelope = "Knowledge Base/Notes/Patterns/withheld-envelope.md"

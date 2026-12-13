@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import asyncpg
-from exomem.cloud_binding_store import StorageBindingJournal
-from exomem.cloud_writer_fence import WriterFenceJournal
+from evermatter.cloud_binding_store import StorageBindingJournal
+from evermatter.cloud_writer_fence import WriterFenceJournal
 
 
 async def _bind(pool: asyncpg.Pool, cell: str) -> UUID:

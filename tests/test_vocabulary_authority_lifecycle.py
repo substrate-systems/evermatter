@@ -10,7 +10,7 @@ import pytest
 import test_authorization_session_wire_reconnect as wire
 from starlette.testclient import TestClient
 
-from exomem import (
+from evermatter import (
     commands,
     entity_types,
     init,
@@ -19,14 +19,14 @@ from exomem import (
     vocabulary_control,
     writer_lease,
 )
-from exomem.governance import (
+from evermatter.governance import (
     authorization_custody,
     authorization_serving_membership,
     authorization_session_authority,
     authorization_session_lifecycle,
     store,
 )
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 
 def _publish_floor_two(custody: authorization_custody.AuthorizationCustody) -> None:
@@ -143,7 +143,7 @@ def test_floor_two_pending_session_activation_and_session_revocation(
         "ceiling: 0\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease"))
     wire._configure_v4_authority(vault, tmp_path / "custody", monkeypatch)
     (tmp_path / "custody").chmod(0o700)
     # Taken after authority setup, which stamps issued_at from its own clock;
@@ -259,7 +259,7 @@ def test_floor_two_pending_session_activation_and_session_revocation(
             "expires_at": now + 60,
         },
     )
-    from exomem.vocabulary_effects import Effect
+    from evermatter.vocabulary_effects import Effect
 
     eligible = vocabulary_authority.CanonicalOperation.from_effects(
         operation_id="native-preparation", command_digest="a" * 64, image_digest="b" * 64,
@@ -284,8 +284,8 @@ def test_floor_two_pending_session_activation_and_session_revocation(
     assert "venue:" in registry_path.read_text(encoding="utf-8")
     assert entity_types.load_entity_types(vault).resolve("venue") is not None
 
-    from exomem.vocabulary.contract import admission_refusal, capture_admission
-    from exomem.vocabulary.registry import RegistryError
+    from evermatter.vocabulary.contract import admission_refusal, capture_admission
+    from evermatter.vocabulary.registry import RegistryError
 
     with request_scope(principal):
         assert admission_refusal(vault, entity_types.SPEC)["reason"] == "audience_restricted"

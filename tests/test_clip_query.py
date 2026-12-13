@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from exomem import (
+from evermatter import (
     accel,
     clip_query,
     embeddings,
@@ -28,7 +28,7 @@ def isolated_clip_models(monkeypatch):
 
 
 def test_multilingual_query_uses_the_query_tower_on_a_torch_install(monkeypatch):
-    monkeypatch.setenv("EXOMEM_EMBED_BACKEND", "torch")
+    monkeypatch.setenv("EVERMATTER_EMBED_BACKEND", "torch")
     queries = []
     query_vector = np.zeros(embeddings.CLIP_DIM, dtype=np.float32)
     query_vector[0] = 1

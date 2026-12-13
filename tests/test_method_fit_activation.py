@@ -17,7 +17,7 @@ from test_context_task_context import _activate_within
 from test_keep_found_context import _deadline_after_guard_checks
 from test_working_set_index import _seed_structure
 
-from exomem import context_fit, context_task, lexstore
+from evermatter import context_fit, context_task, lexstore
 
 SKILL = "Knowledge Base/Skills/kiln-firing/SKILL.md"
 SKILL_BODY = (
@@ -45,7 +45,7 @@ def _seed(vault: Path, body: str = SKILL_BODY) -> None:
 
 @pytest.fixture(autouse=True)
 def _placement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     config = tmp_path / "method-fit.json"
     config.write_text(json.dumps({
         "placement": "local", "runtime": "ollama", "endpoint": "http://127.0.0.1:11434", "model": "planted",
@@ -227,7 +227,7 @@ def test_an_unreadable_carrier_index_costs_the_judgment_not_the_turn(vault: Path
     """A failing manifest index read once emptied the whole task context and reported the judgment as disabled."""
     import sqlite3
 
-    from exomem import working_set_index
+    from evermatter import working_set_index
 
     _seed(vault)
     _judge(monkeypatch, {"methods": ["kiln-firing"]})
@@ -247,7 +247,7 @@ def test_a_deadline_during_the_guard_keeps_the_selected_method_before_any_lead(
     """The guard rechecked the leads before the methods, so a deadline between two rechecks kept a lead and dropped
     the method the judgment chose for the turn."""
     # With the slice on it carries the lead, and task context lists none beside it.
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     _page(vault, "saturday-glaze-pots", body=f"{TURN}\n")
     _seed(vault)
     _judge(monkeypatch, {"methods": ["kiln-firing"]})
@@ -281,7 +281,7 @@ def _seed_two_skills(vault: Path, status: str = "") -> None:
 
 def test_a_selected_skill_carries_how_to_follow_it_and_the_skill_it_links(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The follow text must arrive with the contract: a turn that never reads the page still needs the ask to report steps."""
-    from exomem import skill_block
+    from evermatter import skill_block
 
     _seed_two_skills(vault)
     _judge(monkeypatch, {"methods": ["kiln-firing"]})

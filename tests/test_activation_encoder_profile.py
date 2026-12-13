@@ -31,7 +31,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import (
+from evermatter import (
     accel,
     embedding_backend,
     embeddings,
@@ -48,14 +48,14 @@ M3 = "BAAI/bge-m3"
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.delenv(embeddings.ACTIVATION_MODEL_ENV, raising=False)
     monkeypatch.setattr(embeddings, "_MODEL", None)
     monkeypatch.setattr(embeddings, "_ACTIVATION_MODEL", None)
     monkeypatch.setenv(embedding_backend.ARTIFACT_DIR_ENV, str(tmp_path / "artifacts"))
     # No test reaches a network: a published artefact is fetched from a local
     # directory that is empty unless a test publishes into it.
-    monkeypatch.setenv("EXOMEM_MODEL_ARTIFACT_URL", (tmp_path / "no-assets").as_uri())
+    monkeypatch.setenv("EVERMATTER_MODEL_ARTIFACT_URL", (tmp_path / "no-assets").as_uri())
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     monkeypatch.setattr(embedding_backend, "_ACQUIRE_FAILED", {}, raising=False)
     # The tiny test builds need no 10 GiB; the tests of that gate set their own.
@@ -368,7 +368,7 @@ def test_a_query_encode_is_never_refused_while_the_recall_gate_is_held(
     """A recall write's bulk encode holds the process-wide gate for seconds; a
     separate activation encoder must not read `busy` behind it."""
     gate = runtime_resources.ModelAdmissionGate(4)
-    from exomem import cloud_cell
+    from evermatter import cloud_cell
 
     monkeypatch.setattr(runtime_resources, "_gate", gate)
     monkeypatch.setattr(runtime_resources, "_gate_capacity", 4)
@@ -457,7 +457,7 @@ def test_a_live_mode_switch_unloads_the_separate_model(monkeypatch: pytest.Monke
     monkeypatch.setattr(embeddings, "unload_activation_model", lambda: unloaded.append("activation") or True)
     monkeypatch.setattr(model_reaper, "start", lambda: None)
     monkeypatch.setattr(model_reaper, "stop", lambda: None)
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
 
     mode.apply_live()
 
@@ -470,13 +470,13 @@ def test_warm_up_preloads_a_separate_activation_model_only(
 ) -> None:
     if configured:
         monkeypatch.setenv(embeddings.ACTIVATION_MODEL_ENV, configured)
-    monkeypatch.setenv("EXOMEM_PRELOAD_MODELS", "1")
+    monkeypatch.setenv("EVERMATTER_PRELOAD_MODELS", "1")
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     readiness.reset()
     loads: list[str] = []
     monkeypatch.setattr(warmup, "warm_retrieval_catalog", lambda _root: True, raising=False)
     monkeypatch.setattr(warmup, "warm_caches", lambda _root, **_kw: {})
-    monkeypatch.setattr("exomem.semantic_contract.warm_corpus_context", lambda _root: None)
+    monkeypatch.setattr("evermatter.semantic_contract.warm_corpus_context", lambda _root: None)
     monkeypatch.setattr(embeddings, "get_model", lambda: types.SimpleNamespace(encode=lambda _t: None))
     monkeypatch.setattr(embeddings, "get_reranker", lambda: types.SimpleNamespace(predict=lambda _p: None))
     monkeypatch.setattr(embeddings, "clip_enabled", lambda: False)
@@ -1159,7 +1159,7 @@ def test_two_loads_at_once_acquire_the_artifact_once(tmp_path: Path, monkeypatch
 _KILLED_BUILD_CHILD = """
 import sys, time
 from pathlib import Path
-from exomem import embedding_backend as eb
+from evermatter import embedding_backend as eb
 
 src = Path(sys.argv[1])
 eb._resolve = lambda _model, name, revision=None: str(src / Path(name).name)
@@ -1250,7 +1250,7 @@ def test_a_host_short_of_memory_starts_no_build_and_is_told_where_the_artifact_i
     assert embedding_backend.BUILD_MIN_AVAILABLE_BYTES == 10 << 30
     assert (built, resolved) == ([], []), "no build started and no export fetched"
     assert "6.0 GiB" in message and "10 GiB" in message
-    assert "bge-m3-int8-7b9a0b3b.onnx.tar" in message and "EXOMEM_MODEL_ARTIFACT_URL" in message
+    assert "bge-m3-int8-7b9a0b3b.onnx.tar" in message and "EVERMATTER_MODEL_ARTIFACT_URL" in message
     with pytest.raises(embedding_backend.ModelFilesUnavailable, match="until the process restarts"):
         embedding_backend.ensure_artifact(M3, served)
 
@@ -1490,15 +1490,15 @@ def test_warm_up_readies_a_served_recall_model_off_the_request_path(
     one shared instance; quiet mode, which loads no model at boot, still fetches
     the artefact; a hub-file model keeps its lazy load."""
     monkeypatch.setattr(embeddings, "MODEL_NAME", recall_model)
-    monkeypatch.setenv("EXOMEM_MODE", mode_name)
-    monkeypatch.delenv("EXOMEM_PRELOAD_MODELS", raising=False)
+    monkeypatch.setenv("EVERMATTER_MODE", mode_name)
+    monkeypatch.delenv("EVERMATTER_PRELOAD_MODELS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     readiness.reset()
     calls: list[str] = []
     ensured_calls: list[str] = []
     monkeypatch.setattr(warmup, "warm_retrieval_catalog", lambda _root: True, raising=False)
     monkeypatch.setattr(warmup, "warm_caches", lambda _root, **_kw: {})
-    monkeypatch.setattr("exomem.semantic_contract.warm_corpus_context", lambda _root: None)
+    monkeypatch.setattr("evermatter.semantic_contract.warm_corpus_context", lambda _root: None)
     monkeypatch.setattr(
         embeddings, "get_model", lambda: calls.append("recall") or types.SimpleNamespace(encode=lambda _t: None)
     )

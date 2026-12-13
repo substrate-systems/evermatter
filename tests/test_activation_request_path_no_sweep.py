@@ -40,7 +40,7 @@ import pytest
 from conftest import _VAULT_WALKING_THREAD_NAMES
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import (
+from evermatter import (
     commands,
     layout,
     reserved_paths,
@@ -50,7 +50,7 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem import find as find_module
+from evermatter import find as find_module
 
 TURN = "I'm planning to tow the Cargo Sled north — what are its constraints?"
 
@@ -461,7 +461,7 @@ def test_warm_activation_request_resolves_the_state_location_once(
     vault: Path, monkeypatch: pytest.MonkeyPatch, warm_managed_cell
 ) -> None:
     """Compute body placement once and sample it afresh at the ownership release boundary."""
-    from exomem.collection_store import ownership
+    from evermatter.collection_store import ownership
     _seed_structure(vault)
     _seed_planning(vault)
     _write_collection(vault)
@@ -639,7 +639,7 @@ def test_a_failed_resolution_is_never_memoised(
 
     def refusing(root: Path, directory: Path) -> Path:
         attempts.append(str(directory))
-        raise ValueError("EXOMEM_STATE_ROOT must resolve outside the vault")
+        raise ValueError("EVERMATTER_STATE_ROOT must resolve outside the vault")
 
     monkeypatch.setattr(state_paths, "validate_vault_state_directory", refusing)
 
@@ -862,7 +862,7 @@ def test_a_state_root_flipped_into_the_vault_is_refused_on_the_next_check(
     inside.mkdir()
     link = tmp_path / "state-root"
     link.symlink_to(elsewhere)
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(link))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(link))
 
     with state_paths.resolution_scope():
         state_paths.ensure_vault_state_dir(vault_root)
@@ -1390,7 +1390,7 @@ def test_an_agent_pick_that_fires_the_learning_sensor_holds_the_same_ceilings(
     """Step 5's pick seam at work: a pick whose turn never named the anchor
     counts a miss and builds the advisory. It adds at most the page read for
     the writer's hash and the review-state read, and enumerates nothing."""
-    from exomem import capture_sweep
+    from evermatter import capture_sweep
 
     monkeypatch.setattr(capture_sweep, "_proactive_capture_permitted", lambda: True)
     _seed_structure(vault)
@@ -1427,7 +1427,7 @@ def test_a_referential_turn_with_a_full_heat_ring_holds_the_same_ceilings(
     string work over the registry's delta and one sidecar write, and the
     ranking reads the ring, so "continue" pays the same ceilings as every
     other warm request and enumerates nothing."""
-    from exomem import working_set_heat
+    from evermatter import working_set_heat
 
     _seed_structure(vault)
     _seed_planning(vault)
@@ -1522,7 +1522,7 @@ def test_the_semantic_lane_holds_the_same_ceilings(
         _PlantedEncoder,
     )
 
-    from exomem import embeddings
+    from evermatter import embeddings
 
     _seed_structure(vault)
     _seed_planning(vault)
@@ -1530,7 +1530,7 @@ def test_the_semantic_lane_holds_the_same_ceilings(
     _plant_background(vault)
     warm_managed_cell(vault)
     reserved_paths._baseline_identity_catalogue(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     refused: list[str] = []
     for name in ("get_model", "embed_texts", "get_activation_model"):
         monkeypatch.setattr(embeddings, name, lambda *_a, _name=name, **_k: refused.append(_name))
@@ -1566,7 +1566,7 @@ def test_the_semantic_lane_holds_the_same_ceilings(
 
 def _write_episodes(vault: Path, count: int, *, start: int = 0) -> list[Path]:
     """`count` recaps of distinct conversations, oldest first, a second apart."""
-    from exomem import episode_capture
+    from evermatter import episode_capture
 
     folder = vault / "Knowledge Base" / "Sources" / "Episodes"
     folder.mkdir(parents=True, exist_ok=True)
@@ -1610,7 +1610,7 @@ def test_a_keyed_turn_on_a_governed_vault_pays_nothing_for_its_threads(
     vault is enumerated, and the calls stay under the ceiling."""
     from test_governance_egress import write_rule, write_scope
 
-    from exomem import working_set_heat
+    from evermatter import working_set_heat
 
     _seed_structure(vault)
     _seed_planning(vault)
@@ -1687,7 +1687,7 @@ def _fresh_projection(vault: Path) -> None:
     page backdated to before it as new work). A test that builds two vault
     states in one vault gives each its own projection rather than measuring
     that restart."""
-    from exomem import working_set_heat
+    from evermatter import working_set_heat
 
     working_set_heat.reset_for_tests()
     sidecar = working_set_heat.sidecar_path(vault)
@@ -1753,7 +1753,7 @@ def test_a_session_start_with_upkeep_holds_the_same_ceilings(
     nothing and pays the same ceilings as every other warm request."""
     import dreamer_fixture
 
-    from exomem import dreamer, dreamer_store, upkeep
+    from evermatter import dreamer, dreamer_store, upkeep
 
     _seed_structure(vault)
     _seed_planning(vault)
@@ -1769,7 +1769,7 @@ def test_a_session_start_with_upkeep_holds_the_same_ceilings(
     monkeypatch.setattr(dreamer, "delivering", lambda: True)
     # A warm request reads settled pages. Without this, a runner fast enough to finish within the racy-mtime
     # window never stores the container memo, and every container check re-reads its page (delta 47, not 33).
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     monkeypatch.setattr(vault_module, "GENERATION_RACY_WINDOW_NS", 0)
 

@@ -13,7 +13,7 @@ from test_activate_context_maps import _activate
 from test_activation_related_pages import _planted_vault, _random_unit, _toward_turn
 from test_context_catalogue import _built, _write
 
-from exomem import embeddings, lexstore, readiness, working_set_index
+from evermatter import embeddings, lexstore, readiness, working_set_index
 
 BODY = "Bring the handheld gauge to the depot service desk for a calibration quote."
 PARAPHRASE = "Where do I take the pressure meter to get it recalibrated?"
@@ -26,9 +26,9 @@ def _task(vault: Path, turn: str, **kwargs) -> tuple[dict, set[str]]:
 
 @pytest.fixture
 def planted(vault: Path, monkeypatch: pytest.MonkeyPatch) -> str:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     # The turn slice drops a candidate it already carries; with it off, the task context shows discovery itself.
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     paths = _planted_vault(vault, monkeypatch, {"Gauge calibration": (BODY, _toward_turn(1.0))})
     _built(vault).close()
     return paths["Gauge calibration"]
@@ -37,11 +37,11 @@ def planted(vault: Path, monkeypatch: pytest.MonkeyPatch) -> str:
 def test_a_paraphrase_without_a_shared_term_finds_the_page_through_the_dense_reading(
     vault: Path, planted: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _block, keyword_only = _task(vault, PARAPHRASE)
     assert planted not in keyword_only  # the keyword lane alone misses it
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
     block, refs = _task(vault, PARAPHRASE)
     assert planted in refs
     assert block["state"] == "ready"
@@ -61,10 +61,10 @@ def test_a_stale_keyword_index_still_lets_the_dense_reading_find_the_page(
 
 def test_an_unrelated_turn_gets_no_dense_candidates(vault: Path, planted: str, monkeypatch: pytest.MonkeyPatch) -> None:
     turn = "Thanks, that is everything for today."
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     keyword_block, keyword_only = _task(vault, turn)
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
     # The turn's vector points nowhere near any stored chunk, so no chunk clears the chance band.
     monkeypatch.setattr(embeddings, "embed_activation_query_if_loaded", lambda text: _random_unit("unrelated " + text))
     block, refs = _task(vault, turn)
@@ -76,8 +76,8 @@ def test_an_unrelated_turn_gets_no_dense_candidates(vault: Path, planted: str, m
 def test_only_a_current_named_workstation_note_gets_title_precedence(
     vault: Path, monkeypatch: pytest.MonkeyPatch, retired: bool,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "on")
     successor = 'superseded_by: "[[Upgrade selection]]"\n' if retired else ""
     _write(vault, "Knowledge Base/Notes/Research/Maple workstation.md", (
         "---\ntype: research-note\nstatus: active\ntitle: Maple workstation (custom build)\n"
@@ -126,6 +126,74 @@ def test_only_a_current_named_workstation_note_gets_title_precedence(
     assert packet["task_context"]["candidates"][0]["title"] == expected_lead
 
 
+def test_everyday_words_in_a_long_turn_do_not_name_a_notes_title(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The title check counted every word of the turn, so "how", "to" and "make" named an unrelated note and moved
+    it ahead of the note that the turn asks about."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    _write(vault, "Knowledge Base/Notes/Research/Spring evening talk.md", (
+        "---\ntype: research-note\nstatus: active\ntitle: Spring evening talk\n---\n\n# Spring evening talk\n\n"
+        "The guest lecturer spoke about principles, dreams and ambition. "
+        "He said it is important to stand out by finishing what you start.\n"
+    ))
+    _write(vault, "Knowledge Base/Notes/Research/Morning routine.md", (
+        "---\ntype: research-note\nstatus: active\ntitle: How to make the most of the morning routine\n---\n\n"
+        "# How to make the most of the morning routine\n\n"
+        "Wake early, stretch, and write down what is important before you read any messages.\n"
+    ))
+    index = working_set_index.WorkingSetIndex(vault)
+    try:
+        index.rebuild()
+    finally:
+        index.close()
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+
+    packet = _activate(vault, turn=(
+        "At Brackenmoor there was a lecturer, I think it was Edrin but I'm not sure, who talked about principles, "
+        "dreams, ambition and how important it is to make yourself stand out. What did he actually say?"
+    ), max_chars=8000)
+
+    titles = [item["title"] for item in packet["task_context"]["candidates"]]
+    assert titles[:2] == ["Spring evening talk", "How to make the most of the morning routine"]
+
+
+def test_a_title_that_the_turn_names_in_distinctive_words_still_leads(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Counting only the keyword reading's kept words must still move a note that the turn names ahead of a note
+    that only shares its words."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    _write(vault, "Knowledge Base/Notes/Research/Hillside orchard pruning plan.md", (
+        "---\ntype: research-note\nstatus: active\ntitle: Hillside orchard pruning plan\n---\n\n"
+        "# Hillside orchard pruning plan\n\n"
+        "Cut back the old apple trees in late winter, a third of each crown a year. "
+        "Keep the cuttings for the compost bays.\n"
+    ))
+    _write(vault, "Knowledge Base/Notes/Research/Winter jobs list.md", (
+        "---\ntype: research-note\nstatus: active\ntitle: Winter jobs list\n---\n\n# Winter jobs list\n\n"
+        "Agreed this winter: pruning on the hillside orchard waits for dry weather. "
+        "Remind the orchard team about pruning saws and the hillside ladder.\n"
+    ))
+    index = working_set_index.WorkingSetIndex(vault)
+    try:
+        index.rebuild()
+    finally:
+        index.close()
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+
+    packet = _activate(
+        vault, turn="Remind me what we agreed for the hillside orchard pruning this winter.", max_chars=8000,
+    )
+
+    titles = [item["title"] for item in packet["task_context"]["candidates"]]
+    assert titles[:2] == ["Hillside orchard pruning plan", "Winter jobs list"]
+
+
 def test_a_cold_matrix_in_a_running_service_is_reported_and_reloaded_in_the_background(
     vault: Path, planted: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -156,8 +224,8 @@ def test_a_page_both_readings_rank_leads_when_more_keyword_matches_than_leads_cr
     Thirteen pages repeat the turn's word in another sense, so the keyword reading ranks each of them above
     the page the turn is about, which names the word once. The dense reading places only that page at the turn.
     """
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     crowd = {
         f"Ledger export {n}": (f"Ledger ledger ledger export run {n}: the ledger totals and ledger columns.",
                                _random_unit(f"crowd {n}"))
@@ -178,7 +246,7 @@ def test_a_page_both_readings_rank_leads_when_more_keyword_matches_than_leads_cr
 
 
 def test_the_agents_focus_reaches_discovery(vault: Path, planted: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _block, refs = _task(
         vault, "ok, continue", conversation={"focus": "handheld gauge calibration quote at the depot service desk"},
     )

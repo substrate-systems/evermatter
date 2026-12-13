@@ -4,9 +4,9 @@ import inspect
 
 import pytest
 
-from exomem import commands, reserved_paths, vocabulary_authority
-from exomem.governance import authorization_request, operations
-from exomem.governance.principal import library_scope
+from evermatter import commands, reserved_paths, vocabulary_authority
+from evermatter.governance import authorization_request, operations
+from evermatter.governance.principal import library_scope
 
 
 def test_pending_variants_are_finite_read_only_and_require_session():

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     attention,
     commands,
     curation,
@@ -16,9 +16,9 @@ from exomem import (
     find,
     request_budget,
 )
-from exomem.capabilities import ActiveSurfaceDescriptor, active_surface
-from exomem.cli_ops import OpError
-from exomem.vault import content_hash
+from evermatter.capabilities import ActiveSurfaceDescriptor, active_surface
+from evermatter.cli_ops import OpError
+from evermatter.vault import content_hash
 
 pytestmark = pytest.mark.reads_repository_docs
 
@@ -764,7 +764,7 @@ def test_bootstrap_carries_capability_honest_bounded_entity_cadence(
     level: str,
     ordinary_mode: str,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
     payload = commands.op_bootstrap(tmp_path, section="all")
     lifecycle = payload["entity_registry"]["lifecycle"]
 
@@ -855,7 +855,7 @@ def test_open_registry_projection_reports_leaf_folder_and_family(tmp_path: Path)
     assert community["family"] == "organization"
 
 
-ENGAGEMENT = Path("src/exomem/_scaffold/_Schema/references/engagement.md")
+ENGAGEMENT = Path("src/evermatter/_scaffold/_Schema/references/engagement.md")
 
 
 def _lifecycle_block() -> str:
@@ -920,7 +920,7 @@ def test_hookless_client_spends_one_ordinary_read_and_one_general_recheck(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
     positive = (
         "amber guild is an organization.",
         "organization: amber guild.",
@@ -1091,7 +1091,7 @@ def _relation_candidate(root: Path, *, source: str, target: str):  # noqa: ANN20
     # so the queue projects the built graph rather than rescanning files. These
     # fixtures write markdown directly instead of going through a product write,
     # so nothing has built the graph for them yet.
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     epistemic_graph.EpistemicGraphIndex(root).rebuild_all()
     review = commands.op_review_memory(root, mode="relation-queue")
@@ -1351,7 +1351,7 @@ def test_entity_candidates_never_enter_due_state(tmp_path: Path) -> None:
     existing evidence gate authorizes it. Naming the category here means the
     absence is asserted, not merely a side effect of nobody wiring it up.
     """
-    from exomem import due_state
+    from evermatter import due_state
 
     assert "entity_recurrence" not in due_state.PROJECTION_CATEGORIES
     assert "entity_recurrence" not in due_state.DELTA_CATEGORIES

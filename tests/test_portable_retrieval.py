@@ -6,21 +6,21 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands
-from exomem import find as find_module
-from exomem import server as server_module
+from evermatter import commands
+from evermatter import find as find_module
+from evermatter import server as server_module
 
 
 def _build_server(monkeypatch: pytest.MonkeyPatch, vault: Path):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     return server_module.build_server(require_auth=False)
 
 

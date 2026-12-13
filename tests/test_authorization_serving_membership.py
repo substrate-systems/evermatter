@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from exomem.governance import authorization_serving_membership as membership
+from evermatter.governance import authorization_serving_membership as membership
 
 NOW = 1_800_000_000
 CONTROL_DIGEST = "c" * 64

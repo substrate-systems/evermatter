@@ -21,8 +21,8 @@ import json
 import sys
 from pathlib import Path
 
-from exomem import extract, find_results, media_engines, media_types
-from exomem.find_types import ParsedPage
+from evermatter import extract, find_results, media_engines, media_types
+from evermatter.find_types import ParsedPage
 
 
 def _found(phrase: str, text: str) -> bool:

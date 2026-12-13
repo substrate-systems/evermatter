@@ -7,7 +7,7 @@ import types
 
 import pytest
 
-from exomem.frame_stack import call_on_fresh_frame_stack
+from evermatter.frame_stack import call_on_fresh_frame_stack
 
 resource = pytest.importorskip("resource")
 

@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import attention as attention_module
-from exomem import commands
-from exomem.audit import AuditFinding, AuditReport
-from exomem.governance.principal import library_scope
+from evermatter import attention as attention_module
+from evermatter import commands
+from evermatter.audit import AuditFinding, AuditReport
+from evermatter.governance.principal import library_scope
 
 C = "corpus_contradictions"
 S = "stale_review"
@@ -332,7 +332,7 @@ def test_relation_debt_is_composed_after_other_rank_ties():
 
 
 def test_limit_zero_or_negative_surfaces_all():
-    """`limit <= 0` is the uncapped convention (mirrors EXOMEM_CONTRADICTION_TOP_N=0)."""
+    """`limit <= 0` is the uncapped convention (mirrors EVERMATTER_CONTRADICTION_TOP_N=0)."""
     findings = [_f(S, f"s{i}") for i in range(1, 6)]
     for lim in (0, -3):
         report = attention_module._rank(findings, limit=lim)

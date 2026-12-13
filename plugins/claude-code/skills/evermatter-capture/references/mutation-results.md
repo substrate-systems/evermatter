@@ -117,8 +117,11 @@ A weak relation (`knows`, or `mentions`: this page mentions that one) is refused
 `FALLBACK_RELATION_NEEDS_REVIEW` until you preview the same write and send the preview's
 `review_token` as `review`. A token from another write is refused. A vault relation needs this
 review when it declares `fallback`. `manage_memory` operations `files.create` (also
-with `overwrite`) and `files.append`, `create_entity` and `supersede_note` take no review: add the weak
+with `overwrite`) and `files.append`, and `supersede_note` take no review: add the weak
 relation afterwards through `edit_note`.
+`create_entity` saves the entity without each generic, plain or weak edge that this section refuses.
+Its `user_summary` says which links it left out. Its `next_action` names the `edit_note` call that
+adds each one, with the listed relations. Tell the user, and add the relation the evidence states.
 An edge a page already carried is not judged again.
 
 Once the vault holds a compiled page, each new compiled page carries a typed relation or records
@@ -128,9 +131,10 @@ For material that truly stands alone, send `unlinked_reason` with the creation c
 relation over that reason. A later edit needs no new reason, but an edit that removes a page's last
 qualifying relation is refused.
 
-When a write lists `undeclared_referents`, each name is a link to nothing. Create the entity when
-the name is a durable referent: stable, recurring and useful beyond this source. Otherwise dismiss
-it with `decide_review_item` and a reason.
+When a write lists `undeclared_referents`, each name is a link to nothing. Resolve it first.
+For a stable name that is central to the text or recurring, follow the receipt's capture guidance.
+Otherwise leave it open, so a later mention can still offer it; dismissing a name with
+`decide_review_item` mutes it for every page, so dismiss only a name that is no identity.
 
 ### Held Record candidates
 

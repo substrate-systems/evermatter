@@ -9,9 +9,9 @@ from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path,
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
-from exomem.collection_store import typed_storage
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import cursors, route, runtime, validation
+from evermatter.collection_store import typed_storage
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import cursors, route, runtime, validation
 
 AS_OF = "2026-10-04T00:00:00Z"
 THIRD = "33333333-3333-4333-8333-333333333333"

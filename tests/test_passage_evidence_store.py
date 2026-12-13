@@ -17,10 +17,10 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_write_cost import grow
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import commands, embeddings, find_corpus, memory_refs, schema, semantic_contract
-from exomem import vault as vault_module
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.vault_store import read, write
+from evermatter import commands, embeddings, find_corpus, memory_refs, schema, semantic_contract
+from evermatter import vault as vault_module
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault_store import read, write
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux", reason="The offline-owner lease is Linux-only"
@@ -29,7 +29,7 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture(autouse=True)
 def published_corpus_cache(monkeypatch):
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
 
 
 @pytest.fixture
@@ -231,7 +231,7 @@ def test_a_store_commit_moves_the_published_declarations_by_the_pages_it_names(
 def test_import_retry_binds_the_original_that_preceded_the_store_commit(served, tmp_path, monkeypatch):
     import hashlib
 
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     original = b"Complete record\x00\xff"
     digest = hashlib.sha256(original).hexdigest()

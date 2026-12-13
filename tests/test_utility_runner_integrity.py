@@ -111,7 +111,7 @@ class _Backend:
 
 
 def _product_root(tmp_path: Path) -> Path:
-    schema = tmp_path / "product" / "src" / "exomem" / "_scaffold" / "_Schema"
+    schema = tmp_path / "product" / "src" / "evermatter" / "_scaffold" / "_Schema"
     (schema / "references").mkdir(parents=True)
     (schema / "SKILL.md").write_text("Skill. See [writing](references/writing.md).", encoding="utf-8")
     (schema / "references" / "writing.md").write_text("WRITING", encoding="utf-8")
@@ -124,7 +124,7 @@ def _run(tmp_path, *, backend_factory, cell_factory, variants=VARIANTS):
     product_root = _product_root(tmp_path)
     return asyncio.run(run_utility(
         tmp_path / "run", seed=1, product_root=product_root,
-        python=Path(__import__("sys").executable), tokenizer_path=product_root / "src" / "exomem" / "_scaffold" / "_Schema" / "SKILL.md",
+        python=Path(__import__("sys").executable), tokenizer_path=product_root / "src" / "evermatter" / "_scaffold" / "_Schema" / "SKILL.md",
         profile="fixture", cap_usd=2.0, paid=True, approval_token="operator-approved",
         phase_seconds=5, variants=variants,
         identity_provider=lambda root: "fake-identity",

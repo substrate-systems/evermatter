@@ -21,11 +21,11 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored  # noqa: F401
 from test_vault_store_served import store_thread
 
-from exomem import capabilities, commands, context_refs, maintenance_jobs, schema, writer_lease
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.governance import lifecycle
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import capabilities, commands, context_refs, maintenance_jobs, schema, writer_lease
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.governance import lifecycle
+from evermatter.governance.principal import owner_principal, request_scope
 
 pytestmark = pytest.mark.timeout(600)
 
@@ -39,6 +39,9 @@ _JOB_ACKNOWLEDGEMENT_SECONDS = 2.0
 #: The conversion needs a shared pool for originals, and this vault has none, so its preview refuses
 #: here. ``test_pooled_store_mode`` runs its hold beside the store thread.
 _NEEDS_AN_ORIGINAL_POOL = "convert-originals"
+#: Its preview answers synchronously, not as a job, and its import holds the store thread through
+#: ``served_import``'s own trials (`test_collection_store_served_import`).
+_PREVIEWS_SYNCHRONOUSLY = "collections-store"
 
 
 def _owner(root, tool, **arguments):
@@ -90,7 +93,7 @@ def _run_previewed_job(root, mode):
 def test_each_maintenance_job_writes_through_the_store_thread_in_a_store_mode_vault(stored):  # noqa: F811
     """Each job's holds write on the store thread while its leaf runs beside it: a hold that left
     a write, or a connection that it opened, on the wrong thread fails the job."""
-    modes = sorted(maintenance_jobs.JOB_MODES - {_NEEDS_AN_ORIGINAL_POOL})
+    modes = sorted(maintenance_jobs.JOB_MODES - {_NEEDS_AN_ORIGINAL_POOL, _PREVIEWS_SYNCHRONOUSLY})
     with store_thread(stored):
         ended = {mode: _run_previewed_job(stored, mode) for mode in modes}
 

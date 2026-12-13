@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem.public_artifact_privacy import scan_artifact
+from evermatter.public_artifact_privacy import scan_artifact
 
 from membench.generate import generate_corpus
 from membench.schema import (

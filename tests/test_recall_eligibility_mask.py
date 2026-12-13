@@ -11,7 +11,7 @@ the primary test here runs the verbatim pre-fix implementation
 against the same index, query and allowed set, and demands the same answer.
 
 All vectors are fabricated — no torch, no model, no live cell. Every test runs
-under conftest's injected `EXOMEM_STATE_ROOT` on its own tmpdir vault.
+under conftest's injected `EVERMATTER_STATE_ROOT` on its own tmpdir vault.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import embeddings
+from evermatter import embeddings
 
 # Justified in the module docstring's companion measurement (see the identity
 # test): OpenBLAS picks its sgemv kernel by row count, so the pre-fix code's

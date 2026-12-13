@@ -10,15 +10,15 @@ from __future__ import annotations
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import commands, semantic_index, server
-from exomem import find as find_module
+from evermatter import commands, semantic_index, server
+from evermatter import find as find_module
 
 
 def _client(vault, monkeypatch: pytest.MonkeyPatch, **env: str) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
     for leaky in (
-        "EXOMEM_REST_API_KEY", "EXOMEM_UPLOAD_TOKEN",
-        "EXOMEM_CF_ACCESS_TEAM_DOMAIN", "EXOMEM_CF_ACCESS_AUD",
+        "EVERMATTER_REST_API_KEY", "EVERMATTER_UPLOAD_TOKEN",
+        "EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "EVERMATTER_CF_ACCESS_AUD",
     ):
         monkeypatch.delenv(leaky, raising=False)
     for key, value in env.items():
@@ -28,21 +28,21 @@ def _client(vault, monkeypatch: pytest.MonkeyPatch, **env: str) -> TestClient:
 
 
 def test_rest_disabled_without_key(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch)  # no EXOMEM_REST_API_KEY
+    client = _client(vault, monkeypatch)  # no EVERMATTER_REST_API_KEY
     r = client.post("/api/ask_memory", json={"query": "metabolism", "mode": "keyword", "detail": "full"})
     assert r.status_code == 503, r.text
     assert r.json() == {
         "success": False,
         "error": {
             "code": "REST_DISABLED",
-            "message": "REST API is off: set EXOMEM_REST_API_KEY to enable the /api/* facade",
+            "message": "REST API is off: set EVERMATTER_REST_API_KEY to enable the /api/* facade",
             "remediation": None,
         },
     }
 
 
 def test_rest_wrong_key_unauthorized(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/ask_memory",
         json={"query": "metabolism", "mode": "keyword", "detail": "full"},
@@ -52,13 +52,13 @@ def test_rest_wrong_key_unauthorized(vault, monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_rest_missing_key_unauthorized(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post("/api/ask_memory", json={"query": "metabolism", "mode": "keyword", "detail": "full"})
     assert r.status_code == 401, r.text
 
 
 def test_rest_ask_memory_roundtrip_matches_leaf_shape(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/ask_memory",
         json={"query": "metabolism", "mode": "keyword", "detail": "full"},
@@ -85,9 +85,9 @@ def test_rest_ask_memory_roundtrip_matches_leaf_shape(vault, monkeypatch: pytest
 
 
 def test_rest_minted_rest_scoped_token_authorizes(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import upload_tokens
+    from evermatter import upload_tokens
 
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     token = upload_tokens.mint("sekret", scope="rest")
     r = client.post(
         "/api/ask_memory",
@@ -98,9 +98,9 @@ def test_rest_minted_rest_scoped_token_authorizes(vault, monkeypatch: pytest.Mon
 
 
 def test_rest_upload_scoped_token_does_not_authorize_rest(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import upload_tokens
+    from evermatter import upload_tokens
 
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     token = upload_tokens.mint("sekret", scope="upload")  # wrong scope
     r = client.post(
         "/api/ask_memory",
@@ -111,7 +111,7 @@ def test_rest_upload_scoped_token_does_not_authorize_rest(vault, monkeypatch: py
 
 
 def test_rest_read_memory_roundtrip(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/read_memory",
         json={"path": "Notes/Insights/progressive-disclosure-without-mode-fragmentation"},
@@ -143,7 +143,7 @@ def test_rest_read_memory_resolves_exact_semantic_unit(
     unit_ref = state.document.units[0].unit_ref
     assert unit_ref is not None
     expected = commands.op_read_memory(vault, path=rel, unit_ref=unit_ref)
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
 
     response = client.post(
         "/api/read_memory",
@@ -160,7 +160,7 @@ def test_rest_read_memory_resolves_exact_semantic_unit(
 
 
 def test_rest_read_memory_not_found(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/read_memory",
         json={"path": "Notes/Insights/does-not-exist"},
@@ -170,7 +170,7 @@ def test_rest_read_memory_not_found(vault, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_rest_remember_write_roundtrip(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/remember",
         json={
@@ -188,7 +188,7 @@ def test_rest_remember_write_roundtrip(vault, monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_rest_remember_validation_error_is_400(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/remember",
         json={"note_type": "research-note", "title": "no project", "content": "x"},
@@ -202,7 +202,7 @@ def test_rest_remember_validation_error_is_400(vault, monkeypatch: pytest.Monkey
 
 
 def test_rest_malformed_body_is_400(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/ask_memory",
         content=b"[1, 2, 3]",  # valid JSON but not an object
@@ -213,7 +213,7 @@ def test_rest_malformed_body_is_400(vault, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_rest_openapi_self_doc(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.get("/api/openapi.json")
     assert r.status_code == 200, r.text
     doc = r.json()
@@ -233,7 +233,7 @@ def test_rest_command_timer_covers_response_construction_and_ingress_exclusions(
 ) -> None:
     import time
 
-    from exomem import latency_watch, server_rest
+    from evermatter import latency_watch, server_rest
 
     watch = latency_watch.Watch(started_at=time.time() - 601)
     monkeypatch.setattr(latency_watch, "_WATCH", watch)
@@ -244,7 +244,7 @@ def test_rest_command_timer_covers_response_construction_and_ingress_exclusions(
         return original_render(self, content)
 
     monkeypatch.setattr(server_rest.RestJSONResponse, "render", delayed_render)
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="service-key")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="service-key")
     headers = {"Authorization": "Bearer service-key"}
     successful = client.post("/api/activate_context", json={"turn": " "}, headers=headers)
     assert successful.status_code == 200
@@ -265,13 +265,13 @@ def test_rest_command_timer_covers_response_construction_and_ingress_exclusions(
 
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
 def test_rest_observation_failure_preserves_the_response(vault, monkeypatch) -> None:
-    from exomem import latency_watch
+    from evermatter import latency_watch
 
     def broken(**kwargs):
         raise RuntimeError("observation unavailable")
 
     monkeypatch.setattr(latency_watch, "observe", broken)
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="service-key")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="service-key")
     response = client.post(
         "/api/activate_context", json={"turn": " "}, headers={"Authorization": "Bearer service-key"}
     )

@@ -19,9 +19,9 @@ from conftest import FIXTURE_VAULT
 from test_collection_store_service import call, service  # noqa: F401
 from test_name_drift import AREA, _page, _pier_batch, _put
 
-from exomem import curation, relocate, request_budget, writer_lease
-from exomem.cli_ops import OpError
-from exomem.collection_store import runtime
+from evermatter import curation, relocate, request_budget, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import runtime
 
 #: The acknowledgement window of a call: its request budget less the delivery reserve. It is wide,
 #: so that real work on a loaded machine never ends a call before the clock does.

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem.governance import (
+from evermatter.governance import (
     authorization_custody,
     authorization_serving_membership,
     authorization_session_lifecycle,
@@ -203,7 +203,7 @@ def _mint_and_redeem(
 
 
 def _authority_module():
-    return importlib.import_module("exomem.governance.authorization_session_authority")
+    return importlib.import_module("evermatter.governance.authorization_session_authority")
 
 
 def test_token_redemption_and_grant_are_bound_to_one_internal_session_and_reviewed_scope() -> None:

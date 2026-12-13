@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from conftest import _drain_background_threads
 
-from exomem import (
+from evermatter import (
     attention,
     commands,
     context_catalogue,
@@ -23,7 +23,7 @@ from exomem import (
     owner_relation_review,
     working_set_index,
 )
-from exomem import audit as audit_module
+from evermatter import audit as audit_module
 
 TODAY = dt.date(2026, 11, 30)
 FAMILY = owner_relation_review.CATEGORY

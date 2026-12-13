@@ -44,10 +44,10 @@ from typing import Any
 
 import pytest
 
-from exomem import bm25, commands, find_corpus, semantic_writes
-from exomem import find as find_module
-from exomem.governance.principal import library_scope
-from exomem.kbdir import kb_dirname
+from evermatter import bm25, commands, find_corpus, semantic_writes
+from evermatter import find as find_module
+from evermatter.governance.principal import library_scope
+from evermatter.kbdir import kb_dirname
 
 _SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 if str(_SCRIPTS) not in sys.path:
@@ -727,7 +727,7 @@ def test_a_catalogue_that_cannot_answer_the_browse_declines_instead_of_walking(
     proved the catalogue current for this generation, so a query that then
     declines is a race, not a licence.
     """
-    from exomem import lexstore
+    from evermatter import lexstore
 
     _seed_browse_corpus(vault)
     _warm(vault, warm_managed_cell)
@@ -753,7 +753,7 @@ def test_the_filtered_browse_declines_when_the_index_cannot_order(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, walk_sentinel
 ) -> None:
     """Resolved membership is not permission to read the corpus for ordering."""
-    from exomem import lexstore
+    from evermatter import lexstore
 
     _seed_browse_corpus(vault)
     _warm(vault, warm_managed_cell)
@@ -783,7 +783,7 @@ def test_the_filtered_browse_declines_when_the_index_cannot_order(
 def test_pending_coverage_unavailable_is_typed_warming(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import freshness, pending_recall
+    from evermatter import freshness, pending_recall
 
     _seed_browse_corpus(vault)
     _warm(vault, warm_managed_cell)
@@ -802,7 +802,7 @@ def test_pending_coverage_unavailable_is_typed_warming(
 def test_pending_metadata_does_not_withdraw_the_browse_read_bound(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import freshness, pending_recall
+    from evermatter import freshness, pending_recall
 
     [rel, *_] = _seed_browse_corpus(vault)
     _warm(vault, warm_managed_cell)
@@ -821,7 +821,7 @@ def test_pending_metadata_does_not_withdraw_the_browse_read_bound(
 def test_pending_parent_new_filter_match_keeps_stable_frame(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import freshness, pending_recall
+    from evermatter import freshness, pending_recall
 
     parent = f"{kb_dirname()}/Evidence/pending-clip.mp4.md"
     child = f"{kb_dirname()}/Evidence/pending-clip.mp4.frames/frame.jpg.md"
@@ -906,7 +906,7 @@ def test_a_source_declared_outside_its_span_is_refused_not_discarded() -> None:
     keyword fallback did exactly it: `collect_candidates` had already closed
     the `keyword` span, so every source that hydration declared was discarded.
     """
-    from exomem import find_types
+    from evermatter import find_types
 
     timings = find_types.FindTimings()
 

@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 from test_governance_receipts import _write_restricting_policy
 
-from exomem import request_budget
-from exomem.governance import lifecycle, receipts
+from evermatter import request_budget
+from evermatter.governance import lifecycle, receipts
 
 _NOTE = "Knowledge Base/Notes/Insights/withdrawn.md"
 

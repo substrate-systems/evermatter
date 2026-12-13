@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from exomem import chance_band, ranking_config, working_set_resolve
+from evermatter import chance_band, ranking_config, working_set_resolve
 
 ALPHA = 0.01
 MIN_POPULATION = 50

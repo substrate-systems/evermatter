@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import memory_schema, semantic_language_registry
+from evermatter import memory_schema, semantic_language_registry
 
 _DESCRIPTION = "User-defined semantic category observed across multiple pages."
 

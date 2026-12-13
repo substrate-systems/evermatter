@@ -9,20 +9,20 @@ from pathlib import Path
 import pytest
 from cellctl_cell_readiness import cell_readiness
 
-from exomem import readiness
-from exomem.runtime_readiness import (
+from evermatter import readiness
+from evermatter.runtime_readiness import (
     HTTP_TRANSPORT,
     RETRIEVAL_STATE_LAGGING,
     RUNTIME_CONTRACT,
     build_runtime_readiness,
 )
-from exomem.vault_store import mode
+from evermatter.vault_store import mode
 
 
 def test_disabled_file_event_indexes_keep_admission_after_a_transient_mode_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EVENT_INDEXES", "1")
     mode_observations = iter([OSError("mode temporarily unreadable"), False])
 
     def store_mode(_root):
@@ -97,9 +97,9 @@ def test_standalone_runtime_is_ready_without_multi_host_coordination() -> None:
 def test_readiness_exposes_only_a_valid_trimmed_instance_id(
     monkeypatch: pytest.MonkeyPatch, configured: str, expected: str | None
 ) -> None:
-    from exomem import runtime_readiness as readiness_module
+    from evermatter import runtime_readiness as readiness_module
 
-    monkeypatch.setenv("EXOMEM_INSTANCE_ID", configured)
+    monkeypatch.setenv("EVERMATTER_INSTANCE_ID", configured)
     snapshot = readiness_module.build_runtime_readiness(
         coordination={
             "enabled": False,
@@ -431,8 +431,8 @@ def test_readiness_exposes_only_bounded_mutation_holder_metadata() -> None:
 def test_runtime_readiness_measures_the_configured_vault(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import lexstore, readiness, writer_lease
-    from exomem import runtime_readiness as readiness_module
+    from evermatter import lexstore, readiness, writer_lease
+    from evermatter import runtime_readiness as readiness_module
 
     vault = tmp_path / "configured-vault"
     observed: list[Path | None] = []
@@ -447,7 +447,7 @@ def test_runtime_readiness_measures_the_configured_vault(
             "mutation_boundary": {"state": "free"},
         }
 
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(writer_lease, "_coordination_readiness_status", fake_coordination_status)
     monkeypatch.setattr(
         readiness,
@@ -489,8 +489,8 @@ def _block_coordination_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[threading.Event, threading.Event]:
     """Wire a coordination probe that never answers inside the readiness deadline."""
-    from exomem import readiness, session_validation_cache, writer_lease
-    from exomem import runtime_readiness as readiness_module
+    from evermatter import readiness, session_validation_cache, writer_lease
+    from evermatter import runtime_readiness as readiness_module
 
     entered = threading.Event()
     release = threading.Event()
@@ -506,7 +506,7 @@ def _block_coordination_status(
             "mutation_boundary": {"state": "free"},
         }
 
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(writer_lease, "_coordination_readiness_status", blocked_coordination_status)
     monkeypatch.setattr(session_validation_cache, "session_store_readiness", lambda: {})
     monkeypatch.setattr(readiness_module, "_measure_observability", lambda: {})
@@ -525,12 +525,12 @@ def test_runtime_readiness_fails_closed_within_a_tight_bound_when_status_blocks(
 
     The lease state is unmeasured, so takeover must not be attempted on it.
     """
-    from exomem import runtime_readiness as readiness_module
+    from evermatter import runtime_readiness as readiness_module
 
     vault = tmp_path / "blocked-vault"
     entered, release = _block_coordination_status(vault, monkeypatch)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", "http://127.0.0.1:9/lease")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", "replica-a")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:9/lease")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "replica-a")
 
     assert readiness_module.COORDINATION_STATUS_TIMEOUT_SECONDS < 1.0
     started = time.monotonic()
@@ -561,12 +561,12 @@ def test_coordinated_timeout_without_a_replica_id_names_every_reason(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The 4-reason variant: nothing about the replica is knowable either."""
-    from exomem import runtime_readiness as readiness_module
+    from evermatter import runtime_readiness as readiness_module
 
     vault = tmp_path / "no-replica-vault"
     _, release = _block_coordination_status(vault, monkeypatch)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", "http://127.0.0.1:9/lease")
-    monkeypatch.delenv("EXOMEM_WRITER_LEASE_REPLICA_ID", raising=False)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:9/lease")
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", raising=False)
 
     try:
         snapshot = readiness_module.runtime_readiness(
@@ -595,12 +595,12 @@ def test_standalone_readiness_survives_a_blocked_coordination_probe(
     timeout stays visible in the payload for operators; it just no longer pins a
     single-cell deployment to 503.
     """
-    from exomem import runtime_readiness as readiness_module
+    from evermatter import runtime_readiness as readiness_module
 
     vault = tmp_path / "standalone-vault"
     entered, release = _block_coordination_status(vault, monkeypatch)
-    monkeypatch.delenv("EXOMEM_WRITER_LEASE_URL", raising=False)
-    monkeypatch.delenv("EXOMEM_WRITER_LEASE_REPLICA_ID", raising=False)
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", raising=False)
 
     started = time.monotonic()
     try:
@@ -640,8 +640,8 @@ def test_runtime_readiness_admits_a_slow_but_bounded_real_vault_snapshot(
     the following probe.  Preserve sub-second failure for a genuinely blocked
     snapshot while leaving measured steady-state work enough headroom.
     """
-    from exomem import readiness, session_validation_cache, writer_lease
-    from exomem import runtime_readiness as readiness_module
+    from evermatter import readiness, session_validation_cache, writer_lease
+    from evermatter import runtime_readiness as readiness_module
 
     vault = tmp_path / "large-vault"
 
@@ -655,7 +655,7 @@ def test_runtime_readiness_admits_a_slow_but_bounded_real_vault_snapshot(
             "mutation_boundary": {"state": "free"},
         }
 
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(writer_lease, "_coordination_readiness_status", slow_coordination_status)
     monkeypatch.setattr(session_validation_cache, "session_store_readiness", lambda: {})
     monkeypatch.setattr(readiness_module, "_measure_observability", lambda: {})
@@ -681,7 +681,7 @@ def test_runtime_readiness_admits_a_slow_but_bounded_real_vault_snapshot(
 def test_bounded_coordination_status_is_single_flight_and_discards_late_result(
     tmp_path: Path,
 ) -> None:
-    from exomem import runtime_readiness as readiness_module
+    from evermatter import runtime_readiness as readiness_module
 
     vault = tmp_path / "single-flight-vault"
     entered = threading.Event()
@@ -746,15 +746,15 @@ def test_bounded_coordination_status_is_single_flight_and_discards_late_result(
 def test_runtime_readiness_uses_vault_path_identity_for_a_real_held_boundary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import runtime_readiness as readiness_module
-    from exomem import writer_lease
+    from evermatter import runtime_readiness as readiness_module
+    from evermatter import writer_lease
 
     vault = tmp_path / "vault"
     vault.mkdir()
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=tmp_path / "state")
     )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(writer_lease, "get_manager", lambda: manager)
 
     with manager.mutation_guard(
@@ -777,8 +777,8 @@ def test_coordination_graph_health_requires_a_readable_sidecar(
     tmp_path: Path,
 ) -> None:
     """Epoch state alone must not make readiness claim the graph is current."""
-    from exomem import epistemic_graph, writer_lease
-    from exomem import vault as vault_module
+    from evermatter import epistemic_graph, writer_lease
+    from evermatter import vault as vault_module
 
     manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "state"))
     empty = tmp_path / "empty"
@@ -839,7 +839,7 @@ def test_cutover_block_names_each_component_and_the_promotion_gate() -> None:
 
 
 def test_runtime_readiness_publishes_the_live_cutover_block(monkeypatch) -> None:
-    from exomem import readiness, runtime_readiness, service_standby
+    from evermatter import readiness, runtime_readiness, service_standby
 
     service_standby.reset_for_tests()
     readiness.reset()
@@ -860,7 +860,7 @@ def test_runtime_readiness_publishes_the_live_cutover_block(monkeypatch) -> None
 def test_runtime_readiness_publishes_the_matrix_warm_state_and_nothing_before_activation(state) -> None:
     """The unattended install tells a worker that predates the field (no key) from one that is
     warming (running): the key must follow the registry and never default to a state."""
-    from exomem import readiness, runtime_readiness
+    from evermatter import readiness, runtime_readiness
 
     readiness.reset()
     try:
@@ -876,9 +876,9 @@ def test_runtime_readiness_publishes_the_matrix_warm_state_and_nothing_before_ac
 
 
 def _journal_ok(tmp_path: Path, monkeypatch, content: bytes | None) -> bool | None:
-    from exomem.runtime_readiness import _measure_observability
+    from evermatter.runtime_readiness import _measure_observability
 
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path))
     if content is not None:
         (tmp_path / "mutations.jsonl").write_bytes(content)
     return _measure_observability()["journal_ok"]
@@ -919,3 +919,93 @@ def test_journal_probe_refuses_an_unbounded_last_line_without_reading_it_all(tmp
     start = time.perf_counter()
     assert _journal_ok(tmp_path, monkeypatch, b"x" * (8 * 1024 * 1024)) is False
     assert time.perf_counter() - start < 1.0
+
+
+def test_cellctl_reads_a_rebuilding_target_from_its_not_ready_answer() -> None:
+    """Defect: cellctl's rebuild reader drifts from the answer a rebuilding cell gives, so an upgrade that is
+    rebuilding its catalogue past the readiness deadline is restored, or a failed rebuild is waited on."""
+    from evermatter import runtime_readiness
+
+    # A phase the cell adds without cellctl reads as no progress, and a rebuild in it is restored after the
+    # tolerance: the incident again. The two sets must stay equal.
+    assert runtime_readiness._LEXICAL_REPAIR_PHASES == cell_readiness.REPAIR_ACTIVE_PHASES | {cell_readiness.REPAIR_IDLE}
+    assert cell_readiness.REPAIR_FAILED_RESULTS <= runtime_readiness._LEXICAL_REPAIR_RESULTS
+
+    def answer(phase: str, result: str | None = None, *, state: str = "unavailable") -> bytes:
+        return json.dumps(build_runtime_readiness(
+            coordination={"enabled": False, "role": "standalone", "replica_id": None, "coordinator_healthy": True},
+            release="1.2.3",
+            mcp_tool_surface_sha256="d" * 64,
+            retrieval={"state": state, "admitted": state == "ready",
+                       "repair": {"phase": phase, "age_seconds": 120.0, "last_result": result}},
+        )).encode()
+
+    # A retrieval state the cell renames would read as no rebuild: the cell must still answer each by that name.
+    for state in sorted(cell_readiness.RETRIEVAL_REBUILDING_STATES):
+        assert json.loads(answer("building", state=state))["retrieval"]["state"] == state, state
+    for phase in sorted(cell_readiness.REPAIR_ACTIVE_PHASES):
+        assert cell_readiness.rebuild_evidence(answer(phase)) == cell_readiness.REBUILD_PROGRESS, phase
+    for result in sorted(cell_readiness.REPAIR_FAILED_RESULTS):
+        assert cell_readiness.rebuild_evidence(answer("idle", result)) == cell_readiness.REBUILD_FAILED, result
+    # Repair activity in an answer whose catalogue is ready, such as a targeted repair after publication in a target
+    # that fails readiness for another reason, is not a rebuild.
+    assert cell_readiness.rebuild_evidence(answer("targeted", state="ready")) is None
+    # A malformed answer, a list or an object where a string belongs, reads as nothing instead of raising.
+    malformed = {"status": "not_ready", "retrieval": {"state": ["warming"], "repair": {"phase": {"x": 1}, "last_result": []}}}
+    assert cell_readiness.rebuild_evidence(json.dumps(malformed).encode()) is None
+    # A published or ready answer, a retried failure and warming before any repair show nothing either way.
+    assert cell_readiness.rebuild_evidence(answer("idle", "published")) is None
+    assert cell_readiness.rebuild_evidence(answer("idle", "published", state="ready")) is None
+    assert cell_readiness.rebuild_evidence(answer("idle", "transient_failure")) is None
+    assert cell_readiness.rebuild_evidence(answer("idle", state="warming")) is None
+
+
+def test_cellctl_reads_the_vault_store_block_a_cell_answers() -> None:
+    """Defect: the cell names its store outcome under a key cellctl does not read, so every migrated cell reads
+    "unknown" and the upgrade hold cannot tell a migration from a cell that never started one."""
+    from evermatter import cell_store
+
+    def answer(block: dict) -> bytes:
+        return json.dumps(build_runtime_readiness(
+            coordination={"enabled": False, "role": "standalone", "replica_id": None, "coordinator_healthy": True},
+            release="1.2.3",
+            mcp_tool_surface_sha256="d" * 64,
+            vault_store=block,
+        )).encode()
+
+    migrated = {"mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
+    assert cell_readiness.vault_store_state(answer(migrated)) == (cell_readiness.VAULT_MODE_STORE, cell_store.MIGRATED)
+    before_any = {"mode": mode.FILE_MODE, "last_outcome": None}
+    assert cell_readiness.vault_store_state(answer(before_any)) == (
+        cell_readiness.VAULT_MODE_FILE, cell_readiness.VAULT_NO_OUTCOME)
+    unreadable = {"mode": cell_store.UNKNOWN, "last_outcome": cell_store.UNKNOWN}
+    assert cell_readiness.vault_store_state(answer(unreadable)) == (
+        cell_readiness.VAULT_UNKNOWN, cell_readiness.VAULT_UNKNOWN)
+
+
+def test_a_vault_store_block_unread_at_start_stays_unknown_and_no_probe_reads_the_store(monkeypatch, tmp_path) -> None:
+    """Defect: each kubelet probe of a store-mode cell opens the store, so the health check depends on the store
+    for an answer that only cell-init changes."""
+    from evermatter import cell_store, cloud_cell, readiness, runtime_readiness
+
+    reads = []
+
+    def readiness_block(vault):
+        reads.append(vault)
+        if len(reads) == 1:
+            raise OSError("the store cannot be read at start")
+        return {"mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
+
+    monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda: True)
+    monkeypatch.setattr(cell_store, "readiness_block", readiness_block)
+    monkeypatch.setattr(runtime_readiness, "_vault_store_at_start", None)
+    readiness.reset()
+    try:
+        runtime_readiness.measure_vault_store_at_start(tmp_path)
+        answers = [runtime_readiness.runtime_readiness(mcp_tool_surface_sha256="a" * 64) for _ in range(2)]
+    finally:
+        readiness.reset()
+
+    unknown = {"mode": cell_store.UNKNOWN, "last_outcome": cell_store.UNKNOWN}
+    assert [answer["vault_store"] for answer in answers] == [unknown, unknown]
+    assert reads == [tmp_path]

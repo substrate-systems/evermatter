@@ -9,12 +9,12 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import commands, entity_candidates, entity_types, link
+from evermatter import commands, entity_candidates, entity_types, link
 
 
 @pytest.fixture
 def owner_library_scope():
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     with library_scope():
         yield

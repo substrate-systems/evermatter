@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     episode_materials,
     freshness,
@@ -15,8 +15,8 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem.governance import egress, receipts
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.governance import egress, receipts
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 _ID = "12345678-1234-5678-1234-567812345678"
 _REL = "Knowledge Base/Sources/episode-input.md"
@@ -65,7 +65,7 @@ def _write_page(
 
 
 def _owner_store(vault: Path):
-    from exomem.episode_recovery import EpisodeInputOwner
+    from evermatter.episode_recovery import EpisodeInputOwner
 
     return EpisodeInputOwner(vault)
 
@@ -92,7 +92,7 @@ def _write_source_rule(
         encoding="utf-8",
     )
     egress.clear_decision_memo()
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     membership.clear_memo()
     policy._CACHE.clear()
@@ -202,7 +202,7 @@ def test_withheld_and_absent_material_representations_disclose_the_same_result(v
 def test_material_terminal_release_rechecks_each_representation(
     vault, monkeypatch, representation, revoked_paths,
 ) -> None:
-    from exomem.writer_lease import invoke_command
+    from evermatter.writer_lease import invoke_command
 
     reading = _write_page(vault, "An independent reading.\n")
     key = "ep-" + "fe" * 16
@@ -312,7 +312,7 @@ def test_different_audience_cannot_inspect_or_recover_same_logical_episode(vault
 
 
 def test_facade_never_adopts_a_v1_episode(vault: Path) -> None:
-    from exomem.episode_store import EpisodeStore
+    from evermatter.episode_store import EpisodeStore
 
     reference = _write_page(vault, "Legacy history.\n")
     legacy = EpisodeStore(vault).create("legacy", {"reference": reference})
@@ -366,7 +366,7 @@ def test_exact_unit_binding_refuses_a_swap_during_selection(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Authorization of the old parent cannot survive a swap while its unit is selected."""
-    from exomem import semantic_unit_read
+    from evermatter import semantic_unit_read
 
     reference = _write_page(vault, "- [finding] Original unit ^exact\n") + "#exact"
     original = semantic_unit_read.read_semantic_unit
@@ -512,7 +512,7 @@ def test_recovery_refuses_oversized_page_without_truncating(vault: Path) -> None
 
 
 def test_recovery_refuses_malformed_v2_journal_without_hiding_integrity_failure(vault: Path) -> None:
-    from exomem.episode_store import EpisodeStore
+    from evermatter.episode_store import EpisodeStore
 
     reference = _write_page(vault, "Journal evidence.\n")
     with request_scope(_owner("client-a")):
@@ -531,7 +531,7 @@ def test_recovery_refuses_malformed_v2_journal_without_hiding_integrity_failure(
 def test_recovery_rejects_empty_policy_snapshot_swap(
     vault: Path, monkeypatch: pytest.MonkeyPatch, committed: bool
 ) -> None:
-    from exomem import episode_recovery
+    from evermatter import episode_recovery
 
     reference = _write_page(vault, "Bound snapshot.\n")
     original = egress.annotate_page
@@ -808,7 +808,7 @@ def test_bind_committed_input_fails_on_an_unresolved_principal_before_reading(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     reference = _write_page(vault, "Recap.\n")
-    from exomem import retained_inputs
+    from evermatter import retained_inputs
 
     def _no_read(*_args, **_kwargs):
         raise AssertionError("the page was read before the owner resolved")
@@ -841,8 +841,8 @@ def test_bind_committed_input_keeps_two_audiences_isolated(vault: Path) -> None:
 def test_an_older_input_revision_is_recovered_from_its_history_entry(vault: Path, source_schema) -> None:
     """One page per episode leaves an older revision's exact bytes only in its history entry,
     so recovery must still return them, and report stale once no entry proves them."""
-    from exomem import compiled_history
-    from exomem import episode_model as model
+    from evermatter import compiled_history
+    from evermatter import episode_model as model
 
     key = "ep-" + "93" * 16
     with request_scope(_owner("history-a")):
@@ -872,8 +872,8 @@ def test_a_folded_recap_revisions_input_is_recovered_from_the_head_history(vault
     recovers its exact bytes from the head's history, and says unavailable once no entry holds them."""
     from test_curation_execution import _apply, _fold_step, _propose
 
-    from exomem import compiled_history
-    from exomem import episode_model as model
+    from evermatter import compiled_history
+    from evermatter import episode_model as model
 
     key = "ep-" + "b2" * 16
     pages = earlier_episode(3, key=key)
@@ -901,9 +901,9 @@ def test_recorded_recap_revisions_and_exact_units_share_one_root(vault: Path, so
     """A withheld successor cannot hide the retired recap, exact span or single origin."""
     from test_governance_egress import _reset_caches, write_rule, write_scope
 
-    from exomem import episode_model as model
-    from exomem import retained_inputs
-    from exomem.episode_store import EpisodeStore
+    from evermatter import episode_model as model
+    from evermatter import retained_inputs
+    from evermatter.episode_store import EpisodeStore
 
     key = "ep-" + "31" * 16
     identity = model.episode_id(key)
@@ -971,9 +971,9 @@ def test_retired_recorder_keeps_the_bound_scope_and_digest_scheme(
     vault: Path, source_schema, scheme, selection
 ) -> None:
     """Legacy raw hashes stay raw, and a unit-only binding cannot prove its parent."""
-    from exomem import episode_model as model
-    from exomem import retained_inputs
-    from exomem.episode_store import EpisodeStore
+    from evermatter import episode_model as model
+    from evermatter import retained_inputs
+    from evermatter.episode_store import EpisodeStore
 
     key = "ep-" + "86" * 16
     with request_scope(_owner("client-a")):
@@ -1011,9 +1011,9 @@ def test_retired_recorder_keeps_the_bound_scope_and_digest_scheme(
 @pytest.mark.parametrize("change", ["body", "summary", "title", "tags", "client", "captured"])
 def test_retired_recorder_still_rejects_material_changes(vault: Path, source_schema, change) -> None:
     """Retirement cannot hide a changed recap or other bound metadata."""
-    from exomem import episode_model as model
-    from exomem import retained_inputs
-    from exomem.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
+    from evermatter import episode_model as model
+    from evermatter import retained_inputs
+    from evermatter.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
 
     key = "ep-" + "97" * 16
     with request_scope(_owner("client-a")):
@@ -1044,8 +1044,8 @@ def test_retired_recorder_still_rejects_material_changes(vault: Path, source_sch
 @pytest.mark.usefixtures("earlier_layout")
 def test_retired_recorder_cannot_reconstruct_overwritten_fields(vault: Path, source_schema) -> None:
     """Stripping retirement fields does not recover values present in the old binding."""
-    from exomem import episode_model as model
-    from exomem.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
+    from evermatter import episode_model as model
+    from evermatter.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
 
     key = "ep-" + "a8" * 16
     with request_scope(_owner("client-a")):
@@ -1071,7 +1071,7 @@ def test_retired_recorder_cannot_reconstruct_overwritten_fields(vault: Path, sou
 @pytest.mark.parametrize("note_type", ["source", "insight"])
 def test_retirement_exception_does_not_admit_generic_or_compiled_input(vault: Path, note_type) -> None:
     """Episode labels alone do not grant the recorder's historical lifecycle exception."""
-    from exomem.replace import _mark_superseded
+    from evermatter.replace import _mark_superseded
 
     key = "ep-" + "b9" * 16
     reference = _write_page(vault, "Retained ordinary input.\n", episode=key)
@@ -1088,7 +1088,7 @@ def test_retirement_exception_does_not_admit_generic_or_compiled_input(vault: Pa
 
 def test_retired_recorder_recovery_still_requires_current_owned_release(vault: Path, source_schema) -> None:
     """Readable successor history cannot authorize a revoked original or another owner's journal."""
-    from exomem import episode_model as model
+    from evermatter import episode_model as model
 
     key = "ep-" + "ca" * 16
     with request_scope(_owner("client-a")):
@@ -1115,9 +1115,9 @@ def test_retired_recorder_recovery_still_requires_current_owned_release(vault: P
 @pytest.mark.parametrize("history", ["missing", "digest-only", "foreign", "ownerless", "corrupt", "unit-only"])
 def test_recap_labels_without_exact_owned_parent_history_supply_no_root(vault: Path, history) -> None:
     """Labels cannot replace a bound parent, adopt another owner, or repair corruption."""
-    from exomem import episode_model as model
-    from exomem import retained_inputs
-    from exomem.episode_store import EpisodeStore
+    from evermatter import episode_model as model
+    from evermatter import retained_inputs
+    from evermatter.episode_store import EpisodeStore
 
     key = "ep-" + "42" * 16
     reference = _write_page(vault, "- [finding] Unproven recap ^root-proof\n", episode=key)
@@ -1141,9 +1141,9 @@ def test_recap_labels_without_exact_owned_parent_history_supply_no_root(vault: P
 @pytest.mark.parametrize("scheme", [None, "evidence-v1"])
 def test_recap_root_honors_recorded_digest_scheme_and_rejects_changed_material(vault: Path, scheme) -> None:
     """Old raw hashes stay raw; only material bindings tolerate ingestion bookkeeping."""
-    from exomem import episode_model as model
-    from exomem import retained_inputs
-    from exomem.episode_store import EpisodeStore
+    from evermatter import episode_model as model
+    from evermatter import retained_inputs
+    from evermatter.episode_store import EpisodeStore
 
     key = "ep-" + "53" * 16
     reference = _write_page(vault, "Retained recap.\n", episode=key, ingestion_backrefs=True)
@@ -1173,7 +1173,7 @@ def test_recap_root_requires_a_released_guarded_snapshot(vault: Path) -> None:
     """The internal proof must not accept the committed adapter's private fallback."""
     from dataclasses import replace
 
-    from exomem import retained_inputs
+    from evermatter import retained_inputs
 
     key = "ep-" + "64" * 16
     reference = _write_page(vault, "Retained recap.\n", episode=key)
@@ -1187,8 +1187,8 @@ def test_recap_root_requires_a_released_guarded_snapshot(vault: Path) -> None:
 
 def test_recap_root_refuses_a_journal_changed_during_proof(vault: Path, monkeypatch) -> None:
     """An old matching reconstruction cannot escape the proof's final journal check."""
-    from exomem import retained_inputs
-    from exomem.episode_store import EpisodeStore
+    from evermatter import retained_inputs
+    from evermatter.episode_store import EpisodeStore
 
     key = "ep-" + "75" * 16
     reference = _write_page(vault, "Retained recap.\n", episode=key)

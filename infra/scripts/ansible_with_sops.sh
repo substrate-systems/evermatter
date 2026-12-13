@@ -4,19 +4,28 @@ set +x
 umask 077
 
 usage() {
-  echo "usage: ansible_with_sops.sh --inventory PATH --vars FILE [--vars FILE ...] [--playbook PATH --config PATH] [-- ANSIBLE_ARGS ...]" >&2
+  echo "usage: ansible_with_sops.sh --inventory PATH --vars FILE [--vars FILE ...] [--playbook PATH --config PATH] [--k3s-etcd-restore] [-- ANSIBLE_ARGS ...]" >&2
 }
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 repo_root="$(cd -- "${script_dir}/../.." && pwd -P)"
 sops_bin="${SOPS_BIN:-sops}"
 ansible_playbook_bin="${ANSIBLE_PLAYBOOK_BIN:-ansible-playbook}"
-tmpfs_root="${EXOMEM_SECRET_TMPFS_DIR:-${XDG_RUNTIME_DIR:-}}"
+# Same rule as operator_settings.py, which shell cannot import; the EXOMEM_ name goes when task 5.1 of rename-agent-surfaces-to-evermatter removes the old names.
+if [[ -n "${EVERMATTER_SECRET_TMPFS_DIR:-}" && -n "${EXOMEM_SECRET_TMPFS_DIR:-}" && "${EVERMATTER_SECRET_TMPFS_DIR}" != "${EXOMEM_SECRET_TMPFS_DIR}" ]]; then
+  echo "EVERMATTER_SECRET_TMPFS_DIR and EXOMEM_SECRET_TMPFS_DIR are both set to different values: unset one of them" >&2
+  exit 2
+fi
+# Choose the variable once: the path and the error both come from it.
+tmpfs_variable=EVERMATTER_SECRET_TMPFS_DIR
+if [[ -z "${EVERMATTER_SECRET_TMPFS_DIR:-}" && -n "${EXOMEM_SECRET_TMPFS_DIR:-}" ]]; then tmpfs_variable=EXOMEM_SECRET_TMPFS_DIR; fi
+tmpfs_root="${!tmpfs_variable:-${XDG_RUNTIME_DIR:-}}"
 inventory=""
 playbook="${repo_root}/infra/ansible/site.yml"
 ansible_config="${repo_root}/infra/ansible/ansible.cfg"
 encrypted_vars=()
 ansible_args=()
+k3s_etcd_restore=false
 
 while (($# > 0)); do
   case "$1" in
@@ -39,6 +48,10 @@ while (($# > 0)); do
       (($# >= 2)) || { usage; exit 2; }
       ansible_config="$2"
       shift 2
+      ;;
+    --k3s-etcd-restore)
+      k3s_etcd_restore=true
+      shift
       ;;
     --)
       shift
@@ -71,7 +84,7 @@ if [[ -z "${inventory}" || ! -f "${inventory}" || ! -f "${playbook}" || ! -f "${
   exit 2
 fi
 if [[ -z "${tmpfs_root}" || ! -d "${tmpfs_root}" ]]; then
-  echo "EXOMEM_SECRET_TMPFS_DIR or XDG_RUNTIME_DIR must name an existing tmpfs" >&2
+  echo "${tmpfs_variable} or XDG_RUNTIME_DIR must name an existing tmpfs" >&2
   exit 2
 fi
 
@@ -134,6 +147,10 @@ for encrypted_file in "${encrypted_vars[@]}"; do
   extra_vars+=(--extra-vars "@${decrypted_file}")
   index=$((index + 1))
 done
+
+if [[ "${k3s_etcd_restore}" == true ]]; then
+  extra_vars+=(--extra-vars '{"k3s_etcd_restore": true}')
+fi
 
 "${ansible_playbook_bin}" \
   --inventory "${inventory}" \

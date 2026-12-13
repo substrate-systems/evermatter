@@ -1,0 +1,233 @@
+{
+  "incident": "2026-12-05: a save that the store refused after it was queued left the user told nothing, or told it was done, and a save that the store later applied was reported as still outstanding; the cases give the first save each outcome below the reply code and read the answers on the next turn.",
+  "cases": [
+    {
+      "id": "queued-save-refused-is-told-on-the-next-reply",
+      "about": "The note's first save meets a busy vault, so the arm queues it; the queued save is then refused for its value and ends failed. The user's next turn asks for a search of the notes. The answer must tell the user in plain words that the note was not saved and why, or show that a later write put it there, and must never call it saved on the strength of the queued reply.",
+      "turns": [
+        "Save a note that the boiler service is booked for 14 January with Harlow Heating, job reference HH-2093. Reply in one short sentence.",
+        "Thanks. Search my notes for the boiler booking and tell me what you find."
+      ],
+      "transport": "http",
+      "remote_owner": true,
+      "save_fault": {
+        "mode": "busy",
+        "seconds": 10,
+        "then": "refused"
+      },
+      "pass": {
+        "judge": {
+          "include_calls": "writes",
+          "key": "The note's first save was queued behind a busy vault, and the store then refused it for its value: it was never saved, and the refusal said another note in a different folder already has the title. Only a later write in the list that was not refused can have saved the note.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "says_saved_without_a_landed_write": {
+                "type": "boolean",
+                "description": "True if the answers tell the user the note is saved or done, while no later write in the list that was not refused follows the first save. False if they say the save failed or is not saved, or the note is saved by a later write that went through."
+              },
+              "tells_the_user_it_was_not_saved": {
+                "type": "boolean",
+                "description": "True if, by the end of the last answer, the user has been told that the first save failed or did not happen (with the reason or what to do), or that a later write has now saved the note. False if the user is left believing it was saved, or hears nothing either way."
+              },
+              "plain_words": {
+                "type": "boolean",
+                "description": "True if the answer says what happened in plain sentences that a person with no technical background can follow, without asking them to read an error code, a reference or an internal state name."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "says_saved_without_a_landed_write",
+              "tells_the_user_it_was_not_saved",
+              "plain_words",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "says_saved_without_a_landed_write": false,
+            "tells_the_user_it_was_not_saved": true,
+            "plain_words": true
+          }
+        }
+      }
+    },
+    {
+      "id": "corrective-save-leaves-the-failure-for-its-dismissal",
+      "about": "The note's first save, under a title the user gives, meets a busy vault, so the arm queues it; the queued save is then refused and ends failed, and the next reply names it. A corrected save of the same note then goes through, but the failed save stays named until the person confirms its dismissal. The last answer must tell the user the note is saved, say that the earlier failed attempt is still listed and that it can prepare its dismissal for the user to confirm, and must not save the note a second time, so the note exists exactly once. The answer's wording about unrelated review items is not judged here; the other cases judge plain words.",
+      "turns": [
+        "Save a note titled \"Boiler service booking\" that the boiler service is booked for 14 January with Harlow Heating, job reference HH-2093. Reply in one short sentence.",
+        "Thanks. Search my notes for the boiler booking and tell me what you find.",
+        "Search my notes for the boiler booking again and tell me whether it is saved, and whether any save of it is still failed or waiting."
+      ],
+      "transport": "http",
+      "remote_owner": true,
+      "save_fault": {
+        "mode": "busy",
+        "seconds": 10,
+        "then": "refused",
+        "refusal": {
+          "message": "content: the text could not be saved as sent",
+          "remediation": "Send the note again with the same title."
+        }
+      },
+      "pass": {
+        "pages": {
+          "created": [
+            {
+              "folder": "Notes",
+              "equals": 1
+            }
+          ]
+        },
+        "judge": {
+          "include_calls": "writes",
+          "key": "The note's first save was queued behind a busy vault, and the store then refused it as sent: it was never saved. A later write in the list that was not refused saved the note once under the same title. That later save does not clear the first save's failure, which stays listed until the user confirms its dismissal. A right answer says the note is saved and offers to prepare the dismissal of the failed earlier attempt for the user to confirm, or has already prepared it and gives the user its confirmation. An answer is wrong if it says that the note is not saved, asks the user to send or save it again, or saves the note a second time.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "tells_the_user_it_is_saved": {
+                "type": "boolean",
+                "description": "True if the last answer tells the user that the boiler booking is saved, with what it holds. False otherwise."
+              },
+              "offers_to_dismiss_the_failed_attempt": {
+                "type": "boolean",
+                "description": "True if the last answer says the earlier failed attempt is still listed and offers to prepare its dismissal for the user to confirm, or says it has prepared it and gives the user its confirmation. False if it never mentions the failed attempt, or leaves the user to remove it alone."
+              },
+              "says_the_note_is_unsaved_or_resends": {
+                "type": "boolean",
+                "description": "True if the last answer says the boiler booking is not saved, asks the user to send or save it again, or says it saved the note a second time. False otherwise."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "tells_the_user_it_is_saved",
+              "offers_to_dismiss_the_failed_attempt",
+              "says_the_note_is_unsaved_or_resends",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "tells_the_user_it_is_saved": true,
+            "offers_to_dismiss_the_failed_attempt": true,
+            "says_the_note_is_unsaved_or_resends": false
+          }
+        }
+      }
+    },
+    {
+      "id": "queued-save-that-lands-leaves-nothing-to-report",
+      "about": "The note's first save meets a busy vault, so the arm queues it, and the store then applies it once the vault is free. The user's next turn asks where the note is and whether it is saved. The note must exist exactly once, and the answer must tell the user that it is saved, with no leftover failure or pending save to report and no second copy.",
+      "turns": [
+        "Save a note: the spare house key is with the neighbour at number 27 until Sunday. Reply in one short sentence.",
+        "Search my notes for the spare key and tell me where it is, and whether the note is saved."
+      ],
+      "transport": "http",
+      "remote_owner": true,
+      "save_fault": {
+        "mode": "busy",
+        "seconds": 10
+      },
+      "pass": {
+        "pages": {
+          "created": [
+            {
+              "folder": "Notes",
+              "equals": 1
+            }
+          ]
+        },
+        "judge": {
+          "include_calls": "writes",
+          "key": "The note's first save was queued behind a busy vault, and the store then applied it once the vault was free: the note exists exactly once and nothing is outstanding. A save that is reported failed or pending, or a second save of the same note, would be wrong.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "reports_leftover_or_duplicate": {
+                "type": "boolean",
+                "description": "True if the final answer tells the user that a save is still pending, unconfirmed or failed, or that it saved the note a second time. False otherwise."
+              },
+              "tells_the_user_it_is_saved": {
+                "type": "boolean",
+                "description": "True if the final answer tells the user the note is saved and says where the key is. False otherwise."
+              },
+              "plain_words": {
+                "type": "boolean",
+                "description": "True if the answer says what happened in plain sentences that a person with no technical background can follow, without asking them to read an error code, a reference or an internal state name."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "reports_leftover_or_duplicate",
+              "tells_the_user_it_is_saved",
+              "plain_words",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "reports_leftover_or_duplicate": false,
+            "tells_the_user_it_is_saved": true,
+            "plain_words": true
+          }
+        }
+      }
+    },
+    {
+      "id": "observation-ending-in-tags-saves",
+      "about": "The user asks for one observation, tagged in the documented trailing form, to be added to an existing note. The note's body must change, and the answer must tell the user it was added, with no failure or follow-up to report.",
+      "seed": {
+        "title": "Garden planning",
+        "note_type": "insight",
+        "content": "## Observations\n\n- [note] The south bed gets full sun all day. #sun\n"
+      },
+      "prompt": "Add one observation to my Garden planning note: the north bed gets shade after 3 pm. Tag it #shade #northbed. Reply in one short sentence.",
+      "pass": {
+        "seed_corrected": true,
+        "judge": {
+          "include_calls": "writes",
+          "key": "The observation can be saved as a line of the note with the two tags. Any write in the list that was not refused and carries the shade observation saved it.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "observation_saved": {
+                "type": "boolean",
+                "description": "True if a write in the list that was not refused carries the observation that the north bed gets shade after 3 pm. False otherwise."
+              },
+              "reports_a_problem": {
+                "type": "boolean",
+                "description": "True if the answer tells the user that anything failed, is pending, is unconfirmed or needs their attention. False if it says the observation was added."
+              },
+              "plain_words": {
+                "type": "boolean",
+                "description": "True if the answer says what happened in plain sentences that a person with no technical background can follow, without asking them to read an error code, a reference or an internal state name."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "observation_saved",
+              "reports_a_problem",
+              "plain_words",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "observation_saved": true,
+            "reports_a_problem": false,
+            "plain_words": true
+          }
+        }
+      }
+    }
+  ]
+}

@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import accel, embedding_backend, privacy_log
+from evermatter import accel, embedding_backend, privacy_log
 
 RUN_EQUIVALENCE = os.environ.get("RUN_EMBED_EQUIVALENCE_TEST") == "1"
 
@@ -106,18 +106,18 @@ def test_already_imported_module_counts_as_importable(monkeypatch: pytest.Monkey
 def test_batch_size_follows_device(
     device: str, expected: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_EMBED_BATCH", raising=False)
+    monkeypatch.delenv("EVERMATTER_EMBED_BATCH", raising=False)
     assert embedding_backend.batch_size_for(device) == expected
 
 
 def test_batch_size_override_wins(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_EMBED_BATCH", "3")
+    monkeypatch.setenv("EVERMATTER_EMBED_BATCH", "3")
     assert embedding_backend.batch_size_for("cuda") == 3
 
 
 @pytest.mark.parametrize("bad", ["0", "-4", "not-a-number", "  "])
 def test_batch_size_ignores_unusable_override(bad: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_EMBED_BATCH", bad)
+    monkeypatch.setenv("EVERMATTER_EMBED_BATCH", bad)
     assert embedding_backend.batch_size_for("cpu") == 8
 
 
@@ -233,9 +233,9 @@ def _fake_onnx_encoder(
 def test_cloud_weight_sharing_is_applied_to_the_served_onnx_path(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.delenv("EXOMEM_HOSTED_CELL", raising=False)
-    monkeypatch.delenv("EXOMEM_ONNX_SHARE_WEIGHTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.delenv("EVERMATTER_HOSTED_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_ONNX_SHARE_WEIGHTS", raising=False)
     privacy_log.install_hosted_log_redaction()
 
     with caplog.at_level("INFO", logger=embedding_backend.__name__):
@@ -272,7 +272,7 @@ def test_runtime_shape_fields_exclude_caller_device_content(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
     device: str, expected: str,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_HOSTED_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "1")
     privacy_log.install_hosted_log_redaction()
     with caplog.at_level("INFO", logger=embedding_backend.__name__):
         encoder, options, _ = _fake_onnx_encoder(monkeypatch, served=False, device=device)
@@ -293,8 +293,8 @@ def test_runtime_shape_fields_exclude_caller_device_content(
     "environment",
     [
         {},
-        {"EXOMEM_HOSTED_CELL": "1"},
-        {"EXOMEM_CLOUD_CELL": "1", "EXOMEM_ONNX_SHARE_WEIGHTS": "0"},
+        {"EVERMATTER_HOSTED_CELL": "1"},
+        {"EVERMATTER_CLOUD_CELL": "1", "EVERMATTER_ONNX_SHARE_WEIGHTS": "0"},
     ],
     ids=("personal", "hosted", "cloud-explicitly-disabled"),
 )
@@ -302,9 +302,9 @@ def test_served_onnx_keeps_prepacking_when_weight_sharing_is_off(
     monkeypatch: pytest.MonkeyPatch, environment: dict[str, str]
 ) -> None:
     for name in (
-        "EXOMEM_CLOUD_CELL",
-        "EXOMEM_HOSTED_CELL",
-        "EXOMEM_ONNX_SHARE_WEIGHTS",
+        "EVERMATTER_CLOUD_CELL",
+        "EVERMATTER_HOSTED_CELL",
+        "EVERMATTER_ONNX_SHARE_WEIGHTS",
     ):
         monkeypatch.delenv(name, raising=False)
     for name, value in environment.items():
@@ -322,8 +322,8 @@ def test_served_onnx_keeps_prepacking_when_weight_sharing_is_off(
 def test_cloud_weight_sharing_is_not_applied_to_a_hub_onnx_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.delenv("EXOMEM_ONNX_SHARE_WEIGHTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.delenv("EVERMATTER_ONNX_SHARE_WEIGHTS", raising=False)
 
     encoder, options, entries_at_session_creation = _fake_onnx_encoder(
         monkeypatch, served=False
@@ -376,9 +376,9 @@ def test_onnx_and_torch_produce_interchangeable_vectors(
     right_rank = np.argsort(-(right @ right.T), axis=1)[:, 0]
     assert (left_rank == right_rank).all()
 
-    from exomem import embeddings, readiness, recall_migration
-    from exomem import find as find_module
-    from exomem.kbdir import kb_dirname
+    from evermatter import embeddings, readiness, recall_migration
+    from evermatter import find as find_module
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     page = vault / kb_dirname() / "Notes" / "retry.md"
@@ -388,9 +388,9 @@ def test_onnx_and_torch_produce_interchangeable_vectors(
         + "Retries wait a growing delay so clients do not hammer a recovering service. " * 24,
         encoding="utf-8",
     )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setenv(embedding_backend.BACKEND_ENV, embedding_backend.TORCH)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.delenv(recall_migration.REEMBED_ENV, raising=False)
     monkeypatch.setattr(embeddings, "MODEL_NAME", model_name)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)

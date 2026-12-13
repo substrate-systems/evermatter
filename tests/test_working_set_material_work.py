@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import context_roles, lexstore, working_set
-from exomem.working_set_resolve import analyze_turn
+from evermatter import context_roles, lexstore, working_set
+from evermatter.working_set_resolve import analyze_turn
 
 SMALL = 40
 LARGE = 4 * SMALL

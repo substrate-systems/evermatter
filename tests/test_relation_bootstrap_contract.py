@@ -7,8 +7,8 @@ import pytest
 import yaml
 from test_bootstrap_compact_budget import COMPACT_BYTE_CEILING
 
-from exomem import commands, relation_registry
-from exomem.governance.principal import library_scope
+from evermatter import commands, relation_registry
+from evermatter.governance.principal import library_scope
 
 
 def _write_registry(vault: Path, count: int) -> None:
@@ -157,7 +157,7 @@ def test_compact_bootstrap_does_not_inline_unbounded_extension_definitions(
 
 
 def test_generic_scaffold_and_workflow_skills_teach_relation_governance() -> None:
-    root = Path("src/exomem/_scaffold/_Schema")
+    root = Path("src/evermatter/_scaffold/_Schema")
     paths = [
         root / "SKILL.md",
         *sorted((root / "references").glob("*.md")),

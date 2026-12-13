@@ -16,13 +16,13 @@ import pytest
 from test_collection_store_writer import store as store
 from test_governance_egress import write_rule, write_scope
 
-from exomem import adopt, vault
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, typed_storage
-from exomem.collection_store.preview import preview_store
-from exomem.governance.egress import LEVEL_FULL, LEVEL_NONE
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.record_memory import record_memory
+from evermatter import adopt, vault
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, typed_storage
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.egress import LEVEL_FULL, LEVEL_NONE
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.record_memory import record_memory
 
 CID = "5d2a9e14-8c3b-4f7a-a1e6-3b9c0d4e7f28"
 OWNER = owner_principal(surface="mcp")
@@ -72,7 +72,7 @@ def agent(store, handle=None, who=OWNER, **request):
 
 
 def run_batches(store, count=None, handle=None):
-    from exomem.collection_store import importer
+    from evermatter.collection_store import importer
 
     with preview_store(store.root, handle or store.handle):
         importer.run_jobs(store.root, **({} if count is None else {"max_batches": count}))
@@ -118,7 +118,7 @@ def test_an_adopted_export_imports_from_its_source_page_even_after_a_note_cites_
 def test_a_back_reference_and_a_restart_between_batches_do_not_pause_the_job(store, monkeypatch):
     """A job bound to the page's own bytes lost its source when a note cited the page mid-import: a restarted host
     proves the bound digest afresh, and a policy with scopes releases a page by the digest of its current bytes."""
-    from exomem.collection_store import importer
+    from evermatter.collection_store import importer
 
     monkeypatch.setattr(importer, "MAX_BATCH_ROWS", 1)
     write_scope(store.root, paths="Sources/**")
@@ -138,7 +138,7 @@ def test_a_back_reference_and_a_restart_between_batches_do_not_pause_the_job(sto
 
 def test_an_edited_original_pauses_the_job_before_it_writes_the_edit(store, monkeypatch):
     """A job that read the page's fence without checking it against the bound digest would import an edit."""
-    from exomem.collection_store import importer
+    from evermatter.collection_store import importer
 
     monkeypatch.setattr(importer, "MAX_BATCH_ROWS", 1)
     create_fixtures(store)
@@ -163,7 +163,7 @@ def test_a_login_that_may_read_the_page_runs_the_job_and_loses_it_when_the_page_
     so the same login is refused while the page is not shared with it, and the job pauses between two batches."""
     from test_collection_store_importer import _granted_import_client
 
-    from exomem.collection_store import importer
+    from evermatter.collection_store import importer
 
     monkeypatch.setattr(importer, "MAX_BATCH_ROWS", 1)
     create_fixtures(store)

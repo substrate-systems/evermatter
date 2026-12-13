@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src" / "exomem"
+SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src" / "evermatter"
 
 
 def _captures_text(call: ast.Call) -> bool:
@@ -94,7 +94,7 @@ def test_the_guard_recognises_an_unpinned_call() -> None:
 @pytest.mark.parametrize(
     "relative",
     [
-        "_hooks/exomem_continuation_checkpoint.py",
+        "_hooks/evermatter_continuation_checkpoint.py",
         "deploy_provenance.py",
         "extract.py",
         "package_skills.py",

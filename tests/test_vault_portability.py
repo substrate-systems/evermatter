@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import __version__, reserved_paths, state_migration, state_paths
-from exomem import vault_portability as portability
+from evermatter import __version__, reserved_paths, state_migration, state_paths
+from evermatter import vault_portability as portability
 
 CREATED_AT = "2026-07-12T12:00:00+00:00"
 
@@ -77,7 +77,7 @@ def test_restore_preserves_file_that_conflicts_with_collection_directory(tmp_pat
     """A damaged collection declaration must not prevent restoration of canonical user bytes."""
     from test_collection_store_writer import manifest_path, manifest_text
 
-    from exomem.init import init_vault
+    from evermatter.init import init_vault
 
     vault = tmp_path / "source"
     init_vault(vault)
@@ -219,7 +219,7 @@ def test_portability_consumes_security_registry_and_never_defines_it(
 def test_graph_commit_receipt_classification_uses_configured_kb_dirname(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Brain")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Brain")
 
     assert (
         portability.classify_artifact(

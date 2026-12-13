@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     deferred_index,
     embeddings,
     epistemic_graph,
@@ -40,7 +40,7 @@ UNTOUCHED = "Knowledge Base/Notes/untouched.md"
 def stale_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A live catalogue, and a watcher batch whose page is rewritten mid-dispatch."""
     freshness.clear()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path))
     page = tmp_path / PAGE
     untouched = tmp_path / UNTOUCHED
     page.parent.mkdir(parents=True)
@@ -111,7 +111,7 @@ def test_a_stale_watcher_batch_replays_its_paths_and_names_its_cause(
     store, page = stale_batch
     rebuilds: list[bool] = []
     monkeypatch.setattr(store, "rebuild_atomic", lambda: rebuilds.append(True) or True)
-    caplog.set_level(logging.INFO, logger="exomem.lexstore")
+    caplog.set_level(logging.INFO, logger="evermatter.lexstore")
 
     _run_stale_batch(tmp_path, page)
 
@@ -144,7 +144,7 @@ def whole_kb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     dispatch: each test says which concurrent write lands in it.
     """
     freshness.clear()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path))
     files = [tmp_path / rel for rel in (*NOTES, LOG, INDEX)]
     for path in files:
         path.parent.mkdir(parents=True, exist_ok=True)

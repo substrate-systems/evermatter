@@ -46,7 +46,7 @@ Headings inside fenced code blocks are ignored by the parser.
 
 ## Block types
 
-The shipped kinds are the entries of `src/exomem/vocabulary/packs/core/kinds.yaml`.
+The shipped kinds are the entries of `src/evermatter/vocabulary/packs/core/kinds.yaml`.
 Each entry has its labels, its heading aliases and the traits that state what code
 does with it. A vault adds kinds, and labels in any language, in
 `_Schema/semantic-language-registry.yaml`. To list every kind in a vault, run

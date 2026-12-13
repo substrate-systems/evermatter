@@ -10,7 +10,7 @@ import logging
 
 import pytest
 
-from exomem import access_log, metrics
+from evermatter import access_log, metrics
 
 
 @pytest.fixture(autouse=True)
@@ -149,7 +149,7 @@ def test_non_http_scope_passes_through_untouched() -> None:
 def test_disabled_via_env_skips_logging_and_header_injection(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_ACCESS_LOG", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_ACCESS_LOG", "1")
     caplog.set_level(logging.INFO, logger="exomem.access")
     scope = _scope()
     seen_scopes, _sent = _run(scope)
@@ -166,8 +166,8 @@ def test_bumps_http_requests_total_by_status() -> None:
 
     snap = metrics.snapshot()
     counters = {(c["name"], tuple(sorted(c["labels"].items()))): c["value"] for c in snap["counters"]}
-    assert counters[("exomem_http_requests_total", (("status", "200"),))] == 2
-    assert counters[("exomem_http_requests_total", (("status", "500"),))] == 1
+    assert counters[("evermatter_http_requests_total", (("status", "200"),))] == 2
+    assert counters[("evermatter_http_requests_total", (("status", "500"),))] == 1
 
 
 def test_request_host_lands_in_content_normalised(caplog: pytest.LogCaptureFixture) -> None:

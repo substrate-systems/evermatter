@@ -15,7 +15,7 @@ from membench.outcome.incidents import __main__ as incidents
 from membench.outcome.incidents import openai_actor
 from membench.outcome.isolation import REPO_ROOT, fresh_vault
 
-from exomem import memory_refs
+from evermatter import memory_refs
 
 # Each test that seeds starts the product in a fresh interpreter, which takes a while on a busy machine.
 pytestmark = pytest.mark.timeout(240)
@@ -117,7 +117,7 @@ def arm_without_capture(tmp_path):
     manifest field and its one reader on the seeding path copied minus `capture_method`: the harness meets a
     real product that lacks the feature, and not a stub of its own seeding.
     """
-    package = tmp_path / "arm" / "src" / "exomem"
+    package = tmp_path / "arm" / "src" / "evermatter"
     package.mkdir(parents=True)
     without = {
         "structured_collections.py": (
@@ -126,11 +126,11 @@ def arm_without_capture(tmp_path):
         ),
         "due_state.py": ("                capture_method=manifest.capture_method,\n",),
     }
-    for entry in (REPO_ROOT / "src" / "exomem").iterdir():
+    for entry in (REPO_ROOT / "src" / "evermatter").iterdir():
         if entry.name not in (*without, "__pycache__"):
             (package / entry.name).symlink_to(entry)
     for name, lines in without.items():
-        text = (REPO_ROOT / "src" / "exomem" / name).read_text(encoding="utf-8")
+        text = (REPO_ROOT / "src" / "evermatter" / name).read_text(encoding="utf-8")
         for line in lines:
             assert line in text, f"{name} no longer carries {line.strip()!r}"
             text = text.replace(line, "")

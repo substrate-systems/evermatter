@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy.dialects.sqlite import dialect
 from test_collection_store_writer import store as store
 
-from exomem.collection_store import (
+from evermatter.collection_store import (
     connection,
     derived_rows,
     native_layout,
@@ -19,14 +19,14 @@ from exomem.collection_store import (
     native_operands,
     native_rows,
 )
-from exomem.collection_store.native_layout import Codec
-from exomem.collection_store.native_metadata import FieldMetadata
-from exomem.collection_store.native_operands import FileRole, scalar_operand
-from exomem.collection_store.native_projections import NativeProjectionPlan
-from exomem.collection_store.query_indexes import build_projection_plan, folded_index
-from exomem.collection_store.typed_storage import TypedStorageError, canonical_json
-from exomem.query_engine.indexes import IndexDeclarationError, IndexKey, IndexSpec
-from exomem.structured_collections import FieldSpec
+from evermatter.collection_store.native_layout import Codec
+from evermatter.collection_store.native_metadata import FieldMetadata
+from evermatter.collection_store.native_operands import FileRole, scalar_operand
+from evermatter.collection_store.native_projections import NativeProjectionPlan
+from evermatter.collection_store.query_indexes import build_projection_plan, folded_index
+from evermatter.collection_store.typed_storage import TypedStorageError, canonical_json
+from evermatter.query_engine.indexes import IndexDeclarationError, IndexKey, IndexSpec
+from evermatter.structured_collections import FieldSpec
 
 CID = "00000000-0000-4000-8000-000000000001"
 MICROSECOND = dt.timedelta(microseconds=1)
@@ -46,7 +46,7 @@ def test_native_bulk_temporal_and_enum_indexes_survive_failed_payload_metadata_r
     from test_collection_store_writer import manifest_path, manifest_text
     from test_records_bulk_upsert import EVIDENCE, _evidence
 
-    from exomem.collection_store import index_migrations, typed_storage
+    from evermatter.collection_store import index_migrations, typed_storage
 
     text = summary_text(manifest_text()).replace("    count: {type: integer}\n", (
         "    when: {type: datetime, sortable: true}\n"
@@ -84,7 +84,7 @@ def test_native_bulk_temporal_and_enum_indexes_survive_failed_payload_metadata_r
 
 def test_operand_scope_keeps_connections_roles_and_layout_namespaces_separate(tmp_path):
     """Colliding format IDs in another file, generation, collection or ordinal retain their own values."""
-    from exomem.collection_store.native_operands import operand_snapshot, register_native_operands
+    from evermatter.collection_store.native_operands import operand_snapshot, register_native_operands
 
     with closing(sqlite3.connect(tmp_path / "main.sqlite")) as conn, closing(
             sqlite3.connect(tmp_path / "other.sqlite")) as other:
@@ -126,7 +126,7 @@ def test_operand_scope_keeps_connections_roles_and_layout_namespaces_separate(tm
 
 def test_operand_scope_resets_after_failure_and_keeps_each_access_budget(tmp_path):
     """A warm format cannot authorize a smaller read or survive rollback under a reused format ID."""
-    from exomem.collection_store.native_operands import operand_snapshot, register_native_operands
+    from evermatter.collection_store.native_operands import operand_snapshot, register_native_operands
 
     with closing(sqlite3.connect(tmp_path / "metadata.sqlite")) as conn:
         native_metadata.install(conn, canonical=False)
@@ -411,7 +411,7 @@ def test_dense_selected_budget_counts_unicode_escapes_and_full_temporal_spelling
         with pytest.raises(TypedStorageError, match="budget"):
             decode(row)
         # A compact frame must not use the larger caller budget to amplify a corrupt recorded extent.
-        from exomem.collection_store import native_temporal
+        from evermatter.collection_store import native_temporal
 
         conn.execute("BEGIN")
         metadata = FieldMetadata(conn, CID, 7, current.fields.index("when"))

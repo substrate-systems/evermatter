@@ -44,8 +44,9 @@ Cloud restore SHALL validate the replica's integrity, supported schema, chain, m
 - **THEN** validation migrates only its private checking copy and leaves the archived replica unchanged
 
 #### Scenario: Restoration does not reset a coordinator fence
-- **WHEN** a generation-2 or later marker meets a fresh coordinator
-- **THEN** the existing fence refusal remains and restoration changes no source marker to manufacture admission
+- **WHEN** an incoming Cloud vault holds a generation-2 or later collection marker
+- **THEN** restoration refuses with `IMPORT_STORE_MARKER_GENERATION` before any destination rename
+- **AND** it changes no source marker to manufacture admission
 
 #### Scenario: An older ancestry witness predates a later collection
 - **GIVEN** an older replica has a valid historical pending-create target and lacks a later acknowledged collection
@@ -56,6 +57,18 @@ Cloud restore SHALL validate the replica's integrity, supported schema, chain, m
 #### Scenario: A canonical replacement carries an obsolete target
 - **WHEN** the replacement snapshot's pending-create target differs from the current authority marker
 - **THEN** preparation refuses before replacing the previous replica
+
+### Requirement: Cloud restore releases a carried store claim only on a matching proof
+Restoration SHALL release an incoming store-mode vault's claim only on a drained-export proof for that claim that matches staging page for page. Otherwise it SHALL refuse with `IMPORT_STORE_CLAIM_UNPROVEN` before any destination rename. The Job's result SHALL carry the code alone; only a local caller receives the differing paths. The release SHALL republish the restored replica with the claim released and SHALL change no collection marker. The receipt SHALL still describe the archive's bytes.
+
+#### Scenario: A carried store claim without a matching proof
+- **WHEN** an incoming vault carries a store claim and its proof is absent, names another claim, or lists a page whose bytes differ from staging
+- **THEN** restoration refuses with `IMPORT_STORE_CLAIM_UNPROVEN` before any destination rename
+- **AND** the Cloud Job's result names no vault path
+
+#### Scenario: A carried store claim with a matching proof
+- **WHEN** an incoming vault's proof matches staging page for page
+- **THEN** restoration releases the claim, republishes the restored replica and changes no collection marker
 
 ### Requirement: Readable collection exports use portable ZIP bundles
 

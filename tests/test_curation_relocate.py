@@ -18,13 +18,12 @@ from pathlib import Path
 
 import pytest
 import yaml
-from _test_diagnostics import cancel_cpython311_timed_dump
 from granted_writer import grant_writer
 
-from exomem import commands, curation, memory_refs, page_fields, relocate, writer_lease
-from exomem.cli_ops import OpError
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.vault import find_body_wikilinks, parse_frontmatter
+from evermatter import commands, curation, memory_refs, page_fields, relocate, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault import find_body_wikilinks, parse_frontmatter
 
 RESEARCH = "Knowledge Base/Notes/Research"
 INSIGHTS = "Knowledge Base/Notes/Insights"
@@ -178,7 +177,7 @@ def _links_everywhere(vault: Path) -> set[str]:
 @pytest.fixture
 def short_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     """A request budget that covers a few steps of a call, not the whole run."""
-    monkeypatch.setenv("EXOMEM_MCP_REQUEST_BUDGET_SECONDS", "10")
+    monkeypatch.setenv("EVERMATTER_MCP_REQUEST_BUDGET_SECONDS", "10")
 
 
 # The 81-step run and its undo commit one file move or Source edit per step.
@@ -193,7 +192,6 @@ def test_one_relocation_and_one_approval_move_forty_pages_their_sources_and_thei
     that name moved pages, leaves a link to an old path, needs more than one approval, or fails to
     undo byte for byte.
     """
-    cancel_cpython311_timed_dump()
     built = _relocation_vault(vault)
     pages: list[str] = built["pages"]  # type: ignore[assignment]
     sources: list[str] = built["sources"]  # type: ignore[assignment]
@@ -723,7 +721,7 @@ def test_an_unconfirmed_call_says_the_same_call_goes_on_only_where_something_is_
     present because each carries its own request id. A `relocate` caller whose ceiling cannot be
     read keeps nothing, so it is not promised that the same call goes on, and a failure to read it
     never replaces the pending outcome. A call that continues nothing keeps the identity advice."""
-    from exomem import command_surface
+    from evermatter import command_surface
 
     def unconfirmed(*_arguments: object, **_keywords: object) -> None:
         raise OpError(

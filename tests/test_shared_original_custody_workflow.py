@@ -17,7 +17,7 @@ from test_pooled_move_trash import _filing
 from test_shared_originals import _pooled_capture
 from test_vault_portability import _context
 
-from exomem import (
+from evermatter import (
     artifact_recovery,
     commands,
     delete_file,
@@ -31,14 +31,14 @@ from exomem import (
     state_migration,
     vault_portability,
 )
-from exomem.governance import egress, raw_protection
-from exomem.governance.principal import (
+from evermatter.governance import egress, raw_protection
+from evermatter.governance.principal import (
     RequestPrincipal,
     library_scope,
     owner_principal,
     request_scope,
 )
-from exomem.writer_lease import invoke_command
+from evermatter.writer_lease import invoke_command
 
 PAYROLL = b"item,value\nreserve,4.2\nreview,thursday\n"
 LEDGER = b"entry,amount\nrent,1200\nfuel,85\n"  # a second object, which the census counts once for two filings

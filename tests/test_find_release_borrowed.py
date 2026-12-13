@@ -16,11 +16,11 @@ import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 
-from exomem import commands
-from exomem import find as find_module
-from exomem.find_types import LENT_FRAME, Hit
-from exomem.governance import egress, membership, policy
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter import commands
+from evermatter import find as find_module
+from evermatter.find_types import LENT_FRAME, Hit
+from evermatter.governance import egress, membership, policy
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 NOTES = "Knowledge Base/Notes/Browse"
 CLIP = f"{NOTES}/Clip-Two.mp4"
@@ -122,8 +122,13 @@ def test_a_search_hit_on_the_video_carries_nothing_from_its_withheld_frame(vault
 
     assert FRAME_TEXT not in json.dumps(hits)
     assert FRAME_MEDIA not in json.dumps(hits)
-    # The video stays where it ranked; only what came from the frame is gone.
-    assert VIDEO_PAGE in [hit["path"] for hit in hits]
+    if store:
+        # A store-mode find ranks from the pages it names, so it answers as if the withheld frame were deleted:
+        # only the frame's text matched, and the video ranks on nothing.
+        assert VIDEO_PAGE not in [hit["path"] for hit in hits]
+    else:
+        # The video stays where it ranked; only what came from the frame is gone.
+        assert VIDEO_PAGE in [hit["path"] for hit in hits]
 
 
 @STORE_MODES
@@ -199,7 +204,12 @@ def test_a_withheld_child_page_lends_nothing_whatever_media_file_it_names(vault,
 
     assert child not in [hit["path"] for hit in hits]
     assert FRAME_TEXT not in json.dumps(hits)
-    assert VIDEO_PAGE in [hit["path"] for hit in hits]
+    if store and find_args["query"]:
+        # A store-mode search ranks from the pages it names, so it answers as if the withheld child were deleted:
+        # only the child's text matched the query, and the video ranks on nothing.
+        assert VIDEO_PAGE not in [hit["path"] for hit in hits]
+    else:
+        assert VIDEO_PAGE in [hit["path"] for hit in hits]
 
 
 @STORE_MODES

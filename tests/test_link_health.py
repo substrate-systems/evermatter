@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import doctor, epistemic_graph, link_health, relation_census
-from exomem.__main__ import main
-from exomem.governance.principal import library_scope
+from evermatter import doctor, epistemic_graph, link_health, relation_census
+from evermatter.__main__ import main
+from evermatter.governance.principal import library_scope
 
 NOTES = "Knowledge Base/Notes"
 PEOPLE = "Knowledge Base/Entities/People"
@@ -242,7 +242,7 @@ def test_a_name_mention_is_no_link_spelling_and_names_no_withheld_page(tmp_path:
 def test_cli_prints_the_links_section(
     linked_vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
 
     assert main(["relations", "census", "--vault", str(linked_vault)]) == 0
     text = capsys.readouterr().out

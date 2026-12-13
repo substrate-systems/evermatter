@@ -1,0 +1,618 @@
+{
+  "image": {
+    "model": "sentence-transformers/clip-ViT-B-32",
+    "precision": "fp32",
+    "graph_file": "model.onnx",
+    "preprocessor_file": "preprocessor_config.json",
+    "input_name": "pixel_values",
+    "output_name": "image_embeds",
+    "dimensions": 512,
+    "image_space": "openai/clip-vit-base-patch32",
+    "metadata_files": [
+      "preprocessor_config.json",
+      "config.json",
+      "LICENSES.txt"
+    ],
+    "source": {
+      "license_sources": [
+        "https://raw.githubusercontent.com/openai/CLIP/b1c4b6be5871f1b94359ba55901627f29ecc9ae9/LICENSE"
+      ]
+    },
+    "recipe": {
+      "version": 1,
+      "script": "scripts/build-media-artifacts.py",
+      "pipeline": "vision tower plus visual projection exported at opset 17 from the pinned safetensors; external data with1024byte threshold; consumer preprocessing and L2 normalization"
+    },
+    "artifact": {
+      "revision": "327ab6726d33c0e22f920c83f2ff9e4bd38ca37f",
+      "source": [],
+      "quantization": "fp32",
+      "file_format": "onnx-external-data",
+      "digest": "40ced2760dd2d02b06ba11b5b72646efd8320269ab23b7433a53777c191d45b0",
+      "asset_digest": "06472c253f7849304a8e8838a74b5d40e71dc341d18c544cdf8067818c95e9a3",
+      "files": [
+        "model.onnx",
+        "model.onnx.data",
+        "preprocessor_config.json",
+        "config.json",
+        "source.json",
+        "LICENSES.txt"
+      ]
+    },
+    "source_files": {
+      "model.safetensors": "99d28a652e6ec46629ab7047a0ac82c69b1fe11e0ce672c43af65d3a9a3fc05d",
+      "config.json": "f77ab2f54a03090c5dcac397670c254c39cd7a311611cafb5a79de3b07cd13ff",
+      "preprocessor_config.json": "910e70b3956ac9879ebc90b22fb3bc8a75b6a0677814500101a4c072bd7857bd",
+      "LICENSES.txt": "4f89241cdfff298df93a6775d6b351e10de37e3bdecb4267ececaaf3c876a587"
+    }
+  },
+  "image-query": {
+    "model": "sentence-transformers/clip-ViT-B-32-multilingual-v1",
+    "precision": "fp32",
+    "graph_file": "model.onnx",
+    "tokenizer_file": "tokenizer.json",
+    "tokenizer_config_file": "tokenizer_config.json",
+    "max_tokens": 128,
+    "output_name": "sentence_embedding",
+    "dimensions": 512,
+    "image_space": "openai/clip-vit-base-patch32",
+    "metadata_files": [
+      "tokenizer.json",
+      "tokenizer_config.json",
+      "sentence_bert_config.json",
+      "LICENSES.txt"
+    ],
+    "source": {
+      "license_sources": [
+        "https://www.apache.org/licenses/LICENSE-2.0.txt"
+      ]
+    },
+    "recipe": {
+      "version": 1,
+      "script": "scripts/build-media-artifacts.py",
+      "pipeline": "published transformer, masked mean, original linear projection; consumer L2 normalization"
+    },
+    "artifact": {
+      "revision": "58edf8cada9e398793dca955574a48cbb7f18be2",
+      "source": [],
+      "quantization": "fp32",
+      "file_format": "onnx-external-data",
+      "digest": "2dc32efeb03dc161b8daebec96a9df297f92b3177b1f8856bdaef61ef037a8cc",
+      "asset_digest": "ab7392d7b818fcee6790925c90a6d15aa73a5d518cb01459e101663444f4e5d1",
+      "files": [
+        "model.onnx",
+        "model.onnx.data",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "sentence_bert_config.json",
+        "source.json",
+        "LICENSES.txt"
+      ]
+    },
+    "source_files": {
+      "onnx/model.onnx": "ca09969eb6e0f36fb1622654d1b47ac2025f576794f48b249a50b78d4b70373f",
+      "2_Dense/model.safetensors": "d12568dc7300970a4d3dbb49068ad16cd89b99840b74b026f8e48071e9414f74",
+      "2_Dense/config.json": "48f4dfaf605a6c2869cd200970e54911c6c15053781d2bdcf3e81e89e77662ed",
+      "1_Pooling/config.json": "a37f83ada23e7887be6b88f4998927dbeac0038af301553c7cd5461413bf1a56",
+      "sentence_bert_config.json": "70f4448f31320443fe3557cacea5abf2dcc4915dda8c80646bec9f3bb0aa5a1f",
+      "tokenizer.json": "5b4e1a8171c81dfd666ae40265b9530c6e0b3d53923fe8ac493dcc84229adf81",
+      "config.json": "edc12f518bfc445dedfe8a7c58374ea659525e0b6e67814686bd6cd57f90f8b3",
+      "modules.json": "f83ea5d68ac85ec15f650b350f0dc37b03d63abd60442f518e14c06f479beee6",
+      "tokenizer_config.json": "8f66d0ad85be46afc77e0bbf48312cff326ddb9e7290926df96a8228d69a814e",
+      "LICENSES.txt": "3929a14bb34028be48f2a34994178d34e30a27bdd567acfae744c85b72500d50"
+    },
+    "external_files": {
+      "model.onnx": "49f84ba764e4977a271b604d716a9a40491630c317cce0c345276be4c7aa4174",
+      "weights.data": "a1795e99f200f5e80a8b0aa103fafde3814a25e1de6f1a52dec4018b644a9ca8"
+    }
+  },
+  "speech": {
+    "model": "onnx-community/whisper-large-v3-turbo",
+    "precision": "int8",
+    "sample_rate": 16000,
+    "chunk_seconds": 30,
+    "vad_min_samples": 576,
+    "decoding": {
+      "revision": 2,
+      "source": "openai/whisper v20250625 transcribe.py seek and ApplyTimestampRules, decoding.py defaults",
+      "max_new_tokens": 224,
+      "temperatures": [
+        0.0,
+        0.2,
+        0.4,
+        0.6,
+        0.8,
+        1.0
+      ],
+      "compression_ratio_threshold": 2.4,
+      "logprob_threshold": -1.0
+    },
+    "faster_whisper": {
+      "revision": "fw-policy-2",
+      "source": "faster-whisper 1.2.x; WhisperModel.transcribe on CPU and BatchedInferencePipeline.transcribe on CUDA; the library's default VadOptions, so language is detected on speech and a quiet opening does not decide it; options (sequential) and batched.options are tuned separately on purpose, because the two pipelines accept different options and a CUDA run that runs out of memory before its first segment falls back to options",
+      "options": {
+        "vad_filter": true,
+        "condition_on_previous_text": false,
+        "hallucination_silence_threshold": null,
+        "beam_size": 5,
+        "language_detection_segments": 3,
+        "language_detection_threshold": 0.5
+      },
+      "batched": {
+        "batch_size": 16,
+        "options": {
+          "vad_filter": true,
+          "without_timestamps": false,
+          "beam_size": 5,
+          "language_detection_segments": 3,
+          "language_detection_threshold": 0.5
+        }
+      }
+    },
+    "tracks": {
+      "revision": "tracks-policy-2",
+      "source": "iXML specification v2.x (TRACK_LIST: INTERLEAVE_INDEX is a track's place in the file, CHANNEL_INDEX the recorder input), EBU Tech 3285 (BWF bext TimeReference), SMPTE 12M timecode; the margin and hop are this deployment's choice. No family declares a microphone: a track list names a stereo mix the way it names microphones.",
+      "dominance_margin_db": 6.0,
+      "energy_hop_seconds": 0.05,
+      "families": [
+        {
+          "key": "ixml-track-list",
+          "kind": "ixml",
+          "track": "TRACK_LIST/TRACK",
+          "channel": "INTERLEAVE_INDEX",
+          "name": "NAME",
+          "declares_microphone": false,
+          "single_voice": false
+        },
+        {
+          "key": "stream-title",
+          "kind": "stream_tag",
+          "tag": "title",
+          "declares_microphone": false,
+          "single_voice": false
+        }
+      ],
+      "start_sources": [
+        {"key": "bwf-time-reference", "kind": "bext_time_reference"},
+        {"key": "container-timecode", "kind": "timecode_tag", "tag": "timecode"}
+      ]
+    },
+    "metadata_files": [
+      "config.json",
+      "vocab.json",
+      "added_tokens.json",
+      "generation_config.json",
+      "preprocessor_config.json",
+      "LICENSES.txt"
+    ],
+    "graphs": [
+      "onnx/encoder_model_int8.onnx",
+      "onnx/decoder_model_merged_int8.onnx"
+    ],
+    "source": {
+      "vad": {
+        "repository": "istupakov/silero-vad-onnx",
+        "revision": "b3e3ee3cce4c11ceb63b1a0b229d916069c1ddf6",
+        "license": "MIT",
+        "files": {
+          "silero_vad_16k_op15.onnx": "7ed98ddbad84ccac4cd0aeb3099049280713df825c610a8ed34543318f1b2c49",
+          "config.json": "1094039d370c82889582ba739a3d1caac5754c8b3a17a66a534200c9f72086e2"
+        },
+        "graph_file": "silero_vad_16k_op15.onnx"
+      },
+      "license_sources": [
+        "https://raw.githubusercontent.com/openai/whisper/v20250625/LICENSE",
+        "https://huggingface.co/istupakov/silero-vad-onnx/resolve/b3e3ee3cce4c11ceb63b1a0b229d916069c1ddf6/LICENSE.txt"
+      ]
+    },
+    "recipe": {
+      "version": 4,
+      "script": "scripts/build-media-artifacts.py",
+      "pipeline": "external data with 1024-byte threshold; upstream int8 encoder weights unchanged; the decoder is the upstream fp32 graph under the int8 file name onnx-asr loads, with its constants folded at ONNX Runtime basic level into file-backed initializers, so every decoder step computes in float and a KV-cache step gives the logits a full recompute gives; fp32 Silero VAD",
+      "graph_sources": {"onnx/decoder_model_merged_int8.onnx": "onnx/decoder_model_merged.onnx"},
+      "offline_optimized": ["onnx/decoder_model_merged_int8.onnx"]
+    },
+    "artifact": {
+      "revision": "360ebcde2559d60bb474678be3c1de9ef347d01a",
+      "source": [],
+      "quantization": "int8",
+      "file_format": "onnx-external-data",
+      "digest": "482d697136032624160fabbd2c1b6d2438bc46e79cb52a6d7e4d0c86d154b5c0",
+      "asset_digest": "98e5c00486728adafe3377d17ed93c026cd9c50bf391a8ae0355bf98b9a8363d",
+      "files": [
+        "onnx/encoder_model_int8.onnx",
+        "onnx/encoder_model_int8.data",
+        "onnx/decoder_model_merged_int8.onnx",
+        "onnx/decoder_model_merged_int8.data",
+        "config.json",
+        "vocab.json",
+        "added_tokens.json",
+        "generation_config.json",
+        "preprocessor_config.json",
+        "vad/silero_vad.onnx",
+        "vad/silero_vad.data",
+        "vad/config.json",
+        "source.json",
+        "LICENSES.txt"
+      ]
+    },
+    "source_files": {
+      "onnx/encoder_model_int8.onnx": "e44c0d5cfcc6ad283011602a738fa28dfa1ad7f7540c9503205479072a9cc1ef",
+      "onnx/decoder_model_merged.onnx": "7f4f078c567a125f91f1fa907a340c82acb74bbb870f6c69068902dbd0984060",
+      "config.json": "35cd83669f75bc2867f3b3a4461850392d5e308cd6ea951c3700539883c28df1",
+      "generation_config.json": "16f95291d2f47c944d3c2b19390bba7965666555c1ea2a0bdc850d1fab45612f",
+      "vocab.json": "e2aa043ef015641d363d8288e7c241c85e36a5c761fb303598e0710233344387",
+      "added_tokens.json": "3c51f66c4c21f9e126970078f11ae77a78c74aee8df606ee9daba86e467108e0",
+      "preprocessor_config.json": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+      "LICENSES.txt": "2c8c9bc758a833b08655ca6521828a23c86d360a8ac36d14508141a0c9a21561"
+    },
+    "external_files": {
+      "onnx/decoder_model_merged.onnx": "7f4f078c567a125f91f1fa907a340c82acb74bbb870f6c69068902dbd0984060",
+      "onnx/encoder_model_int8.data": "27723bcf27c9c56197fde4e8495bd1ce09ed0ae95fb6c9a4695471a9101c2965",
+      "onnx/encoder_model_int8.onnx": "d0878abfe4a5e338eb62f5bc79d306bdcb6dae2de9f404cc32a5bc913fb7ec39"
+    }
+  },
+  "face-detect": {
+    "model": "opencv/face_detection_yunet",
+    "precision": "fp32",
+    "graph_file": "model.onnx",
+    "input_name": "input",
+    "outputs": {
+      "cls": [
+        "cls_8",
+        "cls_16",
+        "cls_32"
+      ],
+      "obj": [
+        "obj_8",
+        "obj_16",
+        "obj_32"
+      ],
+      "bbox": [
+        "bbox_8",
+        "bbox_16",
+        "bbox_32"
+      ],
+      "kps": [
+        "kps_8",
+        "kps_16",
+        "kps_32"
+      ]
+    },
+    "strides": [
+      8,
+      16,
+      32
+    ],
+    "input_divisor": 32,
+    "working_long_side": 640,
+    "shapes": {
+      "input": [
+        1,
+        3,
+        "height",
+        "width"
+      ],
+      "cls_8": [
+        1,
+        "anchors",
+        1
+      ],
+      "cls_16": [
+        1,
+        "anchors",
+        1
+      ],
+      "cls_32": [
+        1,
+        "anchors",
+        1
+      ],
+      "obj_8": [
+        1,
+        "anchors",
+        1
+      ],
+      "obj_16": [
+        1,
+        "anchors",
+        1
+      ],
+      "obj_32": [
+        1,
+        "anchors",
+        1
+      ],
+      "bbox_8": [
+        1,
+        "anchors",
+        4
+      ],
+      "bbox_16": [
+        1,
+        "anchors",
+        4
+      ],
+      "bbox_32": [
+        1,
+        "anchors",
+        4
+      ],
+      "kps_8": [
+        1,
+        "anchors",
+        10
+      ],
+      "kps_16": [
+        1,
+        "anchors",
+        10
+      ],
+      "kps_32": [
+        1,
+        "anchors",
+        10
+      ]
+    },
+    "calibration": {
+      "score_threshold": {
+        "value": 0.9,
+        "source": "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/demo.py"
+      },
+      "nms_threshold": {
+        "value": 0.3,
+        "source": "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/demo.py"
+      },
+      "decode": {
+        "source": "https://github.com/opencv/opencv/blob/4.10.0/modules/objdetect/src/face_detect.cpp"
+      }
+    },
+    "metadata_files": [],
+    "source": {
+      "graph_file": "face_detection_yunet_2023mar.onnx",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_sources": [
+        "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/LICENSE",
+        "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/README.md"
+      ]
+    },
+    "recipe": {
+      "version": 1,
+      "script": "scripts/build-media-artifacts.py",
+      "pipeline": "upstream fp32 weights unchanged; initializers removed from the graph inputs; input height and width and output anchor counts made symbolic and the fixed intermediate shapes dropped; external data with 1024-byte threshold; numpy decode and NMS compared with OpenCV FaceDetectorYN on fixture images",
+      "symbolic_dimensions": {
+        "input": {
+          "2": "height",
+          "3": "width"
+        },
+        "cls_8": {
+          "1": "anchors"
+        },
+        "cls_16": {
+          "1": "anchors"
+        },
+        "cls_32": {
+          "1": "anchors"
+        },
+        "obj_8": {
+          "1": "anchors"
+        },
+        "obj_16": {
+          "1": "anchors"
+        },
+        "obj_32": {
+          "1": "anchors"
+        },
+        "bbox_8": {
+          "1": "anchors"
+        },
+        "bbox_16": {
+          "1": "anchors"
+        },
+        "bbox_32": {
+          "1": "anchors"
+        },
+        "kps_8": {
+          "1": "anchors"
+        },
+        "kps_16": {
+          "1": "anchors"
+        },
+        "kps_32": {
+          "1": "anchors"
+        }
+      },
+      "comparison_limits": {
+        "box": 0.01,
+        "landmark": 0.01,
+        "score": 0.0001
+      }
+    },
+    "artifact": {
+      "revision": "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310",
+      "source": [],
+      "quantization": "fp32",
+      "file_format": "onnx-external-data",
+      "digest": "6a855dab08ccf0ba7578fdde65c5042fe4a42d1f6e9c434f8491c2924071f20a",
+      "asset_digest": "5082e7378e30d766f21c586d7ea1742a33b89e5ae0b2d3446e6b2e36729d5174",
+      "files": [
+        "model.onnx",
+        "model.onnx.data",
+        "source.json",
+        "LICENSES.txt"
+      ]
+    },
+    "source_files": {
+      "face_detection_yunet_2023mar.onnx": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+      "LICENSE": "c83b8120c50ccbd4c4f96edf53141bdd566ebb8f8e9227e415326aa1b1aba958"
+    }
+  },
+  "face-embed": {
+    "model": "opencv/face_recognition_sface",
+    "precision": "fp32",
+    "graph_file": "model.onnx",
+    "input_name": "data",
+    "output_name": "fc1",
+    "dimensions": 128,
+    "crop_size": 112,
+    "shapes": {
+      "data": [
+        1,
+        3,
+        112,
+        112
+      ],
+      "fc1": [
+        1,
+        128
+      ]
+    },
+    "calibration": {
+      "same_identity_cosine": {
+        "value": 0.363,
+        "source": "https://huggingface.co/opencv/face_recognition_sface/resolve/3d7082438a6e4551e840c9b2bb60b71e8da4b524/sface.py"
+      },
+      "alignment_template": {
+        "value": [
+          [
+            38.2946,
+            51.6963
+          ],
+          [
+            73.5318,
+            51.5014
+          ],
+          [
+            56.0252,
+            71.7366
+          ],
+          [
+            41.5493,
+            92.3655
+          ],
+          [
+            70.7299,
+            92.2041
+          ]
+        ],
+        "source": "https://github.com/opencv/opencv/blob/4.10.0/modules/objdetect/src/face_recognize.cpp"
+      }
+    },
+    "metadata_files": [],
+    "source": {
+      "graph_file": "face_recognition_sface_2021dec.onnx",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE",
+      "license_sources": [
+        "https://huggingface.co/opencv/face_recognition_sface/resolve/3d7082438a6e4551e840c9b2bb60b71e8da4b524/LICENSE",
+        "https://huggingface.co/opencv/face_recognition_sface/resolve/3d7082438a6e4551e840c9b2bb60b71e8da4b524/README.md"
+      ]
+    },
+    "recipe": {
+      "version": 1,
+      "script": "scripts/build-media-artifacts.py",
+      "pipeline": "upstream fp32 weights unchanged, stored as raw bytes; initializers removed from the graph inputs; external data with 1024-byte threshold; numpy alignment and bilinear warp compared with OpenCV FaceRecognizerSF on fixture images",
+      "comparison_limits": {
+        "crop_mean": 0.01,
+        "cosine_gap": 0.0001
+      }
+    },
+    "artifact": {
+      "revision": "3d7082438a6e4551e840c9b2bb60b71e8da4b524",
+      "source": [],
+      "quantization": "fp32",
+      "file_format": "onnx-external-data",
+      "digest": "542650b4bf302a6e27e18e2c2f5aa91fbdaf6c60006469fc2e325929f4cd2917",
+      "asset_digest": "8378c6f85bd399ef418bb57b8839781b588903374fd2616c3d5f4c31e12dd893",
+      "files": [
+        "model.onnx",
+        "model.onnx.data",
+        "source.json",
+        "LICENSES.txt"
+      ]
+    },
+    "source_files": {
+      "face_recognition_sface_2021dec.onnx": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+      "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    }
+  },
+  "ocr-second-reader": {
+    "model": "PaddlePaddle/cyrillic_PP-OCRv5_mobile_rec_onnx",
+    "precision": "fp32",
+    "rapidocr": {
+      "version": "3.10.0",
+      "detector": {
+        "file": "PP-OCRv6_det_small.onnx",
+        "sha256": "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f"
+      }
+    },
+    "recognisers": {
+      "japanese": {
+        "script": "Jpan",
+        "model": {
+          "origin": "rapidocr",
+          "file": "PP-OCRv6_rec_small.onnx",
+          "sha256": "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884"
+        },
+        "rapidocr": {"lang_type": "japan", "ocr_version": "PP-OCRv6", "model_type": "small"},
+        "threshold": 0.5,
+        "guard": {"min_letters": 1, "min_score": 0.5},
+        "replaceable_scripts": ["Latn"]
+      },
+      "cyrillic": {
+        "script": "Cyrl",
+        "model": {
+          "origin": "artifact",
+          "file": "cyrillic.onnx",
+          "sha256": "5371ee1ddaa7983cc62d0818d99e982b6804638c85e4f960d59a574094e172e5"
+        },
+        "characters": {
+          "file": "cyrillic_dict.txt",
+          "sha256": "db40aa52ceb112055be80c694afdf655d5d2c4f7873704524cc16a447ca913ba"
+        },
+        "rapidocr": {"lang_type": "cyrillic", "ocr_version": "PP-OCRv5", "model_type": "mobile"},
+        "threshold": 0.8,
+        "guard": {"min_letters": 1, "min_score": 0.5},
+        "replaceable_scripts": []
+      }
+    },
+    "decision": {"region_floor": 0.5, "kana_share": 0.23, "side_limit": 2000},
+    "timeout_seconds": 46,
+    "start_timeout_seconds": 30,
+    "threads": 2,
+    "source": {
+      "license": "Apache-2.0",
+      "license_file": "LICENSE",
+      "license_sources": [
+        "https://huggingface.co/PaddlePaddle/cyrillic_PP-OCRv5_mobile_rec_onnx/resolve/2cef88145434beb8afa9dd82d77d799eb1ad7b29/README.md",
+        "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/a8474288ad53c0f439c272b786c5fa6240f0cf27/LICENSE"
+      ]
+    },
+    "recipe": {
+      "version": 1,
+      "script": "scripts/build-media-artifacts.py",
+      "script_sha256": "b38b0b69902a12b88d500d43445fa32f94302e9b6098db4cec7f0b9d3e925cee",
+      "pipeline": "the upstream ONNX export is copied unchanged as cyrillic.onnx; its character list is the character_dict of inference.yml, one character per line"
+    },
+    "artifact": {
+      "revision": "2cef88145434beb8afa9dd82d77d799eb1ad7b29",
+      "source": [],
+      "quantization": "fp32",
+      "file_format": "onnx",
+      "digest": "63cd630d14203cdbbcac62ee4e888ca640ae8df210d364e2069fea7d89805cdf",
+      "asset_digest": "a64faff9613e261aa3d53d4c975e593519e8b074dd88c003900b2947133187d9",
+      "files": [
+        "cyrillic.onnx",
+        "cyrillic_dict.txt",
+        "source.json",
+        "LICENSES.txt"
+      ]
+    },
+    "source_files": {
+      "inference.onnx": "5371ee1ddaa7983cc62d0818d99e982b6804638c85e4f960d59a574094e172e5",
+      "inference.yml": "5c76cc91fa98410178a09f498db10050d0ec1634a660053d3005ab7be581f501",
+      "LICENSE": "3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e"
+    }
+  }
+}

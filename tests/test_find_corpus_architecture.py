@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import find, find_corpus
+from evermatter import find, find_corpus
 
 
 def test_find_reexports_corpus_cache_and_helpers() -> None:

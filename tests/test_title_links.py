@@ -14,9 +14,9 @@ from pathlib import Path
 import pytest
 from fastmcp import Client
 
-from exomem import call_ledger, capabilities, commands, edit, find, freshness, writer_lease
-from exomem import server as server_module
-from exomem.vault import (
+from evermatter import call_ledger, capabilities, commands, edit, find, freshness, writer_lease
+from evermatter import server as server_module
+from evermatter.vault import (
     TitleLinkView,
     WikilinkResolver,
     normalize_body_wikilinks,
@@ -341,10 +341,10 @@ def test_a_caller_that_never_saw_the_shown_form_edits_the_stored_bytes(vault: Pa
 @pytest.fixture
 def build(vault, monkeypatch, tmp_path):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     call_ledger.reset_chain_cache()
     yield lambda: server_module.build_server(require_auth=False)
     writer_lease.reset_managers_for_tests()
@@ -388,7 +388,7 @@ def _stored(vault: Path, title: str) -> str:
 
 def test_an_agent_reads_a_title_link_and_edits_the_span_it_copied(build, vault, monkeypatch) -> None:
     # The `slug` style makes the stored path differ from the title, which is what the link display bridges.
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
 
     async def scenario(client):
         await _call(client, "create_note", {
@@ -431,7 +431,7 @@ def test_an_agent_reads_a_title_link_and_edits_the_span_it_copied(build, vault, 
 
 
 def test_an_observation_written_with_a_title_link_stores_the_path_form(build, vault, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
 
     async def scenario(client):
         for title in ("Backoff ceiling", "Jitter policy"):

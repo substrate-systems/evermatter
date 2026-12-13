@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import find as find_module
-from exomem import server
+from evermatter import find as find_module
+from evermatter import server
 
 TARGET_REL = "Knowledge Base/Notes/Insights/link-target.md"
 SOURCE_REL = "Knowledge Base/Notes/Insights/link-source.md"
@@ -54,7 +54,7 @@ def _seed(vault: Path) -> None:
 
 def _client(vault, monkeypatch: pytest.MonkeyPatch, **env: str) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    for leaky in ("EXOMEM_REST_API_KEY", "EXOMEM_UPLOAD_TOKEN"):
+    for leaky in ("EVERMATTER_REST_API_KEY", "EVERMATTER_UPLOAD_TOKEN"):
         monkeypatch.delenv(leaky, raising=False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -64,7 +64,7 @@ def _client(vault, monkeypatch: pytest.MonkeyPatch, **env: str) -> TestClient:
 
 def test_outbound_links_populated(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed(vault)
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/read_memory",
         json={"path": SOURCE_REL, "links": True},
@@ -76,8 +76,8 @@ def test_outbound_links_populated(vault, monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_inbound_links_populated(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     _seed(vault)
     freshness.seed(vault, "vault", [
@@ -85,7 +85,7 @@ def test_inbound_links_populated(vault, monkeypatch: pytest.MonkeyPatch) -> None
         for path in vault_module.walk_vault_md(vault)
     ])
     vault_module.find_inbound_wikilinks(vault, TARGET_REL)
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/read_memory",
         json={"path": TARGET_REL, "links": True},
@@ -98,7 +98,7 @@ def test_inbound_links_populated(vault, monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_links_absent_when_flag_off(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed(vault)
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/read_memory",
         json={"path": SOURCE_REL},  # links defaults False
@@ -110,7 +110,7 @@ def test_links_absent_when_flag_off(vault, monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_cold_links_release_the_page_without_building(vault, monkeypatch) -> None:
     """Optional cold links must not withhold a page behind a vault-wide build."""
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     _seed(vault)
     vault_module.clear_inbound_index()
@@ -119,7 +119,7 @@ def test_cold_links_release_the_page_without_building(vault, monkeypatch) -> Non
         raise AssertionError("a direct read started a whole-vault inbound build")
 
     monkeypatch.setattr(vault_module, "_build_inbound_index", forbid_build)
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     response = client.post(
         "/api/read_memory",
         json={"path": SOURCE_REL, "links": True},

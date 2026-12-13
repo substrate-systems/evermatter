@@ -25,9 +25,9 @@ from pathlib import Path
 import pytest
 from record_fixtures import LEDGER_COLLECTION_PATH, LEDGER_MANIFEST_TEXT, ledger_item
 
-from exomem import records
-from exomem import structured_collections as collections
-from exomem.collection_store import tokens
+from evermatter import records
+from evermatter import structured_collections as collections
+from evermatter.collection_store import tokens
 
 COLLECTION_ID = "5e9d1e2f-8f0a-4b6c-9d21-6f0f4a2b7c31"
 ITEM_KEY = "3f0c3c9e-1c1f-5a8e-9b7e-0f6a1c2d3e4f"

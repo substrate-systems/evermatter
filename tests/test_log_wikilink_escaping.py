@@ -11,8 +11,8 @@ from __future__ import annotations
 import datetime as dt
 from pathlib import Path
 
-from exomem import edit as edit_module
-from exomem import vault
+from evermatter import edit as edit_module
+from evermatter import vault
 
 
 def test_escapes_bare_wikilink() -> None:

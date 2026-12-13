@@ -6,12 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import page_ids
+from evermatter import page_ids
 
 
 def _terminal_module():
     try:
-        from exomem import mutation_terminal
+        from evermatter import mutation_terminal
     except ImportError:
         pytest.fail("mutation terminal module is missing")
     return mutation_terminal
@@ -19,7 +19,7 @@ def _terminal_module():
 
 @pytest.fixture
 def fresh_due_advice_session():
-    from exomem import due_state
+    from evermatter import due_state
 
     due_state.reset_emission_state()
     yield
@@ -132,7 +132,7 @@ def test_fast_ack_legacy_projection_preserves_raw_leaf() -> None:
 
 
 def test_exact_retry_replays_original_fast_ack_terminal_byte_for_byte(tmp_path) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     calls = 0
     terminal, raw = _fast_ack_terminal()
@@ -1203,7 +1203,7 @@ def test_adopt_write_results_have_explicit_compact_paths(raw, expected) -> None:
 def test_one_committed_identity_projects_compact_full_and_legacy_without_rerun(
     tmp_path,
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     calls = 0
     raw = {
@@ -1269,7 +1269,7 @@ def test_internal_replay_key_is_separate_from_public_terminal_identity(
     public_key,
     expected_key,
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     def leaf(vault):  # noqa: ANN001, ARG001
         writer_lease.mark_active_mutation_committed()
@@ -1301,8 +1301,8 @@ def test_structured_errors_use_only_the_public_idempotency_key(
     tmp_path,
     public_key,
 ) -> None:
-    from exomem import writer_lease
-    from exomem.cli_ops import OpError, error_dict
+    from evermatter import writer_lease
+    from evermatter.cli_ops import OpError, error_dict
 
     command = SimpleNamespace(
         name="remember",
@@ -1333,7 +1333,7 @@ def test_structured_errors_use_only_the_public_idempotency_key(
 def test_acknowledgement_loss_replays_the_persisted_original_terminal(
     tmp_path,
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     calls = 0
     interrupt = True
@@ -1382,7 +1382,7 @@ def test_acknowledgement_loss_replays_the_persisted_original_terminal(
 
 
 def test_acknowledgement_loss_replays_bound_vocabulary_resolution(tmp_path) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     calls = 0
     interrupt = True
@@ -1441,7 +1441,7 @@ def test_acknowledgement_loss_replays_bound_vocabulary_resolution(tmp_path) -> N
 
 
 def test_result_without_active_commit_marker_keeps_its_existing_shape(tmp_path) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     raw = {"validate_only": True, "mutated": False, "semantic": {"preview": True}}
 
@@ -1463,7 +1463,7 @@ def test_result_without_active_commit_marker_keeps_its_existing_shape(tmp_path) 
 
 
 def test_preupgrade_completed_receipt_replays_raw_without_leaf_execution(tmp_path) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     raw = {"path": "Knowledge Base/pre-upgrade.md", "semantic": {"legacy": True}}
     command = SimpleNamespace(
@@ -1497,8 +1497,8 @@ def test_preupgrade_completed_receipt_replays_raw_without_leaf_execution(tmp_pat
 
 
 def test_mutation_response_detail_is_declared_once_for_every_shared_surface() -> None:
-    from exomem import cli_ops, command_surface
-    from exomem.commands import product_commands_for
+    from evermatter import cli_ops, command_surface
+    from evermatter.commands import product_commands_for
 
     command = next(item for item in product_commands_for("mcp") if item.name == "remember")
     [parameter] = [item for item in command.params if item.name == "response_detail"]
@@ -1557,7 +1557,7 @@ def test_compact_relation_findings_keep_actions_without_forwarding_arbitrary_pay
 
 
 def test_compact_source_read_routes_are_bounded_and_report_truncation() -> None:
-    from exomem import source_coverage
+    from evermatter import source_coverage
 
     paths = [f"Knowledge Base/Sources/Articles/source-{index}.md" for index in range(20)]
     module, terminal = _committed_terminal_with_leaf({

@@ -17,12 +17,12 @@ from test_context_catalogue import INSIGHTS, KB, _built, _page, _write
 from test_governance_egress import _external
 from test_working_set_withheld_twins import _withhold
 
-from exomem import commands, project_keys
-from exomem import context_catalogue as cc
-from exomem import context_views as cv
-from exomem.governance import egress
-from exomem.governance.principal import library_scope, request_scope
-from exomem.vocabulary import registry
+from evermatter import commands, project_keys
+from evermatter import context_catalogue as cc
+from evermatter import context_views as cv
+from evermatter.governance import egress
+from evermatter.governance.principal import library_scope, request_scope
+from evermatter.vocabulary import registry
 
 AREA = f"{KB}/Areas/Harbour"
 RESEARCH = f"{KB}/Notes/Research"

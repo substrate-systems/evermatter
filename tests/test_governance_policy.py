@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import reserved_paths
-from exomem.governance import egress, policy, receipts, store
-from exomem.governance.principal import RequestPrincipal, owner_principal
+from evermatter import reserved_paths
+from evermatter.governance import egress, policy, receipts, store
+from evermatter.governance.principal import RequestPrincipal, owner_principal
 
 
 @pytest.fixture(autouse=True)
@@ -574,7 +574,7 @@ def _external() -> RequestPrincipal:
 
 
 def _propose(vault: Path, *, ceiling: int = 1) -> dict:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     return op_govern_memory(
         vault,
@@ -595,7 +595,7 @@ def _pending_first_policy_commit(vault: Path) -> None:
     target document and dies before activation, so the sidecar journal stays
     `pending` and every later `policy.load` takes the guarded fallback.
     """
-    from exomem.governance.tool import GovernanceCrash, op_govern_memory
+    from evermatter.governance.tool import GovernanceCrash, op_govern_memory
 
     proposal = _propose(vault)
     with pytest.raises(GovernanceCrash):
@@ -918,7 +918,7 @@ def test_a_sync_conflict_copy_refuses_policy_AUTHORING_not_reading(vault: Path) 
     Reads must NOT be refused: flooring a warm vault to L0 because a sync tool
     dropped a sibling file would be worse than the defect it prevents.
     """
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     _write(vault, "scopes", "client", _SCOPE_A)
     baseline = policy.load(vault)
@@ -963,7 +963,7 @@ def test_the_authoring_gate_creates_no_state_when_it_refuses(vault: Path) -> Non
     policy directory, receipt or marker. The conflict probe therefore reads the
     directory listing rather than going through `load()`, which opens the
     governance sidecar via the guard probe."""
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     _write(vault, "scopes", "client", _SCOPE_A)
     conflict = (

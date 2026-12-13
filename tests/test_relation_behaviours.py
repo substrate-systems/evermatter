@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import relation_registry
-from exomem.vocabulary import registry as vocabulary_registry
+from evermatter import relation_registry
+from evermatter.vocabulary import registry as vocabulary_registry
 
 OVERLAY = """\
 schema_version: 1
@@ -150,7 +150,7 @@ def test_a_reader_that_holds_a_label_or_a_stored_set_refuses_a_misspelt_behaviou
         relation_registry.has_behaviour(stored, "settle")
 
 
-def test_the_pack_binds_seven_frontmatter_fields_and_each_bound_relation_accepts_the_origin() -> (
+def test_the_pack_binds_eight_frontmatter_fields_and_each_bound_relation_accepts_the_origin() -> (
     None
 ):
     core = relation_registry.core_registry()
@@ -163,6 +163,7 @@ def test_the_pack_binds_seven_frontmatter_fields_and_each_bound_relation_accepts
         "supersedes": ("supersedes", "forward"),
         "superseded_by": ("supersedes", "reverse"),
         "related": ("links_to", "forward"),
+        "transcripts": ("transcript_of", "reverse"),
     }
     assert core.frontmatter_relation("superseded_by") == ("supersedes", "reverse")
     assert core.frontmatter_relation("title") is None

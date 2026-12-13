@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TypeVar
 
-from exomem import context_refs
+from evermatter import context_refs
 from membench.ids import SENTINEL_RE
 
 _T = TypeVar("_T")

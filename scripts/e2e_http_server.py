@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Run the installed Evermatter HTTP app without OAuth for transport E2E.
 
-REST remains bearer-authenticated through EXOMEM_REST_API_KEY. OAuth itself is
+REST remains bearer-authenticated through EVERMATTER_REST_API_KEY. OAuth itself is
 covered separately; this runner isolates MCP initialization and app lifespan
 from external GitHub authorization.
 """
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import argparse
 
-from exomem import server
+from evermatter import server
 
 
 def main() -> None:

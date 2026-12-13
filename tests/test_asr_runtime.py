@@ -8,7 +8,7 @@ import types
 
 import pytest
 
-from exomem import asr_runtime, resource_status
+from evermatter import asr_runtime, resource_status
 
 
 def _probe(*, cuda: bool = True, cuda_types: set[str] | None = None, cpu_types: set[str] | None = None, capability: tuple[int, int] = (12, 0)):
@@ -22,27 +22,27 @@ def _probe(*, cuda: bool = True, cuda_types: set[str] | None = None, cpu_types: 
 
 
 def test_normal_uses_admitted_cuda_float16_without_torch(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
     selected = asr_runtime.select_asr_runtime(probe=_probe())
     assert (selected.device, selected.compute_type) == ("cuda", "float16")
 
 
 def test_quiet_is_cpu_even_when_cuda_is_admitted(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     selected = asr_runtime.select_asr_runtime(probe=_probe())
     assert (selected.device, selected.compute_type) == ("cpu", "int8")
 
 
 def test_service_profile_uses_cpu_despite_stored_performance_and_admitted_cuda(monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     selected = asr_runtime.select_asr_runtime(probe=_probe())
     assert (selected.device, selected.compute_type) == ("cpu", "int8")
 
 
 def test_explicit_cuda_never_falls_back_when_probe_declines(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_ASR_DEVICE", "cuda")
+    monkeypatch.setenv("EVERMATTER_ASR_DEVICE", "cuda")
     with pytest.raises(asr_runtime.ASRRuntimeRefusal, match="no CUDA device"):
         asr_runtime.select_asr_runtime(probe=_probe(cuda=False))
 
@@ -73,7 +73,7 @@ def test_a_card_too_small_for_asr_is_refused_instead_of_waited_for(
     monkeypatch: pytest.MonkeyPatch, cuda_device_present: None
 ) -> None:
     monkeypatch.setattr(resource_status, "find_nvidia_smi", lambda: "nvidia-smi")
-    monkeypatch.setenv("EXOMEM_ASR_DEVICE", "cuda")
+    monkeypatch.setenv("EVERMATTER_ASR_DEVICE", "cuda")
     _nvidia_smi_reports(monkeypatch, free_mib=900, total_mib=1024)
 
     with pytest.raises(asr_runtime.ASRRuntimeRefusal, match="1024 MiB of memory in total"):
@@ -84,7 +84,7 @@ def test_probe_that_cannot_run_nvidia_smi_is_a_refusal_not_a_busy_gpu(
     monkeypatch: pytest.MonkeyPatch, cuda_device_present: None
 ) -> None:
     monkeypatch.setattr(resource_status, "find_nvidia_smi", lambda: None)
-    monkeypatch.setenv("EXOMEM_ASR_DEVICE", "cuda")
+    monkeypatch.setenv("EVERMATTER_ASR_DEVICE", "cuda")
 
     probe = asr_runtime.probe_asr_runtime()
 
@@ -113,7 +113,7 @@ def test_probe_finds_nvidia_smi_at_the_wsl_location_when_path_lacks_it(
 
 
 def test_auto_concrete_override_can_fallback_only_when_cpu_supports_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_ASR_COMPUTE_TYPE", "float32")
+    monkeypatch.setenv("EVERMATTER_ASR_COMPUTE_TYPE", "float32")
     selected = asr_runtime.select_asr_runtime(
         probe=_probe(cuda=False, cpu_types={"int8", "float32"})
     )
@@ -122,14 +122,14 @@ def test_auto_concrete_override_can_fallback_only_when_cpu_supports_it(monkeypat
 
 @pytest.mark.parametrize("override", ["auto", "banana"])
 def test_non_concrete_override_is_refused(monkeypatch: pytest.MonkeyPatch, override: str) -> None:
-    monkeypatch.setenv("EXOMEM_ASR_COMPUTE_TYPE", override)
+    monkeypatch.setenv("EVERMATTER_ASR_COMPUTE_TYPE", override)
     with pytest.raises(asr_runtime.ASRRuntimeRefusal):
         asr_runtime.select_asr_runtime(probe=_probe())
 
 
 def test_blackwell_rejects_ct2_int8_false_positive(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_ASR_DEVICE", "cuda")
-    monkeypatch.setenv("EXOMEM_ASR_COMPUTE_TYPE", "int8_float16")
+    monkeypatch.setenv("EVERMATTER_ASR_DEVICE", "cuda")
+    monkeypatch.setenv("EVERMATTER_ASR_COMPUTE_TYPE", "int8_float16")
     with pytest.raises(asr_runtime.ASRRuntimeRefusal, match="sm_12"):
         asr_runtime.select_asr_runtime(probe=_probe())
 
@@ -138,8 +138,8 @@ def test_blackwell_rejects_ct2_int8_false_positive(monkeypatch: pytest.MonkeyPat
 def test_blackwell_rejects_every_int8_family_type(
     monkeypatch: pytest.MonkeyPatch, compute_type: str
 ) -> None:
-    monkeypatch.setenv("EXOMEM_ASR_DEVICE", "cuda")
-    monkeypatch.setenv("EXOMEM_ASR_COMPUTE_TYPE", compute_type)
+    monkeypatch.setenv("EVERMATTER_ASR_DEVICE", "cuda")
+    monkeypatch.setenv("EVERMATTER_ASR_COMPUTE_TYPE", compute_type)
     with pytest.raises(asr_runtime.ASRRuntimeRefusal, match="sm_12"):
         asr_runtime.select_asr_runtime(
             probe=_probe(cuda_types={"float16", compute_type})
@@ -149,8 +149,8 @@ def test_blackwell_rejects_every_int8_family_type(
 def test_explicit_cuda_allows_supported_non_default_concrete_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_ASR_DEVICE", "cuda")
-    monkeypatch.setenv("EXOMEM_ASR_COMPUTE_TYPE", "float32")
+    monkeypatch.setenv("EVERMATTER_ASR_DEVICE", "cuda")
+    monkeypatch.setenv("EVERMATTER_ASR_COMPUTE_TYPE", "float32")
     selected = asr_runtime.select_asr_runtime(
         probe=_probe(cuda_types={"float32"}, capability=(8, 6))
     )

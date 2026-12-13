@@ -65,7 +65,7 @@ def test_direct_namespace_is_the_actual_guest_container_tag_digest():
 
 
 def test_direct_readiness_uses_current_case_doctor_and_cannot_be_promoted_by_old_probe(monkeypatch, tmp_path):
-    from exomem import doctor
+    from evermatter import doctor
     from lme.providers.exomem_direct import ExomemDirectProvider
     from lme.runner import _readiness_with_probe_evidence
     from protocol.models import ProbeResult

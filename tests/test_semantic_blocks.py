@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import claims, context_pack, semantic_blocks
-from exomem import find as find_module
-from exomem.find import Hit
+from evermatter import claims, context_pack, semantic_blocks
+from evermatter import find as find_module
+from evermatter.find import Hit
 
 
 def _label(name: str) -> str:

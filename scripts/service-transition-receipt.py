@@ -310,7 +310,7 @@ def _process_starts(pids: Collection[int]) -> dict[int, int]:
     if not pids:
         return {}
     # Read the checkout's parser even if the installed launcher predates it.
-    helper = Path(__file__).resolve().parents[1] / "src" / "exomem" / "managed_stop.py"
+    helper = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "managed_stop.py"
     try:
         process_start = runpy.run_path(str(helper))["process_start"]
     except (OSError, ImportError):
@@ -489,7 +489,7 @@ def _run(args: argparse.Namespace) -> None:
     if args.action == "post-stop-phase":
         raise SystemExit(0 if args.phase in _POST_STOP_PHASES else 1)
     if args.action == "launcher-path":
-        module = Path(__file__).resolve().parents[1] / "src" / "exomem" / "managed_runtime.py"
+        module = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "managed_runtime.py"
         print(_resolved(args.runtime, "managed runtime") / runpy.run_path(str(module))["LAUNCHER_REFRESH_RECEIPT"])
         return
     expected = _identity(args)

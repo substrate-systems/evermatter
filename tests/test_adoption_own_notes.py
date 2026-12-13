@@ -18,7 +18,7 @@ from test_adoption_collection import (
     tiny_budget,  # noqa: F401 - the fixture
 )
 
-from exomem import (
+from evermatter import (
     adopt,
     adoption_plan,
     adoption_run,
@@ -28,7 +28,7 @@ from exomem import (
     request_budget,
     semantic_writes,
 )
-from exomem import audit as audit_module
+from evermatter import audit as audit_module
 
 JOURNAL_RULE = {"path": "Coll/Journal", "adopt_as": "note", "note_type": "insight"}
 TRIP = (
@@ -690,9 +690,9 @@ def test_own_note_adoption_uses_the_project_home_in_its_frozen_plan(tmp_path: Pa
 def test_notes_of_one_title_are_planned_and_made_as_a_numbered_family_in_the_vault_style(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, style: str | None, names: list[str]
 ) -> None:
-    monkeypatch.delenv("EXOMEM_FILENAME_STYLE", raising=False)
+    monkeypatch.delenv("EVERMATTER_FILENAME_STYLE", raising=False)
     if style is not None:
-        monkeypatch.setenv("EXOMEM_FILENAME_STYLE", style)
+        monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", style)
     files = {f"Coll/Journal/{name}.md": f"# Entry\n\nText {name}.\n" for name in ("a", "b", "c")}
     vault = _vault(tmp_path, files)
     run_id, planned = _import(vault, path="Coll", include=[JOURNAL_RULE])

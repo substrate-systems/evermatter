@@ -4,19 +4,19 @@ from __future__ import annotations
 
 import pytest
 
-from exomem import commands, memory_settings, prominence_preferences, public_surface, writer_lease
-from exomem.cli_ops import OpError
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter import commands, memory_settings, prominence_preferences, public_surface, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 
 @pytest.fixture
 def vault(tmp_path, monkeypatch):
-    from exomem.init import init_vault
+    from evermatter.init import init_vault
 
     vault = tmp_path / "cell"
     init_vault(vault)
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "machine.json"))
-    for key in ("EXOMEM_PROMINENCE", "EXOMEM_SURFACE", "EXOMEM_HOSTED_CELL"):
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "machine.json"))
+    for key in ("EVERMATTER_PROMINENCE", "EVERMATTER_SURFACE", "EVERMATTER_HOSTED_CELL"):
         monkeypatch.delenv(key, raising=False)
     return vault
 
@@ -72,7 +72,7 @@ def test_a_bare_call_shows_the_settings_and_the_state(principal, vault):
     names = [item["name"] for item in show["settings"]]
     assert names == [
         "involvement", "notices", "saving_without_asking",
-        "link_suggestions", "structure_suggestions",
+        "link_suggestions", "structure_suggestions", "time_zone",
     ]
     involvement = _setting(show, "involvement")
     assert involvement["value"] in memory_settings.INVOLVEMENT_MEANING
@@ -102,7 +102,7 @@ def test_an_involvement_change_applies_and_replies_with_the_show(principal, vaul
 
 
 def test_a_notice_change_records_the_intentional_reason_and_the_why(principal, vault):
-    import exomem.review_state as review_state
+    import evermatter.review_state as review_state
 
     with request_scope(principal):
         reply = _invoke(vault, change={"notices": {"activation-naming": "quiet"}}, why="too noisy")
@@ -143,15 +143,15 @@ def test_a_coding_client_is_told_what_the_nudge_hooks_read_and_a_chat_client_is_
 ):
     with request_scope(principal):
         coding = _invoke(vault, change={"involvement": "light"})
-    assert coding["hook_cadence"]["saved_preference_reaches_hooks"] is False
-    monkeypatch.setenv("EXOMEM_SURFACE", "claude-ai")
+    assert "saved level" in coding["hook_cadence"]["reads"]
+    monkeypatch.setenv("EVERMATTER_SURFACE", "claude-ai")
     with request_scope(principal):
         conversation = _invoke(vault, change={"involvement": "off"})
     assert "hook_cadence" not in conversation
 
 
 def test_a_stale_change_is_refused_with_the_current_values_and_a_retry(principal, vault, monkeypatch):
-    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-a")
+    monkeypatch.setattr("evermatter.command_surface.mcp_session_id", lambda: "session-a")
     with request_scope(principal):
         _invoke(vault)  # the show this session's guard records
         stored = prominence_preferences.inspect(vault)["revision"]
@@ -171,7 +171,7 @@ def test_a_stale_change_is_refused_with_the_current_values_and_a_retry(principal
 
 def test_a_show_after_a_change_inside_the_retry_window_runs_live(principal, vault, monkeypatch):
     """Show, change, show in one second: the second show reports the new value."""
-    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-r")
+    monkeypatch.setattr("evermatter.command_surface.mcp_session_id", lambda: "session-r")
     with request_scope(principal):
         _invoke(vault)
         _invoke(vault, change={"involvement": "light"})
@@ -181,7 +181,7 @@ def test_a_show_after_a_change_inside_the_retry_window_runs_live(principal, vaul
 
 def test_two_identical_shows_both_run_the_leaf(principal, vault, monkeypatch):
     """A show is a read: no implicit retry scope, so nothing replays the first reply."""
-    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-s")
+    monkeypatch.setattr("evermatter.command_surface.mcp_session_id", lambda: "session-s")
     fingerprints = []
     real = memory_settings._fingerprint
 
@@ -198,7 +198,7 @@ def test_two_identical_shows_both_run_the_leaf(principal, vault, monkeypatch):
 
 def test_an_identical_change_inside_the_retry_window_applies_once(principal, vault, monkeypatch):
     """A change stays a write: its identical retry replays the stored terminal."""
-    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-t")
+    monkeypatch.setattr("evermatter.command_surface.mcp_session_id", lambda: "session-t")
     writes = []
     real = prominence_preferences.set_preference
 
@@ -215,7 +215,7 @@ def test_an_identical_change_inside_the_retry_window_applies_once(principal, vau
 
 
 def test_a_change_without_an_earlier_show_applies_and_reports_what_it_replaced(principal, vault, monkeypatch):
-    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-b")
+    monkeypatch.setattr("evermatter.command_surface.mcp_session_id", lambda: "session-b")
     with request_scope(principal):
         prominence_preferences.set_preference(vault, "off", prominence_preferences.inspect(vault)["revision"])
         reply = _invoke(vault, change={"involvement": "light"})
@@ -224,7 +224,7 @@ def test_a_change_without_an_earlier_show_applies_and_reports_what_it_replaced(p
 
 
 def test_a_reset_returns_a_context_to_its_default(principal, vault, monkeypatch):
-    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-c")
+    monkeypatch.setattr("evermatter.command_surface.mcp_session_id", lambda: "session-c")
     with request_scope(principal):
         revision = prominence_preferences.inspect(vault)["revision"]
         prominence_preferences.set_preference(vault, "light", revision)
@@ -238,7 +238,7 @@ def test_a_reset_returns_a_context_to_its_default(principal, vault, monkeypatch)
 
 
 def test_saving_without_asking_change_and_reset(principal, vault):
-    from exomem import envelope
+    from evermatter import envelope
 
     with request_scope(principal):
         reply = _invoke(vault, change={"saving_without_asking": "advisory"})
@@ -250,6 +250,40 @@ def test_saving_without_asking_change_and_reset(principal, vault):
     with request_scope(principal):
         with pytest.raises(OpError):
             _invoke(vault, change={"saving_without_asking": "telepathic"})
+
+
+ENVELOPE_SETTINGS = ("saving_without_asking", "link_suggestions", "structure_suggestions")
+
+
+def test_each_envelope_setting_says_what_it_follows_and_a_reset_hands_it_back_to_involvement(principal, vault):
+    with request_scope(principal):
+        shown = _invoke(vault)
+        overridden = _invoke(vault, change={"saving_without_asking": "advisory"})
+        reset = _invoke(vault, reset=["saving_without_asking"])
+
+    def follows(reply):
+        return {name: _setting(reply, name)["follows"] for name in ENVELOPE_SETTINGS}
+
+    assert follows(shown) == dict.fromkeys(ENVELOPE_SETTINGS, "involvement")
+    assert follows(overridden) == {**follows(shown), "saving_without_asking": "your setting"}
+    assert follows(reset) == follows(shown)
+
+
+def test_each_involvement_choice_says_what_it_changes_for_the_settings_that_follow_it(principal, vault):
+    from evermatter import prominence
+
+    with request_scope(principal):
+        shown = _invoke(vault)
+        overridden = _invoke(vault, change={"link_suggestions": "off"})
+
+    effects = _setting(shown, "involvement")["choice_effects"]
+    assert set(effects) == set(memory_settings.INVOLVEMENT_MEANING)
+    assert effects["maximal"]["summary"] == prominence.CONTRACTS["maximal"].summary
+    assert effects["off"]["settings"]["link_suggestions"] == memory_settings.LINK_SUGGESTIONS_MEANING["off"]
+    assert effects["light"]["settings"]["saving_without_asking"] == memory_settings.SAVING_WITHOUT_ASKING_MEANING["off"]
+    assert effects["balanced"]["settings"]["saving_without_asking"] == memory_settings.SAVING_WITHOUT_ASKING_MEANING["silent"]
+    # A setting the person set themselves does not move with the level, so the level does not claim it.
+    assert "link_suggestions" not in _setting(overridden, "involvement")["choice_effects"]["off"]["settings"]
 
 
 @pytest.mark.parametrize(
@@ -298,7 +332,7 @@ def test_a_moved_operation_refuses_with_a_memory_settings_retry(
     assert moved.command is not None and moved.command.name == "memory_settings"
     assert moved.details["retry_call"] == retry_call
     # The retry spells as a memory_settings call on this surface.
-    from exomem import agent_refusal, capabilities
+    from evermatter import agent_refusal, capabilities
 
     descriptor = capabilities.ActiveSurfaceDescriptor(
         surface="mcp", profile="test", tier2_enabled=False,
@@ -317,7 +351,7 @@ def test_a_moved_operation_refuses_with_a_memory_settings_retry(
 
 
 def test_a_retried_settings_set_seeds_the_guard_with_its_revision(vault, principal, monkeypatch):
-    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-d")
+    monkeypatch.setattr("evermatter.command_surface.mcp_session_id", lambda: "session-d")
     surface = public_surface.public_surface()
     revision = "a" * 64
     with request_scope(principal):
@@ -345,7 +379,7 @@ def test_the_moved_refusal_changes_nothing(vault, principal):
 
 
 def test_a_notice_change_with_no_why_records_the_person_asked(principal, vault):
-    import exomem.review_state as review_state
+    import evermatter.review_state as review_state
 
     with request_scope(principal):
         _invoke(vault, change={"notices": {"activation-naming": "off"}})
@@ -356,7 +390,7 @@ def test_a_notice_change_with_no_why_records_the_person_asked(principal, vault):
 
 
 def test_a_notice_change_keeps_an_existing_reason_code(principal, vault):
-    import exomem.review_state as review_state
+    import evermatter.review_state as review_state
 
     with request_scope(principal):
         _invoke(vault, change={"notices": {"activation-naming": "quiet"}}, why="handled: covered")
@@ -366,7 +400,7 @@ def test_a_notice_change_keeps_an_existing_reason_code(principal, vault):
 
 
 def test_link_and_structure_suggestions_change_and_reset(principal, vault):
-    from exomem import envelope
+    from evermatter import envelope
 
     with request_scope(principal):
         reply = _invoke(
@@ -393,7 +427,7 @@ def test_link_and_structure_suggestions_change_and_reset(principal, vault):
 
 
 def test_a_reset_of_notices_removes_records_and_restores_shipped_defaults(principal, vault):
-    import exomem.review_state as review_state
+    import evermatter.review_state as review_state
 
     store = review_state.ReviewStateStore(vault)
     store.set_disposition("uncompiled_episode", "normal", why="intentional: raise it")
@@ -410,7 +444,7 @@ def test_a_reset_of_notices_removes_records_and_restores_shipped_defaults(princi
 
 
 def test_a_mixed_change_validates_everything_before_writing_anything(principal, vault):
-    import exomem.review_state as review_state
+    import evermatter.review_state as review_state
 
     with request_scope(principal):
         with pytest.raises(OpError) as error:
@@ -425,8 +459,8 @@ def test_a_mixed_change_validates_everything_before_writing_anything(principal, 
 
 
 def test_an_identity_change_over_a_context_override_says_so(principal, vault, monkeypatch):
-    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-e")
-    monkeypatch.setattr("exomem.prominence._applied_context", lambda _v: "coding")
+    monkeypatch.setattr("evermatter.command_surface.mcp_session_id", lambda: "session-e")
+    monkeypatch.setattr("evermatter.prominence._applied_context", lambda _v: "coding")
     with request_scope(principal):
         revision = prominence_preferences.inspect(vault)["revision"]
         prominence_preferences.set_preference(vault, "maximal", revision, context="coding")
@@ -437,9 +471,9 @@ def test_an_identity_change_over_a_context_override_says_so(principal, vault, mo
 
 
 def test_a_non_involvement_change_is_stale_checked(principal, vault, monkeypatch):
-    from exomem import envelope
+    from evermatter import envelope
 
-    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-f")
+    monkeypatch.setattr("evermatter.command_surface.mcp_session_id", lambda: "session-f")
     with request_scope(principal):
         _invoke(vault)
         envelope.set_disposition("link_acceptance", "off")
@@ -449,7 +483,7 @@ def test_a_non_involvement_change_is_stale_checked(principal, vault, monkeypatch
 
 
 def test_a_retried_settings_clear_seeds_the_guard_with_its_revision(vault, principal, monkeypatch):
-    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-g")
+    monkeypatch.setattr("evermatter.command_surface.mcp_session_id", lambda: "session-g")
     surface = public_surface.public_surface()
     revision = "b" * 64
     with request_scope(principal):
@@ -469,3 +503,34 @@ def test_the_shown_guard_is_bounded():
     assert len(memory_settings._SHOWN) == memory_settings._SHOWN_LIMIT
     assert "s-0" not in memory_settings._SHOWN
     assert "s-1030" in memory_settings._SHOWN
+
+
+def test_time_zone_is_saved_for_the_owner_refused_when_unknown_and_removed_by_reset(principal, vault):
+    """The agenda reads the owner's day in this zone: a bad name saved would silently shift every day."""
+    from evermatter import time_zone_setting
+
+    with request_scope(principal):
+        shown = _invoke(vault)
+        assert _setting(shown, "time_zone")["value"] is None
+        assert time_zone_setting.current(vault).name is None
+        with pytest.raises(OpError, match="Europe/Athens"):
+            _invoke(vault, change={"time_zone": "Mars/Olympus"})
+        assert time_zone_setting.current(vault).name is None
+        reply = _invoke(vault, change={"time_zone": "Europe/Athens"})
+        assert _setting(reply, "time_zone")["value"] == "Europe/Athens"
+        assert time_zone_setting.current(vault).name == "Europe/Athens"
+        reply = _invoke(vault, reset=["time_zone"])
+        assert _setting(reply, "time_zone")["value"] is None
+        assert time_zone_setting.current(vault) == time_zone_setting.Zone(None, "no time zone is set")
+
+
+def test_a_time_zone_belongs_to_the_identity_that_set_it(vault):
+    """A second identity that read the first one's zone would show its own agenda in the wrong day."""
+    from evermatter import time_zone_setting
+
+    with request_scope(RequestPrincipal("principal:alice", surface="mcp")):
+        time_zone_setting.set_zone(vault, "America/New_York")
+    with request_scope(RequestPrincipal("principal:bob", surface="mcp")):
+        assert time_zone_setting.current(vault).name is None
+    with request_scope(RequestPrincipal("principal:alice", surface="mcp")):
+        assert time_zone_setting.current(vault).name == "America/New_York"

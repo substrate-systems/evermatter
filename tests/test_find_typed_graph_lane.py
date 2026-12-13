@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import embeddings as embeddings_module
-from exomem import epistemic_graph
-from exomem import find as find_module
+from evermatter import embeddings as embeddings_module
+from evermatter import epistemic_graph
+from evermatter import find as find_module
 
 
 @pytest.fixture(autouse=True)
@@ -75,7 +75,7 @@ See also [[Knowledge Base/Notes/Insights/related-note]].
     _w(vault, EXPERIMENT, "---\ntype: evidence\n---\n# Experiment Note\n\nA controlled trial with sealed jars and light meters.\n")
     _w(vault, GLOSSARY, "---\ntype: insight\n---\n# Glossary Note\n\nDefinitions of cellular structures and terms.\n")
     _w(vault, RELATED, "---\ntype: insight\n---\n# Related Note\n\nAdjacent botanical topics worth a glance.\n")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     find_module.clear_cache()
     embeddings_module.clear_embedding_indexes()
     return vault
@@ -123,7 +123,7 @@ def test_an_ended_relation_is_named_history_and_ranks_after_the_current_one(tmp_
     )
     _w(vault, former, "---\ntype: evidence\n---\n# Former Trial\n\nSealed jars and light meters.\n")
     _w(vault, current, "---\ntype: evidence\n---\n# Current Trial\n\nOpen trays and colour charts.\n")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     find_module.clear_cache()
     embeddings_module.clear_embedding_indexes()
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
@@ -168,7 +168,7 @@ An unrelated write-up on kitchen chemistry.
 - supports [[Knowledge Base/Notes/Insights/target-seed]]
 """,
     )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     find_module.clear_cache()
     embeddings_module.clear_embedding_indexes()
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
@@ -180,7 +180,7 @@ An unrelated write-up on kitchen chemistry.
 
 def test_fallback_equivalence_when_sidecar_disabled(tmp_path, monkeypatch) -> None:
     vault = _build_vault(tmp_path, monkeypatch)
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     find_module.clear_cache()
     assert _paths(vault) == FALLBACK_FUSED
 
@@ -214,7 +214,7 @@ def test_non_graph_hit_has_no_annotation(tmp_path, monkeypatch) -> None:
 
 def test_fallback_mode_never_annotates(tmp_path, monkeypatch) -> None:
     vault = _build_vault(tmp_path, monkeypatch)
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     find_module.clear_cache()
     hits = _hits(vault)
     assert all("graph" not in h.as_dict() for h in hits)
@@ -254,7 +254,7 @@ def test_family_precedence_applied_before_target_dedup(tmp_path, monkeypatch) ->
         "## Relations\n\n- contradicts [[Knowledge Base/Notes/Insights/dual-edge-target]]\n",
     )
     _w(vault, target_rel, "---\ntype: insight\n---\n# Dual Edge Target\n\nUnrelated body text.\n")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     find_module.clear_cache()
     embeddings_module.clear_embedding_indexes()
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
@@ -284,7 +284,7 @@ def test_vault_scope_out_of_kb_seed_still_gets_legacy_expansion(tmp_path, monkey
         "See [[Knowledge Base/Notes/Insights/vault-scope-target]].\n",
     )
     _w(vault, kb_target, "---\ntype: insight\n---\n# Vault Scope Target\n\nBody about an unrelated matter.\n")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     find_module.clear_cache()
     embeddings_module.clear_embedding_indexes()
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()  # indexes KB only
@@ -299,13 +299,13 @@ def test_vault_scope_out_of_kb_seed_still_gets_legacy_expansion(tmp_path, monkey
 def test_an_entity_named_only_in_prose_gives_find_and_referents_no_graph_evidence(tmp_path, monkeypatch) -> None:
     """A mention derived from an Entity's name is not a relation a page wrote: find adds no hit for
     it and ranks nothing by it, and a referential turn reads no corroboration from it."""
-    from exomem import referent_runtime
+    from evermatter import referent_runtime
 
     vault = tmp_path / "vault"
     entity = "Knowledge Base/Entities/Libraries/Rubisco Atlas.md"
     _w(vault, SEED, "---\ntype: insight\n---\n# Chloroplast Note\n\nPhotosynthesis needs light. The Rubisco Atlas lists its enzymes.\n")
     _w(vault, entity, "---\ntitle: Rubisco Atlas\ntype: entity\nentity_type: library\nstatus: active\n---\n# Rubisco Atlas\n\nA reference of enzyme tables.\n")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     find_module.clear_cache()
     embeddings_module.clear_embedding_indexes()
     index = epistemic_graph.EpistemicGraphIndex(vault)

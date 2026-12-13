@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     find,
     freshness,
@@ -24,9 +24,9 @@ from exomem import (
     semantic_units,
     working_set_index,
 )
-from exomem import semantic_language_registry as slr
-from exomem import vault as vault_module
-from exomem.governance.principal import library_scope
+from evermatter import semantic_language_registry as slr
+from evermatter import vault as vault_module
+from evermatter.governance.principal import library_scope
 
 PROTOCOL = {"upsert": {"protocol": {"description": "A fixed procedure to follow"}}}
 
@@ -181,7 +181,7 @@ def test_heading_forms_keep_the_reparse_selective_without_the_lexical_catalogue(
     vault: Path, monkeypatch: pytest.MonkeyPatch, corpus_cache_on: None
 ) -> None:
     """Catches a reparse that falls back to walking the vault when the lexical catalogue is off."""
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")  # the switch that retires the catalogue
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")  # the switch that retires the catalogue
     holding = _page(vault, "protocol-0", "Protocol")
     other = _page(vault, "evidence-0", "Evidence")
     _seed(vault)

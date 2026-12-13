@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     cell_init,
     cloud_import_job,
@@ -45,13 +45,13 @@ def test_a_new_archive_reaches_shared_storage_at_its_first_capable_service_start
         tmp_path, monkeypatch, unproven) -> None:
     """Catches the production gap: no creator proves launcher support, so a new archive that only its creator could
     activate stays ordinary for good. The service start after the standalone claim must activate it before writes."""
-    from exomem import server
+    from evermatter import server
 
     vault = tmp_path / "vault"
     init.init_vault(vault)
     assert not original_pool.enabled(vault)
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     artifact_lifecycle.claim_standalone_support()  # What `server.run` claims for a server with no launcher.
 
     server.build_server(require_auth=False)
@@ -79,14 +79,14 @@ def test_a_start_without_launcher_support_keeps_the_intent_and_names_the_update_
         tmp_path, monkeypatch, caplog, unproven) -> None:
     """Catches a start that fails, drops the intent, or holds the layout without telling the operator which update
     unblocks it; and a later capable start that converts originals filed while the archive was ordinary."""
-    from exomem import runtime_readiness
+    from evermatter import runtime_readiness
 
     vault = tmp_path / "vault"
     init.init_vault(vault)
     early = _upload(vault)
-    monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+    monkeypatch.delenv("EVERMATTER_VAULT_PATH", raising=False)
 
-    with caplog.at_level(logging.WARNING, logger="exomem.original_pool"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.original_pool"):
         original_pool.activate_at_start(vault)
 
     held = runtime_readiness.runtime_readiness(mcp_tool_surface_sha256="f" * 64)["original_storage"]

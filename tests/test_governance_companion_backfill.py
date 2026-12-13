@@ -10,13 +10,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import commands, reserved_paths
-from exomem import vault as vault_module
-from exomem.clip_index import CLIP_DIM, ClipIndex
-from exomem.governance import companions, membership, policy, receipts, store
-from exomem.governance.principal import RequestPrincipal, owner_principal
-from exomem.governance.tool import GovernanceCrash, GovernanceError, op_govern_memory
-from exomem.preserve import _render_sidecar
+from evermatter import commands, reserved_paths
+from evermatter import vault as vault_module
+from evermatter.clip_index import CLIP_DIM, ClipIndex
+from evermatter.governance import companions, membership, policy, receipts, store
+from evermatter.governance.principal import RequestPrincipal, owner_principal
+from evermatter.governance.tool import GovernanceCrash, GovernanceError, op_govern_memory
+from evermatter.preserve import _render_sidecar
 
 
 @pytest.fixture(autouse=True)
@@ -318,7 +318,7 @@ def test_backfill_recovery_is_predecessor_or_complete_target(
     expected_descriptor: bool,
     expected_phases: list[str],
 ) -> None:
-    from exomem.governance.recovery import reconcile_governance_operations
+    from evermatter.governance.recovery import reconcile_governance_operations
 
     artifact_path, companion_path, _artifact, companion = _legacy_binary(vault)
     payload = _input(

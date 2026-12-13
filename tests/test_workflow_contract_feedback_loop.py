@@ -40,8 +40,8 @@ def _proposal(**overrides: object) -> dict[str, object]:
 def test_agent_protocol_is_code_owned_and_shared_by_builtin_saved_ephemeral_and_bootstrap(
     tmp_path: Path,
 ) -> None:
-    from exomem import commands, workflow_contracts
-    from exomem.init import init_vault
+    from evermatter import commands, workflow_contracts
+    from evermatter.init import init_vault
 
     init_vault(tmp_path)
     initialize_vault_state_offline(tmp_path, source="workflow feedback protocol")
@@ -136,7 +136,7 @@ def test_agent_protocol_is_code_owned_and_shared_by_builtin_saved_ephemeral_and_
 def test_workflow_resolution_and_review_surfaces_are_read_only(tmp_path: Path) -> None:
     from lifecycle_fixtures import queue_item, report_event, seed_vault
 
-    from exomem import audit, commands, workflow_contracts
+    from evermatter import audit, commands, workflow_contracts
 
     seed_vault(tmp_path)
     queue_item(tmp_path, "Deliverable")
@@ -170,7 +170,7 @@ def test_workflow_resolution_and_review_surfaces_are_read_only(tmp_path: Path) -
 def test_outcome_protocol_handles_present_absent_and_ambiguous_planning_without_guessing(
     planning_match: str, expected: str
 ) -> None:
-    from exomem import workflow_contracts
+    from evermatter import workflow_contracts
 
     references = workflow_contracts.portable_projection()["agent_protocol"]["outcomes"][
         "planning_reference"
@@ -192,10 +192,10 @@ def test_every_resolution_projects_the_same_prominence_cap_for_authored_capture_
     level: str,
     capture: dict[str, str],
 ) -> None:
-    from exomem import prominence, workflow_contracts
-    from exomem.init import init_vault
+    from evermatter import prominence, workflow_contracts
+    from evermatter.init import init_vault
 
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
     init_vault(tmp_path)
     initialize_vault_state_offline(tmp_path, source="workflow effective capture")
     contract = workflow_contracts.parse_proposal(_proposal(capture=capture))
@@ -228,9 +228,9 @@ def test_bootstrap_projects_the_active_prominence_capture_cap_without_transition
     level: str,
     proactive_permitted: bool,
 ) -> None:
-    from exomem import commands, prominence
+    from evermatter import commands, prominence
 
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
     payload = commands.op_bootstrap(tmp_path, profile="compact", section="all")
     effective = payload["engagement"]["contract"]["effective_capture"]
 
@@ -260,15 +260,15 @@ def test_public_resolve_and_compact_bootstrap_project_active_effective_capture(
     level: str,
     capture: dict[str, str],
 ) -> None:
-    from exomem import commands, prominence, workflow_contracts
-    from exomem.init import init_vault
+    from evermatter import commands, prominence, workflow_contracts
+    from evermatter.init import init_vault
 
     init_vault(tmp_path)
     initialize_vault_state_offline(tmp_path, source="workflow public effective capture")
     contract = workflow_contracts.parse_proposal(_proposal(capture=capture))
     workflow_contracts.save_contract(tmp_path, contract, why="reviewed workflow policy")
     core_before = workflow_contracts.resolve_contracts(tmp_path, {"project": "delivery"})
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
 
     results = (
         commands.op_schema_memory(
@@ -335,10 +335,10 @@ def test_bootstrap_keeps_capture_as_a_gate_until_workflow_resolution(
     level: str,
     inventory_case: str,
 ) -> None:
-    from exomem import commands, workflow_contracts
-    from exomem.init import init_vault
+    from evermatter import commands, workflow_contracts
+    from evermatter.init import init_vault
 
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
     init_vault(tmp_path)
     initialize_vault_state_offline(tmp_path, source="workflow bootstrap capture gate")
     if inventory_case == "default":

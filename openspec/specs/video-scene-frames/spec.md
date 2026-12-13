@@ -10,7 +10,9 @@ matches into a single hit enriched with the matched scene's frame and
 timestamp. The feature is default-off (byte-identical output when unset),
 falls back to the existing uniform sampler on detection failure, and a frame
 write failure never blocks the video's CLIP vectors from being indexed.
+
 ## Requirements
+
 ### Requirement: Visual-Change Scene Detection
 
 The system SHALL, when scene frames are enabled (`EXOMEM_VIDEO_SCENE_FRAMES`), choose a video's
@@ -108,7 +110,8 @@ multi-scene video yields at most one hit, and SHALL enrich that hit with `scene_
 vault-relative path of the best-matching frame) and `scene_match_at` (the matched timestamp,
 mm:ss). A CLIP-lane video hit SHALL resolve `scene_frame` to the nearest persisted frame by
 filename timestamp when the frames directory exists. A scene frame whose parent video is gone
-SHALL surface as an ordinary standalone image hit.
+SHALL surface as an ordinary standalone image hit. For a filtering caller in store mode, a
+withheld frame SHALL lend its parent video no match.
 
 #### Scenario: One hit per video
 
@@ -126,6 +129,13 @@ SHALL surface as an ordinary standalone image hit.
 
 - **WHEN** a scene frame's `parent_media` target no longer exists
 - **THEN** the frame surfaces as a standalone image hit
+
+#### Scenario: A withheld frame lends its video no match
+
+- **WHEN** in store mode a filtering caller may see a video but not its scene frame, and a query
+  matches only the frame's OCR text
+- **THEN** the video does not rank for that caller, as on the vault without the withheld frame
+- **AND** no hit carries the frame's path or text
 
 ### Requirement: Default-Off and Byte-Identical When Unset
 

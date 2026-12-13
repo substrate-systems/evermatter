@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 from test_curation_execution import _apply, _create_step, _propose, _seed_note
 
-from exomem import curation
-from exomem.vault import content_hash
+from evermatter import curation
+from evermatter.vault import content_hash
 
 
 def _edit_step(
@@ -63,7 +63,7 @@ def test_compensation_is_distinct_reviewed_plan_and_runs_one_step_per_request(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A budget too short for a second step: the call commits one step and leaves the rest to resume.
-    monkeypatch.setenv("EXOMEM_MCP_REQUEST_BUDGET_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_MCP_REQUEST_BUDGET_SECONDS", "1")
     first_path, first_step = _edit_step(vault, "first", "compensation-first")
     second_path, second_step = _edit_step(vault, "second", "compensation-second")
     proposed = _propose(
@@ -147,13 +147,13 @@ def test_an_undo_prepares_without_the_vault_lock_and_refuses_a_step_the_run_comm
 ) -> None:
     # The undo of a large run prepares for minutes, so it must leave the vault to other writers
     # meanwhile; a forward step that commits during that time must not be left out of the undo.
-    from exomem import commands, writer_lease
+    from evermatter import commands, writer_lease
 
     _first_path, first_step = _edit_step(vault, "first", "undo-race-first")
     second_path, second_step = _edit_step(vault, "second", "undo-race-second")
     proposed = _propose(vault, first_step, second_step)
     # A budget too short for a second step: the call commits one step and leaves the rest to resume.
-    monkeypatch.setenv("EXOMEM_MCP_REQUEST_BUDGET_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_MCP_REQUEST_BUDGET_SECONDS", "1")
     _apply(vault, proposed)
     prepare = curation._prepare_manifest
     locked: list[bool] = []
@@ -329,7 +329,7 @@ def test_fold_compensation_restores_every_episode_file_and_history_byte_for_byte
 
     from test_curation_execution import _fold_step
 
-    from exomem import compiled_history
+    from evermatter import compiled_history
 
     pages = earlier_episode(5)
     _seed_note(vault, "compensation-fold-cites", sources=[pages[1].removesuffix(".md")])
@@ -370,7 +370,7 @@ def test_fold_compensation_cut_midway_resumes_to_the_same_restored_episode(
     """A cut after a restore or after one entry's retirement resumes without losing or repeating anything."""
     from test_curation_execution import _fold_step, _ProcessCut
 
-    from exomem import compiled_history
+    from evermatter import compiled_history
 
     pages = earlier_episode(4)
     episode_before = {path: (vault / path).read_bytes() for path in pages}

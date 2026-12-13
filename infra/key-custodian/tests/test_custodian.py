@@ -19,7 +19,13 @@ class FakeCore:
     """The three CoreV1Api calls the custodian makes, over in-memory Secrets."""
 
     def __init__(self) -> None:
+        self.namespaces: set[str] = set()
         self.secrets: dict[tuple[str, str], k8s.V1Secret] = {}
+
+    def read_namespace(self, name: str) -> k8s.V1Namespace:
+        if name not in self.namespaces:
+            raise ApiException(status=404, reason="Not Found")
+        return k8s.V1Namespace(metadata=k8s.V1ObjectMeta(name=name))
 
     def read_namespaced_secret(self, name: str, namespace: str) -> k8s.V1Secret:
         if (namespace, name) not in self.secrets:
@@ -121,3 +127,51 @@ def test_a_provider_outage_that_fails_every_namespace_still_beats_after_each_att
     _ensure_each(FakeCore(), DownKeyStore(), namespaces, lambda: beats.append(None))
 
     assert len(beats) == 3
+
+
+def test_an_evm_cell_namespace_without_the_secret_gets_one_key() -> None:
+    core, keys = FakeCore(), FakeKeyStore(bucket_id="backup-bucket")
+
+    assert ensure_cell_key(core, keys, _namespace(f"evm-cell-{CELL}")) is True
+
+    assert core.secrets[(f"evm-cell-{CELL}", SECRET)].string_data["keyId"] in keys.keys
+
+
+def test_a_twin_namespace_refuses_key_rotation_without_deleting_the_live_key() -> None:
+    core, keys = FakeCore(), FakeKeyStore()
+    namespace = _namespace(f"evm-cell-{CELL}")
+    assert ensure_cell_key(core, keys, namespace) is True
+    [live_key] = keys.keys
+    core.secrets.clear()
+    core.namespaces.add(f"exo-cell-{CELL}")
+
+    assert ensure_cell_key(core, keys, namespace) is False
+
+    assert list(keys.keys) == [live_key]
+    assert core.secrets == {}
+
+
+def test_a_sweep_finds_a_twin_in_its_listing_without_reading_each_namespace() -> None:
+    class NoReads(FakeCore):
+        def read_namespace(self, name: str) -> k8s.V1Namespace:
+            raise AssertionError("the sweep reads no namespace one by one")
+
+    core, keys = NoReads(), FakeKeyStore()
+    twins = [_namespace(f"exo-cell-{CELL}"), _namespace(f"evm-cell-{CELL}")]
+
+    _ensure_each(core, keys, twins, lambda: None, listed={item.metadata.name for item in twins})
+
+    assert keys.keys == {}
+    assert core.secrets == {}
+
+
+def test_a_sweep_serves_a_single_cell_namespace_from_its_listing() -> None:
+    class NoReads(FakeCore):
+        def read_namespace(self, name: str) -> k8s.V1Namespace:
+            raise AssertionError("the sweep reads no namespace one by one")
+
+    core, keys = NoReads(), FakeKeyStore()
+
+    _ensure_each(core, keys, [_namespace(f"evm-cell-{CELL}")], lambda: None, listed={f"evm-cell-{CELL}", "kube-system"})
+
+    assert core.secrets[(f"evm-cell-{CELL}", SECRET)].string_data["keyId"] in keys.keys

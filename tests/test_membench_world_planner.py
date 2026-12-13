@@ -32,7 +32,7 @@ from benchmarks.membench.world.planner import (
     plan_world,
 )
 from benchmarks.membench.world.validator import validate
-from exomem.public_artifact_privacy import scan_artifact
+from evermatter.public_artifact_privacy import scan_artifact
 
 VOCABULARY = Vocabulary.load()
 CATALOGUE = load_catalogue(implemented=core.implemented())

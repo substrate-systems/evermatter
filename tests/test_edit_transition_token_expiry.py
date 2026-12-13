@@ -21,12 +21,12 @@ from pathlib import Path
 
 import pytest
 
-from exomem import create_file as create_file_module
-from exomem import edit as edit_module
-from exomem import multi_edit as multi_edit_module
-from exomem import semantic_writes
-from exomem import set_frontmatter_field as set_frontmatter_module
-from exomem import temporal
+from evermatter import create_file as create_file_module
+from evermatter import edit as edit_module
+from evermatter import multi_edit as multi_edit_module
+from evermatter import semantic_writes
+from evermatter import set_frontmatter_field as set_frontmatter_module
+from evermatter import temporal
 
 _PAGE = "Knowledge Base/Notes/Insights/lifecycle-token-expiry.md"
 _ID = "00000000-0000-4000-8000-0000000000f1"

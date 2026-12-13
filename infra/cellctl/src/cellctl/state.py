@@ -292,6 +292,15 @@ NODE_CORE_ABSENT = "absent"
 
 
 @dataclass(frozen=True)
+class NewestEtcdSnapshots:
+    """When the newest usable K3s etcd snapshot of each kind was taken: one held on a node, and one copied to the
+    snapshot bucket. None means no usable record of that kind exists, which is not the same as an old one."""
+
+    node_local: datetime | None
+    bucket: datetime | None
+
+
+@dataclass(frozen=True)
 class NodeCustody:
     """The swap and core dump state of the node that runs a cell's pod, as that node's role last
     converged it. Both are "unknown" when the pod is unscheduled, its node is gone, or the node
@@ -310,8 +319,13 @@ class ClusterObservation:
     """
 
     namespace_exists: bool = False
+    # D7: a namespace exists under the cell's other name, labelled or not. It fails
+    # closed as an identity conflict, because either name may hold the cell's data.
+    namespace_twin_exists: bool = False
     namespace_cell_label: str | None = None
     namespace_import_registration: bool = False
+    # D4: whether enrolment labelled the namespace for protected exports. The platform owns the label.
+    namespace_protected_exports: bool = False
     # D12: whether the namespace carries the label the media edge's network wall admits.
     namespace_media_edge_access: bool = False
     # D4: the operator's `exomem.io/volume-lost` mark on the namespace, naming
@@ -365,6 +379,9 @@ class ClusterObservation:
     statefulset_backup_retry_after: datetime | None = None
     statefulset_backup_retry_minutes: int | None = None
     statefulset_render_digest: str | None = None
+    # The applied template's EXOMEM_MEDIA_ENGINES: which media engines the
+    # cell currently renders, for decisions that must not flap back.
+    statefulset_media_engines: str | None = None
     # D3: an hourly backup's recorded outcome (its snapshot id, or "failed").
     # While set, the hold only removes its clone and snapshot.
     statefulset_backup_outcome: str | None = None
@@ -382,6 +399,9 @@ class ClusterObservation:
     # when the cell first fell behind its target.
     statefulset_upgrade_target: str | None = None
     statefulset_upgrade_phase: str | None = None
+    # hosted-tenant-cell: the upgrade hold's pinned store migration action and its recorded restore point.
+    statefulset_store_migration: str | None = None
+    statefulset_store_restore_point: str | None = None
     statefulset_upgrade_window: str | None = None
     statefulset_upgrade_window_at: str | None = None
     statefulset_candidate_since: datetime | None = None
@@ -403,6 +423,14 @@ class ClusterObservation:
     ready_pod_image: str | None = None
     # The ready pod's own address: cellctl reads the cell's health-only port there.
     ready_pod_ip: str | None = None
+    # automate-cloud-releases D10: the current revision's pod's address and its containers' restart total, whatever
+    # its readiness; None without such a pod.
+    target_pod_ip: str | None = None
+    target_pod_restarts: int | None = None
+    # automate-cloud-releases D10: what this pass read of the waiting target's catalogue rebuild
+    # (cell_readiness.rebuild_evidence; None unread), and when it last showed progress (from the StatefulSet).
+    target_rebuild_evidence: str | None = None
+    statefulset_rebuild_seen_at: datetime | None = None
     init_running: bool = False
     # N5/D4: this pod's cell-init already completed once, in an earlier pod
     # sandbox (a node reboot recreates the sandbox and re-runs it), and
@@ -424,6 +452,9 @@ class ClusterObservation:
     backup_job_failed: bool = False
     # The restore point from a successful backup or from a backup that completed before its prune failed.
     backup_job_snapshot_id: str | None = None
+    # The `--retention` token of this hold's backup Job command, or None while no such Job exists. A running Job's
+    # template is immutable, so a later pass must render the same retention.
+    backup_job_retention: str | None = None
     # D10: the backed-up filesystem's used and total bytes, as the finished
     # backup Job reported them. None when it reported none.
     backup_job_used_bytes: int | None = None
@@ -484,6 +515,13 @@ class Decision:
     # automate-cloud-releases D4/D3: the attempt's pinned target, and its phase.
     upgrade_target: str | None = None
     upgrade_phase: str | None = None
+    # hosted-tenant-cell: the store migration action that the upgrade hold pinned at its start, and the restic id
+    # of the tagged restore point its backup recorded. Every Decision that leaves them None drops them.
+    store_migration: str | None = None
+    store_restore_point: str | None = None
+    # automate-cloud-releases D10: when the waiting target last showed catalogue rebuild progress, kept on the
+    # StatefulSet so a cellctl restart keeps it.
+    rebuild_seen_at: datetime | None = None
 
     # D6/D8 backup backoff (exomem.io/backup-retry-after): set to start a new
     # backoff, or clear_backup_retry_after=True to reset it on success. When

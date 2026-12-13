@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import activation_manifest, create_file, semantic_contract
+from evermatter import activation_manifest, create_file, semantic_contract
 
 KB = "Knowledge Base"
 PAGE_REL = f"{KB}/Notes/Insights/page.md"
@@ -277,7 +277,7 @@ def test_a_capability_probe_in_a_knowledge_base_directory_does_not_refuse_the_ce
     directory can lie inside the Knowledge Base. A note write whose census
     listed it at that moment was refused as an alias (seen in CI).
     """
-    from exomem import _held_fs_posix, held_fs
+    from evermatter import _held_fs_posix, held_fs
 
     _seed(tmp_path)
     create_alias = _held_fs_posix._symlink

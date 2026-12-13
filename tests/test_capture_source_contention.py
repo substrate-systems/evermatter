@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 from test_capture_contention_absorbed import _command, _Contention, _managers, _run_concurrently
 
-from exomem import client_artifacts, writer_lease
-from exomem import schema as schema_module
+from evermatter import client_artifacts, writer_lease
+from evermatter import schema as schema_module
 
 
 @pytest.fixture(autouse=True)
@@ -168,8 +168,8 @@ def test_a_capture_that_waited_out_a_contention_commits_under_the_wide_boundary(
 ) -> None:
     # The wide switch makes `invoke` hold the boundary for the whole leaf, so the per-file
     # guard is nested inside it and must not queue behind this same thread.
-    monkeypatch.setenv("EXOMEM_WIDE_MUTATION_BOUNDARY", "1")
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "3")
+    monkeypatch.setenv("EVERMATTER_WIDE_MUTATION_BOUNDARY", "1")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "3")
     monkeypatch.setattr(client_artifacts, "stage_artifact", _stage_each(tmp_path))
     writer, holder = _managers(vault.parent / "state")
     contention = _Contention(monkeypatch, holder, vault, refusals=1)
@@ -187,7 +187,7 @@ def test_a_capture_that_waited_out_a_contention_commits_under_the_wide_boundary(
 def test_a_boundary_held_past_the_wait_at_file_two_fails_that_file_and_keeps_file_one(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     monkeypatch.setattr(client_artifacts, "stage_artifact", _stage_each(tmp_path))
     writer, holder = _managers(vault.parent / "state")
     contention = _Contention(monkeypatch, holder, vault, refusals=1)
@@ -221,7 +221,7 @@ def test_a_boundary_held_past_the_wait_at_file_two_fails_that_file_and_keeps_fil
 def test_a_file_lost_to_a_busy_boundary_is_not_reported_as_saved(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     monkeypatch.setattr(client_artifacts, "stage_artifact", _stage_each(tmp_path))
     writer, holder = _managers(vault.parent / "state")
     contention = _Contention(monkeypatch, holder, vault, refusals=1)
@@ -255,8 +255,8 @@ def test_a_file_lost_to_a_busy_boundary_is_not_reported_as_saved(
 def test_a_busy_raised_after_a_files_commit_is_not_reported_as_a_failed_item(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import add as add_module
-    from exomem.cli_ops import OpError
+    from evermatter import add as add_module
+    from evermatter.cli_ops import OpError
 
     monkeypatch.setattr(client_artifacts, "stage_artifact", _stage_each(tmp_path))
     real_add = add_module.add

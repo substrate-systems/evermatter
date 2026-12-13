@@ -13,7 +13,7 @@ from collections import Counter
 
 from epistemic.corpora import recall_japanese_vault, recall_multilingual
 
-from exomem import bm25
+from evermatter import bm25
 
 _MULTILINGUAL_DIGEST = "2c5a7c868d3bb1e7af6b3f00ba03b6d3a7deaa437691a18260128737eddab8a6"
 _JAPANESE_DIGEST = "90e7d50c4fc6f683c4c9a294f53e459260fc1ac46f7da2c682bf9d39f44231e2"

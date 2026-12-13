@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from exomem import activation, attention, commands, review_state
+from evermatter import activation, attention, commands, review_state
 
 
 def _write_page(

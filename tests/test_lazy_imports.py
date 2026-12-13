@@ -11,9 +11,9 @@ ROOT = Path(__file__).resolve().parents[1]
 def _run_import_probe(code: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["PYTHONPATH"] = str(ROOT / "src")
-    env["EXOMEM_DISABLE_EMBEDDINGS"] = "1"
-    env["EXOMEM_DISABLE_MEDIA_EXTRACTION"] = "1"
-    env["EXOMEM_DISABLE_RELEVANCE_CHECK"] = "1"
+    env["EVERMATTER_DISABLE_EMBEDDINGS"] = "1"
+    env["EVERMATTER_DISABLE_MEDIA_EXTRACTION"] = "1"
+    env["EVERMATTER_DISABLE_RELEVANCE_CHECK"] = "1"
     return subprocess.run(
         [sys.executable, "-c", code],
         cwd=ROOT,
@@ -28,11 +28,11 @@ def test_commands_import_does_not_load_media_numpy_stack() -> None:
     result = _run_import_probe(
         """
 import sys
-from exomem import commands
+from evermatter import commands
 assert "numpy" not in sys.modules
-assert "exomem.preserve" not in sys.modules
-assert "exomem.extract" not in sys.modules
-assert "exomem.video_frames" not in sys.modules
+assert "evermatter.preserve" not in sys.modules
+assert "evermatter.extract" not in sys.modules
+assert "evermatter.video_frames" not in sys.modules
 """
     )
     assert result.returncode == 0, result.stderr
@@ -44,7 +44,7 @@ def test_commands_import_does_not_load_store_libraries() -> None:
     result = _run_import_probe(
         """
 import sys
-from exomem import commands
+from evermatter import commands
 assert "sqlalchemy" not in sys.modules
 assert "alembic" not in sys.modules
 """
@@ -56,11 +56,11 @@ def test_server_import_does_not_load_media_numpy_stack() -> None:
     result = _run_import_probe(
         """
 import sys
-import exomem.server
+import evermatter.server
 assert "numpy" not in sys.modules
-assert "exomem.preserve" not in sys.modules
-assert "exomem.extract" not in sys.modules
-assert "exomem.video_frames" not in sys.modules
+assert "evermatter.preserve" not in sys.modules
+assert "evermatter.extract" not in sys.modules
+assert "evermatter.video_frames" not in sys.modules
 """
     )
     assert result.returncode == 0, result.stderr
@@ -74,9 +74,9 @@ def test_cli_entry_import_does_not_load_numpy() -> None:
         """
 import importlib
 import sys
-importlib.import_module("exomem.__main__")
+importlib.import_module("evermatter.__main__")
 assert "numpy" not in sys.modules
-assert "exomem.embeddings" not in sys.modules
+assert "evermatter.embeddings" not in sys.modules
 """
     )
     assert result.returncode == 0, result.stderr
@@ -86,10 +86,10 @@ def test_extract_import_and_media_type_check_do_not_load_numpy() -> None:
     result = _run_import_probe(
         """
 import sys
-from exomem import extract
+from evermatter import extract
 assert extract.media_type_for("demo.pdf") == "pdf"
 assert "numpy" not in sys.modules
-assert "exomem.semantic_segments" not in sys.modules
+assert "evermatter.semantic_segments" not in sys.modules
 """
     )
     assert result.returncode == 0, result.stderr
@@ -99,9 +99,9 @@ def test_governance_tool_import_does_not_load_membership_only_modules() -> None:
     result = _run_import_probe(
         """
 import sys
-from exomem.governance import tool
-assert "exomem.claims" not in sys.modules
-assert "exomem.voice_profiles" not in sys.modules
+from evermatter.governance import tool
+assert "evermatter.claims" not in sys.modules
+assert "evermatter.voice_profiles" not in sys.modules
 """
     )
     assert result.returncode == 0, result.stderr

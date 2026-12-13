@@ -9,7 +9,7 @@ Two subcommands share one definition of a note (openspec change tell-users-whats
   generate  The release build. It gives each note to the earliest version tag whose history
             contains the commit that added the file, and a note in no tag to the version being
             built. It writes the notes file that the cell image carries, in the format that
-            `src/exomem/release_notes_format.py` defines and the cell reads.
+            `src/evermatter/release_notes_format.py` defines and the cell reads.
 
 Each release's reconciliation writes its notes into its changelog entry and deletes their files
 (`released_paths`, scripts/release_cuts.py), so `generate` reads released notes from the release
@@ -53,7 +53,7 @@ KEEP_RELEASES = 20
 NO_NOTE_LINE = "user note: none"
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_CONFIG = ROOT / "release-please-config.json"
-FORMAT_MODULE = ROOT / "src" / "exomem" / "release_notes_format.py"
+FORMAT_MODULE = ROOT / "src" / "evermatter" / "release_notes_format.py"
 
 Version = tuple[int, int, int]
 

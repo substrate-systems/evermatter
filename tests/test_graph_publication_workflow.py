@@ -5,7 +5,7 @@ from pathlib import Path
 
 from test_relation_fragment_targets import DUP_TARGET, SOURCE, _built
 
-from exomem import deferred_index, find, graph_publication, index_sync
+from evermatter import deferred_index, find, graph_publication, index_sync
 
 
 def test_split_drain_keeps_published_units_until_the_remaining_work_finishes(

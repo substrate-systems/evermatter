@@ -17,7 +17,7 @@ from test_image_view import served as served
 from test_media_store import selected_store as selected_store
 from test_pooled_media_processing import _drain
 
-from exomem import (
+from evermatter import (
     artifact_recovery,
     extract,
     media_jobs,
@@ -35,7 +35,7 @@ pytestmark = [
 
 @pytest.fixture(autouse=True)
 def enable_preview_worker(monkeypatch):
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.delenv("KB_MCP_DISABLE_MEDIA_EXTRACTION", raising=False)
 
 
@@ -51,8 +51,8 @@ def test_a_worker_persists_one_preview_and_mcp_shows_it_without_decoding(
                                            comment=b"comment from original"), "image/jpeg")
         if kind == "image" else ("sample.mp4", request.getfixturevalue("codec_video").read_bytes(), "video/mp4")
     )
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "frames,previews")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "frames,previews")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
 
     def unexpected(*args, **kwargs):
         pytest.fail("preview requested extraction, decoding at read time, or alias discovery")
@@ -94,10 +94,10 @@ def test_a_worker_persists_one_preview_and_mcp_shows_it_without_decoding(
 
 
 def test_replaced_and_removed_filing_never_serves_stale_pixels(vault, served, monkeypatch):
-    from exomem import index_sync, state_paths
+    from evermatter import index_sync, state_paths
 
     mcp, client = served
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "ocr,previews")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "ocr,previews")
     monkeypatch.setattr(extract, "extract_text", lambda *args, **kwargs: extract.ExtractResult(
         text="Original extraction completed.", media_type="image", engine="test",
     ))
@@ -138,12 +138,12 @@ def test_replaced_and_removed_filing_never_serves_stale_pixels(vault, served, mo
 def test_a_grant_to_download_raw_bytes_does_not_release_derived_pixels(vault, served, monkeypatch):
     from test_shared_original_custody_workflow import _grant, _stream
 
-    from exomem import commands, preserve
-    from exomem.artifact_recovery import RecoveryUnavailable
-    from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+    from evermatter import commands, preserve
+    from evermatter.artifact_recovery import RecoveryUnavailable
+    from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
     mcp, _client = served
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "ocr,previews")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "ocr,previews")
     monkeypatch.setattr(extract, "extract_text", lambda *args, **kwargs: extract.ExtractResult(
         text="Original extraction completed.", media_type="image", engine="test",
     ))
@@ -183,10 +183,10 @@ def test_a_raw_preview_denial_keeps_the_original_evicted(
     from test_governance_egress import _verified_external_session
     from test_media_store import _offload
 
-    from exomem import commands, media_store, originals, preserve
-    from exomem.governance.principal import RequestPrincipal, library_scope, owner_principal, request_scope
+    from evermatter import commands, media_store, originals, preserve
+    from evermatter.governance.principal import RequestPrincipal, library_scope, owner_principal, request_scope
 
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "previews")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "previews")
     original = _photo(900, 600)
     with library_scope():
         captured = preserve.preserve_stream(
@@ -222,7 +222,7 @@ def test_a_live_change_during_lookup_prevents_release(vault, served, monkeypatch
     from test_access_read_paths import _write_cfg
 
     mcp, client = served
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "ocr,previews")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "ocr,previews")
     monkeypatch.setattr(extract, "extract_text", lambda *args, **kwargs: extract.ExtractResult(
         text="Original extraction completed.", media_type="image", engine="test",
     ))
@@ -246,7 +246,7 @@ def test_a_live_change_during_lookup_prevents_release(vault, served, monkeypatch
         malform_companion()
 
     if drift == "after_pixel_check":
-        from exomem import access
+        from evermatter import access
 
         is_excluded = access.refuse_if_excluded
 
@@ -293,8 +293,8 @@ def test_pooled_preview_refuses_a_resident_replacement(vault, served, tmp_path, 
     from test_shared_originals import _pooled_capture
 
     mcp, _ = served
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "previews")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "previews")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     captured = _pooled_capture(vault, tmp_path, monkeypatch, "pooled-swatch.jpg", _photo(900, 600))
     path = captured.artifact_path
     assert not (vault / path).exists()
@@ -358,7 +358,7 @@ def test_a_hanging_codec_times_out_after_extraction_has_published(vault, served,
     import sys
 
     mcp, client = served
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "ocr,previews")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "ocr,previews")
     monkeypatch.setattr(extract, "extract_text", lambda *args, **kwargs: extract.ExtractResult(
         text="Original extraction completed.", media_type="image", engine="test",
     ))
@@ -368,7 +368,7 @@ def test_a_hanging_codec_times_out_after_extraction_has_published(vault, served,
     captured_timeouts = []
 
     def hang(command, **kwargs):
-        assert command[2] == "exomem.media_preview_child"
+        assert command[2] == "evermatter.media_preview_child"
         assert kwargs["stdin"].seekable()
         assert "Original extraction completed." in reconciled.sidecar_path.read_text()
         captured_timeouts.append(kwargs["timeout"])
@@ -387,25 +387,25 @@ def test_a_hanging_codec_times_out_after_extraction_has_published(vault, served,
 
 def test_enabling_previews_does_not_queue_old_filings_in_a_broad_pass(vault, served, monkeypatch):
     _mcp, client = served
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     path = _upload(client, "preview-sweep-fixture.jpg", _photo(900, 600), "image/jpeg")
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "previews")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "previews")
     media_processing.reconcile_all_media(vault)
     store = media_jobs.MediaJobStore(vault)
     assert store.get_by_binary(vault / path, media_type=media_jobs.PREVIEW_MEDIA_TYPE) is None
 
 
 def test_inline_debug_keeps_stored_previews_but_admits_no_preview_work(vault, served, monkeypatch):
-    from exomem import media_engines
+    from evermatter import media_engines
 
     mcp, client = served
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "previews")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "previews")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     older = _upload(client, "preview-inline-stored-fixture.jpg", _photo(900, 600), "image/jpeg")
     assert _drain(vault) == ["complete"]
 
-    monkeypatch.setenv("EXOMEM_MEDIA_WORKER_MODE", "inline")
+    monkeypatch.setenv("EVERMATTER_MEDIA_WORKER_MODE", "inline")
     assert media_engines.status()[media_engines.PREVIEWS] == media_engines.UNAVAILABLE
     fresh = _upload(client, "preview-inline-fresh-fixture.jpg", _photo(600, 900), "image/jpeg")
     assert media_jobs.MediaJobStore(vault).get_by_binary(
@@ -418,11 +418,11 @@ def test_busy_preview_retries_by_itself_after_extraction(vault, served, monkeypa
     import time
     from types import SimpleNamespace
 
-    from exomem.cli_ops import OpError
-    from exomem.writer_lease import get_manager
+    from evermatter.cli_ops import OpError
+    from evermatter.writer_lease import get_manager
 
     mcp, client = served
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "ocr,previews")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "ocr,previews")
     extractions = []
 
     def extract_image(*args, **kwargs):
@@ -481,11 +481,11 @@ def test_eviction_preserves_the_preview_for_a_proved_read(vault, served, selecte
     )
     from test_media_store import _offload
 
-    from exomem import commands, index_sync, media_store, originals
-    from exomem.governance.principal import request_scope
+    from evermatter import commands, index_sync, media_store, originals
+    from evermatter.governance.principal import request_scope
 
     mcp, client = served
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "ocr,previews")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "ocr,previews")
     monkeypatch.setattr(extract, "extract_text", lambda *args, **kwargs: extract.ExtractResult(
         text="Original extraction completed.", media_type="image", engine="test",
     ))
@@ -542,12 +542,12 @@ def test_an_empty_policy_keeps_an_unavailable_connector_from_hydrating(
     from test_governance_egress import SCOPE_ID, _external, _gov_dir, _reset_governance_caches, write_scope
     from test_media_store import _offload
 
-    from exomem import commands, media_store, originals
-    from exomem.governance import connector_boundary, policy
-    from exomem.governance.principal import request_scope
+    from evermatter import commands, media_store, originals
+    from evermatter.governance import connector_boundary, policy
+    from evermatter.governance.principal import request_scope
 
     _mcp, client = served
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "previews")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "previews")
     path = _upload(client, "sample.jpg", _photo(900, 600), "image/jpeg")
     assert _drain(vault)
     _offload(vault, vault / path)
@@ -574,11 +574,11 @@ def test_an_empty_policy_keeps_an_unavailable_connector_from_hydrating(
 
 
 def test_an_original_path_that_became_a_folder_never_hydrates_descendants(vault, served, selected_store, monkeypatch):
-    from exomem import media_store, originals
+    from evermatter import media_store, originals
 
     mcp, client = served
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "previews")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "previews")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     path = _upload(client, "former-photo.jpg", _photo(900, 600), "image/jpeg")
     folder = vault / path
     folder.unlink()
@@ -600,11 +600,11 @@ def test_an_original_path_that_became_a_folder_never_hydrates_descendants(vault,
 def test_removal_retires_a_preview_when_an_original_becomes_a_directory(
     vault, served, selected_store, monkeypatch, removal,
 ):
-    from exomem import file_watcher, index_sync
+    from evermatter import file_watcher, index_sync
 
     _, client = served
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "previews")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "previews")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     original = _photo(900, 600)
     relative = _upload(client, "directory-replacement.jpg", original, "image/jpeg")
     assert _drain(vault)

@@ -19,12 +19,12 @@ from test_governance_egress import _external, write_rule, write_scope
 from test_working_set_egress import _release
 from test_working_set_standing_precedent import _reindex
 
-from exomem import (
+from evermatter import (
     commands, context_refs, lexstore, working_set, working_set_conversation,
     working_set_index, working_set_resolve, working_set_runtime,
 )
-from exomem.governance import egress
-from exomem.governance.principal import request_scope
+from evermatter.governance import egress
+from evermatter.governance.principal import request_scope
 
 # This module tests the `anchors` packet, the rollback mode; `maps` is the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")
@@ -39,7 +39,7 @@ def cvault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     lexstore.ensure_fresh(vault)
     working_set_runtime.reset_caches_for_tests()
     working_set_index.WorkingSetIndex(vault).rebuild()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     return vault
 
 
@@ -197,12 +197,12 @@ def test_focus_cannot_settle_the_turns_own_ambiguity(cvault: Path) -> None:
 
 class _MediaImportGuard(importlib.abc.MetaPathFinder):
     NAMES = (
-        "exomem.clip_index",
+        "evermatter.clip_index",
         "exomem.image_tags",
-        "exomem.media_processing",
-        "exomem.media_worker",
-        "exomem.media_worker_child",
-        "exomem.media_jobs",
+        "evermatter.media_processing",
+        "evermatter.media_worker",
+        "evermatter.media_worker_child",
+        "evermatter.media_jobs",
     )
 
     def __init__(self) -> None:
@@ -537,7 +537,7 @@ def test_an_entrys_worded_kinds_on_a_row_do_not_depend_on_the_other_rows(cvault:
     """Why the qualifier may scan only the anchors already reached: for text
     with no embedded words, the kinds an entry lends a row are the same whether
     the row is matched alone or among the whole catalogue."""
-    from exomem import working_set_conversation
+    from evermatter import working_set_conversation
 
     index = working_set_index.WorkingSetIndex(cvault)
     rows = working_set_resolve.facts_from_rows(index.anchors())

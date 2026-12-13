@@ -20,7 +20,7 @@ from test_face_scan import _SquareFaces, clip_job, red_square_photo, turn_faces_
 from test_face_search import album, refresh, wire  # noqa: F401
 from test_vault_portability import _context
 
-from exomem import (
+from evermatter import (
     cli_ops,
     commands,
     embeddings,
@@ -35,10 +35,10 @@ from exomem import (
     preserve,
     state_paths,
 )
-from exomem import find as find_module
-from exomem import vault_portability as portability
-from exomem.governance import projection_store, projections
-from exomem.governance.principal import library_scope
+from evermatter import find as find_module
+from evermatter import vault_portability as portability
+from evermatter.governance import projection_store, projections
+from evermatter.governance.principal import library_scope
 
 #: The marked person's name, which no picture, page or file name in these vaults holds.
 MARKED = "Quillon Vexmoor"
@@ -63,7 +63,7 @@ def files_holding(root: Path, needle: str, *, skip: Path | None = None) -> list[
 def test_detection_and_naming_leave_every_vault_files_bytes_unchanged(vault: Path, monkeypatch) -> None:
     """Catches a name or box written into a page, sidecar or extracted text."""
     pytest.importorskip("PIL")  # The core tier has no image decoder; the face step decodes the picture.
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(embeddings, "embed_image", lambda path: np.ones(embeddings.CLIP_DIM, dtype=np.float32))
     worker = media_worker.MediaWorker(vault)
     for name in ("porch", "garden"):
@@ -133,8 +133,8 @@ def test_a_restricted_search_returns_no_box_embedding_group_or_name(wire, album)
 
 def test_the_query_log_of_a_restricted_search_holds_no_person(album, vault, monkeypatch, tmp_path, caplog) -> None:
     """Catches names in local or hosted logs."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)  # It also turns the query log off.
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)  # It also turns the query log off.
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
     caplog.set_level(logging.DEBUG)
 
     with library_scope():
@@ -148,7 +148,7 @@ def test_the_query_log_of_a_restricted_search_holds_no_person(album, vault, monk
 
 def test_the_call_ledger_keeps_no_hash_of_the_people_a_search_named(wire, album, tmp_path) -> None:
     """Catches a hash of a guessable name in the call ledger, which confirms a guess and outlives a delete."""
-    from exomem.call_ledger import canonical_json
+    from evermatter.call_ledger import canonical_json
 
     wire({"query": "", "people": ["Ada Fixture"]})
 
@@ -159,7 +159,7 @@ def test_the_call_ledger_keeps_no_hash_of_the_people_a_search_named(wire, album,
 
 def test_projections_have_no_face_lane_and_a_projected_search_by_person_is_refused(album, vault, monkeypatch) -> None:
     """Catches face data in governed or projected retrieval for another principal."""
-    from exomem.governance import projection_runtime
+    from evermatter.governance import projection_runtime
 
     key = projections.ProjectionNamespaceKey(policy_fingerprint="a" * 64, projector_schema_version=1,
                                              catalog_generation=1)
@@ -189,7 +189,7 @@ def test_two_accounts_keep_separate_face_stores_and_names(album, vault, tmp_path
     first_store = face_store.store_dir(vault)
     other = tmp_path / "other-account" / "vault"
     other.mkdir(parents=True)
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "other-account" / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "other-account" / "state"))
     turn_faces_on(other)
     width = int(media_models.model_spec("face-embed")["dimensions"])
     stranger = face_groups.PageFace(None, (0.1, 0.1, 0.2, 0.2), 64.0, 0.99, np.eye(width, dtype=np.float32)[0])

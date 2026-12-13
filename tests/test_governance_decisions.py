@@ -15,10 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem.governance import decisions
-from exomem.governance.bridges import StripIdentity
-from exomem.governance.decisions import Decision, decide
-from exomem.governance.policy import (
+from evermatter.governance import decisions
+from evermatter.governance.bridges import StripIdentity
+from evermatter.governance.decisions import Decision, decide
+from evermatter.governance.policy import (
     DISCLOSURE_MAX,
     DISCLOSURE_MIN,
     Policy,
@@ -26,7 +26,7 @@ from exomem.governance.policy import (
     Scope,
     StandingGrant,
 )
-from exomem.governance.principal import OWNER_AUDIENCE
+from evermatter.governance.principal import OWNER_AUDIENCE
 
 pytestmark = pytest.mark.reads_repository_docs
 

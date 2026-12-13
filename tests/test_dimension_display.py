@@ -16,7 +16,7 @@ import pytest
 from test_activate_context_request_path import _seed_live_recall
 from test_governance_egress import _external, _reset_caches, write_rule, write_scope
 
-from exomem import (
+from evermatter import (
     commands,
     context_refs,
     dimension_display,
@@ -27,9 +27,9 @@ from exomem import (
     memory_schema,
     relation_registry,
 )
-from exomem import find as find_module
-from exomem import semantic_language_registry as language_registry
-from exomem.governance import egress, principal
+from evermatter import find as find_module
+from evermatter import semantic_language_registry as language_registry
+from evermatter.governance import egress, principal
 
 NOTES = "Knowledge Base/Notes"
 PAGE = "---\ntype: insight\n---\n# {title}\n\n{body}\n"
@@ -259,7 +259,7 @@ def test_leading_with_the_current_view_hides_nothing_in_search_or_pack(
     assert reply["pack"]["groups"] == [{"dimension": "currency", "units": [current, earlier]}]
 
     # With room for one unit, the earlier decision stays in its group as a ref.
-    monkeypatch.setenv("EXOMEM_PACK_MAX_UNITS", "1")
+    monkeypatch.setenv("EVERMATTER_PACK_MAX_UNITS", "1")
     short = _search(vault, {"unit.dimension": {"$eq": "currency"}}, deep=True)
     assert list(_packed(short)) == [current]
     assert short["pack"]["groups"] == [{"dimension": "currency", "units": [current, earlier]}]
@@ -334,8 +334,8 @@ def test_an_open_question_is_open_only_until_another_page_answers_it(tmp_path: P
 def test_a_unit_the_pack_serves_as_a_correction_keeps_its_marks(tmp_path: Path) -> None:
     """Catches a pack that serves a hit through its correction bundle without the hit's marks, so
     a hypothesis that is open in the search reads as settled in the pack."""
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     vault = _vault(tmp_path, {}, graph=False)
     for title, identity, body in (
@@ -741,7 +741,7 @@ def test_a_served_search_returns_the_scans_groups_with_one_graph_read_and_no_sca
 ) -> None:
     """Catches a served reader that reads the corpus to group its hits, reads the graph again for
     the display, or groups the same hits differently from the scan."""
-    from exomem.kbdir import kb_dirname
+    from evermatter.kbdir import kb_dirname
 
     vault = _vault(tmp_path, {**PAGES, **ARGUMENT_PAGES}, registry=QUESTIONS_ONLY)
     offline = {name: _groups(_search(vault, filters)) for name, filters in SERVED_GROUPS.items()}
@@ -1085,7 +1085,7 @@ def test_terminal_metadata_projection_batches_canonical_refs_and_refunds_only_an
     """Canonical targets omitted from a packet remain guarded, without removing their visible claim."""
     import copy
 
-    from exomem import memory_refs, working_set, working_set_conversation
+    from evermatter import memory_refs, working_set, working_set_conversation
 
     root = _vault(tmp_path, {"Visible": "A visible claim.", "Patterns/Hidden": "A hidden target."})
     hidden = f"{NOTES}/Patterns/Hidden.md"
@@ -1134,7 +1134,7 @@ def test_holder_provenance_matches_the_display_without_disclosing_target_state(
     """The shared packet must project holder prose even when automatic display marks are absent."""
     from test_working_set_withheld_twins import _withhold
 
-    from exomem import lexstore, working_set_index, working_set_runtime
+    from evermatter import lexstore, working_set_index, working_set_runtime
 
     heading = "Claim" if holder_field == "asserted_by" else "Belief"
     belief = ("- credence: 0.6\n- credence_basis: A synthetic sample.\n"

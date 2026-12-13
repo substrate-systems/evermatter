@@ -23,7 +23,7 @@ import pytest
 
 from _nag_governance_helpers import overdue_prediction, scratch_page
 
-from exomem import review_state
+from evermatter import review_state
 
 # --------------------------------------------------------------------------
 # Stress-gate budgets — MEASURED on the implementation lane, not hand-tuned.
@@ -188,7 +188,7 @@ def test_the_read_limit_holds_the_stress_cardinality() -> None:
 
 def _dismiss_one(vault: Path) -> str:
     """Dismiss the one overdue prediction and return its page name."""
-    from exomem import commands
+    from evermatter import commands
 
     overdue_prediction(vault)
     scratch_page(vault)
@@ -219,7 +219,7 @@ def test_a_corrupt_store_refuses_rather_than_reopening_every_dismissal(
     behaviour this whole slice exists to prevent, and it does it without a word
     to the user. Failing closed is what `main` did and what it keeps doing.
     """
-    from exomem import commands
+    from evermatter import commands
 
     _dismiss_one(vault)
     review_state.state_path(vault).write_text("{not json", encoding="utf-8")
@@ -232,7 +232,7 @@ def test_an_over_limit_store_refuses_rather_than_reopening_every_dismissal(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Same rule for the other way a read can fail: too big to read."""
-    from exomem import commands
+    from evermatter import commands
 
     _dismiss_one(vault)
     monkeypatch.setattr(review_state, "_STATE_READ_LIMIT", 64)
@@ -252,7 +252,7 @@ def test_reconcile_compacts_a_store_past_the_ordinary_read_limit(
     is the operator-invoked healer, it runs once, and its whole job is to bring
     the file back under the ceiling every other read enforces.
     """
-    from exomem import commands
+    from evermatter import commands
 
     _seeded(vault)
     size = review_state.state_path(vault).stat().st_size
@@ -280,8 +280,8 @@ def test_an_unreadable_store_makes_the_carrier_serve_nothing(vault: Path) -> Non
     get it from `review_memory`, and a write must not fail because its optional
     advisory could not be computed. So: no block, and the write is untouched.
     """
-    from exomem import commands, writer_lease
-    from exomem import due_state as due_state_module
+    from evermatter import commands, writer_lease
+    from evermatter import due_state as due_state_module
 
     _dismiss_one(vault)
     overdue_prediction(vault, "nag-open")
@@ -309,7 +309,7 @@ def test_an_unreadable_store_makes_the_carrier_serve_nothing(vault: Path) -> Non
 @pytest.mark.usefixtures("obligations_only")
 def test_a_readable_store_still_serves_the_open_item(vault: Path) -> None:
     """The other half of the pair: silence is the FAILURE path, not the normal one."""
-    from exomem import due_state as due_state_module
+    from evermatter import due_state as due_state_module
 
     _dismiss_one(vault)
     overdue_prediction(vault, "nag-open")
@@ -327,7 +327,7 @@ def test_a_reconcile_that_cannot_compact_says_so(vault: Path) -> None:
     An operator who runs it and is told nothing cannot tell "compacted, nothing
     to drop" from "could not read the file either".
     """
-    from exomem import commands
+    from evermatter import commands
 
     review_state.state_path(vault).write_text("{not json", encoding="utf-8")
     result = commands.op_maintain_memory(vault, mode="reconcile", dry_run=False)
@@ -339,7 +339,7 @@ def test_a_store_past_even_the_recovery_limit_says_so(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """And the other way a heal can fail: too big for the elevated limit too."""
-    from exomem import commands
+    from evermatter import commands
 
     _seeded(vault)
     monkeypatch.setattr(review_state, "_STATE_READ_LIMIT", 8)
@@ -466,7 +466,7 @@ def test_compaction_runs_on_write_past_the_record_threshold(
 
 
 def test_reconcile_reports_what_compaction_dropped(vault: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     _seeded(vault)
     result = commands.op_maintain_memory(vault, mode="reconcile", dry_run=False)

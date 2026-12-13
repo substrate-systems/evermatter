@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from _public_call import public_call
 
-from exomem import entity_types, graph_sync, relation_endpoints, relation_registry
+from evermatter import entity_types, graph_sync, relation_endpoints, relation_registry
 
 _CLUB = {
     "label": "Club",
@@ -29,21 +29,21 @@ def _served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """An initialized vault and an in-process MCP server over it."""
     from conftest import initialize_vault_state_offline
 
-    from exomem import server as server_module
-    from exomem.init import init_vault
+    from evermatter import server as server_module
+    from evermatter.init import init_vault
 
     vault = tmp_path / "vault"
     init_vault(vault)
     initialize_vault_state_offline(vault, source="relation endpoints")
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
     mcp = server_module.build_server(require_auth=False)
 
     def call(tool: str, arguments: dict) -> dict:

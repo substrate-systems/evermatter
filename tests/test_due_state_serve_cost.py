@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import collection_candidate, due_state, review_state, structured_collections
+from evermatter import collection_candidate, due_state, review_state, structured_collections
 
 
 def _candidate_rows() -> list[dict[str, object]]:
@@ -195,7 +195,7 @@ def test_the_batched_refs_lookup_never_names_a_path_the_audience_may_not_see(
 def test_a_manifest_is_parsed_once_per_content_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     kb = tmp_path / "Knowledge Base" / "Records" / "Ledger"
     kb.mkdir(parents=True)

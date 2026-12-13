@@ -16,7 +16,7 @@ import pytest
 from _public_call import public_call
 from test_upload_endpoint import _ASGIClient
 
-from exomem import commands, download_links, server, server_transfer
+from evermatter import commands, download_links, server, server_transfer
 
 # Runs in CI's frame-codecs step, the job that installs the pixel decoders.
 pytestmark = pytest.mark.frame_codecs
@@ -50,10 +50,10 @@ def served(vault, monkeypatch, tmp_path):
         return function(*args, **kwargs)
 
     monkeypatch.setattr(server_transfer, "run_in_threadpool", inline_threadpool)
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "transport-secret")
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "private-authority")
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://archive.example")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "transport-secret")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "private-authority")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://archive.example")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     # This test process stands in for the HTTP worker that answers /download.
     monkeypatch.setattr(download_links, "_serving", True)
     mcp = server.build_server(require_auth=False)
@@ -72,7 +72,7 @@ def _upload(client, name: str, data: bytes, content_type: str) -> str:
 
 
 def _call(mcp, operation: dict):
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
 
     with request_scope(owner_principal(surface="mcp")):
         return asyncio.run(mcp.call_tool(*public_call("read_media", {"operation": operation}), run_middleware=True))
@@ -180,7 +180,7 @@ def _dng(width: int, height: int, tags: dict | None = None, *, pixels: bytes = b
 )
 def test_a_camera_raw_that_would_decode_too_large_is_refused_before_it_is_demosaiced(served, monkeypatch, declared):
     """Defect: a small hostile DNG demosaics gigabytes in the serving process before any size check."""
-    from exomem import image_view
+    from evermatter import image_view
 
     mcp, client = served
     monkeypatch.setattr(image_view, "MAX_DECODE_PIXELS", 10_000_000)
@@ -243,7 +243,7 @@ def test_a_camera_raw_with_a_malformed_date_is_shown_without_one(served):
 
 def test_a_raw_the_decoder_runs_out_of_memory_on_names_the_download(served, monkeypatch):
     """Defect: decoder memory exhaustion surfaces as an unhandled error that names nothing to change."""
-    from exomem import image_codecs
+    from evermatter import image_codecs
 
     mcp, client = served
     path = _upload(client, "PXL_0007.dng", (SAMPLES / "ocr-eng.dng").read_bytes(), "image/x-adobe-dng")
@@ -280,7 +280,7 @@ def test_a_format_without_a_decoder_names_the_download_instead(served):
 
 def test_download_link_is_short_and_serves_the_exact_original(served, vault):
     """The incident: a 2,116-character link was copied wrong and the download failed."""
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
 
     mcp, client = served
     original = _photo(1200, 900)
@@ -303,7 +303,7 @@ def test_download_link_is_short_and_serves_the_exact_original(served, vault):
 
 def test_a_full_signed_grant_still_downloads_from_a_process_without_short_links(served, vault, monkeypatch):
     """Links minted before this change, or by a stdio process, carry the whole grant."""
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
 
     _mcp, client = served
     original = _photo(400, 300)
@@ -323,8 +323,8 @@ def test_parallel_views_past_the_slots_answer_busy_not_missing(served, vault, mo
     """An agent that opens several pictures at once must learn to retry or batch, not that they are gone."""
     import threading
 
-    from exomem import artifact_recovery
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import artifact_recovery
+    from evermatter.governance.principal import owner_principal, request_scope
 
     _mcp, client = served
     path = _upload(client, "IMG_0005.jpg", _photo(400, 300), "image/jpeg")
@@ -339,7 +339,7 @@ def test_a_caller_below_full_disclosure_cannot_see_the_image(served, vault):
     """The image read must refuse wherever the original download refuses."""
     from test_governance_egress import _external, _reset_governance_caches, write_rule, write_scope
 
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     _mcp, client = served
     path = _upload(client, "IMG_0004.jpg", _photo(400, 300), "image/jpeg")
@@ -422,7 +422,7 @@ def test_an_agent_can_ask_for_the_original_resolution(served):
 
 def test_the_default_size_comes_from_the_setting(served, monkeypatch):
     """The size a call gets by default is the deployment's setting, so a better model needs no release."""
-    monkeypatch.setenv("EXOMEM_IMAGE_VIEW_MAX_SIDE", "640")
+    monkeypatch.setenv("EVERMATTER_IMAGE_VIEW_MAX_SIDE", "640")
     mcp, client = served
     path = _upload(client, "IMG_0011.jpg", _photo(3000, 2000), "image/jpeg")
 
@@ -483,7 +483,7 @@ def test_a_view_over_the_clients_image_limit_is_shrunk_and_links_the_original(se
     sent = len(full.content[1].data)
     limit = sent - 1000
     assert limit > len(base64.b64decode(full.content[1].data)), "the JPEG alone must fit the limit"
-    monkeypatch.setenv("EXOMEM_IMAGE_VIEW_INLINE_MAX_BYTES", str(limit))
+    monkeypatch.setenv("EVERMATTER_IMAGE_VIEW_INLINE_MAX_BYTES", str(limit))
 
     result = _call(mcp, {"kind": "image", "path": path, "max_side": "original"})
 
@@ -495,7 +495,7 @@ def test_a_view_over_the_clients_image_limit_is_shrunk_and_links_the_original(se
 
 def test_a_view_longer_than_the_clients_pixel_limit_is_shrunk_and_links_the_original(served, monkeypatch):
     """A client rejects an image past its pixel limit however few bytes it has."""
-    monkeypatch.setenv("EXOMEM_IMAGE_VIEW_INLINE_MAX_SIDE", "300")
+    monkeypatch.setenv("EVERMATTER_IMAGE_VIEW_INLINE_MAX_SIDE", "300")
     mcp, client = served
     path = _upload(client, "IMG_0015.jpg", _photo(800, 600), "image/jpeg")
 
@@ -507,7 +507,7 @@ def test_a_view_longer_than_the_clients_pixel_limit_is_shrunk_and_links_the_orig
 
 def test_a_call_that_runs_out_of_request_time_returns_what_it_showed(served, monkeypatch):
     """Past the request's time, a call keeps the images it has and names the rest, never fails whole."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     mcp, client = served
     paths = [_upload(client, f"IMG_003{n}.jpg", _photo(400, 300), "image/jpeg") for n in range(3)]
@@ -522,7 +522,7 @@ def test_a_call_that_runs_out_of_request_time_returns_what_it_showed(served, mon
 
 def test_images_past_the_calls_byte_limit_are_listed_not_dropped(served, monkeypatch):
     """No count cap: a call shows what fits and names the rest, so nothing goes missing unseen."""
-    monkeypatch.setenv("EXOMEM_IMAGE_VIEW_MAX_CALL_BYTES", "1")
+    monkeypatch.setenv("EVERMATTER_IMAGE_VIEW_MAX_CALL_BYTES", "1")
     mcp, client = served
     paths = [_upload(client, f"IMG_002{n}.jpg", _photo(400, 300), "image/jpeg") for n in range(3)]
 
@@ -535,7 +535,7 @@ def test_images_past_the_calls_byte_limit_are_listed_not_dropped(served, monkeyp
 
 def test_an_agent_follows_a_picture_search_hit_to_the_picture(served):
     """The 2026-11-29 incident: an agent found the photos by search but never learned how to show one."""
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
 
     mcp, client = served
     path = _upload(client, "harbour-sunset.jpg", _photo(800, 600), "image/jpeg")
@@ -561,10 +561,10 @@ def test_a_cloud_cell_move_names_only_the_calls_it_serves(monkeypatch):
 
     A move that named either would invite a call that fails.
     """
-    from exomem import capabilities, read_next_action
-    from exomem.public_surface import public_surface
+    from evermatter import capabilities, read_next_action
+    from evermatter.public_surface import public_surface
 
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "frames")  # the cell serves video frames, not image decoding
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "frames")  # the cell serves video frames, not image decoding
     served = commands.product_commands_for("mcp", cloud=True)
     cell = capabilities.ActiveSurfaceDescriptor(
         surface="mcp", profile="product-cloud", tier2_enabled=True, tool_shape="public",
@@ -581,7 +581,7 @@ def test_a_cloud_cell_move_names_only_the_calls_it_serves(monkeypatch):
     assert "image" not in move["say"] and "download" not in move["say"]
 
     # A default cell runs no frame engine and serves no media view at all.
-    monkeypatch.delenv("EXOMEM_MEDIA_ENGINES")
+    monkeypatch.delenv("EVERMATTER_MEDIA_ENGINES")
     served = commands.product_commands_for("mcp", cloud=True)
     default_cell = capabilities.ActiveSurfaceDescriptor(
         surface="mcp", profile="product-cloud", tier2_enabled=True, tool_shape="public",
@@ -589,3 +589,102 @@ def test_a_cloud_cell_move_names_only_the_calls_it_serves(monkeypatch):
     )
     with capabilities.active_surface(default_cell):
         assert read_next_action.move({"hits": [photo, clip]}, search=True) is None
+
+
+def test_a_region_of_an_original_the_whole_view_refuses_shows_at_the_original_resolution(served, monkeypatch):
+    """Defect: a region of a 50 MP original at the original size was refused on the whole image's pixel count."""
+    from evermatter import image_view
+
+    mcp, client = served
+    # A 6 MP photo stands for the 50 MP original: past the whole-image ceiling, inside the region budget.
+    monkeypatch.setattr(image_view, "MAX_DECODE_PIXELS", 5_000_000)
+    path = _upload(client, "IMG_0030.jpg", _photo(3000, 2000), "image/jpeg")
+
+    whole = _call(mcp, {"kind": "image", "path": path, "max_side": "original"})
+    region = _call(mcp, {"kind": "image", "path": path, "region": [0.5, 0.5, 0.5, 0.5], "max_side": "original"})
+
+    assert "IMAGE_TOO_LARGE" in json.dumps(whole.structured_content)
+    [shown] = region.structured_content["images"]
+    assert shown["original_pixels"] == [3000, 2000]
+    assert shown["shown_pixels"] == [1500, 1000]
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_a_region_is_the_same_pixels_whichever_way_the_photo_is_stored(orientation):
+    """Defect risk: cutting the region out before turning the photo must still pick the region the person sees."""
+    from PIL import Image, ImageOps
+
+    from evermatter import image_view
+
+    # Every pixel's colour says where it is, so a region cut from the wrong place differs.
+    source = Image.new("RGB", (60, 40))
+    source.putdata([(x * 4, y * 6, (x + y) * 2) for y in range(40) for x in range(60)])
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    stored = io.BytesIO()
+    source.save(stored, format="PNG", exif=exif)
+    region = image_view.Region(x=0.1, y=0.2, width=0.5, height=0.3)
+
+    _, _, _, jpeg, _ = image_view._render(io.BytesIO(stored.getvalue()), ".png", None, region, 10**9, 8000)
+
+    upright = ImageOps.exif_transpose(Image.open(io.BytesIO(stored.getvalue())))
+    width, height = upright.size
+    left, top = round(region.x * width), round(region.y * height)
+    expected = upright.crop((
+        left, top, round((region.x + region.width) * width), round((region.y + region.height) * height),
+    ))
+    assert jpeg == image_view._jpeg(expected)
+
+
+def test_a_region_too_large_for_the_memory_budget_is_refused_with_the_smaller_read_that_works(monkeypatch):
+    """Defect: a region near the decode ceiling ran the decode child out of memory and was told to download."""
+    from PIL import Image
+
+    from evermatter import image_view
+
+    stored = io.BytesIO(_photo(600, 400))
+    # A budget of 2 MB cannot hold the cut of the whole image, but it can hold a quarter of it.
+    monkeypatch.setattr(image_view, "_BUDGET_BYTES", 2_000_000)
+    whole = image_view.Region(x=0, y=0, width=1, height=1)
+    quarter = image_view.Region(x=0, y=0, width=0.5, height=0.5)
+
+    with pytest.raises(image_view._TooLarge) as refused:
+        image_view._render(io.BytesIO(stored.getvalue()), ".jpg", None, whole, 10**9, 8000)
+    shown = image_view._render(io.BytesIO(stored.getvalue()), ".jpg", None, quarter, 10**9, 8000)
+
+    assert refused.value.smaller_helps
+    assert shown[1] == (300, 200)
+    assert Image.open(io.BytesIO(shown[3])).size == (300, 200)
+
+
+@pytest.mark.parametrize("orientation", range(2, 9))
+def test_a_tiff_that_the_decoder_turns_upright_is_not_turned_again_for_a_region(orientation):
+    """Defect: Pillow turns a TIFF upright as it loads it, so a region cut that turned it again showed another area."""
+    from PIL import Image, ImageOps
+
+    from evermatter import image_view
+
+    source = Image.new("RGB", (60, 40))
+    source.putdata([(x * 4, y * 6, (x + y) * 2) for y in range(40) for x in range(60)])
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    stored = io.BytesIO()
+    source.save(stored, format="TIFF", exif=exif)
+    region = image_view.Region(x=0.1, y=0.2, width=0.5, height=0.3)
+
+    _, _, _, jpeg, _ = image_view._render(io.BytesIO(stored.getvalue()), ".tif", None, region, 10**9, 8000)
+
+    upright = ImageOps.exif_transpose(Image.open(io.BytesIO(stored.getvalue())))
+    width, height = upright.size
+    left, top = round(region.x * width), round(region.y * height)
+    expected = upright.crop((
+        left, top, round((region.x + region.width) * width), round((region.y + region.height) * height),
+    ))
+    assert jpeg == image_view._jpeg(expected)
+
+
+def test_the_view_memory_budget_is_the_decode_childs():
+    """The budget copies a constant that the Cloud cell sizes its pod from; a drift would let a view outgrow its child."""
+    from evermatter import image_view, media_brakes
+
+    assert image_view._BUDGET_MIB == media_brakes.IMAGES_VMDATA_MIB

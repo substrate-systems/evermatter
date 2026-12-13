@@ -1,6 +1,6 @@
 """Build a served model's int8 artefact and pack it as its release asset.
 
-A host downloads the published artefact (`EXOMEM_MODEL_ARTIFACT_URL`, a GitHub
+A host downloads the published artefact (`EVERMATTER_MODEL_ARTIFACT_URL`, a GitHub
 release asset by default) before it ever builds one, because the local build
 peaks at about 8.7 GB of memory for bge-m3. This script produces that asset
 from the same deterministic build a host would run:
@@ -33,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="directory the asset is written to")
     args = parser.parse_args(argv)
 
-    from exomem import embedding_backend
+    from evermatter import embedding_backend
 
     served = embedding_backend.served_artifact(args.model)
     if served is None:

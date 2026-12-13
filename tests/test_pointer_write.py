@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, page_fields, pointer_write, set_frontmatter_field, writer_lease
-from exomem.governance.principal import library_scope
-from exomem.vocabulary import registry
+from evermatter import commands, page_fields, pointer_write, set_frontmatter_field, writer_lease
+from evermatter.governance.principal import library_scope
+from evermatter.vocabulary import registry
 
 TODAY = dt.date(2026, 11, 16)
 SOURCE = "Knowledge Base/Sources/Articles/2026-05-04-best-egcg-supplements.md"
@@ -242,8 +242,8 @@ def test_a_comment_and_blank_line_after_a_sources_lineage_survive_a_relocation_a
     """A splice that ends a block list where the parser stops, so a relocation or a pointer
     correction drops the owner's comment and blank line after `moved_from`, or a relocation
     whose own lineage write leaves no record to read it back by."""
-    from exomem import page_lineage
-    from exomem import reclassify_source as rc
+    from evermatter import page_lineage
+    from evermatter import reclassify_source as rc
 
     earlier = "Knowledge Base/Sources/Articles/2026-05-01-egcg-notes.md"
     kept = "# filed by hand from the old capture folder\n\nproject: harbour-survey\n"
@@ -320,7 +320,7 @@ def test_a_pointer_write_that_drops_a_comment_inside_its_declared_field_refuses(
 
 
 def _front(text: str) -> dict:
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     return parse_frontmatter(text)[0]
 

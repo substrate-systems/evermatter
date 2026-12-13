@@ -6,8 +6,8 @@ import sys
 
 import pytest
 
-from exomem.collection_store import native_numbers
-from exomem.query_engine.scalars import ScalarValueError
+from evermatter.collection_store import native_numbers
+from evermatter.query_engine.scalars import ScalarValueError
 
 
 def test_numeric_cells_keep_exact_subtype_and_bits_after_sqlite_reopen(tmp_path):

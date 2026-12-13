@@ -9,7 +9,7 @@ import pytest
 from test_adoption_collection import TODAY, _import, _vault
 from test_adoption_own_notes import JOURNAL_RULE, _notes
 
-from exomem import (
+from evermatter import (
     adopt,
     adoption_run,
     note,
@@ -18,7 +18,7 @@ from exomem import (
     vault,
     vocabulary_auxiliaries,
 )
-from exomem.governance import artifact_census
+from evermatter.governance import artifact_census
 
 COLLECTION = "Coll"
 KB = "Knowledge Base"
@@ -381,7 +381,7 @@ def test_a_manifest_in_a_tuple_refuses_a_write_whose_bytes_differ_from_its_claim
 def test_a_note_numbered_by_its_plan_carries_the_file_name_warning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_FILENAME_STYLE", raising=False)
+    monkeypatch.delenv("EVERMATTER_FILENAME_STYLE", raising=False)
     root, notes, date_iso = _chunk(tmp_path, count=2, one_heading="Entry")
 
     outcomes = adopt.create_draft_notes(root, notes, collection=COLLECTION, date_iso=date_iso)

@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph, relation_census
-from exomem.__main__ import main
+from evermatter import epistemic_graph, relation_census
+from evermatter.__main__ import main
 
 NOTES = "Knowledge Base/Notes"
 SOURCE = "Knowledge Base/Sources/Articles/source-one"
@@ -134,7 +134,7 @@ def test_judged_file_folds_with_a_wilson_interval(
     vault = _sample_vault(tmp_path / "vault")
     judged_path = tmp_path / "judged.json"
     judged_path.write_text(json.dumps(judged), encoding="utf-8")
-    monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
     exit_code = main(
         ["relations", "census", "--json", "--vault", str(vault), "--judged", str(judged_path)]
     )
@@ -152,7 +152,7 @@ def test_absent_judgments_report_unmeasured(
     assert relation_census.fold_judgments(_judged([None, None])) == "unmeasured"
 
     sample_path = tmp_path / "sample.json"
-    monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
     exit_code = main(
         [
             "relations",
@@ -182,13 +182,13 @@ def test_absent_judgments_report_unmeasured(
 def test_sample_out_defaults_to_the_vault_state_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from exomem import state_paths
+    from evermatter import state_paths
 
     vault = _sample_vault(tmp_path / "vault")
     working = tmp_path / "working-directory"
     working.mkdir()
     monkeypatch.chdir(working)
-    monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
 
     exit_code = main(["relations", "census", "--json", "--vault", str(vault), "--sample", "4"])
 

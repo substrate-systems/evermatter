@@ -15,8 +15,8 @@ from _public_call import public_call
 from record_fixtures import copy_dataset_fixture
 from starlette.testclient import TestClient
 
-from exomem import commands, metrics, server, server_runtime, video_frames, writer_lease
-from exomem.governance import (
+from evermatter import commands, metrics, server, server_runtime, video_frames, writer_lease
+from evermatter.governance import (
     authorization_custody,
     authorization_serving_membership,
     authorization_session_authority,
@@ -28,8 +28,8 @@ from exomem.governance import (
     schema_v4,
     store,
 )
-from exomem.governance import principal as principal_module
-from exomem.governance import tool as governance_tool
+from evermatter.governance import principal as principal_module
+from evermatter.governance import tool as governance_tool
 
 SERVICE_BEARER = "wire-service-principal"
 UNKNOWN_SESSION_BEARER = (
@@ -105,7 +105,7 @@ def _private_file(path: Path, payload: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(payload)
     if os.name == "nt":
-        from exomem import mutation_lock
+        from evermatter import mutation_lock
 
         mutation_lock._windows_apply_private_dacl(
             path,
@@ -337,15 +337,15 @@ def _build_replica(vault: Path, monkeypatch: pytest.MonkeyPatch):
         "start",
         lambda self: None,
     )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-lease-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-lease-state")
     )
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
-    monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
     return server.build_server(require_auth=False).http_app(
         stateless_http=True,
         json_response=True,

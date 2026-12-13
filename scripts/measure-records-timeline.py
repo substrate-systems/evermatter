@@ -240,20 +240,20 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
     (vault / EVIDENCE).write_text("---\ntype: evidence\n---\n\nInvented stock counts.\n", encoding="utf-8")
     (vault / IMPORT_SOURCE).write_text(json.dumps(_arrivals(args.seed)), encoding="utf-8")
 
-    import exomem
-    from exomem import collection_refs, mutation_lock
-    from exomem import structured_collections as collections
-    from exomem.cli_ops import OpError
-    from exomem.collection_store import connection, importer, runtime
-    from exomem.collection_store.preview import _mutate, preview_store
-    from exomem.collection_store.writer import CollectionWriter
-    from exomem.governance.principal import library_scope, owner_principal, request_scope
-    from exomem.record_memory import record_memory
+    import evermatter
+    from evermatter import collection_refs, mutation_lock
+    from evermatter import structured_collections as collections
+    from evermatter.cli_ops import OpError
+    from evermatter.collection_store import connection, importer, runtime
+    from evermatter.collection_store.preview import _mutate, preview_store
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import library_scope, owner_principal, request_scope
+    from evermatter.record_memory import record_memory
 
     # The timeline query's module is what a tree without the timeline lacks.
-    timeline = importlib.util.find_spec("exomem.collection_store.timeline_query") is not None
+    timeline = importlib.util.find_spec("evermatter.collection_store.timeline_query") is not None
     if timeline:
-        from exomem.collection_store import timeline_index, timeline_query
+        from evermatter.collection_store import timeline_index, timeline_query
 
     limit = getattr(timeline_index, "FIELD_LIMIT", None) if timeline else None
     limit_fields = LIMIT_FIELDS[:limit] if limit is not None and len(INDEXED) <= limit <= len(LIMIT_FIELDS) else ()
@@ -271,7 +271,7 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
     if timeline and not limit_fields:
         skipped.update(dict.fromkeys(limit_cases, f"the fixture cannot reach the source tree's index limit ({limit})"))
     result: dict[str, object] = {"rows": args.rows, "encoding": args.encoding, "seed": args.seed,
-                                 "exomem_file": str(Path(exomem.__file__).resolve()),
+                                 "exomem_file": str(Path(evermatter.__file__).resolve()),
                                  "timeline": timeline, "cases": {}, "index_build": {}, "imports": [],
                                  "skipped": skipped}
     store_path = tmp / "collections.sqlite"
@@ -591,17 +591,17 @@ def _link_coordinator(tmp: Path):
     """Run the link fixture's lease coordinator on a private loopback port."""
     import uvicorn
 
-    from exomem.lease_coordinator import create_app
+    from evermatter.lease_coordinator import create_app
 
     token = uuid.uuid4().hex
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         os.environ.update({
-            "EXOMEM_WRITER_LEASE_URL": f"http://127.0.0.1:{listener.getsockname()[1]}",
-            "EXOMEM_WRITER_LEASE_TOKEN": token,
-            "EXOMEM_WRITER_LEASE_VAULT_ID": "records-timeline-measurement",
-            "EXOMEM_WRITER_LEASE_REPLICA_ID": "measurement",
-            "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_WRITER_LEASE_URL": f"http://127.0.0.1:{listener.getsockname()[1]}",
+            "EVERMATTER_WRITER_LEASE_TOKEN": token,
+            "EVERMATTER_WRITER_LEASE_VAULT_ID": "records-timeline-measurement",
+            "EVERMATTER_WRITER_LEASE_REPLICA_ID": "measurement",
+            "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
         })
         app = create_app(database=tmp / "coordinator.sqlite", bearer_token=token)
         server = uvicorn.Server(uvicorn.Config(app, log_level="error", ws="none", lifespan="off", access_log=False))
@@ -647,8 +647,8 @@ def _link_child(args: argparse.Namespace) -> dict[str, object]:
         links.append({"memory_ref": "exomem://memory/" + identity, "path": relative,
                       "title": f"Manual {number:05d}"}[args.link_form])
 
-    import exomem
-    from exomem import (
+    import evermatter
+    from evermatter import (
         epistemic_graph,
         freshness,
         lexstore,
@@ -656,20 +656,20 @@ def _link_child(args: argparse.Namespace) -> dict[str, object]:
         semantic_contract,
         state_migration,
     )
-    from exomem import structured_collections as collections
-    from exomem.cli_ops import OpError
-    from exomem.collection_store import connection, runtime, timeline_index, typed_storage
-    from exomem.collection_store.preview import _mutate, preview_store
-    from exomem.collection_store.writer import CollectionWriter
-    from exomem.governance.principal import (
+    from evermatter import structured_collections as collections
+    from evermatter.cli_ops import OpError
+    from evermatter.collection_store import connection, runtime, timeline_index, typed_storage
+    from evermatter.collection_store.preview import _mutate, preview_store
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import (
         RequestPrincipal,
         library_scope,
         owner_principal,
         request_scope,
     )
-    from exomem.record_memory import record_memory
-    from exomem.vault import walk_vault_md
-    from exomem.vault_store import migrate, mode, read, rederive
+    from evermatter.record_memory import record_memory
+    from evermatter.vault import walk_vault_md
+    from evermatter.vault_store import migrate, mode, read, rederive
 
     governance = base / "_Governance"
     (governance / "scopes").mkdir(parents=True)
@@ -683,7 +683,7 @@ def _link_child(args: argparse.Namespace) -> dict[str, object]:
     state_migration.migrate_vault_state_offline(vault, authority=authority)
     result: dict[str, object] = {"pages": pages, "rows": rows, "rounds": rounds, "seed": args.seed,
                                  "link_form": args.link_form,
-                                 "withheld_pages": sum(withheld), "exomem_file": str(Path(exomem.__file__).resolve()),
+                                 "withheld_pages": sum(withheld), "exomem_file": str(Path(evermatter.__file__).resolve()),
                                  "cases": {}}
     store_path = connection.store_path(vault)
     with _link_coordinator(tmp), connection.open_writer(store_path, lease_check=lambda: True) as handle, library_scope():
@@ -726,7 +726,7 @@ def _link_child(args: argparse.Namespace) -> dict[str, object]:
         migrate.stage(vault, handle.connection, tmp / "expected.sqlite")
         with handle.transaction() as tx:
             tx.execute("INSERT INTO store_mode(id, mode, revision, changed_at, release) VALUES (1, ?, 1, ?, ?)",
-                       (mode.STORE_MODE, _day(0), exomem.__version__))
+                       (mode.STORE_MODE, _day(0), evermatter.__version__))
             rederive.record_derived_from_files(tx, 1)
         state_migration.record_vault_store_compatibility(vault, authority_check=lambda: True, active=True)
         with read.snapshot(vault) as snapshot:

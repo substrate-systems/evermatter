@@ -7,7 +7,7 @@ from contextlib import closing
 
 import pytest
 
-from exomem.collection_store import connection, types
+from evermatter.collection_store import connection, types
 
 
 def test_register_builtins_is_durable_idempotent_and_exact(tmp_path):

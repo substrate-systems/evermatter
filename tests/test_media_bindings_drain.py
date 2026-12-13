@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 import pytest
 from test_media_store import _offload, _retained, selected_store  # noqa: F401
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     held_fs,
     media_bindings,
@@ -23,7 +23,7 @@ from exomem import (
     original_pool,
     preserve,
 )
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
 
 def test_two_shared_filings_drain_as_one_object_and_hydrate_through_an_own_reference(
@@ -130,8 +130,8 @@ def test_a_page_moved_alone_from_its_withheld_original_still_counts_toward_the_d
     vault, selected_store, monkeypatch, scenario,  # noqa: F811
 ):
     """A pool fold keeps the moved filing's exact receipt. Drain only uses a represented physical object."""
-    from exomem import media_processing, move_file, originals
-    from exomem.governance import egress, principal
+    from evermatter import media_processing, move_file, originals
+    from evermatter.governance import egress, principal
 
     content = b"bytes that only the store holds"
     path = vault / "Knowledge Base" / "Notes" / "Media" / "withheld.txt"
@@ -212,7 +212,7 @@ def test_a_page_moved_alone_from_its_withheld_original_still_counts_toward_the_d
 
 def test_drain_only_cache_row_does_not_confirm_a_displaced_filing(vault):
     """A row copied from a companion during inventory has no independently acquired filing receipt."""
-    from exomem import originals
+    from evermatter import originals
 
     binary = originals.BinaryBinding("Knowledge Base/Notes/archive.bin", "a" * 64, 10)
     reference = originals.StoredObject(1, "store", "key", "archive", "version", 20, "b" * 64)

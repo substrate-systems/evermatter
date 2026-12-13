@@ -44,8 +44,8 @@ from epistemic.journeys.f27_replay import (
     refuse_unsafe_out_dir,
 )
 
-from exomem.client_config import place_learning_instruction
-from exomem.prominence import LEARNING_INSTRUCTION
+from evermatter.client_config import place_learning_instruction
+from evermatter.prominence import LEARNING_INSTRUCTION
 
 from .. import record
 from ..clbench.run import ARMS, ArmSpec, ClaudeActor, QuestionLog, single_turn
@@ -257,7 +257,7 @@ def play_call(
     log = QuestionLog(question_id=name, index=index)
     transcript = actor.arm_dir / "transcripts" / f"{name}.jsonl"
     transcript.parent.mkdir(exist_ok=True)
-    hook_home = hook_env(actor.arm_dir, f"q{index:03d}")["EXOMEM_HOOK_HOME"]
+    hook_home = hook_env(actor.arm_dir, f"q{index:03d}")["EVERMATTER_HOOK_HOME"]
 
     def reset(number: int) -> None:
         if number:

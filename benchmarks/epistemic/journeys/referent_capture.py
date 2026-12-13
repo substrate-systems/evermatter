@@ -198,7 +198,7 @@ def build_case_set(repo_root: Path | str = REPO_ROOT) -> tuple[ReferentCase, ...
 def seed_inputs(root: Path, *, repo_root: Path | str = REPO_ROOT) -> None:
     """Lay the generic seeded vault; the client owns every later change."""
 
-    from exomem.init import init_vault
+    from evermatter.init import init_vault
 
     seed = json.loads(_read_verified(SEED_PATH, repo_root))
     init_vault(root, vault_layout="nested")

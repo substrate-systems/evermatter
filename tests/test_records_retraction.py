@@ -49,7 +49,7 @@ from test_governance_egress import _external, write_rule, write_scope
 from test_records_bulk_upsert import _evidence
 from test_typed_history_generations import before_retractable_rows
 
-from exomem import (
+from evermatter import (
     command_surface,
     commands,
     memory_refs,
@@ -58,9 +58,9 @@ from exomem import (
     record_history,
     records,
 )
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import (
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
     chain,
     connection,
     history,
@@ -68,11 +68,11 @@ from exomem.collection_store import (
     schema,
     typed_storage,
 )
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope, owner_principal, request_scope
-from exomem.query_engine import route
-from exomem.record_memory import record_memory
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
+from evermatter.query_engine import route
+from evermatter.record_memory import record_memory
 
 ABSENT_KEY = "44444444-4444-4444-8444-444444444444"
 WRONG, KEPT = "Wrong entry", "Kept entry"
@@ -350,8 +350,8 @@ def test_a_restricted_caller_gets_the_collection_refusal_and_nothing_is_written(
 
 def test_a_hold_on_a_retracted_row_stays_withheld_with_that_row(store):
     """A hold is released no further than the row it would change; a hold that loses its row at a retraction shows a withheld row's values."""
-    from exomem import request_budget
-    from exomem.query_engine import runtime
+    from evermatter import request_budget
+    from evermatter.query_engine import runtime
 
     text = summary_text(manifest_text().replace("    count:", "    classes: {type: array, items: {type: string}}\n    count:"))
     store.create_collection(manifest_path(), text, why="create", scaffold=False)

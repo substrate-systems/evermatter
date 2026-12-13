@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import edit as edit_module
-from exomem import get_page as get_module
+from evermatter import edit as edit_module
+from evermatter import get_page as get_module
 
 TODAY = dt.date(2026, 5, 18)
 

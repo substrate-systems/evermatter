@@ -76,24 +76,24 @@ def write_mcp_config(
 
     The server env pins the deterministic lexical profile and points every
     state root (vault, config, leases, logs) under benchmark-owned dirs — a
-    real vault can never be touched (``EXOMEM_VAULT_PATH`` is mandatory with
+    real vault can never be touched (``EVERMATTER_VAULT_PATH`` is mandatory with
     no fallback).
     """
 
     path = Path(path)
     workdir = Path(workdir)
     env = {
-        "EXOMEM_VAULT_PATH": str(vault),
-        "EXOMEM_CONFIG_PATH": str(workdir / "exomem-config.json"),
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(workdir / "leases"),
-        "EXOMEM_LOG_DIR": str(workdir / "logs"),
+        "EVERMATTER_VAULT_PATH": str(vault),
+        "EVERMATTER_CONFIG_PATH": str(workdir / "exomem-config.json"),
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(workdir / "leases"),
+        "EVERMATTER_LOG_DIR": str(workdir / "logs"),
         **lexical_profile().settings,
     }
     payload = {
         "mcpServers": {
             server_name: {
                 "command": python_executable or sys.executable,
-                "args": ["-m", "exomem", "--transport", "stdio"],
+                "args": ["-m", "evermatter", "--transport", "stdio"],
                 "env": env,
             }
         }

@@ -36,38 +36,38 @@ import scratch_root  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "mcp_tool_schemas.json"
 CLOUD_ONLY_FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "mcp_cloud_only_tool_schemas.json"
-TOOL_SURFACE_CONTRACT_PATH = REPO_ROOT / "src" / "exomem" / "tool_surface_contract.json"
+TOOL_SURFACE_CONTRACT_PATH = REPO_ROOT / "src" / "evermatter" / "tool_surface_contract.json"
 FIXTURE_VAULT = REPO_ROOT / "tests" / "fixtures"
 SRC_PATH = REPO_ROOT / "src"
 if str(SRC_PATH) not in sys.path:
     sys.path.insert(0, str(SRC_PATH))
 
-from exomem import tool_surface  # noqa: E402 - src path is inserted above
+from evermatter import tool_surface  # noqa: E402 - src path is inserted above
 
 
 def _build_server(vault_root: Path, state_root: Path, *, cloud: bool = False):
     """Build the server exactly as the fidelity test does (deterministic env)."""
-    from exomem import server as server_module
+    from evermatter import server as server_module
 
     server_module.load_dotenv = lambda *a, **k: None  # never read a real .env
-    os.environ["EXOMEM_DISABLE_EMBEDDINGS"] = "1"
-    os.environ["EXOMEM_DISABLE_RELEVANCE_CHECK"] = "1"
-    os.environ["EXOMEM_DISABLE_MEDIA_EXTRACTION"] = "1"
-    os.environ["EXOMEM_DISABLE_CLIP"] = "1"
+    os.environ["EVERMATTER_DISABLE_EMBEDDINGS"] = "1"
+    os.environ["EVERMATTER_DISABLE_RELEVANCE_CHECK"] = "1"
+    os.environ["EVERMATTER_DISABLE_MEDIA_EXTRACTION"] = "1"
+    os.environ["EVERMATTER_DISABLE_CLIP"] = "1"
     # Tool discovery is independent of lexical serving. Keep the fixture
     # capture free of background sidecar repair so its temporary vault can be
     # closed deterministically on Windows.
-    os.environ["EXOMEM_LEXICAL_BACKEND"] = "python"
-    os.environ["EXOMEM_DISABLE_FILE_WATCHER"] = "1"
-    os.environ.pop("EXOMEM_DISABLE_TIER2", None)  # tier-2 ON
-    os.environ["EXOMEM_WRITER_LEASE_STATE_DIR"] = str(state_root)
-    os.environ["EXOMEM_VAULT_PATH"] = str(vault_root)
+    os.environ["EVERMATTER_LEXICAL_BACKEND"] = "python"
+    os.environ["EVERMATTER_DISABLE_FILE_WATCHER"] = "1"
+    os.environ.pop("EVERMATTER_DISABLE_TIER2", None)  # tier-2 ON
+    os.environ["EVERMATTER_WRITER_LEASE_STATE_DIR"] = str(state_root)
+    os.environ["EVERMATTER_VAULT_PATH"] = str(vault_root)
     if cloud:
-        os.environ["EXOMEM_CLOUD_CELL"] = "1"
-        os.environ["EXOMEM_CLOUD_CELL_ID"] = "schema-fixture"
-        os.environ["EXOMEM_CLOUD_CELL_TOKEN"] = "x" * 40
+        os.environ["EVERMATTER_CLOUD_CELL"] = "1"
+        os.environ["EVERMATTER_CLOUD_CELL_ID"] = "schema-fixture"
+        os.environ["EVERMATTER_CLOUD_CELL_TOKEN"] = "x" * 40
     else:
-        os.environ.pop("EXOMEM_CLOUD_CELL", None)
+        os.environ.pop("EVERMATTER_CLOUD_CELL", None)
     return server_module.build_server(require_auth=False)
 
 
@@ -87,7 +87,7 @@ def _cloud_only_schemas(mcp) -> dict[str, dict]:
     These tools are absent from every other surface, so the baseline above cannot hold
     them; the Cloud gateway lane syncs its tool names and action enums from this file.
     """
-    from exomem import commands as commands_module
+    from evermatter import commands as commands_module
 
     names = {c.public_name for c in commands_module.PRODUCT_COMMANDS if c.cloud_only}
     out: dict[str, dict] = {}
@@ -123,7 +123,7 @@ def main() -> None:
             mcp = _build_server(vault_root, temp_root / "writer-lease")
             schemas = _live_schemas(mcp)
             discovery_contract = _discovery_contract(mcp)
-            from exomem import writer_lease
+            from evermatter import writer_lease
 
             writer_lease.reset_managers_for_tests()
             cloud_only = _cloud_only_schemas(
@@ -134,7 +134,7 @@ def main() -> None:
             # SQLite handle before TemporaryDirectory removes the fixture on
             # Windows; otherwise schema generation can fail after a successful
             # capture with a sharing violation.
-            from exomem import writer_lease
+            from evermatter import writer_lease
 
             writer_lease.reset_managers_for_tests()
     # Preserve the established coordination-first baseline, then store product tool

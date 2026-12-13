@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from exomem.query_engine import packed
+from evermatter.query_engine import packed
 
 #: Cells whose JSON text form differs from what a cursor returns.
 TRICKY = [

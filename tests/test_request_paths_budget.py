@@ -23,7 +23,7 @@ from test_recall_cold_corpus_matrix import (
     managed_vault as managed_vault,  # noqa: F401  (the pytest fixture)
 )
 
-from exomem import (
+from evermatter import (
     commands,
     dataset_values,
     embeddings,
@@ -32,8 +32,8 @@ from exomem import (
     request_budget,
     writer_lease,
 )
-from exomem import find as find_module
-from exomem.governance import artifact_census
+from evermatter import find as find_module
+from evermatter.governance import artifact_census
 
 ASK = next(command for command in commands.PRODUCT_COMMANDS if command.name == "ask_memory")
 FIND = next(command for command in commands.COMMANDS if command.name == "find")
@@ -244,14 +244,14 @@ def test_slow_dataset_reads_stop_card_by_card_at_the_deadline(
     check, so a cold disk held the call for seconds per dataset. It now stops before the next read once the
     budget has run out, and leaves the datasets it did not read for the next search."""
     # The lane reads the datasets, not their vectors: they are saved unembedded, with no model to fetch.
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     for number in range(8):
         profile = {"supplier": {"name": f"Quarrow Haulage {number}", "bank": {"account": f"QH-4471-{number:04d}"}}}
         preserve.preserve_stream(
             managed_vault, scope="Test", category="exports", filename=f"supplier-{number}.json",
             stream=io.BytesIO(json.dumps(profile).encode()),
         )
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
     # Warm the search itself; a filtered search does not run the dataset lane. Neither call loads a reranker.
     commands.op_find(managed_vault, query="Quarrow Haulage account", types=["insight"], limit=5, rerank=False)
     read_original = dataset_values._read_original
@@ -347,7 +347,7 @@ def test_an_unmanaged_search_past_its_deadline_reads_no_files_in_place_of_the_ca
     """An offline reader answers from page files when the catalogue cannot give a page's parent. That
     fallback is right for a catalogue that is still being built, and wrong after the deadline: the search
     went on to read files for as long as they took. It now ends with the deadline refusal."""
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
     lexstore.ensure_fresh(vault)
     commands.op_find(vault, query=QUERY, limit=5)
     parents = lexstore._eligibility_metadata_query
@@ -388,7 +388,7 @@ def test_an_unmanaged_keyword_search_whose_legacy_query_is_held_stops_at_the_dea
     """An offline reader's keyword search reads its matches through the older synchronous query. Bounded at
     the deadline, that query's stop escaped as an untyped catalogue fault; it now ends the search with the
     deadline refusal and names the keyword lane, as the maintained path does."""
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
     lexstore.ensure_fresh(vault)
     commands.op_find(vault, query=QUERY, limit=5, mode="keyword")
     substring = lexstore.LexicalStore._substring_query
@@ -420,7 +420,7 @@ def test_an_unmanaged_widening_cut_by_the_deadline_names_its_lane_not_a_failure(
     """An offline reader widens outside the knowledge base through the older ranking query. When the
     deadline stopped that query, the widening reported a failed lexical lane and the budget said nothing.
     The search still answers; the budget now names the widening and no lane is reported as failed."""
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
     outside = vault / "Reference" / "widen-outside.md"
     outside.parent.mkdir(exist_ok=True)
     outside.write_text("# Widen\n\nmetabolism outside\n", encoding="utf-8")
@@ -453,7 +453,7 @@ def test_an_unmanaged_widening_whose_maintained_ranking_read_is_cut_names_its_la
     ranking read. When the deadline stopped that read, the whole search ended with a retry naming the
     search, though the knowledge-base results were in hand. The widening is optional: the search answers
     without it and its budget names the widening."""
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
     outside = vault / "Reference" / "widen-outside.md"
     outside.parent.mkdir(exist_ok=True)
     outside.write_text("# Widen\n\nmetabolism outside\n", encoding="utf-8")
@@ -486,7 +486,7 @@ def test_a_cut_search_that_also_degraded_tells_the_agent_that_time_ran_out(
     """A search whose knowledge-base side found nothing carries `degraded: ["keyword"]`. When the deadline
     also cut its widening, ask_memory said that a search method failed, though the time limit was the
     cause and a retry is the remedy. The notice now names the time limit."""
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
     outside = vault / "Reference" / "widen-outside.md"
     outside.parent.mkdir(exist_ok=True)
     outside.write_text("# Widen\n\nzyxwvutsrq outside\n", encoding="utf-8")

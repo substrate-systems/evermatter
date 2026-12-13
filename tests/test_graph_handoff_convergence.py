@@ -37,7 +37,7 @@ from test_graph_post_handoff_writes import (
 )
 from test_records_recall_graph import _manifest as _records_manifest
 
-from exomem import (
+from evermatter import (
     deferred_index,
     epistemic_graph,
     freshness,
@@ -47,10 +47,10 @@ from exomem import (
     readiness,
     service_standby,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.epistemic_graph import EpistemicGraphIndex
-from exomem.kbdir import kb_dirname
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.epistemic_graph import EpistemicGraphIndex
+from evermatter.kbdir import kb_dirname
 
 CREATED = f"{GENERATED}/created-after-publication.md"
 LINKER = f"{GENERATED}/linker.md"
@@ -89,9 +89,9 @@ def whole_vault_passes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def _enter_standby(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
-    from exomem.server_runtime import LocalRuntimeActivation
+    from evermatter.server_runtime import LocalRuntimeActivation
 
-    monkeypatch.delenv("EXOMEM_DISABLE_FILE_WATCHER", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_FILE_WATCHER", raising=False)
     monkeypatch.setattr(service_standby.warmup, "model_preload_allowed", lambda *a: False)
     monkeypatch.setattr(service_standby, "_acquire_ownership", lambda: None)
     service_standby.enter_standby()
@@ -304,7 +304,7 @@ def test_one_walk_reads_each_membership_under_its_own_walks_rules(vault: Path) -
         (vault / rel).parent.mkdir(parents=True, exist_ok=True)
         (vault / rel).write_text(text, encoding="utf-8")
     kb = vault / kb_dirname()
-    from exomem import find_corpus, recall_policy
+    from evermatter import find_corpus, recall_policy
 
     separate = (
         recall_policy.admitted_relative_paths(vault, vault_module.walk_vault_md(vault)),
@@ -326,9 +326,9 @@ def test_one_walk_still_lists_a_kb_folder_that_the_vault_walk_skips(
     # Catches a shared walk that lists the KB only through the vault walk: with the
     # KB folder configured to a name the vault walk skips, the KB membership would
     # come up empty while the KB walk alone still lists its pages.
-    from exomem import find_corpus
+    from evermatter import find_corpus
 
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "_archive")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "_archive")
     kb = vault / kb_dirname()
     (kb / "Notes").mkdir(parents=True, exist_ok=True)
     (kb / "Notes" / "page.md").write_text("body\n", encoding="utf-8")
@@ -525,7 +525,7 @@ def test_a_refused_rebuild_claim_is_logged_as_coalesced_with_its_reason(
     state_root = index._mutation_coordinator.state_root
     probe = index.path.with_name(".graph-rebuild-test-holder.sqlite")
     assert graph_sync.claim_rebuild_owner(root, probe, state_root=state_root)
-    caplog.set_level("INFO", logger="exomem.epistemic_graph")
+    caplog.set_level("INFO", logger="evermatter.epistemic_graph")
     try:
         with pytest.raises(graph_sync.GraphRebuildInProgress):
             epistemic_graph._rebuild_outcome(index, _checkpoint())
@@ -553,7 +553,7 @@ def test_a_failed_rebuild_names_its_reason(
         raise epistemic_graph.GraphPublicationUnavailable("defeated by recorded writes")
 
     monkeypatch.setattr(EpistemicGraphIndex, "_rebuild_all_off_boundary", defeated, raising=True)
-    caplog.set_level("INFO", logger="exomem.epistemic_graph")
+    caplog.set_level("INFO", logger="evermatter.epistemic_graph")
     with pytest.raises(epistemic_graph.GraphPublicationUnavailable):
         epistemic_graph._rebuild_outcome(EpistemicGraphIndex(root), _checkpoint())
     with pytest.raises(epistemic_graph.GraphPublicationUnavailable):
@@ -570,7 +570,7 @@ def test_a_direct_rebuild_logs_its_published_outcome(
     handoff_vault: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Start-up validation and the reconcile path call `rebuild_all` directly."""
-    caplog.set_level("INFO", logger="exomem.epistemic_graph")
+    caplog.set_level("INFO", logger="evermatter.epistemic_graph")
     EpistemicGraphIndex(handoff_vault).rebuild_all()
     finished = [line for line in caplog.messages if "graph rebuild finished" in line]
     assert len(finished) == 1 and "outcome=published" in finished[0], finished
@@ -589,7 +589,7 @@ def test_the_drain_names_the_barrier_branch_when_it_queues_whole_vault_debt(
     monkeypatch.setattr(
         epistemic_graph, "publication_refusal_active", lambda _root: False, raising=True
     )
-    caplog.set_level("INFO", logger="exomem.graph_drain")
+    caplog.set_level("INFO", logger="evermatter.graph_drain")
 
     assert graph_drain._work_once(root) == 1
 
@@ -772,7 +772,7 @@ def _governed_write(root: Path, writes: dict[Path, str]) -> None:
     """One committed governed write through the lease manager a request uses."""
     from types import SimpleNamespace
 
-    from exomem.writer_lease import get_manager, mark_active_mutation_committed
+    from evermatter.writer_lease import get_manager, mark_active_mutation_committed
 
     def leaf(vault_root: Path, **_kwargs: object) -> dict[str, object]:
         vault_module.batch_atomic_write(
@@ -880,7 +880,7 @@ def test_a_promotion_reproof_that_runs_out_of_time_falls_back_to_the_full_handof
     """
     # Catches a promotion that carries the handoff after its re-proof declined,
     # and a re-proof with no bound inside the promotion request.
-    from exomem import warmup
+    from evermatter import warmup
 
     root = handoff_vault
     _enter_standby(monkeypatch, root)
@@ -915,7 +915,7 @@ def test_a_promotion_reproof_that_runs_out_of_time_falls_back_to_the_full_handof
 
 def _admission_slowed_per_page(monkeypatch: pytest.MonkeyPatch, seconds: float) -> threading.Event:
     """Make every admitted page cost `seconds`; the event is set at the first one."""
-    from exomem import recall_policy
+    from evermatter import recall_policy
 
     real = recall_policy.iter_admitted_relative
     started = threading.Event()
@@ -1316,7 +1316,7 @@ def test_without_a_trusted_generation_a_same_size_edit_with_its_mtime_put_back_i
 
 def _land_a_batch_without_fanout(root: Path) -> None:
     """Canonical bytes and a new checkpoint generation; the sidecar is untouched."""
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     page = root / GENERATED / "generated-note-0011.md"
     vault_module.batch_atomic_write(
@@ -1477,7 +1477,7 @@ def test_an_unknown_full_rebuild_cause_is_logged_as_given(
     handoff_vault: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """L3: a new call site's cause must never fail the enqueue it follows."""
-    caplog.set_level(logging.INFO, logger="exomem.graph_drain")
+    caplog.set_level(logging.INFO, logger="evermatter.graph_drain")
     assert graph_drain._request_full_rebuild(handoff_vault, cause="a_new_cause") is True
     assert any("a_new_cause" in line for line in caplog.messages), caplog.messages
 
@@ -1490,7 +1490,7 @@ def test_the_promoted_worker_s_own_store_start_does_not_decline_its_graph_proof(
     while promotion sampled and sealed the graph proof. The sample declined, the
     graph handoff was not carried, and writes were refused as warming for minutes.
     """
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     root = handoff_vault
     _enter_standby(monkeypatch, root)

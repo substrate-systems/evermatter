@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     bm25,
     clip_index,
     commands,
@@ -21,13 +21,13 @@ from exomem import (
     readiness,
     semantic_index,
 )
-from exomem import (
+from evermatter import (
     find as find_module,
 )
-from exomem.embedding_index import SemanticUnitVectorHit
-from exomem.governance.principal import library_scope
-from exomem.ranking_config import RankingConfig
-from exomem.retrieval_explain import RetrievalTrace, attach_hit_explanations
+from evermatter.embedding_index import SemanticUnitVectorHit
+from evermatter.governance.principal import library_scope
+from evermatter.ranking_config import RankingConfig
+from evermatter.retrieval_explain import RetrievalTrace, attach_hit_explanations
 
 
 def _write_page(
@@ -178,7 +178,7 @@ def test_disabled_embeddings_explain_lexical_fusion_without_loading_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_page(tmp_path, name="lexical-alpha", updated="2026-07-16", priority=3)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
     def forbidden_embed(*_args, **_kwargs):
         raise AssertionError("disabled explanations must not load the embedding model")
@@ -251,7 +251,7 @@ def test_available_vector_lane_is_reported_only_on_hits_it_returned(
             assert allowed_paths == {vector_path, lexical_only_path}
             return [(vector_path, 0, "bounded chunk", 0.73)]
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: FakeIndex())
     monkeypatch.setattr(
         embeddings, "embed_texts", lambda _texts, *, is_query: [[0.1, 0.2]]
@@ -297,8 +297,8 @@ def test_available_hybrid_vector_reports_effective_mode_and_two_lane_fusion(
             assert allowed_paths == {path}
             return [(path, 0, "A regulator controls the system.", 0.731234567)]
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: FakeIndex())
     monkeypatch.setattr(
         embeddings, "embed_texts", lambda _texts, *, is_query: [[0.1, 0.2]]
@@ -344,8 +344,8 @@ def test_fusion_uses_raw_contributions_until_the_serialization_boundary(
                 (a_path, 0, "semantic a", 0.8),
             ]
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: FakeIndex())
     monkeypatch.setattr(
         embeddings, "embed_texts", lambda _texts, *, is_query: [[0.1, 0.2]]
@@ -450,8 +450,8 @@ def test_vector_only_page_is_single_lane_without_fusion(
         def search(self, _query_vector, *, k: int, allowed_paths=None):
             return [(path, 0, "bounded chunk", 0.812345678)]
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: FakeIndex())
     monkeypatch.setattr(
         embeddings, "embed_texts", lambda _texts, *, is_query: [[0.1, 0.2]]
@@ -503,7 +503,7 @@ def test_auto_widened_hit_has_outside_lane_and_final_merge_evidence(
     outside_path.write_text(
         "# Outside scopewidener\n\nscopewidener token\n", encoding="utf-8"
     )
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
     explained = commands.op_ask_memory(
         tmp_path,
@@ -569,8 +569,8 @@ def test_auto_widen_does_not_overwrite_primary_vector_evidence_for_duplicate(
             assert allowed_paths == {rel}
             return [(rel, 0, "duplicate widener", 0.91)]
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: FakeIndex())
     monkeypatch.setattr(
         embeddings, "embed_texts", lambda _texts, *, is_query: [[0.1, 0.2]]
@@ -633,7 +633,7 @@ def test_unit_vector_success_marks_lexical_non_applicable(
                 for rank, unit_ref in enumerate(sorted(allowed_unit_refs))
             ]
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings, "get_embedding_index", lambda _root: FakeUnitIndex()
     )
@@ -703,7 +703,7 @@ def test_unit_hybrid_vector_only_is_single_lane_without_fabricated_fusion(
                 for rank, unit_ref in enumerate(sorted(allowed_unit_refs))
             ]
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings, "get_embedding_index", lambda _root: FakeUnitIndex()
     )
@@ -743,7 +743,7 @@ def test_unit_vector_failure_reports_lexical_fallback_truth(
         def search_semantic_units(self, *_args, **_kwargs):
             raise RuntimeError("unit vector backend failed")
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings, "get_embedding_index", lambda _root: FailingUnitIndex()
     )
@@ -793,7 +793,7 @@ def test_rerank_hard_disabled_reason_is_exact(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_page(tmp_path, name="rerank-hard-off", updated="2026-07-16", priority=3)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(embeddings, "ranking_enabled", lambda: False)
 
     profile = _rerank_request(tmp_path, rerank=True)["retrieval_profile"]
@@ -808,7 +808,7 @@ def test_rerank_warming_reason_is_exact(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_page(tmp_path, name="rerank-warming", updated="2026-07-16", priority=3)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(embeddings, "ranking_enabled", lambda: True)
     monkeypatch.setattr(
         readiness, "should_defer", lambda component: component == "reranker"
@@ -832,7 +832,7 @@ def test_rerank_runtime_failure_reason_is_exact(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_page(tmp_path, name="rerank-runtime", updated="2026-07-16", priority=3)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(embeddings, "ranking_enabled", lambda: True)
     monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
     monkeypatch.setattr(
@@ -854,7 +854,7 @@ def test_rerank_score_count_mismatch_fails_instead_of_partially_explaining(
 ) -> None:
     _write_page(tmp_path, name="rerank-count-a", updated="2026-07-16", priority=3)
     _write_page(tmp_path, name="rerank-count-b", updated="2026-07-15", priority=3)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(embeddings, "ranking_enabled", lambda: True)
     monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
     monkeypatch.setattr(embeddings, "rerank_pairs", lambda _query, _passages: [0.9])
@@ -884,7 +884,7 @@ def test_rerank_auto_declined_reason_is_exact(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_page(tmp_path, name="rerank-auto", updated="2026-07-16", priority=3)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(find_module, "auto_rerank_allowed_by_policy", lambda: True)
     monkeypatch.setattr(find_module, "should_rerank", lambda *_args, **_kwargs: False)
 
@@ -899,7 +899,7 @@ def test_rerank_explicit_false_and_no_hits_have_distinct_reasons(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_page(tmp_path, name="rerank-explicit-off", updated="2026-07-16", priority=3)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
     explicit = _rerank_request(tmp_path, rerank=False)["retrieval_profile"]["rerank"]
     empty = commands.op_ask_memory(
@@ -924,7 +924,7 @@ def test_rerank_dependency_unavailable_reason_is_distinct(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_page(tmp_path, name="rerank-unavailable", updated="2026-07-16", priority=3)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(embeddings, "ranking_enabled", lambda: True)
     monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
     monkeypatch.setattr(
@@ -953,7 +953,7 @@ def test_temporal_lane_reports_rank_contribution_and_recency_multiplier(
         priority=3,
         body="A regulator controls the system.",
     )
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
     explained = commands.op_ask_memory(
         tmp_path,
@@ -995,7 +995,7 @@ def test_available_clip_lane_is_metric_labelled_without_optional_artifacts(
         def search_above_chance(self, _query_vector, *, k: int, allowed_paths=None, alpha, min_population):
             return clip_index.ClipSearch([(rel.removesuffix(".md"), None, 0.654321987)], 0, "off")
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(embeddings, "clip_enabled", lambda: True)
     monkeypatch.setattr(embeddings, "get_clip_index", lambda _root: FakeClipIndex())
     monkeypatch.setattr(embeddings, "embed_clip_text", lambda _query: [0.1, 0.2])
@@ -1028,7 +1028,7 @@ def test_explanation_free_rerank_does_not_build_multiplier_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_page(tmp_path, name="cheap-rerank", updated="2026-07-16", priority=3)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(embeddings, "ranking_enabled", lambda: True)
     monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
     monkeypatch.setattr(
@@ -1053,7 +1053,7 @@ def test_explanation_free_candidates_do_not_allocate_multiplier_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_page(tmp_path, name="cheap-candidates", updated="2026-07-16", priority=3)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     captured: list[find_candidates.CandidateBundle] = []
     collect_candidates = find_candidates.collect_candidates
 
@@ -1120,7 +1120,7 @@ def test_unit_lexical_fallback_has_raw_score_without_invented_fusion(
 ) -> None:
     rel = _write_unit_page(tmp_path)
     _prepare_semantic_catalog(tmp_path, [tmp_path / rel])
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
     explained = commands.op_ask_memory(
         tmp_path,
@@ -1160,7 +1160,7 @@ def test_reranker_explanation_preserves_raw_and_adjusted_ordering_chain(
         tmp_path, name="rerank-winner", updated="2026-07-14", priority=3
     )
     _write_page(tmp_path, name="rerank-other", updated="2026-07-16", priority=3)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(embeddings, "ranking_enabled", lambda: True)
     monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
 
@@ -1221,7 +1221,7 @@ def test_typed_graph_explanation_names_seed_relation_direction_and_hop(
             + body,
             encoding="utf-8",
         )
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     epistemic_graph.EpistemicGraphIndex(tmp_path).rebuild_all()
 
     explained = commands.op_ask_memory(
@@ -1257,7 +1257,7 @@ def test_mixed_explanation_reports_the_actual_page_unit_result_fusion(
 ) -> None:
     rel = _write_unit_page(tmp_path)
     _prepare_semantic_catalog(tmp_path, [tmp_path / rel])
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
     explained = commands.op_ask_memory(
         tmp_path,
@@ -1322,8 +1322,8 @@ def test_mixed_explanation_preserves_divergent_page_and_unit_plans(
             raise RuntimeError("unit vector backend failed")
 
     index = FakeIndex()
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: index)
     embed_calls = 0
     embedded_vectors: list[object] = []
@@ -1391,8 +1391,8 @@ def test_mixed_vector_embedding_failure_is_retried_for_page_lane(
         def search_semantic_units(self, *_args, **_kwargs):
             raise AssertionError("unit search must not run after embedding fails")
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: FakeIndex())
     embed_calls = 0
 
@@ -1433,7 +1433,7 @@ def test_disabled_vector_mode_explains_its_useful_keyword_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_page(tmp_path, name="vector-fallback", updated="2026-07-16", priority=3)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
     explained = commands.op_ask_memory(
         tmp_path,
@@ -1465,7 +1465,7 @@ def test_a_query_vector_is_never_searched_in_another_vector_space(
     re-embed that cuts over between the unit lane and the page lane leaves the
     page lane holding a sidecar of another space, here of the same width: its
     vector lane reports the mismatch instead of searching with the old vector."""
-    from exomem import recall_space
+    from evermatter import recall_space
 
     page_path = _write_unit_page(tmp_path)
     _prepare_semantic_catalog(tmp_path, [tmp_path / page_path])
@@ -1492,8 +1492,8 @@ def test_a_query_vector_is_never_searched_in_another_vector_space(
         served.append(index)
         return index
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     monkeypatch.setattr(embeddings, "get_embedding_index", get_embedding_index)
     monkeypatch.setattr(embeddings, "embed_texts", lambda _texts, *, is_query: [[0.6, 0.8]])
 

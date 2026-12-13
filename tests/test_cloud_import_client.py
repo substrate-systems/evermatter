@@ -15,10 +15,10 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from exomem import cloud_export_client, cloud_import_client, cloud_import_windows, extraction_parts
-from exomem.cli_progress import Progress
-from exomem.cloud_import import DEFAULT_RESERVE_BYTES
-from exomem.cloud_import_client import (
+from evermatter import cloud_export_client, cloud_import_client, cloud_import_windows, extraction_parts
+from evermatter.cli_progress import Progress
+from evermatter.cloud_import import DEFAULT_RESERVE_BYTES
+from evermatter.cloud_import_client import (
     PRODUCTION_API_BASE_URL,
     PRODUCTION_MCP_URL,
     CloudImportClientConfig,
@@ -68,7 +68,7 @@ class FakeCloud:
             self.reads += 1
             if self.reads >= 3:
                 self.row.update(observed_state="done")
-        if request.method == "GET" and request.url.path == "/api/exomem/cloud/imports":
+        if request.method == "GET" and request.url.path == "/api/evermatter/cloud/imports":
             return httpx2.Response(200, json={"imports": [], **self.listing})
         if request.method == "POST":
             body = json.loads(request.content)
@@ -254,7 +254,7 @@ def test_a_folder_with_nothing_left_to_import_is_refused_before_anything_is_sent
         asyncio.run(cloud.run(folder, tmp_path / "checkpoint"))
 
     assert (refused.value.phase, refused.value.code) == ("preflight", "NOTHING_TO_IMPORT")
-    assert cloud.requests == [("GET", "/api/exomem/cloud/imports")]
+    assert cloud.requests == [("GET", "/api/evermatter/cloud/imports")]
 
 
 def test_a_folder_with_more_entries_than_the_cell_accepts_is_refused_before_encrypting(tmp_path, monkeypatch):
@@ -271,7 +271,7 @@ def test_a_folder_with_more_entries_than_the_cell_accepts_is_refused_before_encr
 
     assert (refused.value.phase, refused.value.code) == ("preflight", "ARCHIVE_TOO_LARGE")
     assert "3 entries" in refused.value.message and "at most 2" in refused.value.message
-    assert cloud.requests == [("GET", "/api/exomem/cloud/imports")] and not (tmp_path / "checkpoint/archive.age").exists()
+    assert cloud.requests == [("GET", "/api/evermatter/cloud/imports")] and not (tmp_path / "checkpoint/archive.age").exists()
 
 
 @needs_age
@@ -310,7 +310,7 @@ def test_missing_age_is_refused_before_anything_is_sent(tmp_path, monkeypatch):
         asyncio.run(cloud.run(folder, tmp_path / "checkpoint"))
 
     assert (refused.value.phase, refused.value.code) == ("preflight", "AGE_MISSING")
-    assert cloud.requests == [("GET", "/api/exomem/cloud/imports")]
+    assert cloud.requests == [("GET", "/api/evermatter/cloud/imports")]
     assert not (tmp_path / "checkpoint/checkpoint.json").exists()
 
 
@@ -326,7 +326,7 @@ def test_too_little_disk_for_the_ciphertext_is_refused_before_anything_is_sent(t
 
     assert (refused.value.phase, refused.value.code) == ("preflight", "INSUFFICIENT_DISK")
     assert "50000 bytes are free" in refused.value.message
-    assert cloud.requests == [("GET", "/api/exomem/cloud/imports")]
+    assert cloud.requests == [("GET", "/api/evermatter/cloud/imports")]
     assert not (tmp_path / "checkpoint/checkpoint.json").exists()
     assert not list((tmp_path / "checkpoint").glob("archive*"))
 
@@ -638,8 +638,8 @@ def test_a_folder_resume_connects_mcp_only_when_it_calls_a_cell_tool(tmp_path, m
 
 
 def test_cloud_import_needs_no_endpoint_setup(tmp_path, monkeypatch):
-    monkeypatch.delenv("EXOMEM_CLOUD_MCP_URL", raising=False)
-    monkeypatch.delenv("EXOMEM_CLOUD_API_BASE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_MCP_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_API_BASE_URL", raising=False)
 
     config = _endpoints_used(monkeypatch, tmp_path)
 
@@ -647,8 +647,8 @@ def test_cloud_import_needs_no_endpoint_setup(tmp_path, monkeypatch):
 
 
 def test_environment_overrides_the_default_endpoints_and_a_flag_overrides_the_environment(tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_CLOUD_MCP_URL", "https://staging.example/mcp")
-    monkeypatch.setenv("EXOMEM_CLOUD_API_BASE_URL", "https://staging.example")
+    monkeypatch.setenv("EVERMATTER_CLOUD_MCP_URL", "https://staging.example/mcp")
+    monkeypatch.setenv("EVERMATTER_CLOUD_API_BASE_URL", "https://staging.example")
 
     from_environment = _endpoints_used(monkeypatch, tmp_path)
     from_flag = _endpoints_used(monkeypatch, tmp_path, "--mcp-url", "https://flag.example/mcp")
@@ -658,8 +658,8 @@ def test_environment_overrides_the_default_endpoints_and_a_flag_overrides_the_en
 
 
 def test_cloud_export_also_defaults_to_production(tmp_path, monkeypatch):
-    monkeypatch.delenv("EXOMEM_CLOUD_MCP_URL", raising=False)
-    monkeypatch.delenv("EXOMEM_CLOUD_API_BASE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_MCP_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_API_BASE_URL", raising=False)
     seen = []
 
     async def capture(config, out_dir, **kwargs):

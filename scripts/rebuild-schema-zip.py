@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Rebuild the maintainer's claude.ai `.skill` zip from the public scaffold.
 
-Thin wrapper over `exomem package-skills` (src/exomem/package_skills.py) so there is
+Thin wrapper over `evermatter package-skills` (src/evermatter/package_skills.py) so there is
 exactly ONE implementation of the archive payload. This script used to carry its own
 copy, which is precisely the drift hazard the packaging module exists to remove.
 
-The public scaffold `src/exomem/_scaffold/_Schema/` is the single source of the skill.
+The public scaffold `src/evermatter/_scaffold/_Schema/` is the single source of the skill.
 SKILL.md and references ship verbatim; the maintainer's real `project-keys.yaml` is
 overlaid when a vault is given, so the personal upload advertises real project scopes.
 SKILL.md lands at the archive root, mirroring the layout claude.ai expects.
 
-Prefer `exomem package-skills` directly: it builds ALL ten skills, not just the core
+Prefer `evermatter package-skills` directly: it builds ALL ten skills, not just the core
 one. This wrapper remains for the documented maintainer flow and single-file --out.
 
 Usage: python scripts/rebuild-schema-zip.py [--vault <root>] [--out <path>]
@@ -30,8 +30,8 @@ from uuid import uuid4
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
 
-from exomem import package_skills as package_module  # noqa: E402
-from exomem import workflow_skills  # noqa: E402
+from evermatter import package_skills as package_module  # noqa: E402
+from evermatter import workflow_skills  # noqa: E402
 
 
 def main() -> int:

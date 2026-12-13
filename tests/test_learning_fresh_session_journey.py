@@ -21,7 +21,7 @@ from test_working_set_carry import _seed_carry_pages
 from test_working_set_hot_projection import _live, _one_old_tick
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import (
+from evermatter import (
     activation_conventions,
     capture_sweep,
     commands,
@@ -63,7 +63,7 @@ def journey_vault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     working_set_runtime.reset_caches_for_tests()
     working_set_heat.reset_for_tests()
     activation_conventions.clear_cache()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(capture_sweep, "_proactive_capture_permitted", lambda: True)
     return vault
 
@@ -213,7 +213,7 @@ def test_reverting_a_learned_name_restores_abstention(journey_vault: Path) -> No
 
 
 def test_reverting_a_learned_cue_restores_the_earlier_reading(journey_vault: Path) -> None:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     _edit(
         journey_vault,
@@ -260,7 +260,7 @@ def test_reverting_a_learned_cue_restores_the_earlier_reading(journey_vault: Pat
 def _learned_on(vault: Path, rel: str) -> None:
     """One learned name on `rel` and one learned cue, both through the tools."""
     text = (vault / rel).read_text(encoding="utf-8")
-    from exomem.vault import content_hash
+    from evermatter.vault import content_hash
 
     _edit(
         vault,
@@ -288,7 +288,7 @@ def test_the_negative_twins_stay_negative_with_learned_vocabulary(
 ) -> None:
     manifest = build_soundness_probe_corpus(tmp_path)
     vault = tmp_path
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     _learned_on(vault, manifest.hub_paths[1])
     working_set_index.WorkingSetIndex(vault).rebuild()
     _live_hot_profile(vault, freshest=manifest.hub_paths[0])

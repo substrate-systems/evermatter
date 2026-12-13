@@ -48,6 +48,19 @@ one reply arrives as a `fragment` with an empty `rows`: join the `text` of the f
 the JSON. The row is its `row` member. Exports, saved views, aggregates, datasets, keyed row-and-body reads and typed
 queries keep their own reply formats and bounds.
 
+**A question that spans collections or computes.** For a join, a computed value, a window or a set operation,
+send one read-only SQL statement with no collection:
+`query_records(options={"query": {"version": 1, "sql": "SELECT ..."}})`. Each collection you can read is a table
+named by its title and by `ref:<collection id>`. `{"version": 1, "describe": {}}` in place of `sql` lists the
+tables and the rules, and
+`inspect_memory(operation="schema.inspect", arguments={"subject": "query-engine", "name": "sql"})` holds the
+whole contract. Keep the JSON grammar for paged listing, saved views and telling a null from a missing field:
+SQL reads both as NULL. The SQL mode stays off until the machine's owner turns on the setting
+`collections.sql_queries`; until then the call refuses with `QUERY_UNAVAILABLE`, so answer with the JSON grammar.
+A result holds only the rows you may read, and it cannot show whether others exist. Never tell the user that nothing
+was withheld, and never offer a readable row as the one they asked about. When they ask for an entry that does not
+appear, say that it is not available to you.
+
 An empty ordinary search does not establish that no matching Record exists. If inspection or a query refuses,
 report that unavailable boundary, not absence. The server checks the row version and the collection state, and a
 stale id refuses with the current one. Preserve provenance and verify the updated row. Do not infer that a
@@ -65,7 +78,7 @@ one.
    row's `id` as `plan_item` to `edit_plan_item`. The `id` is a returned identity and version, not a filename or
    a value to invent.
 
-The `area` and `parent` fields take `exomem://plan/<collection-uuid>/<plan-uuid>` references. Query the chosen
+The `area` and `parent` fields take `evermatter://plan/<collection-uuid>/<plan-uuid>` references. Query the chosen
 collection for `collection_id` and `plan_id` before you write those fields. Display titles do not identify
 relationship targets.
 
@@ -78,6 +91,25 @@ becomes planned only with considering or committed intent and a non-inbox horizo
 committed, non-inbox intent. Committed work-items and initiatives also need their declared parent. Inspect the
 collection contract before you choose fields. A Records outcome alone never changes Planning. Never infer a
 completion or a horizon change from elapsed time: a stated outcome is evidence, and the clock is not.
+
+**Dates the agenda reads.** `recall_context` carries the owner's agenda: what is dated today, what is waiting on
+someone, what is overdue, and what comes in the next seven days. A vault that keeps its plans and records in files
+has no agenda: read them with `query_plan_items` and `query_records`. The agenda reads three kinds of date field:
+
+- A plan's `window_start` and `window_end` (a single day sets both) and its deadline. A deadline goes in the plan's
+  `due` field when the plan declares one, otherwise in `window_end` alone. A write that sets either window field on a plan without them adds both to the plan and
+  says so in its reply (`added_fields`); it needs no confirmed `revise`, at any `proactive_capture` setting. A manifest
+  whose `fields` are written in flow style cannot be edited in place, so the write is refused naming `window_start`
+  and `window_end`: add them with `plans.revise`.
+- A Records collection that declares `dated` in its manifest (`starts`, `ends`, `due`, `state`, `closed_states`). A
+  booked event that occupies a day or period goes there when a collection fits, and otherwise is a plan item with a
+  window.
+- A plan item whose `status` the registry marks `awaits` (shipped: `waiting`). Anything awaited from someone else is
+  a plan item in `waiting`, and it shows whatever its date.
+
+Update the item or row in the turn where the person says they did, dropped or moved it. When the agenda lists
+overdue or ended items, ask once per conversation whether they happened. The date prompts the question and the
+person gives the fact: never infer a completion from the clock.
 
 A stale-guard refusal on a plan write means the collection or the item changed. Inspect and query again,
 reconsider the intended change against the current state, and retry with the new returned guards. Never drop
@@ -166,7 +198,7 @@ graph sidecars, schema blocks or supersession internals, unless that detail chan
 |---|---|---|
 | `ask` | "what do I know," "find what I concluded," "show the context" | Reuse turn context; `search_memory` for gaps, then `read_page` or `search_memory(deep=true)` as needed ([recall](recall.md)) |
 | `create_note` | "remember this," "save this conclusion," "write this decision" | `create_note`; use `supersede_note` when it supersedes old knowledge |
-| `capture` | "save this article/source/transcript," "keep this receipt/record/proof" | Pick the lane first, then the transport. Raw material -> `save_source` (`content` for text, `files` for attachments). Proof-bearing -> `save_evidence` (`text` with `name` for text, `files` for attachments), and `upload_files` when the client has no file handles |
+| `capture` | "save this article/source/transcript," "keep this receipt/record/proof" | Pick the lane first, then the transport. Raw material -> `save_source` (`content` for text, `files` for attachments). Proof-bearing -> `save_evidence` (`text` with `name` for text, `files` for attachments), and `upload={path}` on either save for a file on disk when the client has no file handles |
 | `plan` | "save this feature idea," "file this bug for later," "what matters this week" | `query_plan_items` or `add_plan_item` for intended future state in a configured Planning collection |
 | `record` | "a dated measurement," "a completed session," "a transaction," "the current mileage" | `query_records` or `add_record` for observed state in a configured Record collection |
 | `review` | "review stale knowledge," "what needs attention," "what sources are unprocessed" | `list_review_items` and `decide_review_item`; explicit dismiss, snooze or reopen through `decide_review_item` |
@@ -280,10 +312,10 @@ A collection may also name how to capture into it:
 
 ```yaml
 capture:
-  method: "exomem://memory/<uuid of the page>"
+  method: "evermatter://memory/<uuid of the page>"
 ```
 
-`method` is one vault page of any kind: a procedure, a pattern, a skill. Prefer its `exomem://memory/<uuid>` ref,
+`method` is one vault page of any kind: a procedure, a pattern, a skill. Prefer its `evermatter://memory/<uuid>` ref,
 which survives a rename or a move and needs no link resolver. A quoted wiki link such as
 `"[[Incident capture method]]"` also works, but the vault's link resolver resolves a title, so a turn may not
 serve it until that resolver is warm. A write resolves it as it runs. Routing never depends on it. When a write
@@ -358,8 +390,8 @@ Examples:
   `save_source(files=[...])`, classified on both axes. Do not reach for `save_evidence` because the file handle was
   convenient. The lane is what the artifact is for. A Source can be promoted to Evidence later when it turns out to
   be proof, while the reverse is refused.
-- "Keep this receipt for the warranty case" -> `save_evidence` (or `upload_files` when the client has no file
-  handle), not a general note.
+- "Keep this receipt for the warranty case" -> `save_evidence` (with `upload={path}` for a file on disk when
+  the client has no file handle), not a general note.
 - "I completed a dated training session" -> resolve exactly one compatible collection before `add_record(...)`.
   Keep the session as an observed Record, not a compiled conclusion. If none fits, `add_record` with
   `new_collection` creates a minimal collection under the served capture disposition, as above.

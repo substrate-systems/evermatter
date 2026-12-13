@@ -13,9 +13,9 @@ from fastmcp.tools import ToolResult
 from mcp.types import TextContent
 from test_governance_postfilter import HIGH_ENTROPY
 
-from exomem import adoption_run, capabilities, context_refs, operation_entries
-from exomem.governance import egress, scrubber
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import adoption_run, capabilities, context_refs, operation_entries
+from evermatter.governance import egress, scrubber
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 @pytest.mark.parametrize("tool_shape", operation_entries.TOOL_SHAPES)

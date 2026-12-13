@@ -26,8 +26,8 @@ from test_collection_store_service import (  # noqa: F401 - the service fixture
     service,
 )
 
-from exomem import archive_members
-from exomem.collection_store import connection, derived_rows
+from evermatter import archive_members
+from evermatter.collection_store import connection, derived_rows
 
 CID = "77777777-7777-4777-8777-777777777777"
 PATH = "Knowledge Base/Records/Probe samples/_collection.md"

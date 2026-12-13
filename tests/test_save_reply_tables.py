@@ -12,9 +12,9 @@ import json
 import pytest
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
 
-from exomem import envelope, preserve, table_calls
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import envelope, preserve, table_calls
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
 
 OWNER = owner_principal(surface="mcp")
 VENUES = [{"id": f"v{n}", "name": f"Hall {n}"} for n in range(4)]
@@ -112,7 +112,7 @@ KEEPS = {
 @pytest.mark.parametrize("setting", envelope.RANGES["proactive_capture"])
 def test_the_text_leads_with_what_the_capture_setting_lets_the_agent_keep(store, setting, tmp_path, monkeypatch):
     """Defect: an agent without the skill saw the tables and the way to keep them, but never when to keep them."""
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
     envelope.set_disposition("proactive_capture", setting)
     result, _ = save(store.root, "loans.csv", b"id,title\n1,Atlas\n2,Herbal\n3,Maps\n", bound=store)
     lead, _, rest = result.as_dict()["tables"]["text"].partition(" This file holds 1 table.")
@@ -121,7 +121,7 @@ def test_the_text_leads_with_what_the_capture_setting_lets_the_agent_keep(store,
 
 
 def test_a_filing_reply_states_the_rule_once_for_all_its_files(store, tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
     envelope.set_disposition("proactive_capture", "silent")
     filed = []
     for name in ("loans.csv", "members.csv"):
@@ -137,7 +137,7 @@ def test_a_filing_reply_states_the_rule_once_for_all_its_files(store, tmp_path, 
 
 def test_text_holding_a_table_leads_with_the_rule_and_names_the_file_door(store, tmp_path, monkeypatch):
     """A text save keeps no file that an import reads, so its reply sends the agent to the door that keeps one."""
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
     envelope.set_disposition("proactive_capture", "silent")
     with request_scope(OWNER), preview_store(store.root, store.handle):
         csv_text = table_calls.text_reply(store.root, "id,title\n1,Atlas\n2,Herbal\n3,Maps\n")

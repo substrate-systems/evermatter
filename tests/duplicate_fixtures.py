@@ -10,8 +10,8 @@ import hashlib
 import uuid
 from pathlib import Path
 
-from exomem import lexstore
-from exomem import preserve as preserve_module
+from evermatter import lexstore
+from evermatter import preserve as preserve_module
 
 
 def index(vault: Path, *pages: str) -> None:

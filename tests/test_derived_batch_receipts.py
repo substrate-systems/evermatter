@@ -14,19 +14,19 @@ from types import SimpleNamespace
 import pytest
 from derived_receipt_fakes import DerivedReceiptProtocolFake
 
-from exomem import context_refs, deferred_index, server_runtime, state_paths
+from evermatter import context_refs, deferred_index, server_runtime, state_paths
 
 
 def _protocol():
-    spec = importlib.util.find_spec("exomem.derived_receipts")
+    spec = importlib.util.find_spec("evermatter.derived_receipts")
     assert spec is not None, "the frozen derived receipt protocol is missing"
-    return importlib.import_module("exomem.derived_receipts")
+    return importlib.import_module("evermatter.derived_receipts")
 
 
 def _drain():
-    spec = importlib.util.find_spec("exomem.derived_drain")
+    spec = importlib.util.find_spec("evermatter.derived_drain")
     assert spec is not None, "the bounded derived component scheduler is missing"
-    return importlib.import_module("exomem.derived_drain")
+    return importlib.import_module("evermatter.derived_drain")
 
 
 def _hash_bytes(value: bytes) -> str:
@@ -365,7 +365,7 @@ def test_derived_batch_store_uses_resolved_state_root_not_vault(
     vault = tmp_path / "vault"
     vault.mkdir()
     state_root = tmp_path / "isolated-state"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state_root.resolve()))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state_root.resolve()))
     _prepare(vault, paths=(), required={protocol.DerivedComponent.LEXSTORE})
 
     expected = state_paths.vault_state_dir(vault) / ".deferred-index.sqlite"
@@ -1045,7 +1045,7 @@ def test_pending_components_schedule_on_server_start_without_new_write(
         return SimpleNamespace(stop=lambda: None)
 
     monkeypatch.setattr(drain, "start", observe_start)
-    monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _root: None)
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", lambda _root, **_kwargs: None)
     monkeypatch.setattr(server_runtime, "_start_graph_drain", lambda _root: None)
@@ -1107,7 +1107,7 @@ def test_local_runtime_starts_and_stops_derived_drain_before_watcher_work(
         def stop(self) -> None:
             events.append("derived:stop")
 
-    monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
     monkeypatch.setattr(
         server_runtime,
         "_start_derived_drain",
@@ -1153,7 +1153,7 @@ def test_pending_dispatch_keeps_custody_without_completion_or_failure(vault: Pat
     assert pending.attempt_count == 0
     assert pending.failure_code is None
     assert pending.claim_owner is None
-    from exomem import index_sync
+    from evermatter import index_sync
 
     snapshot = index_sync.derived_acknowledgement_snapshot(
         protocol.component_status(vault, receipt, component)
@@ -3470,7 +3470,7 @@ def test_recovery_exception_stamps_the_batch_and_leaves_sibling_components_alone
     def broken_observer(_root: Path) -> str:
         raise KeyError("observer unavailable")
 
-    with caplog.at_level("WARNING", logger="exomem.derived_receipts"):
+    with caplog.at_level("WARNING", logger="evermatter.derived_receipts"):
         drain.drain_once(
             vault,
             dispatch=lambda _root, _status: True,
@@ -3513,7 +3513,7 @@ def test_pass_that_dispatches_without_completing_still_counts_as_progress(
 
 
 def _record_fanout(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    from exomem import index_sync
+    from evermatter import index_sync
 
     replayed: list[str] = []
     report = index_sync.IndexSyncReport(
@@ -3536,7 +3536,7 @@ def test_a_batch_leaves_a_shared_page_to_the_newer_batch_that_carries_it(
     log races each later commit and never lands: the batch retried for ever and
     held its pending rows over every read. The newer batch that carries the log
     converges its current bytes, so the older batch replays only its own page."""
-    from exomem import index_sync
+    from evermatter import index_sync
 
     protocol = _protocol()
     lexstore = frozenset({protocol.DerivedComponent.LEXSTORE})
@@ -3577,7 +3577,7 @@ def test_a_page_moved_by_an_edit_no_batch_carries_stays_the_batch_s_own(
 ) -> None:
     """A hand edit in an editor leaves no newer batch to converge the page, so
     the batch must still replay it."""
-    from exomem import index_sync
+    from evermatter import index_sync
 
     protocol = _protocol()
     page = "Knowledge Base/Notes/hand-edited.md"

@@ -13,9 +13,9 @@ from typing import Any
 
 import pytest
 
-from exomem import commands, curation, curation_examples
-from exomem.public_surface import help_for
-from exomem.vault import content_hash, parse_frontmatter
+from evermatter import commands, curation, curation_examples
+from evermatter.public_surface import help_for
+from evermatter.vault import content_hash, parse_frontmatter
 
 NOTE = """---
 type: insight

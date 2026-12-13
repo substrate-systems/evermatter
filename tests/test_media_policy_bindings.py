@@ -11,7 +11,7 @@ from test_managed_collections_migration import coordinator_url as coordinator_ur
 from test_vault_store_migration import migrate_apply
 from test_vault_store_migration import vault as store_vault  # noqa: F401
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     media_bindings,
     media_jobs,
@@ -21,10 +21,10 @@ from exomem import (
     originals,
     preserve,
 )
-from exomem.collection_store import connection
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope
-from exomem.vault_store import write
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import write
 
 
 def _configuration(vault, tmp_path, monkeypatch):

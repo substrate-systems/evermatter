@@ -12,10 +12,12 @@ from pathlib import Path
 
 import pytest
 from test_episode_memory_command import _audience, _episodes, _record, _withhold_notes_from
+from test_governance_egress import write_rule, write_scope
 
-from exomem import audit as audit_module
-from exomem import commands, episode_coverage, find
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import audit as audit_module
+from evermatter import commands, episode_coverage, find
+from evermatter import vault as vault_module
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 @pytest.fixture(autouse=True)
@@ -69,6 +71,28 @@ def test_a_note_that_cited_changed_decided_lines_does_not_cover_the_new_ones(vau
     assert _due(vault) == []
 
 
+def test_a_cited_long_recap_counts_every_decided_line(vault: Path) -> None:
+    """A recap saves in full within its body bound, and coverage reads every Decided line of it:
+    a parser stricter than the writer would read a saved recap as no recap."""
+    decided = [f"Decision {index:02d} " + "d" * 388 for index in range(12)]
+    recorded = _record(
+        vault,
+        summary="s" * 600,
+        decided=decided,
+        said=[f"Statement {index} " + "w" * 488 for index in range(5)],
+    )
+    path = recorded["source"]["path"]
+    body = vault_module.parse_frontmatter((vault / path).read_text(encoding="utf-8"))[1]
+    assert episode_coverage.decided_lines(body) == tuple(decided)
+    (finding,) = _due(vault)
+    assert (finding.meta["decided"], finding.meta["open"]) == (12, 12)
+
+    _cite(vault, path)
+
+    # The audit, not the reply's compile block: that block borrows a warm resolver and reads "unchecked" under load.
+    assert _due(vault) == []
+
+
 def test_a_note_that_cited_unchanged_decided_lines_still_covers_them(vault: Path) -> None:
     """Only a change to the Decided lines reopens them: a revised summary or open item must not
     send an agent back over items a note already compiled."""
@@ -119,6 +143,34 @@ def test_a_citing_page_the_caller_cannot_see_reads_as_no_citation(vault: Path) -
         (seen,) = _due(vault)
 
     assert (seen.detail, seen.proposed_fix, seen.meta) == (uncited.detail, uncited.proposed_fix, uncited.meta)
+
+
+def test_a_withheld_title_namesake_does_not_reopen_a_cited_recap(vault: Path) -> None:
+    recap = _record(vault)["source"]["path"]
+    title = "Garden / floor plan"
+    original = vault / recap
+    original.write_text(
+        vault_module.append_frontmatter_list_item(
+            original.read_text(encoding="utf-8"), "ingested_into", f"[[{title}]]",
+        ),
+        encoding="utf-8",
+    )
+    visible = "Knowledge Base/Notes/visible-plan.md"
+    withheld = "Knowledge Base/Notes/withheld-plan.md"
+    (vault / visible).write_text(
+        f'---\ntitle: {title}\ntype: insight\nstatus: active\nsources: ["[[{recap}]]"]\n---\n\n# Plan\n',
+        encoding="utf-8",
+    )
+    write_scope(vault, paths=withheld, name="Private copy")
+    write_rule(vault, ceiling=0, audience="client-a")
+    with request_scope(_audience("client-a")):
+        assert _due(vault) == []
+
+    (vault / withheld).write_text(f"---\ntitle: {title}\ntype: insight\nstatus: active\n---\n\n# Private plan\n")
+    with request_scope(_audience("client-a")):
+        admitted = vault_module.writer_link_visibility(vault)
+        assert admitted is not None and admitted(visible) and not admitted(withheld)
+        assert _due(vault) == []
 
 
 def test_a_body_that_is_not_a_recap_as_recorded_holds_no_lines() -> None:

@@ -42,13 +42,13 @@ def _isolated_env():
     # `prepare_environment` mutates `os.environ` directly (it is meant to
     # affect the one resident process it runs in) rather than through
     # `monkeypatch`, so this fixture saves and restores the whole environment
-    # itself -- otherwise a test's own `EXOMEM_VAULT_PATH`/`XDG_STATE_HOME`
+    # itself -- otherwise a test's own `EVERMATTER_VAULT_PATH`/`XDG_STATE_HOME`
     # would leak into every test that runs after it, in this file or another.
     before = dict(os.environ)
     # Pollute the environment the way an interactive shell would, so
     # `prepare_environment` has something real to strip.
-    os.environ["EXOMEM_LOG_DIR"] = "/somewhere/unrelated"
-    os.environ["EXOMEM_KB_DIRNAME"] = "Some Other Folder"
+    os.environ["EVERMATTER_LOG_DIR"] = "/somewhere/unrelated"
+    os.environ["EVERMATTER_KB_DIRNAME"] = "Some Other Folder"
     try:
         yield
     finally:
@@ -97,22 +97,22 @@ def test_prepare_environment_strips_unrelated_exomem_vars_and_sets_vault_path(
 
     module.prepare_environment(snapshot, state_dir=None)
 
-    assert "EXOMEM_LOG_DIR" not in os.environ
-    assert "EXOMEM_KB_DIRNAME" not in os.environ
-    assert os.environ["EXOMEM_VAULT_PATH"] == str(snapshot)
+    assert "EVERMATTER_LOG_DIR" not in os.environ
+    assert "EVERMATTER_KB_DIRNAME" not in os.environ
+    assert os.environ["EVERMATTER_VAULT_PATH"] == str(snapshot)
 
 
 def test_prepare_environment_keeps_the_embeddings_switch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     module = _module()
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     snapshot = tmp_path / "snapshot"
     snapshot.mkdir()
 
     module.prepare_environment(snapshot, state_dir=None)
 
-    assert os.environ["EXOMEM_DISABLE_EMBEDDINGS"] == "1"
+    assert os.environ["EVERMATTER_DISABLE_EMBEDDINGS"] == "1"
 
 
 def test_prepare_environment_defaults_state_dir_under_the_snapshots_parent(

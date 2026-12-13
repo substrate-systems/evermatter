@@ -14,19 +14,19 @@ from conftest import initialize_vault_state_offline
 from fastmcp import Client
 from starlette.testclient import TestClient
 
-from exomem import (
+from evermatter import (
     commands,
     semantic_authoring,
     semantic_index,
     semantic_labels,
     semantic_language_registry,
 )
-from exomem import server as server_module
-from exomem import vault as vault_module
-from exomem.__main__ import main
-from exomem.command_surface import listed_names
-from exomem.governance import principal as principal_module
-from exomem.operation_entries import DEFAULT_TOOL_SHAPE
+from evermatter import server as server_module
+from evermatter import vault as vault_module
+from evermatter.__main__ import main
+from evermatter.command_surface import listed_names
+from evermatter.governance import principal as principal_module
+from evermatter.operation_entries import DEFAULT_TOOL_SHAPE
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 AUTHORING_TOOLS = (
@@ -51,22 +51,22 @@ def _build_server(
 ):
     vault = tmp_path / "empty-vault"
     shutil.copytree(
-        REPO_ROOT / "src" / "exomem" / "_scaffold" / "_Schema",
+        REPO_ROOT / "src" / "evermatter" / "_scaffold" / "_Schema",
         vault / "Knowledge Base" / "_Schema",
     )
     initialize_vault_state_offline(vault, source="tool surface fixture")
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "leases"))
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "synthetic-test-key")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "leases"))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "synthetic-test-key")
     if tier2:
-        monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+        monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     else:
-        monkeypatch.setenv("EXOMEM_DISABLE_TIER2", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_TIER2", "1")
     return server_module.build_server(require_auth=False)
 
 
@@ -326,8 +326,8 @@ def test_govern_memory_schema_exposes_closed_session_action_selector(
 
 
 def test_govern_memory_destructive_annotation_tracks_operation_registry() -> None:
-    from exomem import command_surface
-    from exomem.governance import operations
+    from evermatter import command_surface
+    from evermatter.governance import operations
 
     assert command_surface.governance_tool_is_destructive()
     non_destructive = MappingProxyType(

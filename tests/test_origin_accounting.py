@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from exomem import provenance
+from evermatter import provenance
 
 _REF = "exomem://memory/12345678-1234-5678-1234-567812345678"
 _HASH = "a" * 64

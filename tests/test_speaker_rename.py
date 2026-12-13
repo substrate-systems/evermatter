@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, extraction_parts, preserve, speech_attach, speaker_names
-from exomem.cli_ops import OpError
-from exomem.semantic_segments import format_ts
-from exomem.vault import parse_frontmatter
+from evermatter import commands, extraction_parts, preserve, speech_attach, speaker_names
+from evermatter.cli_ops import OpError
+from evermatter.semantic_segments import format_ts
+from evermatter.vault import parse_frontmatter
 
 PAYLOAD = b"fake audio bytes, no container"
 SEGMENTS = [
@@ -176,7 +176,7 @@ def test_a_rename_of_a_label_that_the_page_lists_and_no_line_carries_is_refused_
 
 
 def test_a_rename_enrols_no_voice_and_points_the_owner_to_enroll_speaker(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import voice_profiles
+    from evermatter import voice_profiles
 
     relative, _page = _attached(vault)
     monkeypatch.setattr(voice_profiles, "save_profile", lambda *args, **kwargs: pytest.fail("a rename enrolled a voice"))

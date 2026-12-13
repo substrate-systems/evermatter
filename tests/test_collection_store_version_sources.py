@@ -11,16 +11,16 @@ import pytest
 from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401
 
-from exomem import memory_refs, provenance, source_custody, writer_lease
-from exomem import structured_collections as collections
-from exomem.collection_store import (
+from evermatter import memory_refs, provenance, source_custody, writer_lease
+from evermatter import structured_collections as collections
+from evermatter.collection_store import (
     edit_back,
     held_sources,
     history,
     source_dependencies,
     version_sources,
 )
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
 
 def test_backfilled_prior_source_keeps_legacy_hash_and_authenticates_its_actual_owner(store, monkeypatch):

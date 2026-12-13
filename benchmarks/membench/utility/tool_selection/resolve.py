@@ -35,10 +35,10 @@ class UnresolvedTool(LookupError):
 def product_resolver() -> Resolver:
     """Read a call's operation as a server of the arm's shape names it; imported at run time."""
 
-    from exomem.cli_ops import OpError
-    from exomem.command_surface import find_rendering, resolve_invocation
-    from exomem.commands import product_commands_for
-    from exomem.public_surface import public_surface
+    from evermatter.cli_ops import OpError
+    from evermatter.command_surface import find_rendering, resolve_invocation
+    from evermatter.commands import product_commands_for
+    from evermatter.public_surface import public_surface
 
     commands = product_commands_for("mcp")
     surface = public_surface()
@@ -101,9 +101,9 @@ class ResolvedCall:
 def resolve_call(
     resolver: Resolver, name: str, arguments: Mapping[str, Any] | None, shape: str = "grouped"
 ) -> ResolvedCall:
-    from exomem.cli_ops import OpError
-    from exomem.commands import invocation_is_read_only
-    from exomem.governance import egress
+    from evermatter.cli_ops import OpError
+    from evermatter.commands import invocation_is_read_only
+    from evermatter.governance import egress
 
     try:
         command, flat = resolver(name, arguments or {}, shape)

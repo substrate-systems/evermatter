@@ -33,11 +33,11 @@ for root in (paths["stdlib"], paths["purelib"], "src", "benchmarks"):
 '
 
 # Test modules with pytest's assertion rewriting: one disjoint share per CPU.
-# The tier (EXOMEM_TEST_TIER) and ignores match the test step's collection.
+# The tier (EVERMATTER_TEST_TIER) and ignores match the test step's collection.
 parts=$(nproc)
 pids=()
 for ((part = 0; part < parts; part++)); do
-  EXOMEM_COLLECT_PART="$part/$parts" "${run[@]}" python -m pytest --collect-only -q \
+  EVERMATTER_COLLECT_PART="$part/$parts" "${run[@]}" python -m pytest --collect-only -q \
     -p no:cacheprovider -p no:xdist --ignore="$EXOMEM_TUI_TEST_DIRECTORY" >/dev/null 2>&1 &
   pids+=("$!")
 done

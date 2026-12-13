@@ -409,8 +409,8 @@ PROMPT_SLOTS: dict[str, str] = {"key": r"ep-[0-9a-f]{32}"}
 #: may bind. Their output is live (an activation packet, a checkpoint), so a
 #: record binds the script that produced it, never the packet text.
 HOOK_SCRIPT_KINDS: dict[str, tuple[str, ...]] = {
-    "activation_hook": ("exomem_retrieve_nudge.py", "exomem_continuation_checkpoint.py"),
-    "stop_hook_checkpoint": ("exomem_capture_nudge.py",),
+    "activation_hook": ("evermatter_retrieve_nudge.py", "evermatter_continuation_checkpoint.py"),
+    "stop_hook_checkpoint": ("evermatter_capture_nudge.py",),
 }
 HOOK_SCRIPTS: tuple[str, ...] = tuple(name for names in HOOK_SCRIPT_KINDS.values() for name in names)
 #: Product kinds whose shipped texts may also arrive as a standing
@@ -426,10 +426,10 @@ def product_prompt_templates() -> tuple[str, ...]:
 
     from importlib.resources import files
 
-    from exomem import episode_nudge, server
-    from exomem._hooks import exomem_capture_nudge as nudge
+    from evermatter import episode_nudge, server
+    from evermatter._hooks import evermatter_capture_nudge as nudge
 
-    skill = files("exomem._scaffold").joinpath("_Schema").joinpath("SKILL.md").read_text(encoding="utf-8")
+    skill = files("evermatter._scaffold").joinpath("_Schema").joinpath("SKILL.md").read_text(encoding="utf-8")
     return (server.SERVER_INSTRUCTIONS, nudge.REMINDER_SHORT, nudge.EPISODE_ASK, episode_nudge.EPISODE_RULE, skill)
 
 
@@ -461,7 +461,7 @@ def hook_script_sha256(name: str) -> str:
         raise ValueError(f"{name!r} is not a shipped hook script")
     from importlib.resources import files
 
-    return hashlib.sha256(files("exomem._hooks").joinpath(name).read_bytes()).hexdigest()
+    return hashlib.sha256(files("evermatter._hooks").joinpath(name).read_bytes()).hexdigest()
 
 
 def _kind_texts() -> dict[str, tuple[str, ...]]:

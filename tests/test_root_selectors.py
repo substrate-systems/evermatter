@@ -16,14 +16,14 @@ import pytest
 from test_collection_store_writer import CID, KEY, OTHER, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401
 
-from exomem import access, commands, layout, recall_policy, topic_carriers
-from exomem import find as find_module
-from exomem.collection_store import connection, history
-from exomem.governance import egress, membership, policy, scope_sets
-from exomem.governance.principal import RequestPrincipal, library_scope, owner_principal, request_scope
-from exomem.query_engine import runtime
-from exomem.vocabulary import instances, registry_specs
-from exomem.vocabulary.registry import RegistryError
+from evermatter import access, commands, layout, recall_policy, topic_carriers
+from evermatter import find as find_module
+from evermatter.collection_store import connection, history
+from evermatter.governance import egress, membership, policy, scope_sets
+from evermatter.governance.principal import RequestPrincipal, library_scope, owner_principal, request_scope
+from evermatter.query_engine import runtime
+from evermatter.vocabulary import instances, registry_specs
+from evermatter.vocabulary.registry import RegistryError
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"

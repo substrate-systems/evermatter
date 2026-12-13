@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from test_working_set_carry import _seed_prose_corpus
 
-from exomem import lexstore, working_set, working_set_index, working_set_runtime
+from evermatter import lexstore, working_set, working_set_index, working_set_runtime
 
 PAGE = "Knowledge Base/Notes/Research/harrow-bellwether-audit.md"
 TURN = "what is the exposure on the harrow bellwether audit"
@@ -49,7 +49,7 @@ def test_a_named_page_holding_only_a_late_lens_category_is_served(risk_vault: Pa
 
 
 def test_the_lenses_are_the_ones_that_select_what_the_page_holds() -> None:
-    from exomem import context_roles, working_set_resolve
+    from evermatter import context_roles, working_set_resolve
 
     registry = context_roles.load_roles(Path("."))
     analysis = working_set_resolve.analyze_turn(TURN)

@@ -13,11 +13,11 @@ from record_fixtures import (
     setup_ledger_collection,
 )
 
-from exomem import record_formats, records, vault
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.governance.principal import library_scope
-from exomem.record_memory import record_memory
+from evermatter import record_formats, records, vault
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import library_scope
+from evermatter.record_memory import record_memory
 
 EVIDENCE = "Knowledge Base/Evidence/import-a.md"
 EVIDENCE_B = "Knowledge Base/Evidence/import-b.md"
@@ -36,7 +36,7 @@ def _manifest(vault_root: Path) -> collections.CollectionManifest:
 
 
 def _hash(vault_root: Path) -> str:
-    from exomem.collection_store.preview import bound_writer
+    from evermatter.collection_store.preview import bound_writer
 
     writer = bound_writer(vault_root)
     if writer is not None:
@@ -65,7 +65,7 @@ def _state(vault_root: Path) -> dict[str, bytes]:
         for path in sorted(vault_root.rglob("*"))
         if path.is_file()
     }
-    from exomem.collection_store.preview import bound_writer
+    from evermatter.collection_store.preview import bound_writer
 
     writer = bound_writer(vault_root)
     if writer is not None:
@@ -78,7 +78,7 @@ def _with_sources_field(vault_root: Path) -> None:
         _METRICS_TAIL,
         _METRICS_TAIL + "    sources:\n      type: array\n      items:\n        type: link\n",
     )
-    from exomem.collection_store.preview import bound_writer
+    from evermatter.collection_store.preview import bound_writer
 
     writer = bound_writer(vault_root)
     if writer is not None:
@@ -96,8 +96,8 @@ def vault_root(tmp_path: Path, request):
         setup_ledger_collection(tmp_path)
         yield tmp_path
     else:
-        from exomem.collection_store import connection
-        from exomem.collection_store.preview import preview_store
+        from evermatter.collection_store import connection
+        from evermatter.collection_store.preview import preview_store
 
         with connection.open_writer(tmp_path.with_suffix(".sqlite"), lease_check=lambda: True) as handle, library_scope():
             with preview_store(tmp_path, handle) as writer:
@@ -108,7 +108,7 @@ def vault_root(tmp_path: Path, request):
 @pytest.fixture
 def scalar_vault_root(vault_root):
     """Row/source-policy comparisons need complete fields, independently of the ledger's open-object tests."""
-    from exomem.collection_store.preview import bound_writer
+    from evermatter.collection_store.preview import bound_writer
 
     text = LEDGER_MANIFEST_TEXT.replace("    details:\n      type: object\n" + _METRICS_TAIL, "")
     writer = bound_writer(vault_root)
@@ -130,7 +130,7 @@ def _outcomes(result: dict[str, Any]) -> list[str]:
 
 
 def _audit_gap(vault_root, manifest):
-    from exomem.collection_store.preview import bound_writer
+    from evermatter.collection_store.preview import bound_writer
 
     writer = bound_writer(vault_root)
     return writer.inspect_collection(manifest)["audit"] if writer else records.inspect_audit_gap(vault_root, manifest)
@@ -439,7 +439,7 @@ def test_rows_without_a_complete_natural_key_insert_only_and_rerun_duplicates(
 
 
 def _declare(vault_root: Path, text: str) -> None:
-    from exomem.collection_store.preview import bound_writer
+    from evermatter.collection_store.preview import bound_writer
 
     writer = bound_writer(vault_root)
     if writer is None:
@@ -711,7 +711,7 @@ def _write_rule(vault_root: Path, name: str, scope_id: str, rule_id: str, paths:
 
 @pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)
 def test_a_withheld_item_makes_the_whole_collection_read_as_absent(scalar_vault_root: Path) -> None:
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     vault_root = scalar_vault_root
     first = _bulk(vault_root, _scalar_rows(2))
@@ -736,7 +736,7 @@ def test_a_withheld_item_makes_the_whole_collection_read_as_absent(scalar_vault_
 def test_a_withheld_source_reads_exactly_like_an_absent_one(scalar_vault_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from granted_writer import grant_writer
 
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
 
     vault_root = scalar_vault_root
     _write_rule(

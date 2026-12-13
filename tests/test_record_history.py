@@ -15,10 +15,10 @@ from pathlib import Path
 import pytest
 from test_episode_records_leaf import COLLECTION, READING, _collection, _container, _entries
 
-from exomem import commands, graph_sync, record_history, registry_history, writer_lease
-from exomem import vault_portability as portability
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-from exomem.vault import parse_frontmatter
+from evermatter import commands, graph_sync, record_history, registry_history, writer_lease
+from evermatter import vault_portability as portability
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.vault import parse_frontmatter
 
 EXTERNAL = "external"
 
@@ -205,7 +205,7 @@ def test_a_kept_origin_follows_the_live_row_disclosure(vault: Path, configured: 
     from test_episode_recovery import _write_source_rule
     from test_origin_bindings import _PATH
 
-    from exomem import records
+    from evermatter import records
 
     _collection(vault)
     body = _origin_reading_body(vault)
@@ -279,7 +279,7 @@ def test_a_deep_history_reads_one_bounded_page_and_reports_truncation(
 def test_export_and_restore_carry_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from dataclasses import replace
 
-    from exomem import init as init_module
+    from evermatter import init as init_module
 
     source = tmp_path / "source"
     init_module.init_vault(source)

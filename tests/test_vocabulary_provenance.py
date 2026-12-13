@@ -22,7 +22,7 @@ def _page(path, *, url=None, body="A source body."):
 
 
 def test_discovery_withholds_until_the_ninth_source_is_checkpointed(tmp_path):
-    from exomem import vocabulary_provenance
+    from evermatter import vocabulary_provenance
 
     first = [
         _page(f"Knowledge Base/Sources/{index}.md", url="https://example.test/copied")
@@ -75,7 +75,7 @@ def test_discovery_withholds_until_the_ninth_source_is_checkpointed(tmp_path):
     ],
 )
 def test_copies_are_one_component_even_when_the_alias_arrives_on_another_page(tmp_path, pages):
-    from exomem import vocabulary_provenance
+    from evermatter import vocabulary_provenance
 
     first = _advance(
         vocabulary_provenance,
@@ -102,7 +102,7 @@ def test_copies_are_one_component_even_when_the_alias_arrives_on_another_page(tm
 
 
 def test_two_declared_components_remain_eligible_with_an_unknown_body_only_copy(tmp_path):
-    from exomem import vocabulary_provenance
+    from evermatter import vocabulary_provenance
 
     result = _advance(
         vocabulary_provenance,
@@ -123,7 +123,7 @@ def test_two_declared_components_remain_eligible_with_an_unknown_body_only_copy(
 
 
 def test_transitive_bridge_merges_components_across_three_pages(tmp_path):
-    from exomem import vocabulary_provenance
+    from evermatter import vocabulary_provenance
 
     first = _advance(
         vocabulary_provenance,
@@ -164,7 +164,7 @@ def test_transitive_bridge_merges_components_across_three_pages(tmp_path):
 
 
 def test_old_or_wrong_generation_discovery_cursor_cannot_replace_a_checkpoint(tmp_path):
-    from exomem import vocabulary_provenance
+    from evermatter import vocabulary_provenance
 
     first = _advance(
         vocabulary_provenance,
@@ -217,7 +217,7 @@ def test_old_or_wrong_generation_discovery_cursor_cannot_replace_a_checkpoint(tm
 
 
 def test_no_item_checkpoints_do_not_leave_history(tmp_path):
-    from exomem import deferred_index, vocabulary_provenance
+    from evermatter import deferred_index, vocabulary_provenance
 
     for index in range(100):
         target_hash = f"{index:064x}"
@@ -250,7 +250,7 @@ def test_no_item_checkpoints_do_not_leave_history(tmp_path):
 
 
 def test_corrupt_checkpoint_store_is_typed_unavailable(tmp_path):
-    from exomem import deferred_index, vocabulary_provenance
+    from evermatter import deferred_index, vocabulary_provenance
 
     store = deferred_index.store_path(tmp_path)
     store.parent.mkdir(parents=True, exist_ok=True)
@@ -268,7 +268,7 @@ def test_corrupt_checkpoint_store_is_typed_unavailable(tmp_path):
 
 
 def test_completed_checkpoint_returns_only_bounded_component_summaries(tmp_path, monkeypatch):
-    from exomem import deferred_index, vocabulary_provenance
+    from evermatter import deferred_index, vocabulary_provenance
 
     sources = [
         _page(
@@ -367,7 +367,7 @@ def test_completed_checkpoint_returns_only_bounded_component_summaries(tmp_path,
 
 
 def test_alias_union_does_not_rewrite_every_existing_source_component(tmp_path, monkeypatch):
-    from exomem import deferred_index, vocabulary_provenance
+    from evermatter import deferred_index, vocabulary_provenance
 
     original_connect = deferred_index._connect
     rewritten = []
@@ -432,7 +432,7 @@ def test_alias_union_does_not_rewrite_every_existing_source_component(tmp_path, 
 
 
 def test_changed_generation_retires_large_checkpoint_in_fixed_batches(tmp_path, monkeypatch):
-    from exomem import deferred_index, vocabulary_provenance
+    from evermatter import deferred_index, vocabulary_provenance
 
     continuation = None
     for start in range(0, 1000, vocabulary_provenance.SOURCE_PAGE):
@@ -521,7 +521,7 @@ def test_changed_generation_retires_large_checkpoint_in_fixed_batches(tmp_path, 
 
 
 def test_retired_positive_snapshot_cannot_displace_active_generation(tmp_path):
-    from exomem import vocabulary_provenance
+    from evermatter import vocabulary_provenance
 
     live = ("a" * 64, "generation-a")
 
@@ -593,7 +593,7 @@ def test_retired_positive_snapshot_cannot_displace_active_generation(tmp_path):
 
 @pytest.mark.parametrize("result_kind", ["warming", "ineligible", "eligible", "cached"])
 def test_final_snapshot_refusal_rolls_back_provenance_mutation(tmp_path, result_kind):
-    from exomem import deferred_index, vocabulary_provenance
+    from evermatter import deferred_index, vocabulary_provenance
 
     pages = [
         _page(

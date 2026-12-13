@@ -16,7 +16,7 @@ from uuid import UUID
 
 import pytest
 
-from exomem import foreground_priority, working_set_index, working_set_runtime
+from evermatter import foreground_priority, working_set_index, working_set_runtime
 
 
 def _write(path: Path, text: str) -> None:
@@ -144,7 +144,7 @@ Depot stock observations.
 def _seed_planning(vault: Path) -> str:
     from test_planning_mutation import _manifest
 
-    from exomem import planning
+    from evermatter import planning
 
     manifest_path = "Knowledge Base/Planning/Corridor/_collection.md"
     planning.create_collection(
@@ -585,7 +585,7 @@ def test_schema_mismatch_wipes_and_rebuilds(seeded: Path) -> None:
 
 
 def test_kill_switch_builds_nothing(seeded: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_WORKING_SET", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WORKING_SET", "1")
     assert working_set_index.disabled() is True
 
     index = working_set_index.WorkingSetIndex(seeded)
@@ -596,7 +596,7 @@ def test_kill_switch_builds_nothing(seeded: Path, monkeypatch: pytest.MonkeyPatc
 
 
 def test_signature_embeddings_are_absent_without_an_embedder(seeded: Path) -> None:
-    # `EXOMEM_DISABLE_EMBEDDINGS=1` is the suite default: `vector_band` must be
+    # `EVERMATTER_DISABLE_EMBEDDINGS=1` is the suite default: `vector_band` must be
     # ABSENT, never faked, so the vectors table stays empty rather than holding
     # zero vectors that would score.
     index = working_set_index.WorkingSetIndex(seeded)
@@ -612,7 +612,7 @@ def test_signature_embeddings_are_absent_without_an_embedder(seeded: Path) -> No
 def _recall_bytes(vault: Path) -> str:
     import json
 
-    from exomem import commands, find
+    from evermatter import commands, find
 
     find.clear_cache()
     result = commands.op_ask_memory(
@@ -623,7 +623,7 @@ def _recall_bytes(vault: Path) -> str:
         mode="hybrid",
     )
     hits = result["hits"] if isinstance(result, dict) else result
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     return json.dumps(egress.project_hits(hits), ensure_ascii=False, sort_keys=True)
 
@@ -647,13 +647,13 @@ def test_ask_memory_is_byte_identical_with_and_without_the_kill_switch(
     working_set_index.WorkingSetIndex(seeded).rebuild()
     enabled = _recall_bytes(seeded)
 
-    monkeypatch.setenv("EXOMEM_DISABLE_WORKING_SET", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WORKING_SET", "1")
     assert _recall_bytes(seeded) == enabled
 
 
 def test_planning_and_records_items_never_become_recall_candidates(seeded: Path) -> None:
     """An anchor is not a hit: structured items stay out of ordinary recall."""
-    from exomem import recall_policy
+    from evermatter import recall_policy
 
     index = working_set_index.WorkingSetIndex(seeded)
     index.rebuild()
@@ -682,7 +682,7 @@ def test_the_index_stamps_the_freshness_key_it_was_built_at(seeded: Path) -> Non
 def test_a_governed_write_invalidates_the_packet_and_moves_the_generation(
     seeded: Path,
 ) -> None:
-    from exomem import working_set_runtime
+    from evermatter import working_set_runtime
 
     working_set_runtime.reset_caches_for_tests()
     turn = "what do I know about M. Solheim"
@@ -715,7 +715,7 @@ def test_a_governed_write_invalidates_the_packet_and_moves_the_generation(
 def test_a_managed_runtime_abstains_with_index_warming_and_warms_once(
     seeded: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import readiness, working_set_runtime
+    from evermatter import readiness, working_set_runtime
 
     working_set_runtime.reset_caches_for_tests()
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
@@ -740,7 +740,7 @@ def test_a_transient_lane_failure_recovers_without_a_vault_edit(
     seeded: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A temporary lookup outage must not poison a warm packet until the next write."""
-    from exomem import lexstore, working_set, working_set_runtime
+    from evermatter import lexstore, working_set, working_set_runtime
 
     lexstore.ensure_fresh(seeded)
     working_set_runtime.reset_caches_for_tests()
@@ -767,7 +767,7 @@ def test_a_transient_lane_failure_recovers_without_a_vault_edit(
 def test_cold_activation_abstains_before_starting_retrieval(
     seeded: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands, readiness, working_set_runtime
+    from evermatter import commands, readiness, working_set_runtime
 
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     scheduled: list[Path] = []
@@ -796,7 +796,7 @@ def test_cold_activation_abstains_before_starting_retrieval(
 def test_activation_readiness_failure_does_not_start_retrieval(
     seeded: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands, working_set_runtime
+    from evermatter import commands, working_set_runtime
 
     def unreadable_index(*args, **kwargs):
         raise OSError("index unavailable")
@@ -817,7 +817,7 @@ def test_activation_readiness_failure_does_not_start_retrieval(
 def test_broken_activation_sidecar_is_unavailable_not_warming(
     seeded: Path, monkeypatch: pytest.MonkeyPatch, broken_kind: str
 ) -> None:
-    from exomem import commands, readiness, working_set_runtime
+    from evermatter import commands, readiness, working_set_runtime
 
     path = working_set_index.sidecar_path(seeded)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -845,7 +845,7 @@ def test_broken_activation_sidecar_is_unavailable_not_warming(
 def test_a_managed_runtime_reports_a_stale_index_rather_than_walking(
     seeded: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import readiness, working_set_runtime
+    from evermatter import readiness, working_set_runtime
 
     working_set_runtime.reset_caches_for_tests()
     working_set_index.WorkingSetIndex(seeded).rebuild(freshness_stamp="old")
@@ -883,7 +883,7 @@ def test_yaml_only_project_edit_reports_lag_then_refreshes_without_restart(
     """A live writer can see a new key while a warm compiler falsely claims current."""
     import threading
 
-    from exomem import project_keys, readiness, working_set_runtime
+    from evermatter import project_keys, readiness, working_set_runtime
 
     working_set_runtime.reset_caches_for_tests()
     index = working_set_index.WorkingSetIndex(seeded)
@@ -936,7 +936,7 @@ def test_project_registry_refresh_tracks_meaning_not_yaml_formatting(
     seeded: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Renames/removals invalidate cached anchors; comments do not trigger a rebuild."""
-    from exomem import working_set_runtime
+    from evermatter import working_set_runtime
 
     working_set_runtime.reset_caches_for_tests()
     index = working_set_index.WorkingSetIndex(seeded)
@@ -985,7 +985,7 @@ def test_a_scheduled_build_records_the_stamp_so_the_next_request_stops_asking(
     the catalogue reads as stale forever: every request reports `index_stale`
     and, with no build in flight, schedules another whole-vault walk.
     """
-    from exomem import readiness, working_set_runtime
+    from evermatter import readiness, working_set_runtime
 
     working_set_runtime.reset_caches_for_tests()
     index = working_set_index.WorkingSetIndex(seeded)
@@ -1023,7 +1023,7 @@ def test_stopping_a_refresh_finishes_its_forward_and_skips_the_next_batch(seeded
 
     import numpy as np
 
-    from exomem import embeddings, working_set_runtime
+    from evermatter import embeddings, working_set_runtime
 
     working_set_runtime.reset_caches_for_tests()
     index = working_set_index.WorkingSetIndex(seeded)
@@ -1044,7 +1044,7 @@ def test_stopping_a_refresh_finishes_its_forward_and_skips_the_next_batch(seeded
             return np.ones((len(texts), 2), dtype=np.float32)
 
     model = Model()
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "activation_fingerprint", lambda: "callback-space")
     monkeypatch.setattr(embeddings, "get_activation_model", lambda: model)
     monkeypatch.setattr(embeddings, "encode_batch_size", lambda _model: 1)
@@ -1081,7 +1081,7 @@ def test_stop_while_queued_for_nonfair_execution_prevents_the_forward(monkeypatc
 
     import numpy as np
 
-    from exomem import cloud_cell, embeddings, foreground_priority, runtime_resources
+    from evermatter import cloud_cell, embeddings, foreground_priority, runtime_resources
 
     monkeypatch.setattr(cloud_cell, "resource_policy", lambda: "legacy")
     monkeypatch.setattr(embeddings, "encode_batch_size", lambda _model: 1)
@@ -1130,7 +1130,7 @@ def test_a_cold_scheduled_build_records_the_stamp_too(
     catalogue with no key, reads it as stale, and pays for a second whole-vault
     walk that finds nothing to do.
     """
-    from exomem import readiness, working_set_runtime
+    from evermatter import readiness, working_set_runtime
 
     working_set_runtime.reset_caches_for_tests()
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
@@ -1210,7 +1210,7 @@ def test_a_cold_unmanaged_build_is_single_flight(
     """Two concurrent cold reads must not both walk the vault."""
     import threading
 
-    from exomem import working_set_runtime
+    from evermatter import working_set_runtime
 
     working_set_runtime.reset_caches_for_tests()
     working_set_index.WorkingSetIndex(seeded).reset()
@@ -1379,7 +1379,7 @@ def test_an_alias_bridge_does_not_suppress_the_ambiguous_verdict(
     anchor, and the turn must still abstain rather than serve a packet carrying
     two competing senses with no ambiguity block.
     """
-    from exomem import working_set_resolve
+    from evermatter import working_set_resolve
 
     _two_hubs_over_one_page(seeded, alias=alias)
     index = working_set_index.WorkingSetIndex(seeded)
@@ -1402,7 +1402,7 @@ def test_an_alias_bridge_does_not_suppress_the_ambiguous_verdict(
 
 def _resolution_for(vault: Path, turn: str):
     """Resolve one turn end to end over a freshly built index."""
-    from exomem import working_set_resolve
+    from evermatter import working_set_resolve
 
     index = working_set_index.WorkingSetIndex(vault)
     index.rebuild()
@@ -1668,7 +1668,7 @@ def test_a_dash_title_whose_lead_names_a_common_topic_is_not_admitted(tmp_path: 
     orchard_term = working_set_index.fold_plural("orchard")
     assert index.term_anchor_counts().get(orchard_term) == 4
 
-    from exomem import working_set_resolve
+    from evermatter import working_set_resolve
 
     analysis = working_set_resolve.analyze_turn("where are we with Orchard?")
     candidates = working_set_resolve.candidates_for(
@@ -1901,7 +1901,7 @@ def test_managed_activation_abstains_while_the_identity_inventory_is_cold(
     # A cold private-identity inventory is built by a whole-vault walk under the
     # all-domain identity gate. An interactive turn must not be the caller that
     # pays for it: it abstains as warming and the build runs in the background.
-    from exomem import readiness, reserved_paths, working_set_runtime
+    from evermatter import readiness, reserved_paths, working_set_runtime
 
     working_set_index.WorkingSetIndex(seeded).rebuild()
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
@@ -1918,7 +1918,7 @@ def test_managed_activation_abstains_while_the_identity_inventory_is_cold(
 def test_managed_activation_serves_once_the_identity_inventory_is_ready(
     seeded: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import readiness, reserved_paths, working_set_runtime
+    from evermatter import readiness, reserved_paths, working_set_runtime
 
     working_set_index.WorkingSetIndex(seeded).rebuild()
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
@@ -1936,7 +1936,7 @@ def test_managed_activation_serves_once_the_identity_inventory_is_ready(
 def test_unmanaged_activation_ignores_identity_inventory_readiness(
     seeded: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import readiness, reserved_paths, working_set_runtime
+    from evermatter import readiness, reserved_paths, working_set_runtime
 
     working_set_index.WorkingSetIndex(seeded).rebuild()
     monkeypatch.setattr(readiness, "runtime_managed", lambda: False)
@@ -1953,7 +1953,7 @@ def test_unmanaged_activation_ignores_identity_inventory_readiness(
 
 def test_an_entity_signature_reads_its_public_lede_and_never_its_carrier(vault: Path) -> None:
     """The writer puts an entity's carrier first (`link`); the signature skips it."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     entity = vault / "Knowledge Base" / "Entities" / "People" / "Quorin Vale.md"
     entity.write_text(

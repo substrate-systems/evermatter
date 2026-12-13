@@ -354,14 +354,14 @@ MANIFEST: tuple[EpisodeExpectations, ...] = (
 # Frozen pins (re-pinned deliberately; the tests refuse drift)
 # --------------------------------------------------------------------------- #
 
-FIXTURE_SET_SHA256 = "b97934e771eba34d4c1254eb6388d2956ff84af9ec0bc456e6835d6879d9a78f"
+FIXTURE_SET_SHA256 = "ce8cadc96d88de0e0683d772a1160c84268b9c8d255a3af0be802a0995a77a7e"
 ACTOR_SHA256: dict[str, str] = {
     "synthesis": "50c776148b7dfd7ca3a0a517ed190bd7bb54208cf0e5fdf8fafeb7ddd95fb007",
     "refinement": "5fbcfa6f5c51314b623643ea95ff53bae666eab07080c61c9114842883efb230",
 }
 EVALUATOR_SHA256: dict[str, str] = {
-    "synthesis": "257551b8b20cffebd22a6f382ca9174af9e2becd9314ba69183dc36e0117949e",
-    "refinement": "f503f8b681cad8f5a18633b421f91857aca5382e5bbd1fa6bed915f4f4c35f5e",
+    "synthesis": "59cde604a3e3971e8086b7270649e18fde4673f247bdbb4ecc4689ec98e2d405",
+    "refinement": "d837072d6cde48539c55aff8b559951fbb068f1266ea1b6bed1681e486d5d465",
 }
 PRE_CAPTURE_SHA256 = "80e33a8646d7bd509563be44f442fbfe31aa61f05c14fc42c18cf01e6a3ba41d"
 

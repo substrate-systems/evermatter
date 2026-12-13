@@ -8,11 +8,11 @@ from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifes
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, _through_dispatcher, write_rule, write_scope
 
-from exomem import structured_collections as collections
-from exomem import vault
-from exomem.collection_store.preview import preview_store
-from exomem.governance import egress
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import structured_collections as collections
+from evermatter import vault
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance import egress
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 def _log_manifest():
@@ -96,7 +96,7 @@ def test_mcp_result_keeps_provenance_but_json_copy_has_no_exemption(store, actio
     """The real adapter retains the carrier; wire JSON cannot recreate it."""
     import json
 
-    from exomem import command_surface, commands
+    from evermatter import command_surface, commands
 
     store.create_collection(manifest_path(), manifest_text(), why="create")
     first = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
@@ -121,7 +121,7 @@ def test_mcp_result_keeps_provenance_but_json_copy_has_no_exemption(store, actio
         if action == "query":
             from copy import deepcopy
 
-            from exomem.collection_store import governance
+            from evermatter.collection_store import governance
 
             assert path not in {event["canonical_path"] for event in filtered["agent_history"]["events"]}
             evidence = governance._inspection_evidence(result)
@@ -160,7 +160,7 @@ def test_serving_mcp_query_keeps_canonical_sources_after_an_unaccepted_view_edit
     """The serving store's independent MCP pass must retain canonical row versions despite edited view bytes."""
     from test_collection_store_migration import legacy_vault, migrate, printed, start_service
 
-    from exomem import command_surface, commands
+    from evermatter import command_surface, commands
 
     root = legacy_vault(env)
     assert migrate(root, "prepare", operator=False) == 0
@@ -251,8 +251,8 @@ def test_mcp_query_refreshes_the_whole_read_after_an_adopted_view_edit(
 
     from test_collection_store_edit_back import SETTLED, passes
 
-    from exomem import command_surface, commands
-    from exomem.collection_store import capability
+    from evermatter import command_surface, commands
+    from evermatter.collection_store import capability
 
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.COLLECTION_VIEWS_V1})
     text = manifest_text().replace("\n---\n", "\nviews:\n  recent:\n    query:\n      columns: [title, count]\n---\n")
@@ -299,7 +299,7 @@ def test_mcp_history_refresh_drops_a_row_that_loses_authority_before_release(sto
     """
     from dataclasses import replace
 
-    from exomem import command_surface, commands
+    from evermatter import command_surface, commands
 
     store.create_collection(manifest_path(), manifest_text(), why="create")
     restricted = store.append_record(CID, item={"title": "Restricted value"}, item_key=KEY,
@@ -337,7 +337,7 @@ def test_global_inventory_keeps_canonical_metadata_without_authorizing_stale_man
     """The MCP adapter must retain inventory metadata without granting a wire copy the same authority."""
     import json
 
-    from exomem import command_surface, commands
+    from evermatter import command_surface, commands
 
     store.create_collection(manifest_path(), manifest_text(), why="create")
     store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
@@ -380,8 +380,8 @@ def test_admitted_source_versions_still_scrub_and_filter_ordinary_copies(store, 
     from test_governance_egress import _receipt_records
     from test_governance_postfilter import AWS_KEY
 
-    from exomem.collection_store import governance
-    from exomem.governance import scrubber
+    from evermatter.collection_store import governance
+    from evermatter.governance import scrubber
 
     store.create_collection(manifest_path(), manifest_text(), why="create")
     receipt = store.append_record(CID, item={"title": "Current"}, item_key=KEY, why="capture")
@@ -413,8 +413,8 @@ def test_source_version_extra_fields_keep_generic_filtering_and_scrub_collisions
     """An admitted path cannot exempt nested authored content in an extended version row."""
     from test_governance_postfilter import AWS_KEY
 
-    from exomem.collection_store import governance
-    from exomem.governance import scrubber
+    from evermatter.collection_store import governance
+    from evermatter.governance import scrubber
 
     store.create_collection(manifest_path(), manifest_text(), why="create")
     receipt = store.append_record(CID, item={"title": "Current"}, item_key=KEY, why="capture")
@@ -461,7 +461,7 @@ def test_terminal_inspection_refuses_a_changed_basis_or_payload(store, change, a
             write_scope(store.root, paths="Records/**/Items/**")
             write_rule(store.root, ceiling=0)
         elif change == "tombstone":
-            from exomem.governance import lifecycle
+            from evermatter.governance import lifecycle
 
             operation = lifecycle.begin_deletion(store.root, source_rel=first["affected_paths"][0],
                                                 trash_rel="Knowledge Base/_trash/current.md")
@@ -477,10 +477,10 @@ def test_inspection_cannot_release_a_connector_change_during_notice_assembly(sto
     """A loop-local connector input cannot carry old counts through fresh terminal admission."""
     import json
 
-    from exomem.cli_ops import OpError
-    from exomem.collection_store import governance
-    from exomem.governance import policy
-    from exomem.governance.principal import ClientBinding, OriginSessionBinding, RequestPrincipal
+    from evermatter.cli_ops import OpError
+    from evermatter.collection_store import governance
+    from evermatter.governance import policy
+    from evermatter.governance.principal import ClientBinding, OriginSessionBinding, RequestPrincipal
 
     store.create_collection(manifest_path(), manifest_text(), why="create")
     store.append_record(CID, item={"title": "Allowed"}, item_key=KEY, why="capture")
@@ -492,7 +492,7 @@ def test_inspection_cannot_release_a_connector_change_during_notice_assembly(sto
         "issuer": "urn:fixture:issuer", "client_id": "configured-client", "denied_scope_ids": [],
     }]}
     config.write_text(json.dumps(document))
-    monkeypatch.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
     who = RequestPrincipal("owner", surface="mcp", issuer_family="mcp-oauth:fixture", remote_owner=True,
         client_binding=ClientBinding("urn:fixture:issuer", "configured-client"),
         origin_session=OriginSessionBinding("fixture-session", "fixture-generation", "fixture-audience"))
@@ -574,7 +574,7 @@ def test_terminal_filter_rechecks_distinct_views_after_bytes_and_policy_change(s
 
 def test_terminal_filter_observes_a_new_deletion_tombstone(store):
     """A fresh response cannot reuse the preceding response's live-path verdict."""
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     store.create_collection(manifest_path(), manifest_text(), why="create")
     receipt = store.append_record(CID, item={"title": "Current"}, item_key=KEY, why="capture")
@@ -722,7 +722,7 @@ def test_owner_walk_treats_an_unbound_projection_directory_as_absent(store):
 
 
 def test_owner_walk_on_an_empty_policy_decides_only_canonical_owned_paths(service, monkeypatch):
-    from exomem import find_corpus
+    from evermatter import find_corpus
 
     root = service.root
     ordinary = "Knowledge Base/Notes/plain.md"
@@ -746,7 +746,7 @@ def test_a_restricted_walk_agrees_with_the_read_door_outside_canonical_ownership
     """An empty policy keeps ordinary bridges readable beside a canonical collection without parsing each page."""
     from test_governance_bridges import BRIDGE_PATH, SOURCE_PATH, _bridge_source_text, _bridge_text
 
-    from exomem import commands, find_corpus
+    from evermatter import commands, find_corpus
 
     root = service.root
     owned = "Knowledge Base/Records/Work/Items/item.md"
@@ -771,7 +771,7 @@ def test_terminal_origin_release_rechecks_after_canonical_row_hydration(store, m
     """Revocation after native row read must remove its whole carrier while retaining the row body."""
     from test_origin_bindings import _write
 
-    from exomem import provenance
+    from evermatter import provenance
 
     with request_scope(owner_principal(surface="mcp")):
         store.create_collection(manifest_path(), manifest_text(), why="Create the collection.")

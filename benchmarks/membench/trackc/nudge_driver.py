@@ -1,10 +1,10 @@
 """Runs the INSTALLED retrieve-nudge hook per control case and scores the suite.
 
 Invocation is exactly what the client does with the wired settings entry: the
-command string from ``settings.json`` (``bash "<hooks>/exomem-retrieve-nudge.sh"``,
+command string from ``settings.json`` (``bash "<hooks>/evermatter-retrieve-nudge.sh"``,
 install_hook.py lines 135-137) run through ``bash -c``, with the
 UserPromptSubmit event JSON on stdin. The event uses the field names the hook
-actually reads (exomem_retrieve_nudge.py: ``_prompt()`` accepts ``prompt`` /
+actually reads (evermatter_retrieve_nudge.py: ``_prompt()`` accepts ``prompt`` /
 ``user_prompt`` / ``userPrompt`` / ``input``, lines 170-175; the cooldown key
 comes from ``session_id`` / ``sessionId``, line 384).
 
@@ -14,9 +14,9 @@ Fired-vs-quiet is decided from the hook's actual output contract (lines
 ``hookEventName == "UserPromptSubmit"``; a no-fire prints NOTHING and exits 0.
 
 Isolation model: the hook scripts are installed ONCE (hook_home.create_hook_home);
-per-case cooldown state is isolated by pointing EXOMEM_HOOK_HOME at a fresh
+per-case cooldown state is isolated by pointing EVERMATTER_HOOK_HOME at a fresh
 state directory per case (the hook derives stamp/log locations solely from
-EXOMEM_HOOK_HOME, lines 163-167, 194-206). Cases that test cooldowns
+EVERMATTER_HOOK_HOME, lines 163-167, 194-206). Cases that test cooldowns
 (cp13/cp14) share the state home cp09 armed, per their declared
 ``home_key`` / ``session_key``.
 """
@@ -105,17 +105,17 @@ def run_case(
 ) -> CaseResult:
     """Invoke the installed hook for one case against ``state_home``.
 
-    ``state_home`` is the EXOMEM_HOOK_HOME the hook uses for cooldown stamps
+    ``state_home`` is the EVERMATTER_HOOK_HOME the hook uses for cooldown stamps
     and logs — pass a fresh directory unless the case tests cooldowns.
     """
     state_home = Path(state_home)
     state_home.mkdir(parents=True, exist_ok=True)
-    env = home.base_env(EXOMEM_HOOK_HOME=str(state_home))
+    env = home.base_env(EVERMATTER_HOOK_HOME=str(state_home))
     if extra_env:
         env.update(extra_env)
     ensure_isolated(env)
     event = {
-        # Field names per exomem_retrieve_nudge.py lines 170-175 (prompt) and
+        # Field names per evermatter_retrieve_nudge.py lines 170-175 (prompt) and
         # line 384 (session_id); hook_event_name is inert to this hook but
         # mirrors the real client event.
         "hook_event_name": "UserPromptSubmit",

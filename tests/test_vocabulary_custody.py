@@ -4,25 +4,25 @@ from pathlib import Path
 
 import pytest
 
-from exomem.governance import (
+from evermatter.governance import (
     authorization_custody,
     schema_downmigration,
     schema_migration,
 )
-from exomem.vocabulary_admission import VocabularyAdmissionError
+from evermatter.vocabulary_admission import VocabularyAdmissionError
 
 
 def test_custody_transition_keeps_v1_and_refuses_v2_or_unavailable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        "exomem.vocabulary_authority.transition_status", lambda _root, *, now: "v1"
+        "evermatter.vocabulary_authority.transition_status", lambda _root, *, now: "v1"
     )
     authorization_custody._require_v1_vocabulary_transition(tmp_path, now=1)
 
     for mode in ("v2", "unavailable"):
         monkeypatch.setattr(
-            "exomem.vocabulary_authority.transition_status",
+            "evermatter.vocabulary_authority.transition_status",
             lambda _root, *, now, mode=mode: mode,
         )
         with pytest.raises(authorization_custody.AuthorizationCustodyUnavailable):
@@ -36,7 +36,7 @@ def test_new_custody_identity_refuses_existing_authority_artifact(
     database = tmp_path / "database"
     marker.write_text("retained", encoding="utf-8")
     monkeypatch.setattr(
-        "exomem.vocabulary_authority.authority_artifact_paths",
+        "evermatter.vocabulary_authority.authority_artifact_paths",
         lambda _control, _logical: (marker, database),
     )
 
@@ -54,7 +54,7 @@ def test_new_custody_identity_refuses_existing_authority_sqlite_sidecar(
     sidecar = database.with_name(f"{database.name}-wal")
     sidecar.write_text("retained", encoding="utf-8")
     monkeypatch.setattr(
-        "exomem.vocabulary_authority.authority_artifact_paths",
+        "evermatter.vocabulary_authority.authority_artifact_paths",
         lambda _control, _logical: (marker, database),
     )
 
@@ -78,7 +78,7 @@ def test_downmigration_refuses_before_rollback_session(
         entered = True
         raise AssertionError("rollback must not start")
 
-    monkeypatch.setattr("exomem.vocabulary_admission.require_restore_admission", refuse)
+    monkeypatch.setattr("evermatter.vocabulary_admission.require_restore_admission", refuse)
     monkeypatch.setattr(schema_downmigration.state_migration, "governance_rollback_session", rollback)
 
     with pytest.raises(VocabularyAdmissionError, match="VOCABULARY_RESTORE_REQUIRES_AUTHORITY"):
@@ -101,7 +101,7 @@ def test_forward_restore_refuses_before_rollback_session(
         entered = True
         raise AssertionError("rollback must not start")
 
-    monkeypatch.setattr("exomem.vocabulary_admission.require_restore_admission", refuse)
+    monkeypatch.setattr("evermatter.vocabulary_admission.require_restore_admission", refuse)
     monkeypatch.setattr(schema_migration.state_migration, "governance_rollback_session", rollback)
 
     with pytest.raises(VocabularyAdmissionError, match="VOCABULARY_AUTHORITY_UNAVAILABLE"):

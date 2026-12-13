@@ -1,4 +1,4 @@
-"""`exomem lease status|schema-admission|release` — ops-only CLI (R6). Not an MCP/REST product
+"""`evermatter lease status|schema-admission|release` — ops-only CLI (R6). Not an MCP/REST product
 command. Exercises the CLI's own argument handling, --yes gate, --json
 output, and exit codes against a FakeClient (fast, deterministic); the
 coordinator's own release-on-behalf-of contract is proven separately in
@@ -11,10 +11,10 @@ import json
 
 import pytest
 
-from exomem import writer_lease
-from exomem.__main__ import main
-from exomem.cli_ops import OpError
-from exomem.writer_lease import LeaseRecord, SchemaAdmission
+from evermatter import writer_lease
+from evermatter.__main__ import main
+from evermatter.cli_ops import OpError
+from evermatter.writer_lease import LeaseRecord, SchemaAdmission
 
 
 class FakeCoordinatorClient:
@@ -47,11 +47,12 @@ _STATE: dict = {}
 
 @pytest.fixture(autouse=True)
 def _lease_env(tmp_path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", "https://lease.example")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", "main")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", "desktop")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path))
-    monkeypatch.setenv("EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN", "operator-secret")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "single-host")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:8766")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "main")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "desktop")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN", "operator-secret")
     monkeypatch.setattr(writer_lease, "LeaseCoordinatorClient", FakeCoordinatorClient)
     _STATE["record"] = LeaseRecord("laptop", 999999999.0, 3, True)
     _STATE["release_calls"] = []
@@ -134,7 +135,7 @@ def test_lease_status_unauthorized_coordinator_reports_clean_error(
         def status(self) -> LeaseRecord:
             raise OpError("WRITER_COORDINATOR_UNAVAILABLE", "coordinator refused the request")
 
-    import exomem.writer_lease as writer_lease_module
+    import evermatter.writer_lease as writer_lease_module
 
     writer_lease_module.LeaseCoordinatorClient = UnauthorizedClient
     code = main(["lease", "release"])
@@ -146,7 +147,8 @@ def test_lease_status_unauthorized_coordinator_reports_clean_error(
 def test_lease_disabled_when_no_coordinator_url_configured(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
-    monkeypatch.delenv("EXOMEM_WRITER_LEASE_URL", raising=False)
+    for name in ("EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY"):
+        monkeypatch.delenv(name, raising=False)
     code = main(["lease", "status"])
     assert code == 1
     assert "not configured" in capsys.readouterr().err
@@ -176,3 +178,28 @@ def test_lease_schema_admission_is_an_exit_code_gate_for_deployment(
     assert main(["lease", "schema-admission", "--schema-version", "4", "--json"]) == 0
     admitted = json.loads(capsys.readouterr().out)
     assert admitted["admitted"] is True
+
+
+def test_a_command_refused_for_its_lease_settings_prints_only_its_refusal(
+    vault, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The lease handback after a command read the refused settings again and raised after the JSON."""
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_TOPOLOGY")
+
+    code = main(["coordination_status", "--json"])
+
+    assert code == 1
+    envelope = json.loads(capsys.readouterr().out)
+    assert envelope["error"]["code"] == "WRITER_LEASE_MULTI_HOST_UNSUPPORTED"
+
+
+def test_lease_command_refuses_settings_for_several_machines_with_their_code(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The ops command read the refused settings unguarded and printed a traceback instead of JSON."""
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_TOPOLOGY")
+
+    code = main(["lease", "status", "--json"])
+
+    assert code == 1
+    assert json.loads(capsys.readouterr().out)["error"].startswith("WRITER_LEASE_MULTI_HOST_UNSUPPORTED: ")

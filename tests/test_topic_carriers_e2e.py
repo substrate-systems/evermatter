@@ -13,9 +13,9 @@ from pathlib import Path
 from test_context_catalogue import KB, _built, _page, _write
 from test_topic_carriers import AREA, _carrier, _inspect, _save
 
-from exomem import commands, vocabulary_review
-from exomem import context_views as cv
-from exomem.governance.principal import library_scope
+from evermatter import commands, vocabulary_review
+from evermatter import context_views as cv
+from evermatter.governance.principal import library_scope
 
 TAG = "quay-works"
 

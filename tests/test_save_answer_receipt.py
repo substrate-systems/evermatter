@@ -7,31 +7,37 @@ the receipt holds the head of the drainer's queue.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import test_collection_store_service
-from test_collection_store_service import CID, LATER, call, titles
+from test_collection_store_service import CID, LATER, OWNER, call, titles
 
-from exomem import request_budget, write_intake
-from exomem.cli_ops import OpError
-from exomem.collection_store.writer import CollectionWriter
+from evermatter import auth_sessions, commands, request_budget, write_intake, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import ClientBinding, OriginSessionBinding, request_scope
 
 service = test_collection_store_service.service
 
 _APPEND = dict(action="append", collection=CID, item={"title": "Receipted row"}, item_key=LATER, why="receipt")
-_SUMMARY = "Not confirmed yet: Evermatter is still finishing this save and will tell you the outcome on your next call."
+# An untitled row append is named by the collection it targets, as the notice names it.
+_SUMMARY = f"Not confirmed yet: Evermatter is still finishing {CID} and will tell you the outcome on your next call."
 
 
 @pytest.fixture(autouse=True)
 def _ceiling(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     request.getfixturevalue("service")  # the store's own setup saves run before the ceiling applies
-    monkeypatch.setenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER", "1")
-    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_BUDGET_MS", "300")
-    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_CEILING_MS", "1000")
+    monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", "300")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", "1000")
 
 
 def _rows(root: Path) -> list[dict]:
@@ -102,6 +108,41 @@ def test_a_request_past_the_ceiling_answers_not_confirmed_yet_and_its_late_commi
     assert titles(root, CID) == ["Canonical", "Receipted row"]
 
 
+def test_a_request_past_the_ceiling_is_receipted_while_the_issuer_cannot_confirm_its_login(
+    service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the open receipt asked the issuer again inside the spent request budget, found the login unreadable,
+    wrote no receipt, and the caller left on a bare `MUTATION_ACKNOWLEDGEMENT_PENDING` with no reference."""
+    root = service.root
+    write_intake.start(root)
+    sender = replace(OWNER, client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.UNREADABLE)
+    release = _hold_the_append(monkeypatch)
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == "record_memory")
+    try:
+        token = request_budget.set_current(
+            request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + 4.0))
+        try:
+            with write_intake.receipt_delivery() as delivery, request_scope(sender):
+                reply = writer_lease.invoke_command(command, root, idempotency_key="unreadable-issuer", **_APPEND)
+        finally:
+            request_budget.reset_current(token)
+        assert reply["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
+        assert reply["user_summary"] == _SUMMARY
+        assert [row["state"] for row in _rows(root)] == ["queued"]
+        # The release check cannot confirm the login either, so the reply carries the save's own receipt.
+        assert delivery.check_release(sender, has_unsettled=False) is False
+        release.set()
+        _wait_for(lambda: [row["state"] for row in _rows(root)] == ["applied"])
+    finally:
+        release.set()
+        write_intake.stop(root)
+
+    assert titles(root, CID) == ["Canonical", "Receipted row"]
+
+
 def test_a_late_uncommitted_refusal_leaves_the_receipt_to_the_drainers_replay(
     service, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -125,6 +166,35 @@ def test_a_late_uncommitted_refusal_leaves_the_receipt_to_the_drainers_replay(
 
     (row,) = _rows(root)
     assert row["has_arguments"] == 1 and row["kept_custody"] == 0 and '"committed":false' in row["error"].replace(" ", "")
+    assert titles(root, CID) == ["Canonical"]
+
+
+def test_a_late_coded_refusal_ends_the_receipt_failed_with_its_own_code(
+    service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a late refusal raised as a coded `ValueError`, not an `OpError`, marked the receipt commit unconfirmed.
+    The replay could then only read a claim that the refusal had deleted, so the save ended `MUTATION_OUTCOME_UNKNOWN`
+    and its real reason was lost."""
+    root = service.root
+    write_intake.start(root)
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError("SCHEMA_REQUIRED_FIELD: the row needs a reviewer")
+
+    release = _hold_the_append(monkeypatch, then=refuse)
+    try:
+        reply = _slow_save(root, "coded-refusal-late")
+        assert reply["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
+        release.set()
+        _wait_for(lambda: [row["state"] for row in _rows(root)] == ["failed"])
+    finally:
+        release.set()
+        write_intake.stop(root)
+
+    (row,) = _rows(root)
+    error = json.loads(row["error"])
+    assert error["code"] == "SCHEMA_REQUIRED_FIELD" and error.get("committed") is False
+    assert row["commit_reached"] == 0 and row["has_arguments"] == 1
     assert titles(root, CID) == ["Canonical"]
 
 
@@ -209,3 +279,73 @@ def test_a_request_that_ends_uncertain_while_the_receipt_is_written_leaves_the_r
     assert reply["queued_write"]["ref"].startswith(write_intake.REF_PREFIX) and reply["user_summary"] == _SUMMARY
     assert _rows(root) == [{"state": "queued", "attempts": 0, "commit_reached": 1, "replay_key": 1,
                             "has_arguments": 1, "error": None, "kept_custody": 0}]
+
+
+# --- OpenSpec settle-unknown-save-outcomes: an open receipt's unknown end is settled by its claim, or runs once.
+
+_LOST = OpError("MUTATION_OUTCOME_UNKNOWN", "the store lost its answer", details={"status": "unknown", "committed": None})
+
+
+def test_an_open_receipt_whose_request_ended_unknown_commits_once_on_the_same_call(
+    service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the receipt's replay used the call's own key, so its unknown end refused that call for the whole retry
+    window (task 1.2)."""
+    root = service.root
+
+    def initial_views_published() -> bool:
+        # The fixture's first append can still occupy the store with view publication.
+        with closing(connection.open_reader(connection.store_path(root))) as reader:
+            return reader.execute("SELECT 1 FROM projection_state WHERE state = 'pending' LIMIT 1").fetchone() is None
+
+    _wait_for(initial_views_published)
+    append = CollectionWriter.append_record
+    write_intake.start(root)
+    release = _hold_the_append(monkeypatch, then=lambda *_args, **_kwargs: (_ for _ in ()).throw(_LOST))
+    try:
+        assert _slow_save(root, "receipt-then-unknown")["user_summary"] == _SUMMARY
+        release.set()
+        _wait_for(lambda: [row["state"] for row in _rows(root)] == ["failed"])
+        monkeypatch.setattr(CollectionWriter, "append_record", append)
+
+        again = _slow_save(root, "receipt-then-unknown")
+        _wait_for(lambda: titles(root, CID) == ["Canonical", "Receipted row"])
+    finally:
+        release.set()
+        write_intake.stop(root)
+
+    assert "identical retry" not in json.dumps(again)
+    assert titles(root, CID) == ["Canonical", "Receipted row"]
+
+
+@pytest.mark.parametrize("first", ["the-sweep", "a-resend"])
+def test_an_open_receipts_claim_that_commits_after_its_row_ended_unknown_ends_the_row_applied(
+    service, monkeypatch: pytest.MonkeyPatch, first: str,
+) -> None:
+    """Defect: the row stayed "not confirmed" although its claim had committed, and its resend wrote the row twice
+    (task 4.2). The row is ended unknown while the claim still runs here; a second process would hold it the same."""
+    from evermatter import write_intake_unknown
+
+    root = service.root
+    write_intake.start(root)
+    release = _hold_the_append(monkeypatch)
+    try:
+        assert _slow_save(root, "receipt-claim-commits-late")["user_summary"] == _SUMMARY
+        with sqlite3.connect(write_intake.store_path(root)) as conn:
+            conn.execute("UPDATE intake SET state = 'failed', error_code = 'MUTATION_OUTCOME_UNKNOWN', "
+                         "outcome = '{\"outcome_unknown\": true}', finished_at = ?", (time.time(),))
+            write_intake_unknown.install_claim_index(conn)
+        release.set()
+        _wait_for(lambda: titles(root, CID) == ["Canonical", "Receipted row"])
+
+        if first == "the-sweep":
+            assert write_intake_unknown.sweep_claims(root) == 1
+            assert [row["state"] for row in _rows(root)] == ["applied"]
+        else:
+            _slow_save(root, "receipt-claim-commits-late")
+            assert [row["state"] for row in _rows(root)] == ["applied"]
+    finally:
+        release.set()
+        write_intake.stop(root)
+
+    assert titles(root, CID) == ["Canonical", "Receipted row"]

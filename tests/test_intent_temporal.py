@@ -13,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import find as find_module
-from exomem import find_policy, fusion
-from exomem.find import DEFAULT_RANKING, Hit
+from evermatter import find as find_module
+from evermatter import find_policy, fusion
+from evermatter.find import DEFAULT_RANKING, Hit
 
 
 # --------------------------------------------------------------------------- #

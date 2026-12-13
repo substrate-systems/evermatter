@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import working_set_index
+from evermatter import working_set_index
 
 KB = "Knowledge Base"
 CATALOGUE = (

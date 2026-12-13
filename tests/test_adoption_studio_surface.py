@@ -10,7 +10,7 @@ import pytest
 from _public_call import public_call
 from starlette.testclient import TestClient
 
-from exomem import commands, find, server
+from evermatter import commands, find, server
 
 
 def _adoption_command() -> commands.Command:
@@ -33,9 +33,9 @@ def _seed_legacy(vault: Path) -> None:
 
 def _client(vault: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "studio-key")
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_TEAM_DOMAIN", raising=False)
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_AUD", raising=False)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "studio-key")
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_AUD", raising=False)
     return TestClient(server.build_server(require_auth=False).http_app())
 
 
@@ -188,7 +188,7 @@ def test_rest_facade_round_trip(vault: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert submitted["proposals"][0]["status"] == "proposed"
     proposal_ref = submitted["proposals"][0]["ref"]
     proposal_fp = submitted["proposals"][0]["fingerprint"]
-    assert proposal_ref.startswith("exomem://review/adoption/")
+    assert proposal_ref.startswith("evermatter://review/adoption/")
 
     queue = _post(client, "review_memory", {"mode": "adoption", "limit": 50})
     open_refs = {i["ref"] for group in queue["runs"] for i in group["items"]}

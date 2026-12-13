@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from test_relation_fragment_targets import DUP_TARGET, SOURCE, _built
 
-from exomem import (
+from evermatter import (
     find,
     freshness,
     graph_sync,
@@ -15,7 +15,7 @@ from exomem import (
     vault,
     view_lag,
 )
-from exomem import (
+from evermatter import (
     graph_read_publication as bridge,
 )
 

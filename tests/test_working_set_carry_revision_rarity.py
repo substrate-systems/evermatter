@@ -19,7 +19,7 @@ from conftest import _drain_background_threads
 from test_working_set_carry import _write, seed_ordinary_notes
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import lexstore, working_set, working_set_index, working_set_runtime
+from evermatter import lexstore, working_set, working_set_index, working_set_runtime
 
 RESEARCH = "Knowledge Base/Notes/Research"
 CURRENT = f"{RESEARCH}/brask-ferry-timetable.md"
@@ -247,7 +247,7 @@ def test_filtered_counts_follow_an_exact_row_purge(vault: Path, second_process: 
     assert before[0] == {"brask": 1}
     if second_process:
         script = (
-            "from pathlib import Path; from exomem import lexstore; import sys; "
+            "from pathlib import Path; from evermatter import lexstore; import sys; "
             "assert lexstore.get_store(Path(sys.argv[1])).purge_exact_persisted_rows([sys.argv[2]]) == 1"
         )
         subprocess.run(

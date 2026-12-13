@@ -9,9 +9,9 @@ from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifes
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import runtime
-from exomem.query_engine.validation import normalize_query
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import runtime
+from evermatter.query_engine.validation import normalize_query
 
 AS_OF = "2026-10-04T00:00:00+00:00"
 
@@ -39,7 +39,7 @@ def query(*, fields=None, **request):
 
 
 def page(session, logical):
-    from exomem.query_engine.typed_rows import execute_rows
+    from evermatter.query_engine.typed_rows import execute_rows
     return execute_rows(session.admit_query(logical, as_of=AS_OF))
 
 
@@ -67,7 +67,7 @@ def test_mixed_hidden_scalar_and_json_traps_never_reach_evaluation(store):
     setup_rows(store, [(KEY, {"title": "Visible", "count": 2}), (OTHER, {"title": "Secret", "count": 1})])
     write_scope(store.root, paths=f"Records/Work/Items/{OTHER}.md")
     write_rule(store.root, ceiling=0)
-    from exomem.collection_store.index_migrations import ready_plan
+    from evermatter.collection_store.index_migrations import ready_plan
     plan = ready_plan(store.connection, CID)
     store.connection.execute("PRAGMA ignore_check_constraints=ON")
     store.connection.execute("UPDATE item_rows SET values_json='not json' WHERE item_key=?", (OTHER,))
@@ -87,13 +87,13 @@ def test_mixed_hidden_scalar_and_json_traps_never_reach_evaluation(store):
     copy = next(sql for sql in statements if sql.startswith("INSERT INTO temp.cq_"))
     assert "CROSS JOIN main." in copy and "p.row_id=a.row_id" in copy
     with pytest.raises(UnicodeDecodeError):
-        from exomem.query_engine.typed_sql import text_predicate
+        from evermatter.query_engine.typed_sql import text_predicate
         text_predicate("contains", "ff", "Visible")
 
 
 def test_typed_handles_do_not_survive_principal_session_or_policy_changes(store):
     """A prior owner's valid typed plan cannot authorize another request."""
-    from exomem.query_engine.typed_rows import execute_rows
+    from evermatter.query_engine.typed_rows import execute_rows
     setup_rows(store, [(KEY, {"title": "One", "count": 1})])
     with request_scope(owner_principal()), runtime.read_session(store.root, store.handle.path) as session:
         admitted = session.admit_query(query(), as_of=AS_OF)
@@ -116,7 +116,7 @@ def test_typed_handles_do_not_survive_principal_session_or_policy_changes(store)
 
 def test_residual_cost_refuses_before_any_value_function(store, monkeypatch):
     """A LIMIT cannot hide the full residual pass from quota admission."""
-    from exomem.query_engine import typed_sql
+    from evermatter.query_engine import typed_sql
     setup_rows(store, [(KEY, {"title": "One"}), (OTHER, {"title": "Two"})])
 
     def trap(*_):
@@ -146,7 +146,7 @@ def test_ir_must_rebind_to_current_declared_fields_and_type(store):
     """A hand-built or formerly valid IR is not field/schema authorization."""
     setup_rows(store, [(KEY, {"title": "One", "count": 1})])
     logical = query(select=["count"])
-    from exomem.query_engine import ir
+    from evermatter.query_engine import ir
     forged = replace(logical, select=ir.Project((replace(logical.select.fields[0], value_type="string"),)))
     with runtime.read_session(store.root, store.handle.path) as session:
         with pytest.raises(runtime.QueryError, match="QUERY_VALUE_INVALID"):
@@ -163,7 +163,7 @@ def test_ir_must_rebind_to_current_declared_fields_and_type(store):
 
 def test_byte_cap_stops_after_last_emitted_row_and_single_row_fails(store):
     """Byte truncation must offer progress; an oversized first row must fail."""
-    from exomem.query_engine.typed_rows import execute_rows
+    from evermatter.query_engine.typed_rows import execute_rows
     setup_rows(store, [(KEY, {"title": "First"}), (OTHER, {"title": "Second"})])
     with runtime.read_session(store.root, store.handle.path) as session:
         result = execute_rows(session.admit_query(query(select=["title"]), as_of=AS_OF), max_response_bytes=25)
@@ -205,7 +205,7 @@ def test_large_unselected_fields_do_not_consume_selected_value_budget(store, unu
     stored_bytes = store.connection.execute("SELECT length(CAST(values_json AS BLOB)) FROM items").fetchone()[0]
     assert stored_bytes > 256 * 1024
     with runtime.read_session(store.root, store.handle.path) as session:
-        from exomem.query_engine.typed_rows import execute_rows
+        from evermatter.query_engine.typed_rows import execute_rows
 
         result = execute_rows(session.admit_query(query(fields=fields, select=["title"]), as_of=AS_OF),
                               max_response_bytes=len(b'[{"title": "Tiny"}]'))
@@ -244,7 +244,7 @@ def test_oversized_selected_row_preserves_progress_then_refuses(store):
 
 def test_stream_projection_counts_nested_json_bytes_and_preserves_nul_keys():
     """NUL keys must stay distinct, and nested/escaped JSON must fit its exact byte cap."""
-    from exomem.query_engine.selected_values import read_selected_values
+    from evermatter.query_engine.selected_values import read_selected_values
 
     expected = {"nul\0tail": [1, 1.0, -0.0, {"é": 'a\n\\"'}], "null": None}
     encoded = json.dumps(expected, ensure_ascii=False, separators=(",", ":"))
@@ -258,7 +258,7 @@ def test_stream_projection_counts_nested_json_bytes_and_preserves_nul_keys():
 
 def test_stream_projection_cancels_between_reads_of_unselected_values():
     """Skipping a large unselected value must still honor cancellation before EOF."""
-    from exomem.query_engine.selected_values import read_selected_values
+    from evermatter.query_engine.selected_values import read_selected_values
 
     raw = json.dumps({"unused": "x" * 30_000, "selected": "yes"}).encode()
     source = BytesIO(raw)
@@ -311,3 +311,14 @@ def test_private_projection_obeys_temp_quota_before_decoding(store):
             page(session, query(order_by=[{"field": "count", "nulls": "first"}]))
     with runtime.read_session(store.root, store.handle.path) as session:
         assert page(session, query(select=["title"])).rows == [{"title": "One"}]
+
+
+def test_a_named_item_key_order_rebinds_and_pages(store):
+    """A request that names item_key itself, last or alone, rebinds unchanged and answers in key order."""
+    setup_rows(store, [(KEY, {"title": "One", "count": 1}), (OTHER, {"title": "Two", "count": 1})])
+    with runtime.read_session(store.root, store.handle.path) as session:
+        for order_by in ([{"field": "count"}, {"field": "item_key"}], [{"field": "item_key"}]):
+            first = page(session, query(select=["title"], order_by=order_by, page={"limit": 1}))
+            assert len(first.rows) == 1 and first.has_more
+            assert page(session, query(select=["title"], order_by=order_by)).rows == [
+                {"title": "One"}, {"title": "Two"}][::1 if KEY < OTHER else -1]

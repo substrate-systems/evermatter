@@ -3,9 +3,9 @@
 import pytest
 from test_collection_store_service import service as service  # noqa: F401
 
-from exomem import audit, commands, request_budget
-from exomem.cli_ops import OpError
-from exomem.governance import egress
+from evermatter import audit, commands, request_budget
+from evermatter.cli_ops import OpError
+from evermatter.governance import egress
 
 
 def test_interrupted_corpus_cannot_report_an_orphan(vault, monkeypatch):
@@ -63,7 +63,7 @@ def test_caller_error_code_cannot_bypass_error_filter(vault, monkeypatch):
 
 
 def test_fixed_budget_terminal_never_constructs_an_artifact_census(vault, monkeypatch):
-    from exomem.cli_ops import _AuditBudgetExhausted
+    from evermatter.cli_ops import _AuditBudgetExhausted
 
     def forbidden(*args, **kwargs):
         pytest.fail("fixed terminal attempted content enumeration")
@@ -108,8 +108,8 @@ def test_expired_body_budget_keeps_attention_and_local_audit_unbounded(vault):
 def test_dispatch_discards_whole_report_when_authorization_expires(vault, monkeypatch):
     from test_governance_egress import write_rule, write_scope
 
-    from exomem import writer_lease
-    from exomem.cli_ops import _AuditBudgetExhausted, error_dict
+    from evermatter import writer_lease
+    from evermatter.cli_ops import _AuditBudgetExhausted, error_dict
 
     write_scope(vault)
     write_rule(vault, ceiling=0)
@@ -148,7 +148,7 @@ def test_accepted_store_batch_stops_and_the_worker_serves_the_next_write(service
     from test_collection_store_service import LATER, call
     from test_collection_store_writer import CID
 
-    from exomem.collection_store import preview, runtime
+    from evermatter.collection_store import preview, runtime
 
     seen = []
 
@@ -180,7 +180,7 @@ def test_expired_owner_abandons_its_corpus_flight_for_a_healthy_waiter(vault, mo
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import freshness, relation_registry, semantic_contract, semantic_language_registry
+    from evermatter import freshness, relation_registry, semantic_contract, semantic_language_registry
 
     semantic_contract.reset_corpus_context_cache()
     freshness.clear()
@@ -231,7 +231,7 @@ def test_expired_waiter_leaves_a_foreign_corpus_owner_running(vault, monkeypatch
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import freshness, relation_registry, semantic_contract, semantic_language_registry
+    from evermatter import freshness, relation_registry, semantic_contract, semantic_language_registry
 
     semantic_contract.reset_corpus_context_cache()
     freshness.clear()
@@ -273,7 +273,7 @@ def test_expired_waiter_leaves_a_foreign_corpus_owner_running(vault, monkeypatch
 
 
 def test_interrupted_resolver_proof_does_not_start_a_disk_fallback(vault, monkeypatch):
-    from exomem import find, semantic_contract
+    from evermatter import find, semantic_contract
 
     budget = request_budget.RequestBudget(seconds=50)
 
@@ -329,7 +329,7 @@ def test_audit_allowance_interrupts_guarded_hashing_and_releases_descriptors(vau
 def test_foreign_corpus_lock_owner_survives_an_expired_resolver_proof(vault):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import semantic_contract
+    from evermatter import semantic_contract
 
     def attempt():
         budget = request_budget.RequestBudget(seconds=0.05)
@@ -349,7 +349,7 @@ def test_matching_corpus_cache_wait_uses_the_same_allowance(vault, monkeypatch, 
     import time
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import semantic_contract
+    from evermatter import semantic_contract
 
     assert semantic_contract.build_corpus_context(vault).pages
     census = semantic_contract._corpus_census
@@ -381,7 +381,7 @@ def test_store_authorization_can_use_the_final_release_reserve(service):
     import time
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     server = runtime._server(service.root)
     serving, release, requested = threading.Event(), threading.Event(), threading.Event()
@@ -441,7 +441,7 @@ def test_receipt_audit_stops_at_the_record_where_its_allowance_expires(vault, mo
 
 
 def test_an_audit_checkpoint_does_not_cancel_ordinary_receipt_verification_or_append(vault):
-    from exomem.governance import receipts
+    from evermatter.governance import receipts
 
     receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
     expired = request_budget.RequestBudget(seconds=0)
@@ -454,7 +454,7 @@ def test_an_audit_checkpoint_does_not_cancel_ordinary_receipt_verification_or_ap
 
 
 def test_unavailable_requested_category_is_not_a_completed_check(vault, monkeypatch):
-    from exomem.collection_store import ownership
+    from evermatter.collection_store import ownership
 
     def unavailable(*args, **kwargs):
         raise ownership.unavailable()
@@ -471,7 +471,7 @@ def test_unavailable_requested_category_is_not_a_completed_check(vault, monkeypa
 
 
 def test_capped_producer_does_not_hide_an_independently_complete_category(vault, monkeypatch):
-    from exomem import artifact_role_state
+    from evermatter import artifact_role_state
 
     finding = audit.AuditFinding(category="artifact_role_promotion", severity="info",
                                  path="Knowledge Base/Notes/observed.md", detail="Observed role review")
@@ -488,7 +488,7 @@ def test_capped_producer_does_not_hide_an_independently_complete_category(vault,
 
 
 def test_receipt_audit_stops_when_record_validation_exhausts_its_allowance(vault, monkeypatch):
-    from exomem.governance import receipts
+    from evermatter.governance import receipts
 
     directory = vault / "Knowledge Base/_Governance/events" / ("a" * 32)
     directory.mkdir(parents=True, exist_ok=True)
@@ -513,9 +513,9 @@ def test_receipt_audit_stops_when_record_validation_exhausts_its_allowance(vault
 
 @pytest.mark.parametrize("revoke_at,budgeted", [("audit", True), ("filter", True), (None, True), (None, False)])
 def test_actual_owner_audit_releases_no_aggregate_after_revocation(vault, monkeypatch, revoke_at, budgeted):
-    from exomem import writer_lease
-    from exomem.governance import raw_protection
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import writer_lease
+    from evermatter.governance import raw_protection
+    from evermatter.governance.principal import owner_principal, request_scope
 
     path = "Knowledge Base/Notes/" + raw_protection.PREFIX + "record.md"
     (vault / path).write_text("---\ntype: insight\n---\nPrivate evidence", encoding="utf-8")
@@ -556,9 +556,9 @@ def test_actual_owner_audit_releases_no_aggregate_after_revocation(vault, monkey
 
 
 def test_fresh_aggregate_walk_stops_under_the_audit_allowance(service, monkeypatch):
-    from exomem import held_fs
-    from exomem.collection_store import preview, runtime
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import held_fs
+    from evermatter.collection_store import preview, runtime
+    from evermatter.governance.principal import owner_principal, request_scope
 
     budget = request_budget.RequestBudget(seconds=50)
     checkpoint = request_budget.ReadCheckpoint(budget)
@@ -596,9 +596,9 @@ def test_fresh_aggregate_walk_stops_under_the_audit_allowance(service, monkeypat
 
 
 def test_expired_final_aggregate_proof_uses_the_fixed_terminal_without_a_cold_census(vault, monkeypatch):
-    from exomem import writer_lease
-    from exomem.cli_ops import _AuditBudgetExhausted, error_dict
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import writer_lease
+    from evermatter.cli_ops import _AuditBudgetExhausted, error_dict
+    from evermatter.governance.principal import owner_principal, request_scope
 
     command = next(item for item in commands.COMMANDS if item.name == "audit")
     aggregate = egress.owner_only_aggregate
@@ -631,11 +631,11 @@ def test_expired_final_aggregate_proof_uses_the_fixed_terminal_without_a_cold_ce
 def test_admitted_audit_error_delivery_stops_when_its_allowance_expires(vault, monkeypatch, expire_at):
     from test_governance_egress import write_rule, write_scope
 
-    from exomem import writer_lease
-    from exomem.cli_ops import _AuditBudgetExhausted, error_dict
-    from exomem.collection_store import ownership
-    from exomem.governance import artifact_census
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import writer_lease
+    from evermatter.cli_ops import _AuditBudgetExhausted, error_dict
+    from evermatter.collection_store import ownership
+    from evermatter.governance import artifact_census
+    from evermatter.governance.principal import owner_principal, request_scope
 
     write_scope(vault)
     write_rule(vault, ceiling=0)
@@ -700,9 +700,9 @@ def test_admitted_audit_error_delivery_stops_when_its_allowance_expires(vault, m
 
 @pytest.mark.parametrize("terminal_at", ["body", "error_filter"])
 def test_fixed_budget_terminal_finishes_dispatch_with_an_expired_allowance(vault, monkeypatch, terminal_at):
-    from exomem import writer_lease
-    from exomem.cli_ops import _AuditBudgetExhausted
-    from exomem.collection_store import ownership
+    from evermatter import writer_lease
+    from evermatter.cli_ops import _AuditBudgetExhausted
+    from evermatter.collection_store import ownership
 
     terminal = _AuditBudgetExhausted()
     budget = request_budget.RequestBudget(seconds=50)
@@ -736,7 +736,7 @@ def test_fixed_budget_terminal_finishes_dispatch_with_an_expired_allowance(vault
 
 @pytest.mark.parametrize("name,budgeted", [("audit", True), ("audit", False), ("attention", True)])
 def test_ordinary_dispatch_errors_keep_their_identity_and_chain(vault, monkeypatch, name, budgeted):
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     failure = OpError("COLLECTION_STORE_UNAVAILABLE", "ordinary failure")
     cause = ValueError("original cause")
@@ -762,8 +762,8 @@ def test_ordinary_dispatch_errors_keep_their_identity_and_chain(vault, monkeypat
 def test_audit_expiry_does_not_replace_fatal_or_cancellation_signals(vault, monkeypatch, fail_at):
     from asyncio import CancelledError
 
-    from exomem import writer_lease
-    from exomem.collection_store import ownership
+    from evermatter import writer_lease
+    from evermatter.collection_store import ownership
 
     if fail_at == "body":
         failure = CancelledError()

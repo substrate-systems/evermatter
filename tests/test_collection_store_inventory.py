@@ -31,9 +31,9 @@ from test_collection_store_sqlite_only import PATH as READINGS_PATH
 from test_collection_store_sqlite_only import READINGS, SQLITE
 from test_collection_store_writer import CID, manifest_path, manifest_text
 
-from exomem import record_formats, records
-from exomem import structured_collections as collections
-from exomem.collection_store import capability
+from evermatter import record_formats, records
+from evermatter import structured_collections as collections
+from evermatter.collection_store import capability
 
 KEPT = "4e4e4e4e-4e4e-4e4e-8e4e-4e4e4e4e4e4e"
 KEPT_PATH = manifest_path().replace("Work", "Kept")
@@ -123,7 +123,7 @@ def test_the_inventory_reports_every_store_and_file_collection_with_its_counts(
         assert [row["path"] for row in report["collections"]] == sorted([DATASET, KEPT_PATH])
 
         # A small page walks the same rows; a cursor from elsewhere is refused with its remedy.
-        monkeypatch.setattr("exomem.collection_store.inventory.PAGE_SIZE", 3)
+        monkeypatch.setattr("evermatter.collection_store.inventory.PAGE_SIZE", 3)
         assert walk(root)[1] == rows
         with pytest.raises(ValueError, match="INVALID_ARGUMENTS: cursor is not a next_cursor"):
             call(root, "maintain_memory", mode="collections-store", cursor="not-a-cursor")

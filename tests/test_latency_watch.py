@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import call_ledger, latency_watch, server
+from evermatter import call_ledger, latency_watch, server
 
 T0 = 1_800_000_000.0
 AFTER_GRACE = T0 + latency_watch.STARTUP_GRACE_SECONDS + 1.0
@@ -132,7 +132,7 @@ def test_an_aging_driven_breach_is_reported_within_one_sweep(monkeypatch: pytest
     breach with no new slow call and no MIN_SAMPLES crossing. The bootstrap
     block sees it at once (it recomputes); the log event sees it within one
     sweep."""
-    from exomem import log_events
+    from evermatter import log_events
 
     events: list[str] = []
     monkeypatch.setattr(log_events, "log_event", lambda logger, level, event, **_k: events.append(event))
@@ -155,7 +155,7 @@ def test_a_breach_reports_once_under_concurrent_crossings(monkeypatch: pytest.Mo
     the once-per-interval mark is a check-and-set under the lock."""
     import threading
 
-    from exomem import log_events
+    from evermatter import log_events
 
     events: list[str] = []
     monkeypatch.setattr(log_events, "log_event", lambda logger, level, event, **_k: events.append(event))
@@ -191,7 +191,7 @@ def test_a_breach_log_names_only_the_client_family_in_content_private_mode(
 ) -> None:
     """The watch still keys on the caller's own name, so `bootstrap_block`
     matches it; only the logged field is bounded (cloud design D1.2)."""
-    from exomem import log_events
+    from evermatter import log_events
 
     events: list[dict] = []
     monkeypatch.setattr(
@@ -200,7 +200,7 @@ def test_a_breach_log_names_only_the_client_family_in_content_private_mode(
             {"event": event, "fields": dict(fields or {})}
         ),
     )
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     phrase = "lwx-crimson-marmot my private project title"
     watch, _clock = _watch()
     _fill(watch, n=25, total_ms=3000, client=phrase)
@@ -210,7 +210,7 @@ def test_a_breach_log_names_only_the_client_family_in_content_private_mode(
 
 
 def test_a_breach_logs_one_event_per_interval(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import log_events
+    from evermatter import log_events
 
     events: list[dict] = []
     monkeypatch.setattr(
@@ -234,7 +234,7 @@ def test_a_breach_logs_one_event_per_interval(monkeypatch: pytest.MonkeyPatch) -
 
 def test_slow_upload_cancellation_breaks_its_own_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     """Cancellation has a one-second p95 budget; the catch-all MCP bar has none, so it would never alert."""
-    from exomem import log_events
+    from evermatter import log_events
 
     events: list[dict] = []
     monkeypatch.setattr(
@@ -257,7 +257,7 @@ def test_slow_upload_cancellation_breaks_its_own_budget(monkeypatch: pytest.Monk
 
 @pytest.mark.parametrize("full", [False, True])
 def test_bootstrap_block_reports_only_the_calling_client(full: bool) -> None:
-    from exomem.request_latency_contract import load_contract
+    from evermatter.request_latency_contract import load_contract
 
     watch = latency_watch.reset(started_at=T0, clock=_Clock(AFTER_GRACE))
     try:
@@ -295,8 +295,8 @@ def test_deep_flag_reads_the_real_arguments() -> None:
 @pytest.fixture
 def ledger_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     directory = tmp_path / "ledger"
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(directory))
-    monkeypatch.delenv("EXOMEM_DISABLE_CALL_LEDGER", raising=False)
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(directory))
+    monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
     call_ledger.reset_chain_cache()
     yield directory
     call_ledger.reset_chain_cache()

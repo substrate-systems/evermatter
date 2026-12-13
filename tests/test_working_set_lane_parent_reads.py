@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import context_roles, freshness, lexstore, working_set
-from exomem import find as find_module
-from exomem.vault import walk_vault_md
-from exomem.working_set_resolve import analyze_turn
+from evermatter import context_roles, freshness, lexstore, working_set
+from evermatter import find as find_module
+from evermatter.vault import walk_vault_md
+from evermatter.working_set_resolve import analyze_turn
 
 PAGES = 6
 ROLES = ("preferences", "constraints", "recent_change", "material")
@@ -104,8 +104,8 @@ def test_a_definition_change_between_lanes_refreshes_meaning_without_rereading_t
     """An unchanged row generation does not preserve a removed selected alias."""
     import uuid
 
-    from exomem import ranking_config, semantic_language_registry, structured_filters
-    from exomem.vocabulary import registry
+    from evermatter import ranking_config, semantic_language_registry, structured_filters
+    from evermatter.vocabulary import registry
 
     rel = "Knowledge Base/Notes/Harbor/definitions.md"
     path = vault / rel
@@ -168,7 +168,7 @@ def test_role_units_read_only_parents_that_survive_the_packet_budget(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A categorical role pool must not read bodies for units the packet discards."""
-    from exomem import lifecycle_statuses
+    from evermatter import lifecycle_statuses
 
     paths = [f"Knowledge Base/Notes/Harbor/budget-{index}.md" for index in range(PAGES)]
     for index, rel in enumerate(paths):

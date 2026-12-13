@@ -9,25 +9,25 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import server, server_assets
+from evermatter import server, server_assets
 
 
 def _client(vault: Path, monkeypatch: pytest.MonkeyPatch, *, api_key: str | None = None):
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     for name in (
-        "EXOMEM_REST_API_KEY",
-        "EXOMEM_UPLOAD_TOKEN",
-        "EXOMEM_CF_ACCESS_TEAM_DOMAIN",
-        "EXOMEM_CF_ACCESS_AUD",
+        "EVERMATTER_REST_API_KEY",
+        "EVERMATTER_UPLOAD_TOKEN",
+        "EVERMATTER_CF_ACCESS_TEAM_DOMAIN",
+        "EVERMATTER_CF_ACCESS_AUD",
     ):
         monkeypatch.delenv(name, raising=False)
     if api_key:
-        monkeypatch.setenv("EXOMEM_REST_API_KEY", api_key)
+        monkeypatch.setenv("EVERMATTER_REST_API_KEY", api_key)
     return TestClient(server.build_server(require_auth=False).http_app())
 
 
 def test_packaged_manifest_contains_every_source_controlled_asset() -> None:
-    studio = files("exomem").joinpath("studio")
+    studio = files("evermatter").joinpath("studio")
     manifest = json.loads(studio.joinpath("manifest.json").read_text(encoding="utf-8"))
 
     assert manifest["version"] == 6

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from exomem import deferred_index, extract, media_jobs, media_worker, preserve, provenance
+from evermatter import deferred_index, extract, media_jobs, media_worker, preserve, provenance
 
 
 def _pending_job(vault, *, durable: bool):

@@ -14,11 +14,11 @@ from record_fixtures import (
     x3_template_directory,
 )
 
-from exomem import bm25, recall_policy, record_governance
-from exomem.cli_ops import OpError
-from exomem.commands import op_record_memory
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-from exomem.structured_collections import load_manifest
+from evermatter import bm25, recall_policy, record_governance
+from evermatter.cli_ops import OpError
+from evermatter.commands import op_record_memory
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.structured_collections import load_manifest
 
 
 def _activity_log(vault: Path) -> None:

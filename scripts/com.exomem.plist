@@ -4,7 +4,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.exomem</string>
+    <string>__LABEL__</string>
 
     <key>ProgramArguments</key>
     <array>

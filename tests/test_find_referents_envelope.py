@@ -7,9 +7,9 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from exomem import commands, epistemic_graph, readiness
-from exomem import embeddings as embeddings_module
-from exomem import find as find_module
+from evermatter import commands, epistemic_graph, readiness
+from evermatter import embeddings as embeddings_module
+from evermatter import find as find_module
 
 TOPIC = "Knowledge Base/Notes/Research/coastal-season.md"
 DISTRACTOR_TOPIC = "Knowledge Base/Notes/Research/trip-timing.md"
@@ -18,7 +18,7 @@ NOISE = "Knowledge Base/Entities/People/beryl-moss.md"
 
 
 def _runtime():
-    return importlib.import_module("exomem.referent_runtime")
+    return importlib.import_module("evermatter.referent_runtime")
 
 
 def _write(vault: Path, rel: str, text: str) -> None:
@@ -97,8 +97,8 @@ Two coastal friends are mentioned here only as retrieval wording.
 - relates_to [[{DISTRACTOR_TOPIC[:-3]}]]
 """,
     )
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
     def _raise(*_args, **_kwargs):
         raise ImportError("model-free referent envelope test")
@@ -156,7 +156,7 @@ def test_hits_are_byte_identical_with_resolver_on_and_off(
 ) -> None:
     enabled = _call(referent_vault)
     assert "referents" in enabled
-    monkeypatch.setenv("EXOMEM_DISABLE_REFERENTS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_REFERENTS", "1")
     disabled = _call(referent_vault)
     enabled_hits = enabled["hits"] if isinstance(enabled, dict) else enabled
     disabled_hits = disabled["hits"] if isinstance(disabled, dict) else disabled
@@ -205,7 +205,7 @@ def test_resolver_exception_is_logged_and_soft_fails(
         lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("registry boom")),
     )
 
-    with caplog.at_level("WARNING", logger="exomem.referent_runtime"):
+    with caplog.at_level("WARNING", logger="evermatter.referent_runtime"):
         result = _call(referent_vault)
 
     assert isinstance(result, list) or "referents" not in result
@@ -433,7 +433,7 @@ def test_commands_pass_find_catalog_proof_to_referents(
 
 
 def test_kill_switch_env_disables_resolver(referent_vault: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_REFERENTS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_REFERENTS", "1")
     result = _call(referent_vault)
     assert isinstance(result, list) or "referents" not in result
 
@@ -498,7 +498,7 @@ def test_referents_resolve_a_vault_defined_entity_type_end_to_end(
         "status: active\ntags: [local]\nupdated: 2026-08-04\n---\n# Aster Hall\n",
     )
     find_module.clear_cache()
-    importlib.import_module("exomem.entity_registry").clear_entity_registry_cache()
+    importlib.import_module("evermatter.entity_registry").clear_entity_registry_cache()
 
     block = _block(_call(referent_vault, "which venue is Aster Hall"))
 
@@ -513,10 +513,10 @@ def test_a_hidden_namesake_never_changes_a_restricted_callers_referents(
     vault without the hidden page holds it. Over the whole vault the hidden
     namesake makes the entity's `[[coastal-season]]` ambiguous, so its edge to
     the topic drops and the entity stops resolving."""
-    from exomem.governance import raw_protection
+    from evermatter.governance import raw_protection
 
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
     def _raise(*_args, **_kwargs):
         raise ImportError("model-free referent envelope test")

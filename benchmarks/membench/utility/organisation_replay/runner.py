@@ -145,14 +145,14 @@ def shipped_hooks(slot: Slot, spec: ArmSpec, settings: Path) -> frozenset[str]:
     No activation mode, so the Claude Code hook set a default install wires:
     capture, retrieve and continuation. Only the two locations move into the
     slot; the hooks keep their state in the slot's hook home (the session
-    environment's ``EXOMEM_HOOK_HOME``). Returns the hook events it wired.
+    environment's ``EVERMATTER_HOOK_HOME``). Returns the hook events it wired.
     """
 
     done = subprocess.run(  # noqa: S603 - this interpreter, the product's own installer
         [
             sys.executable,
             "-m",
-            "exomem",
+            "evermatter",
             "install-hook",
             "--hook-dir",
             str(slot.hook_home / "hooks"),
@@ -304,7 +304,7 @@ def fresh_slot(slot: Slot, spec: ArmSpec) -> None:
             sys.executable,
             "-c",
             # An arm older than the `root` layout takes no layout and makes a `nested` vault by default.
-            "import inspect, pathlib, sys; from exomem.init import init_vault; "
+            "import inspect, pathlib, sys; from evermatter.init import init_vault; "
             "layout = {'vault_layout': sys.argv[2]} "
             "if 'vault_layout' in inspect.signature(init_vault).parameters else {}; "
             "init_vault(pathlib.Path(sys.argv[1]), **layout)",

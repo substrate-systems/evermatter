@@ -1052,13 +1052,14 @@ A `kept` row, a superseded row and a `failed` row SHALL keep their arguments unt
 - **WHEN** a personal install or a Cloud cell keeps a refused save
 - **THEN** the reply names no end date and the row stays until it is applied, superseded or dismissed
 
-### Requirement: Every owner reply carries a count-only save notice
+### Requirement: Every owner reply carries a save notice
 
-An owner command's reply object from the serving process SHALL carry `save_notice` for unresolved saves, a full kept cap or unreadable counts. Closed schemas, MCP replies with a separate text projection, authorization refusals before dispatch and exact receipt replies SHALL retain their wire shape. The notice SHALL omit titles and references, count unknown outcomes apart from failed ones, and record no delivery. Delegated sessions, stdio, CLI and disabled Cloud notices SHALL get none.
+An owner command's reply object from the serving process SHALL carry `save_notice` for unresolved saves, a full kept cap or unreadable counts. Closed schemas, MCP replies with a separate text projection, authorization refusals before dispatch and exact receipt replies SHALL retain their wire shape. The notice SHALL count unknown outcomes apart from failed ones, record no delivery and name a save only as `name-every-failed-save` says. Delegated sessions, stdio, CLI and disabled Cloud get none.
 
 #### Scenario: A read carries the notice
 
 - **WHEN** a login's save failed after its call answered "Not confirmed yet"
+- **AND** the login has a connector restriction
 - **THEN** that login's next `search_memory` reply carries "1 save failed; see review."
 - **AND** the notice names no title, reference or argument
 
@@ -1079,7 +1080,7 @@ An owner command's reply object from the serving process SHALL carry `save_notic
 
 ### Requirement: Notice counts stay current without slowing a reply
 
-The intake store's triggers SHALL update notice count rows in the transaction that changes a save. The serving process SHALL cache each caller's counts and refresh them when `PRAGMA data_version` changes or the read connection reopens. A refresh SHALL use point reads and a kept-cap-bounded read of grace deadlines under a 50 ms bound. A reply SHALL wait at most 10 ms for another reply's read.
+The intake store's triggers SHALL update notice count rows in the transaction that changes a save. The serving process SHALL cache each caller's counts and refresh them when `PRAGMA data_version` changes or the read connection reopens. A refresh SHALL run under a bound of its own: point reads and a kept-cap-bounded read of grace deadlines. A reply SHALL wait at most 10 ms to ask for a refresh and at most 50 ms for one that starts after it asked, and otherwise use the last counts.
 
 #### Scenario: A failure in the serving process is on the next reply
 

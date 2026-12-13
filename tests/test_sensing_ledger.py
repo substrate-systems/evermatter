@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import sensing_fixture as sf
 
-from exomem import sensing, sensing_ledger
+from evermatter import sensing, sensing_ledger
 
 IDENTITY = sensing.InstrumentIdentity(
     model="stub",
@@ -47,7 +47,7 @@ def test_the_ledger_lives_in_the_state_root_not_the_vault(tmp_path: Path) -> Non
     vault = tmp_path / "vault"
     vault.mkdir()
     path = sensing_ledger.ledger_path(vault)
-    assert Path(os.environ["EXOMEM_STATE_ROOT"]) in path.parents
+    assert Path(os.environ["EVERMATTER_STATE_ROOT"]) in path.parents
     assert vault not in path.parents
     assert path.name == "readings.sqlite" and path.parent.name == "sensing"
     assert sensing_ledger.open_readonly(vault) is None

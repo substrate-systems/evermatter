@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 import yaml
 
-from exomem import vault
+from evermatter import vault
 
 
 @pytest.mark.parametrize("value", [

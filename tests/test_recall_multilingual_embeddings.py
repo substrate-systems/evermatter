@@ -51,9 +51,9 @@ from epistemic.corpora import (  # noqa: E402
     recall_multilingual_twins,
 )
 
-from exomem import embeddings, lexstore, recall_space  # noqa: E402
-from exomem import eval_metrics as metrics  # noqa: E402
-from exomem import find as find_module  # noqa: E402
+from evermatter import embeddings, lexstore, recall_space  # noqa: E402
+from evermatter import eval_metrics as metrics  # noqa: E402
+from evermatter import find as find_module  # noqa: E402
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _FIXTURE_VAULT = _REPO_ROOT / "tests" / "fixtures"
@@ -100,7 +100,7 @@ def _prepare(vault: Path, *, label: str) -> dict:
 
     initialize_vault_state_offline(vault, source=f"dense multilingual acceptance: {label}")
     _reset()
-    os.environ["EXOMEM_VAULT_PATH"] = str(vault)
+    os.environ["EVERMATTER_VAULT_PATH"] = str(vault)
     lexstore.ensure_fresh(vault)
     started = time.perf_counter()
     rows = embeddings.get_embedding_index(vault).rebuild_all()
@@ -110,7 +110,7 @@ def _prepare(vault: Path, *, label: str) -> dict:
 
 
 def _ranked(vault: Path, query: str, *, scope: str = "kb-only") -> list[str]:
-    os.environ["EXOMEM_VAULT_PATH"] = str(vault)
+    os.environ["EVERMATTER_VAULT_PATH"] = str(vault)
     hits = find_module.find(
         vault,
         query=query,
@@ -230,10 +230,10 @@ def dense(tmp_path_factory):
     monkeypatch = pytest.MonkeyPatch()
     root = tmp_path_factory.mktemp("dense-multilingual")
     try:
-        for name in ("EXOMEM_DISABLE_EMBEDDINGS", "KB_MCP_DISABLE_EMBEDDINGS"):
+        for name in ("EVERMATTER_DISABLE_EMBEDDINGS", "KB_MCP_DISABLE_EMBEDDINGS"):
             monkeypatch.delenv(name, raising=False)
-        monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-        monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+        monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+        monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
         monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
         before = _rss_mib()
         load_started = time.perf_counter()

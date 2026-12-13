@@ -2,7 +2,7 @@
 
 ### Requirement: The originating login owns connector receipt disclosure
 
-A signed personal receipt SHALL be available only to its originating owner account, client, and login, or to local administrative recovery. The issuer SHALL verify the login before connector release. Lookup SHALL give identical results for missing and out-of-scope receipts. Lists, counts, and notices SHALL apply the same authority.
+A signed personal receipt SHALL be available only to its originating owner account, client, and login, or to local administrative recovery. The issuer SHALL verify the login before connector release, except for a new save's own reference in the reply that accepts it. Lookup SHALL give identical results for missing and out-of-scope receipts. Lists, counts, and notices SHALL apply the same authority.
 
 #### Scenario: Another owner client checks a receipt
 
@@ -19,7 +19,8 @@ A signed personal receipt SHALL be available only to its originating owner accou
 #### Scenario: The issuer cannot confirm a previously valid login
 
 - **WHEN** a connector has cached evidence for a login that the issuer cannot confirm
-- **THEN** the connector receives no receipt reference, arguments, outcome, counts, or failure notice
+- **THEN** the connector receives no reference, arguments, outcome, counts, or failure notice of an earlier save
+- **AND** a new save is accepted within its login's bound, except a fetched Source, as "A new save whose login check cannot finish is accepted and verified before the replay" specifies, and its reply names only that save's own reference
 - **AND** a lookup that the service could not verify before reading a receipt, or a list or resend that it could not verify, returns a retryable refusal, not a missing reference
 - **AND** a status reply marks only its intake counts unknown
 - **AND** the next eligible save can name a failure that this reply could not disclose

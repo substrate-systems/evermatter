@@ -104,7 +104,7 @@ describe("Exomem guest provider", () => {
         .map(async (name) => JSON.parse(await readFile(join(root, name), "utf8"))))
       const manifest = entries.find((entry) => entry.event === "provider-manifest")
       expect(manifest.data.deterministic_profile.requested_settings).toEqual(EXOMEM_LME_ENV)
-      expect(manifest.data.deterministic_profile.requested_settings.EXOMEM_DEVICE).toBe("cpu")
+      expect(manifest.data.deterministic_profile.requested_settings.EVERMATTER_DEVICE).toBe("cpu")
     } finally {
       await rm(root, { recursive: true, force: true })
     }

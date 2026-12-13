@@ -2,7 +2,7 @@
 
 import copy
 
-from exomem import graph_sync, mutation_terminal, vocabulary_receipts
+from evermatter import graph_sync, mutation_terminal, vocabulary_receipts
 
 
 def _evidence():

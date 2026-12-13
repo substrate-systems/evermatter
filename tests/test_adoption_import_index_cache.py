@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from test_adoption_paging import _vault
 
-from exomem import adoption_plan, adoption_run
+from evermatter import adoption_plan, adoption_run
 
 
 def _source(vault: Path, name: str, original: str, text: str = "# Page\n") -> Path:

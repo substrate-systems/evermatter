@@ -5,14 +5,14 @@ import sqlite3
 import numpy as np
 import pytest
 
-from exomem import embeddings, recall_space, semantic_index, sidecar_store
-from exomem.embedding_index import CHUNK_PATH_LOG, EmbeddingIndex, occurrence_rows
+from evermatter import embeddings, recall_space, semantic_index, sidecar_store
+from evermatter.embedding_index import CHUNK_PATH_LOG, EmbeddingIndex, occurrence_rows
 
 
 @pytest.fixture
 def root(tmp_path, monkeypatch):
     (tmp_path / "Knowledge Base").mkdir()
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     monkeypatch.setattr(embeddings, "_MODEL", None)
     embeddings.clear_embedding_indexes()
     return tmp_path
@@ -234,12 +234,12 @@ def test_incremental_reconciles_legacy_transcript_only_when_its_rows_change(root
 
 
 def test_deferred_replay_retains_all_captured_receipts_after_later_batch_failure(root, monkeypatch):
-    from exomem import deferred_index, index_sync, readiness
+    from evermatter import deferred_index, index_sync, readiness
 
     paths = [page(root, str(i)) for i in range(3)]
     deferred_index.add(root, [path.relative_to(root).as_posix() for path in paths])
     captured = deferred_index.snapshot(root)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
     monkeypatch.setattr(readiness, "defer", lambda *_args: False)
@@ -275,11 +275,11 @@ def test_deferred_replay_retains_all_captured_receipts_after_later_batch_failure
 def test_rebuild_publication_failure_rolls_back_rows_identity_tokens_and_mirror(
     root, monkeypatch, backend, failure
 ):
-    from exomem import vecstore
+    from evermatter import vecstore
 
     if backend == "sqlite-vec":
         pytest.importorskip("sqlite_vec", reason="vec0 mirror checks require the embeddings extra")
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", backend)
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", backend)
     vecstore.reset_load_memo()
     index = EmbeddingIndex(root)
     index.upsert_file("old.md", ["old"], vectors(1), 1)
@@ -335,10 +335,10 @@ def test_rebuild_publication_failure_rolls_back_rows_identity_tokens_and_mirror(
 
 
 def test_batch_failure_after_mirror_and_token_rolls_back_entire_parent_group(root, monkeypatch):
-    from exomem import vecstore
+    from evermatter import vecstore
 
     pytest.importorskip("sqlite_vec", reason="vec0 mirror checks require the embeddings extra")
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "sqlite-vec")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "sqlite-vec")
     vecstore.reset_load_memo()
     index = EmbeddingIndex(root)
     index.upsert_file("old.md", ["old"], vectors(1), 1)
@@ -517,7 +517,7 @@ def test_rebuild_refuses_changed_producer_across_encoding_batches(root, monkeypa
 def test_prepared_vectors_carry_actual_encoder_identity_after_process_model_changes(
     root, monkeypatch
 ):
-    from exomem import embedding_backend
+    from evermatter import embedding_backend
 
     model_name = embeddings.MODEL_NAME
     profile = embedding_backend.EncoderProfile(
@@ -548,7 +548,7 @@ def test_prepared_vectors_carry_actual_encoder_identity_after_process_model_chan
 
 
 def test_live_batch_accepts_legacy_reused_units_with_new_profiled_chunks(root, monkeypatch):
-    from exomem import embedding_backend, readiness, semantic_index
+    from evermatter import embedding_backend, readiness, semantic_index
 
     path = root / "Knowledge Base/units.md"
     path.write_text(
@@ -580,7 +580,7 @@ def test_live_batch_accepts_legacy_reused_units_with_new_profiled_chunks(root, m
     encoder.profile = profile
     monkeypatch.setattr(embeddings, "get_model", lambda: encoder)
     monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args: ["old", "new"])
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(readiness, "defer", lambda *_args: False)
     result = embeddings.upsert_after_write_status(root, [path])
@@ -698,7 +698,7 @@ def test_late_publication_keeps_newer_serving_identity_even_with_cold_matrix(
 
 
 def test_previous_encode_and_identity_use_one_pinned_encoder(root, monkeypatch):
-    from exomem import embedding_backend
+    from evermatter import embedding_backend
 
     previous_model = "previous-model"
 
@@ -743,7 +743,7 @@ def test_previous_encode_and_identity_use_one_pinned_encoder(root, monkeypatch):
 
 
 def test_late_unit_publication_cannot_undo_newer_identity_at_same_chunk_token(root, monkeypatch):
-    from exomem import semantic_index
+    from evermatter import semantic_index
 
     path = root / "Knowledge Base/units.md"
     path.write_text(

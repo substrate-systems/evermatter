@@ -1,4 +1,4 @@
-# Grants the invoking user start/stop rights on the exomem service so future
+# Grants the invoking user start/stop rights on the Evermatter service so future
 # restarts don't require UAC. Idempotent — re-running with the ACE already
 # present is a no-op.
 #
@@ -6,8 +6,16 @@
 #   pwsh -File scripts/grant-no-uac.ps1
 #   (script self-elevates for the actual sdset)
 
+param([string]$ServiceName = "")
+
 $ErrorActionPreference = "Stop"
-$ServiceName = "exomem"
+. "$PSScriptRoot\_service-common.ps1"
+$resolved = Resolve-EvermatterServiceName -ServiceName $ServiceName
+if (-not $resolved) {
+    $lookedFor = if ($ServiceName) { $ServiceName } else { $script:EvermatterServiceNames -join ", " }
+    throw "No Evermatter service is registered (looked for: $lookedFor)."
+}
+$ServiceName = $resolved
 
 $account = "$env:USERDOMAIN\$env:USERNAME"
 $sid = (New-Object System.Security.Principal.NTAccount($account)).Translate([System.Security.Principal.SecurityIdentifier]).Value

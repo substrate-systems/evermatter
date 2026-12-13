@@ -191,12 +191,12 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
     (vault / SOURCE).write_text(json.dumps(source), encoding="utf-8")
     sys.path.insert(0, str(REPO / "src"))
 
-    from exomem import mutation_lock
-    from exomem.collection_store import connection, importer
-    from exomem.collection_store.preview import preview_store
-    from exomem.collection_store.writer import CollectionWriter
-    from exomem.governance.principal import library_scope, owner_principal, request_scope
-    from exomem.record_memory import record_memory
+    from evermatter import mutation_lock
+    from evermatter.collection_store import connection, importer
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import library_scope, owner_principal, request_scope
+    from evermatter.record_memory import record_memory
 
     stop = threading.Event()
     for _ in range(args.contenders):

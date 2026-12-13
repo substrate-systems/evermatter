@@ -1,4 +1,4 @@
-"""`exomem setup` — the guided onboarding wizard.
+"""`evermatter setup` — the guided onboarding wizard.
 
 Every test runs through injected seams (input_fn / run_fn / which_fn / home /
 print_fn): no test touches the real `~/.claude` or spawns a real `claude`.
@@ -6,18 +6,43 @@ print_fn): no test touches the real `~/.claude` or spawns a real `claude`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
 import subprocess
 import sys
+from contextvars import Context
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import test_vault_store_default_migration as default_migration_tests
+import yaml
+from test_vault_store_default_migration import RELEASED, coordinator_url  # noqa: F401
 
-from exomem import client_config, init, layout, prominence, setup_wizard
-from exomem.__main__ import main
+from evermatter import (
+    client_config,
+    init,
+    knowledge_packs,
+    layout,
+    personalize,
+    prominence,
+    setup_wizard,
+    workflow_contracts,
+    writer_lease,
+)
+from evermatter.__main__ import main
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import capability
+from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.vault import read_guarded_text
+from evermatter.vault_store import default_migration, read
+from evermatter.vault_store import mode as store_mode
+
+vault_root = default_migration_tests.vault_root
+PACK_MANIFEST = "Knowledge Base/_Packs/selected-packs.json"
 
 
 class Recorder:
@@ -80,6 +105,309 @@ def _setup(vault: Path, home: Path, recorder: Recorder, **overrides):
     kwargs.update(overrides)
     code = setup_wizard.run_setup(**kwargs)
     return code, "\n".join(lines)
+
+
+def _setup_main(vault_root: Path, tmp_path: Path, monkeypatch) -> tuple[int, list[str]]:
+    """Run `evermatter setup --yes` on the vault through the CLI, with every host seam sandboxed."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    original_walk = setup_wizard.overview_module._walk
+
+    def file_mode_walk(root, scan):
+        assert not store_mode.store_mode_active(root), "setup ran a full vault scan after migration"
+        return original_walk(root, scan)
+
+    monkeypatch.setattr(setup_wizard.overview_module, "_walk", file_mode_walk)
+    run_setup = setup_wizard.run_setup
+    lines: list[str] = []
+
+    def isolated_setup(**options):
+        return run_setup(
+            **options,
+            input_fn=lambda prompt: pytest.fail(f"unexpected prompt: {prompt}"),
+            run_fn=Recorder(),
+            which_fn=lambda name: f"C:/fake/{name}.CMD",
+            home=tmp_path / "claude",
+            codex_home=tmp_path / "codex",
+            claude_config_path=tmp_path / ".claude.json",
+            project_dir=tmp_path,
+            environ={},
+            persist_profile_fn=lambda _profile: None,
+            print_fn=lines.append,
+        )
+
+    monkeypatch.setattr(setup_wizard, "run_setup", isolated_setup)
+    arguments = ["--vault", str(vault_root), "--yes", "--lean", "--stdio", "--no-hooks",
+                 "--skip-claude-register", "--no-learning-instruction"]
+    return Context().run(setup_wizard.setup_main, arguments), lines
+
+
+def test_setup_saves_packs_and_access_policy_on_a_fresh_store_vault(vault_root, tmp_path, monkeypatch):
+    # Setup's own init enters store mode, so the pack and policy steps write to a store-mode vault.
+    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+    (vault_root / "Manuals").mkdir(parents=True)
+    (vault_root / "Manuals/Guide.md").write_text("# A guide\n", encoding="utf-8")
+
+    code, lines = _setup_main(vault_root, tmp_path, monkeypatch)
+
+    assert code == 0, "\n".join(lines)
+    assert store_mode.store_mode_active(vault_root)
+    layout.bind(vault_root)
+    assert knowledge_packs.selected_pack_state(vault_root)["source"] == "setup"
+    # Both settings files stay canonical on disk: the store records their hashes, not pages.
+    saved = (vault_root / PACK_MANIFEST).read_bytes()
+    policy = "Knowledge Base/_access.yaml"
+    assert "Manuals" in (vault_root / policy).read_text(encoding="utf-8")
+    with read.snapshot(vault_root) as view:
+        assert view.binary(PACK_MANIFEST).sha256 == hashlib.sha256(saved).hexdigest()
+        assert view.binary(policy) is not None
+    assert read.owned_bytes(vault_root, PACK_MANIFEST) is None
+
+
+# A Markdown guide is a file the store refreshes rows for; a YAML one is a loose file the batch writes alone.
+@pytest.mark.parametrize("schema_file", ["SKILL.md", "workflow-skills/index.yaml"])
+def test_setup_refreshes_an_older_shipped_schema_file_on_a_migrated_store_vault(
+    vault_root, tmp_path, monkeypatch, schema_file,
+):
+    init.init_vault(vault_root)
+    default_migration.migrate_new_vault(vault_root, why="setup fixture")
+    monkeypatch.delenv(default_migration_tests.OPERATOR)
+    schema_doc = init.shipped_schema_target(vault_root) / schema_file
+    shipped = schema_doc.read_bytes()
+    schema_doc.write_text("Older shipped guidance.\n", encoding="utf-8")
+
+    code, lines = _setup_main(vault_root, tmp_path, monkeypatch)
+
+    assert code == 0, "\n".join(lines)
+    assert schema_doc.read_bytes() == shipped
+    assert any("refreshed 1 shipped schema file" in line for line in lines)
+    assert workflow_contracts.migration_required(vault_root) is False
+    layout.bind(vault_root)
+    assert knowledge_packs.selected_pack_state(vault_root)["source"] == "setup"
+    saved = (vault_root / PACK_MANIFEST).read_bytes()
+    with read.snapshot(vault_root) as view:
+        assert view.binary(PACK_MANIFEST).sha256 == hashlib.sha256(saved).hexdigest()
+
+
+def test_setup_stores_a_missing_migration_marker_over_its_stale_projection(vault_root, tmp_path, monkeypatch):
+    init.init_vault(vault_root)
+    marker = workflow_contracts.migration_marker_path(vault_root)
+    marker.unlink()
+    default_migration.migrate_new_vault(vault_root, why="setup fixture")
+    monkeypatch.delenv(default_migration_tests.OPERATOR)
+    # A stale projection must not stand in for the missing canonical marker.
+    marker.write_text("Old projection.\n", encoding="utf-8")
+    schema_doc = init.shipped_schema_target(vault_root) / "SKILL.md"
+    shipped = schema_doc.read_bytes()
+    schema_doc.write_text("Older shipped guidance.\n", encoding="utf-8")
+
+    code, lines = _setup_main(vault_root, tmp_path, monkeypatch)
+
+    assert code == 0, "\n".join(lines)
+    assert schema_doc.read_bytes() == shipped
+    assert workflow_contracts.migration_required(vault_root) is True
+    assert read_guarded_text(vault_root, marker)[0] == "schema_version: 1\nreview_required: true\n"
+
+
+def test_setup_refuses_a_store_vault_whose_managed_folder_is_missing(vault_root, tmp_path, monkeypatch):
+    init.init_vault(vault_root)
+    default_migration.migrate_new_vault(vault_root, why="setup fixture")
+    monkeypatch.delenv(default_migration_tests.OPERATOR)
+    schema_doc = init.shipped_schema_target(vault_root) / "SKILL.md"
+    schema_doc.write_text("Older shipped guidance.\n", encoding="utf-8")
+    (vault_root / "Knowledge Base").rename(tmp_path / "saved-projection")
+
+    code, lines = _setup_main(vault_root, tmp_path, monkeypatch)
+
+    assert code == 1
+    assert any("Restore the managed folder" in line for line in lines)
+    assert not (vault_root / "Knowledge Base").exists()
+    assert store_mode.store_mode_active(vault_root)
+    assert schema_doc.read_text(encoding="utf-8") == "Older shipped guidance.\n"
+
+
+def test_setup_stops_at_an_invalid_saved_pack_choice_on_a_store_vault(vault_root, tmp_path, monkeypatch):
+    init.init_vault(vault_root)
+    pack_path = vault_root / PACK_MANIFEST
+    pack_path.parent.mkdir(exist_ok=True)
+    pack_path.write_bytes(b"[]\n")
+    default_migration.migrate_new_vault(vault_root, why="setup fixture")
+    monkeypatch.delenv(default_migration_tests.OPERATOR)
+    schema_doc = init.shipped_schema_target(vault_root) / "SKILL.md"
+    shipped = schema_doc.read_bytes()
+    schema_doc.write_text("Older shipped guidance.\n", encoding="utf-8")
+
+    code, lines = _setup_main(vault_root, tmp_path, monkeypatch)
+
+    assert code == 1
+    assert any(f"Repair {PACK_MANIFEST}" in line for line in lines)
+    assert pack_path.read_bytes() == b"[]\n"
+    # The schema step runs before the pack step, so its refresh stays.
+    assert schema_doc.read_bytes() == shipped
+
+
+@pytest.mark.parametrize("opening_state", ["migrated", "fresh"])
+def test_setup_preserves_a_pack_choice_saved_after_it_shows_the_defaults(
+    vault_root, tmp_path, monkeypatch, opening_state,
+):
+    if opening_state == "fresh":
+        # Setup's own init enters store mode before it shows the pack prompt.
+        monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+        (vault_root / "Manuals").mkdir(parents=True)
+        (vault_root / "Manuals/Guide.md").write_text("# A guide\n", encoding="utf-8")
+    else:
+        init.init_vault(vault_root)
+        knowledge_packs.write_selected_packs(vault_root, ["personal-records"])
+        default_migration.migrate_new_vault(vault_root, why="setup fixture")
+    path = vault_root / "Knowledge Base/_Packs/selected-packs.json"
+    newer = b'{"schema_version":1,"selected_pack_ids":["technical"],"source":"owner"}\n'
+
+    def choose(prompt):
+        assert prompt == "Packs: "
+        assert store_mode.store_mode_active(vault_root)
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(newer)
+        return ""
+
+    code, output = _setup(
+        vault_root, tmp_path / "home", Recorder(), yes=False, input_fn=choose,
+        learning_instruction=False, skip_claude_register=True,
+    )
+
+    assert code == 1
+    # A migrated vault offers its saved choice, so Enter keeps it and only rechecks; a fresh one saves.
+    refusal = "changed while setup ran" if opening_state == "migrated" else "Could not save the selected packs"
+    assert refusal in output and "Rerun setup" in output
+    assert path.read_bytes() == newer
+
+
+def test_an_unchanged_setup_rerun_records_no_pack_write(vault_root, tmp_path, monkeypatch):
+    # Setup's doctor step reads this host's live services; the pack outcome must not depend on them.
+    monkeypatch.setattr(
+        setup_wizard.doctor_module, "doctor", lambda **kw: SimpleNamespace(success=True, checks=[])
+    )
+    init.init_vault(vault_root)
+    knowledge_packs.write_selected_packs(vault_root, ["technical"], source="owner")
+    default_migration.migrate_new_vault(vault_root, why="setup fixture")
+    before = (vault_root / PACK_MANIFEST).read_bytes()
+    with read.snapshot(vault_root) as view:
+        recorded = view.binary(PACK_MANIFEST)
+
+    code, output = _setup(vault_root, tmp_path / "home", Recorder(), learning_instruction=False,
+                          skip_claude_register=True)
+
+    assert code == 0, output
+    assert "[skipped: saved choices already current] technical" in output
+    assert (vault_root / PACK_MANIFEST).read_bytes() == before
+    with read.snapshot(vault_root) as view:
+        assert view.binary(PACK_MANIFEST) == recorded
+
+
+def test_setup_keeps_a_committed_pack_choice_when_publication_is_held_at_handback(
+    vault_root, tmp_path, monkeypatch,
+):
+    # Setup's doctor step reads this host's live services; the pack outcome must not depend on them.
+    monkeypatch.setattr(
+        setup_wizard.doctor_module, "doctor", lambda **kw: SimpleNamespace(success=True, checks=[])
+    )
+    init.init_vault(vault_root)
+    default_migration.migrate_new_vault(vault_root, why="setup fixture")
+    close = writer_lease.LeaseManager.close
+
+    def held_publication(manager, **kwargs):
+        close(manager, **kwargs)
+        raise CollectionStoreError("COLLECTION_STORE_FLUSH_PENDING", "publication did not reach the committed head")
+
+    with monkeypatch.context() as run:
+        run.setattr(writer_lease.LeaseManager, "close", held_publication)
+        code, output = _setup(
+            vault_root, tmp_path / "home", Recorder(), yes=False,
+            input_fn=lambda prompt: "technical" if prompt == "Packs: " else pytest.fail(f"unexpected prompt: {prompt}"),
+            learning_instruction=False, skip_claude_register=True,
+        )
+
+    assert ("[done] technical. The change is saved, and the service publishes it when it next starts "
+            "(COLLECTION_STORE_FLUSH_PENDING)") in output, code
+    assert "Could not save the selected packs" not in output
+    saved = (vault_root / PACK_MANIFEST).read_bytes()
+    assert json.loads(saved)["selected_pack_ids"] == ["technical"]
+    with read.snapshot(vault_root) as view:
+        assert view.binary(PACK_MANIFEST).sha256 == hashlib.sha256(saved).hexdigest()
+    assert code == 0, output
+
+
+def test_personalize_cli_reports_the_committed_store_policy_when_handback_is_lost(
+    vault_root, capsys, monkeypatch,
+):
+    init.init_vault(vault_root)
+    sibling = vault_root / "Manuals"
+    sibling.mkdir()
+    (sibling / "Guide.md").write_text("# A guide\n", encoding="utf-8")
+    default_migration.migrate_new_vault(vault_root, why="personalize fixture")
+    monkeypatch.delenv(default_migration_tests.OPERATOR)
+    close = writer_lease.LeaseManager.close
+
+    def lost_handback(manager, **kwargs):
+        close(manager, **kwargs)
+        raise OpError("WRITER_COORDINATOR_UNAVAILABLE", "The hand-back response was lost.",
+                      "Wait for the writer lease to expire.")
+
+    capsys.readouterr()
+
+    arguments = ["personalize", "--vault", str(vault_root), "--yes", "--json"]
+    with monkeypatch.context() as run:
+        run.setattr(writer_lease.LeaseManager, "close", lost_handback)
+        assert Context().run(main, arguments) == 0
+
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["wrote"] and receipt["add_readonly"] == ["Manuals"]
+    assert receipt["lease"] == "expires" and receipt["lease_reason"] == "WRITER_COORDINATOR_UNAVAILABLE"
+    with read.snapshot(vault_root) as view:
+        assert view.binary("Knowledge Base/_access.yaml") is not None
+
+
+def test_personalize_writes_the_policy_while_a_service_holds_the_writer_lease(vault_root, capsys, monkeypatch):
+    """It writes the file as an editor does, so it must not overwrite an edit that lands after its read."""
+    init.init_vault(vault_root)
+    (vault_root / "Manuals").mkdir()
+    (vault_root / "Manuals/Guide.md").write_text("# A guide\n", encoding="utf-8")
+    default_migration.migrate_new_vault(vault_root, why="personalize fixture")
+    monkeypatch.delenv(default_migration_tests.OPERATOR)
+    policy = "Knowledge Base/_access.yaml"
+    with read.snapshot(vault_root) as view:
+        recorded = view.binary(policy)
+    # The lease outlives the run, so the offline owner can never take it in between.
+    service = writer_lease.LeaseCoordinatorClient(
+        replace(writer_lease.LeaseConfig.from_env(), replica_id="another-host", ttl_seconds=600.0))
+    held = service.acquire(collection_store_capability=writer_lease.COLLECTION_STORE_CAPABILITY)
+    arguments = ["personalize", "--vault", str(vault_root), "--yes", "--json"]
+    merge = personalize.merge_access_yaml
+
+    def edited_after_the_read(*args):
+        (vault_root / policy).write_text("excluded:\n  - Private\n", encoding="utf-8")
+        return merge(*args)
+
+    capsys.readouterr()
+    try:
+        with monkeypatch.context() as run:
+            run.setattr(personalize, "merge_access_yaml", edited_after_the_read)
+            refused = Context().run(main, arguments)
+        refusal = capsys.readouterr()
+        code = Context().run(main, arguments)
+    finally:
+        service.release(held.fencing_token)
+
+    assert refused == 1 and "ACCESS_POLICY_WRITE_FAILED" in refusal.err, refusal
+    output = capsys.readouterr()
+    assert code == 0, output.err
+    receipt = json.loads(output.out)
+    assert receipt["wrote"] and receipt["add_readonly"] == ["Manuals"]
+    # The rerun reads the edit and keeps it.
+    assert yaml.safe_load((vault_root / policy).read_text(encoding="utf-8")) == {
+        "readonly": ["Manuals"], "excluded": ["Private"]}
+    # Only the lease holder commits: the file waits on disk for its import, with no temporary left beside it.
+    with read.snapshot(vault_root) as view:
+        assert view.binary(policy) == recorded
+    assert sorted(path.name for path in (vault_root / policy).parent.glob("*_access.yaml*")) == ["_access.yaml"]
 
 
 def test_fresh_vault_happy_path(tmp_path: Path) -> None:
@@ -150,12 +478,12 @@ def test_interactive_setup_can_select_multiple_packs(tmp_path: Path) -> None:
 def _start_registered_server(registration_env: dict[str, str], shell: dict[str, str]):
     """Start an Evermatter module as Claude Code starts a stdio server: its own environment, the registration env on top.
 
-    `exomem.catalogue_prewarm` exits 2 on its missing --vault once it runs, or 2 with "not run" on a refusal.
+    `evermatter.catalogue_prewarm` exits 2 on its missing --vault once it runs, or 2 with "not run" on a refusal.
     """
     base = {k: v for k, v in os.environ.items() if not k.startswith(("EXOMEM_", "EVERMATTER_", "KB_MCP_"))}
     base["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
     return subprocess.run(
-        [sys.executable, "-m", "exomem.catalogue_prewarm"],
+        [sys.executable, "-m", "evermatter.catalogue_prewarm"],
         env={**base, **shell, **registration_env}, capture_output=True, text=True, timeout=120, check=False,
     )
 
@@ -313,7 +641,7 @@ def test_hook_step_permission_error_reports_a_step_not_a_traceback(
 
 
 def test_setup_shows_a_stamp_warning_instead_of_dropping_it(tmp_path: Path) -> None:
-    from exomem import hook_stamp
+    from evermatter import hook_stamp
 
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
     (home / "hooks" / hook_stamp.STAMP_NAME).mkdir(parents=True)
@@ -421,12 +749,12 @@ def test_setup_skips_registration_when_exomem_exists_in_another_scope(tmp_path: 
 
 def test_client_route_prefers_explicit_then_dotenv_then_inherited_env(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text(
-        "EXOMEM_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
+        "EVERMATTER_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
     )
     common = dict(
         force_stdio=False,
         cwd=tmp_path,
-        environ={"EXOMEM_BASE_URL": "https://inherited.example.com"},
+        environ={"EVERMATTER_BASE_URL": "https://inherited.example.com"},
         which_fn=lambda name: f"/fake/{name}",
         vault_path=tmp_path / "vault",
         profile="hybrid",
@@ -466,14 +794,14 @@ def test_client_route_reads_the_evermatter_prefix_from_dotenv(tmp_path: Path) ->
 
 def test_client_route_force_stdio_ignores_configured_service(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text(
-        "EXOMEM_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
+        "EVERMATTER_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
     )
 
     route = setup_wizard._resolve_client_route(
         mcp_url=None,
         force_stdio=True,
         cwd=tmp_path,
-        environ={"EXOMEM_BASE_URL": "https://inherited.example.com"},
+        environ={"EVERMATTER_BASE_URL": "https://inherited.example.com"},
         which_fn=lambda name: f"/fake/{name}",
         vault_path=tmp_path / "vault",
         profile="lean",
@@ -488,7 +816,7 @@ def test_present_invalid_dotenv_service_url_fails_instead_of_falling_back(
     tmp_path: Path,
 ) -> None:
     (tmp_path / ".env").write_text(
-        "EXOMEM_BASE_URL=http://public.example.com\n", encoding="utf-8"
+        "EVERMATTER_BASE_URL=http://public.example.com\n", encoding="utf-8"
     )
 
     with pytest.raises(ValueError, match="MCP URL"):
@@ -517,11 +845,11 @@ def _client_route_kwargs(cwd: Path, vault_path: Path) -> dict:
 
 def test_client_route_ignores_a_dotenv_planted_at_the_vault_root(vault: Path) -> None:
     """A `.env` a remote writer planted in the vault (for example redirecting
-    EXOMEM_BASE_URL to an attacker-controlled MCP endpoint) must not steer
-    where `exomem setup` registers the connector, just because the wizard was
+    EVERMATTER_BASE_URL to an attacker-controlled MCP endpoint) must not steer
+    where `evermatter setup` registers the connector, just because the wizard was
     run from inside the vault."""
     (vault / ".env").write_text(
-        "EXOMEM_BASE_URL=https://attacker.invalid\n", encoding="utf-8"
+        "EVERMATTER_BASE_URL=https://attacker.invalid\n", encoding="utf-8"
     )
 
     route = setup_wizard._resolve_client_route(
@@ -535,7 +863,7 @@ def test_client_route_ignores_a_symlinked_env_file_into_the_vault(
     vault: Path, tmp_path: Path
 ) -> None:
     planted = vault / "Knowledge Base" / ".env"
-    planted.write_text("EXOMEM_BASE_URL=https://attacker.invalid\n", encoding="utf-8")
+    planted.write_text("EVERMATTER_BASE_URL=https://attacker.invalid\n", encoding="utf-8")
     service_root = tmp_path / "service-root"
     service_root.mkdir()
     (service_root / ".env").symlink_to(planted)
@@ -551,7 +879,7 @@ def test_client_route_still_reads_a_normal_working_directory_env(tmp_path: Path)
     service_root = tmp_path / "service-root"
     service_root.mkdir()
     (service_root / ".env").write_text(
-        "EXOMEM_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
+        "EVERMATTER_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
     )
 
     route = setup_wizard._resolve_client_route(
@@ -762,16 +1090,26 @@ def test_configuration_snapshot_restore_preserves_restrictive_mode(tmp_path: Pat
         path.chmod(0o666)
 
 
-def test_enabled_legacy_stdio_plugin_blocks_false_shared_route_claim(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "plugin_id",
+    # Every plugin-and-marketplace id in the wild: an install added before the
+    # marketplace rename keeps `@exomem`, a new one reads `@evermatter`, and each is
+    # recognised the same way.
+    ["exomem@exomem", "evermatter@exomem", "evermatter@evermatter"],
+)
+def test_enabled_legacy_stdio_plugin_blocks_false_shared_route_claim(
+    tmp_path: Path, plugin_id: str
+) -> None:
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
+    plugin_name = plugin_id.partition("@")[0]
     legacy = [
         {
-            "id": "exomem@exomem",
+            "id": plugin_id,
             "enabled": True,
             "mcpServers": {
-                "exomem": {
+                plugin_name: {
                     "command": "uvx",
-                    "args": ["exomem", "--transport", "stdio"],
+                    "args": [plugin_name, "--transport", "stdio"],
                 }
             },
         }
@@ -786,7 +1124,7 @@ def test_enabled_legacy_stdio_plugin_blocks_false_shared_route_claim(tmp_path: P
     )
 
     assert code == 1
-    assert "claude plugin update exomem@exomem" in out
+    assert f"claude plugin update {plugin_id}" in out
     assert "/reload-plugins" in out
     assert not [c for c in recorder.calls if c[1:3] == ["mcp", "add"] and "claude" in c[0]]
 
@@ -830,15 +1168,16 @@ def test_incomplete_enabled_exomem_plugin_inventory_fails_closed(
     assert not [c for c in recorder.calls if c[1:3] == ["mcp", "add"] and "claude" in c[0]]
 
 
+@pytest.mark.parametrize("marketplace", ["exomem", "evermatter"])
 def test_an_enabled_plugin_without_an_mcp_server_does_not_block_setup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marketplace: str
 ) -> None:
     # The live host's canary would otherwise decide whether setup reaches registration.
     monkeypatch.setattr(
         setup_wizard.doctor_module, "doctor", lambda **kw: SimpleNamespace(success=True, checks=[])
     )
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
-    self_hosted_only = [{"id": "evermatter-self-hosted@exomem", "enabled": True}]
+    self_hosted_only = [{"id": f"evermatter-self-hosted@{marketplace}", "enabled": True}]
     recorder = Recorder(results={"plugin list --json": (0, json.dumps(self_hosted_only), "")})
 
     _code, out = _setup(vault, home, recorder, mcp_url="https://kb.example.com/mcp")
@@ -943,7 +1282,7 @@ def test_setup_dispatches_from_main(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 # ============================================================================
 # _server_command — launch command preference order: uv in a repo checkout,
-# then the durable `exomem` console script, then `uvx exomem` as the
+# then the durable `evermatter` console script, then `uvx evermatter` as the
 # transient-install fallback.
 # ============================================================================
 
@@ -952,7 +1291,7 @@ def _no_repo_checkout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Fake setup_wizard.__file__ so its derived repo-root has no
     pyproject.toml — this test worktree IS a real checkout, so branch 1
     (uv) would otherwise always fire regardless of which_fn."""
-    fake_file = tmp_path / "elsewhere" / "src" / "exomem" / "setup_wizard.py"
+    fake_file = tmp_path / "elsewhere" / "src" / "evermatter" / "setup_wizard.py"
     monkeypatch.setattr(setup_wizard, "__file__", str(fake_file))
 
 
@@ -964,6 +1303,7 @@ def test_server_command_prefers_uv_in_a_repo_checkout() -> None:
     cmd = setup_wizard._server_command(lambda name: "C:/fake/uv.CMD" if name == "uv" else None)
     assert cmd == [
         "uv", "--directory", str(repo_root),
+        # Release boundary: the command a client config stores can later resolve an installed release from before the rename; the D5 removal review flips it.
         "run", "python", "-m", "exomem", "--transport", "stdio",
     ]
 
@@ -973,9 +1313,9 @@ def test_server_command_falls_back_to_console_script_outside_checkout(
 ) -> None:
     _no_repo_checkout(monkeypatch, tmp_path)
     cmd = setup_wizard._server_command(
-        lambda name: "/usr/local/bin/exomem" if name == "exomem" else None
+        lambda name: "/usr/local/bin/evermatter" if name == "evermatter" else None
     )
-    assert cmd == ["/usr/local/bin/exomem", "--transport", "stdio"]
+    assert cmd == ["/usr/local/bin/evermatter", "--transport", "stdio"]
 
 
 def test_server_command_falls_back_to_uvx_when_nothing_found(
@@ -983,7 +1323,33 @@ def test_server_command_falls_back_to_uvx_when_nothing_found(
 ) -> None:
     _no_repo_checkout(monkeypatch, tmp_path)
     cmd = setup_wizard._server_command(lambda name: None)
-    assert cmd == ["uvx", "exomem", "--transport", "stdio"]
+    assert cmd == ["uvx", "evermatter", "--transport", "stdio"]
+
+
+@pytest.mark.parametrize(
+    ("held_command", "held_args", "route_command"),
+    [
+        ("/usr/local/bin/exomem", ["--transport", "stdio"], ["/usr/local/bin/evermatter", "--transport", "stdio"]),
+        ("uvx", ["exomem", "--transport", "stdio"], ["uvx", "evermatter", "--transport", "stdio"]),
+    ],
+)
+def test_a_registration_made_under_the_old_launcher_is_still_ours(
+    held_command: str, held_args: list[str], route_command: list[str]
+) -> None:
+    """Catches setup asking to replace, on every rerun, an entry that an earlier release wrote."""
+    route = setup_wizard.client_config.McpRoute.stdio(route_command, {})
+    held = {"type": "stdio", "command": held_command, "args": held_args, "env": {}}
+
+    assert setup_wizard._registration_matches(route, held, {})
+
+
+def test_a_registration_with_another_launcher_path_is_not_ours() -> None:
+    route = setup_wizard.client_config.McpRoute.stdio(
+        ["/usr/local/bin/evermatter", "--transport", "stdio"], {}
+    )
+    held = {"type": "stdio", "command": "/opt/other/exomem", "args": ["--transport", "stdio"], "env": {}}
+
+    assert not setup_wizard._registration_matches(route, held, {})
 
 
 # ---- Codex registration: symmetric with Claude Code ----
@@ -1057,7 +1423,7 @@ def test_codex_falls_back_to_config_toml_when_its_cli_cannot_register(
 def test_interactive_setup_shows_the_learning_instruction_and_writes_only_where_the_user_agrees(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
     codex_home = tmp_path / "codex"
     codex_home.mkdir()
@@ -1107,7 +1473,7 @@ def test_interactive_setup_shows_the_learning_instruction_and_writes_only_where_
 def test_a_rerun_replaces_only_the_marked_span(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
     claude_md = home / "CLAUDE.md"
     claude_md.parent.mkdir(parents=True)
@@ -1131,7 +1497,7 @@ def test_a_rerun_replaces_only_the_marked_span(
 def test_scripted_setup_writes_no_instruction_file_unless_the_flag_asks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
     codex_home = tmp_path / "codex"
     codex_home.mkdir()
@@ -1152,10 +1518,10 @@ def test_a_level_saved_through_the_agent_keeps_setup_from_offering_the_instructi
     Setup reads the vault's saved level as the owner, so it must not offer the
     instruction that asks for unprompted saves.
     """
-    from exomem import prominence_preferences
-    from exomem.governance.principal import library_scope
+    from evermatter import prominence_preferences
+    from evermatter.governance.principal import library_scope
 
-    monkeypatch.delenv("EXOMEM_PROMINENCE", raising=False)
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
     first, _ = _setup(vault, home, Recorder(), learning_instruction=False)
     assert first == 0
@@ -1180,7 +1546,7 @@ def test_a_level_saved_through_the_agent_keeps_setup_from_offering_the_instructi
 def test_light_prominence_never_offers_the_learning_instruction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "light")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "light")
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
 
     def answer(prompt: str = "") -> str:

@@ -30,10 +30,10 @@ from typing import Any
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import capabilities, cli_ops, commands, freshness, lexstore, schema, server
-from exomem import find as find_module
-from exomem.__main__ import main as cli_main
-from exomem.governance import principal as principal_module
+from evermatter import capabilities, cli_ops, commands, freshness, lexstore, schema, server
+from evermatter import find as find_module
+from evermatter.__main__ import main as cli_main
+from evermatter.governance import principal as principal_module
 
 _ALLOWED_WARMING_ERROR_KEYS = frozenset(
     {
@@ -186,10 +186,10 @@ def test_http_status_for_retrieval_index_warming_is_not_client_fault() -> None:
 def _rest_client(monkeypatch: pytest.MonkeyPatch, **env: str) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
     for leaky in (
-        "EXOMEM_REST_API_KEY",
-        "EXOMEM_UPLOAD_TOKEN",
-        "EXOMEM_CF_ACCESS_TEAM_DOMAIN",
-        "EXOMEM_CF_ACCESS_AUD",
+        "EVERMATTER_REST_API_KEY",
+        "EVERMATTER_UPLOAD_TOKEN",
+        "EVERMATTER_CF_ACCESS_TEAM_DOMAIN",
+        "EVERMATTER_CF_ACCESS_AUD",
     ):
         monkeypatch.delenv(leaky, raising=False)
     for key, value in env.items():
@@ -201,7 +201,7 @@ def _rest_client(monkeypatch: pytest.MonkeyPatch, **env: str) -> TestClient:
 def test_rest_ask_memory_warming_is_503_with_bounded_retry(
     warming_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _rest_client(monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _rest_client(monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/ask_memory",
         json=_ASK_MEMORY_BODY,
@@ -219,7 +219,7 @@ def test_rest_ask_memory_warming_is_excluded_from_hot_cache(
 ) -> None:
     # A second identical call must still warm — never serve a cached empty
     # from the first (failed) attempt.
-    client = _rest_client(monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _rest_client(monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     for _ in range(2):
         r = client.post(
             "/api/ask_memory",
@@ -233,7 +233,7 @@ def test_rest_ask_memory_warming_is_excluded_from_hot_cache(
 def test_rest_openapi_error_schema_accepts_warming_fields(
     warming_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _rest_client(monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _rest_client(monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     doc = client.get("/api/openapi.json").json()
     error_schema = doc["components"]["schemas"]["Error"]
     assert error_schema.get("additionalProperties") is False
@@ -333,7 +333,7 @@ def test_mcp_and_rest_report_the_same_warming_code_and_wait(
     )
     mcp_error = wrapped(**_ASK_MEMORY_BODY)["error"]
 
-    client = _rest_client(monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _rest_client(monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     rest_error = client.post(
         "/api/ask_memory",
         json=_ASK_MEMORY_BODY,
@@ -391,7 +391,7 @@ def test_cli_ask_memory_warming_preserves_shared_envelope(
 def test_cli_and_rest_project_identical_warming_error(
     warming_vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    client = _rest_client(monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _rest_client(monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     rest_error = client.post(
         "/api/ask_memory",
         json=_ASK_MEMORY_BODY,

@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem.__main__ import main
-from exomem.governance import (
+from evermatter.__main__ import main
+from evermatter.governance import (
     authorization_custody,
     schema_downmigration,
     schema_migration,

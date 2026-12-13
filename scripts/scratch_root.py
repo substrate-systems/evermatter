@@ -169,14 +169,14 @@ def sweep_stale_scratch_roots(
 #: The variables that choose where Evermatter keeps per-vault state. A tool run
 #: from an operator shell inherits the live service's, and a scratch vault's
 #: state written there lands beside the real vault's.
-_STATE_VARIABLES = ("EXOMEM_STATE_ROOT", "XDG_STATE_HOME")
+_STATE_VARIABLES = ("EVERMATTER_STATE_ROOT", "XDG_STATE_HOME")
 
 
 @contextmanager
 def scratch_root(prefix: str, *, keep: bool = False) -> Iterator[Path]:
     """A fresh scratch root for one run, swept in and removed on the way out.
 
-    The run's Evermatter state lives inside the root as well: `EXOMEM_STATE_ROOT`
+    The run's Evermatter state lives inside the root as well: `EVERMATTER_STATE_ROOT`
     and `XDG_STATE_HOME` point into it until the block exits, then return to
     what they were, so no scratch vault writes into the caller's state root.
 
@@ -191,7 +191,7 @@ def scratch_root(prefix: str, *, keep: bool = False) -> Iterator[Path]:
         )
     path = Path(tempfile.mkdtemp(prefix=prefix))
     inherited = {name: os.environ.get(name) for name in _STATE_VARIABLES}
-    os.environ["EXOMEM_STATE_ROOT"] = str(path / "state")
+    os.environ["EVERMATTER_STATE_ROOT"] = str(path / "state")
     os.environ["XDG_STATE_HOME"] = str(path / "xdg-state")
     try:
         yield path

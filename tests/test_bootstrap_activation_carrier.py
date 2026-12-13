@@ -25,8 +25,8 @@ import tempfile
 import pytest
 from budget_gate import check_budget
 
-import exomem
-from exomem import commands, prominence, workflow_skills
+import evermatter
+from evermatter import commands, prominence, workflow_skills
 
 #: The ceiling the change's spec sets for the line, in served-JSON bytes.
 CARRIER_MAX_BYTES = 220
@@ -42,10 +42,10 @@ CARRYING_LEVELS = ("balanced", "maximal")
 SILENT_LEVELS = ("off", "light")
 
 SCAFFOLD_SKILL = (
-    pathlib.Path(exomem.__file__).parent / "_scaffold" / "_Schema" / "SKILL.md"
+    pathlib.Path(evermatter.__file__).parent / "_scaffold" / "_Schema" / "SKILL.md"
 )
 PLUGIN_SKILL = (
-    pathlib.Path(exomem.__file__).parents[2]
+    pathlib.Path(evermatter.__file__).parents[2]
     / "plugins"
     / "claude-code"
     / "skills"
@@ -105,7 +105,7 @@ def test_the_line_instructs_both_the_call_and_the_disambiguation() -> None:
 def test_the_served_projection_carries_the_line(
     level: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
 
     served = prominence.resolved()
 
@@ -117,7 +117,7 @@ def test_the_served_projection_carries_the_line(
 def test_the_served_projection_omits_the_line_at_the_quiet_levels(
     level: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
 
     served = prominence.resolved()
 
@@ -129,7 +129,7 @@ def test_the_served_projection_omits_the_line_at_the_quiet_levels(
 def test_bootstrap_serves_the_engagement_policy_for_every_level(
     level: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
 
     payload = commands.op_bootstrap(_empty_vault(), profile="compact")
     carried = prominence.ACTIVATION_CARRIER_LINE in json.dumps(payload["engagement"])
@@ -245,13 +245,13 @@ def _compact_for(
     monkeypatch: pytest.MonkeyPatch, *, level: str | None, surface: str | None
 ) -> dict:
     if level is None:
-        monkeypatch.delenv("EXOMEM_PROMINENCE", raising=False)
+        monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
     else:
-        monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+        monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
     if surface is None:
-        monkeypatch.delenv("EXOMEM_SURFACE", raising=False)
+        monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
     else:
-        monkeypatch.setenv("EXOMEM_SURFACE", surface)
+        monkeypatch.setenv("EVERMATTER_SURFACE", surface)
     return commands.op_bootstrap(_empty_vault(), profile="compact")
 
 
@@ -276,7 +276,7 @@ def test_compact_stays_under_the_hard_ceiling_at_every_level(
 def test_the_default_level_keeps_the_warning_margin(
     monkeypatch: pytest.MonkeyPatch, surface: str | None
 ) -> None:
-    """Measured with no `EXOMEM_PROMINENCE` at all, which is what a real install
+    """Measured with no `EVERMATTER_PROMINENCE` at all, which is what a real install
     without a stored preference resolves through."""
     payload = _compact_for(monkeypatch, level=None, surface=surface)
     size = len(json.dumps(payload))

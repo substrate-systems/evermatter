@@ -29,7 +29,7 @@ class SqlObserver:
 
     @contextmanager
     def observe(self):
-        from exomem import find, lexstore
+        from evermatter import find, lexstore
 
         owner = threading.get_native_id()
         self.connections = {}

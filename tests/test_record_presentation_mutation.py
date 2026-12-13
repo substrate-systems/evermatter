@@ -5,14 +5,14 @@ from pathlib import Path
 import pytest
 from record_presentation_fixtures import ITEM_KEY, manifest_text, setup_collection, values
 
-from exomem import graph_sync, record_formats, record_governance, records, vault, writer_lease
-from exomem import structured_collections as collections
+from evermatter import graph_sync, record_formats, record_governance, records, vault, writer_lease
+from evermatter import structured_collections as collections
 
 
 @pytest.fixture(autouse=True)
 def _writer_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
     writer_lease.reset_managers_for_tests()
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease-state"))
     yield
     writer_lease.reset_managers_for_tests()
 
@@ -199,7 +199,7 @@ def test_revision_removes_owned_presentation_from_every_item_without_touching_pr
 def test_revision_converts_legacy_presentation_to_shared_in_one_guarded_batch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settled: bool
 ) -> None:
-    from exomem import record_item_cache
+    from evermatter import record_item_cache
 
     if settled:
         monkeypatch.setattr(record_item_cache, "RACY_WINDOW_NS", -1)

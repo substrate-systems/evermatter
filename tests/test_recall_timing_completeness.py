@@ -23,11 +23,11 @@ from pathlib import Path
 
 import pytest
 
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
-from exomem import commands, find_types, readiness, structured_filters
-from exomem import find as find_module
-from exomem.find_types import FindTimings
+from evermatter import commands, find_types, readiness, structured_filters
+from evermatter import find as find_module
+from evermatter.find_types import FindTimings
 
 SOURCE_VOCABULARY = frozenset({"index", "cache", "declined", "computed"})
 

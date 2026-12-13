@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from exomem import find as find_module
-from exomem import freshness, index_sync, lexstore, readiness
-from exomem import vault as vault_module
-from exomem.governance.principal import library_scope
-from exomem.vault import walk_vault_md
+from evermatter import find as find_module
+from evermatter import freshness, index_sync, lexstore, readiness
+from evermatter import vault as vault_module
+from evermatter.governance.principal import library_scope
+from evermatter.vault import walk_vault_md
 
 pytestmark = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="this SQLite build lacks FTS5/trigram"
@@ -74,7 +74,7 @@ def _fresh_state(monkeypatch: pytest.MonkeyPatch):
     lexstore.clear_stores()
     find_module.clear_cache()
     readiness.reset()
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     yield
     lexstore.reset_memo()
     lexstore.clear_stores()
@@ -466,7 +466,7 @@ def test_catalog_proof_cannot_admit_runtime_without_live_projections(
         )(),
     )
     freshness.invalidate(tmp_path)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path.resolve()))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path.resolve()))
     readiness.begin_warm()
     readiness.finish_warm()
 
@@ -495,7 +495,7 @@ def test_ready_runtime_losing_projection_demotes_without_walk(
         "projectionloss payload",
     )
     _seed_live(tmp_path)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path.resolve()))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path.resolve()))
     readiness.manage_runtime()
     readiness.begin_warm()
     readiness.mark_ready("retrieval_catalog")
@@ -538,7 +538,7 @@ def test_unavailable_runtime_with_exact_catalog_serves_the_refused_read(
         "latepublish exact catalog payload",
     )
     _materialize_live_catalog(tmp_path, "latepublish")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path.resolve()))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path.resolve()))
     repairs: list[Path] = []
     monkeypatch.setattr(lexstore, "request_repair", lambda root: repairs.append(root))
     readiness.manage_runtime()
@@ -607,7 +607,7 @@ def test_ready_runtime_projection_advance_revokes_stale_catalog_proof(
             )
 
     monkeypatch.setattr(lexstore, "get_store", lambda _root: CheckpointBoundStore())
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path.resolve()))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path.resolve()))
     readiness.manage_runtime()
     readiness.begin_warm()
     readiness.mark_ready("retrieval_catalog")
@@ -750,7 +750,7 @@ def test_event_index_kill_switch_keeps_managed_runtime_on_lazy_rollback(
         "Knowledge Base/Notes/target.md",
         "killrollback payload",
     )
-    monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EVENT_INDEXES", "1")
     readiness.manage_runtime()
     readiness.begin_warm()
     readiness.mark_ready("retrieval_catalog")
@@ -864,7 +864,7 @@ def test_large_cold_hybrid_catalog_returns_typed_warming_without_a_walk(
         parsed += 1
         raise AssertionError("a production-size request must not parse pages")
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(find_module, "_walk_md", forbidden_walk)
     monkeypatch.setattr(find_module._CACHE, "get", forbidden_parse)
     monkeypatch.setattr(lexstore, "_schedule_repair", lambda _root, **_kwargs: None)
@@ -895,7 +895,7 @@ def test_successful_background_repair_marks_configured_catalog_ready(
             f"backgroundrepair payload {index}",
         )
     _seed_live(tmp_path)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path.resolve()))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path.resolve()))
 
     lexstore._schedule_repair(tmp_path)
 
@@ -931,7 +931,7 @@ def test_successful_watcher_catalog_mutation_retries_runtime_admission(
         for scope in freshness.SCOPES
     }
 
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path.resolve()))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path.resolve()))
     scheduled: list[Path] = []
     monkeypatch.setattr(
         lexstore,
@@ -1013,8 +1013,8 @@ def test_vault_wide_watcher_handoff_promotes_both_catalog_scopes(
     store = lexstore.get_store(tmp_path)
     before = {scope: store.catalog_checkpoint(scope) for scope in freshness.SCOPES}
 
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path.resolve()))
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path.resolve()))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     readiness.manage_runtime()
     readiness.begin_warm()
     readiness.finish_warm()
@@ -1069,7 +1069,7 @@ def test_small_lazy_repair_eventually_admits_configured_runtime(
             f"smalllazy payload {index}",
         )
     _seed_live(tmp_path)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path.resolve()))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path.resolve()))
 
     hits = find_module.find(
         tmp_path,
@@ -1098,7 +1098,7 @@ def test_discovered_catalog_staleness_revokes_configured_runtime_admission(
     _seed_live(tmp_path)
     lexstore.ensure_fresh(tmp_path)
     store = lexstore.get_store(tmp_path)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path.resolve()))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path.resolve()))
     readiness.manage_runtime()
     readiness.begin_warm()
     readiness.mark_ready("retrieval_catalog")
@@ -1129,7 +1129,7 @@ def test_failed_catalog_mutation_revokes_configured_runtime_before_repair(
     store = lexstore.get_store(tmp_path)
     store._failed = True
     scheduled: list[Path] = []
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path.resolve()))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path.resolve()))
     monkeypatch.setattr(
         lexstore,
         "_schedule_repair",

@@ -7,7 +7,7 @@ import pytest
 import sensing_fixture as sf
 import test_relation_sensor_integration as sensor
 
-from exomem import (
+from evermatter import (
     commands,
     epistemic_graph,
     freshness,

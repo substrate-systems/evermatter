@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, extract, media_processing, media_worker, preserve, prior_extraction
-from exomem.vault import parse_frontmatter
+from evermatter import commands, extract, media_processing, media_worker, preserve, prior_extraction
+from evermatter.vault import parse_frontmatter
 
 FIRST = (
     "[0:00] [Speaker A]: Welcome back to the show.\n[0:10] [Speaker B]: Thanks for having me.\n"
@@ -25,8 +25,8 @@ UNLABELLED = "[0:00] Welcome back to the show.\n[0:10] Thanks for having me."
 
 @pytest.fixture(autouse=True)
 def _isolated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
 

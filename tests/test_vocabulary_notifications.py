@@ -4,16 +4,16 @@ import sqlite3
 
 import pytest
 
-from exomem import (
+from evermatter import (
     context_refs,
     deferred_index,
     review_state,
     vocabulary_notice_index,
     vocabulary_notifications,
 )
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.vocabulary_state import VocabularyState
-from exomem.vocabulary_workflow import Evidence, make_item
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vocabulary_state import VocabularyState
+from evermatter.vocabulary_workflow import Evidence, make_item
 
 
 def item(version="v1", registry="r1"):
@@ -28,7 +28,7 @@ def item(version="v1", registry="r1"):
 
 
 def deliver(vault, current, session="conversation-one"):
-    from exomem import vocabulary_notifications
+    from evermatter import vocabulary_notifications
 
     with request_scope(owner_principal(surface="library").with_authorization_session(session)):
         return vocabulary_notifications.take_advisory(vault, [current])
@@ -70,7 +70,7 @@ def test_durable_disposition_survives_new_conversation(tmp_path, outcome):
 
 
 def test_family_quiet_preserves_explicit_work_and_integrity_state(tmp_path):
-    from exomem.vocabulary_notifications import REVIEW_FAMILIES
+    from evermatter.vocabulary_notifications import REVIEW_FAMILIES
 
     current = item()
     family = REVIEW_FAMILIES[current.family]
@@ -130,7 +130,7 @@ def test_integrity_family_disposition_does_not_suppress_vocabulary_advice(tmp_pa
 
 
 def test_one_advisory_per_call_leaves_other_items_available(tmp_path):
-    from exomem import vocabulary_notifications
+    from evermatter import vocabulary_notifications
 
     one, two = (
         item(),

@@ -280,7 +280,7 @@ The procedure offers the backup's bytes to the running cell.
 An offer Job reads one snapshot and writes one file into the cell's fixity state. It mounts no vault.
 The cell's own fixity pass then restores the original and every filing that shares its bytes.
 The cell keeps serving. The procedure needs no exec, no break-glass identity, no scratch restore and no restart.
-The cell must run a release that contains `exomem cell-original-offer`, because the Job uses the cell's own image.
+The cell must run a release that contains `evermatter cell-original-offer`, because the Job uses the cell's own image.
 
 The kind decides what the expected SHA-256 covers:
 

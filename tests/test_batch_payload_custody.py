@@ -10,7 +10,7 @@ import os
 
 import pytest
 
-from exomem import held_fs, vault
+from evermatter import held_fs, vault
 
 
 @pytest.mark.parametrize("rollback", [False, True])
@@ -45,9 +45,9 @@ def test_payload_settlement_observes_final_native_bytes_after_cleanup(tmp_path, 
 
 @pytest.mark.parametrize("external_edit", [False, True])
 def test_custodied_rollback_preserves_native_versions_and_external_edits(vault, external_edit):
-    from exomem import source_native_custody, writer_lease
-    from exomem import vault as vault_api
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import source_native_custody, writer_lease
+    from evermatter import vault as vault_api
+    from evermatter.governance.principal import owner_principal, request_scope
 
     root = vault
     target = root / "managed.md"

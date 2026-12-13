@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import bm25, freshness, recall_policy
-from exomem.structured_collections import CollectionError, load_manifest
+from evermatter import bm25, freshness, recall_policy
+from evermatter.structured_collections import CollectionError, load_manifest
 
 
 def _manifest() -> str:
@@ -58,7 +58,7 @@ def test_records_manifest_outside_exact_records_layer_refuses(tmp_path: Path) ->
 
 
 def test_bm25_uses_manifest_only_records_projection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     records = tmp_path / "Knowledge Base" / "Records" / "Health"
     records.mkdir(parents=True)
     (records / "_collection.md").write_text(_manifest() + "\nneedle manifest", encoding="utf-8")
@@ -145,7 +145,7 @@ def test_a_collection_manifest_is_parsed_once_per_content(
     Records or Planning seed re-parsed its whole manifest (YAML composed three
     times, audit validation, stable hash) on every activation: ~30 ms a call
     on the bench corpus."""
-    from exomem import structured_collections
+    from evermatter import structured_collections
 
     records = tmp_path / "Knowledge Base" / "Records" / "Health"
     records.mkdir(parents=True)

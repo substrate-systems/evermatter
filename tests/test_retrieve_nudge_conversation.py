@@ -53,23 +53,23 @@ SENTINELS = (
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for var in (
-        "EXOMEM_RETRIEVE_NUDGE_DISABLE",
-        "EXOMEM_RETRIEVE_NUDGE_MIN_CHARS",
-        "EXOMEM_RETRIEVE_NUDGE_CONTROL_MAX_CHARS",
-        "EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC",
-        "EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC",
-        "EXOMEM_RETRIEVE_INJECT",
-        "EXOMEM_RETRIEVE_INJECT_CLI",
-        "EXOMEM_REST_API_KEY",
-        "EXOMEM_REST_PORT",
-        "EXOMEM_PROMINENCE",
+        "EVERMATTER_RETRIEVE_NUDGE_DISABLE",
+        "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS",
+        "EVERMATTER_RETRIEVE_NUDGE_CONTROL_MAX_CHARS",
+        "EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC",
+        "EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC",
+        "EVERMATTER_RETRIEVE_INJECT",
+        "EVERMATTER_RETRIEVE_INJECT_CLI",
+        "EVERMATTER_REST_API_KEY",
+        "EVERMATTER_REST_PORT",
+        "EVERMATTER_PROMINENCE",
         "XDG_CONFIG_HOME",
     ):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(tmp_path / "absent-service.env"))
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path / "hook-home"))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "working_set")
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(tmp_path / "absent-service.env"))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path / "hook-home"))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "working_set")
     # Parsing assertions must not depend on host scheduling within the hook budget.
     clock = Mock(wraps=hook.time)
     clock.monotonic.return_value = 0.0
@@ -271,7 +271,7 @@ class _Response:
 def _run_main(monkeypatch, capsys, event: dict, home: Path) -> str:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
     monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(event)))
     hook.main()
     return capsys.readouterr().out
@@ -286,8 +286,8 @@ def test_main_sends_the_conversation_in_working_set_mode(
         bodies.append(json.loads(request.data.decode("utf-8")))
         return _Response({"success": True, "data": _packet()})
 
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
-    monkeypatch.setenv("EXOMEM_REST_PORT", "8123")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_PORT", "8123")
     answer_requests(monkeypatch, _urlopen)
     event = {**_event(CURRENT), "transcript_path": str(CLAUDE), "cwd": str(tmp_path)}
     output = _run_main(monkeypatch, capsys, event, tmp_path / "home")
@@ -303,8 +303,8 @@ def test_no_transcript_path_sends_no_conversation(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     bodies: list[dict] = []
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
-    monkeypatch.setenv("EXOMEM_REST_PORT", "8123")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_PORT", "8123")
     answer_requests(
         monkeypatch,
         lambda request, timeout=0.0: (
@@ -317,7 +317,7 @@ def test_no_transcript_path_sends_no_conversation(
 
 
 def test_other_modes_read_no_transcript(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "stub")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "stub")
     opened: list[str] = []
     monkeypatch.setattr(hook, "_conversation_from_transcript", lambda *a, **k: opened.append("x"))
     monkeypatch.setattr(hook, "_gather_hits_with_lane", lambda prompt: ([], "none"))
@@ -336,7 +336,7 @@ def test_an_older_service_gets_one_retry_without_the_conversation(monkeypatch: p
             raise urllib.error.HTTPError(request.full_url, 400, "unknown field", {}, io.BytesIO(b"{}"))
         return _Response({"success": True, "data": _packet()})
 
-    monkeypatch.setenv("EXOMEM_REST_PORT", "8123")
+    monkeypatch.setenv("EVERMATTER_REST_PORT", "8123")
     answer_requests(monkeypatch, _urlopen)
     conversation = hook._conversation_from_transcript(str(CLAUDE), CURRENT)
     packet = hook._fetch_packet_via_rest(
@@ -381,7 +381,7 @@ def test_a_request_without_a_conversation_calls_the_fetchers_exactly_as_before(
         calls.append((prompt, continuity))
         return _packet()
 
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     monkeypatch.setattr(hook, "_fetch_packet_via_rest", _fetch)
     packet, _lane = hook._gather_packet_with_lane("a prompt", "TOKEN", None)
     assert packet is not None and calls == [("a prompt", "TOKEN")]
@@ -396,8 +396,8 @@ def test_the_conversation_never_lands_in_hook_state(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
-    monkeypatch.setenv("EXOMEM_REST_PORT", "8123")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_PORT", "8123")
     answer_requests(
         monkeypatch,
         lambda request, timeout=0.0: _Response({"success": True, "data": _packet()}),

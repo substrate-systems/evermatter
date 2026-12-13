@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import commands, source_taxonomy
-from exomem import schema as schema_module
-from exomem import vault as vault_module
+from evermatter import commands, source_taxonomy
+from evermatter import schema as schema_module
+from evermatter import vault as vault_module
 
 
 def test_remember_registers_topics_in_the_page_batch(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

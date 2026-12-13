@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from record_presentation_fixtures import ITEM_KEY, manifest_text, setup_collection, values
 
-from exomem import record_formats, records
-from exomem import structured_collections as collections
+from evermatter import record_formats, records
+from evermatter import structured_collections as collections
 
 
 def _replace(source: str, old: str, new: str) -> str:
@@ -291,7 +291,7 @@ def test_semantic_replay_does_not_strip_tampered_managed_bytes(tmp_path: Path) -
     manifest = setup_collection(tmp_path)
     item_values = values()
     rendered = record_formats.render_markdown_item(manifest, item_values, ITEM_KEY, "Authored.\n")
-    _frontmatter, body, _marker = __import__("exomem.vault", fromlist=["vault"]).parse_frontmatter(
+    _frontmatter, body, _marker = __import__("evermatter.vault", fromlist=["vault"]).parse_frontmatter(
         rendered, strict=True
     )
     assert records._semantic_body(body, manifest, item_values) == "Authored.\n"

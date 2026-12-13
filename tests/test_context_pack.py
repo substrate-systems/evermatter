@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import (
+from evermatter import (
     context_pack,
     corpus_aware,
     epistemic_graph,
@@ -23,9 +23,9 @@ from exomem import (
     semantic_blocks,
     semantic_index,
 )
-from exomem import find as find_module
-from exomem.find import Hit
-from exomem.find_types import SemanticUnitHit
+from evermatter import find as find_module
+from evermatter.find import Hit
+from evermatter.find_types import SemanticUnitHit
 
 # --- a small cluster: Alpha + Beta packed; Hub (co-cited), Charlie, Delta neighbours ---
 
@@ -186,7 +186,7 @@ UNIT_CONTEXT_P = "Knowledge Base/Notes/CachePolicy.md"
 
 @pytest.fixture
 def cluster(tmp_path: Path) -> Path:
-    from exomem import freshness, lexstore
+    from evermatter import freshness, lexstore
 
     vault = tmp_path / "vault"
     _write(vault, ALPHA_P, ALPHA)
@@ -236,7 +236,7 @@ def test_claims_ignore_fenced_code(cluster: Path) -> None:
 
 
 def test_public_find_pack_excludes_origin_carriers_before_display_caps(cluster: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     carrier = "<!-- exomem-origin:v9 " + "private-attribution " * 80 + "-->"
     _write(
@@ -264,7 +264,7 @@ def test_public_find_pack_excludes_origin_carriers_before_display_caps(cluster: 
 
 
 def test_public_find_pack_title_does_not_use_h1_inside_origin_carrier(cluster: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     carrier = "<!-- exomem-origin:v9\n# private-attribution\n-->\n\n"
     _write(cluster, ALPHA_P, ALPHA.replace("# Alpha Insight", carrier + "# Alpha Insight"))
@@ -375,7 +375,7 @@ def test_a_pack_says_when_the_embedding_matrix_is_still_loading(
     cluster: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An empty tension list must not read as "no tension" while the matrix loads."""
-    from exomem import recall_space
+    from evermatter import recall_space
 
     def loading(_vault_root, _pages):
         raise recall_space.CorpusMatrixCold("corpus matrix is loading")
@@ -396,7 +396,7 @@ def test_pack_tension_never_encodes_the_packed_pages(
     body was 32 to 50 s of each `ask_memory`. Any route back into the encoder
     from pack assembly is the regression this pins.
     """
-    from exomem import embeddings
+    from evermatter import embeddings
 
     def refuse(*args, **kwargs):
         raise AssertionError("pack assembly reached the encoder")
@@ -458,10 +458,10 @@ class _PublishedRows:
 def _pack_with_a_media_page(
     cluster: Path, monkeypatch: pytest.MonkeyPatch, *, rows_current: bool, stale_by: float = 100.0
 ) -> tuple[dict, list[int]]:
-    from exomem import embeddings
+    from evermatter import embeddings
 
-    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     _write(cluster, MEDIA_P, _timed_media_page())
     find_module.clear_cache()
     mtime = (cluster / MEDIA_P).stat().st_mtime
@@ -608,14 +608,14 @@ def test_missing_hit_file_is_reported_not_silent(cluster: Path) -> None:
 # ------------------------------ integration via op_find ------------------------------
 
 def test_op_find_pack_false_returns_bare_list(vault: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     result = commands.op_find(vault, query="insulin", pack=False)
     assert isinstance(result, list)
 
 
 def test_op_find_pack_true_returns_hits_and_pack(vault: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     result = commands.op_find(vault, query="insulin", pack=True)
     assert isinstance(result, dict)
@@ -892,7 +892,7 @@ def test_deleted_selected_unit_is_reported_when_parent_has_no_units(
 def test_unit_level_find_can_return_deep_context_seeded_by_selected_unit(
     cluster: Path,
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     result = commands.op_find(
         cluster,
@@ -915,7 +915,7 @@ def test_unit_level_find_can_return_deep_context_seeded_by_selected_unit(
 
 
 def test_deep_ask_memory_supports_unit_level_context(cluster: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     result = commands.op_ask_memory(
         cluster,

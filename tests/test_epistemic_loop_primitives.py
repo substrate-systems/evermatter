@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     note,
     note_types,
@@ -27,17 +27,17 @@ from exomem import (
     set_frontmatter_field,
     workflow_skills,
 )
-from exomem import (
+from evermatter import (
     find as find_module,
 )
-from exomem import (
+from evermatter import (
     observe_memory as observe_module,
 )
-from exomem import (
+from evermatter import (
     vault as vault_module,
 )
-from exomem.governance import egress as egress_module
-from exomem.structured_filters import (
+from evermatter.governance import egress as egress_module
+from evermatter.structured_filters import (
     FilterError,
     compile_filter,
     evaluate_filter,
@@ -1005,7 +1005,7 @@ def test_the_shipped_help_states_the_reconstruction_asymmetry_truthfully() -> No
             / "mcp_tool_schemas.json"
         ).read_text(encoding="utf-8")
     )
-    writing = Path("src/exomem/_scaffold/_Schema/references/writing.md").read_text(encoding="utf-8")
+    writing = Path("src/evermatter/_scaffold/_Schema/references/writing.md").read_text(encoding="utf-8")
     section = " ".join(
         writing.split("### Updating one unit with `edit_note`", 1)[1].split("\n#", 1)[0].split()
     )
@@ -1585,7 +1585,7 @@ def test_confidence_remains_a_refused_frontmatter_field(vault: Path) -> None:
 # --------------------------------------------------------------------------
 
 
-_SCAFFOLD = Path(__file__).resolve().parents[1] / "src" / "exomem" / "_scaffold"
+_SCAFFOLD = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "_scaffold"
 _PLUGIN = (
     Path(__file__).resolve().parents[1]
     / "plugins"

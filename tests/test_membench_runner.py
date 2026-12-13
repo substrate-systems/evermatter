@@ -371,7 +371,7 @@ def _pinned_environment(**overrides: object) -> dict:
         "machine": "x86_64",
         "exomem_version": "0.36.0",
         "repos": {"exomem": {"path": "/repo", "head": "b" * 40, "dirty": False}},
-        "env_knobs": {"EXOMEM_DISABLE_EMBEDDINGS": "1"},
+        "env_knobs": {"EVERMATTER_DISABLE_EMBEDDINGS": "1"},
         "distributions": {"exomem": "0.36.0", "rank-bm25": "0.2.2"},
         "runtime_closure": ["exomem", "rank-bm25"],
     }

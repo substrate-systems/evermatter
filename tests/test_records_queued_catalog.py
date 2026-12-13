@@ -6,10 +6,10 @@ from test_governance_egress import _gov_dir, write_rule, write_scope
 from test_record_query_selection import make, query, rows
 from test_record_query_selection import store as store
 
-from exomem import request_budget
-from exomem import structured_collections as collections
-from exomem.collection_store import governance
-from exomem.query_engine import runtime
+from evermatter import request_budget
+from evermatter import structured_collections as collections
+from evermatter.collection_store import governance
+from evermatter.query_engine import runtime
 
 
 @contextmanager
@@ -152,7 +152,7 @@ def test_queued_whole_log_holds_stay_bounded_and_return_the_current_row(store, m
     from test_collection_store_edit_back import HELD, SETTLED, holds, passes
     from test_collection_store_writer import KEY, OTHER, log_manifest_text, manifest_path
 
-    from exomem.collection_store import capability, log_view
+    from evermatter.collection_store import capability, log_view
 
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.COLLECTION_VIEWS_V1})
     store.create_collection(manifest_path(), log_manifest_text(), why="create")

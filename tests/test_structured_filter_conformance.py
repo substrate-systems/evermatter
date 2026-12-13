@@ -7,10 +7,10 @@ import numpy as np
 import pytest
 import yaml
 
-from exomem import bm25, embeddings, lexstore, readiness, semantic_language_registry
-from exomem import find as find_module
-from exomem.clip_index import ClipSearch
-from exomem.structured_filters import FilterError
+from evermatter import bm25, embeddings, lexstore, readiness, semantic_language_registry
+from evermatter import find as find_module
+from evermatter.clip_index import ClipSearch
+from evermatter.structured_filters import FilterError
 
 PROBE_METADATA: dict[str, dict[str, Any]] = {
     "equal": {
@@ -187,8 +187,8 @@ def test_heterogeneous_filter_eligibility_is_identical_across_lexical_lanes(
     graph: bool,
     lexical_backend: str,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", lexical_backend)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", lexical_backend)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     observed_eligible: list[set[str]] = []
     observed_lane_rankings: list[tuple[set[str], ...]] = []
     observed_bm25: list[tuple[set[str], set[str]]] = []
@@ -271,8 +271,8 @@ def test_heterogeneous_filter_eligibility_is_identical_for_vector_backends(
     monkeypatch: pytest.MonkeyPatch,
     requested_backend: str,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     index = embeddings.get_embedding_index(conformance_vault)
     for position, name in enumerate(PROBE_METADATA):
         index.upsert_file(
@@ -285,7 +285,7 @@ def test_heterogeneous_filter_eligibility_is_identical_for_vector_backends(
     # Filtered search has a proven exact numpy implementation even when the
     # optional sqlite-vec backend is requested. It must not run an unfiltered
     # vec0 query and post-hoc trim a bounded top-k result.
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", requested_backend)
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", requested_backend)
     observed_searches: list[tuple[set[str], set[str]]] = []
     original_search = index.select_chunks
 
@@ -340,7 +340,7 @@ def test_graph_neighbor_cannot_escape_the_shared_eligible_identity_set(
     conformance_vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     positive = find_module.find(
         conformance_vault,
         query="graph-seed-only",
@@ -373,7 +373,7 @@ def test_optional_backend_failure_degrades_without_broadening_eligibility(
     conformance_vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
 
     class RefusingIndex:
         def search(
@@ -463,7 +463,7 @@ def test_optional_clip_backend_receives_and_cannot_escape_exact_eligibility(
                 "off",
             )
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
     monkeypatch.setattr(embeddings, "clip_enabled", lambda: True)
     monkeypatch.setattr(
@@ -730,8 +730,8 @@ def test_sql_injection_text_is_an_inert_exact_value(
     conformance_vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     payload = '"; DROP TABLE pages; --'
     injected = find_module.find(
         conformance_vault,

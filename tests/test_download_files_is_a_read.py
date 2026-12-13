@@ -12,18 +12,18 @@ import pytest
 from fastmcp import Client
 from test_upload_endpoint import _client
 
-from exomem import preserve, readiness, writer_lease
-from exomem.collection_store import connection
-from exomem.governance import egress
+from evermatter import preserve, readiness, writer_lease
+from evermatter.collection_store import connection
+from evermatter.governance import egress
 
 
 def _server(vault, monkeypatch):
     http = _client(
         vault,
         monkeypatch,
-        EXOMEM_UPLOAD_TOKEN="transport-secret",
-        EXOMEM_JWT_SIGNING_KEY="private-authority",
-        EXOMEM_BASE_URL="https://archive.example",
+        EVERMATTER_UPLOAD_TOKEN="transport-secret",
+        EVERMATTER_JWT_SIGNING_KEY="private-authority",
+        EVERMATTER_BASE_URL="https://archive.example",
     )
     return http.app.state.fastmcp_server
 

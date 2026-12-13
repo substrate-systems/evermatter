@@ -18,8 +18,8 @@ import argparse
 import re
 from pathlib import Path
 
-from exomem import env_compat
-from exomem.remote_setup_wizard import parse_env, patch_env
+from evermatter import env_compat
+from evermatter.remote_setup_wizard import parse_env, patch_env
 
 ENV = Path(__file__).resolve().parents[1] / ".env"
 _KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")

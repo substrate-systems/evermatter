@@ -16,10 +16,10 @@ import pytest
 from test_activate_context_records_bounded_work import _warm
 from test_governance_egress import _external, write_rule, write_scope
 
-from exomem import commands, context_intents, context_roles, working_set, working_set_resolve
-from exomem import find as find_module
-from exomem.governance import egress, membership, policy
-from exomem.governance.principal import request_scope
+from evermatter import commands, context_intents, context_roles, working_set, working_set_resolve
+from evermatter import find as find_module
+from evermatter.governance import egress, membership, policy
+from evermatter.governance.principal import request_scope
 
 PAGE = "Knowledge Base/Entities/People/Maren Holt.md"
 

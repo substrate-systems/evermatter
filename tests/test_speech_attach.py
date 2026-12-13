@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, media_jobs, preserve, speech_attach
-from exomem.cli_ops import OpError
-from exomem.vault import parse_frontmatter
+from evermatter import commands, media_jobs, preserve, speech_attach
+from evermatter.cli_ops import OpError
+from evermatter.vault import parse_frontmatter
 
 DURATION = 120.0
 PAYLOAD = b"fake audio bytes, no container"
@@ -290,7 +290,7 @@ def test_a_name_on_merged_turns_is_listed_as_not_carried(vault: Path) -> None:
 
 
 def test_names_in_the_call_enrol_no_voice_profile(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import voice_profiles
+    from evermatter import voice_profiles
 
     relative, _page = _recording(vault)
     saved: list[object] = []
@@ -328,7 +328,7 @@ def test_a_repeat_after_a_replacing_call_writes_nothing_and_adds_no_prior_page(v
 
 
 def test_a_retry_with_the_same_mutation_identity_replays_the_first_reply(vault: Path) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     relative, page = _recording(vault)
     command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "process_media")
@@ -351,7 +351,7 @@ def test_an_attach_renders_the_page_the_in_cell_diarizer_renders_for_the_same_se
 ) -> None:
     from types import SimpleNamespace
 
-    from exomem import extract
+    from evermatter import extract
 
     relative, page = _recording(vault)
     in_cell = [SimpleNamespace(text=item["text"], start=item["start"], end=item["end"]) for item in SEGMENTS]

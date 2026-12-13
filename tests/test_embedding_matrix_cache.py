@@ -20,8 +20,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import call_spans, embedding_index, embeddings, foreground_priority, sidecar_store
-from exomem.vault_store.vectors import Withheld
+from evermatter import call_spans, embedding_index, embeddings, foreground_priority, sidecar_store
+from evermatter.vault_store.vectors import Withheld
 
 
 @pytest.fixture(autouse=True)
@@ -121,7 +121,7 @@ def test_the_background_load_waits_for_a_request_and_a_reader_joining_it_does_no
 
 def test_failed_matrix_load_retains_partial_counts_in_the_call_ledger(tmp_path, monkeypatch):
     """A rejected vector must retain the load phase and completed row counts."""
-    from exomem import call_ledger, call_spans
+    from evermatter import call_ledger, call_spans
 
     vault = _fresh_vault(tmp_path)
     idx = embeddings.EmbeddingIndex(vault)
@@ -130,7 +130,7 @@ def test_failed_matrix_load_retains_partial_counts_in_the_call_ledger(tmp_path, 
     with sqlite3.connect(idx.path) as conn:
         conn.execute("UPDATE chunks SET vector = ? WHERE file_path = ?", (b"bad", "b.md"))
 
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
     call_ledger.reset_chain_cache()
     handle = call_spans.MCP_CALL_TOKEN.set("matrix-load-failure")
     try:
@@ -474,17 +474,17 @@ def test_find_vector_lane_reuses_shared_matrix(tmp_path, monkeypatch):
     vector lane genuinely ran — guarding against a silent BM25 fallback that
     would make the reuse assertion pass for the wrong reason.
 
-    Pinned to the in-memory scan (`EXOMEM_VEC_BACKEND=numpy`): the shared-matrix
+    Pinned to the in-memory scan (`EVERMATTER_VEC_BACKEND=numpy`): the shared-matrix
     contract this asserts is scoped to that backend — when the vec0 backend
     serves search the matrix deliberately never loads (asserted in
     tests/test_vecstore.py), which would make the one-load count read 0 wherever
     sqlite-vec happens to be installed."""
-    from exomem import find as find_module
-    from exomem import readiness
+    from evermatter import find as find_module
+    from evermatter import readiness
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")  # bypass the hot result cache
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")  # bypass the hot result cache
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     readiness.reset()
 
     vault = _fresh_vault(tmp_path)
@@ -1045,7 +1045,7 @@ def test_stored_chunks_for_returns_one_pages_rows_and_their_mtime(tmp_path, monk
     the texts in index order and the mtime the embedding pass stamped, or
     `([], None)` when the sidecar, the page, or a contiguous run is absent."""
     vault = _fresh_vault(tmp_path)
-    monkeypatch.setenv("EXOMEM_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_DIR", str(tmp_path / "state"))
     idx = embeddings.EmbeddingIndex(vault)
     assert idx.stored_chunks_for("a.md") == ([], None)  # no sidecar file yet
     assert not idx.path.exists()  # and asking never created one
@@ -1065,7 +1065,7 @@ def test_stored_chunks_for_returns_one_pages_rows_and_their_mtime(tmp_path, monk
 
 def test_service_scoring_preserves_eligible_scores_without_resident_matrix(tmp_path, monkeypatch):
     """Cold service scans need ledger phases without changing scores or residency."""
-    from exomem import call_ledger, call_spans
+    from evermatter import call_ledger, call_spans
 
     idx = embeddings.get_embedding_index(_fresh_vault(tmp_path))
     for path, rows in [('a.md', [[1, 0], [.8, .6]]), ('denied.md', [[1, 0]]), ('z.md', [[0, 1]])]:
@@ -1075,10 +1075,10 @@ def test_service_scoring_preserves_eligible_scores_without_resident_matrix(tmp_p
     expected = idx.search(query, 3, allowed_paths=allowed)
     expected_many = idx.search_many(_mat([1, 0], [0, 1]), 3, admits=lambda p: p in allowed)
     idx.unload_cache()
-    monkeypatch.setenv('EXOMEM_CLOUD_CELL', '1')
-    monkeypatch.setenv('EXOMEM_CLOUD_RESOURCE_POLICY', 'service-v1')
+    monkeypatch.setenv('EVERMATTER_CLOUD_CELL', '1')
+    monkeypatch.setenv('EVERMATTER_CLOUD_RESOURCE_POLICY', 'service-v1')
     monkeypatch.setattr(embeddings.EmbeddingIndex, 'DISK_BLOCK_ROWS', 2)
-    monkeypatch.setenv('EXOMEM_CALL_LEDGER_DIR', str(tmp_path / 'ledger'))
+    monkeypatch.setenv('EVERMATTER_CALL_LEDGER_DIR', str(tmp_path / 'ledger'))
     call_ledger.reset_chain_cache()
     handle = call_spans.MCP_CALL_TOKEN.set('disk-score-success')
     try:
@@ -1129,8 +1129,8 @@ def test_service_scoring_preserves_admission_and_nan_ranking_across_physical_blo
         ('a.md', [[.75, 0]]),
     ]:
         idx.upsert_file(path, [f'{path}-{n}' for n in range(len(rows))], _mat(*rows), 1.0)
-    monkeypatch.setenv('EXOMEM_CLOUD_CELL', '1')
-    monkeypatch.setenv('EXOMEM_CLOUD_RESOURCE_POLICY', 'service-v1')
+    monkeypatch.setenv('EVERMATTER_CLOUD_CELL', '1')
+    monkeypatch.setenv('EVERMATTER_CLOUD_RESOURCE_POLICY', 'service-v1')
     monkeypatch.setattr(embeddings.EmbeddingIndex, 'DISK_BLOCK_ROWS', 2)
     for k in (1, 4, 9):
         hits = idx.search(_pad([1, 0]), k, allowed_paths={'a.md', 'b.md', 'c.md', 'z.md'})
@@ -1146,16 +1146,16 @@ def test_service_scoring_preserves_admission_and_nan_ranking_across_physical_blo
 
 def test_failed_service_scan_retains_partial_decode_counts_and_releases_snapshot(tmp_path, monkeypatch):
     """A malformed vector must leave partial ledger counts and permit a repaired read."""
-    from exomem import call_ledger, call_spans
+    from evermatter import call_ledger, call_spans
 
     idx = embeddings.get_embedding_index(_fresh_vault(tmp_path))
     idx.upsert_file('a.md', ['first'], _mat([1, 0]), 1.0)
     idx.upsert_file('b.md', ['second'], _mat([0, 1]), 1.0)
     with sqlite3.connect(idx.path) as conn:
         conn.execute('UPDATE chunks SET vector = ? WHERE file_path = ?', (b'bad', 'b.md'))
-    monkeypatch.setenv('EXOMEM_CLOUD_CELL', '1')
-    monkeypatch.setenv('EXOMEM_CLOUD_RESOURCE_POLICY', 'service-v1')
-    monkeypatch.setenv('EXOMEM_CALL_LEDGER_DIR', str(tmp_path / 'ledger'))
+    monkeypatch.setenv('EVERMATTER_CLOUD_CELL', '1')
+    monkeypatch.setenv('EVERMATTER_CLOUD_RESOURCE_POLICY', 'service-v1')
+    monkeypatch.setenv('EVERMATTER_CALL_LEDGER_DIR', str(tmp_path / 'ledger'))
     call_ledger.reset_chain_cache()
     handle = call_spans.MCP_CALL_TOKEN.set('disk-score-failure')
     try:
@@ -1190,14 +1190,14 @@ def test_failed_service_scan_retains_partial_decode_counts_and_releases_snapshot
 
 def test_service_scoring_binds_producer_space_to_read_snapshot(tmp_path, monkeypatch):
     """A same-width cutover after encoding must refuse rather than mix spaces."""
-    from exomem import recall_space
+    from evermatter import recall_space
     idx = embeddings.get_embedding_index(_fresh_vault(tmp_path))
     idx.upsert_file('a.md', ['old'], _mat([1, 0]), 1.0)
     encoded_for = idx.identity
     with idx._connect() as conn:
         conn.execute('UPDATE meta SET value=? WHERE key=?', ('other-encoder', recall_space.META_MODEL))
-    monkeypatch.setenv('EXOMEM_CLOUD_CELL', '1')
-    monkeypatch.setenv('EXOMEM_CLOUD_RESOURCE_POLICY', 'service-v1')
+    monkeypatch.setenv('EVERMATTER_CLOUD_CELL', '1')
+    monkeypatch.setenv('EVERMATTER_CLOUD_RESOURCE_POLICY', 'service-v1')
     with pytest.raises(recall_space.VectorSpaceMismatch):
         idx.search(_pad([1, 0]), 1, encoded_for=encoded_for)
 
@@ -1206,12 +1206,12 @@ def test_service_scoring_prioritizes_inline_work_without_promoting_background(tm
     """An inline advisory must not wait behind bulk work or promote another worker."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import foreground_activity, foreground_priority
+    from evermatter import foreground_activity, foreground_priority
 
     idx = embeddings.get_embedding_index(_fresh_vault(tmp_path))
     idx.upsert_file('a.md', ['a'], _mat([1, 0]), 1.0)
-    monkeypatch.setenv('EXOMEM_CLOUD_CELL', '1')
-    monkeypatch.setenv('EXOMEM_CLOUD_RESOURCE_POLICY', 'service-v1')
+    monkeypatch.setenv('EVERMATTER_CLOUD_CELL', '1')
+    monkeypatch.setenv('EVERMATTER_CLOUD_RESOURCE_POLICY', 'service-v1')
     seen = []
 
     class Allowed(set):
@@ -1247,8 +1247,8 @@ def test_service_scoring_hydrates_winners_from_the_scored_snapshot(tmp_path, mon
     """A concurrent replacement cannot attach new text to an old score."""
     idx = embeddings.get_embedding_index(_fresh_vault(tmp_path))
     idx.upsert_file('a.md', ['old'], _mat([1, 0]), 1.0)
-    monkeypatch.setenv('EXOMEM_CLOUD_CELL', '1')
-    monkeypatch.setenv('EXOMEM_CLOUD_RESOURCE_POLICY', 'service-v1')
+    monkeypatch.setenv('EVERMATTER_CLOUD_CELL', '1')
+    monkeypatch.setenv('EVERMATTER_CLOUD_RESOURCE_POLICY', 'service-v1')
     changed = False
     class ReplacingAllowed(set):
         def __contains__(self, path):

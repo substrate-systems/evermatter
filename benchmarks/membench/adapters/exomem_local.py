@@ -1,6 +1,6 @@
 """Exomem local adapter: leaf (in-process ops) and wire (in-process MCP) modes.
 
-Isolation is safe by construction: ``EXOMEM_VAULT_PATH`` is mandatory with no
+Isolation is safe by construction: ``EVERMATTER_VAULT_PATH`` is mandatory with no
 fallback, and this adapter always points it at a fresh benchmark-owned temp
 vault. Determinism knobs are pinned explicitly and recorded in the profile;
 a scored response carrying warming/degraded markers raises
@@ -106,14 +106,14 @@ def lexical_profile(name: str = "neutral-lexical") -> Profile:
     return Profile(
         name=name,
         settings={
-            "EXOMEM_DISABLE_EMBEDDINGS": "1",
-            "EXOMEM_DISABLE_WARMUP": "1",
-            "EXOMEM_DISABLE_FILE_WATCHER": "1",
-            "EXOMEM_DISABLE_MODE_WATCH": "1",
-            "EXOMEM_DISABLE_RELEVANCE_CHECK": "1",
-            "EXOMEM_DISABLE_RANKING_CONFIG": "1",
-            "EXOMEM_DISABLE_CORPUS_CACHE": "1",
-            "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
+            "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+            "EVERMATTER_DISABLE_WARMUP": "1",
+            "EVERMATTER_DISABLE_FILE_WATCHER": "1",
+            "EVERMATTER_DISABLE_MODE_WATCH": "1",
+            "EVERMATTER_DISABLE_RELEVANCE_CHECK": "1",
+            "EVERMATTER_DISABLE_RANKING_CONFIG": "1",
+            "EVERMATTER_DISABLE_CORPUS_CACHE": "1",
+            "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
             # Correct as a determinism pin, and REQUIRES the product fix
             # `91b016f` (fix/lexical-degraded-retention, unmerged as of
             # 2026-08-05). Without that fix this flag zeroes *text* retrieval:
@@ -126,10 +126,10 @@ def lexical_profile(name: str = "neutral-lexical") -> Profile:
             # instead is NOT the workaround: CLIP then reports `degraded` and
             # the run is refused for a misleading reason. Until the fix lands,
             # the retrieval floor makes the failure loud rather than silent.
-            "EXOMEM_DISABLE_CLIP": "1",
-            "EXOMEM_DISABLE_QUERY_LOG": "1",
-            "EXOMEM_VEC_BACKEND": "numpy",
-            "EXOMEM_LEXICAL_BACKEND": "python",
+            "EVERMATTER_DISABLE_CLIP": "1",
+            "EVERMATTER_DISABLE_QUERY_LOG": "1",
+            "EVERMATTER_VEC_BACKEND": "numpy",
+            "EVERMATTER_LEXICAL_BACKEND": "python",
         },
     )
 
@@ -139,7 +139,7 @@ def embeddings_profile(name: str = "recommended-embeddings") -> Profile:
 
     CLIP/media stay off (image evidence is not CLIP-scored in v0.1) and every
     other determinism pin matches the lexical profile. Machine-specific model
-    environment (HF_HOME, CUDA_VISIBLE_DEVICES, EXOMEM_DEVICE) is supplied by
+    environment (HF_HOME, CUDA_VISIBLE_DEVICES, EVERMATTER_DEVICE) is supplied by
     the caller's process env, never baked into the profile.
     """
 
@@ -148,7 +148,7 @@ def embeddings_profile(name: str = "recommended-embeddings") -> Profile:
     # exomem's disable flags are plain string-truthiness checks
     # (os.environ.get(...)): "0" would still DISABLE. Empty string is falsy,
     # which is the only way to express "enabled" through a set-only env seam.
-    settings["EXOMEM_DISABLE_EMBEDDINGS"] = ""
+    settings["EVERMATTER_DISABLE_EMBEDDINGS"] = ""
     return Profile(name=name, settings=settings)
 
 
@@ -267,7 +267,7 @@ class ExomemLocalAdapter:
             # A refusal mid-setup (the semantic-load guard, an init fault)
             # happens AFTER the profile env was applied, and callers never
             # cleanup() an adapter whose setup raised. Without this restore,
-            # every deliberately-provoked refusal test leaks EXOMEM_* pins
+            # every deliberately-provoked refusal test leaks EVERMATTER_* pins
             # into the process and poisons unrelated tests that run later —
             # measured as six query-log/usage-ranking failures in the full
             # lean suite that vanish in isolation.
@@ -284,17 +284,17 @@ class ExomemLocalAdapter:
         logs.mkdir(parents=True, exist_ok=True)
         self._set_env(
             {
-                "EXOMEM_VAULT_PATH": str(vault),
-                "EXOMEM_CONFIG_PATH": str(workdir / "exomem-config.json"),
-                "EXOMEM_WRITER_LEASE_STATE_DIR": str(workdir / "leases"),
-                "EXOMEM_LOG_DIR": str(logs),
+                "EVERMATTER_VAULT_PATH": str(vault),
+                "EVERMATTER_CONFIG_PATH": str(workdir / "exomem-config.json"),
+                "EVERMATTER_WRITER_LEASE_STATE_DIR": str(workdir / "leases"),
+                "EVERMATTER_LOG_DIR": str(logs),
                 **profile.settings,
             }
         )
-        from exomem import embeddings as embeddings_module
-        from exomem import find as find_module
-        from exomem.init import init_vault
-        from exomem.schema import load_source_schema
+        from evermatter import embeddings as embeddings_module
+        from evermatter import find as find_module
+        from evermatter.init import init_vault
+        from evermatter.schema import load_source_schema
 
         # A profile that ASKS for the semantic lane must get it or stop. exomem
         # soft-degrades when sentence-transformers is missing ("embeddings
@@ -307,7 +307,7 @@ class ExomemLocalAdapter:
         # three times (two superseded in the v0.1 findings, once again on
         # 2026-08-05). An environment fault invalidates a run; it is never a
         # contender loss.
-        if not profile.settings.get("EXOMEM_DISABLE_EMBEDDINGS", "1"):
+        if not profile.settings.get("EVERMATTER_DISABLE_EMBEDDINGS", "1"):
             try:
                 # get_model() is the same call the writer path makes; catching
                 # its ImportError here is what turns a silent degrade into a
@@ -328,7 +328,7 @@ class ExomemLocalAdapter:
         find_module.clear_cache()
         embeddings_module.clear_embedding_indexes()
         if self.mode == "wire":
-            from exomem.server import build_server
+            from evermatter.server import build_server
 
             self._mcp = build_server(require_auth=False)
 
@@ -337,7 +337,7 @@ class ExomemLocalAdapter:
         self._mcp = None
         self._source_paths.clear()
         try:
-            from exomem import find as find_module
+            from evermatter import find as find_module
 
             find_module.clear_cache()
         except Exception:  # pragma: no cover - cleanup best effort
@@ -347,7 +347,7 @@ class ExomemLocalAdapter:
     def _call_tool(self, tool: str, args: dict) -> dict:
         import asyncio
 
-        from exomem.governance import principal as principal_module
+        from evermatter.governance import principal as principal_module
 
         # This benchmark intentionally invokes FastMCP in-process with its
         # middleware disabled. Model the trusted principal that the real MCP
@@ -372,7 +372,7 @@ class ExomemLocalAdapter:
         ops_file = Path(native_dir) / "capture-ops.jsonl"
         if not ops_file.is_file():
             raise AdapterEnvironmentError(f"missing native op stream: {ops_file}")
-        from exomem import commands, find as find_module
+        from evermatter import commands, find as find_module
 
         results: list[OpResult] = []
         for line in ops_file.read_text(encoding="utf-8").splitlines():
@@ -520,7 +520,7 @@ class ExomemLocalAdapter:
     def _audience_id(self, persona_id: str) -> str:
         """Persona → exomem's canonical audience id at the CLI/leaf surface."""
 
-        from exomem.governance import principal as principal_module
+        from evermatter.governance import principal as principal_module
 
         if persona_id == "owner":
             return principal_module.OWNER_AUDIENCE
@@ -531,7 +531,7 @@ class ExomemLocalAdapter:
     def _principal_for(self, persona: str | None):
         """A bound-per-call request principal; ``None`` means the operator."""
 
-        from exomem.governance import principal as principal_module
+        from evermatter.governance import principal as principal_module
 
         if persona is None or persona == "owner":
             return principal_module.owner_principal(surface="cli")
@@ -685,7 +685,7 @@ class ExomemLocalAdapter:
         import yaml
         from pydantic import ValidationError
 
-        from exomem.governance import policy as governance_policy_module
+        from evermatter.governance import policy as governance_policy_module
 
         policy_file = corpus_dir / "policies.yaml"
         if not policy_file.is_file():
@@ -805,10 +805,10 @@ class ExomemLocalAdapter:
             kwargs["deep"] = True
         if self.mode == "wire":
             return self._call_tool("ask_memory", {"query": query, "limit": limit, **kwargs})
-        from exomem import commands
+        from evermatter import commands
 
         if self.governance == "wired":
-            from exomem.governance import principal as principal_module
+            from evermatter.governance import principal as principal_module
 
             # The surface-boundary binding every exomem surface uses: resolve
             # the canonical principal once, bind it for exactly this call.
@@ -1010,13 +1010,13 @@ class ExomemLocalAdapter:
         return StateExport(pages=tuple(pages))
 
     def version_info(self) -> dict[str, str]:
-        import exomem
+        import evermatter
 
         info = {
             "provider": self.name,
             "mode": self.mode,
             "search_style": self.search_style,
-            "exomem_version": getattr(exomem, "__version__", "unknown"),
+            "exomem_version": getattr(evermatter, "__version__", "unknown"),
         }
         if self._profile is not None:
             info["profile"] = self._profile.name

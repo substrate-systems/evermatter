@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from exomem.client_config import SERVER_NAME, SERVER_NAMES  # noqa: E402
+from evermatter.client_config import SERVER_NAME, SERVER_NAMES  # noqa: E402
 
 
 class HarnessFailure(RuntimeError):

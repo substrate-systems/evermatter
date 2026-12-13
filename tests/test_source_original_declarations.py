@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from test_capture_attempts import attempts, authored, reserve  # noqa: F401
 from test_source_custody import registered_custody  # noqa: F401
 
-from exomem import (
+from evermatter import (
     add,
     generated_fragment_store,
     held_fs,
@@ -23,11 +23,11 @@ from exomem import (
     source_payload_custody,
     vocabulary_auxiliaries,
 )
-from exomem import (
+from evermatter import (
     vault as vault_module,
 )
-from exomem.cli_ops import OpError
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 def test_captured_original_declaration_survives_native_retirement_and_catalogue_collection(

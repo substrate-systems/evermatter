@@ -16,7 +16,7 @@ import uvicorn
 from fastmcp import FastMCP
 from sse_starlette.sse import AppStatus
 
-from exomem.server import finish_responses_on_shutdown
+from evermatter.server import finish_responses_on_shutdown
 
 
 def test_a_tool_call_in_flight_at_sigterm_returns_its_result() -> None:

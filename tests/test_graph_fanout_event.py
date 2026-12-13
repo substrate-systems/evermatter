@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import file_watcher
+from evermatter import file_watcher
 
 
 def test_the_event_names_the_state_a_diagnosis_would_have_had_to_infer(
@@ -17,7 +17,7 @@ def test_the_event_names_the_state_a_diagnosis_would_have_had_to_infer(
     Root-causing an unclassified incompleteness previously meant reading the
     graph's sidecars after the fact to reconstruct exactly these.
     """
-    from exomem import deferred_index, graph_sync
+    from evermatter import deferred_index, graph_sync
 
     monkeypatch.setattr(
         graph_sync, "classify_epoch", lambda _root: type("E", (), {"kind": "coherent"})()
@@ -41,7 +41,7 @@ def test_a_known_path_list_reports_a_path_scope(
     A whole-vault marker means the changed scope could not be determined, which
     is the expensive regime; a path list is the proportional one.
     """
-    from exomem import deferred_index, graph_sync
+    from evermatter import deferred_index, graph_sync
 
     monkeypatch.setattr(
         graph_sync, "classify_epoch", lambda _root: type("E", (), {"kind": "recoverable"})()
@@ -64,7 +64,7 @@ def test_one_unreadable_field_never_costs_the_others_or_raises(
     The branch this runs in has already decided to re-arm periodic recovery; an
     exception here would replace a re-armed recovery with a lost one.
     """
-    from exomem import deferred_index, graph_sync
+    from evermatter import deferred_index, graph_sync
 
     def explode(_root: Path) -> object:
         raise RuntimeError("sidecar unreadable")
@@ -95,7 +95,7 @@ def test_a_failed_status_read_degrades_both_fields_it_feeds(
     pinning that the shared read degrades honestly rather than reporting a
     generation it never obtained.
     """
-    from exomem import deferred_index, graph_sync
+    from evermatter import deferred_index, graph_sync
 
     def explode(_root: Path) -> object:
         raise RuntimeError("sidecar unreadable")

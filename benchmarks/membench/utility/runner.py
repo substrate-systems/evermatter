@@ -119,7 +119,7 @@ def _load_guidance(product_root: Path) -> dict[str, str]:
     unconditionally here is not itself an actor-observable difference.
     """
 
-    schema_dir = Path(product_root) / "src" / "exomem" / "_scaffold" / "_Schema"
+    schema_dir = Path(product_root) / "src" / "evermatter" / "_scaffold" / "_Schema"
     skill_path = schema_dir / "SKILL.md"
     if not skill_path.is_file():
         raise UtilityRunnerError(f"product scaffold SKILL.md is missing: {skill_path}")
@@ -375,7 +375,7 @@ def _build_manifest(
     """
 
     phase_hashes, oracle_hashes = _episode_hashes(seed, variants, salt)
-    schema_dir = Path(product_root) / "src" / "exomem" / "_scaffold" / "_Schema"
+    schema_dir = Path(product_root) / "src" / "evermatter" / "_scaffold" / "_Schema"
     identity_payload = (
         identity.model_dump(mode="json") if hasattr(identity, "model_dump") else str(identity)
     )

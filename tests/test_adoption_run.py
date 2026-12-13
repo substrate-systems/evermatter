@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import adoption_run, capabilities, operation_entries
+from evermatter import adoption_run, capabilities, operation_entries
 
 TODAY = dt.date(2026, 7, 14)
 
@@ -549,7 +549,7 @@ def test_staged_cloud_folder_resumes_into_searchable_sources_without_replacing_n
     tmp_path: Path,
 ) -> None:
     """A staged folder must become readable memory, not only a successful upload."""
-    from exomem import find, get_page
+    from evermatter import find, get_page
 
     vault = _legacy_vault(tmp_path)
     folder = "_Imports/6619ea22-235a-40fb-9664-46cde7cde292"

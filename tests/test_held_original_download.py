@@ -22,7 +22,7 @@ from test_media_store import _offload
 from test_media_store import selected_store as selected_store
 from test_pooled_export_fixity import _pool
 
-from exomem import (
+from evermatter import (
     artifact_recovery,
     commands,
     media_store,
@@ -30,7 +30,7 @@ from exomem import (
     reserved_paths,
     server_transfer,
 )
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter.governance.principal import owner_principal, request_scope
 
 RANGE = "bytes=100-199"
 
@@ -59,7 +59,7 @@ class _Reads:
 
         monkeypatch.setattr(os, "read", counted)
         # The held filesystem binds `os.read` at import, and its copy reads through that binding.
-        from exomem import _held_fs_posix
+        from evermatter import _held_fs_posix
 
         if hasattr(_held_fs_posix, "_read"):
             monkeypatch.setattr(_held_fs_posix, "_read", counted)
@@ -235,8 +235,8 @@ def _grant_download(vault, monkeypatch):
     """Store a 200 KiB original through `/upload`, mint a download grant, and return the client, grant and file."""
     from test_upload_endpoint import _client
 
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="transport-secret",
-                     EXOMEM_JWT_SIGNING_KEY="private-authority", EXOMEM_BASE_URL="https://archive.example")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="transport-secret",
+                     EVERMATTER_JWT_SIGNING_KEY="private-authority", EVERMATTER_BASE_URL="https://archive.example")
     content = bytes(range(256)) * 800
     stored = client.post("/upload", files={"file": ("recording.wav", content, "audio/wav")},
                          data={"scope": "Archive", "category": "Recordings"},

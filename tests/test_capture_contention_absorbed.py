@@ -18,12 +18,12 @@ from pathlib import Path
 import pytest
 from record_fixtures import copy_vehicle_maintenance_fixture
 
-from exomem import commands, mutation_lock, record_formats, writer_lease
-from exomem import schema as schema_module
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.commands import op_remember
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import commands, mutation_lock, record_formats, writer_lease
+from evermatter import schema as schema_module
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.commands import op_remember
+from evermatter.governance.principal import owner_principal, request_scope
 
 _OBSERVE_SECONDS = 15.0
 _HOLD_SECONDS = 30.0
@@ -33,7 +33,7 @@ WRITERS = 5
 @pytest.fixture(autouse=True)
 def _reset_managers(monkeypatch: pytest.MonkeyPatch):
     # These tests park WRITERS captures at once; the waiter cap is its own test.
-    monkeypatch.setenv("EXOMEM_SYNC_WORKERS", str(WRITERS * 4))
+    monkeypatch.setenv("EVERMATTER_SYNC_WORKERS", str(WRITERS * 4))
     yield
     writer_lease.reset_managers_for_tests()
 
@@ -147,7 +147,7 @@ def test_four_concurrent_captures_commit_at_the_default_worker_count(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Half the default sync workers may wait, so four captures at once all commit."""
-    monkeypatch.delenv("EXOMEM_SYNC_WORKERS", raising=False)
+    monkeypatch.delenv("EVERMATTER_SYNC_WORKERS", raising=False)
     writer, holder = _managers(vault.parent / "state")
     remember = _command("remember")
     kwargs = [_remember_kwargs(vault, number) for number in range(4)]
@@ -252,7 +252,7 @@ def test_a_holder_past_its_allowance_is_refused_at_once_with_an_actionable_cause
 def test_an_exhausted_wait_is_refused_with_its_own_cause(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     writer, holder = _managers(vault.parent / "state")
     remember = _command("remember")
     kwargs = _remember_kwargs(vault, 0)

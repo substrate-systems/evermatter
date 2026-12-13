@@ -7,7 +7,7 @@ from typing import NamedTuple
 from uuid import UUID, uuid4
 
 import asyncpg
-from exomem.cloud_binding_store import StorageBindingJournal
+from evermatter.cloud_binding_store import StorageBindingJournal
 
 
 class Volume(NamedTuple):

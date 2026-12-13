@@ -29,16 +29,16 @@ from test_vault_store_migration import build_indexes, migrate_apply, vault  # no
 from test_vault_store_read_write import put
 from test_vault_store_readers import EXTERNAL
 
-from exomem import state_paths
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection
-from exomem.collection_store import governance as store_governance
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import lifecycle, policy, trusted_views
-from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
-from exomem.query_engine import runtime as query_runtime
-from exomem.vault_store import read, write
+from evermatter import state_paths
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection
+from evermatter.collection_store import governance as store_governance
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import lifecycle, policy, trusted_views
+from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
+from evermatter.query_engine import runtime as query_runtime
+from evermatter.vault_store import read, write
 
 OPEN = "Knowledge Base/Notes/Open.md"
 HIDDEN = "Knowledge Base/Notes/Hidden.md"

@@ -6,8 +6,8 @@ from unittest.mock import ANY
 
 import pytest
 
-from exomem import planning
-from exomem.structured_collections import CollectionError
+from evermatter import planning
+from evermatter.structured_collections import CollectionError
 
 COLLECTION_ID = "2db90f18-70df-4e41-986e-2d7d7db1caca"
 FIRST_ID = "991acdd4-16b9-4396-8220-2cb37b7e8516"
@@ -165,8 +165,8 @@ def _seed_audited(
 
 
 def _update_title(tmp_path: Path, manifest_path: str, item_key: str, title: str) -> None:
-    from exomem import record_formats
-    from exomem import structured_collections as collections
+    from evermatter import record_formats
+    from evermatter import structured_collections as collections
 
     manifest = collections.load_manifest(tmp_path, manifest_path)
     snapshot = record_formats.load_adapter(tmp_path, manifest).read()
@@ -204,7 +204,7 @@ def _migration_tree(root: Path) -> dict[str, bytes]:
 
 
 def test_preview_is_deterministic_exact_and_read_only(tmp_path: Path) -> None:
-    from exomem import structured_files
+    from evermatter import structured_files
 
     manifest_path, _first, _second = _seed(tmp_path)
     before = _tree_hash(tmp_path)
@@ -240,7 +240,7 @@ def test_preview_is_deterministic_exact_and_read_only(tmp_path: Path) -> None:
 
 
 def test_preview_resolves_collisions_with_stable_identity_suffixes(tmp_path: Path) -> None:
-    from exomem import structured_files
+    from evermatter import structured_files
 
     manifest_path, _first, _second = _seed(tmp_path)
     _update_title(tmp_path, manifest_path, SECOND_ID, "Improve onboarding?")
@@ -260,7 +260,7 @@ def test_preview_resolves_collisions_with_stable_identity_suffixes(tmp_path: Pat
 
 
 def test_preview_uses_the_held_portable_compatibility_spelling(tmp_path: Path) -> None:
-    from exomem import structured_files
+    from evermatter import structured_files
 
     manifest_path, _first, _second = _seed(tmp_path)
     _update_title(tmp_path, manifest_path, FIRST_ID, "Breathing and CO₂ tolerance")
@@ -275,7 +275,7 @@ def test_preview_uses_the_held_portable_compatibility_spelling(tmp_path: Path) -
 def test_preview_collides_compatibility_equivalent_filenames_before_apply(
     tmp_path: Path,
 ) -> None:
-    from exomem import structured_files
+    from evermatter import structured_files
 
     manifest_path, _first, _second = _seed(tmp_path)
     _update_title(tmp_path, manifest_path, FIRST_ID, "Breathing and CO2 tolerance")
@@ -294,7 +294,7 @@ def test_preview_collides_compatibility_equivalent_filenames_before_apply(
 
 
 def test_apply_publishes_the_previewed_compatibility_path_once(tmp_path: Path) -> None:
-    from exomem import structured_files
+    from evermatter import structured_files
 
     manifest_path, first, _second = _seed_audited(
         tmp_path, first_title="Breathing and CO₂ tolerance"
@@ -323,7 +323,7 @@ def test_apply_publishes_the_previewed_compatibility_path_once(tmp_path: Path) -
 def test_preview_plans_mutable_inbound_rewrites_and_blocks_append_only_links(
     tmp_path: Path,
 ) -> None:
-    from exomem import structured_files
+    from evermatter import structured_files
 
     manifest_path, first, _second = _seed(tmp_path)
     note = tmp_path / "Knowledge Base" / "Notes" / "decision.md"
@@ -358,7 +358,7 @@ def test_preview_plans_mutable_inbound_rewrites_and_blocks_append_only_links(
 
 
 def test_preview_reports_ambiguous_bare_inbound_links(tmp_path: Path) -> None:
-    from exomem import structured_files
+    from evermatter import structured_files
 
     manifest_path, first, _second = _seed(tmp_path)
     duplicate = tmp_path / "Knowledge Base" / "Notes" / first.name
@@ -378,7 +378,7 @@ def test_preview_reports_ambiguous_bare_inbound_links(tmp_path: Path) -> None:
 def test_preview_is_bounded_and_marks_a_partial_plan_truncated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import structured_files
+    from evermatter import structured_files
 
     manifest_path, _first, _second = _seed(tmp_path)
     monkeypatch.setattr(structured_files, "_MAX_PLAN_ITEMS", 1)
@@ -394,7 +394,7 @@ def test_preview_is_bounded_and_marks_a_partial_plan_truncated(
 
 
 def test_apply_moves_and_renders_atomically_then_replays(tmp_path: Path) -> None:
-    from exomem import structured_files
+    from evermatter import structured_files
 
     manifest_path, first, second = _seed(tmp_path)
     plan = structured_files.preview(tmp_path, manifest_path)
@@ -437,7 +437,7 @@ def test_apply_moves_and_renders_atomically_then_replays(tmp_path: Path) -> None
 
 
 def test_apply_extends_the_healthy_collection_audit_chain(tmp_path: Path) -> None:
-    from exomem import records, structured_files
+    from evermatter import records, structured_files
 
     manifest_path, first, second = _seed_audited(tmp_path)
     before = planning.inspect(tmp_path, manifest_path)
@@ -467,7 +467,7 @@ def test_apply_extends_the_healthy_collection_audit_chain(tmp_path: Path) -> Non
 
 
 def test_apply_preserves_an_acknowledged_collection_gap(tmp_path: Path) -> None:
-    from exomem import structured_files
+    from evermatter import structured_files
 
     manifest_path, _first, _second = _seed_audited(tmp_path)
     manifest_file = tmp_path / manifest_path
@@ -503,7 +503,7 @@ def test_apply_preserves_an_acknowledged_collection_gap(tmp_path: Path) -> None:
 
 
 def test_preview_blocks_a_preexisting_structural_audit_gap(tmp_path: Path) -> None:
-    from exomem import records, structured_files
+    from evermatter import records, structured_files
 
     manifest_path, first, _second = _seed_audited(tmp_path)
     history = records.agent_audit_history(tmp_path, manifest_path)
@@ -528,7 +528,7 @@ def test_preview_blocks_a_preexisting_structural_audit_gap(tmp_path: Path) -> No
 def test_apply_rewrites_mutable_inbound_links_in_the_same_terminal(
     tmp_path: Path,
 ) -> None:
-    from exomem import structured_files
+    from evermatter import structured_files
 
     manifest_path, first, _second = _seed(tmp_path)
     note = tmp_path / "Knowledge Base" / "Notes" / "decision.md"
@@ -558,7 +558,7 @@ def test_apply_rewrites_mutable_inbound_links_in_the_same_terminal(
 
 
 def test_apply_refuses_stale_item_without_mutation(tmp_path: Path) -> None:
-    from exomem import structured_files
+    from evermatter import structured_files
 
     manifest_path, first, _second = _seed(tmp_path)
     plan = structured_files.preview(tmp_path, manifest_path)
@@ -580,7 +580,7 @@ def test_apply_refuses_stale_item_without_mutation(tmp_path: Path) -> None:
 def test_apply_rolls_back_every_rename_when_publication_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import structured_files
+    from evermatter import structured_files
 
     manifest_path, first, second = _seed_audited(
         tmp_path, first_title="Breathing and CO₂ tolerance"
@@ -617,8 +617,8 @@ def test_apply_rolls_back_every_rename_when_publication_fails(
 
 
 def test_maintain_memory_exposes_preview_and_exact_apply_once(tmp_path: Path) -> None:
-    from exomem.commands import op_maintain_memory
-    from exomem.mutation_terminal import valid_structured_files_receipt
+    from evermatter.commands import op_maintain_memory
+    from evermatter.mutation_terminal import valid_structured_files_receipt
 
     manifest_path, _first, _second = _seed(tmp_path)
 
@@ -642,7 +642,7 @@ def test_maintain_memory_exposes_preview_and_exact_apply_once(tmp_path: Path) ->
 
 
 def test_maintain_memory_structured_files_classifies_preview_read_only_and_apply_mutating() -> None:
-    from exomem.commands import invocation_is_read_only, product_commands_for
+    from evermatter.commands import invocation_is_read_only, product_commands_for
 
     command = next(
         command for command in product_commands_for("mcp") if command.name == "maintain_memory"
@@ -667,7 +667,7 @@ def test_maintain_memory_structured_files_classifies_preview_read_only_and_apply
 def test_maintain_memory_refuses_false_or_partial_apply_selectors(
     tmp_path: Path, arguments: dict[str, object]
 ) -> None:
-    from exomem.commands import op_maintain_memory
+    from evermatter.commands import op_maintain_memory
 
     with pytest.raises(ValueError, match="^INVALID_ARGUMENTS:"):
         op_maintain_memory(
@@ -729,7 +729,7 @@ Authored production observation.
 
 def _seed_acceptance_vault(root: Path) -> dict[str, str]:
     """Build a copied-vault analogue without touching a live Obsidian vault."""
-    from exomem import structured_collections as collections
+    from evermatter import structured_collections as collections
 
     planning_manifest, first, _second = _seed(root)
     _update_title(root, planning_manifest, SECOND_ID, "Improve onboarding?")
@@ -784,8 +784,8 @@ def _seed_acceptance_vault(root: Path) -> dict[str, str]:
 def test_copied_vault_acceptance_migrates_readable_obsidian_graph_without_hiding_debt(
     tmp_path: Path,
 ) -> None:
-    from exomem import record_formats, record_governance, structured_files
-    from exomem import structured_collections as collections
+    from evermatter import record_formats, record_governance, structured_files
+    from evermatter import structured_collections as collections
 
     fixture = _seed_acceptance_vault(tmp_path)
 

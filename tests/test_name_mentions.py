@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unicodedata
 
-from exomem import entity_recurrence, name_mentions
+from evermatter import entity_recurrence, name_mentions
 
 
 def _entry(path: str, title: str, *aliases: str) -> entity_recurrence.RegistryEntry:

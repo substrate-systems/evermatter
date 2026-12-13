@@ -21,6 +21,8 @@ from pathlib import Path
 
 from membench.utility.switch_eval.protocol import PACKET_SETTING
 
+from evermatter.env_compat import SETTING_PREFIXES
+
 from .scripted_replies import Scenario
 
 WORKER = Path(__file__).resolve().parent / "record_worker.py"
@@ -33,7 +35,7 @@ ACTIVATION_PACKETS = ("maps", "anchors")
 class Arm:
     label: str
     root: Path
-    #: A method-fit placement file for the arm's server (`EXOMEM_METHOD_FIT_CONFIG`); session-close only.
+    #: A method-fit placement file for the arm's server (`EVERMATTER_METHOD_FIT_CONFIG`); session-close only.
     placement: Path | None = None
 
 
@@ -81,8 +83,8 @@ def checkout_sha(root: Path) -> str:
 
 def worker_env(arm: Arm, scratch: Path, activation_packet: str | None = None) -> dict[str, str]:
     """The worker imports the arm's `exomem` first, and reaches no real state: every state, home and temp folder
-    is under `scratch`. Outside `EXOMEM_*` variables never pass through; an explicit packet pin applies after the scrub."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("EXOMEM_", "PYTHON"))}
+    is under `scratch`. No `EVERMATTER_*`, `EXOMEM_*` or `KB_MCP_*` variable passes through; an explicit packet pin applies after the scrub."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith((*SETTING_PREFIXES, "PYTHON"))}
     home = scratch / "home"
     home.mkdir(parents=True, exist_ok=True)
     return env | {

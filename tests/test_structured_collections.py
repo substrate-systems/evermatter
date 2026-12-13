@@ -12,8 +12,8 @@ from record_fixtures import (
     copy_x3_fixture,
 )
 
-from exomem import memory_refs, record_formats, records
-from exomem import structured_collections as collections
+from evermatter import memory_refs, record_formats, records
+from evermatter import structured_collections as collections
 
 COLLECTION_ID = "bf7d5ef7-2e68-4b5f-8e4e-f0f58eb9ccaf"
 READER_V2_FIXTURE = Path(__file__).parent / "fixtures/records/reader-v2"
@@ -486,8 +486,8 @@ def test_canonical_manifest_cache_preserves_caller_vocabulary_admission(tmp_path
     from test_collection_store_writer import manifest_text
     from test_vocabulary_registries import _govern, _reset_governance
 
-    from exomem.governance.principal import RequestPrincipal, request_scope
-    from exomem.planning_values import PlanningValues, registry_path
+    from evermatter.governance.principal import RequestPrincipal, request_scope
+    from evermatter.planning_values import PlanningValues, registry_path
 
     root = tmp_path / "vault"
     overlay = registry_path(root)
@@ -575,6 +575,57 @@ def test_acceptance_fixtures_cover_log_item_and_query_only_dataset_storage(tmp_p
         collections.load_manifest(tmp_path / "dataset", dataset / "_collection.md").storage.strategy
         == "dataset"
     )
+
+
+_STAGE_FIELD = (
+    "    stage:\n      type: enum\n      enum: [open, 2]\n      required: true\n"
+    "      description: Where the job stands\n"
+)
+_DETAILS_WITH_A_STAGE = (
+    "    details:\n      type: object\n      properties:\n"
+    "        stage:\n          type: enum\n          enum: [open, 2]\n          required: true\n"
+    "          description: Where the job stands\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("fields", "item", "name"),
+    [
+        (_STAGE_FIELD, {"occurred_on": "2026-07-01", "title": "Service"}, "stage"),
+        (_DETAILS_WITH_A_STAGE, {"occurred_on": "2026-07-01", "title": "Service", "details": {}}, "details.stage"),
+    ],
+    ids=["top-level", "nested"],
+)
+def test_a_missing_required_field_is_refused_with_what_its_declaration_says_it_takes(
+    tmp_path: Path, fields: str, item: dict, name: str
+) -> None:
+    path = _write_manifest(tmp_path, "Knowledge Base/Records/Jobs/_collection.md",
+                           _manifest().replace("    mileage:\n", fields + "    mileage:\n", 1))
+    schema = collections.load_manifest(tmp_path, path).schema
+
+    with pytest.raises(collections.CollectionError) as refused:
+        schema.validate(item)
+
+    assert refused.value.code == "SCHEMA_REQUIRED_FIELD"
+    assert refused.value.reason == (
+        f'required field is missing: {name} (type enum; allowed: "open", 2; description: Where the job stands)'
+    )
+    assert collections.collection_remediation(refused.value) == (
+        f"Ask the person for the value of {name}, then send it. Do not fill in a default or a guess."
+    )
+
+
+def test_a_description_that_would_pass_the_message_cap_stays_in_the_declaration(tmp_path: Path) -> None:
+    """A refusal past the public message cap is cut or refused on the way out; the field and its type still reach it."""
+    long_field = _STAGE_FIELD.replace("Where the job stands", "Where the job stands " + "now " * 150)
+    path = _write_manifest(tmp_path, "Knowledge Base/Records/Jobs/_collection.md",
+                           _manifest().replace("    mileage:\n", long_field + "    mileage:\n", 1))
+    schema = collections.load_manifest(tmp_path, path).schema
+
+    with pytest.raises(collections.CollectionError) as refused:
+        schema.validate({"occurred_on": "2026-07-01", "title": "Service"})
+
+    assert refused.value.reason == 'required field is missing: stage (type enum; allowed: "open", 2)'
 
 
 def test_a_long_list_of_names_is_summarised_whole_names_first() -> None:

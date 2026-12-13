@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import extraction_parts
-from exomem.import_selection import Reason, select
+from evermatter import extraction_parts
+from evermatter.import_selection import Reason, select
 
 not_root = pytest.mark.skipif(
     hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads any file, so none is unreadable")

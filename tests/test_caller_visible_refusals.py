@@ -1,5 +1,5 @@
 """A write refusal that reaches a caller is in the mutation journal once, and only
-a refusal that reaches a caller moves `exomem_mutation_busy_total`.
+a refusal that reaches a caller moves `evermatter_mutation_busy_total`.
 
 Each case holds the vault's mutation boundary from another thread with
 `VaultMutationCoordinator.hold`, as a graph drain or another write would, and
@@ -19,18 +19,18 @@ from types import SimpleNamespace
 import pytest
 from test_upload_endpoint import _client as upload_client
 
-from exomem import metrics, readiness, server_transfer, upload_sessions, writer_lease
-from exomem.cli_ops import OpError
-from exomem.mutation_lock import VaultMutationCoordinator
+from evermatter import metrics, readiness, server_transfer, upload_sessions, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.mutation_lock import VaultMutationCoordinator
 
 
 @pytest.fixture(autouse=True)
 def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "logs"))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", "0.05")
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "0.05")
     # A keyed write waits out a busy boundary before it refuses; keep that wait short.
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.2")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.2")
     metrics.reset()
     yield
     metrics.reset()
@@ -69,7 +69,7 @@ def _busy_total() -> int:
     return sum(
         counter["value"]
         for counter in metrics.snapshot()["counters"]
-        if counter["name"] == "exomem_mutation_busy_total"
+        if counter["name"] == "evermatter_mutation_busy_total"
     )
 
 
@@ -119,7 +119,7 @@ def test_a_write_refused_while_the_corpus_warms_is_journaled(vault, tmp_path) ->
 
 
 def test_an_upload_refused_busy_is_journaled_with_its_boundary_wait(vault, held, tmp_path, monkeypatch) -> None:
-    client = upload_client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = upload_client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
 
     response = client.post(
         "/upload",

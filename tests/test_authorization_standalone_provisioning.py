@@ -13,14 +13,14 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     mutation_lock,
     sidecar_store,
     state_migration,
     state_paths,
     writer_lease,
 )
-from exomem.governance import (
+from evermatter.governance import (
     authorization_custody,
     authorization_session_lifecycle,
     policy,
@@ -64,7 +64,7 @@ def _custody_paths(
         str(external / "authorization-serving-membership.json"),
     )
     monkeypatch.setenv(authorization_custody.REPLICA_ID_ENV, "standalone")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(lease_state))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(lease_state))
     writer_lease.reset_managers_for_tests()
     yield
     writer_lease.reset_managers_for_tests()
@@ -123,7 +123,7 @@ def test_host_control_root_ignores_portable_runtime_path_environment(
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "copied-state"))
     monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "copied-program-data"))
     monkeypatch.setenv("ALLUSERSPROFILE", str(tmp_path / "copied-profile"))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "copied-lease"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "copied-lease"))
 
     assert _PRODUCTION_HOST_CONTROL_ROOT() == before
     assert before.is_absolute()
@@ -1164,7 +1164,7 @@ def test_predrain_writer_state_snapshot_cannot_revive_source_after_transfer(
         source = Path(os.environ[variable])
         monkeypatch.setenv(variable, str(stale_external / source.name))
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR",
         str(stale_writer_state),
     )
     writer_lease.reset_managers_for_tests()

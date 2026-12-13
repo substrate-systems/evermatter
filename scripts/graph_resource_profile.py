@@ -19,7 +19,7 @@ from pathlib import Path
 
 
 def memory() -> dict:
-    from exomem.process_memory import enrich_process_memory
+    from evermatter.process_memory import enrich_process_memory
 
     current = None
     if sys.platform.startswith("linux"):
@@ -62,8 +62,8 @@ def worker(args) -> dict:
     from graph_concurrent_convergence import _converge, _imports, _seed_live_freshness
 
     imports = _imports(args.repo)
-    from exomem import commands, memory_refs, semantic_index, semantic_language_registry
-    from exomem.runtime_resources import bootstrap
+    from evermatter import commands, memory_refs, semantic_index, semantic_language_registry
+    from evermatter.runtime_resources import bootstrap
 
     bootstrap()
     root = args.root / "vault"
@@ -156,7 +156,7 @@ def worker(args) -> dict:
     # graph-dispatch call or a new freshness seed for each write.
     from types import SimpleNamespace
 
-    from exomem.writer_lease import get_manager, mark_active_mutation_committed
+    from evermatter.writer_lease import get_manager, mark_active_mutation_committed
 
     def leaf(vault_root, **_kwargs):
         vault = imports["vault"]
@@ -231,8 +231,8 @@ def main() -> int:
                     "PATH": os.environ.get("PATH", ""),
                     "HOME": str(root / "home"),
                     "XDG_CACHE_HOME": str(root / "cache"),
-                    "EXOMEM_STATE_ROOT": str(root / "state"),
-                    "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
+                    "EVERMATTER_STATE_ROOT": str(root / "state"),
+                    "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
                 }
                 row = {"input_pages": pages, "repeat": repeat + 1}
                 for mode in ("build", "query"):

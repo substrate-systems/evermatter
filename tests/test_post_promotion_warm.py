@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import commands, query_log, readiness, server_runtime
+from evermatter import commands, query_log, readiness, server_runtime
 
 
 @pytest.fixture(autouse=True)
@@ -29,7 +29,7 @@ def _fresh_readiness():
 def test_the_request_path_warms_after_admission_and_the_matrix_after_the_drain(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     vault = tmp_path / "vault"
     vault.mkdir()
     calls: list[str] = []
@@ -82,7 +82,7 @@ def test_the_request_path_warms_after_admission_and_the_matrix_after_the_drain(
 def test_the_internal_activation_writes_no_activation_log(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     turns: list[str] = []
 
     def body(_root, turn, *_args, **kwargs):
@@ -101,7 +101,7 @@ def test_the_internal_activation_writes_no_activation_log(
 def test_a_failed_internal_activation_never_stops_activation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
 
     def body(*_args, **_kwargs):
         raise RuntimeError("cold index")
@@ -113,10 +113,10 @@ def test_a_failed_internal_activation_never_stops_activation(
 def test_the_matrix_warm_is_skipped_without_embeddings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    from exomem import embeddings
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    from evermatter import embeddings
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     touched: list[object] = []
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda root: touched.append(root))
     server_runtime._warm_embedding_matrix(tmp_path)
@@ -127,12 +127,12 @@ def test_the_matrix_warm_is_skipped_without_embeddings(
 def test_the_matrix_warm_runs_only_for_a_resident_corpus(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str, expected: int
 ) -> None:
-    from exomem import embeddings
+    from evermatter import embeddings
 
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", policy)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", policy)
     loads: list[str] = []
 
     class Index:
@@ -157,12 +157,12 @@ def test_the_matrix_warm_publishes_how_it_ended(
 ) -> None:
     """An unattended install waits for this state: joining the load thread ends the wait
     whether the load worked or not, so the index's own failure record decides."""
-    from exomem import embeddings
+    from evermatter import embeddings
 
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "legacy")
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "legacy")
 
     class Index:
         def start_corpus_matrix_load(self):
@@ -184,12 +184,12 @@ def test_the_matrix_warm_publishes_how_it_ended(
 def test_a_passage_warm_that_a_stop_holds_publishes_deferred(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An unattended install waits while the warm is pending. Fails when a warm that a stop held reports finished,
     so the install goes on with a cold passage matrix."""
-    from exomem import embeddings, managed_stop, passage_evidence, semantic_contract
+    from evermatter import embeddings, managed_stop, passage_evidence, semantic_contract
 
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     monkeypatch.setattr(semantic_contract, "borrow_published_corpus", lambda _root: object())
     monkeypatch.setattr(passage_evidence, "declared_sources", lambda _root, _publication: ("source",))
     monkeypatch.setattr(managed_stop, "claim_work", lambda: None)
@@ -216,16 +216,16 @@ def test_a_passage_warm_that_a_stop_holds_publishes_deferred(tmp_path: Path, mon
 def test_a_matrix_warm_that_has_nothing_to_load_publishes_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str
 ) -> None:
-    from exomem import embeddings, passage_evidence, semantic_contract
+    from evermatter import embeddings, passage_evidence, semantic_contract
 
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     if cause == "warmup-disabled":
-        monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
     if cause == "embeddings-disabled":
-        monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(semantic_contract, "borrow_published_corpus", lambda _root: object())
     monkeypatch.setattr(passage_evidence, "declared_sources", lambda _root, _publication: ())
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: pytest.fail("nothing to load"))
@@ -240,10 +240,10 @@ def test_the_matrix_warm_creates_no_sidecar_on_a_vault_without_one(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An empty sidecar would switch reconcile to unit vectors before any exist."""
-    from exomem import embeddings
+    from evermatter import embeddings
 
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     sidecar = embeddings.get_embedding_index(vault).path
     assert not sidecar.exists()
 
@@ -255,10 +255,10 @@ def test_the_matrix_warm_creates_no_sidecar_on_a_vault_without_one(
 def test_explicitly_disabled_warmup_does_not_build_request_or_matrix_caches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import cloud_cell, embeddings
+    from evermatter import cloud_cell, embeddings
 
-    monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(cloud_cell, "resource_policy", lambda: "legacy")
     touched: list[str] = []
     monkeypatch.setattr(

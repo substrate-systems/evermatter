@@ -24,7 +24,7 @@ from typing import Any
 
 from synth_vault import gen_dense_vault
 
-from exomem import (
+from evermatter import (
     epistemic_graph,
     find_corpus,
     memory_refs,
@@ -32,7 +32,7 @@ from exomem import (
     semantic_writes,
     writer_lease,
 )
-from exomem.writer_lease import LeaseConfig, LeaseManager
+from evermatter.writer_lease import LeaseConfig, LeaseManager
 
 
 def _p90(values: list[float]) -> float:
@@ -196,8 +196,8 @@ def main() -> None:
     if (not args.profile and args.samples < 3) or any(size < 2 for size in args.pages):
         raise SystemExit("samples must be at least 3 and pages at least 2")
     isolated_keys = (
-        "XDG_STATE_HOME", "XDG_CONFIG_HOME", "EXOMEM_STATE_ROOT",
-        "EXOMEM_WRITER_LEASE_STATE_DIR",
+        "XDG_STATE_HOME", "XDG_CONFIG_HOME", "EVERMATTER_STATE_ROOT",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR",
     )
     previous = {key: os.environ.get(key) for key in isolated_keys}
     with tempfile.TemporaryDirectory(prefix="exomem-vocabulary-measure-state-") as state:

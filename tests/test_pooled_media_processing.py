@@ -11,8 +11,8 @@ import pytest
 from test_media_store import selected_store as selected_store
 from test_shared_originals import _pooled_capture
 
-from exomem import media_jobs, media_processing, media_worker, original_pool
-from exomem.vault import parse_frontmatter
+from evermatter import media_jobs, media_processing, media_worker, original_pool
+from evermatter.vault import parse_frontmatter
 
 
 def _drain(vault: Path) -> list[str]:
@@ -98,10 +98,10 @@ def test_a_routine_reconcile_keeps_the_rows_and_frames_of_a_pooled_video(vault, 
     """A pooled video has no file at its path, so its CLIP rows and scene frames must not read as orphaned."""
     from test_media_deletion_propagation import _FakeImg, _scene, _unit
 
-    from exomem import embeddings, scene_frames
-    from exomem import reconcile as reconcile_module
+    from evermatter import embeddings, scene_frames
+    from evermatter import reconcile as reconcile_module
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     added = _pooled_capture(vault, tmp_path, monkeypatch, "demo.mp4", b"\x00video")
     video = vault / added.artifact_path
     assert not video.exists()
@@ -132,7 +132,7 @@ def test_the_offload_scan_of_a_pooled_archive_reads_only_the_filings_that_still_
         vault, tmp_path, monkeypatch, selected_store):
     """Each sweep's offload scan read every companion; with 100,000 filings one scan outran the sweep interval.
     A current projection names the filings that hold no recovery reference, and the scan reads only those."""
-    from exomem import media_bindings, media_store, reserved_paths
+    from evermatter import media_bindings, media_store, reserved_paths
 
     offloaded = _pooled_capture(vault, tmp_path, monkeypatch, "minutes.txt", b"the minutes of the quarterly meeting")
     assert media_store.offload(vault, vault / offloaded.artifact_path) is not None
@@ -157,7 +157,7 @@ def test_the_first_offload_scan_of_a_pooled_archive_builds_the_binding_projectio
         vault, tmp_path, monkeypatch, selected_store):
     """Only a drain built the projection, so outside one every offload scan read every companion. The first scan runs
     the census; a later scan reads no companion of an offloaded filing."""
-    from exomem import media_store, reserved_paths
+    from evermatter import media_store, reserved_paths
 
     offloaded = _pooled_capture(vault, tmp_path, monkeypatch, "minutes.txt", b"the minutes of the quarterly meeting")
     assert media_store.offload(vault, vault / offloaded.artifact_path) is not None
@@ -177,7 +177,7 @@ def test_the_offload_scan_after_a_census_that_an_outside_edit_raced_builds_the_b
     """An outside edit during the background census made it publish nothing, and every later offload scan read every
     companion until another edit came. The next scan runs the census again; a later scan reads no companion of an
     offloaded filing."""
-    from exomem import media_bindings, media_store, reserved_paths
+    from evermatter import media_bindings, media_store, reserved_paths
 
     offloaded = _pooled_capture(vault, tmp_path, monkeypatch, "minutes.txt", b"the minutes of the quarterly meeting")
     assert media_store.offload(vault, vault / offloaded.artifact_path) is not None
@@ -221,7 +221,7 @@ def test_backfill_extracts_and_indexes_a_pooled_image_from_its_pool_object(vault
     """The bulk pass must give the engines the pooled bytes under the logical name, and index the logical path."""
     import numpy as np
 
-    from exomem import backfill, embeddings, extract
+    from evermatter import backfill, embeddings, extract
 
     data = b"\xff\xd8\xffPOOLED"
     added = _pooled_capture(vault, tmp_path, monkeypatch, "legacy.jpg", data)
@@ -238,7 +238,7 @@ def test_backfill_extracts_and_indexes_a_pooled_image_from_its_pool_object(vault
 
     monkeypatch.setattr(extract, "extract_text", fake_extract)
     monkeypatch.setattr(embeddings, "embed_image", fake_embed)
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
 
     stats = backfill.backfill_media(vault, log_fn=lambda *a, **k: None)
 
@@ -251,10 +251,10 @@ def test_backfill_extracts_and_indexes_a_pooled_image_from_its_pool_object(vault
 
 def test_reconcile_rebuilds_a_missing_part_from_a_pooled_original(vault, tmp_path, monkeypatch):
     """A part lost from a long extraction is rebuilt from the original, which here is a pool object."""
-    from exomem import extraction_parts, preserve
-    from exomem import reconcile as reconcile_module
+    from evermatter import extraction_parts, preserve
+    from evermatter import reconcile as reconcile_module
 
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
     monkeypatch.setattr(preserve, "_MAX_EXTRACT_BYTES", 4000)
     text = "\n\n".join(f"paragraph {number} " + "alpha beta gamma " * 20 for number in range(60)).strip()
     added = _pooled_capture(vault, tmp_path, monkeypatch, "notes.txt", text.encode("utf-8"))

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     currency_boundary,
     date_precision,
     epistemic_graph,
@@ -19,7 +19,7 @@ from exomem import (
     referent_runtime,
     semantic_units,
 )
-from exomem import find as find_module
+from evermatter import find as find_module
 
 KB = "Knowledge Base"
 ADA = f"{KB}/Entities/People/Ada.md"

@@ -1,4 +1,5 @@
-# Install exomem as a Windows service via NSSM.
+# Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the service parameters it writes are a unit; the D5 removal review flips it.
+# Install Evermatter as a Windows service via NSSM.
 #
 # Prereqs:
 #   - NSSM installed (https://nssm.cc/download) and on PATH, OR pass -NssmPath.
@@ -16,12 +17,12 @@
 #   pwsh -File scripts/install-service.ps1 -Release -Profile media
 #
 # Uninstall:
-#   nssm stop exomem
-#   nssm remove exomem confirm
+#   nssm stop <service-name>
+#   nssm remove <service-name> confirm
 
 param(
     [string]$NssmPath = "nssm",
-    [string]$ServiceName = "exomem",
+    [string]$ServiceName = "",
     [string]$BindHost = "127.0.0.1",
     [int]$Port = 8765,
     [ValidateSet("lean", "hybrid", "standard", "media")]
@@ -31,10 +32,20 @@ param(
     [string]$PackageVersion = "",
     [ValidateSet("auto", "always", "never")]
     [string]$CudaTorch = "auto",
-    [switch]$ResumeStoppedTransition
+    [switch]$ResumeStoppedTransition,
+    [switch]$MoveToNewNames,
+    [switch]$UndoMoveToNewNames
 )
 
 $ErrorActionPreference = "Stop"
+
+. "$PSScriptRoot\_service-common.ps1"
+if ($MoveToNewNames -and $UndoMoveToNewNames) { throw "-MoveToNewNames and -UndoMoveToNewNames are mutually exclusive." }
+$moveRequested = $MoveToNewNames -or $UndoMoveToNewNames
+if ($moveRequested -and @($PSBoundParameters.Keys | Where-Object { $_ -notin @("NssmPath", "MoveToNewNames", "UndoMoveToNewNames") }).Count -gt 0) {
+    throw "The install-name move switches cannot be combined with install options."
+}
+if (-not $ServiceName) { $ServiceName = Get-EvermatterInstallServiceName }
 
 # Service install/config needs a full admin token. With UAC enabled, a normal admin
 # shell gets a *filtered* token and the nssm/sc calls fail ("Administrator access is
@@ -60,11 +71,18 @@ if (-not $isAdmin) {
     if ($ServiceRoot) { $relaunchArgs += @("-ServiceRoot", "`"$ServiceRoot`"") }
     if ($PackageVersion) { $relaunchArgs += @("-PackageVersion", "`"$PackageVersion`"") }
     if ($ResumeStoppedTransition) { $relaunchArgs += "-ResumeStoppedTransition" }
+    if ($moveRequested) {
+        $moveSwitch = if ($UndoMoveToNewNames) { "-UndoMoveToNewNames" } else { "-MoveToNewNames" }
+        $relaunchArgs = @("-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-NssmPath", "`"$NssmPath`"", $moveSwitch)
+    }
     Start-Process -FilePath $hostExe -Verb RunAs -ArgumentList $relaunchArgs
     exit
 }
 
-. "$PSScriptRoot\_service-common.ps1"
+if ($moveRequested) {
+    $moveResult = Invoke-EvermatterInstallNameMove -NssmPath $NssmPath -Undo:$UndoMoveToNewNames
+    exit $moveResult
+}
 
 $script:StateRootTransitionBegan = $false
 $workerBefore = 0
@@ -86,11 +104,11 @@ function Wait-ServiceState {
 
 function Stop-FailedStateRootTransition {
     if (-not $script:StateRootTransitionBegan) { return }
-    $observedWorker = Get-ExomemServiceWorkerPid -ServiceName $ServiceName
+    $observedWorker = Get-EvermatterServiceWorkerPid -ServiceName $ServiceName
     if ($observedWorker -and $observedWorker -ne $workerBefore) { $workerAfter = $observedWorker }
     if ($existingTransition -and $transitionIdentity) {
         try {
-            Publish-ExomemFailedTransitionReceipt `
+            Publish-EvermatterFailedTransitionReceipt `
                 @transitionIdentity `
                 -ObservedWorkerPid $workerAfter | Out-Null
         } catch {
@@ -103,13 +121,13 @@ function Stop-FailedStateRootTransition {
             Wait-ServiceState -Name $ServiceName -Target 'Stopped' -TimeoutSec 30
         }
         if ($existingTransition) {
-            $transitionReceipt = Read-ExomemTransitionReceipt @transitionIdentity
-            Assert-ExomemStoppedResumeAuthority -ServiceName $ServiceName -Receipt $transitionReceipt
+            $transitionReceipt = Read-EvermatterTransitionReceipt @transitionIdentity
+            Assert-EvermatterStoppedResumeAuthority -ServiceName $ServiceName -Receipt $transitionReceipt
         } else {
             if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
-                Assert-ExomemServiceStopped -ServiceName $ServiceName -CapturedPids @($workerAfter) -Ports @($Port)
+                Assert-EvermatterServiceStopped -ServiceName $ServiceName -CapturedPids @($workerAfter) -Ports @($Port)
             } else {
-                Assert-ExomemConfiguredPortUnbound -ServiceName $ServiceName -Port $Port
+                Assert-EvermatterConfiguredPortUnbound -ServiceName $ServiceName -Port $Port
             }
         }
         Write-Host "State-root transition failed; service remains stopped." -ForegroundColor Yellow
@@ -134,7 +152,7 @@ if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir | Out
 
 function Get-DotenvValue {
     param([string]$Name)
-    return Get-ExomemDotenvValue -RepoRoot $repoRoot -Name $Name
+    return Get-EvermatterDotenvValue -RepoRoot $repoRoot -Name $Name
 }
 
 function Read-DotenvMap {
@@ -176,10 +194,10 @@ function Set-NssmEnvironment {
     foreach ($entry in $Map.GetEnumerator()) {
         # A setting is one entry whatever its name: an entry that an earlier install stored under
         # another spelling is replaced, or the service would hold two names for one setting.
-        $prefix = $script:ExomemSettingPrefixes | Where-Object { ([string]$entry.Key).StartsWith($_, [System.StringComparison]::Ordinal) } | Select-Object -First 1
+        $prefix = $script:EvermatterSettingPrefixes | Where-Object { ([string]$entry.Key).StartsWith($_, [System.StringComparison]::Ordinal) } | Select-Object -First 1
         if ($prefix) {
             $suffix = ([string]$entry.Key).Substring($prefix.Length)
-            foreach ($other in $script:ExomemSettingPrefixes) { $merged.Remove("$other$suffix") }
+            foreach ($other in $script:EvermatterSettingPrefixes) { $merged.Remove("$other$suffix") }
         }
         $merged[$entry.Key] = [string]$entry.Value
     }
@@ -228,7 +246,7 @@ function Install-ReleaseVenv {
     # whatever the original -ServiceRoot said -- 'exomem-service-ha' on this box,
     # not the 'exomem-service-release' default. Guessing wrong silently provisions
     # a second venv and leaves the service running the old one.
-    $existingRoot = Get-ExomemServiceRoot -PythonPath (Get-ExomemServicePython -ServiceName $ServiceName)
+    $existingRoot = Get-EvermatterServiceRoot -PythonPath (Get-EvermatterServicePython -ServiceName $ServiceName)
     $root = if ($ServiceRoot) {
         $ServiceRoot
     } elseif ($existingRoot) {
@@ -245,7 +263,7 @@ function Install-ReleaseVenv {
         if ($code -ne 0) { throw "uv venv failed" }
     }
 
-    Install-ExomemPackage -Python $venvPython -Profile $Profile -PackageVersion $PackageVersion
+    Install-EvermatterPackage -Python $venvPython -Profile $Profile -PackageVersion $PackageVersion
     Repair-TorchCuda -Python $venvPython -Profile $Profile -CudaTorch $CudaTorch
     return $venvPython
 }
@@ -255,23 +273,23 @@ function Install-ReleaseVenv {
 # worker before stopping; SCM state alone cannot reveal an orphan after NSSM's
 # parent pid has disappeared.
 $existingService = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-$vault = Get-DotenvValue "EXOMEM_VAULT_PATH"
+$vault = Get-DotenvValue "EVERMATTER_VAULT_PATH"
 if (-not $vault) {
     throw "EVERMATTER_VAULT_PATH is required in .env for explicit offline state migration."
 }
 $bindingPath = Join-Path $repoRoot ".env"
-$pinnedStateRoot = Resolve-ExomemDotenvStateRootBinding -AppDirectory $repoRoot
-Assert-ExomemHostedStateRootUnambiguous -AppDirectory $repoRoot
+$pinnedStateRoot = Resolve-EvermatterDotenvStateRootBinding -AppDirectory $repoRoot
+Assert-EvermatterHostedStateRootUnambiguous -AppDirectory $repoRoot
 if ($existingService) {
-    $existingAppDirectory = Get-ExomemServiceAppDirectory -ServiceName $ServiceName
+    $existingAppDirectory = Get-EvermatterServiceAppDirectory -ServiceName $ServiceName
     if (-not $existingAppDirectory -or [System.IO.Path]::GetFullPath($existingAppDirectory) -ne [System.IO.Path]::GetFullPath($repoRoot)) {
         throw "Existing service '$ServiceName' uses a different AppDirectory; its sticky state binding cannot be re-authored by this installer."
     }
-    $receiptPython = Get-ExomemServicePython -ServiceName $ServiceName
+    $receiptPython = Get-EvermatterServicePython -ServiceName $ServiceName
     if (-not $receiptPython) {
         throw "Could not resolve the existing service interpreter for its durable transition receipt."
     }
-    $oldEndpoint = Get-ExomemServiceEndpoint -ServiceName $ServiceName
+    $oldEndpoint = Get-EvermatterServiceEndpoint -ServiceName $ServiceName
     $transitionIdentity = @{
         PythonPath = $receiptPython
         ServiceName = $ServiceName
@@ -282,12 +300,12 @@ if ($existingService) {
     }
     $existingTransition = $true
     if ($existingService.Status -eq 'Running') {
-        $workerBefore = Get-ExomemServiceWorkerPid -ServiceName $ServiceName
+        $workerBefore = Get-EvermatterServiceWorkerPid -ServiceName $ServiceName
         if (-not $workerBefore) {
             throw "Could not capture the running service worker pid; refusing an unprovable offline migration window."
         }
-        $listenerPidsBefore = @(Get-ExomemConfiguredListenerPids -ServiceName $ServiceName)
-        $transitionReceipt = New-ExomemTransitionReceipt @transitionIdentity `
+        $listenerPidsBefore = @(Get-EvermatterConfiguredListenerPids -ServiceName $ServiceName)
+        $transitionReceipt = New-EvermatterTransitionReceipt @transitionIdentity `
             -Port ([int]$oldEndpoint.Port) `
             -WorkerPid $workerBefore `
             -ListenerPids $listenerPidsBefore
@@ -295,45 +313,39 @@ if ($existingService) {
         Write-Host "Stopping '$ServiceName' before replacing its interpreter..."
         & $NssmPath stop $ServiceName | Out-Null
         Wait-ServiceState -Name $ServiceName -Target 'Stopped'
-        Assert-ExomemServiceStopped `
+        Assert-EvermatterServiceStopped `
             -ServiceName $ServiceName `
             -CapturedPids $transitionReceipt.proof_pids `
             -Ports @($transitionReceipt.port, $transitionReceipt.target_port)
     } elseif ($ResumeStoppedTransition -and $existingService.Status -eq 'Stopped') {
-        $transitionReceipt = Read-ExomemTransitionReceipt @transitionIdentity
-        Assert-ExomemStoppedResumeAuthority -ServiceName $ServiceName -Receipt $transitionReceipt
+        $transitionReceipt = Read-EvermatterTransitionReceipt @transitionIdentity
+        Assert-EvermatterStoppedResumeAuthority -ServiceName $ServiceName -Receipt $transitionReceipt
         $workerBefore = [int]$transitionReceipt.worker_pid
         $script:StateRootTransitionBegan = $true
     } else {
         throw "Existing service '$ServiceName' must be running for first entry; use -ResumeStoppedTransition only to continue a previously failed, proven-stopped transition."
     }
-    Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "stopped"
+    Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "stopped"
 } else {
-    Assert-ExomemConfiguredPortUnbound -ServiceName $ServiceName -Port $Port
+    Assert-EvermatterConfiguredPortUnbound -ServiceName $ServiceName -Port $Port
     $script:StateRootTransitionBegan = $true
 }
 
 $receiptStateRoot = if ($transitionReceipt) { [string]$transitionReceipt.state_root } else { $pinnedStateRoot }
-$pinnedStateRoot = Ensure-ExomemDotenvStateRootBinding `
+$pinnedStateRoot = Ensure-EvermatterDotenvStateRootBinding `
     -AppDirectory $repoRoot `
     -ExpectedStateRoot $receiptStateRoot
-Set-ExomemProcessSetting -Name "EXOMEM_STATE_ROOT" -Value $pinnedStateRoot
+Set-EvermatterProcessSetting -Name "EVERMATTER_STATE_ROOT" -Value $pinnedStateRoot
 if ($existingTransition) {
-    Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "bound"
+    Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "bound"
 }
 
 if ($Release) {
     $python = Install-ReleaseVenv
     # Wheel-backed service venv: `resolve_log_dir()` resolves an unset
-    # EVERMATTER_LOG_DIR to %ProgramData%\exomem\logs there (not a checkout).
-    # The last tier is spelled as a concatenation, exactly as the Python side
-    # (`_user_log_dir()`, `mode.config_path()`) spells its own `"C:" + r"\ProgramData"`:
-    # the literal must stay byte-identical to Python's, so `$env:SystemDrive` is
-    # deliberately NOT used -- it resolves to a non-C: volume on a box where Windows
-    # was installed elsewhere, which would silently pin a directory the service's own
-    # `resolve_log_dir()` would never pick.
-    $logDirBase = if ($env:ProgramData) { $env:ProgramData } elseif ($env:ALLUSERSPROFILE) { $env:ALLUSERSPROFILE } else { "C:" + "\ProgramData" }
-    $pinnedLogDir = Join-Path $logDirBase "exomem\logs"
+    # EVERMATTER_LOG_DIR to the decided machine-wide logs folder there (not a checkout).
+    # `Get-EvermatterMachineDir` owns the same machine-wide decision and fallback root as the Python readers.
+    $pinnedLogDir = Join-Path (Get-EvermatterMachineDir) "logs"
 } else {
     $python = Join-Path $repoRoot ".venv\Scripts\python.exe"
     if (-not (Test-Path $python)) {
@@ -346,23 +358,22 @@ if ($Release) {
     $pinnedLogDir = $logDir
 }
 
-$installedVersion = Get-ExomemInstalledVersion -PythonPath $python
+$installedVersion = Get-EvermatterInstalledVersion -PythonPath $python
 if (-not $installedVersion) {
     throw "The target interpreter has no installed evermatter or exomem distribution after installation."
 }
 if ($existingTransition) {
-    Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "installed"
+    Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "installed"
 }
 
 # Pin EVERMATTER_LOG_DIR explicitly rather than let the running service
 # independently re-derive its own fallback. `$pinnedLogDir` is computed per
 # install mode above to be the SAME value `resolve_log_dir()` (issue #552)
 # already resolves an unset EVERMATTER_LOG_DIR to for the interpreter this
-# install will actually run -- %ProgramData%\exomem\logs for the wheel-backed
-# -Release venv, <repo>\logs for a repo-mode editable checkout -- so the pin
-# changes behavior in NEITHER mode today. What it buys is that the service
+# install will actually run -- the decided machine-wide logs folder for the
+# wheel-backed -Release venv, <repo>\logs for a repo-mode editable checkout. What it buys is that the service
 # (via AppEnvironmentExtra below) and any operator-run CLI on this box
-# (`exomem doctor`, `exomem trace`) PROVABLY agree, rather than merely
+# (`evermatter doctor`, `evermatter trace`) PROVABLY agree, rather than merely
 # happening to because both sides independently compute the identical
 # formula. It also survives a future change to that fallback without silently
 # moving where a running service's logs land underneath an operator who never
@@ -370,15 +381,15 @@ if ($existingTransition) {
 # only pins when unset there.
 $serviceEnv = Read-DotenvMap
 # The .env may name the log directory under any of its names; pin only when it names none.
-if ($null -eq (Get-ExomemMapSetting -Map $serviceEnv -Name "EXOMEM_LOG_DIR" -Source ".env")) {
+if ($null -eq (Get-EvermatterMapSetting -Map $serviceEnv -Name "EVERMATTER_LOG_DIR" -Source ".env")) {
     $serviceEnv["EVERMATTER_LOG_DIR"] = $pinnedLogDir
 }
-$appLogDir = Get-ExomemMapSetting -Map $serviceEnv -Name "EXOMEM_LOG_DIR" -Source ".env"
-Set-ExomemProcessEnvFromMap -Map $serviceEnv -Source ".env"
+$appLogDir = Get-EvermatterMapSetting -Map $serviceEnv -Name "EVERMATTER_LOG_DIR" -Source ".env"
+Set-EvermatterProcessEnvFromMap -Map $serviceEnv -Source ".env"
 
 $script:StateRootTransitionBegan = $true
 Write-Host "Migrating machine-local state under the proven offline window..."
-$migration = Invoke-ExomemNative -CommandArgs @(
+$migration = Invoke-EvermatterNative -CommandArgs @(
     $python, "-m", "exomem", "maintain", "--vault", $vault,
     "--migrate-state", "--offline", "--json"
 )
@@ -386,7 +397,7 @@ if ($migration.ExitCode -ne 0) {
     throw "Offline state migration failed; '$ServiceName' remains stopped."
 }
 if ($existingTransition) {
-    Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "migrated"
+    Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "migrated"
 }
 
 $doctorArgs = @("-m", "exomem", "doctor", "--profile", $Profile, "--vault", $vault)
@@ -426,33 +437,33 @@ if ($existingService) {
 & $NssmPath set $ServiceName AppRestartDelay 5000
 & $NssmPath set $ServiceName AppThrottle 10000
 & $NssmPath set $ServiceName Description "Evermatter MCP server"
-Set-NssmEnvironment -Map (ConvertTo-ExomemPublishedSettings -Map $serviceEnv -Source ".env")
+Set-NssmEnvironment -Map (ConvertTo-EvermatterPublishedSettings -Map $serviceEnv -Source ".env")
 
 if ($existingTransition) {
-    Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "doctor-passed"
-    Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "starting"
+    Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "doctor-passed"
+    Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "starting"
 }
 
 & $NssmPath start $ServiceName
 Wait-ServiceState -Name $ServiceName -Target 'Running'
-$workerAfter = Get-ExomemServiceWorkerPid -ServiceName $ServiceName
+$workerAfter = Get-EvermatterServiceWorkerPid -ServiceName $ServiceName
 if ($existingTransition) {
-    Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "starting" -ObservedPids @($workerAfter)
+    Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "starting" -ObservedPids @($workerAfter)
 }
 if ($workerBefore) {
-    Assert-ExomemServiceRestarted -Before $workerBefore -After $workerAfter -ServiceName $ServiceName
+    Assert-EvermatterServiceRestarted -Before $workerBefore -After $workerAfter -ServiceName $ServiceName
 } elseif (-not $workerAfter) {
     throw "The new service has no observable worker process after start."
 }
-Assert-ExomemListenerOwnedByWorker -ServiceName $ServiceName -WorkerPid $workerAfter
+Assert-EvermatterListenerOwnedByWorker -ServiceName $ServiceName -WorkerPid $workerAfter
 $verifyHost = if ($BindHost -in @("0.0.0.0", "::", "[::]")) { "127.0.0.1" } else { $BindHost }
 $healthUrl = "http://${verifyHost}:${Port}/health"
-$health = Wait-ExomemHealthVersion `
+$health = Wait-EvermatterHealthVersion `
     -HealthUrl $healthUrl `
     -ExpectedVersion $installedVersion `
     -TimeoutSec 90
 if ($existingTransition) {
-    Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "started"
+    Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "started"
 }
 
 try {
@@ -461,8 +472,8 @@ try {
     throw "Service endpoint verification failed: $_"
 }
 if ($existingTransition) {
-    Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "accepted"
-    Remove-ExomemTransitionReceipt @transitionIdentity
+    Set-EvermatterTransitionReceiptPhase @transitionIdentity -Phase "accepted"
+    Remove-EvermatterTransitionReceipt @transitionIdentity
 }
 $script:StateRootTransitionBegan = $false
 

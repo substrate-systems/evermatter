@@ -419,12 +419,44 @@ No age or time cutoff SHALL decide destruction.
 
 ### Requirement: Owners retrieve originals only with their own authority
 
-The gateway SHALL serve a download route for originals that works only with the owner's signed-in session. The route SHALL forward to the cell, which SHALL hydrate an evicted original if needed and stream it with byte-range support. The cell SHALL stream the original from its copy on the volume and SHALL NOT write another full copy for the download. When that copy matches its recorded cache identity, the cell SHALL NOT hash it again. Otherwise the cell SHALL hash it before the first byte. The cell SHALL stop the response when the file changes before the last byte. A tool result MAY carry this route's link, because the link grants nothing without the session. A tool result SHALL NOT carry a bearer link, a presigned URL or ciphertext metadata. `exomem cloud download` SHALL fetch an original over OAuth, stream it to a temporary file, verify size and SHA-256 against the record, and rename it into place only after both match; any failure SHALL delete the partial file.
+The web app SHALL require the owner's signed-in session for `GET /api/evermatter/cloud/download`. For a signed-in owner, the route SHALL redirect to the gateway's `/download` with a short-lived ticket bound as design D8 states. The gateway's `/download` SHALL accept either the owner's OAuth access token or a valid ticket for the exact path, and SHALL forward an accepted request to the cell. The cell SHALL hydrate an evicted original if needed and stream it with byte-range support. The cell SHALL stream the original from its copy on the volume and SHALL NOT write another full copy for the download. When that copy matches its recorded cache identity, the cell SHALL NOT hash it again. Otherwise the cell SHALL hash it before the first byte. The cell SHALL stop the response when the file changes before the last byte. A tool result MAY carry the web app's link because the link itself requires the owner's signed-in session. A tool result SHALL NOT carry the redirected gateway address, another bearer link, a presigned URL or ciphertext metadata. `evermatter cloud download` SHALL fetch an original over OAuth, stream it to a temporary file, verify size and SHA-256 against the record, and rename it into place only after both match; any failure SHALL delete the partial file.
+
+When the gateway declares a valid `https` app origin in its trusted header and the cell's upload bridge is on, `download_files` SHALL include both `link` and `next_step`. It SHALL omit `link` when the header is absent, when the declared origin is not a valid `https` origin, or when the upload bridge is off. The outcome SHALL lead with the link for a conversation or unknown client and with the command for a coding client.
 
 #### Scenario: A link is opened without a session
 
-- **WHEN** someone without the owner's signed-in session opens a download link
-- **THEN** the gateway refuses it and the cell is not contacted
+- **WHEN** someone without the owner's signed-in session opens the web app's download link
+- **THEN** the web app sends them to sign-in, mints no ticket, and contacts neither the gateway nor the cell
+
+#### Scenario: A reply carries the signed-in link
+
+- **WHEN** the gateway sends a valid `https` app origin and the cell's upload bridge is on
+- **THEN** `download_files` carries both `link` and `next_step`
+
+#### Scenario: A reply without the app-origin header carries no link
+
+- **WHEN** the gateway sends no app-origin header
+- **THEN** `download_files` carries `next_step` and no `link`
+
+#### Scenario: A reply with an invalid app origin carries no link
+
+- **WHEN** the gateway sends an app origin that is not a valid `https` origin
+- **THEN** `download_files` carries `next_step` and no `link`
+
+#### Scenario: A reply with the upload bridge off carries no link
+
+- **WHEN** the cell's upload bridge is off
+- **THEN** `download_files` carries `next_step` and no `link`
+
+#### Scenario: A conversation client receives the link first
+
+- **WHEN** `download_files` answers a conversation or unknown client on a cell where the link applies
+- **THEN** its outcome leads with the link
+
+#### Scenario: A coding client receives the command first
+
+- **WHEN** `download_files` answers a coding client on a cell where the link applies
+- **THEN** its outcome leads with the command
 
 #### Scenario: A browser seeks in a recording
 
@@ -443,7 +475,7 @@ The gateway SHALL serve a download route for originals that works only with the 
 
 #### Scenario: A local agent downloads an original
 
-- **WHEN** an agent runs `exomem cloud download` for an original
+- **WHEN** an agent runs `evermatter cloud download` for an original
 - **THEN** the file appears only after its size and SHA-256 match the record
 
 ### Requirement: The media allowance is checked before bytes arrive

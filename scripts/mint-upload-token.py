@@ -15,11 +15,11 @@ import argparse
 import datetime as dt
 from pathlib import Path
 
-from exomem import env_compat, upload_tokens
-from exomem.remote_setup_wizard import parse_env
+from evermatter import env_compat, upload_tokens
+from evermatter.remote_setup_wizard import parse_env
 
 ENV = Path(__file__).resolve().parents[1] / ".env"
-KEY = "EXOMEM_UPLOAD_TOKEN"  # the internal name; the .env may set it under any of its names
+KEY = "EVERMATTER_UPLOAD_TOKEN"  # the internal name; the .env may set it under any of its names
 
 
 def _secret() -> str:

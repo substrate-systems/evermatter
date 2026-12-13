@@ -52,6 +52,23 @@ def test_the_image_script_refuses_a_file_without_the_assignment_instead_of_build
         bump_parser_version.bumped("OTHER = 1\n", 1)
 
 
+@pytest.mark.parametrize("layout", ["renamed", "before-the-rename"])
+def test_the_image_script_bumps_the_package_directory_of_either_layout(tmp_path, layout):
+    # A renamed image keeps only the alias in `exomem/`, so the old name alone would write into a missing file.
+    site = tmp_path / "site"
+    package = "evermatter" if layout == "renamed" else "exomem"
+    (site / package).mkdir(parents=True)
+    (site / package / "__init__.py").write_text("")
+    (site / package / "semantic_index.py").write_text("PARSER_VERSION = 4\n")
+    if layout == "renamed":
+        (site / "exomem").mkdir()
+        (site / "exomem" / "__init__.py").write_text("")
+
+    subprocess.run([sys.executable, "-S", bump_parser_version.__file__, "3"], env={"PYTHONPATH": str(site)}, check=True)
+
+    assert (site / package / "semantic_index.py").read_text() == "PARSER_VERSION = 7\n"
+
+
 def test_a_build_pod_bound_to_a_node_counts_as_running_and_an_unbound_one_as_waiting():
     # Scenario 3 relies on cellctl treating the unbound build as waiting, which does not defer the attempt.
     running = cp.build_view([_job(), _pod(node="node-1", phase="Pending")])

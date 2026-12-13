@@ -28,8 +28,8 @@ from typing import Any
 
 import pytest
 
-from exomem import find as find_module
-from exomem import (
+from evermatter import find as find_module
+from evermatter import (
     commands,
     embedding_index,
     freshness,

@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from exomem import call_spans, freshness, lexstore, recall_policy
-from exomem import find as find_module
-from exomem.vault import title_key, walk_vault_md
+from evermatter import call_spans, freshness, lexstore, recall_policy
+from evermatter import find as find_module
+from evermatter.vault import title_key, walk_vault_md
 
 
 @pytest.fixture(autouse=True)
 def _fresh_process_state(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_DISABLE_RESOLVER_WARM", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RESOLVER_WARM", "1")
     freshness.clear()
     lexstore.reset_memo()
     lexstore.clear_stores()
@@ -259,7 +259,7 @@ def test_checkpointless_borrows_reuse_one_topology_hash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Repeated restricted reads must not serialize the whole unchanged resolver again."""
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     root = tmp_path / "vault"
     _write(root, "Knowledge Base/Notes/Visible.md", "# Visible\n")
@@ -286,7 +286,7 @@ def test_checkpointless_borrows_reuse_one_topology_hash(
 
 def test_a_patched_resolver_cannot_reuse_its_previous_topology_digest(tmp_path: Path) -> None:
     """A title edit patches the same resident object but must change its digest publication."""
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     root = tmp_path / "vault"
     rel = "Knowledge Base/Notes/Visible.md"
@@ -312,7 +312,7 @@ def test_a_patched_resolver_cannot_reuse_its_previous_topology_digest(tmp_path: 
 
 def test_rebuilding_with_the_same_disk_key_rechecks_the_new_maps(tmp_path: Path) -> None:
     """A sampled disk key may name two builds; it cannot identify their actual maps."""
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     root = tmp_path / "vault"
     rel = "Knowledge Base/Notes/Visible.md"
@@ -337,8 +337,8 @@ def test_an_old_hash_finishing_last_cannot_mask_the_new_topology(
     """A delayed old reader may overwrite the memo but cannot authorize a newer topology."""
     import threading
 
-    from exomem import epistemic_graph
-    from exomem.vault import WikilinkResolver
+    from evermatter import epistemic_graph
+    from evermatter.vault import WikilinkResolver
 
     root = tmp_path / "vault"
     before = WikilinkResolver.from_entries(root, [("note.md", "Before")])

@@ -22,7 +22,7 @@ import dreamer_fixture as fx
 import pytest
 from test_governance_egress import SCOPE_ID, _external, write_rule
 
-from exomem import (
+from evermatter import (
     capture_sweep,
     commands,
     dreamer,
@@ -34,8 +34,8 @@ from exomem import (
     upkeep,
     working_set,
 )
-from exomem.governance import egress, membership, policy
-from exomem.governance.principal import request_scope
+from evermatter.governance import egress, membership, policy
+from evermatter.governance.principal import request_scope
 
 LATER = time.time() + 3 * 3600
 MINUTE = 60.0
@@ -490,7 +490,7 @@ def test_a_paused_worker_still_records_what_it_delivered(
     """Paused never ticks, but it still delivers: the ledger is written by the
     loop whether or not a tick runs, and when the worker stops."""
     vault = _ready(tmp_path)
-    monkeypatch.setenv("EXOMEM_DREAMER", "paused")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "paused")
     item = _items(_carry(vault, session="one"))[0]
     assert upkeep.pending_deliveries()
     dreamer._loop_once(vault, dreamer.Clock())
@@ -538,7 +538,7 @@ def test_failed_worker_status_block_on_session_start_only(
 def test_activation_with_upkeep_never_touches_the_due_state_ledger(
     tmp_path: Path, clock: _Clock, serving: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import due_state
+    from evermatter import due_state
 
     vault = _ready(tmp_path)
     touched: list[str] = []

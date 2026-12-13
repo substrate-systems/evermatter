@@ -9,11 +9,11 @@ from dataclasses import replace
 
 import pytest
 
-from exomem import provenance
-from exomem.governance import bridges, projections
-from exomem.governance.decisions import Decision, decide
-from exomem.governance.policy import Policy, Rule, Scope, StandingGrant
-from exomem.governance.principal import OWNER_AUDIENCE
+from evermatter import provenance
+from evermatter.governance import bridges, projections
+from evermatter.governance.decisions import Decision, decide
+from evermatter.governance.policy import Policy, Rule, Scope, StandingGrant
+from evermatter.governance.principal import OWNER_AUDIENCE
 
 
 def test_namespace_key_excludes_content_and_measurement_versions() -> None:

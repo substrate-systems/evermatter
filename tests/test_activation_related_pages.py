@@ -26,7 +26,7 @@ from test_governance_egress import _external, write_rule, write_scope
 from test_working_set_egress import _prepare_end_to_end_vault, _reset_governance_state
 from test_working_set_index import _seed_structure, _write
 
-from exomem import (
+from evermatter import (
     commands,
     embedding_index,
     embeddings,
@@ -39,7 +39,7 @@ from exomem import (
     working_set_resolve,
     working_set_runtime,
 )
-from exomem.governance.principal import request_scope
+from evermatter.governance.principal import request_scope
 
 # These tests exercise the `anchors` packet, the rollback mode; `maps` is the shipped default.
 pytestmark = [pytest.mark.timeout(600), pytest.mark.usefixtures("anchors_packet")]
@@ -97,7 +97,7 @@ def _planted_vault(
     background = _plant_background(vault)
     paths = {title: _note(vault, title, body) for title, (body, _vector) in pages.items()}
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "embed_activation_passages", _passages)
     monkeypatch.setattr(embeddings, "embed_activation_passages_if_loaded", _passages)
     monkeypatch.setattr(embeddings, "activation_fingerprint", lambda: FINGERPRINT)

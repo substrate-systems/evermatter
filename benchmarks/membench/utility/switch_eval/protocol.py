@@ -17,7 +17,7 @@ ARM_IDS: tuple[str, ...] = ("A", "M", "P")
 
 
 def _read_commands() -> tuple:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     commands = {command.name: command for command in product_commands_for("mcp")}
     # The protocol fixes these execution identities; the registry owns discovery names.
@@ -37,7 +37,8 @@ ACTIVATION_TOOL = READ_TOOLS[0]
 #: "Decision and arms": P lacks this tool through a client-side tool filter.
 P_FILTERED_TOOL = ACTIVATION_TOOL
 
-#: "Decision": the setting whose default the evaluation decides.
+#: "Decision": the setting whose default the evaluation decides. The product reads this name as
+#: `EVERMATTER_ACTIVATION_PACKET` too, but the frozen protocol digest covers the spelling: a rename is a protocol revision.
 PACKET_SETTING = "EXOMEM_ACTIVATION_PACKET"
 
 #: "Cases and key": the corpus split rule's two splits, as the run's key
@@ -113,7 +114,7 @@ def snapshot() -> dict:
 
 def rebind_discovery(recorded: dict) -> tuple[dict, dict]:
     """Rebind registry spellings only when their ordered execution identities match."""
-    from exomem.commands import product_commands_for, resolve_command
+    from evermatter.commands import product_commands_for, resolve_command
 
     if not isinstance(recorded, dict) or not isinstance(recorded.get("READ_TOOLS"), list):
         raise ValueError("the recorded read tools are missing")

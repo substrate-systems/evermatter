@@ -11,11 +11,11 @@ from pathlib import Path
 import pytest
 from memory_measurement import run_in_fresh_process
 
-from exomem import extraction_parts, file_watcher
-from exomem import preserve as preserve_module
-from exomem import vault as vault_module
-from exomem.governance import catalog_publication, companions
-from exomem.vault import PlannedWrite, content_hash
+from evermatter import extraction_parts, file_watcher
+from evermatter import preserve as preserve_module
+from evermatter import vault as vault_module
+from evermatter.governance import catalog_publication, companions
+from evermatter.vault import PlannedWrite, content_hash
 
 TODAY = dt.date(2026, 5, 25)
 _ARTIFACT_SENTINEL = "<!-- exomem:sidecar-artifact -->"
@@ -90,9 +90,9 @@ def test_preserve_text_artifact_writes_file(vault: Path) -> None:
 @pytest.mark.usefixtures("duplicate_index")
 def test_raw_capture_dedup_and_extraction_cannot_reuse_a_legacy_original(vault: Path) -> None:
     """An exact-byte legacy duplicate must not undo the caller's protection opt-in."""
-    from exomem import commands
-    from exomem.governance import egress, raw_protection
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import commands
+    from evermatter.governance import egress, raw_protection
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     arguments = dict(scope="Test", category="raw", filename="sample.txt", content="sensitive original")
     legacy = commands.op_preserve_evidence(vault, **arguments)
@@ -123,7 +123,7 @@ def test_raw_capture_dedup_and_extraction_cannot_reuse_a_legacy_original(vault: 
 @pytest.mark.usefixtures("duplicate_index")
 def test_text_handed_into_a_second_family_is_one_page_that_lists_both(vault: Path) -> None:
     """Identical Evidence bytes are stored once; the page gains the second family and keeps everything else."""
-    from exomem import commands
+    from evermatter import commands
 
     content = "Dear Ms. Vale, please withdraw the notice."
     first = commands.op_preserve_evidence(
@@ -171,7 +171,7 @@ def test_the_default_reply_of_an_already_stored_hand_over_names_the_earlier_copy
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The compact reply is what a caller gets unless it asks for the full one, so it carries the outcome fields."""
-    from exomem import commands, writer_lease
+    from evermatter import commands, writer_lease
 
     manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "state"))
     monkeypatch.setattr(writer_lease, "get_manager", lambda: manager)
@@ -236,7 +236,7 @@ def test_a_mode_restore_never_follows_a_link_that_replaced_the_page(
 @pytest.mark.usefixtures("owner_scope")
 def test_a_protected_original_is_not_rewritten_to_add_a_family(vault: Path) -> None:
     """A release grant binds to the protected page's content hash, so a rewrite would revoke it silently."""
-    from exomem import commands
+    from evermatter import commands
 
     arguments = dict(filename="sample.txt", content="sensitive original", raw_protection=True)
     first = commands.op_preserve_evidence(vault, scope="Case", category="letters", **arguments)
@@ -256,7 +256,7 @@ def test_protected_dedup_requires_a_real_pair_and_matching_original_bytes(vault:
     """Authored Markdown cannot substitute an unrelated or changed original for new bytes."""
     import hashlib
 
-    from exomem import commands
+    from evermatter import commands
 
     desired = "new protected original"
     decoy = preserve_module.preserve(
@@ -284,8 +284,8 @@ def test_protected_dedup_requires_a_real_pair_and_matching_original_bytes(vault:
 
 def test_raw_rollback_survivor_keeps_its_intrinsic_floor(vault: Path, monkeypatch) -> None:
     """Failed cleanup must not turn a surviving original into a public orphan."""
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, owner_principal
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, owner_principal
 
     original = vault / "Knowledge Base/Evidence/Test/raw/__exomem_raw_v1__sample.txt"
     companion = original.with_name(original.name + ".md")
@@ -338,7 +338,7 @@ def test_long_extracted_text_continues_on_part_pages_that_each_fit_one_page(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # One oversized page would make every search re-tokenize it; so text is split, never cut.
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.setattr(preserve_module, "_MAX_EXTRACT_BYTES", 500)
     res = preserve_module.preserve_bytes(
         vault, scope="Test", category="docs", filename="huge.docx", data=b"BINARY"
@@ -859,8 +859,8 @@ def test_preserve_refuses_a_destination_that_a_pooled_filing_holds(vault: Path, 
     """Catches a destination check that reads only the file: a pooled filing has none at its path, so the capture
     passes it, spools and hashes the whole stream, and then fails COMPANION_EXISTS, which a client sees as a 400
     where the same capture over an ordinary file is the 409 ARTIFACT_EXISTS. A curation step gets the same stop."""
-    from exomem import artifact_lifecycle, original_pool, originals
-    from exomem.vault import DefiniteNoEffect
+    from evermatter import artifact_lifecycle, original_pool, originals
+    from evermatter.vault import DefiniteNoEffect
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     original_pool.enable(vault)
@@ -1017,7 +1017,7 @@ def test_preserve_refuses_preexisting_companion_without_writing_artifact(
 
 def test_preserve_with_text_writes_searchable_sidecar(vault: Path) -> None:
     """The OCR companion: extracted `text` lands in the sidecar and is findable."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     result = preserve_module.preserve(
         vault,
@@ -1099,7 +1099,7 @@ def test_preserve_appends_to_log(vault: Path, newline: str) -> None:
 
 def test_preparation_keeps_original_and_companion_unpublished(vault):
     """A retained binary preview must not publish the original or its companion."""
-    from exomem import memory_refs, vocabulary_gate
+    from evermatter import memory_refs, vocabulary_gate
 
     class Prepared(Exception):
         def __init__(self, value):

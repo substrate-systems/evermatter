@@ -16,7 +16,7 @@ from pathlib import Path
 from test_working_set_carry import _write, seed_ordinary_notes
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import lexstore, working_set, working_set_index, working_set_runtime
+from evermatter import lexstore, working_set, working_set_index, working_set_runtime
 
 KB = "Knowledge Base"
 NOTE = f"{KB}/Notes/Research/quarry-valve-inspection.md"

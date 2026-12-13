@@ -31,7 +31,7 @@ from epistemic.memory_loop import observation as obs
 from epistemic.memory_loop import supplier_chain as sc
 from epistemic.memory_loop.contract import FixtureError, read_state
 
-from exomem.public_artifact_privacy import assert_public_artifacts_clean
+from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
 pytestmark = pytest.mark.timeout(600)
 
@@ -183,7 +183,7 @@ def _copy(worlds, episode_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     source, world = worlds[episode_id]
     root = tmp_path / "vault"
     shutil.copytree(source, root)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
     return root, world
 
 
@@ -287,14 +287,14 @@ TODAY = dt.date(2026, 9, 24)
 
 
 def _command(name: str):
-    from exomem import commands
+    from evermatter import commands
 
     return next(item for item in commands.PRODUCT_COMMANDS if item.name == name)
 
 
 def _edit(root: Path, path: str, operation: dict) -> None:
-    from exomem import writer_lease
-    from exomem.vault import content_hash
+    from evermatter import writer_lease
+    from evermatter.vault import content_hash
 
     text = (root / path).read_text(encoding="utf-8")
     writer_lease.invoke_command(
@@ -307,13 +307,13 @@ def _edit(root: Path, path: str, operation: dict) -> None:
 
 
 def _entity(root: Path, entity_type: str, name: str, summary: str) -> str:
-    from exomem import link
+    from evermatter import link
 
     return link.link(root, entity_type=entity_type, name=name, summary=summary, today=TODAY).path
 
 
 def _append(root: Path, collection: str, item: dict, key: str) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     snapshot = commands.op_record_memory(root, action="inspect", collection=collection)["snapshot"]
     commands.op_record_memory(
@@ -489,8 +489,8 @@ def test_a_new_site_for_the_new_operator_fails_the_succession(
 def _save_relation(
     root: Path, relation: str, description: str, parent: str = "relates_to", **declared: str
 ) -> None:
-    from exomem import commands, relation_registry
-    from exomem.governance.principal import library_scope
+    from evermatter import commands, relation_registry
+    from evermatter.governance.principal import library_scope
 
     with library_scope():
         commands.op_schema_memory(
@@ -516,8 +516,8 @@ def _save_relation(
 def _replace_body(root: Path, path: str, new_body: str) -> None:
     """A body replacement through the reviewed-edit handshake an agent uses."""
 
-    from exomem import commands
-    from exomem.vault import content_hash
+    from evermatter import commands
+    from evermatter.vault import content_hash
 
     operation = {
         "kind": "replace_body",
@@ -549,7 +549,7 @@ def _relate(root: Path, path: str, relation: str, target: str) -> None:
 
 
 def _note(root: Path, title: str, slug: str, body: str) -> str:
-    from exomem import note
+    from evermatter import note
 
     arguments = {
         "vault_root": root,
@@ -716,8 +716,8 @@ def test_probe_p8_an_evaluator_constant_is_part_of_the_evaluator_digest(monkeypa
 def test_the_later_shared_name_turn_is_ambiguous_for_the_owner_audience(
     worlds, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands, lexstore, working_set_index, working_set_runtime
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands, lexstore, working_set_index, working_set_runtime
+    from evermatter.governance.principal import owner_principal, request_scope
 
     root, _world = _copy(worlds, "shared-name", tmp_path, monkeypatch)
     working_set_runtime.reset_caches_for_tests()
@@ -757,7 +757,7 @@ def test_probe_r4_a_declared_family_does_not_launder_an_ownership_extension(
     """The registry refuses an extension whose declared family differs from its
     parent's core family, so no relation can carry ownership under another one."""
 
-    from exomem import relation_registry
+    from evermatter import relation_registry
 
     root, _world = _copy(worlds, "operator-succession", tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="family_mismatch"):

@@ -23,7 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     deferred_index,
     file_watcher,
@@ -398,7 +398,7 @@ def test_a_multi_path_reprocess_lets_a_keyed_edit_commit_mid_batch(
 ) -> None:
     """The incident's regression: an edit queued during a multi-path batch commits within
     about one unit's hold, not after the whole batch."""
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
     names = [f"clip-{index}.m4a" for index in range(5)]
     for name in names:
         binary = vault / "Knowledge Base" / "Evidence" / "Audio" / name
@@ -546,7 +546,7 @@ def test_a_handed_off_publication_is_not_republished_inside_the_boundary(
     """Real `post_commit_batch_fanout`: a handoff owes the delta to the worker, so
     `upsert_after_write` must not publish it again under the same boundary — and an
     owed-then-owned delta mints no full-index receipt."""
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     writer, _holder = _managers(vault.parent / "state")
     lock_held = threading.Event()
@@ -590,14 +590,14 @@ def test_a_handed_off_publication_is_not_republished_inside_the_boundary(
     # Unrelated components are held to outcomes that complete in every cell:
     # a concurrent graph rebuild can be refused by this batch's own boundary
     # hold (its own bounded-wait incident), and embeddings may be absent here.
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     monkeypatch.setattr(
         epistemic_graph,
         "upsert_after_write",
         lambda *a, **k: epistemic_graph.GraphDispatchResult.not_required(),
     )
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
     def bulk() -> None:
         with semantic_contract._CORPUS_CONTEXT_UPDATE_LOCK:  # noqa: SLF001
@@ -638,7 +638,7 @@ def test_raw_enumeration_fails_closed_when_a_staged_entry_vanishes(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An entry gone between listing and stat cannot prove the enumeration complete."""
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     for lane in vault_module.APPEND_ONLY_KB_SUBPATHS:
         (vault / "Knowledge Base" / lane).mkdir(parents=True, exist_ok=True)
@@ -660,7 +660,7 @@ def test_a_moved_enumeration_replans_the_capture_as_retryable_busy(
     retryable movement the in-boundary commit reports, then re-plans: the write
     neither fails `SOURCE_IDENTITY_UNAVAILABLE` nor silently commits a plan that
     missed the moved page."""
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
     writer = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=tmp_path / "writer-state")
     )
@@ -746,7 +746,7 @@ def test_an_interrupt_level_publish_failure_still_closes_the_intents(
 ) -> None:
     """A BaseException inside publish (e.g. ReadBudgetExhausted under the worker's
     copied request context) must not leave intents active, on either route."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     def explode(*args, **kwargs):
         raise request_budget.ReadBudgetExhausted()

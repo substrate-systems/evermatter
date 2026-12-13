@@ -21,7 +21,7 @@ from test_working_set_carry import CARRY_PAGE, _seed_carry_pages
 from test_working_set_hot_projection import NONSENSE_TURN, _live, _one_old_tick
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import commands, lexstore, working_set_heat, working_set_index, working_set_runtime
+from evermatter import commands, lexstore, working_set_heat, working_set_index, working_set_runtime
 
 # This module tests the `anchors` packet, the rollback mode; `maps` is the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")
@@ -43,7 +43,7 @@ def thread_vault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     lexstore.ensure_fresh(vault)
     working_set_runtime.reset_caches_for_tests()
     working_set_heat.reset_for_tests()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     return vault
 
 

@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit as audit_module
-from exomem import capabilities, lexstore, originals, request_budget
+from evermatter import audit as audit_module
+from evermatter import capabilities, lexstore, originals, request_budget
 
 KB = "Knowledge Base"
 SOURCES = f"{KB}/Sources"
@@ -176,7 +176,7 @@ def test_a_path_that_custody_refuses_is_one_finding_and_a_refused_repair(
         through: "unreadable",
     }
 
-    from exomem import commands
+    from evermatter import commands
 
     with pytest.raises(ValueError, match="^POINTER_INVALID"):
         commands.op_manage_memory_file(
@@ -223,7 +223,7 @@ def test_the_fix_for_a_card_that_cannot_be_repointed_moves_the_file_back(
     vault: Path, card: str, recorded: str
 ) -> None:
     """Every proposed fix must be a step that succeeds; a repoint is refused for these cards."""
-    from exomem import commands
+    from evermatter import commands
 
     moved = _write(vault, f"{recorded.rsplit('/', 1)[0]}/archive/tides.json", b"[1]")
     _card(vault, card, f"evidence_file: {recorded}\n")
@@ -242,8 +242,8 @@ def test_moving_a_preserved_original_repoints_its_card_descriptor(vault: Path) -
     whose descriptor names a path that no longer exists."""
     import io
 
-    from exomem import move_file, preserve
-    from exomem.vault import parse_frontmatter
+    from evermatter import move_file, preserve
+    from evermatter.vault import parse_frontmatter
 
     data = b'export-key: "a stable value"\n'
     stored = preserve.preserve_stream(
@@ -260,14 +260,14 @@ def test_moving_a_preserved_original_repoints_its_card_descriptor(vault: Path) -
 
 
 def _frontmatter(vault: Path, rel: str) -> dict:
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     return parse_frontmatter((vault / rel).read_text(encoding="utf-8"), strict=True)[0]
 
 
 def test_a_stale_pointer_is_repaired_in_place_and_the_revert_restores_it(vault: Path) -> None:
     """Repair must not move the card or touch its body, and its undo must put the old value back."""
-    from exomem import reclassify_source as rc
+    from evermatter import reclassify_source as rc
 
     old = f"{SOURCES}/Other/tides.json"
     new = _write(vault, f"{SOURCES}/Other/Media/tides.json", b"[1]")
@@ -297,7 +297,7 @@ def test_a_stale_pointer_is_repaired_in_place_and_the_revert_restores_it(vault: 
 
 def test_a_card_with_only_a_prose_path_gains_a_pointer_and_loses_it_on_revert(vault: Path) -> None:
     """The cards that motivated this repair record no pointer at all."""
-    from exomem import reclassify_source as rc
+    from evermatter import reclassify_source as rc
 
     cited = f"{SOURCES}/Other/tides.json"
     new = _write(vault, f"{SOURCES}/Other/Media/tides.json", b"[1]")
@@ -317,7 +317,7 @@ def test_a_card_with_only_a_prose_path_gains_a_pointer_and_loses_it_on_revert(va
 def test_a_repair_refuses_a_target_that_does_not_exist_and_leaves_the_card_alone(
     vault: Path,
 ) -> None:
-    from exomem import reclassify_source as rc
+    from evermatter import reclassify_source as rc
 
     stale = f"data_file: {SOURCES}/Other/tides.json\n"
     card = _card(vault, f"{SOURCES}/Other/tides-export.md", stale)
@@ -334,7 +334,7 @@ def test_a_repair_refuses_a_target_that_does_not_exist_and_leaves_the_card_alone
 
 def test_a_repair_refuses_a_file_that_is_not_the_bytes_the_card_recorded(vault: Path) -> None:
     """Repointing at an unrelated file would hide the loss of the card's own bytes."""
-    from exomem import reclassify_source as rc
+    from evermatter import reclassify_source as rc
 
     other = _write(vault, f"{SOURCES}/Other/Media/other.json", b"[1, 2, 3, 4]")
     card = _card(
@@ -350,7 +350,7 @@ def test_a_repair_refuses_a_file_that_is_not_the_bytes_the_card_recorded(vault: 
 
 
 def test_a_repair_refuses_a_card_bound_to_its_file_by_a_descriptor(vault: Path) -> None:
-    from exomem import reclassify_source as rc
+    from evermatter import reclassify_source as rc
 
     target = _write(vault, f"{SOURCES}/Other/Media/tides.json", b"[1]")
     card = _card(
@@ -371,7 +371,7 @@ def _note(vault: Path, rel: str, body: str, front: str = "") -> str:
 
 
 def _move(vault: Path, old: str, new: str) -> dict:
-    from exomem import commands
+    from evermatter import commands
 
     return commands.op_manage_memory_file(vault, operation="move", old_path=old, new_path=new)
 
@@ -385,7 +385,7 @@ def test_moving_raw_bytes_follows_their_path_into_notes_and_audit_reaches_zero_d
     JSON must rename the path in every page that may change, report the captured card it cannot
     change, and leave the audit with one finding that a pointer repair then clears.
     """
-    from exomem import reclassify_source as rc
+    from evermatter import reclassify_source as rc
 
     old = f"{SOURCES}/Other/tides.json"
     new = f"{SOURCES}/Other/Media/tides.json"

@@ -76,7 +76,7 @@ client cell). Before any measurement against either:
   `ps %CPU` (a load-average-style figure that answers a different
   question). Do not measure while the cell is busy.
 - **Use the normal client path only.** MCP (`ask_memory`) or the personal
-  REST facade. Never an out-of-process `exomem index` or `find` run
+  REST facade. Never an out-of-process `evermatter index` or `find` run
   against a live service's state directory -- that measures a different
   code path and can corrupt an index a live service is using.
 - **Never restart the cell, and never read its state directory directly.**
@@ -159,7 +159,7 @@ plan, and collection anchors before the corpus is eligible for compiler
 quality measurement.
 
 `build_corpus` runs that writer recipe in an isolated child process. The child
-keeps the caller's `HOME` but clears inherited `EXOMEM_*` values and owns fresh
+keeps the caller's `HOME` but clears inherited `EVERMATTER_*` values and owns fresh
 external state, configuration, lease, ledger, log, and temporary roots. A
 writer refusal fails the build; curated gold resources are never substituted
 with direct fixture file writes. Graph scheduling is disabled in this corpus
@@ -212,7 +212,7 @@ field remains compatible with older packets; a present field must be an array,
 including when empty, and malformed entries or `null` are rejected.
 A `case_id` with no supplied packet is blocked; it is not evidence of a disabled
 compiler. For the product mechanism-removal check, repeat the actual compiler
-calls with `EXOMEM_DISABLE_WORKING_SET=1` and retain their returned packets.
+calls with `EVERMATTER_DISABLE_WORKING_SET=1` and retain their returned packets.
 Every positive case must fail under that intervention. Synthetic
 `DISABLED_PACKET` scorer tests exercise the scoring rule only.
 
@@ -641,7 +641,7 @@ resolved reference to measure precision on.
 
 `FIXTURE_MECHANISMS` pre-registers the mechanism each fixture measures, and
 `removed()` takes it out of the running compiler. With
-`EXOMEM_DISABLE_WORKING_SET=1` every positive case fails. C5 fails without
+`EVERMATTER_DISABLE_WORKING_SET=1` every positive case fails. C5 fails without
 governed current state, T5 without anchor resolution and C7 without
 competing-sense abstention. C6, T1, T2 and T9 pass under every removal,
 including the kill switch: nothing in this corpus serves their words, so on

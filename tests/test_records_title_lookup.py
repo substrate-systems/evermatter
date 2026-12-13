@@ -15,9 +15,9 @@ from test_collection_store_writer import store as store
 from test_governance_egress import _external, _gov_dir, write_rule, write_scope
 from test_record_memory_query_route import refusal, tool
 
-from exomem import records, server, writer_lease
-from exomem import structured_collections as collections
-from exomem.collection_store import (
+from evermatter import records, server, writer_lease
+from evermatter import structured_collections as collections
+from evermatter.collection_store import (
     index_migrations,
     ownership,
     snapshot,
@@ -26,10 +26,10 @@ from exomem.collection_store import (
     title_lookup,
     tokens,
 )
-from exomem.collection_store.native_operands import scalar_operand
-from exomem.collection_store.query_indexes import folded_index
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine.runtime import QueryLimits
+from evermatter.collection_store.native_operands import scalar_operand
+from evermatter.collection_store.query_indexes import folded_index
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine.runtime import QueryLimits
 
 TWIN = "6f1c2d01-5c0f-4f8e-9a51-4a438d0b6b4a"
 TITLE = "The Glass Harbor"
@@ -148,8 +148,8 @@ def test_a_miss_counts_visible_collections_not_set_up_for_title_lookup(store):
 
 
 def test_a_file_collection_is_counted_and_named_as_unable_to_use_title_lookup(store, monkeypatch):
-    monkeypatch.setattr("exomem.records._capture_sweep_carrier", lambda *a, **kw: None)
-    monkeypatch.setattr("exomem.records._due_state_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
     records.create_collection(store.root, "Knowledge Base/Records/Legacy/_collection.md",
                               manifest_text("records").replace(CID, KEY), why="legacy fixture", scaffold=True)
     create(store, CID, "Archive")
@@ -507,7 +507,7 @@ def test_catalogue_overflow_refuses_before_loading_manifests(store, monkeypatch)
 
 @pytest.mark.parametrize(("title", "tag_scope"), [(TITLE, False), ("A different work", False), (TITLE, True)])
 def test_lookup_statement_count_stays_batched_across_collections(store, title, tag_scope, monkeypatch):
-    from exomem.collection_store import connection
+    from evermatter.collection_store import connection
 
     if tag_scope:  # A tag selector makes row admission read each collection's manifest history.
         write_scope(store.root, paths="Records/unused/**")

@@ -1,0 +1,428 @@
+"""hosted-tenant-cell: a cell migrates to the vault store, or rolls back, only inside an upgrade hold that pinned
+the action at its start and recorded a tagged restore point. cell-init alone receives the key, and only while
+both annotations stand."""
+
+from __future__ import annotations
+
+import base64
+import dataclasses
+import json
+from datetime import UTC, datetime, timedelta
+
+import asyncpg
+import pytest
+from kubernetes.client.rest import ApiException
+
+from cellctl import reconcile
+from cellctl.decide import ReconcileConfig, decide
+from cellctl.manifests import (
+    BACKUP_JOB_NAME,
+    CELL_CONTAINER_NAME,
+    INIT_CONTAINER_NAME,
+    STORE_MIGRATION_ANNOTATION,
+    STORE_RESTORE_POINT_ANNOTATION,
+    namespace_name,
+    render_cell_manifests,
+)
+from cellctl.state import CellRow, ClusterObservation, RolloutRow
+from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
+
+from .conftest import CellDatabase
+from .test_local_storage import LOCAL, MIGRATING, _bound, _row
+from .test_manifests import _spec
+from .test_reconcile import (
+    FakeClusterGateway,
+    _cluster_config,
+    _observed_from_applied,
+    _secrets_config,
+    _seed_cell,
+)
+
+NOW = datetime(2026, 1, 1, 12, tzinfo=UTC)
+STARTED = NOW - timedelta(minutes=3)
+IMAGE_A = "registry.example/cell@sha256:" + "a" * 64
+IMAGE_B = "registry.example/cell@sha256:" + "b" * 64
+POINT = "c" * 64
+CELL = "aaaaaaaaaaaaaaaa"
+OTHER = "bbbbbbbbbbbbbbbb"
+CONFIG = ReconcileConfig()
+
+
+def readiness(mode: str) -> bytes:
+    return json.dumps({"status": "ready", "vault_store": {"mode": mode, "last_outcome": None}}).encode()
+
+
+def secret_data(manifests: list[dict]) -> dict[str, str]:
+    secret = next(m for m in manifests if m["kind"] == "Secret" and m["metadata"]["name"] == "cell-credentials")
+    return {key: base64.b64decode(value).decode() for key, value in secret["data"].items()}
+
+
+def statefulset(manifests: list[dict]) -> dict:
+    return next(m for m in manifests if m["kind"] == "StatefulSet")
+
+
+def rendered(decision) -> list[dict]:
+    """The manifests a pass renders for a decision, as reconcile.py builds the spec from it."""
+    return render_cell_manifests(_spec(
+        image=decision.image, replicas=decision.replicas, hold_kind=decision.hold_kind,
+        hold_started_at=decision.hold_started_at.isoformat() if decision.hold_started_at else None,
+        store_migration=decision.store_migration, store_restore_point=decision.store_restore_point))
+
+
+def restic_hold(**overrides) -> ClusterObservation:
+    """A restic-path upgrade hold that pinned `migrate`."""
+    fields = dict(
+        namespace_exists=True, namespace_cell_label=CELL, statefulset_exists=True, statefulset_image=IMAGE_A,
+        statefulset_replicas=0, statefulset_hold_kind="upgrade", statefulset_hold_started_at=STARTED,
+        statefulset_previous_image=IMAGE_A, statefulset_upgrade_target=IMAGE_B,
+        statefulset_store_migration="migrate",
+    )
+    fields.update(overrides)
+    return ClusterObservation(**fields)
+
+
+def step(observation: ClusterObservation, *, now: datetime = NOW, rollout: RolloutRow | None = None, **kwargs):
+    held = CellRow(cell_id=CELL, tenant_id="00000000-0000-0000-0000-000000000001", storage_gib=10,
+                   rollout_priority=1, desired_state="running", desired_image=None, generation=1,
+                   observed_image=IMAGE_A, hold_kind="upgrade", hold_started_at=STARTED)
+    return decide(held, rollout or RolloutRow(), observation, now=now, cell_image=IMAGE_B, start_upgrade=False,
+                  config=CONFIG, **kwargs)
+
+
+# --- Admission, pinned at the hold start --------------------------------------------------------------------
+
+
+async def pins(config: reconcile.ClusterConfig, answers: dict[str, bytes]) -> dict[str, str]:
+    cluster = FakeClusterGateway()
+    cluster.readiness = answers
+    observations = {cell: ClusterObservation(ready_pod_ip="10.42.0.9") for cell in answers}
+    return await reconcile._store_migration_pins(cluster, config, observations, set(answers))
+
+
+async def test_only_listed_cells_pin_migrate() -> None:
+    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    assert await pins(config, {CELL: readiness("file"), OTHER: readiness("file")}) == {CELL: "migrate"}
+
+
+def test_the_fleet_default_is_refused_until_a_failed_cell_stops_being_readmitted() -> None:
+    """Defect: the fleet default admits every file-mode cell at each hold, so each failed cell retries across the
+    fleet with a new restore point every time."""
+    with pytest.raises(ValueError) as refused:
+        dataclasses.replace(_cluster_config(), store_migration_fleet_default=True)
+    assert "make-vault-store-canonical task 7.5" in str(refused.value)
+
+
+async def test_a_listed_rollback_cell_pins_rollback_and_never_migrate() -> None:
+    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL, OTHER),
+                                 store_migration_rollback_cell_ids=(CELL, OTHER))
+    assert await pins(config, {CELL: readiness("store"), OTHER: readiness("file")}) == {CELL: "rollback"}
+
+
+@pytest.mark.parametrize("answer", [b"not json", json.dumps({"vault_store": {"mode": "interrupted"}}).encode(), None])
+async def test_an_unknown_mode_pins_nothing(answer: bytes | None) -> None:
+    cluster = FakeClusterGateway()
+    cluster.readiness = {CELL: answer} if answer is not None else {}
+    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    observations = {CELL: ClusterObservation(ready_pod_ip="10.42.0.9")}
+    assert await reconcile._store_migration_pins(cluster, config, observations, {CELL}) == {}
+
+
+def test_the_hold_start_pins_the_action_and_renders_no_key_before_a_restore_point() -> None:
+    serving = CellRow(cell_id=CELL, tenant_id="00000000-0000-0000-0000-000000000001", storage_gib=10,
+                      rollout_priority=1, desired_state="running", desired_image=None, generation=1,
+                      observed_image=IMAGE_A, ready=True)
+    start = decide(serving, RolloutRow(last_good_image=IMAGE_A),
+                   ClusterObservation(statefulset_image=IMAGE_A, statefulset_replicas=1, pod_ready=True),
+                   now=NOW, cell_image=IMAGE_B, start_upgrade=True, config=CONFIG, store_migration="migrate")
+    assert (start.hold_kind, start.store_migration, start.store_restore_point) == ("upgrade", "migrate", None)
+    manifests = rendered(start)
+    assert statefulset(manifests)["metadata"]["annotations"][STORE_MIGRATION_ANNOTATION] == "migrate"
+    assert "store-migration" not in secret_data(manifests)
+
+
+async def test_the_census_counts_serving_cells_by_mode_and_last_outcome(caplog: pytest.LogCaptureFixture) -> None:
+    cluster = FakeClusterGateway()
+    third = "cccccccccccccccc"
+    cluster.readiness = {
+        CELL: readiness("file"),
+        OTHER: json.dumps({"vault_store": {"mode": "store", "last_outcome": "STORE_MIGRATED"}}).encode(),
+    }
+    rows = [CellRow(cell_id=cell, tenant_id="00000000-0000-0000-0000-000000000001", storage_gib=10,
+                    rollout_priority=1, desired_state="running", desired_image=None, generation=1)
+            for cell in (CELL, OTHER, third)]
+    observations = {CELL: ClusterObservation(ready_pod_ip="10.42.0.9"),
+                    OTHER: ClusterObservation(ready_pod_ip="10.42.0.10"), third: ClusterObservation()}
+    memory = reconcile.LoopMemory()
+    with caplog.at_level("INFO", logger="cellctl"):
+        await reconcile._vault_store_census(cluster, rows, observations, NOW, memory)
+    assert memory.vault_store_states == {CELL: ("file", "none"), OTHER: ("store", "STORE_MIGRATED")}
+    census = [record.getMessage() for record in caplog.records if "census" in record.getMessage()]
+    assert len(census) == 1
+    assert "1 file, 1 store, 1 unread" in census[0] and "STORE_MIGRATED 1" in census[0]
+
+    # The same answers an interval later change nothing, so nothing more is logged.
+    caplog.clear()
+    with caplog.at_level("INFO", logger="cellctl"):
+        await reconcile._vault_store_census(cluster, rows, observations, NOW + timedelta(minutes=10), memory)
+    assert caplog.records == []
+
+
+async def test_the_census_counts_the_recall_reads_answers_and_sends_no_request_of_its_own() -> None:
+    """Defect: the census reads every serving cell's readiness a second time in a pass whose recall read already
+    holds the answers."""
+    cluster = FakeClusterGateway()
+    requests: list[dict[str, str]] = []
+    cluster.read_cell_readiness = lambda addresses: requests.append(addresses) or {}
+    rows = [CellRow(cell_id=CELL, tenant_id="00000000-0000-0000-0000-000000000001", storage_gib=10,
+                    rollout_priority=1, desired_state="running", desired_image=None, generation=1)]
+    observations = {CELL: ClusterObservation(ready_pod_ip="10.42.0.9")}
+    memory = reconcile.LoopMemory()
+
+    await reconcile._vault_store_census(cluster, rows, observations, NOW, memory, answers={CELL: readiness("store")})
+
+    assert memory.vault_store_states == {CELL: ("store", "none")}
+    assert requests == []
+
+
+# --- The key -------------------------------------------------------------------------------------------------
+
+
+def test_only_cell_init_reads_the_key_and_it_renders_only_with_both_annotations() -> None:
+    manifests = render_cell_manifests(_spec(hold_kind="upgrade", hold_started_at=STARTED.isoformat(),
+                                            store_migration="migrate", store_restore_point=POINT))
+    assert secret_data(manifests)["store-migration"] == f"migrate:{POINT}"
+    pod = statefulset(manifests)["spec"]["template"]["spec"]
+    readers = [container["name"] for container in pod["initContainers"] + pod["containers"]
+               for entry in container.get("env", [])
+               if entry.get("valueFrom", {}).get("secretKeyRef", {}).get("key") == "store-migration"]
+    assert readers == [INIT_CONTAINER_NAME]
+    assert CELL_CONTAINER_NAME not in readers
+    for alone in ({"store_migration": "migrate"}, {"store_restore_point": POINT}):
+        partial = render_cell_manifests(_spec(hold_kind="upgrade", hold_started_at=STARTED.isoformat(), **alone))
+        assert "store-migration" not in secret_data(partial)
+
+
+def test_cell_init_runs_at_serving_size() -> None:
+    pod = statefulset(render_cell_manifests(_spec()))["spec"]["template"]["spec"]
+    assert pod["initContainers"][0]["resources"] == pod["containers"][0]["resources"]
+
+
+# --- Restore point and fallback on the restic path -------------------------------------------------------------
+
+
+def test_an_admitted_hold_backs_up_with_restore_point_and_records_its_id() -> None:
+    backing_up = step(restic_hold())
+    assert (backing_up.run_backup_job, backing_up.store_migration) == (True, "migrate")
+    spec = _spec(hold_kind="upgrade", store_migration=backing_up.store_migration)
+    assert reconcile._backup_source(backing_up, spec, "daily") == {"retention": "restore-point"}
+
+    recorded = step(restic_hold(backup_job_succeeded=True, backup_job_snapshot_id=POINT,
+                                backup_job_retention="restore-point"))
+    assert (recorded.pre_upgrade_snapshot, recorded.store_restore_point) == (POINT, POINT)
+    assert secret_data(rendered(recorded))["store-migration"] == f"migrate:{POINT}"
+
+
+def test_a_fallback_none_backup_writes_no_restore_point_and_its_hold_renders_no_key() -> None:
+    failed = step(restic_hold(backup_job_failed=True, backup_job_retention="restore-point"))
+    assert (failed.store_migration, failed.store_restore_point, failed.delete_backup_job) == (None, None, True)
+    assert failed.hold_kind == "upgrade" and failed.row_updates.get("last_error_code") is None
+
+    # The next pass, admission dropped, runs the ordinary backup.
+    retry = step(restic_hold(statefulset_store_migration=None))
+    assert retry.run_backup_job is True
+    assert reconcile._backup_source(retry, _spec(hold_kind="upgrade"), "daily") == {"retention": "none"}
+
+    recorded = step(restic_hold(statefulset_store_migration=None, backup_job_succeeded=True,
+                                backup_job_snapshot_id=POINT, backup_job_retention="none"))
+    assert (recorded.pre_upgrade_snapshot, recorded.store_restore_point) == (POINT, None)
+    applying = step(restic_hold(statefulset_store_migration=None, statefulset_pre_upgrade_snapshot=POINT))
+    assert applying.image == IMAGE_B
+    manifests = rendered(applying)
+    assert STORE_RESTORE_POINT_ANNOTATION not in statefulset(manifests)["metadata"]["annotations"]
+    assert "store-migration" not in secret_data(manifests)
+
+
+def test_the_restore_hold_after_a_readiness_miss_carries_no_admission_and_renders_no_key() -> None:
+    missed = step(restic_hold(
+        statefulset_image=IMAGE_B, statefulset_replicas=1, statefulset_pre_upgrade_snapshot=POINT,
+        statefulset_store_restore_point=POINT,
+        statefulset_target_applied_at=NOW - CONFIG.upgrade_ready_deadline - timedelta(minutes=1)))
+    assert (missed.hold_kind, missed.pre_upgrade_snapshot) == ("restore", POINT)
+    assert (missed.store_migration, missed.store_restore_point) == (None, None)
+    manifests = rendered(missed)
+    annotations = statefulset(manifests)["metadata"]["annotations"]
+    assert STORE_MIGRATION_ANNOTATION not in annotations and STORE_RESTORE_POINT_ANNOTATION not in annotations
+    assert "store-migration" not in secret_data(manifests)
+
+
+@pytest.mark.parametrize("exit_observation", [
+    # Ready on the target.
+    dict(statefulset_image=IMAGE_B, statefulset_replicas=1, statefulset_pre_upgrade_snapshot=POINT,
+         statefulset_store_restore_point=POINT, statefulset_target_applied_at=NOW, pod_ready=True),
+    # Never applied within the stall bound.
+    dict(statefulset_hold_started_at=NOW - CONFIG.upgrade_stall_bound - timedelta(minutes=1),
+         statefulset_pre_upgrade_snapshot=POINT, statefulset_store_restore_point=POINT),
+    # The backup ran out of time.
+    dict(statefulset_hold_started_at=NOW - CONFIG.backup_deadline - timedelta(minutes=1)),
+], ids=["ready", "stalled", "backup-deadline"])
+def test_every_hold_exit_drops_the_key(exit_observation: dict) -> None:
+    ended = step(restic_hold(**exit_observation))
+    assert ended.hold_kind is None
+    assert (ended.store_migration, ended.store_restore_point) == (None, None)
+    assert "store-migration" not in secret_data(rendered(ended))
+
+
+def test_an_exit_that_first_removes_its_snapshot_drops_the_key_at_once() -> None:
+    cleanup = step(restic_hold(statefulset_pre_upgrade_snapshot=POINT, statefulset_store_restore_point=POINT,
+                               snapshot_exists=True), rollout=RolloutRow(paused=True))
+    assert (cleanup.hold_kind, cleanup.delete_snapshot_backup) == ("upgrade", True)
+    assert (cleanup.store_migration, cleanup.store_restore_point) == (None, None)
+
+
+# --- Local snapshot cells -------------------------------------------------------------------------------------
+
+
+VOL = "cell-snapshot-local"
+
+
+def local_hold(**overrides) -> ClusterObservation:
+    return _bound(LOCAL.class_name, statefulset_row_generation=1, pv_node="agent-1", **{
+        "statefulset_hold_started_at": STARTED, "statefulset_hold_kind": "upgrade",
+        "statefulset_upgrade_target": IMAGE_B, "statefulset_previous_image": IMAGE_A, "statefulset_image": IMAGE_A,
+        "statefulset_replicas": 0, "statefulset_pre_upgrade_volume_snapshot": VOL, "snapshot_exists": True,
+        "snapshot_ready": True, "statefulset_store_migration": "migrate", **overrides})
+
+
+def local_step(observation: ClusterObservation, now: datetime = NOW):
+    return decide(_row(hold_kind="upgrade", hold_started_at=STARTED), RolloutRow(), observation, now=now,
+                  cell_image=IMAGE_B, start_upgrade=False, storage=MIGRATING)
+
+
+def test_a_local_hold_applies_the_target_only_after_the_restore_point_id() -> None:
+    cloning = local_step(local_hold())
+    assert (cloning.image, cloning.replicas, cloning.create_clone, cloning.target_applied_at) == (
+        IMAGE_A, 0, True, None)
+    backing_up = local_step(local_hold(clone_exists=True, clone_bound=True))
+    assert (backing_up.image, backing_up.run_backup_job) == (IMAGE_A, True)
+    spec = _spec(hold_kind="upgrade", pre_upgrade_volume_snapshot=VOL, store_migration="migrate")
+    assert reconcile._backup_source(backing_up, spec, "daily")["retention"] == "restore-point"
+
+    recorded = local_step(local_hold(clone_exists=True, clone_bound=True, backup_job_succeeded=True,
+                                     backup_job_snapshot_id=POINT, backup_job_retention="restore-point"))
+    assert (recorded.image, recorded.replicas, recorded.target_applied_at) == (IMAGE_A, 0, None)
+    assert (recorded.store_migration, recorded.store_restore_point) == ("migrate", POINT)
+    assert secret_data(rendered(recorded))["store-migration"] == f"migrate:{POINT}"
+
+    applying = local_step(local_hold(clone_exists=True, clone_bound=True, backup_job_succeeded=True,
+                                     backup_job_snapshot_id=POINT, backup_job_retention="restore-point",
+                                     statefulset_pre_upgrade_snapshot=POINT, statefulset_store_restore_point=POINT))
+    assert (applying.image, applying.replicas, applying.target_applied_at) == (IMAGE_B, 1, NOW)
+    assert (applying.store_migration, applying.store_restore_point) == ("migrate", POINT)
+
+
+def test_a_local_hold_whose_restore_point_failed_applies_the_target_without_the_key() -> None:
+    failed = local_step(local_hold(clone_exists=True, clone_bound=True, backup_job_failed=True,
+                                   backup_job_retention="restore-point"))
+    assert (failed.image, failed.replicas, failed.target_applied_at) == (IMAGE_B, 1, NOW)
+    assert (failed.store_migration, failed.store_restore_point) == (None, None)
+
+
+# --- One cell through cellctl's pass ------------------------------------------------------------------------
+
+
+class RestorePointRefusingGateway(FakeClusterGateway):
+    """Admission whose floor predates restore points: it refuses a backup Job with that retention."""
+
+    def run_job(self, manifest: dict) -> None:
+        if "restore-point" in json.dumps(manifest["spec"]["template"]["spec"]["containers"][0].get("command", [])):
+            raise ApiException(status=422, reason="refused by the test")
+        super().run_job(manifest)
+
+
+async def upgrade_walk(cell_db: CellDatabase, cluster: FakeClusterGateway, config: reconcile.ClusterConfig):
+    """Converge one cell on IMAGE_A in file mode, then let cell_image move to IMAGE_B and start its upgrade.
+    Returns the connection and the next pass's time; the hold has started and its backup Job is rendered."""
+    await _seed_cell(cell_db, CELL, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    secrets, provider, now = _secrets_config(), FakeHetznerVolumeProvider(), NOW
+
+    async def run() -> None:
+        await reconcile.reconcile_once(connection, cluster, provider, secrets, config, now=now)
+
+    await run()
+    cluster.observations[CELL] = _observed_from_applied(cluster, CELL, ready_pod_ip="10.42.0.9")
+    await run()
+    cluster.readiness[CELL] = readiness("file")
+    owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
+    try:
+        await owner.execute("UPDATE exomem_cloud_cells SET last_backup_at = $1 WHERE cell_id = $2", now, CELL)
+        await owner.execute("UPDATE exomem_cloud_settings SET value = to_jsonb($1::text) WHERE key = 'cell_image'",
+                            IMAGE_B)
+    finally:
+        await owner.close()
+    for _ in range(3):  # the hold starts, the StatefulSet applies it, the backup Job runs
+        now += timedelta(seconds=5)
+        await run()
+        cluster.observations[CELL] = _observed_from_applied(cluster, CELL, pod_exists=False, pod_uses_volume=False,
+                                                            pod_ready=False)
+    return connection, run, now
+
+
+def applied_state(cluster: FakeClusterGateway) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    namespace = namespace_name(CELL)
+    annotations = cluster.applied[(namespace, "StatefulSet", "cell")]["metadata"]["annotations"]
+    data = cluster.applied[(namespace, "Secret", "cell-credentials")]["data"]
+    secret = {key: base64.b64decode(value).decode() for key, value in data.items()}
+    retentions = [job["spec"]["template"]["spec"]["containers"][0]["command"][-3] for job in cluster.jobs
+                  if job["metadata"]["name"].startswith(BACKUP_JOB_NAME)]
+    return annotations, secret, retentions
+
+
+async def test_a_listed_cell_gets_the_migrate_key_only_inside_a_hold_with_a_restore_point(cell_db: CellDatabase):
+    cluster = FakeClusterGateway()
+    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    connection, run, _now = await upgrade_walk(cell_db, cluster, config)
+    try:
+        annotations, secret, retentions = applied_state(cluster)
+        assert annotations[STORE_MIGRATION_ANNOTATION] == "migrate"
+        assert STORE_RESTORE_POINT_ANNOTATION not in annotations and "store-migration" not in secret
+        assert set(retentions) == {"restore-point"}
+
+        cluster.observations[CELL] = _observed_from_applied(
+            cluster, CELL, pod_exists=False, pod_uses_volume=False, pod_ready=False, backup_job_succeeded=True,
+            backup_job_snapshot_id=POINT, backup_job_retention="restore-point")
+        await run()
+        annotations, secret, _ = applied_state(cluster)
+        assert annotations[STORE_RESTORE_POINT_ANNOTATION] == POINT
+        assert secret["store-migration"] == f"migrate:{POINT}"
+    finally:
+        await connection.close()
+
+
+async def test_an_unlisted_cell_gets_neither_annotation_nor_key(cell_db: CellDatabase):
+    cluster = FakeClusterGateway()
+    connection, run, _now = await upgrade_walk(cell_db, cluster, _cluster_config())
+    try:
+        cluster.observations[CELL] = _observed_from_applied(
+            cluster, CELL, pod_exists=False, pod_uses_volume=False, pod_ready=False, backup_job_succeeded=True,
+            backup_job_snapshot_id=POINT, backup_job_retention="none")
+        await run()
+        annotations, secret, retentions = applied_state(cluster)
+        assert STORE_MIGRATION_ANNOTATION not in annotations and STORE_RESTORE_POINT_ANNOTATION not in annotations
+        assert "store-migration" not in secret
+        assert set(retentions) == {"none"}
+    finally:
+        await connection.close()
+
+
+async def test_a_refused_restore_point_backup_falls_back_to_none_and_drops_the_admission(cell_db: CellDatabase):
+    cluster = RestorePointRefusingGateway()
+    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    connection, run, _now = await upgrade_walk(cell_db, cluster, config)
+    try:
+        annotations, secret, retentions = applied_state(cluster)
+        assert STORE_MIGRATION_ANNOTATION not in annotations and "store-migration" not in secret
+        assert set(retentions) == {"none"}
+        assert ("patch_annotations", namespace_name(CELL), {STORE_MIGRATION_ANNOTATION: None}) in cluster.events
+    finally:
+        await connection.close()

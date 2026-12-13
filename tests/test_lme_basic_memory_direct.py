@@ -184,8 +184,8 @@ def test_setup_refuses_clearly_when_the_pinned_basic_environment_is_absent(
     from lme.providers.registry import provider_factory
     from membench.adapters.base import AdapterEnvironmentError
 
-    monkeypatch.delenv("EXOMEM_BM_DIRECT_BASIC_HOME", raising=False)
-    monkeypatch.setenv("EXOMEM_BM_DIRECT_BASIC_HOME", str(tmp_path / "absent"))
+    monkeypatch.delenv("EVERMATTER_BM_DIRECT_BASIC_HOME", raising=False)
+    monkeypatch.setenv("EVERMATTER_BM_DIRECT_BASIC_HOME", str(tmp_path / "absent"))
     provider = provider_factory(ROW)()
     with pytest.raises(AdapterEnvironmentError):
         provider.setup(None, _context(tmp_path))

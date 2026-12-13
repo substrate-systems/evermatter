@@ -41,7 +41,7 @@ or marked ``lifecycle: superseded`` with its successor named
 
 ``CurrentStateEntry.statement`` mirrors the compiler's own
 ``current_state[].statement`` field (``STATEMENT_MAX_CHARS = 200`` in
-``exomem.working_set_state``, the sibling ``add-context-activation``
+``evermatter.working_set_state``, the sibling ``add-context-activation``
 change): the authored value text (e.g. ``"status: unavailable"``), never the
 ``source`` label (``records``/``profile``/``note``), which names *where* the
 statement came from, not what it says.
@@ -82,7 +82,7 @@ class ManifestVoidError(ValueError):
 # The packet shape (mirrors add-context-activation's activate_context output).
 # --------------------------------------------------------------------------
 
-#: Mirrors ``exomem.working_set_state.STATEMENT_MAX_CHARS`` (the sibling
+#: Mirrors ``evermatter.working_set_state.STATEMENT_MAX_CHARS`` (the sibling
 #: ``add-context-activation`` change's compiler package is not a dependency
 #: of this benchmark worktree, so the value is pinned here rather than
 #: imported); a packet's ``current_state[].statement`` is authored text, ≤
@@ -163,7 +163,7 @@ class ActivationPacket:
     distractor_count: int | None = None
 
 
-#: The documented kill-switch shape (``EXOMEM_DISABLE_WORKING_SET=1``): see
+#: The documented kill-switch shape (``EVERMATTER_DISABLE_WORKING_SET=1``): see
 #: the sibling ``add-context-activation`` spec's "Kill switch abstains
 #: without building" scenario.
 DISABLED_PACKET = ActivationPacket(abstained=True, abstention_reason="disabled")

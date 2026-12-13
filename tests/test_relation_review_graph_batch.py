@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from exomem import (
+from evermatter import (
     corpus_aware,
     epistemic_graph,
     freshness,
@@ -109,7 +109,7 @@ def _legacy_relation_queue(
 def _warm_identity_authority(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> semantic_contract.ReferenceIdentitySnapshot:
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.reset_corpus_context_cache()
     freshness.clear()
     freshness.rebaseline(root)

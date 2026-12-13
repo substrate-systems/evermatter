@@ -10,7 +10,7 @@ import pytest
 from test_media_store import _offload
 from test_media_store import selected_store as selected_store
 
-from exomem import (
+from evermatter import (
     add,
     generated_fragment_store,
     held_fs,
@@ -23,13 +23,13 @@ from exomem import (
     source_native_custody,
     writer_lease,
 )
-from exomem.cli_ops import OpError
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 @pytest.fixture
 def enrolled_original(vault, source_schema, selected_store, monkeypatch):  # noqa: F811
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
     expected = b"Original transcript with exact binary custody.\n"
     manager = writer_lease.active_manager()
     with request_scope(owner_principal(surface="mcp")):

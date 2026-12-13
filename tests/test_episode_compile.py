@@ -27,12 +27,12 @@ from conftest import _drain_background_threads
 from test_episode_coverage_citation import _cite
 from test_episode_memory_command import _record, _withhold_notes_from
 
-from exomem import capture_sweep, episode_compile, semantic_contract
-from exomem import find as find_module
-from exomem import server as server_module
-from exomem import vault as vault_module
-from exomem.governance import principal as principal_module
-from exomem.governance.principal import request_scope
+from evermatter import capture_sweep, episode_compile, semantic_contract
+from evermatter import find as find_module
+from evermatter import server as server_module
+from evermatter import vault as vault_module
+from evermatter.governance import principal as principal_module
+from evermatter.governance.principal import request_scope
 
 OWNER = principal_module.owner_principal(surface="mcp")
 DECIDED = ["Buy the brass lamp", "Ship by rail"]
@@ -48,8 +48,8 @@ def _owner():
 def record_episode(vault: Path, monkeypatch: pytest.MonkeyPatch):
     """The real MCP `record_episode` tool, as a client calls it; one server serves the whole test."""
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     mcp = server_module.build_server(require_auth=False)
 
     def call(**fields: object) -> dict:

@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from fastmcp import Client
 
-from exomem import (
+from evermatter import (
     call_ledger,
     commands,
     extract,
@@ -28,8 +28,8 @@ from exomem import (
     speech_attach,
     writer_lease,
 )
-from exomem import server as server_module
-from exomem.vault import parse_frontmatter
+from evermatter import server as server_module
+from evermatter.vault import parse_frontmatter
 
 PAYLOAD = b"fake audio bytes, no container"
 #: Forty short lines, 3 s apart and alternating between two voices: enough to need part pages once the page limit is lowered.
@@ -43,10 +43,10 @@ TURNS = [{"start": float(n * 3), "end": float(n * 3 + 2), "label": f"SPEAKER_0{n
 @pytest.fixture
 def build(vault, monkeypatch, tmp_path):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     monkeypatch.setattr(speech_attach, "container_duration", lambda _path: 120.0)
     call_ledger.reset_chain_cache()
     yield lambda: server_module.build_server(require_auth=False)
@@ -138,8 +138,8 @@ def test_an_owners_agent_downloads_the_original_runs_its_own_speech_stack_and_at
     A download that returns other bytes than the stored original makes the attach refuse the bound
     SHA-256, and a payload that the door cannot read fails the call, so each hop is checked here.
     """
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "synthetic-private-signing-key")
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://capture.example")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "synthetic-private-signing-key")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://capture.example")
     monkeypatch.setattr(preserve, "_MAX_EXTRACT_BYTES", 600)
     relative, binary, page = _pending_recording(vault)
     heard: list[bytes] = []

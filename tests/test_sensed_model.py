@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import sensing_fixture as sf
 
-from exomem import (
+from evermatter import (
     context_refs,
     dreamer,
     dreamer_store,
@@ -361,7 +361,7 @@ def test_the_cosine_proposer_is_a_fixed_per_pair_threshold(tmp_path: Path, monke
 def test_the_dreamer_thread_never_loads_a_model_with_sensing_on(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from exomem import claims, sensing_nli
+    from evermatter import claims, sensing_nli
 
     sf.enable(monkeypatch)
     loads: list[str] = []
@@ -468,7 +468,7 @@ def test_a_supersession_partner_that_moved_leaves_the_chain_before_a_tick(
 
 
 def _served_fingerprint(**changes) -> str:
-    from exomem import embedding_backend as eb
+    from evermatter import embedding_backend as eb
 
     served = eb.served_artifact("BAAI/bge-m3")
     query, passage, pooling, pad = eb._DECLARED["BAAI/bge-m3"]
@@ -665,7 +665,7 @@ def test_pages_in_one_tick_find_the_cosine_pairs_separate_ticks_find(
 
 def _requeue_every_page(vault: Path) -> dict[str, str]:
     """Mark every projected page changed, and return the dreamer's `seen` map."""
-    from exomem import dreamer_store
+    from evermatter import dreamer_store
 
     conn = sqlite3.connect(sensed_model.projection_path(vault), isolation_level=None)
     conn.execute("UPDATE pages SET sig=NULL")
@@ -706,7 +706,7 @@ def test_foreground_halt_keeps_the_tick_out_of_error(tmp_path: Path, monkeypatch
 
 
 def test_large_removal_finishes_in_bounded_pair_and_relation_batches(tmp_path: Path, monkeypatch) -> None:
-    from exomem import sensing_llm
+    from evermatter import sensing_llm
 
     sf.enable(monkeypatch)
     monkeypatch.setattr(sensing_llm, "active_instruments", lambda: {sf.STUB.instrument_id: sf.STUB})

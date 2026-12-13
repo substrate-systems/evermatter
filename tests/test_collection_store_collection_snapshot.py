@@ -15,9 +15,9 @@ from test_collection_store_typed_storage import create, migrate
 from test_collection_store_writer import CID, manifest_path
 from test_records_bulk_upsert import EVIDENCE
 
-from exomem.collection_store import connection, schema, snapshot
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope
+from evermatter.collection_store import connection, schema, snapshot
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope
 
 AT = "2026-11-08T00:00:00Z"
 STORE_MODE_ROWS = (

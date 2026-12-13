@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from exomem import vocabulary_signals as signals
+from evermatter import vocabulary_signals as signals
 
 
 def origin(ref, independence, context="Two entities cooperate on a delivery."):

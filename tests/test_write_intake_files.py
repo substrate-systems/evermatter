@@ -5,6 +5,7 @@ OpenSpec keep-every-write-attempt, design decision 13 (task 7.2).
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import sqlite3
@@ -25,7 +26,7 @@ from test_write_intake import managers as managers  # noqa: F401 - the fixture, 
 from test_write_intake_redeem import _redeem, _redeem_and_die
 from test_write_no_loss import _command, _mcp, _mcp_call
 
-from exomem import (
+from evermatter import (
     agent_refusal,
     cli_ops,
     client_artifacts,
@@ -39,8 +40,8 @@ from exomem import (
     write_intake_pins,
     write_intake_sweep,
 )
-from exomem.cli_ops import OpError
-from exomem.governance.principal import local_owner_principal
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import local_owner_principal
 
 #: A file's bytes; the store keeps any content type.
 _PHOTO = b"\x89PNG\r\n\x1a\n" + b"appointment card" * 64
@@ -84,7 +85,7 @@ def _evidence(vault: Path, handle: dict) -> dict:
 
 def _kept_evidence_save(vault: Path, holder, monkeypatch, handle: dict) -> str:
     """An Evidence save of `handle` that stages the file and then meets a busy boundary."""
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     with _Hold(holder, vault), pytest.raises(OpError) as busy:
         _evidence(vault, handle)
     assert busy.value.code == "MUTATION_BUSY"
@@ -158,6 +159,8 @@ def test_a_kept_file_from_an_upload_ticket_says_so_on_its_status(
     vault: Path, managers, monkeypatch
 ) -> None:
     """Defect: the upload's status showed a hold that would expire, though the file was kept."""
+    from evermatter import server_transfer
+
     _writer, holder = managers
     name = "upload-" + "a" * 16
     store = private_state.store(vault, upload_handoff.STATUS_STORE_DIRNAME)
@@ -173,13 +176,29 @@ def test_a_kept_file_from_an_upload_ticket_says_so_on_its_status(
     assert (record["state"], record["kept_as"]) == ("kept", ref)
     assert "hold_expires" not in record
 
+    with _local_session("session-a"):
+        saved = _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"}, principal=_OWNER)
+
+    assert saved["redeemed"] == {"ref": ref, "state": "applied"}
+    # The redeem can finish before the original send publishes its earlier refusal.
+    answer = server_transfer._record_send_outcome(vault, name, 201, {
+        "diagnostics": {"save": {"state": "kept", "code": "MUTATION_BUSY", "kept_as": ref}},
+    })
+    status = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+    assert status["state"] == "saved", status
+    assert (vault / status["receipt"]["path"]).read_bytes() == _PHOTO
+    assert "kept_as" not in status and "next" not in status
+    assert answer["outcome"] == "Saved the file."
+    assert answer["diagnostics"]["receipt"] == status["receipt"]
+    assert server_transfer._saved_answer(answer)["diagnostics"]["cite"] == saved["files"][0]["cite"]
+
 
 def test_a_failed_pin_reports_a_retention_miss_and_the_same_hold_can_still_send(
     vault: Path, managers, monkeypatch
 ) -> None:
     """A pin store failure must leave the upload in its original hold and promise no kept bytes."""
     _writer, holder = managers
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
 
     def unavailable(*_args, **_kwargs):
         raise OSError("the pin store is unavailable")
@@ -207,7 +226,7 @@ def test_the_pin_sweep_checks_the_row_before_reclaiming_interrupted_publication(
     _writer, holder = managers
     with write_intake._write(vault, create=True):  # noqa: SLF001 - put the interruption after schema setup
         pass
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     write = write_intake._write  # noqa: SLF001
 
     @contextmanager
@@ -278,7 +297,7 @@ def test_a_plain_retry_of_a_refused_file_save_lands_and_closes_its_kept_row(
 @pytest.mark.parametrize("crash", [False, True], ids=["live", "signed-receipt-only"])
 def test_a_partial_redeem_keeps_the_original_input_and_pins(vault: Path, managers, monkeypatch, crash: bool) -> None:
     _writer, holder = managers
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     with _local_session("session-a"):
         files = [
             held_uploads.hold(vault, io.BytesIO(_PHOTO + bytes([index])), lane="evidence",
@@ -327,7 +346,7 @@ def test_a_kept_zip_sent_as_members_is_redeemed_as_members(
     export = io.BytesIO()
     with zipfile.ZipFile(export, "w") as archive:
         archive.writestr("samples/one.json", '{"day": 1}')
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     with _local_session("session-a"):
         handle = held_uploads.hold(
             vault, io.BytesIO(export.getvalue()), lane="evidence", filename="export.zip",
@@ -347,18 +366,17 @@ def test_a_kept_zip_sent_as_members_is_redeemed_as_members(
 
 
 @pytest.mark.parametrize(("form", "pins_available"), [("leaf", True), ("wire", True), ("leaf", False)])
-@pytest.mark.usefixtures("ready_intake")
+@pytest.mark.usefixtures("duplicate_index", "ready_intake")
 def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
     vault: Path, managers, monkeypatch, form, pins_available
 ) -> None:
     """Defect: a busy capture that stored some files kept nothing, and a resend of their spent
-    handles failed; the reply also said nothing of the files that were saved."""
+    handles failed; the reply also omitted the saved and reused files."""
     found = evidence_reuse.reuse
-    looked = []
+    third = hashlib.sha256(_PHOTO + bytes([2])).hexdigest()
 
     def store_busy_at_the_third_file(*args, **kwargs):
-        looked.append(kwargs["sha256"])
-        if len(looked) == 3:
+        if kwargs["sha256"] == third:
             raise OpError("COLLECTION_STORE_BUSY", "collection store handoff is in progress",
                           details={"status": "retryable", "committed": False})
         return found(*args, **kwargs)
@@ -366,9 +384,17 @@ def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
     def unavailable(*_args, **_kwargs):
         raise OSError("the pin store is unavailable")
 
-    monkeypatch.setattr(evidence_reuse, "reuse", store_busy_at_the_third_file)
     files = []
     with _local_session("session-a"):
+        existing = held_uploads.hold(
+            vault, io.BytesIO(_PHOTO + bytes([0])), lane="evidence",
+            filename="card-0.png", content_type="image/png", max_bytes=1024 * 1024,
+        )["file"]
+        first = _send(_command("preserve_artifacts"), vault, {
+            "scope": "Clinic", "category": "Appointments", "files": [existing],
+        }, principal=_OWNER)["files"][0]
+        assert first["state"] == "stored", first
+        monkeypatch.setattr(evidence_reuse, "reuse", store_busy_at_the_third_file)
         for number in range(3):
             files.append(held_uploads.hold(
                 vault, io.BytesIO(_PHOTO + bytes([number])), lane="evidence",
@@ -419,6 +445,7 @@ def test_a_capture_busy_after_some_files_reports_the_landed_files_and_the_rest(
     assert [(vault / file["path"]).read_bytes() for file in saved["saved_before"]] == [
         _PHOTO + bytes([0]), _PHOTO + bytes([1]),
     ]
+    assert saved["saved_before"][0]["path"] == first["stored_path"]
 
 
 def _after_the_grace(monkeypatch) -> None:
@@ -489,6 +516,30 @@ def test_a_kept_link_never_fetched_goes_at_the_grace_end_and_its_redeem_asks_for
     assert "files.invalid" not in _kept_row(vault, ref)["arguments"]
     assert asked.value.code == "KEPT_FILE_LINK_DROPPED"
     assert "card.png" in asked.value.message
+    assert _kept_row(vault, ref)["state"] == "kept"
+
+
+def test_a_refused_redeem_leaves_no_new_link_that_it_sent_on_the_row(vault: Path, managers, monkeypatch) -> None:
+    """Defect: a redeem that sent a new signed link, as a dropped link asks, and was refused again left that link on
+    the row past the grace end, and a later redeem that the row offered fetched it after it had expired."""
+    link = {"file_id": "att-1", "download_url": "https://files.invalid/card.png?signature=s1",
+            "file_name": "card.png"}
+    # Refused before anything is fetched: the archive form is not one the call takes, and the redeem keeps it.
+    sent = {"scope": "Clinic", "category": "Appointments", "files": [link], "archive": "tar"}
+    with pytest.raises(OpError) as refused:
+        _send(_command("preserve_artifacts"), vault, sent, principal=_OWNER)
+    ref = refused.value.kept["ref"]
+    fresh = {**link, "download_url": "https://files.invalid/card.png?signature=s2"}
+    redeem = {"ref": ref, "action": "redeem-save", "overrides": {"files": [fresh]}}
+    with pytest.raises(OpError):
+        _send(_command("triage_memory"), vault, redeem, principal=_OWNER)
+
+    _after_the_grace(monkeypatch)
+    write_intake_sweep.sweep(vault)
+
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        stored = conn.execute("SELECT * FROM intake").fetchall()
+    assert [value for row in stored for value in row if "signature=s2" in str(value)] == []
     assert _kept_row(vault, ref)["state"] == "kept"
 
 

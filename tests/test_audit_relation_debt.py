@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import audit as audit_module
+from evermatter import audit as audit_module
 
 
 def _write(

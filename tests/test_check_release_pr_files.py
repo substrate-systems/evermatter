@@ -25,7 +25,7 @@ CONFIG = {
             "extra-files": [
                 {"type": "generic", "path": "pyproject.toml"},
                 {"type": "generic", "path": "uv.lock"},
-                "src/exomem/__init__.py",
+                "src/evermatter/__init__.py",
                 {"type": "json", "path": "server.json", "jsonpath": "$.version"},
             ]
         }
@@ -73,7 +73,7 @@ def test_a_release_please_pr_passes(
         {"filename": "pyproject.toml", "patch": VERSION_BUMP},
         {"filename": "uv.lock", "patch": VERSION_BUMP},
         {
-            "filename": "src/exomem/__init__.py",
+            "filename": "src/evermatter/__init__.py",
             "patch": (
                 '-__version__ = "1.2.3" # x-release-please-version\n'
                 '+__version__ = "1.3.0" # x-release-please-version\n'
@@ -135,7 +135,7 @@ def test_a_non_version_edit_inside_a_versioned_file_is_refused(
 def test_a_versioned_file_without_a_diff_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
-    files = [{"filename": "src/exomem/__init__.py"}]
+    files = [{"filename": "src/evermatter/__init__.py"}]
 
     status, errors = _check(tmp_path, files, capsys)
 
@@ -147,7 +147,7 @@ def test_a_versioned_file_without_a_diff_is_refused(
     ("path", "patch"),
     [
         (
-            "src/exomem/__init__.py",
+            "src/evermatter/__init__.py",
             '-__version__ = "1.2.3" # x-release-please-version\n'
             '+__version__ = "1.3.0"; raise RuntimeError("changed runtime") # x-release-please-version\n',
         ),

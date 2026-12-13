@@ -30,8 +30,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import attention as attention_module
-from exomem import audit as audit_module
+from evermatter import attention as attention_module
+from evermatter import audit as audit_module
 
 TODAY = dt.date(2026, 8, 16)
 
@@ -312,6 +312,13 @@ def test_default_attention_union_is_pinned() -> None:
     `attention-queue` delta: a held view correction is the owner's own edit waiting
     on the owner, which neither expires nor is inferred.
 
+    `outside_name_advice` follows it by the canonical vault store contract: a person's outside
+    edit keeps its own bytes, and this is the one place that names the registered spelling a
+    governed write would have used.
+
+    `collection_import_gaps` follows that: held files that a store-mode vault's import of a
+    file collection did not take stay on disk until the owner acknowledges them.
+
     `original_fixity` joins after it by the verify-stored-originals contract: a
     missing or damaged original is what every note citing it rests on.
 
@@ -346,6 +353,8 @@ def test_default_attention_union_is_pinned() -> None:
         "artifact_role_promotion",
         "transient_state_review",
         "collection_view_corrections",
+        "outside_name_advice",
+        "collection_import_gaps",
         "original_fixity",
         "source_identity_conflict",
         "ownership_review",
@@ -522,7 +531,7 @@ def test_prediction_window_check_writes_nothing(vault: Path) -> None:
 
 
 def test_prediction_finding_is_identified_by_unit_fingerprint(vault: Path) -> None:
-    from exomem import relation_registry, semantic_units
+    from evermatter import relation_registry, semantic_units
 
     rel = _prediction_page(
         vault, "autovacuum", _prediction_block("p1", check_by="2026-08-02")

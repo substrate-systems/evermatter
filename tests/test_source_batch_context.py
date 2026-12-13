@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, corpus_aware, find, source_coverage
+from evermatter import commands, corpus_aware, find, source_coverage
 
 pytestmark = pytest.mark.usefixtures("obligations_only")
 
@@ -100,9 +100,9 @@ def test_a_scaffold_over_more_sources_than_its_bound_allows_says_which_excerpts_
 def test_a_compilation_scaffold_leaves_out_the_excerpt_of_a_source_the_caller_may_not_read(
     tmp_path: Path,
 ) -> None:
-    from exomem import find as find_module
-    from exomem.governance import egress, membership, policy
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import find as find_module
+    from evermatter.governance import egress, membership, policy
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     vault = tmp_path / "vault"
     sources = vault / "Knowledge Base" / "Sources"
@@ -162,7 +162,7 @@ def test_full_source_read_route_preserves_the_active_session_grant(vault, tmp_pa
     from test_authorization_session_wire_reconnect import _configure_v4_authority
     from test_governance_egress import SCOPE_ID, _reset_governance_caches, write_rule, write_scope
 
-    from exomem.governance import (
+    from evermatter.governance import (
         authorization_custody,
         authorization_session_authority as authority,
         authorization_session_lifecycle,
@@ -218,7 +218,7 @@ def test_full_source_read_route_preserves_the_active_session_grant(vault, tmp_pa
 def test_withheld_same_name_source_does_not_change_compilation_candidates(tmp_path, monkeypatch) -> None:
     from test_governance_egress import _reset_governance_caches, write_rule, write_scope
 
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     vault = tmp_path / "alias-vault"
     for relative, title in (

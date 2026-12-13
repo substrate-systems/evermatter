@@ -45,7 +45,7 @@ from membench.utility.context_activation_multilingual import (
     score_multilingual_case,
 )
 
-from exomem import (
+from evermatter import (
     commands,
     embeddings,
     lexstore,
@@ -162,7 +162,7 @@ def _compute(root: Path, monkeypatch: pytest.MonkeyPatch) -> Runs:
     monkeypatch.setattr(embeddings, "embed_texts", refuse("embed_texts"))
     monkeypatch.setattr(embeddings, "get_activation_model", refuse("get_activation_model"))
     monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings,
         "embed_activation_passages",
@@ -194,11 +194,11 @@ def _compute(root: Path, monkeypatch: pytest.MonkeyPatch) -> Runs:
     priors: dict[str, dict] = {}
     for arm in ARMS:
         current["arm"] = arm
-        monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+        monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
         resident["fingerprint"] = FINGERPRINT
         monkeypatch.setattr(ranking_config, "DEFAULT_RANKING", base)
         if arm == "off":
-            monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+            monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
         elif arm == "cold":
             resident["fingerprint"] = None
         elif arm == "uncalibrated":

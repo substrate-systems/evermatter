@@ -2,9 +2,9 @@ import uuid
 
 import pytest
 
-from exomem import context_refs, entity_types, epistemic_graph, memory_refs
-from exomem import vocabulary_projection as projection
-from exomem.governance.principal import library_scope
+from evermatter import context_refs, entity_types, epistemic_graph, memory_refs
+from evermatter import vocabulary_projection as projection
+from evermatter.governance.principal import library_scope
 
 
 def write(vault, path, text):
@@ -358,7 +358,7 @@ def test_missing_anchor_in_a_ready_graph_is_typed_unavailable(tmp_path):
 
 def test_projection_does_not_walk_corpus_or_resolve_ids_by_scan(tmp_path, monkeypatch):
     path, _ = fixture_graph(tmp_path)
-    from exomem import find_corpus, memory_refs
+    from evermatter import find_corpus, memory_refs
 
     def forbidden(*args, **kwargs):
         pytest.fail("synchronous vocabulary projection attempted a corpus scan")
@@ -406,8 +406,8 @@ def test_origin_continuation_returns_the_next_real_source_page(tmp_path):
     assert not {entry.ref for entry in first["items"][0].evidence} & {
         entry.ref for entry in (*next_page["evidence"], *final_page["evidence"])
     }
-    from exomem import review_state, vocabulary_review
-    from exomem.vocabulary_state import VocabularyState
+    from evermatter import review_state, vocabulary_review
+    from evermatter.vocabulary_state import VocabularyState
 
     original_item = first["items"][0]
     VocabularyState(tmp_path).observe(original_item)
@@ -489,8 +489,8 @@ def test_origin_discovery_pages_before_eligibility_without_counting_cross_page_c
 def test_recovery_advances_source_discovery_before_an_item_exists(tmp_path):
     from test_vocabulary_delivery import terminal
 
-    from exomem import vocabulary_delivery
-    from exomem.vocabulary_state import VocabularyState
+    from evermatter import vocabulary_delivery
+    from evermatter.vocabulary_state import VocabularyState
 
     path = fixture_paged_origins(tmp_path, independent_at=11)
     with library_scope():
@@ -502,7 +502,7 @@ def test_recovery_advances_source_discovery_before_an_item_exists(tmp_path):
 
 
 def test_registry_only_retirement_changes_pairs_but_cannot_prove_empty(tmp_path):
-    from exomem import commands
+    from evermatter import commands
 
     source, target = fixture_graph(tmp_path)
     page = tmp_path / target

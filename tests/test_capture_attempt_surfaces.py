@@ -10,8 +10,8 @@ from test_capture_attempts import authored
 from test_passage_evidence import passage_tools  # noqa: F401 - shared public MCP fixture
 from test_rest_api import _client
 
-from exomem import capture_attempts, commands, writer_lease
-from exomem.__main__ import main
+from evermatter import capture_attempts, commands, writer_lease
+from evermatter.__main__ import main
 
 
 def test_public_write_door_reserves_captures_and_settles_exact_input(vault, passage_tools):
@@ -32,7 +32,7 @@ def test_public_write_door_reserves_captures_and_settles_exact_input(vault, pass
 
 
 def test_rest_routes_reservation_and_settlement_with_the_same_authentication(vault, monkeypatch):
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="test-key")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="test-key")
     args = authored()
     body = {"source_identity": args["source_identity"], "request_sha256": capture_attempts.CaptureWireV1.model_validate(args).sha256()}
     assert client.post("/api/reserve_source_capture", json=body).status_code == 401
@@ -58,7 +58,7 @@ def test_cli_routes_json_reservation_and_closure(vault, capsys):
 
 
 def test_discovery_tracks_each_required_command_independently():
-    from exomem import capabilities, cell_identity
+    from evermatter import capabilities, cell_identity
 
     for name, feature in (("reserve_source_capture", "capture_attempt_reservation"), ("settle_source_capture", "capture_attempt_settlement"), ("capture_source", "capture_attempt_commit")):
         command = next(c for c in commands.PRODUCT_COMMANDS if c.name == name)

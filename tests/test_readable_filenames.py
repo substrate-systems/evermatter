@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import project_keys, vault
+from evermatter import project_keys, vault
 
 # ------------------------------------------------------- the pure sanitizer
 
@@ -157,7 +157,7 @@ def test_a_vault_that_says_nothing_names_new_pages_by_title(
     `slug` is the opt-out through the environment or the vault key; the doctor
     check reads the source, so a user can tell a choice from a default.
     """
-    monkeypatch.delenv("EXOMEM_FILENAME_STYLE", raising=False)
+    monkeypatch.delenv("EVERMATTER_FILENAME_STYLE", raising=False)
 
     assert vault.resolve_filename_style(tmp_path) == "title"
     assert vault.resolve_filename_style(None) == "title"
@@ -167,7 +167,7 @@ def test_a_vault_that_says_nothing_names_new_pages_by_title(
 def test_the_vault_key_selects_the_style(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_FILENAME_STYLE", raising=False)
+    monkeypatch.delenv("EVERMATTER_FILENAME_STYLE", raising=False)
     _write_keys(tmp_path, "filename_style: slug\nprojects:\n  demo: Demo\n")
 
     assert vault.filename_style_source(tmp_path) == ("slug", "project-keys.yaml")
@@ -178,7 +178,7 @@ def test_the_environment_outranks_the_vault_key(
 ) -> None:
     """So a single run can be pinned without editing the vault."""
     _write_keys(tmp_path, "filename_style: title\n")
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
 
     assert vault.filename_style_source(tmp_path) == ("slug", "environment")
 
@@ -191,14 +191,14 @@ def test_an_unrecognised_style_is_refused_not_ignored(
     The error names where the value came from, because the two sources are edited
     in different places and the wrong guess costs a second round of confusion.
     """
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "Title Case")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "Title Case")
 
     with pytest.raises(vault.InvalidSlugError) as caught:
         vault.resolve_filename_style(tmp_path)
 
     assert "environment" in str(caught.value)
 
-    monkeypatch.delenv("EXOMEM_FILENAME_STYLE", raising=False)
+    monkeypatch.delenv("EVERMATTER_FILENAME_STYLE", raising=False)
     _write_keys(tmp_path, "filename_style: kebab\n")
 
     with pytest.raises(vault.InvalidSlugError) as caught:
@@ -245,7 +245,7 @@ def test_the_slug_opt_out_derives_the_names_it_always_derived(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A vault that keeps `slug` must not see a change from the default flip."""
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
 
     for title in _ISSUE_TITLES:
         derived, _warnings = vault.resolve_filename_slug(title, vault_root=tmp_path)
@@ -256,7 +256,7 @@ def test_title_style_produces_the_name_the_issue_asked_for(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#598 states the problem as a side-by-side `ls`; this is that comparison."""
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "title")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "title")
     title = "Exomem first-run defect inventory — issues 477 to 485"
 
     derived, warnings = vault.resolve_filename_slug(title, vault_root=tmp_path)
@@ -264,7 +264,7 @@ def test_title_style_produces_the_name_the_issue_asked_for(
     assert derived == title
     assert warnings == []
     # And the old behaviour is what it replaces, for the same title.
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
     slugged, _ = vault.resolve_filename_slug(title, vault_root=tmp_path)
     assert slugged == "exomem-first-run-defect-inventory-issues-477-to-485"
 
@@ -273,7 +273,7 @@ def test_an_explicit_slug_still_wins_under_title_style(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """It is how a caller pins a name it already intends to link to."""
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "title")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "title")
 
     derived, warnings = vault.resolve_filename_slug(
         "Some Human Title", "quarterly-review", vault_root=tmp_path
@@ -293,7 +293,7 @@ def test_title_style_does_not_warn_about_transliteration_it_did_not_do(
     Preserving the title is precisely what a vault sets this style to do, so
     emitting the warning anyway would train the user to ignore it.
     """
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "title")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "title")
 
     derived, warnings = vault.resolve_filename_slug(
         "Tallinnasse sõbra juurde", vault_root=tmp_path
@@ -302,7 +302,7 @@ def test_title_style_does_not_warn_about_transliteration_it_did_not_do(
     assert derived == "Tallinnasse sõbra juurde"
     assert warnings == []
 
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
     _slugged, slug_warnings = vault.resolve_filename_slug(
         "Tallinnasse sõbra juurde", vault_root=tmp_path
     )
@@ -313,7 +313,7 @@ def test_a_title_of_only_reserved_characters_falls_back_rather_than_failing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One note named the old way beats a refused write."""
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "title")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "title")
 
     derived, _warnings = vault.resolve_filename_slug('<>:"|?*', vault_root=tmp_path)
 
@@ -368,7 +368,7 @@ def test_changing_the_style_renames_nothing(
     existing.write_text("---\ntitle: Exomem first-run defect inventory\n---\nbody\n", encoding="utf-8")
     before = {path.name: path.read_bytes() for path in notes.iterdir()}
 
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "title")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "title")
     assert vault.resolve_filename_style(tmp_path) == "title"
     new_name, _ = vault.resolve_filename_slug("A newly written note", vault_root=tmp_path)
 

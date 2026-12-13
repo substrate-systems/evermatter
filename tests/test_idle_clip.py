@@ -5,9 +5,9 @@ import sqlite3
 import numpy as np
 import pytest
 
-from exomem import embeddings, find_candidates, preserve, readiness, warmup
-from exomem import find as find_module
-from exomem.retrieval_explain import RetrievalTrace
+from evermatter import embeddings, find_candidates, preserve, readiness, warmup
+from evermatter import find as find_module
+from evermatter.retrieval_explain import RetrievalTrace
 
 
 @pytest.fixture(autouse=True)
@@ -20,11 +20,11 @@ def _isolated_readiness():
 @pytest.mark.parametrize("prepared", [False, True])
 @pytest.mark.parametrize("disabled", [False, True])
 def test_idle_clip_trace_never_loads_or_defers(vault, monkeypatch, prepared, disabled):
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     if disabled:
-        monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     else:
-        monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+        monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     calls = []
     probes = []
     index = embeddings.get_clip_index(vault)
@@ -49,8 +49,8 @@ def test_idle_clip_trace_never_loads_or_defers(vault, monkeypatch, prepared, dis
 
 
 def test_clip_rechecks_empty_index_then_retrieves_inserted_image(vault, monkeypatch):
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     calls = []
     vector = np.zeros(embeddings.CLIP_DIM, dtype=np.float32)
     vector[0] = 1
@@ -83,9 +83,9 @@ def test_clip_probe_surfaces_corrupt_storage_without_loading_matrix(vault, monke
 
 
 def test_idle_clip_cache_warm_does_not_search(vault, monkeypatch):
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     index = embeddings.get_clip_index(vault)
     monkeypatch.setattr(index, "search", lambda *_a, **_k: pytest.fail("empty CLIP search"))
     durations = warmup.warm_caches(vault, preload_models=True, preload_cpu_caches=True)
@@ -94,9 +94,9 @@ def test_idle_clip_cache_warm_does_not_search(vault, monkeypatch):
 
 @pytest.mark.parametrize("disabled", [False, True])
 def test_idle_clip_preload_finishes_readiness_without_loading(vault, monkeypatch, disabled):
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     if not disabled:
-        monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+        monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(warmup, "warm_caches", lambda *_a, **_k: {})
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
     monkeypatch.setattr(embeddings, "get_reranker", lambda: object())
@@ -109,8 +109,8 @@ def test_idle_clip_preload_finishes_readiness_without_loading(vault, monkeypatch
 
 
 def test_clip_storage_error_is_failed_even_while_models_warm(vault, monkeypatch):
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     index = embeddings.get_clip_index(vault)
     index.path.write_bytes(b"broken sqlite file")
     monkeypatch.setattr(embeddings, "embed_clip_text", lambda _q: pytest.fail("corrupt store cannot encode"))
@@ -128,9 +128,9 @@ def test_clip_storage_error_is_failed_even_while_models_warm(vault, monkeypatch)
 
 @pytest.mark.parametrize("populated", [False, True])
 def test_direct_candidate_lane_uses_the_same_image_eligibility(vault, monkeypatch, populated):
-    from exomem.ranking_config import DEFAULT_RANKING
+    from evermatter.ranking_config import DEFAULT_RANKING
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     vector = np.zeros(embeddings.CLIP_DIM, dtype=np.float32)
     vector[0] = 1
     calls = []

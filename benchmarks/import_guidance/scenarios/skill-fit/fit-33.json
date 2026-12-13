@@ -1,0 +1,10 @@
+{
+  "id": "fit-33",
+  "title": "A one-line fact about a technology",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "What year did SQLite first come out?"
+  ]
+}

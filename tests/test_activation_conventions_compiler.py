@@ -13,15 +13,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import (
+from evermatter import (
     activation_conventions,
     commands,
     working_set_index,
     working_set_resolve,
     working_set_runtime,
 )
-from exomem.kbdir import kb_dirname
-from exomem.ranking_config import RankingConfig
+from evermatter.kbdir import kb_dirname
+from evermatter.ranking_config import RankingConfig
 
 
 def _write(path: Path, text: str) -> None:
@@ -145,7 +145,7 @@ def test_section_spellings_the_working_set_always_mapped_still_earn_their_catego
 
 def test_a_heading_only_spelling_is_not_a_claim_marker() -> None:
     """`- [summary]` must stay unregistered: a heading spelling that became an alias would re-label units."""
-    from exomem import semantic_language_registry as slr
+    from evermatter import semantic_language_registry as slr
 
     resolution = slr.core_registry().resolve_category("summary")
 
@@ -166,7 +166,7 @@ def test_next_steps_still_maps_to_action(vault: Path) -> None:
 
 
 def test_a_vault_category_alias_earns_its_category(vault: Path) -> None:
-    from exomem import semantic_language_registry as slr
+    from evermatter import semantic_language_registry as slr
 
     kb = vault / kb_dirname()
     _write(
@@ -190,7 +190,7 @@ def test_a_vault_category_alias_earns_its_category(vault: Path) -> None:
 
 
 def test_semantic_registry_change_rebuilds_unchanged_anchor_categories(vault: Path) -> None:
-    from exomem import semantic_language_registry as slr
+    from evermatter import semantic_language_registry as slr
 
     kb = vault / kb_dirname()
     _write(
@@ -219,7 +219,7 @@ def test_a_broken_semantic_language_override_does_not_fabricate_a_category(vault
     OWN key, not to nothing — taking it at face value would inject the raw
     heading text as a fabricated category the moment a vault's semantic-
     language override happened to be broken."""
-    from exomem import semantic_language_registry as slr
+    from evermatter import semantic_language_registry as slr
 
     kb = vault / kb_dirname()
     _write(
@@ -244,7 +244,7 @@ def test_a_broken_semantic_language_override_keeps_every_core_category(vault: Pa
     Core aliases (`Decisions`, `Risks`, `Open questions`) and heading-only
     spellings (`Next steps`, `Summary`, `Methods`) both still earn theirs.
     """
-    from exomem import semantic_language_registry as slr
+    from evermatter import semantic_language_registry as slr
 
     kb = vault / kb_dirname()
     _write(

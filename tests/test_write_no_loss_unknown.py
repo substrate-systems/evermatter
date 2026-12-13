@@ -13,10 +13,10 @@ from pathlib import Path
 from test_write_intake import _ledger_declaring_a_status, _record_a_draft_entry, _status_call
 from test_write_no_loss import _command, _misses
 
-from exomem import agent_refusal, cli_ops, write_intake
-from exomem import write_intake_kept as kept
-from exomem.cli_ops import OpError
-from exomem.governance.principal import local_owner_principal, request_scope
+from evermatter import agent_refusal, cli_ops, write_intake
+from evermatter import write_intake_kept as kept
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 
 def _outcome_unknown() -> OpError:
@@ -71,7 +71,10 @@ def test_the_reply_leads_not_confirmed_and_names_the_change_it_cannot_confirm(va
     )["error"]
 
     assert reply["message"].startswith("Not confirmed: Evermatter cannot tell whether this change was saved.")
-    assert "Check whether the change is there" in reply["message"] and error.kept["ref"] in reply["message"]
+    # An append states no row to overwrite, so the step is one read, then landed or the same call (OpenSpec
+    # settle-unknown-save-outcomes, decision 7).
+    assert "once. If it holds this save, settle it as landed" in reply["message"]
+    assert error.kept["ref"] in reply["message"]
     assert reply["code"] == "MUTATION_OUTCOME_UNKNOWN"
     assert reply["diagnostics"]["kept_state"] == "outcome_unknown"
 
@@ -118,7 +121,7 @@ def test_past_a_full_cap_an_unconfirmed_save_is_listed_without_its_input(
         vault: Path, monkeypatch) -> None:
     """Defect: at a full cap a save whose outcome nobody knows left no row, so no review showed
     it."""
-    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_BYTES", "1")
+    monkeypatch.setenv("EVERMATTER_KEPT_WRITE_MAX_BYTES", "1")
     collection = _ledger_declaring_a_status(vault)
     error = _keep(vault, _status_call(collection, "append", "published", slug="past-the-cap"))
 

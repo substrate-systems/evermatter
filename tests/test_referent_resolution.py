@@ -6,11 +6,11 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem.entity_types import ENTITY_TYPE_REGISTRY
+from evermatter.entity_types import ENTITY_TYPE_REGISTRY
 
 
 def _rr():
-    return importlib.import_module("exomem.referent_resolution")
+    return importlib.import_module("evermatter.referent_resolution")
 
 
 def _entity(path: str = "Knowledge Base/Entities/People/aria-vale.md", **kw):
@@ -173,7 +173,7 @@ def test_cue_fires_for_vault_defined_type_noun(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    from exomem import entity_types
+    from evermatter import entity_types
 
     registry = entity_types.load_entity_types(tmp_path)
 
@@ -185,7 +185,7 @@ def test_cue_fires_for_vault_defined_type_noun(tmp_path: Path) -> None:
 
 
 def test_vault_defined_type_restricts_candidates_to_that_type(tmp_path: Path) -> None:
-    from exomem import entity_types
+    from evermatter import entity_types
 
     registry = entity_types.load_entity_types(
         proposal={
@@ -569,7 +569,7 @@ def test_attribute_evidence_reads_type_specific_frontmatter(tmp_path) -> None:
         "# Aster Render\n\nA synthetic rendering dependency.\n",
         encoding="utf-8",
     )
-    registry = importlib.import_module("exomem.entity_registry")
+    registry = importlib.import_module("evermatter.entity_registry")
     registry.clear_entity_registry_cache()
     entity = registry.load_entity_registry(
         tmp_path, freshness_key=("type-specific-attribute",)
@@ -599,7 +599,7 @@ def test_attribute_evidence_ignores_url_shaped_frontmatter(tmp_path) -> None:
         "# Aster Parse\n\nA synthetic parsing dependency.\n",
         encoding="utf-8",
     )
-    registry = importlib.import_module("exomem.entity_registry")
+    registry = importlib.import_module("evermatter.entity_registry")
     registry.clear_entity_registry_cache()
     entity = registry.load_entity_registry(tmp_path, freshness_key=("url-attribute",))[rel]
     assert entity.attributes == ("Rust",)

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import context_roles, working_set_resolve
+from evermatter import context_roles, working_set_resolve
 
 # --------------------------------------------------------------------------- #
 # Frozen test data: the deleted table, verbatim

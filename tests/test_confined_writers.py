@@ -27,9 +27,9 @@ from test_connector_boundary import (
 
 from granted_writer import grant_writer
 
-from exomem import commands, delete_file, find, lexstore, pointer_write, recover_from_trash, state_migration, writer_lease
-from exomem import schema as schema_module
-from exomem.governance import connector_boundary, egress, membership, policy, principal
+from evermatter import cli_ops, commands, delete_file, find, lexstore, pointer_write, recover_from_trash, state_migration, writer_lease
+from evermatter import schema as schema_module
+from evermatter.governance import connector_boundary, egress, membership, policy, principal
 
 RESIDUAL = "01ARZ3NDEKTSV4RRFFQ69G5FAY"
 OWN = "01ARZ3NDEKTSV4RRFFQ69G5FAZ"
@@ -182,6 +182,22 @@ def test_a_writer_writes_only_the_targets_its_kind_may(confined, vault, kind, ta
         assert after == before
 
 
+def test_a_refused_target_answers_that_nothing_was_saved_and_what_to_do_next(confined, vault):
+    """Defect: a refused target answered with no remediation and no commit state, so an agent could not tell
+    whether its edit had landed or what to try next."""
+    _, authenticate = confined
+    writer = _writers(authenticate)["fenced-connector"]
+    blocks = []
+    for path, door in ((SHARED_PAGE, _edit), (PRIVATE, _edit), (NEW_OUTSIDE_PAGE, _create)):
+        command, arguments = door(path)
+        with principal.request_scope(writer), pytest.raises(ValueError) as refused:
+            writer_lease.invoke_command(_COMMANDS[command], vault, **arguments)
+        blocks.append(cli_ops.error_dict(refused.value))
+
+    assert [block["code"] for block in blocks] == ["WRITE_REFUSED"] * 3
+    assert all(block["committed"] is False and block["remediation"] for block in blocks), blocks
+
+
 @pytest.mark.parametrize("path", [OWN_NOTE, NEW_INBOX_PAGE])
 def test_a_fenced_writer_edits_and_appends_to_its_path_selected_page(confined, vault, path):
     """An auxiliary outside the page's path scope must not make its residual membership deny the edit."""
@@ -247,7 +263,7 @@ def test_a_confined_observation_retried_under_its_key_replays_with_its_unit_refe
 
 def _committed_unit_reply(path, source, reference):
     """The public committed-terminal protocol, without unrelated producer diagnostics."""
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     return {"ok": True, "state": "committed", "status": "committed", "terminal": True, "mutated": True,
             "path": path, "after_hash": vault_module.content_hash(source), "unit_ref": reference}
@@ -255,7 +271,7 @@ def _committed_unit_reply(path, source, reference):
 
 @pytest.mark.parametrize("protection", ["connector", "raw"])
 def test_a_valid_unit_parent_binding_keeps_connector_and_raw_floors(confined, vault, protection):
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     _, authenticate = confined
     path = PRIVATE if protection == "connector" else f"{NOTES_INBOX}/__exomem_raw_v1__blocked.md"
@@ -286,8 +302,8 @@ def test_a_sibling_unit_reference_cannot_inherit_a_permitted_parent_hash(confine
 
 @pytest.mark.parametrize("change", ["stale_hash", "changed_identity", "malformed_fragment"])
 def test_unit_parent_binding_requires_current_hash_identity_and_fragment(confined, vault, change):
-    from exomem import semantic_index
-    from exomem import vault as vault_module
+    from evermatter import semantic_index
+    from evermatter import vault as vault_module
 
     _, authenticate = confined
     source = (vault / OWN_NOTE).read_bytes().decode("utf-8")
@@ -328,8 +344,8 @@ def test_a_confined_write_keeps_its_explicit_or_session_purpose(confined, vault,
     """A host write grant must not override the audience's full-read ceiling for its effective purpose."""
     import time
 
-    from exomem.governance import authorization_custody, authorization_session_authority, authorization_session_lifecycle
-    from exomem.governance import store as authorization_store
+    from evermatter.governance import authorization_custody, authorization_session_authority, authorization_session_lifecycle
+    from evermatter.governance import store as authorization_store
 
     _, authenticate = confined
     writer = dataclasses.replace(authenticate("writer"), audience_id=NON_OWNER)
@@ -408,7 +424,7 @@ def test_an_empty_policy_does_not_resolve_a_write_purpose(vault, monkeypatch):
     "Knowledge Base/_Governance/curation/../scopes/evil.yaml",
 ])
 def test_a_vocabulary_grant_never_authorizes_policy_or_manifest_writes(confined, vault, monkeypatch, path):
-    from exomem import activation_manifest
+    from evermatter import activation_manifest
 
     _, authenticate = confined
     if path.endswith(".exomem-activation.json"):
@@ -436,8 +452,8 @@ def test_a_noncanonical_review_path_does_not_inherit_workflow_write_authority(co
 
 
 def test_a_registry_history_seal_does_not_extend_a_grant_to_an_arbitrary_page(confined, vault):
-    from exomem import vocabulary_auxiliaries
-    from exomem import vault as vault_module
+    from evermatter import vocabulary_auxiliaries
+    from evermatter import vault as vault_module
 
     _, authenticate = confined
     registry_path = "Knowledge Base/_Schema/entity-types.yaml"
@@ -733,7 +749,7 @@ def test_a_fenced_connectors_recap_lands_in_its_inbox_and_only_it_and_the_owner_
 
 @pytest.mark.usefixtures("anchors_packet")  # the rollback packet names each recap; maps is the default
 def test_recent_context_serves_each_connector_only_the_recaps_it_may_read(confined, vault):
-    from exomem import find, lexstore, working_set_index, working_set_runtime
+    from evermatter import find, lexstore, working_set_index, working_set_runtime
 
     _, authenticate = confined
     _record_recap(vault, authenticate("full"), _OWNER_KEY, "Harbor lamp purchase")
@@ -773,7 +789,7 @@ def _twin_vaults(unarmed, vault, tmp_path, monkeypatch) -> dict[str, Path]:
     """World A holds a hidden unclassified page and a hidden other-matter page; world B holds neither."""
     import shutil
 
-    from exomem import find, lexstore, working_set_index, working_set_runtime
+    from evermatter import find, lexstore, working_set_index, working_set_runtime
 
     inbox_page = vault / "Knowledge Base/Capture/mine.md"
     inbox_page.parent.mkdir(parents=True, exist_ok=True)
@@ -783,7 +799,7 @@ def _twin_vaults(unarmed, vault, tmp_path, monkeypatch) -> dict[str, Path]:
     (twin / PUBLIC).unlink()
     (twin / PRIVATE).unlink()
     for root in (vault, twin):
-        monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+        monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
         authority = state_migration.assert_offline_migration_authority(source="twin world stop window")
         state_migration.arm_connector_boundary_offline(root, authority=authority)
         find.clear_cache()
@@ -816,7 +832,7 @@ def test_a_restricted_client_cannot_tell_a_hidden_page_from_an_absent_one(unarme
     worlds = _twin_vaults(unarmed, vault, tmp_path, monkeypatch)
     answers: dict[str, dict[str, Any]] = {}
     for label, root in worlds.items():
-        monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+        monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
         egress.clear_decision_memo()
         membership.clear_memo()
         who = _writers(authenticate)[kind]
@@ -838,7 +854,7 @@ def test_a_restricted_client_cannot_tell_a_hidden_page_from_an_absent_one(unarme
 
 def test_a_fenced_recaps_unknown_and_withheld_about_refs_are_dropped_alike(confined, vault):
     """A fenced recorder cannot tell from its recap whether an `about` ref is absent or withheld from it."""
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     _, authenticate = confined
     ids = {SHARED_PAGE: "11111111-1111-4111-8111-111111111111", PRIVATE: "22222222-2222-4222-8222-222222222222"}
@@ -872,8 +888,8 @@ def test_an_unclassifiable_visible_label_refuses_only_the_writes_that_depend_on_
     page refuses with the shared unavailable error. This catches a corpus-wide refusal of every
     restricted edit, and a relaxation that judges a relation without its endpoint's class.
     """
-    from exomem.edit import edit
-    from exomem.lifecycle_statuses import ClassificationUnavailable
+    from evermatter.edit import edit
+    from evermatter.lifecycle_statuses import ClassificationUnavailable
 
     _, authenticate = unarmed
     notes = vault / "Knowledge Base/Notes/Insights"
@@ -1057,7 +1073,7 @@ def test_a_fenced_source_capture_under_the_sources_inbox_can_be_cited(citing, va
 
 def test_a_fenced_episode_records_prepares_and_resumes_without_touching_policy(confined, vault, monkeypatch):
     """The journal under the governance tree is workflow state; no policy document or manifest changes."""
-    from exomem import episode_workflow
+    from evermatter import episode_workflow
 
     monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     _, authenticate = confined

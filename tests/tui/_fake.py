@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from exomem.tui.backend import (
+from evermatter.tui.backend import (
     AskOutcome,
     BackendError,
     RelationReviewRequired,
@@ -71,7 +71,7 @@ SAMPLE_ATTENTION = {
 
 
 class FakeBackend:
-    """Mirror of `ExomemBackend`'s surface with canned, instant answers."""
+    """Mirror of `EvermatterBackend`'s surface with canned, instant answers."""
 
     def __init__(
         self,

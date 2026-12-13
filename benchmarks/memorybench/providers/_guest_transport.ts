@@ -31,19 +31,19 @@ export const exomem_authored_transport = true
 export const latency_publishable = false
 export const EXOMEM_LME_PROFILE_PROVENANCE = "benchmarks/lme/adapter.py::lme_profile"
 export const EXOMEM_LME_ENV = {
-  EXOMEM_DISABLE_EMBEDDINGS: "",
-  EXOMEM_DISABLE_WARMUP: "1",
-  EXOMEM_DISABLE_FILE_WATCHER: "1",
-  EXOMEM_DISABLE_MODE_WATCH: "1",
-  EXOMEM_DISABLE_CORPUS_CACHE: "1",
-  EXOMEM_VEC_BACKEND: "numpy",
-  EXOMEM_LEXICAL_BACKEND: "python",
-  EXOMEM_MODE: "normal",
-  EXOMEM_DEVICE: "cpu",
-  EXOMEM_EMBED_DEVICE: "cpu",
-  EXOMEM_CLIP_DEVICE: "cpu",
+  EVERMATTER_DISABLE_EMBEDDINGS: "",
+  EVERMATTER_DISABLE_WARMUP: "1",
+  EVERMATTER_DISABLE_FILE_WATCHER: "1",
+  EVERMATTER_DISABLE_MODE_WATCH: "1",
+  EVERMATTER_DISABLE_CORPUS_CACHE: "1",
+  EVERMATTER_VEC_BACKEND: "numpy",
+  EVERMATTER_LEXICAL_BACKEND: "python",
+  EVERMATTER_MODE: "normal",
+  EVERMATTER_DEVICE: "cpu",
+  EVERMATTER_EMBED_DEVICE: "cpu",
+  EVERMATTER_CLIP_DEVICE: "cpu",
   CUDA_VISIBLE_DEVICES: "",
-  EXOMEM_ALLOW_CPU_TORCH: "1",
+  EVERMATTER_ALLOW_CPU_TORCH: "1",
   HF_HUB_OFFLINE: "1",
   TRANSFORMERS_OFFLINE: "1",
 } as const
@@ -221,8 +221,8 @@ function requireAbsoluteRoot(name: string, value: string | undefined): string {
 export function exomemOwnedStateEnvironment(workRoot: string): Record<string, string> {
   const ownedRoot = requireAbsoluteRoot("Exomem work root", workRoot)
   return {
-    EXOMEM_STATE_ROOT: join(ownedRoot, "state"),
-    EXOMEM_WRITER_LEASE_STATE_DIR: join(ownedRoot, "writer-lease-state"),
+    EVERMATTER_STATE_ROOT: join(ownedRoot, "state"),
+    EVERMATTER_WRITER_LEASE_STATE_DIR: join(ownedRoot, "writer-lease-state"),
   }
 }
 
@@ -375,7 +375,7 @@ async function verifyProcessBinding(actual: ServiceDescriptor, expected: Descrip
          environment.get("MEMORYBENCH_GUEST_INSTANCE_ID") !== expected.expected_instance_id)) {
       throw new Error("descriptor process instance mismatch")
     }
-    const tokenKey = actual.provider === "exomem" ? "EXOMEM_REST_API_KEY" : "MEMORYBENCH_GUEST_BEARER_TOKEN"
+    const tokenKey = actual.provider === "exomem" ? "EVERMATTER_REST_API_KEY" : "MEMORYBENCH_GUEST_BEARER_TOKEN"
     if (environment.get(tokenKey) !== actual.bearer_token) throw new Error("descriptor process authentication mismatch")
   }
 }
@@ -882,7 +882,7 @@ async function exomemDescriptorExpectation(
     expected_environment: {
       ...EXOMEM_LME_ENV,
       ...exomemOwnedStateEnvironment(work),
-      EXOMEM_VAULT_PATH: vault,
+      EVERMATTER_VAULT_PATH: vault,
       MEMORYBENCH_GUEST_WORK_ROOT: work,
       MEMORYBENCH_GUEST_PROVIDER: "exomem",
     },
@@ -1242,7 +1242,7 @@ export async function ensureExomemService(containerTag: string): Promise<Service
                 cwd: roots.work,
                 env: buildExomemChildEnvironment(process.env, {
                   ...exomemOwnedStateEnvironment(roots.work),
-                  EXOMEM_VAULT_PATH: vault,
+                  EVERMATTER_VAULT_PATH: vault,
                   MEMORYBENCH_GUEST_PROVIDER: "exomem",
                   MEMORYBENCH_GUEST_INSTANCE_ID: expected.expected_instance_id!,
                 }),
@@ -1266,8 +1266,8 @@ export async function ensureExomemService(containerTag: string): Promise<Service
                 detached: true,
                 env: buildExomemChildEnvironment(process.env, {
                   ...exomemOwnedStateEnvironment(roots.work),
-                  EXOMEM_VAULT_PATH: vault,
-                  EXOMEM_REST_API_KEY: token,
+                  EVERMATTER_VAULT_PATH: vault,
+                  EVERMATTER_REST_API_KEY: token,
                   MEMORYBENCH_GUEST_WORK_ROOT: roots.work,
                   MEMORYBENCH_GUEST_PROVIDER: "exomem",
                   MEMORYBENCH_GUEST_INSTANCE_ID: expected.expected_instance_id!,
@@ -1346,7 +1346,7 @@ export async function runExomemDoctor(service: ServiceDescriptor): Promise<unkno
       cwd: service.work_root,
       env: buildExomemChildEnvironment(process.env, {
         ...exomemOwnedStateEnvironment(service.work_root),
-        EXOMEM_VAULT_PATH: service.vault_root,
+        EVERMATTER_VAULT_PATH: service.vault_root,
         MEMORYBENCH_GUEST_PROVIDER: "exomem",
         MEMORYBENCH_GUEST_INSTANCE_ID: service.instance_id ?? "invalid-missing-instance",
       }),
@@ -1363,7 +1363,7 @@ type RetirementReconcile = (
   timeoutMs?: number
 ) => Promise<unknown>
 
-const EXOMEM_RETIREMENT_RECONCILE_ATTEMPTS = 3
+const EVERMATTER_RETIREMENT_RECONCILE_ATTEMPTS = 3
 
 export async function prepareExomemRetirement(
   service: ServiceDescriptor,
@@ -1394,7 +1394,7 @@ export async function prepareExomemRetirement(
     }
     const retryable = response.graph_status === "unavailable" &&
       response.graph_sync_code === "GRAPH_SYNC_STABILIZATION_EXHAUSTED"
-    if (!retryable || ++stabilizationFailures >= EXOMEM_RETIREMENT_RECONCILE_ATTEMPTS) break
+    if (!retryable || ++stabilizationFailures >= EVERMATTER_RETIREMENT_RECONCILE_ATTEMPTS) break
   }
   throw new Error("Exomem retirement barrier did not prove graph-current state")
 }
@@ -1417,7 +1417,7 @@ export async function runExomemReconcile(service: ServiceDescriptor, attemptId: 
       cwd: service.work_root,
       env: buildExomemChildEnvironment(process.env, {
         ...exomemOwnedStateEnvironment(service.work_root),
-        EXOMEM_VAULT_PATH: service.vault_root,
+        EVERMATTER_VAULT_PATH: service.vault_root,
         MEMORYBENCH_GUEST_WORK_ROOT: service.work_root,
         MEMORYBENCH_GUEST_PROVIDER: "exomem",
         MEMORYBENCH_GUEST_INSTANCE_ID: service.instance_id ?? "invalid-missing-instance",
@@ -1635,7 +1635,7 @@ async function verifyOrphanProcessGroupBinding(
   if (expected?.expected_instance_id !== undefined && expected.expected_instance_id !== service.instance_id) {
     throw new Error("orphaned process group instance binding mismatch")
   }
-  const tokenKey = service.provider === "exomem" ? "EXOMEM_REST_API_KEY" : "MEMORYBENCH_GUEST_BEARER_TOKEN"
+  const tokenKey = service.provider === "exomem" ? "EVERMATTER_REST_API_KEY" : "MEMORYBENCH_GUEST_BEARER_TOKEN"
   const bindings: Record<string, string> = {
     ...(expected?.expected_environment ?? {}),
     MEMORYBENCH_GUEST_PROVIDER: service.provider,

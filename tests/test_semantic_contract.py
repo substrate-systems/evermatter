@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     capabilities,
     command_surface,
@@ -118,7 +118,7 @@ def _cached_reference_snapshot(
     entries: tuple[tuple[str, str], ...],
     monkeypatch: pytest.MonkeyPatch,
 ) -> semantic_contract.ReferenceIdentitySnapshot:
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     for rel_path, title in entries:
         path = root / rel_path
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -485,7 +485,7 @@ def test_tag_only_exemption_cannot_hide_noncompiled_type(tmp_path: Path) -> None
 def test_configured_kb_root_preserves_compiled_destination_contract(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Archive")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Archive")
     valid = _state(
         tmp_path, "Archive/Notes/Experiments/Workflow/page.md",
         _source(page_type="experiment", body="## Observations\n\n- [constraint] Preserve the boundary.\n"),
@@ -2167,7 +2167,7 @@ def test_grandfathering_is_key_subset_not_error_count_and_posthoc_never_blocks(
 def test_evaluate_is_pure_over_supplied_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import page_fields
+    from evermatter import page_fields
 
     page = _state(
         tmp_path,
@@ -2802,8 +2802,8 @@ def test_remediation_offers_a_relation_or_one_call_reviewed_none(tmp_path: Path)
     )
 
     finding = next(f for f in result.findings if f.code == "RELATION_DISPOSITION_STALE")
-    # A page that shares a subject is linked, not declared unrelated: a typed relation comes first.
-    assert finding.remediation.index("typed relation") < finding.remediation.index("reviewed_none")
+    # A page that shares a subject is linked, not declared unrelated: a relation comes first.
+    assert finding.remediation.index("specific relation") < finding.remediation.index("reviewed_none")
     assert "links_to" not in finding.remediation
     assert 'relation_disposition="reviewed_none"' in finding.remediation
     assert "relation_review_reason" in finding.remediation
@@ -2883,3 +2883,56 @@ def test_a_hidden_vault_root_path_link_resolves_as_if_the_page_were_absent(
     ]
 
     assert [(result.status, result.path) for result in results] == [("unresolved", None)] * 2
+
+
+def test_a_slashed_title_resolves_through_the_context_maps(tmp_path: Path) -> None:
+    """`normalize_wikilink` resolves `[[Garden / greenhouse plan]]` by title after every
+    path step; this copy reads the same stage list, so it resolves too."""
+    root = tmp_path / "vault"
+    page = root / "Knowledge Base" / "Notes" / "Ideas" / "garden-greenhouse-plan.md"
+    page.parent.mkdir(parents=True)
+    page.write_text(
+        '---\ntype: idea\ntitle: "Garden / greenhouse plan"\n---\n# Plan\n', encoding="utf-8"
+    )
+    context = semantic_contract.build_corpus_context(root)
+
+    result = semantic_contract._resolve_reference_wikilink_from_context(
+        context, "[[Garden / greenhouse plan]]"
+    )
+
+    assert (result.status, result.path) == (
+        "resolved", "Knowledge Base/Notes/Ideas/garden-greenhouse-plan.md"
+    )
+
+
+@pytest.mark.parametrize("stem", ["garden-plan", "garden-plan.md"])
+def test_reference_snapshot_checks_prior_paths_before_slashed_titles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stem: str,
+) -> None:
+    from evermatter import memory_refs
+    from evermatter.collection_store import aliases
+    from evermatter.structured_collections import CollectionError, STORE_UNAVAILABLE
+
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    notes = tmp_path / "Knowledge Base" / "Notes"
+    notes.mkdir(parents=True)
+    target = f"Notes/Former/{stem}.md"
+    moved = "Knowledge Base/Notes/moved.md"
+    (notes / "moved.md").write_text(
+        "---\ntitle: Moved plan\nmoved_from:\n"
+        f"  - path: Knowledge Base/{target}\n---\n\n# Plan\n",
+        encoding="utf-8",
+    )
+    (notes / "other.md").write_text(f"---\ntitle: {target.removesuffix('.md')}\n---\n\n# Other\n", encoding="utf-8")
+    memory_refs.ReferenceIndex(tmp_path).rebuild_all()
+    freshness.clear()
+    freshness.rebaseline(tmp_path)
+    semantic_contract.build_corpus_context(tmp_path)
+    snapshot = semantic_contract.current_reference_identity_snapshot(tmp_path)
+
+    def store_unavailable(*_args):
+        raise CollectionError(STORE_UNAVAILABLE, "The collection store is unavailable.")
+
+    monkeypatch.setattr(aliases, "stored_link_targets", store_unavailable)
+    result = semantic_contract.resolve_reference_wikilink(tmp_path, snapshot, target)
+    assert (result.status, result.path) == ("resolved", moved)

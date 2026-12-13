@@ -23,7 +23,7 @@ from test_image_view import _photo
 from test_media_store import selected_store as selected_store
 from test_vault_store_projector import NOTES
 
-from exomem import (
+from evermatter import (
     artifact_recovery,
     client_artifacts,
     file_watcher,
@@ -41,12 +41,12 @@ from exomem import (
     server_runtime,
     state_paths,
 )
-from exomem.cli_ops import OpError
-from exomem.governance.principal import library_scope
-from exomem.vault import PlannedWrite, parse_frontmatter, render_frontmatter_document, serialize_frontmatter
-from exomem.vault_store import batch, importer, read
-from exomem.vault_store import media as store_media
-from exomem.writer_lease import get_manager
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import library_scope
+from evermatter.vault import PlannedWrite, parse_frontmatter, render_frontmatter_document, serialize_frontmatter
+from evermatter.vault_store import batch, importer, read
+from evermatter.vault_store import media as store_media
+from evermatter.writer_lease import get_manager
 
 coordinator_url = store_suite.coordinator_url
 vault = store_suite.vault
@@ -60,11 +60,11 @@ pytestmark = [
 
 @pytest.fixture(autouse=True)
 def _preview_settings(monkeypatch):
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.delenv("KB_MCP_DISABLE_MEDIA_EXTRACTION", raising=False)
-    monkeypatch.setenv("EXOMEM_MEDIA_WORKER_MODE", "process")
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "previews")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_MEDIA_WORKER_MODE", "process")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "previews")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
 
 
 def test_store_worker_publishes_and_rebuilds_a_missing_preview(stored, store_thread):
@@ -82,7 +82,7 @@ def test_store_worker_publishes_and_rebuilds_a_missing_preview(stored, store_thr
 
     def run_worker():
         child = subprocess.run(
-            [sys.executable, "-m", "exomem.media_worker_child", "--vault", str(stored),
+            [sys.executable, "-m", "evermatter.media_worker_child", "--vault", str(stored),
              "--parent-pid", str(os.getpid()), "--idle-seconds", "0.1"],
             capture_output=True, text=True, check=False, timeout=30,
         )
@@ -168,7 +168,7 @@ def test_buffered_store_preview_rechecks_live_release_after_original_close(store
 
 def test_reconciliation_recovers_intent_after_filing_survives_a_held_ledger(vault, monkeypatch):
     with monkeypatch.context() as disabled, library_scope():
-        disabled.setenv("EXOMEM_MEDIA_ENGINES", "")
+        disabled.setenv("EVERMATTER_MEDIA_ENGINES", "")
         old = preserve.preserve_stream(
             vault, scope="Test", category="Images", filename="preview-historical-recovery-fixture.jpg",
             stream=io.BytesIO(_photo(800, 500)),

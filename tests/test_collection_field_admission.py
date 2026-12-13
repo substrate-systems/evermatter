@@ -9,18 +9,18 @@ from test_collection_store_summary import summary_text
 from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 
-from exomem import commands, freshness, vault
-from exomem.cli_ops import OpError
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.reader import StoreAdapter
-from exomem.governance.principal import (
+from evermatter import commands, freshness, vault
+from evermatter.cli_ops import OpError
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.reader import StoreAdapter
+from evermatter.governance.principal import (
     RequestPrincipal,
     owner_principal,
     request_scope,
     resolve_rest_principal,
 )
-from exomem.query_engine import route, runtime
-from exomem.writer_lease import invoke_command
+from evermatter.query_engine import route, runtime
+from evermatter.writer_lease import invoke_command
 
 OWNER = owner_principal(surface="mcp")
 GUEST = RequestPrincipal("principal:" + "ab" * 32, surface="mcp", issuer_family="mcp-oauth:fixture")
@@ -87,7 +87,7 @@ def release_document(basis, who=GUEST):
 def test_recipient_queries_metrics_and_nested_projection_before_hidden_value_decoding(store, monkeypatch):
     """A default or explicit read that hydrates location or an undeclared residual before masking it."""
     create(store)
-    from exomem.collection_store import typed_storage
+    from evermatter.collection_store import typed_storage
     original = typed_storage.decode_value
 
     def decode(tag, value, key):
@@ -150,8 +150,8 @@ def test_location_edits_and_removal_preserve_metrics_cursor_legacy_snapshot_and_
 
 def test_public_owner_release_and_revoke_leave_metric_continuation_valid(store):
     """A field grant that bypasses owner authority, depends on view bytes, releases RAW, or stales unrelated metrics."""
-    from exomem.governance.policy import governance_root
-    from exomem.init import _SCAFFOLD
+    from evermatter.governance.policy import governance_root
+    from evermatter.init import _SCAFFOLD
 
     initialize_vault_state_offline(store.root, source="field release fixture")
     governance_root(store.root).mkdir(parents=True, exist_ok=True)
@@ -280,8 +280,8 @@ def test_mapping_coverage_keeps_late_source_subtrees_and_extracted_aliases_priva
 
 def test_summary_read_uses_admitted_count_while_file_stamps_stay_private(store):
     """A held or republished location-only correction that changes a recipient summary's output or availability."""
-    from exomem import recall_policy
-    from exomem.governance import egress
+    from evermatter import recall_policy
+    from evermatter.governance import egress
 
     receipts = create(store)
     store.reconcile_views()
@@ -323,7 +323,7 @@ def test_live_session_expiry_and_classification_widening_remove_field_release(st
     assert query(store, {"select": ["place"]}, who)["rows"][0]["place"]["label"] == "invented-place"
     now = __import__("time").time()
     monkeypatch.setattr("time.time", lambda: who.verified_authorization_session.expires_at + 1)
-    from exomem.structured_collections import CollectionError
+    from evermatter.structured_collections import CollectionError
 
     with pytest.raises(CollectionError, match="COLLECTION_NOT_FOUND"):
         query(store, {"select": ["place"]}, who)
@@ -369,7 +369,7 @@ def test_recipient_summary_counts_only_rows_released_by_ordinary_policy(store):
 ])
 def test_nested_scalar_shape_changes_are_refused_before_commit(store, value):
     """A scalar property changed into a container that inherits ordinary metric admission."""
-    from exomem.structured_collections import CollectionError
+    from evermatter.structured_collections import CollectionError
 
     receipts = create(store)
     before = query(store, {"select": ["count", "mixed"]})["rows"]
@@ -388,9 +388,9 @@ def test_old_stored_scalar_containers_are_unavailable_without_affecting_metrics(
     """An older stored malformed nested value that bypasses corrected write validation on JSON or typed reads."""
     import json
 
-    from exomem.cli_ops import OpError
-    from exomem.collection_store import typed_storage
-    from exomem.structured_collections import CollectionError
+    from evermatter.cli_ops import OpError
+    from evermatter.collection_store import typed_storage
+    from evermatter.structured_collections import CollectionError
 
     text = manifest_text().replace("    count: {type: integer}",
         "    count: {type: integer}\n    mixed: {type: object, properties: {metric: " + declaration + "}}")
@@ -505,7 +505,7 @@ def test_nested_field_grant_does_not_release_a_literal_dotted_property_or_source
         status,
     )
 
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     initialize_vault_state_offline(store.root, source="structural field release fixture")
     fields = WORKOUT_FIELDS + (
@@ -659,7 +659,7 @@ def test_json_kind_guards_cannot_hide_protected_same_source_dependencies(store, 
         status,
     )
 
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     number = {"type": "number"}
     if protection == "schema":
@@ -980,8 +980,8 @@ def test_a_profile_view_refused_while_the_link_index_is_coming_names_only_link_f
 
 def governed(store):
     """Give the vault the state and governance folder that a release needs; run it before any collection exists."""
-    from exomem.governance.policy import governance_root
-    from exomem.init import _SCAFFOLD
+    from evermatter.governance.policy import governance_root
+    from evermatter.init import _SCAFFOLD
 
     initialize_vault_state_offline(store.root, source="field release fixture")
     governance_root(store.root).mkdir(parents=True, exist_ok=True)

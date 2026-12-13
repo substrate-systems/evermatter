@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import activation_conventions as ac
-from exomem import commands, context_roles, working_set_index, working_set_runtime
+from evermatter import activation_conventions as ac
+from evermatter import commands, context_roles, working_set_index, working_set_runtime
 
 
 @pytest.fixture
@@ -119,7 +119,7 @@ def test_end_to_end_on_a_vault_with_no_products_or_systems_folder(
     assert effective_conventions.conventions.state_fields[0] == "stock"
 
     # A turn resolves through the governed compiler.
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
     working_set_runtime.reset_caches_for_tests()
     working_set_index.WorkingSetIndex(root).rebuild()
 
@@ -162,7 +162,7 @@ _RECALL_INPUTS = (
 def _recall_outputs(root: Path) -> list[str]:
     import json
 
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     find_module.clear_cache()
     outputs = []
@@ -211,8 +211,8 @@ def test_recall_comparison_preserves_retrieval_changes(
 def test_find_and_ask_memory_are_unchanged_by_the_activation_registries(vault: Path) -> None:
     from test_working_set_index import _seed_planning, _seed_structure
 
-    from exomem import lexstore
-    from exomem.vault import content_hash
+    from evermatter import lexstore
+    from evermatter.vault import content_hash
 
     root = vault
     _seed_structure(root)

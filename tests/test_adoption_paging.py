@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import test_adoption_consume as consume
 
-from exomem import adoption_run, cloud_import_job, state_migration, state_paths
+from evermatter import adoption_run, cloud_import_job, state_migration, state_paths
 
 TODAY = dt.date(2026, 10, 27)
 PDF = b"%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n"

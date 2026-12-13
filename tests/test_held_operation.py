@@ -32,11 +32,11 @@ from test_vault_store_migration import DIAGRAM, vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, writer  # noqa: F401
 from test_vault_store_write_path import commits_since
 
-from exomem import commands, held_operation, state_paths
-from exomem.cli_ops import OpError
-from exomem.collection_store import preview
-from exomem.governance import egress, membership, policy, principal
-from exomem.vault_store import held, write
+from evermatter import commands, held_operation, state_paths
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import preview
+from evermatter.governance import egress, membership, policy, principal
+from evermatter.vault_store import held, write
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux", reason="The offline-owner lease is Linux-only"
@@ -107,7 +107,8 @@ def test_the_review_tool_lists_each_item_with_what_the_store_lists_and_a_sentenc
     )
     assert row["file"] == {"exists": True, "sha256": item.file.sha256, "size": item.file.size}
     assert row["store"] == {"revision": item.store.revision, "sha256": item.store.sha256}
-    assert answer["outcome"].startswith("1 file changed outside Evermatter and waits for a choice.")
+    assert "earlier save" in answer["outcome"]
+    assert "keep-mine replaces the stored page" in answer["outcome"]
     assert (row["resolvable"], row["keep_mine_possible"]) == (True, True)
     assert row["choices"] == ["keep-mine", "keep-store"]
     assert answer["total"] == 1 and answer["truncated"] is False

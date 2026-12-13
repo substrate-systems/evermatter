@@ -10,11 +10,11 @@ from test_records_bulk_upsert import EVIDENCE, _evidence
 from test_source_original_hydration import enrolled_original as enrolled_original
 from test_source_original_hydration import selected_store as selected_store
 
-from exomem import media_jobs, media_store, provenance, records, source_custody, writer_lease
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection
-from exomem.collection_store.preview import preview_store
-from exomem.record_memory import record_memory
+from evermatter import media_jobs, media_store, provenance, records, source_custody, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection
+from evermatter.collection_store.preview import preview_store
+from evermatter.record_memory import record_memory
 
 
 def bulk(store, rows, **kwargs):
@@ -55,7 +55,7 @@ def test_500_rows_share_one_transition_and_transaction_without_file_depth(store,
 def test_bulk_original_acquisition_failure_does_not_claim_the_later_valid_natural_key(
         vault, tmp_path, enrolled_original, monkeypatch):
     """A failed input download rejects its row without admitting that Source or hiding a later valid row."""
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store.writer import CollectionWriter
 
     with connection.open_writer(tmp_path / "bulk.sqlite", lease_check=lambda: True) as handle:
         store = CollectionWriter(vault, handle)
@@ -130,7 +130,7 @@ def test_generated_identity_receipt_replays_after_reopen_without_another_write(s
 def test_dispatcher_reconstructs_native_replay_without_an_outer_ledger(store, monkeypatch):
     """A lost transport ledger must not turn a verified replay into a bare receipt."""
     # A replay does no page lookup, so the first reply would hold a lookup warning the replay never repeats.
-    monkeypatch.setattr("exomem.collection_store.related_pages.for_write", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.collection_store.related_pages.for_write", lambda *a, **kw: None)
     from test_due_state_bulk_carriers import _command
 
     create(store)
@@ -173,7 +173,7 @@ def test_summary_bulk_preserves_payload_history_and_maintenance_after_reopen(sto
     """Batch inserts must bind each payload, source and effect to its own stored row identity."""
     from test_collection_rollups import DAILY, FIELDS, by_bucket, manifest, reduce, request
 
-    from exomem.collection_store import index_migrations, query_freshness, tokens, typed_storage
+    from evermatter.collection_store import index_migrations, query_freshness, tokens, typed_storage
 
     text = manifest(rollups={"daily": DAILY}, fields={**FIELDS, "meta": "{type: object}"})
     text = text.removesuffix("---\n") + (
@@ -204,7 +204,7 @@ def test_summary_bulk_preserves_payload_history_and_maintenance_after_reopen(sto
     path = store.handle.path
     store.handle.close()
     with connection.open_writer(path, lease_check=lambda: True) as handle:
-        from exomem.collection_store.writer import CollectionWriter
+        from evermatter.collection_store.writer import CollectionWriter
 
         reopened = CollectionWriter(store.root, handle)
         plan = index_migrations.ready_plan(handle.connection, CID)
@@ -285,7 +285,7 @@ def test_describe_uses_store_limits_without_changing_the_file_contract(store):
 def test_old_row_grant_cannot_commit_changed_bulk_content(store, monkeypatch):
     from test_collection_store_governance import inspection_token, redeem, session
 
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     create(store)
     _evidence(store.root)
@@ -311,7 +311,7 @@ def test_public_bulk_advances_due_projection_only_after_commit(store):
     )
     from test_due_state_bulk_carriers import _command
 
-    from exomem import due_state
+    from evermatter import due_state
 
     store.create_collection(PLANNING_PATH, planning_manifest(), why="create", scaffold=False)
     made = store.create_collection(RECORDS_PATH, records_manifest(), why="create", scaffold=False)

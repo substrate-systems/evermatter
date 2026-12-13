@@ -29,8 +29,8 @@ from pathlib import Path
 
 from collection_ingest.mcp_session import McpSession
 
-from exomem import memory_refs
-from exomem.vault import parse_frontmatter
+from evermatter import memory_refs
+from evermatter.vault import parse_frontmatter
 
 from ..isolation import child_env, copy_state, fresh_vault
 

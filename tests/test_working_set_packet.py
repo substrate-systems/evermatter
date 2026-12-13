@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import working_set, working_set_heat, working_set_index, working_set_resolve
+from evermatter import working_set, working_set_heat, working_set_index, working_set_resolve
 
 PACKET_KEYS = {
     "recent_context",
@@ -97,8 +97,8 @@ def test_withheld_collection_claims_do_not_change_visible_claim_routing(
     from test_collection_claims import _manifest
     from test_governance_egress import _external, _reset_caches, write_rule, write_scope
 
-    from exomem import collection_claims
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import collection_claims
+    from evermatter.governance.principal import owner_principal, request_scope
 
     populations: list[tuple[str, ...]] = []
     real_route = collection_claims.route
@@ -432,7 +432,7 @@ def test_budget_is_clamped_to_the_declared_range() -> None:
 
 
 def test_records_lane_state_unit_carries_its_source_path(vault: Path) -> None:
-    from exomem import context_roles
+    from evermatter import context_roles
 
     anchor = "Knowledge Base/Products/Cargo Sled.md"
     source = "Knowledge Base/Notes/sled-maintenance.md"
@@ -497,7 +497,7 @@ The sled was at home.
 
 
 def test_current_state_comes_from_records_first(stateful_vault: Path) -> None:
-    from exomem import working_set_state
+    from evermatter import working_set_state
 
     index = working_set_index.WorkingSetIndex(stateful_vault)
     index.rebuild()
@@ -723,12 +723,12 @@ updated: 2026-09-01
 
     # Startup owns the catalogue build; an interactive unit lane refuses to
     # become it, so warm it explicitly before measuring the lane's own limit.
-    from exomem import lexstore
+    from evermatter import lexstore
 
     lexstore.ensure_fresh(stateful_vault)
     working_set_index.WorkingSetIndex(stateful_vault).reset()
     working_set_index.WorkingSetIndex(stateful_vault).rebuild()
-    from exomem import context_roles
+    from evermatter import context_roles
 
     result = working_set._units_lane(
         stateful_vault,
@@ -744,7 +744,7 @@ updated: 2026-09-01
 def test_current_state_is_resolved_once_per_compile(
     stateful_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import working_set_state
+    from evermatter import working_set_state
 
     working_set_index.WorkingSetIndex(stateful_vault).rebuild()
     calls: list[int] = []
@@ -767,7 +767,7 @@ def test_current_state_is_resolved_once_per_compile(
 
 
 def test_every_current_state_source_fills_a_statement(stateful_vault: Path) -> None:
-    from exomem import working_set_resolve, working_set_state
+    from evermatter import working_set_resolve, working_set_state
 
     index = working_set_index.WorkingSetIndex(stateful_vault)
     index.rebuild()
@@ -918,8 +918,8 @@ def test_an_exact_limit_read_does_not_claim_truncation(monkeypatch: pytest.Monke
     read that returns exactly `UNIT_LANE_LIMIT` rows has no evidence that a
     single further unit existed.
     """
-    import exomem.find as find_module
-    from exomem import context_roles
+    import evermatter.find as find_module
+    from evermatter import context_roles
 
     role = context_roles.load_roles().roles["constraints"]
     calls: list[int] = []
@@ -1098,7 +1098,7 @@ def _live_cell(vault: Path) -> None:
     walking the vault, so a test that never seeds it is testing the
     not-live fallback, not the block.
     """
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     file_watcher.FileWatcher(vault)._reconcile_once(seed=True)
 
@@ -1193,7 +1193,7 @@ def test_a_captured_session_page_carries_its_title_and_date_only(
 
 
 def test_recent_context_gets_its_own_timing_span(stateful_vault: Path) -> None:
-    from exomem import find_types
+    from evermatter import find_types
 
     working_set_index.WorkingSetIndex(stateful_vault).rebuild()
     _live_cell(stateful_vault)
@@ -1723,7 +1723,7 @@ def test_one_request_copies_the_freshness_registry_once(
     """Re-based onto the heat projection: the map is copied once per SIDECAR,
     by the cold seed, and never again — the hot profile and the recent-context
     block both read the projection, not the map."""
-    from exomem import freshness
+    from evermatter import freshness
 
     working_set_index.WorkingSetIndex(stateful_vault).rebuild()
     _age_everything(
@@ -1767,7 +1767,7 @@ def _write_episode(
     digest8: str = "0a0b0c0d",
     status: str | None = None,
 ) -> Path:
-    from exomem import episode_capture
+    from evermatter import episode_capture
 
     folder = vault / EPISODE_FOLDER
     folder.mkdir(parents=True, exist_ok=True)
@@ -1889,9 +1889,9 @@ def test_a_recap_revision_does_not_turn_one_save_into_a_write_burst(vault: Path)
     import os
     import time
 
-    from exomem import commands
-    from exomem import schema as schema_module
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands
+    from evermatter import schema as schema_module
+    from evermatter.governance.principal import owner_principal, request_scope
 
     key = "ep-" + "5e" * 16
     note_rel = "Knowledge Base/Notes/Insights/harbor-lamp-decision.md"
@@ -1937,7 +1937,7 @@ def test_a_recap_revision_does_not_turn_one_save_into_a_write_burst(vault: Path)
 
 
 def _episode_path(index: int) -> str:
-    from exomem import episode_capture
+    from evermatter import episode_capture
 
     group = episode_capture.key_group(_episode_key(index), "owner")
     return f"{EPISODE_FOLDER}/2026-09-21-topic-{index}-ep{group}-20260921t100000000000-0a0b0c0d.md"
@@ -1990,7 +1990,7 @@ def test_an_activated_older_revision_never_enters_beside_the_newest(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The read-activation source must not bring a retired revision back."""
-    from exomem import episode_capture
+    from evermatter import episode_capture
 
     group = episode_capture.key_group(_episode_key(1), "owner")
     older = f"{EPISODE_FOLDER}/2026-09-21-topic-ep{group}-20260921t090000000000-11111111.md"

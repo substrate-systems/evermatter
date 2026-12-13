@@ -10,10 +10,11 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from exomem import cloud_executor_service as service
-from exomem.cloud_restore_executor import PermissionRefused, PermissionUnavailable
-from exomem.cloud_restore_permission import RESTORE_PERMISSION_PATH
-from exomem.cloud_service_config import ServiceConfigError
+from evermatter import cloud_executor_service as service
+from evermatter.cloud_restore_executor import PermissionRefused, PermissionUnavailable
+from evermatter.cloud_restore_permission import RESTORE_PERMISSION_PATH
+from evermatter.cloud_service_config import ServiceConfigError
+from evermatter.cloud_worker_identity import WorkerNotAuthenticated, cell_of_namespace
 from prometheus_client import CollectorRegistry
 
 KEY = (
@@ -43,8 +44,30 @@ def _env(**changes: str) -> dict[str, str]:
 def test_a_complete_environment_is_accepted() -> None:
     config = service.ExecutorConfig.from_env(_env())
 
-    assert config.cell_namespace(CELL) == f"exo-cell-{CELL}"
+    assert config.cell_namespaces(CELL) == (f"exo-cell-{CELL}",)
     assert config.kubernetes_origin == "https://10.43.0.1:443"
+
+
+def test_a_cell_namespace_under_either_prefix_is_the_cells() -> None:
+    config = service.ExecutorConfig.from_env(_env(**{service.NEW_NAMESPACE_PREFIX_ENV: "evm-cell-"}))
+
+    assert config.cell_namespaces(CELL) == (f"exo-cell-{CELL}", f"evm-cell-{CELL}")
+    for prefix in ("exo-cell-", "evm-cell-"):
+        assert cell_of_namespace(f"{prefix}{CELL}", config.cell_namespaces) == CELL
+    with pytest.raises(WorkerNotAuthenticated):
+        cell_of_namespace(f"other-cell-{CELL}", config.cell_namespaces)
+
+
+@pytest.mark.parametrize("prefix", ["evm-cell-", "other-cell-"])
+def test_the_legacy_prefix_must_be_the_charts_closed_value(prefix: str) -> None:
+    with pytest.raises(ServiceConfigError, match="CELL_NAMESPACE_PREFIX"):
+        service.ExecutorConfig.from_env(_env(**{service.NAMESPACE_PREFIX_ENV: prefix}))
+
+
+@pytest.mark.parametrize("prefix", ["exo-cell-", "Evm-cell-", "other-cell-"])
+def test_the_new_prefix_must_be_the_charts_closed_value(prefix: str) -> None:
+    with pytest.raises(ServiceConfigError, match="NEW_CELL_NAMESPACE_PREFIX"):
+        service.ExecutorConfig.from_env(_env(**{service.NEW_NAMESPACE_PREFIX_ENV: prefix}))
 
 
 @pytest.mark.parametrize("name", ["plain http origin", "origin with a path", "short secret", "padded secret",
@@ -84,7 +107,7 @@ def _raising(error: Exception) -> Callable[[], str]:
 
 
 async def _post(issuer: Issuer, *, headers: dict[str, str] | None = None, content: str | None = None) -> httpx.Response:
-    app = service.restore_app(issuer, CollectorRegistry())
+    app = service.executor_app(service.restore_route(issuer, CollectorRegistry()))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://executor") as client:
         return await client.post(
             RESTORE_PERMISSION_PATH, headers={"authorization": "Bearer worker.token"} | (headers or {}),
@@ -133,7 +156,7 @@ async def test_a_request_that_is_not_a_permission_request_is_never_retried(heade
 
 async def test_a_request_beyond_the_routes_capacity_is_told_to_come_back() -> None:
     hold = asyncio.Event()
-    app = service.restore_app(Issuer(hold=hold), CollectorRegistry())
+    app = service.executor_app(service.restore_route(Issuer(hold=hold), CollectorRegistry()))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://executor") as client:
         calls = [
             asyncio.create_task(client.post(RESTORE_PERMISSION_PATH, json=BODY, headers={"authorization": "Bearer t"}))
@@ -145,3 +168,20 @@ async def test_a_request_beyond_the_routes_capacity_is_told_to_come_back() -> No
         await asyncio.gather(*calls)
 
     assert [(reply.status_code, reply.headers["retry-after"]) for reply in busy] == [(429, "1")]
+
+
+async def test_a_missing_staging_secret_leaves_the_executor_up_and_refuses_only_the_export_steps() -> None:
+    config = service.ExecutorConfig.from_env(_env(**{
+        service.STAGING_ENDPOINT_ENV: "https://s3.example.test",
+        service.STAGING_BUCKET_ENV: "staging-bucket",
+        service.EXPORT_TTL_ENV: "24",
+    }))
+
+    assert config.staging is not None and not config.staging.available
+    app = service.executor_app(*service.unavailable_export_routes(CollectorRegistry()))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://executor") as client:
+        health = await client.get("/healthz")
+        refused = await client.post("/internal/v1/export/admit", json={})
+
+    assert health.status_code == 200
+    assert refused.status_code == 503 and refused.json() == {"code": "EXPORT_EXECUTOR_STAGING_UNAVAILABLE"}

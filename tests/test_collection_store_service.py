@@ -2,7 +2,7 @@
 
 OpenSpec add-collection-query-engine S1.8 and the structured-collections scenarios for
 coexisting A/B/C, restart and slice rollback. Each case drives what production runs:
-the owner enrols C offline with ``exomem collections create`` and the operator
+the owner enrols C offline with ``evermatter collections create`` and the operator
 credential, ``start_server_lifecycle`` starts the service without that credential, and
 ``invoke_command`` is the dispatcher MCP, REST and the CLI share. No case binds a writer
 or sets the preview flag, and records-summary-v1 is turned on only in this temporary
@@ -51,12 +51,13 @@ from test_media_store import selected_store as selected_store
 from test_typed_history_generations import previous_release
 from test_write_intake import _queue_listing
 
-from exomem import __main__ as cli
-from exomem import (
+from evermatter import __main__ as cli
+from evermatter import (
     capabilities,
     commands,
     find,
     memory_refs,
+    published_admission,
     record_governance,
     records,
     reserved_paths,
@@ -65,9 +66,9 @@ from exomem import (
     vault,
     writer_lease,
 )
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import (
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
     admission,
     authority,
     capability,
@@ -75,16 +76,22 @@ from exomem.collection_store import (
     custody,
     importer,
     index_migrations,
+    preview,
     replica,
     runtime,
     schema,
 )
-from exomem.collection_store.connection import CollectionStoreError
-from exomem.collection_store.query_indexes import folded_index
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import egress
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-from exomem.lease_coordinator import SQLiteLeaseStore
+from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.collection_store.query_indexes import folded_index
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import connector_boundary, egress
+from evermatter.governance.principal import (
+    RequestPrincipal,
+    local_owner_principal,
+    owner_principal,
+    request_scope,
+)
+from evermatter.lease_coordinator import SQLiteLeaseStore
 
 OWNER = owner_principal(surface="mcp")
 DAILY = "66666666-6666-4666-8666-666666666666"
@@ -92,7 +99,7 @@ DAILY_PATH = manifest_path().replace("Work", "Daily")
 SOURCE = "Knowledge Base/Evidence/service/export/rows.ndjson"
 MAPPING = {"fields": {"title": "title", "count": "count"}}
 ON = frozenset({capability.RECORDS_SUMMARY_V1})
-OPERATOR = "EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"
+OPERATOR = "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"
 DAILY_TEXT = sqlite_text(manifest_text().replace(CID, DAILY).replace("title: Work", "title: Daily"))
 
 
@@ -131,10 +138,10 @@ def _retitle(root, path, title):
 
 
 def busy_total():
-    from exomem import metrics
+    from evermatter import metrics
 
     return sum(counter["value"] for counter in metrics.snapshot()["counters"]
-               if counter["name"] == "exomem_mutation_busy_total")
+               if counter["name"] == "evermatter_mutation_busy_total")
 
 
 def store_meta(root):
@@ -175,6 +182,113 @@ def test_a_withheld_selection_without_a_service_is_indistinguishable_from_missin
     refused(lambda: call(root, "record_memory", action="append", collection=CID,
                          item={"title": "Proposal"}, why="capture"), "COLLECTION_STORE_UNAVAILABLE")
     assert {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*.md")} == before
+
+
+def test_the_owners_inventory_names_a_store_collection_that_no_service_serves(tmp_path, monkeypatch):
+    """Defect: the release pass withheld every path that the store owns while no service served it, the store
+    collection's manifest included, so the owner's inventory through a tool named neither the collection nor an
+    error."""
+    from test_governance_egress import SCOPE_ID, write_scope
+
+    root = _served_vault(tmp_path, monkeypatch)
+    with coordinator(tmp_path / "coordinator.sqlite"):
+        assert offline_create(root, tmp_path / "c.md", manifest_path(), why="new store collection") == 0
+        inventory = call(root, "record_memory", action="inspect")
+        with request_scope(OWNER):
+            leaf = record_governance.inventory_collections(root)
+            again = egress.postfilter("record_memory", inventory, root)  # the MCP layer's second pass
+        with request_scope(RequestPrincipal(audience_id="external-agent", surface="mcp")):
+            other = egress.postfilter("record_memory", leaf, root)
+        # The owner reaches the vault through a connector whose boundary denies one scope: first a scope that holds
+        # the collection, then one that does not.
+        limited = {}
+        for denied in (manifest_path().rsplit("/", 1)[0] + "/**", "Elsewhere/**"):
+            write_scope(root, paths=denied)
+            with request_scope(local_owner_principal(surface="mcp")), monkeypatch.context() as boundary:
+                boundary.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
+                    revision="fixture", default_denied_scope_ids=frozenset({SCOPE_ID}), clients=(), capture_paths=(),
+                ))
+                found = record_governance.inventory_collections(root)
+                limited[denied] = egress.postfilter("record_memory", found, root)["unreadable_manifests"]
+
+    assert [(row["path"], row["error_code"]) for row in inventory["unreadable_manifests"]] == [
+        (manifest_path(), "COLLECTION_STORE_UNAVAILABLE")]
+    assert again == inventory
+    # Anyone else hears that the collection is absent, and so does the owner whose boundary leaves it out; the owner
+    # whose boundary holds it still hears that no service serves it.
+    assert other["unreadable_manifests"] == []
+    assert list(limited.values()) == [[], inventory["unreadable_manifests"]]
+
+
+@pytest.mark.parametrize("ceiling", [0, 99])
+def test_an_unserved_notice_cannot_restore_a_tombstone_or_escape_an_owner_rule(tmp_path, monkeypatch, ceiling):
+    from test_governance_egress import write_rule, write_scope
+
+    from evermatter.governance import lifecycle, policy
+
+    root = _served_vault(tmp_path, monkeypatch)
+    with coordinator(tmp_path / "coordinator.sqlite"), request_scope(OWNER):
+        assert offline_create(root, tmp_path / "c.md", manifest_path(), why="new store collection") == 0
+        sent = record_governance.inventory_collections(root)
+        assert egress.postfilter("record_memory", sent, root)["unreadable_manifests"]
+        with monkeypatch.context() as deleted:
+            deleted.setattr(lifecycle, "tombstoned_paths", lambda _: frozenset({manifest_path()}))
+            assert not egress.postfilter("record_memory", sent, root)["unreadable_manifests"]
+
+        access_file = root / "Knowledge Base" / "_access.yaml"
+        access_file.write_text("excluded:\n  - Records\n", encoding="utf-8")
+        try:
+            assert not egress.postfilter("record_memory", sent, root)["unreadable_manifests"]
+            assert not record_governance.inventory_collections(root)["unreadable_manifests"]
+        finally:
+            access_file.unlink()
+        write_scope(root, paths="**")
+        # Each case starts cold. A previous valid rule would stay active after a failed compile.
+        write_rule(root, audience="owner", ceiling=ceiling)
+        assert policy.load(root).blocked is (ceiling == 99)
+        assert not egress.postfilter("record_memory", sent, root)["unreadable_manifests"]
+
+
+def test_an_unserved_collection_notice_scrubs_its_manifest_path(tmp_path, monkeypatch):
+    from test_governance_postfilter import AWS_KEY
+
+    from evermatter.governance import scrubber
+
+    root = _served_vault(tmp_path, monkeypatch)
+    path = manifest_path().replace("/Work/", f"/{AWS_KEY}/")
+    with coordinator(tmp_path / "coordinator.sqlite"):
+        assert offline_create(root, tmp_path / "c.md", path, why="new store collection") == 0
+        inventory = call(root, "record_memory", action="inspect")
+
+    assert AWS_KEY not in str(inventory)
+    assert scrubber.NOTICE in inventory["unreadable_manifests"][0]["path"]
+
+
+@pytest.mark.parametrize(("boundary_holds_the_page", "told"), [(False, False), (True, True)])
+def test_the_owner_hears_that_the_store_withheld_a_page_inside_its_connector_boundary(
+    tmp_path, monkeypatch, boundary_holds_the_page, told,
+):
+    """Defect: an owner whose connector boundary denied any scope never heard that the store refused a command and
+    withheld its pages, also when the command named a page inside the boundary, so the page read as missing."""
+    from test_governance_egress import SCOPE_ID, write_scope
+
+    root = _served_vault(tmp_path, monkeypatch)
+    page = manifest_path().rsplit("/", 1)[0] + "/Entries/entry.md"
+    write_scope(root, paths="Elsewhere/**" if boundary_holds_the_page else manifest_path().rsplit("/", 1)[0] + "/**")
+    with (request_scope(local_owner_principal(surface="mcp")), published_admission.deciding([page, "Notes/Visible.md"]),
+          monkeypatch.context() as boundary):
+        boundary.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
+            revision="fixture", default_denied_scope_ids=frozenset({SCOPE_ID}), clients=(), capture_paths=(),
+        ))
+        class Offline:
+            @staticmethod
+            def read_beside(*_args, **_kwargs):
+                raise CollectionStoreError("COLLECTION_STORE_UNAVAILABLE", "the store refused")
+
+        boundary.setattr(runtime, "projection_route", lambda _root, path: Offline if path == page else None)
+        assert preview.presentation_label(root, page) == (True, None)
+
+        assert preview.pages_unavailable(root) is told
 
 
 def test_public_progress_review_compares_file_intent_with_canonical_outcomes(service):
@@ -235,7 +349,7 @@ class Service:
 
 
 def offline_create(root, manifest_file, path, *, why):
-    """The owner's `exomem collections create`, with the operator credential in its own shell."""
+    """The owner's `evermatter collections create`, with the operator credential in its own shell."""
     with pytest.MonkeyPatch.context() as shell:
         shell.setenv(OPERATOR, "operator")
         return cli._collections_main(["create", "--vault", str(root), "--manifest-path", path,
@@ -245,11 +359,11 @@ def offline_create(root, manifest_file, path, *, why):
 def _served_vault(tmp_path, monkeypatch, c_text=None):
     """A/B in files and the service's environment, before the owner enrols summary C (`c_text` replaces its manifest)."""
     root = tmp_path / "vault"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     monkeypatch.delenv(OPERATOR, raising=False)
     monkeypatch.delenv(custody.SYNC_ROOTS_ENV, raising=False)
-    monkeypatch.setattr("exomem.records._capture_sweep_carrier", lambda *a, **kw: None)
-    monkeypatch.setattr("exomem.records._due_state_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
     (root / "Knowledge Base/_Schema").mkdir(parents=True)
     (root / "Knowledge Base/_Schema/SKILL.md").write_text("# Schema\n")  # what makes it a vault to the service
     (root / "Knowledge Base/log.md").write_text("# Activity\n")
@@ -258,10 +372,11 @@ def _served_vault(tmp_path, monkeypatch, c_text=None):
         records.create_collection(root, path, manifest_text(profile).replace(CID, cid),
                                   why="file fixture", scaffold=True)
     for name, value in {
-        "EXOMEM_VAULT_PATH": str(root), "EXOMEM_WRITER_LEASE_URL": "http://localhost",
-        "EXOMEM_WRITER_LEASE_VAULT_ID": "gate", "EXOMEM_WRITER_LEASE_REPLICA_ID": "service",
-        "EXOMEM_WRITER_LEASE_TOKEN": "lease", "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-service"),
-        "EXOMEM_WRITER_LEASE_PREFERRED": "1",
+        "EVERMATTER_VAULT_PATH": str(root), "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1",
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": "gate", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
+        "EVERMATTER_WRITER_LEASE_TOKEN": "lease", "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-service"),
+        "EVERMATTER_WRITER_LEASE_PREFERRED": "1",
     }.items():
         monkeypatch.setenv(name, value)
     (tmp_path / "c.md").write_text(c_text or sqlite_text())
@@ -297,7 +412,7 @@ def original_service(vault, source_schema, selected_store, tmp_path, monkeypatch
 
     from test_media_store import _offload
 
-    from exomem import add, indexes, media_replicas, media_store
+    from evermatter import add, indexes, media_replicas, media_store
 
     root = _served_vault(tmp_path / "served", monkeypatch)
     shutil.copytree(vault / "Knowledge Base/_Schema", root / "Knowledge Base/_Schema", dirs_exist_ok=True)
@@ -306,7 +421,7 @@ def original_service(vault, source_schema, selected_store, tmp_path, monkeypatch
         f"# Sources\n\n{indexes.SOURCES_BY_TYPE_HEADER}\n\n{indexes.SOURCES_RECENT_HEADER}\n")
     (root / "Knowledge Base/index.md").write_text("# Knowledge Base\n")
     selected_store[1].write_text(json.dumps({"vaults": {str(root): selected_store[0]}}))
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
     with coordinator(tmp_path / "original-coordinator.sqlite"):
         assert offline_create(root, tmp_path / "served/c.md", manifest_path(), why="new store collection") == 0
         started = Service(root, writer_lease.start_server_lifecycle())
@@ -346,7 +461,7 @@ def test_an_upgraded_service_migrates_its_fenced_store_from_the_previous_schema_
             assert schema.schema_version(raw) == 10
         # The previous release's worker still holds the lease while the upgraded one starts, as in a handoff.
         previous_worker = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env(
-            {**os.environ, "EXOMEM_WRITER_LEASE_REPLICA_ID": "previous-worker"}))
+            {**os.environ, "EVERMATTER_WRITER_LEASE_REPLICA_ID": "previous-worker"}))
         held = previous_worker.acquire(collection_store_capability=writer_lease.COLLECTION_STORE_CAPABILITY)
         assert held.granted
         started = Service(root, writer_lease.start_server_lifecycle())
@@ -372,7 +487,7 @@ def test_an_upgraded_service_migrates_its_fenced_store_from_the_previous_schema_
 def test_first_offline_collection_creation_preserves_trashed_declarations(tmp_path, monkeypatch):
     """A recoverable declaration in trash cannot block enrollment of a new store."""
     root = tmp_path / "vault"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     monkeypatch.delenv(custody.SYNC_ROOTS_ENV, raising=False)
     (root / "Knowledge Base/_Schema").mkdir(parents=True)
     (root / "Knowledge Base/_Schema/SKILL.md").write_text("# Schema\n")
@@ -384,9 +499,10 @@ def test_first_offline_collection_creation_preserves_trashed_declarations(tmp_pa
     source = tmp_path / "manifest.md"
     source.write_bytes(original)
     for name, value in {
-        "EXOMEM_VAULT_PATH": str(root), "EXOMEM_WRITER_LEASE_URL": "http://localhost",
-        "EXOMEM_WRITER_LEASE_VAULT_ID": "gate", "EXOMEM_WRITER_LEASE_REPLICA_ID": "service",
-        "EXOMEM_WRITER_LEASE_TOKEN": "lease", "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease"),
+        "EVERMATTER_VAULT_PATH": str(root), "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1",
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": "gate", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
+        "EVERMATTER_WRITER_LEASE_TOKEN": "lease", "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease"),
     }.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(capability, "RELEASED", ON)
@@ -401,7 +517,7 @@ def test_an_offline_create_after_a_retire_enrols_the_next_fence_generation(tmp_p
     """Defect: a vault whose earlier store fence was retired can never move to the store again,
     because its first create cuts from generation 0 and refuses the retired generation."""
     root = tmp_path / "vault"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     monkeypatch.delenv(custody.SYNC_ROOTS_ENV, raising=False)
     (root / "Knowledge Base/_Schema").mkdir(parents=True)
     (root / "Knowledge Base/_Schema/SKILL.md").write_text("# Schema\n")
@@ -409,9 +525,10 @@ def test_an_offline_create_after_a_retire_enrols_the_next_fence_generation(tmp_p
     source = tmp_path / "manifest.md"
     source.write_text(sqlite_text())
     for name, value in {
-        "EXOMEM_VAULT_PATH": str(root), "EXOMEM_WRITER_LEASE_URL": "http://localhost",
-        "EXOMEM_WRITER_LEASE_VAULT_ID": "gate", "EXOMEM_WRITER_LEASE_REPLICA_ID": "service",
-        "EXOMEM_WRITER_LEASE_TOKEN": "lease", "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease"),
+        "EVERMATTER_VAULT_PATH": str(root), "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1",
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": "gate", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
+        "EVERMATTER_WRITER_LEASE_TOKEN": "lease", "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease"),
     }.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(capability, "RELEASED", ON)
@@ -450,7 +567,7 @@ def test_the_service_startup_gate_admits_the_mixed_vault(service):
 def test_a_busy_consistency_read_does_not_cost_a_publication_interval(tmp_path, monkeypatch, caplog):
     """A brief read must not delay an unstarted replica publication for a full minute."""
     root = _served_vault(tmp_path, monkeypatch)
-    caplog.set_level("DEBUG", logger="exomem.mutation_lock")
+    caplog.set_level("DEBUG", logger="evermatter.mutation_lock")
     with coordinator(tmp_path / "coordinator.sqlite"):
         assert offline_create(root, tmp_path / "c.md", manifest_path(), why="store fixture") == 0
         with monkeypatch.context() as timing:
@@ -667,7 +784,7 @@ def test_global_inspection_rechecks_canonical_support_and_permissions_without_a_
     from test_collection_claims import _write_observation
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem import due_state
+    from evermatter import due_state
 
     root = service.root
     observed = "77777777-7777-4777-8777-777777777777"
@@ -745,9 +862,9 @@ def test_expired_due_refresh_keeps_the_request_principal_and_canonical_ownership
     from test_collection_claims import _write_observation
     from test_governance_egress import _external
 
-    from exomem import due_state
-    from exomem.collection_store import ownership
-    from exomem.governance.principal import current_principal
+    from evermatter import due_state
+    from evermatter.collection_store import ownership
+    from evermatter.governance.principal import current_principal
 
     root = service.root
     # The routing collection is one that stays in files: a create now makes a store collection.
@@ -778,7 +895,7 @@ def test_expired_due_refresh_keeps_the_request_principal_and_canonical_ownership
 
     monkeypatch.setattr(due_state, "_served_entries_uncached", rebuilding)
     monkeypatch.setattr(due_state, "_SERVE_CACHE_TTL_SECONDS", 0)
-    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
     try:
         with request_scope(guest):
             assert due_state.served_entries(root, now=now, principal=guest) == before
@@ -1052,6 +1169,9 @@ def test_a_served_create_that_misses_its_publication_deadline_recovers_without_a
     the service stop until an owner resumes the create, which nothing lets the owner do."""
     root = service.root
     monkeypatch.setattr(capability, "RELEASED", ON)
+    # The service backs off between failed resumes; these keep the test's waits short.
+    monkeypatch.setattr(runtime, "IMPORT_RETRY_SECONDS", 0.1)
+    monkeypatch.setattr(runtime, "CREATE_RETRY_CAP_SECONDS", 0.5)
     late = [True]  # every publication deadline has already passed when it starts, until reset
     monkeypatch.setattr(admission, "time", SimpleNamespace(
         monotonic=lambda: time.monotonic() - (31 if late[0] else 0), time=time.time, sleep=time.sleep))
@@ -1104,6 +1224,124 @@ def test_a_served_create_that_misses_its_publication_deadline_recovers_without_a
     service.stop()  # the handoff publishes; a pending create would refuse it as FLUSH_PENDING
 
 
+def test_a_served_create_whose_copy_misses_its_deadline_backs_off_and_keeps_reads_going(service, monkeypatch):
+    """Defect: a pending create's resume whose replica copy misses its deadline is tried again a second later,
+    so the service holds the vault boundary back to back, and every read and save refuses as busy meanwhile.
+    On a host too loaded to copy the store within the fixed deadline, no resume ever finishes the create."""
+    root = service.root
+    monkeypatch.setattr(capability, "RELEASED", ON)
+    monkeypatch.setattr(runtime, "IMPORT_RETRY_SECONDS", 2.0)
+    copying = [runtime.CREATE_RETRY_CAP_SECONDS + 1]  # the seconds a copy takes: longer than any deadline, for now
+    monkeypatch.setattr(admission, "time", SimpleNamespace(
+        monotonic=lambda: time.monotonic() - copying[0], time=time.time, sleep=time.sleep))
+    resumes = []  # each resume of the create; each holds the vault boundary
+    resume = admission.resume_local
+    monkeypatch.setattr(admission, "resume_local",
+                        lambda *args, **kwargs: resumes.append(None) or resume(*args, **kwargs))
+
+    created = call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
+                   why="summary", idempotency_key="daily-create", response_detail="full")
+
+    assert operational(created)["status"] == "committed"
+    assert created["warnings"][0].startswith("collection_publication_pending")
+    _until(lambda: len(resumes) >= 1, seconds=30)
+    assert titles(root, CID) == ["Canonical"]
+    with pytest.raises((OpError, CollectionStoreError)) as write:
+        call(root, "record_memory", action="append", collection=CID, item={"title": "While it waits"},
+             why="row")
+    assert write.value.code == "COLLECTION_STORE_BUSY" and "retries it in" in str(write.value)
+    with pytest.raises((OpError, CollectionStoreError)) as created_write:
+        call(root, "record_memory", action="append", collection=DAILY, item={"title": "While it waits"},
+             why="summary write")
+    assert created_write.value.code == "COLLECTION_STORE_BUSY" and "retries it in" in str(created_write.value)
+    copying[0] = admission.PUBLICATION_SECONDS + 1  # too long for the request's deadline, not for a later resume's
+
+    def written():
+        try:
+            return call(root, "record_memory", action="append", collection=DAILY, item={"title": "Daily row"},
+                        why="summary write")["outcome"] == "committed"
+        except (OpError, CollectionStoreError) as error:
+            assert error.code == "COLLECTION_STORE_BUSY", error
+            return False
+
+    _until(written, seconds=60)
+    assert authority.PENDING_CREATE not in store_meta(root)
+    assert titles(root, DAILY) == ["Daily row"]
+
+
+def test_a_served_create_refuses_before_it_writes_while_kept_entries_hold_publication(service, monkeypatch):
+    """Defect: a create commits its intent although the held publication can never carry it, and that intent
+    then turns every read and save of the vault into a busy refusal until the owner deletes the entries."""
+    root = service.root
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)  # the next write publishes promptly
+    kept = [replica.replica_path(root).parent / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in kept:
+        workspace.mkdir()
+        (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
+    assert call(root, "record_memory", action="append", collection=CID, item={"title": "Before the hold"},
+                why="row")["outcome"] == "committed"
+    _until(lambda: schema.META_REPLICA_PUBLICATION_HELD in store_meta(root))
+    head = store_meta(root)[schema.META_COMMIT_SEQ]
+
+    with pytest.raises((OpError, CollectionStoreError)) as held:
+        call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
+             why="summary", idempotency_key="held-create")
+
+    assert held.value.code == replica.HELD_CODE
+    assert all(workspace.name in str(held.value) for workspace in kept)
+    assert authority.PENDING_CREATE not in store_meta(root)
+    assert store_meta(root)[schema.META_COMMIT_SEQ] == head
+    assert call(root, "record_memory", action="append", collection=CID, item={"title": "After the refusal"},
+                why="row")["outcome"] == "committed"
+    for workspace in kept:
+        shutil.rmtree(workspace)
+
+
+def test_a_hold_that_begins_during_a_served_create_keeps_reads_going_and_names_the_owner_step(service):
+    """Defect: when kept entries hold the publication of a create whose intent already committed, every read
+    and save of the vault refuses as busy, "retry shortly", for as long as the owner leaves the entries."""
+    root = service.root
+    # No publication runs between these folders and the create, so the create's own publication holds first.
+    kept = [replica.replica_path(root).parent / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in kept:
+        workspace.mkdir()
+        (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
+
+    created = call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
+                   why="summary", idempotency_key="daily-create", response_detail="full")
+
+    assert operational(created)["status"] == "committed"
+    assert created["warnings"][-1].startswith("collection_publication_held")
+    assert "retry" not in created["warnings"][-1]
+    assert authority.PENDING_CREATE in store_meta(root)
+    assert titles(root, CID) == ["Canonical"]
+    with pytest.raises((OpError, CollectionStoreError)) as write:
+        call(root, "record_memory", action="append", collection=CID, item={"title": "During the hold"},
+             why="row")
+    assert write.value.code == replica.HELD_CODE
+    assert "owner deletes" in str(write.value) and "retry" not in str(write.value)
+    with pytest.raises((OpError, CollectionStoreError)) as created_write:
+        call(root, "record_memory", action="append", collection=DAILY, item={"title": "During the hold"},
+             why="summary write")
+    assert created_write.value.code == replica.HELD_CODE
+    assert "delete them" in str(created_write.value) and "retry" not in str(created_write.value).lower()
+    for workspace in kept:
+        shutil.rmtree(workspace)
+
+    def written():
+        try:
+            return call(root, "record_memory", action="append", collection=DAILY, item={"title": "Daily row"},
+                        why="summary write")["outcome"] == "committed"
+        except (OpError, CollectionStoreError) as error:
+            # The create finishes within a tick of the deletion; until then its collection is busy or still held.
+            assert error.code in {"COLLECTION_STORE_BUSY", replica.HELD_CODE}, error
+            return False
+
+    _until(written, seconds=30)
+    assert authority.PENDING_CREATE not in store_meta(root)
+    assert titles(root, DAILY) == ["Daily row"]
+
+
 def test_unresolved_ownership_withholds_ambiguous_records_but_keeps_disjoint_notes_usable(service, tmp_path):
     """An unreadable intent cannot supply a complete negative for a collection-layer path."""
     root = service.root
@@ -1140,8 +1378,8 @@ def test_lost_store_custody_keeps_file_writes_and_renewal_available(service, mon
     protected = {path: path.read_bytes() for path in (root / manifest_path()).parent.rglob("*") if path.is_file()}
     before_head = service.manager.client.status().collection_store_head
     (root / "Knowledge Base/.stfolder").mkdir()
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TTL", "3")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_IDLE_SECONDS", "0")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "3")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_IDLE_SECONDS", "0")
     runtime._SERVERS.pop(root, None)
     runtime._SERVED.pop(root, None)
     restarted = Service(root, writer_lease.start_server_lifecycle())
@@ -1353,7 +1591,7 @@ def test_the_file_ownership_reader_exposes_declarations_and_head_without_item_pa
 
 def test_a_direct_file_move_rechecks_fallback_authority_after_its_plan(service, monkeypatch):
     """A binary move has no later Markdown batch to notice a marker withdrawn after its plan."""
-    from exomem import move_file
+    from evermatter import move_file
 
     root = service.root
     service.stop()
@@ -1385,7 +1623,7 @@ def test_a_direct_file_move_rechecks_fallback_authority_after_its_plan(service, 
 
 def test_a_failed_delete_restores_its_bytes_after_the_fallback_marker_is_withdrawn(service, monkeypatch):
     """A checkpoint failure after the trash rename must not strand bytes when the forward grant disappears."""
-    from exomem import graph_sync
+    from evermatter import graph_sync
 
     root = service.root
     service.stop()
@@ -1417,7 +1655,7 @@ def test_a_failed_delete_restores_its_bytes_after_the_fallback_marker_is_withdra
 
 def test_a_failed_move_restores_its_bytes_after_the_fallback_marker_is_withdrawn(service, monkeypatch):
     """A failed link publication must still undo its completed rename after fallback authority disappears."""
-    from exomem import move_file
+    from evermatter import move_file
 
     root = service.root
     service.stop()
@@ -1664,7 +1902,7 @@ def test_import_status_answers_from_a_snapshot_while_a_batch_keeps_the_store_thr
     """Defect: status queued behind a running batch on the one store thread, so a long batch made every
     poll wait out its queue budget and refuse COLLECTION_STORE_BUSY. A title queued there too, only to
     learn which collection it names."""
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store.writer import CollectionWriter
 
     root = service.root
     _retitle(root, A_PATH, "Legacy")  # so that only C holds the title "Work"
@@ -1717,9 +1955,9 @@ def test_import_status_answers_from_a_snapshot_while_a_batch_keeps_the_store_thr
 def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(service, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import request_budget
-    from exomem.governance import egress, receipts
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter import request_budget
+    from evermatter.governance import egress, receipts
+    from evermatter.query_engine import runtime as query_runtime
 
     root = service.root
     page = call(root, "remember", title="Receipt target", slug="receipt-target", suggestions=False,
@@ -1748,7 +1986,8 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
         if timed_out and threading.get_ident() == caller:
             late_calls.append(True)
         check = request_budget.store_read_checkpoint()
-        if check is not None and check.wait_for_store_read_slot:
+        # The lease-move step runs on relaxed limits, so its budget says nothing about the shipped one.
+        if check is not None and check.wait_for_store_read_slot and not handoff_during_authority:
             remaining.append(check.remaining())
         return lease_status()
 
@@ -1843,6 +2082,10 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
                 assert len(recorded_releases) == 2
                 spend_on_receipt, receipt_overran = None, False
                 handoff_during_authority = True
+                # This step checks the answer to a lease move at release, not the shipped budget: on the
+                # shipped limits a loaded runner can spend the first attempt's budget before the move.
+                shipped_records = query_runtime.PROFILES["records"]
+                short.setitem(query_runtime.PROFILES, "records", {**shipped_records, "timeout_ms": 10_000})
                 try:
                     with pytest.raises(OpError) as stale_authority:
                         call(root, "record_memory", **query)
@@ -1850,7 +2093,8 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
                     handoff_during_authority = False
                     with service.manager._lock:
                         service.manager._store_handoff = service.manager._store_lease_moving = False
-                assert stale_authority.value.code == "COLLECTION_STORE_BUSY"
+                    short.setitem(query_runtime.PROFILES, "records", shipped_records)
+                assert stale_authority.value.code == "COLLECTION_STORE_BUSY", stale_authority.value
                 assert len(recorded_releases) == 2
                 expired = query_runtime.Deadline.expired
 
@@ -1909,9 +2153,9 @@ def test_contended_records_queries_without_a_qualified_reader_keep_the_store_ref
 def test_optional_delegated_authority_keeps_records_on_ordinary_dispatch(service, monkeypatch):
     from dataclasses import replace
 
-    from exomem import request_budget
-    from exomem.governance.authorization_session_lifecycle import AuthorizationSessionContext
-    from exomem.governance.egress import AuthorizationSessionDecisionUnavailable
+    from evermatter import request_budget
+    from evermatter.governance.authorization_session_lifecycle import AuthorizationSessionContext
+    from evermatter.governance.egress import AuthorizationSessionDecisionUnavailable
 
     server = runtime._server(service.root)
     session = AuthorizationSessionContext("session", "owner", "issuer", "cell", "vault", "keyring", 1, 2**31)
@@ -1970,7 +2214,7 @@ def test_a_filtered_timeline_waits_for_a_busy_store_rather_than_being_refused(se
 def test_contended_records_infer_default_date_within_one_scan_allowance(service, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.query_engine import runtime as query_runtime
 
     root, server = service.root, runtime._server(service.root)
     occupied, release = threading.Event(), threading.Event()
@@ -1998,7 +2242,7 @@ def test_contended_records_infer_default_date_within_one_scan_allowance(service,
 def test_contended_records_keep_packing_within_one_query_allowance(service, monkeypatch, persistent):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem.query_engine import packed
+    from evermatter.query_engine import packed
 
     root, server = service.root, runtime._server(service.root)
     query = dict(action="query", collection=CID, columns=["title"])
@@ -2038,9 +2282,12 @@ def test_contended_records_keep_packing_within_one_query_allowance(service, monk
 
 
 def test_detached_records_rechecks_empty_policy_inside_the_body_snapshot(service, monkeypatch):
+    """A release rule that lands after routing withholds the detached page. One fresh snapshot then reads by the
+    ordinary release path, beside the held store thread (design D4)."""
     from concurrent.futures import ThreadPoolExecutor
 
     from test_governance_egress import write_rule, write_scope
+    from test_records_reads_last_commit import with_spans
 
     root, server = service.root, runtime._server(service.root)
     query = dict(action="query", collection=CID, columns=["title"])
@@ -2051,8 +2298,8 @@ def test_detached_records_rechecks_empty_policy_inside_the_body_snapshot(service
         occupied.set()
         assert release.wait(5)
 
-    def change_after_routing():
-        admitted = permits()
+    def change_after_routing(**checked):
+        admitted = permits(**checked)
         if admitted and not installed.is_set():
             write_scope(root, paths="Unrelated/**")
             write_rule(root, ceiling=0, audience=OWNER.audience_id)
@@ -2066,19 +2313,20 @@ def test_detached_records_rechecks_empty_policy_inside_the_body_snapshot(service
             with monkeypatch.context() as held:
                 held.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
                 held.setattr(server, "permits_records_snapshot", change_after_routing)
-                with pytest.raises(OpError) as refused:
-                    call(root, "record_memory", **query)
-            assert installed.is_set() and refused.value.code == "QUERY_RELEASE_CHANGED"
+                reply, spans = with_spans(lambda: call(root, "record_memory", **query))
+            names = {span["name"].split("@", 1)[0] for span in spans}
+            assert installed.is_set() and not holder.done()
+            assert "store.read_inside.restricted_release" in names and "store.call" not in names
         finally:
             release.set()
             holder.result(timeout=5)
-    assert call(root, "record_memory", **query)["rows"][0]["title"] == "Canonical"
+    assert reply["rows"] == call(root, "record_memory", **query)["rows"]
 
 
 def test_a_records_query_returns_during_an_active_derivation_slice(service, monkeypatch):
-    from exomem.collection_store import preview
-    from exomem.query_engine import runtime as query_runtime
-    from exomem.vault_store import derivation, migrate, mode
+    from evermatter.collection_store import preview
+    from evermatter.query_engine import runtime as query_runtime
+    from evermatter.vault_store import derivation, migrate, mode
 
     root, server = service.root, runtime._server(service.root)
     query = dict(action="query", collection=CID, limit=10, columns=["title"])
@@ -2147,9 +2395,9 @@ def test_a_records_query_returns_during_an_active_derivation_slice(service, monk
 def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(service, monkeypatch, cut):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import access
-    from exomem.governance import egress
-    from exomem.query_engine.runtime import PROFILES, current_queued_checkpoint
+    from evermatter import access
+    from evermatter.governance import egress
+    from evermatter.query_engine.runtime import PROFILES, current_queued_checkpoint
 
     root, server = service.root, runtime._server(service.root)
     thread_time = time.thread_time
@@ -2221,8 +2469,8 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
 
 
 def test_a_queued_records_read_that_stops_waiting_closes_disclosure_admission():
-    from exomem import request_budget
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter import request_budget
+    from evermatter.query_engine import runtime as query_runtime
 
     checkpoint = query_runtime.Deadline(1000).queued_checkpoint()
     assert checkpoint.remaining() > 0
@@ -2232,9 +2480,9 @@ def test_a_queued_records_read_that_stops_waiting_closes_disclosure_admission():
 
 
 def test_a_queued_credential_block_cannot_append_after_the_caller_leaves(tmp_path, monkeypatch):
-    from exomem import request_budget
-    from exomem.governance import receipts
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter import request_budget
+    from evermatter.governance import receipts
+    from evermatter.query_engine import runtime as query_runtime
 
     root = tmp_path / "vault"
     root.mkdir()
@@ -2258,9 +2506,9 @@ def test_a_queued_credential_block_cannot_append_after_the_caller_leaves(tmp_pat
 def test_a_queued_records_read_does_not_wait_for_a_credential_audit(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import request_budget
-    from exomem.governance import receipts
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter import request_budget
+    from evermatter.governance import receipts
+    from evermatter.query_engine import runtime as query_runtime
 
     check = query_runtime.Deadline(1000).queued_checkpoint()
     committing, finish = threading.Event(), threading.Event()
@@ -2332,8 +2580,8 @@ def test_a_held_records_query_queues_when_policy_emptiness_cannot_be_proved(
     behind the held store thread and answers as the queue does, instead of refusing (design D5)."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import access
-    from exomem.governance import policy
+    from evermatter import access
+    from evermatter.governance import policy
 
     root, server = service.root, runtime._server(service.root)
     governance = policy.governance_root(root)
@@ -2382,7 +2630,7 @@ def test_a_held_records_query_queues_when_policy_emptiness_cannot_be_proved(
 def test_a_held_records_query_refuses_oversized_access_before_loading_it(service, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import access
+    from evermatter import access
 
     root, server = service.root, runtime._server(service.root)
     caller = threading.get_ident()
@@ -2419,8 +2667,8 @@ def test_a_held_records_query_refuses_oversized_access_before_loading_it(service
 def test_a_queued_records_read_times_out_while_checkout_is_still_held(service, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem.collection_store import preview
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.collection_store import preview
+    from evermatter.query_engine import runtime as query_runtime
 
     root, server = service.root, runtime._server(service.root)
     query = dict(action="query", collection=CID, columns=["title"])
@@ -2496,7 +2744,7 @@ def test_records_reader_capacity_keeps_withheld_and_missing_collections_indistin
     from test_collection_field_admission import GUEST
     from test_governance_egress import write_rule, write_scope
 
-    from exomem.query_engine.runtime import QueryLimits, query_snapshot
+    from evermatter.query_engine.runtime import QueryLimits, query_snapshot
 
     root = service.root
     write_scope(root, paths="Records/**", default_deny=True)
@@ -2517,7 +2765,7 @@ def test_records_reader_capacity_keeps_withheld_and_missing_collections_indistin
 def keep_legacy_summary_encoding(monkeypatch, condition):
     if condition != "old-encoding":
         return
-    from exomem.collection_store import typed_storage
+    from evermatter.collection_store import typed_storage
 
     migrate = typed_storage.migrate_batch
 
@@ -2534,10 +2782,14 @@ def keep_legacy_summary_encoding(monkeypatch, condition):
 ))], indirect=True)
 @pytest.mark.usefixtures("keep_legacy_summary_encoding")
 def test_a_summary_that_cannot_use_bounded_selection_uses_ordinary_dispatch(service, monkeypatch, condition):
+    """An old encoding queues for the store thread. A release that differs by row reads by the ordinary release path
+    on its own snapshot, beside the held store thread (task 4.2)."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem.collection_store import typed_storage
-    from exomem.governance import lifecycle
+    from test_records_reads_last_commit import with_spans
+
+    from evermatter.collection_store import typed_storage
+    from evermatter.governance import lifecycle
 
     root, server = service.root, runtime._server(service.root)
     if condition == "old-encoding":
@@ -2564,9 +2816,14 @@ def test_a_summary_that_cannot_use_bounded_selection_uses_ordinary_dispatch(serv
             assert occupied.wait(5)
             with monkeypatch.context() as short:
                 short.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
-                with pytest.raises(OpError) as busy:
-                    call(root, "record_memory", **query)
-            assert busy.value.code == "COLLECTION_STORE_BUSY"
+                if condition == "old-encoding":
+                    with pytest.raises(OpError) as busy:
+                        call(root, "record_memory", **query)
+                    assert busy.value.code == "COLLECTION_STORE_BUSY"
+                else:
+                    reply, spans = with_spans(lambda: call(root, "record_memory", **query))
+                    assert reply["rows"] == expected["rows"] and not held.done()
+                    assert "store.read_inside.restricted_release" in {span["name"].split("@", 1)[0] for span in spans}
         finally:
             release.set()
             held.result(timeout=5)
@@ -2577,8 +2834,8 @@ def test_a_summary_that_cannot_use_bounded_selection_uses_ordinary_dispatch(serv
 def test_records_release_rechecks_a_contributor_rewritten_during_final_authority(service, monkeypatch, refresh):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import request_budget
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter import request_budget
+    from evermatter.query_engine import runtime as query_runtime
 
     if refresh == "visit_budget_spent":
         monkeypatch.setitem(query_runtime.PROFILES["records"], "max_row_visits", 1)
@@ -2596,8 +2853,8 @@ def test_records_release_rechecks_a_contributor_rewritten_during_final_authority
     initial_timeouts = []
     reading_thread = None
 
-    def can_refresh():
-        return (refresh != "authority_changed" or not release.is_set()) and permits_records_snapshot()
+    def can_refresh(**checked):
+        return (refresh != "authority_changed" or not release.is_set()) and permits_records_snapshot(**checked)
 
     def open_reader(path, *, busy_timeout_ms):
         if threading.get_ident() == reading_thread:
@@ -2644,9 +2901,11 @@ def test_records_release_rechecks_a_contributor_rewritten_during_final_authority
             assert fresh["snapshot"] != original["snapshot"]
             assert refresh_timeouts == [0]
         elif refresh == "authority_changed":
-            with pytest.raises(OpError) as stopped:
-                reading.result(timeout=5)
-            assert stopped.value.code == "QUERY_RELEASE_CHANGED" and refresh_timeouts == []
+            # A caller that the Records snapshot proof no longer covers rereads by the ordinary release path, on the
+            # read's one fresh snapshot (task 4.2), on its own thread. The fresh try opens two query readers: the
+            # snapshot of its admission and collection check, then the ordinary read's query session (design D5).
+            fresh = reading.result(timeout=5)
+            assert [row["title"] for row in fresh["rows"]] == ["Replacement"] and len(refresh_timeouts) == 2
         else:
             with pytest.raises(OpError) as stopped:
                 reading.result(timeout=5)
@@ -2694,8 +2953,8 @@ def test_only_a_move_of_the_lease_holds_or_ends_a_records_release(
     release waits for a receipt commit in flight, and a read that releases after the move withholds its page."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import sidecar_store
-    from exomem.governance import receipts, store
+    from evermatter import sidecar_store
+    from evermatter.governance import receipts, store
 
     root, manager, server = service.root, service.manager, runtime._server(service.root)
     page = call(root, "remember", title="Release witness", slug="release-witness", suggestions=False,
@@ -2709,23 +2968,26 @@ def test_only_a_move_of_the_lease_holds_or_ends_a_records_release(
             assert connection.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
         monkeypatch.setattr(sidecar_store, "apply_sidecar_pragmas", lambda _connection: None)
     occupied, free_store, prepared, deliver = (threading.Event() for _ in range(4))
+    # One generous bound: ordering, not elapsed time, proves what the release waits for. A loaded runner
+    # takes seconds to publish a replica, which a short wall-clock bound read as a held release.
+    bound = 30
     append_target = receipts._receipt_append_target
     token = manager._fencing_token
 
     def occupy():
         occupied.set()
-        assert free_store.wait(5)
+        assert free_store.wait(bound)
 
     def prepare_append(*args, **kwargs):
         path = append_target(*args, **kwargs)
         prepared.set()
-        assert deliver.wait(5)
+        assert deliver.wait(bound)
         return path
 
     def commit_append(point):
         if point == "after_jsonl_write":
             prepared.set()
-            assert deliver.wait(5)
+            assert deliver.wait(bound)
 
     if phase == "prepare":
         monkeypatch.setattr(receipts, "_receipt_append_target", prepare_append)
@@ -2733,17 +2995,18 @@ def test_only_a_move_of_the_lease_holds_or_ends_a_records_release(
         monkeypatch.setattr(receipts, "_crash_point", commit_append)
     with ThreadPoolExecutor(max_workers=3) as worker:
         active = worker.submit(server.call, occupy, wake_maintenance=False)
-        assert occupied.wait(2)
+        assert occupied.wait(bound)
         reading = worker.submit(call, root, "record_memory", action="query", collection=CID,
                                 columns=["title", "target_path"])
         try:
-            assert prepared.wait(5)
+            assert prepared.wait(bound)
             free_store.set()
-            active.result(timeout=2)
-            handoff = worker.submit(manager._release_collection_store, token, deadline=time.monotonic() + 5,
+            active.result(timeout=bound)
+            handoff = worker.submit(manager._release_collection_store, token, deadline=time.monotonic() + bound,
                                     release=moves_lease is True)
             if phase == "prepare" or (not moves_lease and not rollback_journal):
-                assert handoff.result(timeout=3)
+                # Returned while the read still waits for `deliver`: the release did not wait for it.
+                assert handoff.result(timeout=bound)
             else:
                 # A receipt commit in flight holds the move, and a rollback-journal sidecar holds the flush.
                 _until(lambda: manager._store_handoff)
@@ -2752,8 +3015,8 @@ def test_only_a_move_of_the_lease_holds_or_ends_a_records_release(
             free_store.set()
             deliver.set()
         # The read that the move overtook reads one fresh snapshot, which takes the lease again.
-        assert any(row["target_path"] == page for row in reading.result(timeout=5)["rows"])
-        assert handoff.result(timeout=5)
+        assert any(row["target_path"] == page for row in reading.result(timeout=bound)["rows"])
+        assert handoff.result(timeout=bound)
 
 
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
@@ -2763,7 +3026,7 @@ def test_only_a_move_of_the_lease_holds_or_ends_a_records_release(
 def test_detached_records_refuses_when_final_receipt_proof_cannot_release(service, monkeypatch, change):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem.governance import policy, receipts
+    from evermatter.governance import policy, receipts
 
     root, manager, server = service.root, service.manager, runtime._server(service.root)
     page = call(root, "remember", title="Receipt witness", slug="receipt-witness", suggestions=False,
@@ -2848,10 +3111,10 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
 
     from test_governance_egress import write_rule, write_scope
 
-    from exomem import access
-    from exomem import vault as vault_files
-    from exomem.collection_store.governance import OperationAuthorization
-    from exomem.governance import connector_boundary, egress, lifecycle, receipts
+    from evermatter import access
+    from evermatter import vault as vault_files
+    from evermatter.collection_store.governance import OperationAuthorization
+    from evermatter.governance import connector_boundary, egress, lifecycle, receipts
 
     root, server = service.root, runtime._server(service.root)
     page = call(root, "remember", title="Release witness", slug="release-witness", suggestions=False,
@@ -2895,7 +3158,9 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
 
     def record_release(*args, **kwargs):
         result = append_event(*args, **kwargs)
-        if threading.get_ident() == reader_thread and kwargs["event_type"] == "disclosure":
+        # A receipt that names no outcome claims no release.
+        if threading.get_ident() == reader_thread and kwargs["event_type"] == "disclosure" \
+                and kwargs["payload"].get("outcomes"):
             appended.append(result["event_id"])
         return result
 
@@ -2967,23 +3232,32 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
         finally:
             free_store.set()
             deliver.set()
-        if hide:
+        if change in {"withhold-off-page", "access-after-proof"}:
+            # The ordinary release path decides the changed rules on the read's one fresh snapshot (task 4.2).
+            fresh = reading.result(timeout=5)
+        elif hide:
             try:
                 with pytest.raises((CollectionStoreError, OpError)) as held:
                     reading.result(timeout=5)
             finally:
                 if change in {"lifecycle-marker", "lifecycle-after-proof"}:
                     marker.unlink(missing_ok=True)
-            assert held.value.code == "QUERY_RELEASE_CHANGED"
+            # A host requirement that the reader sees but cannot read withholds the collection on that snapshot.
+            assert held.value.code == ("COLLECTION_NOT_FOUND" if change == "host-ceiling" else "QUERY_RELEASE_CHANGED")
         else:
             # A publication step keeps the lease, so it never refuses the fresh snapshot.
             fresh = reading.result(timeout=5)
             assert len(appended) == 1
+    if change in {"withhold-off-page", "access-after-proof"}:
+        # Only the fresh snapshot's page has a receipt: the page decided under the earlier rules is withheld.
+        assert len(appended) == 1
+        after = call(root, "record_memory", **query)
+        assert (fresh["total_matched"], fresh["rows"]) == (after["total_matched"], after["rows"])
+        if change == "withhold-off-page":
+            assert fresh["total_matched"] == 1 and [row["title"] for row in fresh["rows"]] == ["Before"]
+        return
     if hide:
         assert appended == []
-        if change == "withhold-off-page":
-            fresh = call(root, "record_memory", **query)
-            assert fresh["total_matched"] == 1 and [row["title"] for row in fresh["rows"]] == ["Before"]
         return
     assert fresh["snapshot"] != original["snapshot"]
     assert [row["title"] for row in fresh["rows"] if row.get("target_path") == page] == ["After"]
@@ -2992,8 +3266,8 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
 def test_a_sourced_append_commits_while_a_records_query_keeps_its_snapshot(original_service, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import provenance
-    from exomem.query_engine.runtime import ReadSession
+    from evermatter import provenance
+    from evermatter.query_engine.runtime import ReadSession
 
     service, reference, _, payload, _ = original_service
     root = service.root
@@ -3050,7 +3324,7 @@ def test_a_sourced_append_commits_while_reads_of_two_clients_hold_their_snapshot
 
     from test_records_reads_last_commit import a_client, read_as
 
-    from exomem import provenance
+    from evermatter import provenance
 
     service, reference, _, payload, _ = original_service
     root, server = service.root, runtime._server(service.root)
@@ -3140,7 +3414,7 @@ def test_a_file_collection_title_answers_while_the_store_thread_is_held(service,
 def test_a_write_refused_while_its_title_resolves_is_journaled_once(service, tmp_path, monkeypatch):
     """Defect: a refusal raised while a title resolved left before `invoke`, so a refused write was
     never journaled. A and C both hold the title "Work"."""
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
     root = service.root
     with pytest.raises(OpError) as append:
         call(root, "record_memory", action="append", collection="Work", item={"title": "Unplaced"}, why="capture")
@@ -3241,7 +3515,7 @@ def test_served_field_release_and_summary_use_canonical_authority_without_previe
     import yaml
     from test_collection_field_admission import GRANT, GUEST, release_document
 
-    from exomem import vault
+    from evermatter import vault
 
     root = service.root
     front, body, _ = vault.parse_frontmatter(sqlite_text(), strict=True)
@@ -3536,6 +3810,8 @@ def test_pending_create_cannot_publish_over_an_arriving_file_declaration(service
         if arrival == "interrupted":
             deadline.setattr(admission, "time", SimpleNamespace(
                 monotonic=lambda: time.monotonic() - 31, time=time.time, sleep=time.sleep))
+            # The create's missed copy deadline sets one short back-off; the conflict refusals after it stay brief.
+            deadline.setattr(runtime, "IMPORT_RETRY_SECONDS", 0.1)
         else:
             original = admission._publish_current_epoch
 
@@ -3580,8 +3856,8 @@ def test_original_download_allows_a_plain_write_and_asks_for_a_retry_when_its_ba
     that met another write's commit failed. The other write moved what this call prepared, so the call may run again.
     A batch pins the collection's container guard, which the other write moved, so it keeps that guard's refusal.
     """
-    from exomem import media_jobs, media_store, provenance, runtime_resources, source_custody
-    from exomem.collection_store import preview
+    from evermatter import media_jobs, media_store, provenance, runtime_resources, source_custody
+    from evermatter.collection_store import preview
 
     service, reference, original, expected, source_path = original_service
     root, server = service.root, runtime._server(service.root)
@@ -3656,8 +3932,8 @@ def test_original_download_allows_a_plain_write_and_asks_for_a_retry_when_its_ba
 
 def test_one_acquisition_worker_leaves_plain_writes_available_for_the_same_client(service, monkeypatch):
     """A paused acquisition must not occupy the store thread or admit a second envelope for its client."""
-    from exomem import runtime_resources
-    from exomem.collection_store import preview
+    from evermatter import runtime_resources
+    from evermatter.collection_store import preview
 
     monkeypatch.setenv(runtime_resources.SYNC_WORKERS_ENV, "2")
     server = runtime._server(service.root)
@@ -3697,8 +3973,8 @@ def test_one_acquisition_worker_leaves_plain_writes_available_for_the_same_clien
 
 def test_a_held_original_acquires_only_after_correction_and_uses_the_request_worker(original_service, monkeypatch):
     """An invalid candidate stays held without a download; its corrected resume owns acquisition outside SQL."""
-    from exomem import media_store, provenance
-    from exomem.collection_store import preview
+    from evermatter import media_store, provenance
+    from evermatter.collection_store import preview
 
     service, reference, original, expected, _source_path = original_service
     root, server = service.root, runtime._server(service.root)
@@ -3732,8 +4008,8 @@ def test_a_held_original_acquires_only_after_correction_and_uses_the_request_wor
 
 def test_acquired_bulk_commit_error_keeps_its_terminal_uncertain_and_retry_replays(original_service, monkeypatch):
     """A final unit's error cannot lose the canonical commit flag when it returns to the request worker."""
-    from exomem import provenance
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter import provenance
+    from evermatter.collection_store.writer import CollectionWriter
 
     service, reference, _original, expected, source_path = original_service
     root = service.root
@@ -3766,7 +4042,7 @@ def test_acquired_bulk_commit_error_keeps_its_terminal_uncertain_and_retry_repla
 def test_changed_arguments_during_original_acquisition_cannot_change_the_committed_request_identity(
         original_service, monkeypatch):
     """An accepted candidate owns its values; an exact original retry must never identify another payload."""
-    from exomem import media_store, provenance
+    from evermatter import media_store, provenance
 
     service, reference, _original, expected, _source_path = original_service
     root = service.root
@@ -3822,7 +4098,7 @@ def test_changed_arguments_during_original_acquisition_cannot_change_the_committ
 
 def test_shutdown_during_an_original_download_prevents_a_late_collection_commit(original_service, monkeypatch):
     """A request that outlives the service cannot commit through a retired store after its download finishes."""
-    from exomem import media_store, provenance
+    from evermatter import media_store, provenance
 
     service, reference, _original, expected, source_path = original_service
     root = service.root
@@ -3866,7 +4142,7 @@ def test_shutdown_during_an_original_download_prevents_a_late_collection_commit(
 
 def test_acquisition_acknowledgement_timeout_keeps_accepted_capacity_until_execution_finishes(service, monkeypatch):
     """A caller timeout cannot release a live envelope's slot or its owned inputs."""
-    from exomem import request_budget, runtime_resources
+    from evermatter import request_budget, runtime_resources
 
     monkeypatch.setenv(runtime_resources.SYNC_WORKERS_ENV, "2")
     server = runtime._server(service.root)
@@ -3909,7 +4185,7 @@ def test_acquisition_acknowledgement_timeout_keeps_accepted_capacity_until_execu
 
 def test_accepted_store_unit_keeps_its_envelopes_inputs_past_the_unit_wait_deadline(service, monkeypatch):
     """A delayed accepted SQL unit cannot outlive the input lifetime held by its request worker."""
-    from exomem.collection_store import preview
+    from evermatter.collection_store import preview
 
     server = runtime._server(service.root)
     entered, release, inputs_released = threading.Event(), threading.Event(), threading.Event()
@@ -3954,10 +4230,10 @@ def test_accepted_mutation_timeout_retains_late_commit_and_keyed_replay(service,
     """A lost acknowledgement must neither abandon the live mutation nor replay its leaf."""
     import threading
 
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
 
-    from exomem import request_budget
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter import request_budget
+    from evermatter.collection_store.writer import CollectionWriter
 
     release, completed = threading.Event(), threading.Event()
     leaf_calls = 0
@@ -4015,7 +4291,7 @@ def test_accepted_store_work_can_finish_its_bulk_dependency(service, monkeypatch
     """A caller waiting for accepted work must not keep that work's bulk dependency parked."""
     from contextlib import contextmanager
 
-    from exomem import foreground_priority
+    from evermatter import foreground_priority
 
     caller = threading.current_thread()
     queue_wait_finished = threading.Event()
@@ -4047,7 +4323,7 @@ def test_queued_mutation_timeout_never_executes(service, monkeypatch, tmp_path):
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
 
     server = runtime._SERVERS[service.root]
     entered, release = threading.Event(), threading.Event()
@@ -4062,7 +4338,7 @@ def test_queued_mutation_timeout_never_executes(service, monkeypatch, tmp_path):
             assert entered.wait(2)
             # The short budgets belong to the queued request, after setup owns the thread. A write
             # keeps its place past the mutation timeout only while its request budget allows.
-            from exomem import request_budget
+            from evermatter import request_budget
 
             token = request_budget.set_current(request_budget.RequestBudget(
                 seconds=request_budget.DELIVERY_RESERVE_SECONDS + 0.5))
@@ -4081,7 +4357,7 @@ def test_queued_mutation_timeout_never_executes(service, monkeypatch, tmp_path):
             assert diagnostic["alive"] is True and diagnostic["queued_requests"] == 0
             assert diagnostic["stack_status"] == "captured" and diagnostic["frames"]
             assert all(set(frame) == {"module", "function", "line"}
-                       and frame["module"].startswith("exomem.") for frame in diagnostic["frames"])
+                       and frame["module"].startswith("evermatter.") for frame in diagnostic["frames"])
             assert str(service.root) not in str(busy.value)
             assert "Never accepted" not in str(busy.value)
             # The queue refuses before `invoke` can journal, so the refusal the caller saw is journaled here.
@@ -4111,9 +4387,9 @@ def _store_thread_held_with_intake_on(service, monkeypatch, *, intake_wait=0.3, 
     """Keep the store thread busy while the public dispatcher runs with the intake on."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import request_budget, write_intake
+    from evermatter import request_budget, write_intake
 
-    monkeypatch.setenv("EXOMEM_BUSY_INTAKE_AFTER_SECONDS", str(intake_wait))
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", str(intake_wait))
     server = runtime._SERVERS[service.root]
     entered, release = threading.Event(), threading.Event()
 
@@ -4142,7 +4418,7 @@ def _store_thread_held_with_intake_on(service, monkeypatch, *, intake_wait=0.3, 
 
 def test_a_save_waiting_for_the_store_queues_within_the_intake_budget(service, monkeypatch):
     """A busy store thread must not spend the full store timeout before returning a durable receipt."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     root = service.root
     arguments = dict(action="append", collection=CID, item={"title": "Queued row"},
@@ -4165,10 +4441,10 @@ def test_a_save_waiting_for_the_store_queues_within_the_intake_budget(service, m
 @pytest.mark.parametrize("intake_unreadable", [False, True], ids=["available", "unreadable"])
 def test_zero_intake_wait_allows_an_idle_store_to_commit(service, monkeypatch, intake_unreadable):
     """Zero intake wait removes retries, not the first attempt at an idle store."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     root = service.root
-    monkeypatch.setenv("EXOMEM_BUSY_INTAKE_AFTER_SECONDS", "0")
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "0")
     write_intake.start(root)
 
     def unreadable(*_args, **_kwargs):
@@ -4205,7 +4481,7 @@ def test_an_undeclared_value_for_a_store_collection_named_by_title_is_refused_wh
         service, monkeypatch):
     """Defect: an agent set `status` to a value the collection never declares, by the collection's title, while the
     store was busy. The call came back "Queued, not saved yet" and failed only at its replay."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     guards = _incident_guards(service.root)
     try:
@@ -4224,7 +4500,7 @@ def test_an_undeclared_value_for_a_store_collection_named_by_title_is_refused_wh
 @pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
 def test_a_declared_value_for_a_store_collection_named_by_title_still_queues_while_the_store_is_busy(
         service, monkeypatch):
-    from exomem import write_intake
+    from evermatter import write_intake
 
     guards = _incident_guards(service.root)
     try:
@@ -4238,7 +4514,7 @@ def test_a_declared_value_for_a_store_collection_named_by_title_still_queues_whi
 @pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
 def test_a_busy_record_with_a_stale_guard_queues_for_the_same_first_refusal(service, monkeypatch):
     """Resending a declared value cannot repair a stale record guard."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     root = service.root
     guards = {**_incident_guards(root), "expected_container_hash": "0" * 64}
@@ -4255,6 +4531,71 @@ def test_a_busy_record_with_a_stale_guard_queues_for_the_same_first_refusal(serv
         assert (error["code"], error["message"]) == (direct.value.code, direct.value.message)
     finally:
         write_intake.stop(root)
+
+
+@pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
+def test_a_queued_store_save_refused_for_its_value_ends_failed_not_unknown(service, monkeypatch):
+    """Defect: the store marks its commit gate before it validates, and its held-candidate refusal was not the
+    definite type, so a queued save refused for an undeclared value ended `MUTATION_OUTCOME_UNKNOWN`."""
+    from types import MappingProxyType
+
+    from evermatter import write_intake
+
+    root = service.root
+    guards = _incident_guards(root)
+    # The declaration allowed the value when the save queued and no longer does at its replay.
+    monkeypatch.setattr(commands, "_DECLARED_VALUE_REFUSALS", MappingProxyType(
+        {**commands._DECLARED_VALUE_REFUSALS, "record_memory": lambda _root, _arguments, _budget: None}))
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            receipt = _save_by_title(service, {"status": "resolved"}, hold=True, **guards)
+        ref = receipt["queued_write"]["ref"]
+        _until(lambda: write_intake.read(root, ref=ref)["queued_write"]["state"] == "failed")
+        failed = write_intake.read(root, ref=ref)["queued_write"]["error"]
+        assert failed["code"] == "SCHEMA_ENUM"
+        assert "may have landed" not in write_intake.read(root, ref=ref)["user_summary"]
+    finally:
+        write_intake.stop(root)
+
+
+@pytest.mark.parametrize(
+    ("item", "code"),
+    [({"title": "Held queued", "count": "invalid"}, "SCHEMA_FIELD_TYPE"),
+     ({"title": "Held queued", "count": "x" * (records._MAX_HELD_BYTES + 1)}, "SCHEMA_FIELD_TYPE"),
+     ({"count": 3}, "SCHEMA_REQUIRED_FIELD")],
+    ids=["held", "too-large-to-hold", "never-held"],
+)
+def test_a_queued_add_the_schema_refuses_ends_as_that_refusal_not_an_unknown_outcome(service, monkeypatch, item, code):
+    """Defect: a queued add that the schema refuses ended its replay as MUTATION_OUTCOME_UNKNOWN, although
+    the refusal, and what became of its held copy, were known when the store committed."""
+    from evermatter import write_intake
+
+    root = service.root
+    # Stands in for the declared check answering "unknown": production does so when an earlier queued save
+    # changes the declaration, or when the check runs out of its time budget. The add then queues.
+    monkeypatch.setattr(commands, "declared_refusal_before_queueing", lambda *_args, **_kwargs: None)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "record_memory")
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), request_scope(OWNER):
+            receipt = writer_lease.invoke_command(
+                command, root, implicit_idempotency_scope="principal:session-b", action="append", collection=CID,
+                item=item, why="keep it")
+        assert receipt["state"] == "queued"
+        ref = receipt["queued_write"]["ref"]
+        _until(lambda: write_intake.read(root, ref=ref)["queued_write"]["state"] == "failed")
+        error = write_intake.read(root, ref=ref)["queued_write"]["error"]
+        with closing(connection.open_reader(connection.store_path(root))) as reader:
+            held = [row[0] for row in reader.execute("SELECT held_id FROM held_candidates")]
+    finally:
+        write_intake.stop(root)
+    assert error["code"] == code
+    if item["count"] == "invalid":
+        assert [error["held"]["held_id"]] == held == [error["retry_with"]["held"]]
+    elif code == "SCHEMA_FIELD_TYPE":
+        assert held == [] and error["warnings"] == [records._HOLD_FAILED_WARNING]
+    else:
+        assert held == [] and "held" not in error
+    assert titles(root, CID) == ["Canonical"]
 
 
 RELEASE_PLAN = "Release Plan"
@@ -4275,7 +4616,7 @@ def test_busy_public_adds_refuse_undeclared_values_without_queueing(service, mon
     from fastmcp import Client
     from test_write_intake import _mcp_server
 
-    from exomem import write_intake
+    from evermatter import write_intake
 
     schema_path = Path("Knowledge Base/_Schema")
     shutil.copytree(FIXTURE_VAULT / schema_path, service.root / schema_path, dirs_exist_ok=True)
@@ -4298,7 +4639,7 @@ def test_busy_public_adds_refuse_undeclared_values_without_queueing(service, mon
                 for reply, code in ((record, "SCHEMA_ENUM"), (plan, "INVALID_PLAN")):
                     error = reply.structured_content["error"]
                     assert error["code"] == code
-                    assert "Your input is kept as exomem://queued-write/" in error["message"]
+                    assert f"Your input is kept as {write_intake.REF_PREFIX}" in error["message"]
 
                 control = await client.call_tool("add_record", {
                     "collection": INCIDENT_LOG, "why": "record an incident",
@@ -4317,8 +4658,8 @@ def test_busy_public_adds_refuse_undeclared_values_without_queueing(service, mon
     ("named_by", "status", "refused"),
     [
         ("plan_id", "resolved", "INVALID_PLAN"),
-        ("plan_id", "waiting", None),
-        ("another item's plan_id", "waiting", "INVALID_PLAN"),
+        ("plan_id", "on-hold", None),
+        ("another item's plan_id", "on-hold", "INVALID_PLAN"),
         ("stale item_id", "resolved", "STALE_ITEM"),
     ],
     ids=["undefined", "removed-but-stored", "removed-and-stored-by-another-item", "undefined-by-stale-item-id"],
@@ -4330,7 +4671,7 @@ def test_a_planning_status_for_a_store_collection_is_refused_while_the_store_is_
     thread. An item keeps a status that the owner has since removed, so an update that sends it again queues; another
     item cannot take that status. A stale item id gets STALE_ITEM and the current id from the
     served snapshot, not a refusal of its status."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     root = service.root
     text = sqlite_text(manifest_text("planning").replace(CID, RELEASE_PLAN_ID).replace("title: Work", f"title: {RELEASE_PLAN}"))
@@ -4338,8 +4679,8 @@ def test_a_planning_status_for_a_store_collection_is_refused_while_the_store_is_
          manifest_text=text, why="plan the releases")
     values = call(root, "schema_memory", subject="planning-values", operation="inspect")
     call(root, "schema_memory", subject="planning-values", operation="save", expected_hash=values["content_hash"],
-         proposal={"upsert": {"status.waiting": {"attributes": {"class": "open"}}}}, why="items that wait")
-    for title, stored in (("Wait on the vendor", "waiting"), ("Ship the release", "active")):
+         proposal={"upsert": {"status.on-hold": {"attributes": {"class": "open"}}}}, why="items that wait")
+    for title, stored in (("Wait on the vendor", "on-hold"), ("Ship the release", "active")):
         call(root, "plan_memory", action="add", collection=RELEASE_PLAN, why="plan it", item={
             "title": title, "kind": "outcome", "status": stored, "commitment": "committed", "horizon": "week"})
     history = call(root, "schema_memory", subject="planning-values", operation="history")
@@ -4381,7 +4722,7 @@ def test_an_area_update_that_deletes_a_field_it_lacks_is_refused_for_its_value_w
     """Defect: an update of an area that deleted a parent it never had and set an undeclared effort queued, and its
     replay refused the effort. A null deletes its field and supplies nothing that an area may not carry, so the
     effort is refused at once, as a direct update refuses it."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     root = service.root
     _create_release_plan_with_effort(root)
@@ -4408,7 +4749,7 @@ def test_a_busy_plan_add_queues_if_a_revision_declares_its_value_during_the_chec
     """A queued Planning revision that commits after the declaration read can make the add valid."""
     from types import MappingProxyType
 
-    from exomem import write_intake
+    from evermatter import write_intake
 
     root = service.root
     text = _create_release_plan_with_effort(root)
@@ -4479,7 +4820,7 @@ def test_a_busy_planning_save_gets_the_refusal_that_the_same_save_gets_directly(
     field, was refused for its undeclared kind and told to resend another kind, which cannot fix it. A busy save gets
     a value's refusal at once only where the commit refuses that value first; otherwise it queues, and its replay
     refuses it as the same save sent directly is refused."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     root = service.root
     _create_release_plan_with_effort(root)
@@ -4520,7 +4861,7 @@ def test_a_busy_planning_save_gets_the_refusal_that_the_same_save_gets_directly(
 
 def test_a_busy_plan_add_does_not_disclose_values_on_a_disabled_summary_route(service, monkeypatch):
     """A disabled summary route must not disclose its enum when a Planning add would queue."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     root = service.root
     _create_release_plan_with_effort(root)
@@ -4553,7 +4894,7 @@ def test_a_busy_plan_add_does_not_disclose_values_on_a_disabled_summary_route(se
 
 def test_a_cloud_read_only_cell_refuses_a_busy_planning_write_before_intake(service, monkeypatch):
     """An existing queue must not bypass read-only mode or expose the collection's enum choices."""
-    from exomem import cloud_cell, write_intake
+    from evermatter import cloud_cell, write_intake
 
     root = service.root
     _create_release_plan_with_effort(root)
@@ -4581,7 +4922,7 @@ def test_a_cloud_read_only_cell_refuses_a_busy_planning_write_before_intake(serv
 def test_a_busy_plan_add_reads_its_refusal_without_scanning_another_collections_held_candidates(service, monkeypatch):
     """The busy check reads one collection's held rows through the collection index, so another collection's
     10,000 held candidates cost it nothing: the save's certain refusal answers instead of the save queueing."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     root = service.root
     _create_release_plan_with_effort(root)
@@ -4609,7 +4950,7 @@ def test_a_busy_plan_add_reads_its_refusal_without_scanning_another_collections_
 @pytest.mark.parametrize("steps", [None, 16_000], ids=["records", "planning"])
 def test_a_bounded_ownership_read_does_not_wait_for_a_locked_store(tmp_path, steps):
     """A busy write's passive check must stop at the first locked schema read."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     path = tmp_path / "locked.sqlite"
     with closing(sqlite3.connect(path)) as locker:
@@ -4628,7 +4969,7 @@ def test_a_passive_read_declines_an_active_store_publication(service, monkeypatc
     """An ongoing view publication must not make the busy check wait for the writer's timeout."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import request_budget
+    from evermatter import request_budget
 
     manager = service.manager
     monkeypatch.setattr(manager, "_mutation_timeout_seconds", 3.0)
@@ -4645,7 +4986,7 @@ def test_a_passive_read_declines_an_active_store_publication(service, monkeypatc
 
 
 def counted_appends(monkeypatch):
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store.writer import CollectionWriter
 
     calls = []
     append = CollectionWriter.append_record
@@ -4686,7 +5027,7 @@ def test_a_keyed_write_waits_out_a_held_boundary_on_the_store_thread_and_commits
     first meets the hold on the store thread, waits it out there, and commits once after it is released."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import mutation_lock
+    from evermatter import mutation_lock
 
     appends = counted_appends(monkeypatch)
     holding, release, refusals = threading.Event(), threading.Event(), []
@@ -4731,8 +5072,8 @@ def test_a_store_routed_write_refused_at_a_held_boundary_is_journaled_and_counte
         service, monkeypatch, tmp_path):
     """The request thread waits out the boundary's busy and finally refuses; the caller sees one
     MUTATION_BUSY, so the journal gets one row and the counter one count."""
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "logs"))
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     holding, release = threading.Event(), threading.Event()
 
     def hold():
@@ -4770,9 +5111,9 @@ def test_a_store_routed_write_refused_at_a_held_boundary_is_journaled_and_counte
 
 def test_a_store_busy_raised_by_the_work_is_journaled_once(service, monkeypatch, tmp_path):
     """The store thread converts the work's busy for the caller; `invoke` already journaled it, so the queue adds no row."""
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store.writer import CollectionWriter
 
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
 
     def busy(*_args, **_kwargs):
         raise CollectionStoreError("COLLECTION_STORE_BUSY", "the store is busy")
@@ -4795,7 +5136,7 @@ def test_queue_time_consumes_the_fixed_read_completion_budget(service, monkeypat
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import request_budget
+    from evermatter import request_budget
 
     server = runtime._SERVERS[service.root]
     entered, release, reading, finish = (threading.Event() for _ in range(4))
@@ -4852,7 +5193,7 @@ def test_a_boundary_holder_s_store_reads_are_not_queued_behind_maintenance_waiti
     tick stops waiting only beside the holder's own read; a tick that has not starved, beside any
     read. Either way the tick publishes once the hold ends.
     """
-    from exomem import request_budget
+    from evermatter import request_budget
 
     server = runtime._SERVERS[service.root]
     boundary_wait = service.manager._mutation_timeout_seconds
@@ -4919,7 +5260,15 @@ def test_a_boundary_holder_s_store_reads_are_not_queued_behind_maintenance_waiti
     assert refusals == []
     assert elapsed < boundary_wait  # unfixed, the first read waited out its whole budget behind the tick
     page = service.root / manifest_path().replace("_collection.md", "Items/_summary.md")
-    _until(lambda: "2 committed rows" in page.read_text())
+
+    def published():
+        # A republish moves the old page aside before it links the new one, so a read can find no page.
+        try:
+            return "2 committed rows" in page.read_text()
+        except FileNotFoundError:
+            return False
+
+    _until(published)
 
 
 @contextmanager
@@ -4957,8 +5306,9 @@ def test_a_read_arriving_during_a_store_handoff_waits_for_it(service):
 
 def test_a_read_during_a_store_handoff_that_keeps_the_lease_is_not_held_by_it(service, monkeypatch):
     """An export flush keeps the lease and waits for the store thread, so a read neither waits for it nor is refused."""
-    monkeypatch.setattr(service.manager, "_mutation_timeout_seconds", 0.5)
-    with held_handoff(service):
+    # Short for the read only: the fixture's stop budgets its whole release with this timeout.
+    with held_handoff(service), monkeypatch.context() as short:
+        short.setattr(service.manager, "_mutation_timeout_seconds", 0.5)
         entry = time.monotonic()
         assert titles(service.root, CID) == ["Canonical"]
         assert time.monotonic() - entry < 1.5
@@ -4982,8 +5332,8 @@ def test_a_write_during_a_store_handoff_that_outlasts_the_mutation_timeout_commi
 def test_a_keyed_store_write_during_warm_up_does_not_park_the_store_thread(service, monkeypatch):
     """Defect: a keyed write routed to a collection store waited out warm-up on the store thread,
     which never parks, so every other write and read of that store stalled behind it."""
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "3")
-    monkeypatch.setattr("exomem.readiness.should_defer", lambda component: component == "semantic_corpus")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "3")
+    monkeypatch.setattr("evermatter.readiness.should_defer", lambda component: component == "semantic_corpus")
     started = time.monotonic()
     with pytest.raises(OpError) as warming:
         call(service.root, "record_memory", action="append", collection=CID, item={"title": "Warm"},
@@ -4997,7 +5347,7 @@ def test_a_keyed_store_write_during_warm_up_does_not_park_the_store_thread(servi
 def test_a_store_busy_raised_after_the_write_started_reaches_the_caller_once(service, monkeypatch):
     """Only a refusal raised before the write's leaf ran is safe to submit again: an unkeyed write
     submitted again after its leaf ran could write twice."""
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store.writer import CollectionWriter
 
     leaf_calls = []
 
@@ -5016,9 +5366,9 @@ def test_a_store_busy_raised_after_the_write_started_reaches_the_caller_once(ser
 def test_a_clean_service_stop_hands_the_writer_lease_back_with_the_unmoved_head(service, monkeypatch):
     """Defect: uvicorn re-raises the stop signal after a graceful shutdown, so the exit hook never ran
     and the next process waited out the lease TTL. The lifespan end is the only stop this process sees."""
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
-    monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
     root, client = service.root, service.manager.client
     committed = store_meta(root)[schema.META_COMMIT_SEQ]
     activation = server_runtime.LocalRuntimeActivation(root, fallback_seconds=60.0)
@@ -5124,7 +5474,7 @@ def test_the_services_background_activation_build_offers_a_store_collection(serv
 
 def _built_on_a_thread_of_its_own(root, stamp):
     """Build the activation index on a thread no request binds, as the service does; the collection anchors after it."""
-    from exomem import working_set_index, working_set_runtime
+    from evermatter import working_set_index, working_set_runtime
 
     def build():
         with suppress(OpError):  # a store that refuses the read fails the build, as the service logs it
@@ -5140,7 +5490,7 @@ def _built_on_a_thread_of_its_own(root, stamp):
 def test_a_background_build_whose_store_read_is_refused_keeps_the_store_anchors_and_goes_on(service, monkeypatch):
     """A store with no writer to read beside (opening, released when idle, held by a peer) must neither drop its
     lists from recall nor stop the build: a build that failed instead would leave every new page out as well."""
-    from exomem import working_set_index
+    from evermatter import working_set_index
 
     assert manifest_path() in _built_on_a_thread_of_its_own(service.root, "first")
 
@@ -5159,7 +5509,7 @@ def test_a_background_build_whose_store_read_is_refused_keeps_the_store_anchors_
 def test_a_build_that_could_not_read_the_store_builds_again_once_a_writer_is_admitted(service, monkeypatch):
     """A first build with no writer to read beside has no anchors to keep for the store's lists. Recorded as fresh,
     it would leave them out of recall until the vault next changed."""
-    from exomem import working_set_index, working_set_runtime
+    from evermatter import working_set_index, working_set_runtime
 
     def refused(*_args, **_kwargs):
         raise connection.busy("the store is opening")
@@ -5179,8 +5529,8 @@ def test_a_build_that_could_not_read_the_store_builds_again_once_a_writer_is_adm
 def test_a_rolled_back_store_takes_its_lists_out_of_recall(service):
     """A rollback stops the store serving its collections. A build that kept their anchors would offer lists that
     every read then refuses, for as long as the rollback lasts."""
-    from exomem import working_set_index
-    from exomem.collection_store import capability
+    from evermatter import working_set_index
+    from evermatter.collection_store import capability
 
     assert manifest_path() in _built_on_a_thread_of_its_own(service.root, "served")
     with closing(sqlite3.connect(connection.store_path(service.root))) as raw:
@@ -5197,7 +5547,7 @@ def test_a_rolled_back_store_takes_its_lists_out_of_recall(service):
 def test_a_cold_manifest_registry_offers_and_publishes_the_store_collections(service):
     """Recall's map reads its collections from the manifest registry. After a restart the registry is cold, and a
     first read that swept without the store would publish a set without the store's collections for the generation."""
-    from exomem import working_set_index
+    from evermatter import working_set_index
 
     working_set_index.reset_collection_manifests_for_tests()
     found = []
@@ -5253,7 +5603,7 @@ def test_a_records_query_answers_from_its_rows_without_walking_the_vault_for_lin
     assert call(service.root, "record_memory", action="append", collection=linked,
                 item={"title": "Lead", "status": "open", "related": [reference]}, why="row with a link")["outcome"] == "committed"
     # The cache is on and holds no corpus yet; the warm that publishes one runs, held, through every query.
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.reset_corpus_context_cache()
     walks_inside_a_query = _walks_inside_queries(monkeypatch)
 
@@ -5320,7 +5670,7 @@ def test_one_linked_row_among_many_is_served_from_the_snapshot_with_its_links(se
     from test_query_engine_analytics import seed
     from test_records_reads_last_commit import with_spans
 
-    from exomem.collection_store import preview
+    from evermatter.collection_store import preview
 
     root = service.root
     linked = memory_refs.new_id()
@@ -5373,8 +5723,8 @@ def test_a_link_filter_after_a_page_write_answers_once_the_warm_its_refusal_star
     reference = call(service.root, "read_memory", path=page)["ref"]
     assert call(service.root, "record_memory", action="append", collection=linked,
                 item={"title": "Lead", "related": [reference]}, why="row with a link")["outcome"] == "committed"
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_RESOLVER_WARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_RESOLVER_WARM", raising=False)
     semantic_contract.reset_corpus_context_cache()
     walks_inside_a_query = _walks_inside_queries(monkeypatch)
     by_link = {"action": "query", "collection": linked,
@@ -5423,8 +5773,8 @@ def test_a_records_query_that_finds_no_link_index_starts_a_warm_that_resolves_th
     assert call(service.root, "record_memory", action="append", collection=linked,
                 item={"title": "Lead", "related": [reference]}, why="row with a link")["outcome"] == "committed"
     # As on a service whose corpus was never built or was dropped: the cache is on, empty, and may warm.
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_RESOLVER_WARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_RESOLVER_WARM", raising=False)
     semantic_contract.reset_corpus_context_cache()
 
     cold = call(service.root, "record_memory", action="query", collection=linked)
@@ -5449,8 +5799,8 @@ def test_a_row_edit_commits_when_the_collection_views_are_written_again_while_it
     """Defect: a queued Records edit failed COLLECTION_STORE_INPUT_CHANGED, "record dependency basis changed", only
     because earlier queued edits of other rows had committed. Their publication wrote the collection's own pages again
     while this edit read the Source its row cites, and the edit compared those pages as if they were its own."""
-    from exomem import provenance
-    from exomem.collection_store import record_inputs
+    from evermatter import provenance
+    from evermatter.collection_store import record_inputs
 
     service, reference, _original, expected, _source_path = original_service
     root = service.root
@@ -5489,8 +5839,8 @@ def test_a_row_edit_whose_collection_another_write_moves_while_it_reads_its_sour
     refusal, when another write moved the collection while the edit read the Source its row cites. Its replay could
     only fail `STALE_RECORD`, and inline the busy intake queued it instead of refusing it at once. An edit by `item_id`
     binds its guards again on each attempt, so it stays retryable."""
-    from exomem import provenance, runtime_resources
-    from exomem.collection_store import record_inputs
+    from evermatter import provenance, runtime_resources
+    from evermatter.collection_store import record_inputs
 
     service, reference, _original, expected, _source_path = original_service
     root = service.root
@@ -5549,8 +5899,8 @@ def test_a_write_that_records_source_dependencies_waits_for_a_read_beside_the_st
     Release decisions read beside the thread on most turns that touch store pages. A write that records
     Source dependencies refused as busy whenever one was still reading.
     """
-    from exomem import provenance
-    from exomem.collection_store import preview
+    from evermatter import provenance
+    from evermatter.collection_store import preview
 
     service, reference, _original, expected, _source_path = original_service
     root, server = service.root, runtime._server(service.root)

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import semantic_contract as contract
+from evermatter import semantic_contract as contract
 
 ROOT = Path("/tmp/artifact-role-pure")
 ORIGIN = "Knowledge Base/Notes/Experiments/trial.md"
@@ -27,7 +27,7 @@ def method(
 
 
 def detect(state, **kwargs):
-    from exomem import artifact_role_review as sensor
+    from evermatter import artifact_role_review as sensor
 
     return sensor.detect(state, **kwargs)
 
@@ -164,7 +164,7 @@ def test_stable_identity_and_material_version():
 
 
 def test_bounds_are_checked_before_classification():
-    from exomem import artifact_role_review as sensor
+    from evermatter import artifact_role_review as sensor
 
     state = page(method())
     oversized = replace(state, document=replace(state.document, units=state.document.units * 201))
@@ -184,7 +184,7 @@ def test_non_experiment_origins_are_quiet():
 
 
 def test_exact_method_reference_disambiguates_shared_context():
-    from exomem.artifact_role_review import unit_identity
+    from evermatter.artifact_role_review import unit_identity
 
     state = page(
         method() + "\n## Procedure\n- id: other\n- context: batch 1\n\nReusable: cool first."
@@ -195,7 +195,7 @@ def test_exact_method_reference_disambiguates_shared_context():
 
 
 def test_synthesis_counts_canonical_visible_sources_and_requires_generalization():
-    from exomem.artifact_role_review import unit_identity
+    from evermatter.artifact_role_review import unit_identity
 
     state = page("## Finding\n- id: synthesis\n\nTaken together, both sources support cooling.")
     ref = unit_identity(state.document.units[0])
@@ -208,7 +208,7 @@ def test_synthesis_counts_canonical_visible_sources_and_requires_generalization(
 
 
 def test_authored_chronology_requires_exact_episode_binding():
-    from exomem.artifact_role_review import unit_identity
+    from evermatter.artifact_role_review import unit_identity
 
     state = page(pending(context="batch 1 2026-01-01", result_context="batch 1 2026-01-02"))
     old, result = state.document.units
@@ -231,7 +231,7 @@ def test_authored_chronology_requires_exact_episode_binding():
     ],
 )
 def test_pending_context_cannot_present_history_or_future_as_current(context):
-    from exomem.artifact_role_review import unit_identity
+    from evermatter.artifact_role_review import unit_identity
 
     state = page(pending(context=context))
     old, result = state.document.units
@@ -261,7 +261,7 @@ def crowded_methods():
 
 
 def test_context_join_work_is_linear_for_maximum_ambiguous_page(monkeypatch):
-    from exomem import artifact_role_review as sensor
+    from evermatter import artifact_role_review as sensor
 
     state = page(crowded_methods())
     assert len(state.document.units) == sensor.MAX_UNITS

@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from exomem.env_compat import SETTING_PREFIXES
+from evermatter.env_compat import SETTING_PREFIXES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASIC_MEMORY_ROOT = REPO_ROOT.parent / "basic-memory"
@@ -123,18 +123,18 @@ class HarnessContext:
         }
         env.update(
             {
-                "EXOMEM_VAULT_PATH": str(vault),
-                "EXOMEM_KB_DIRNAME": "Knowledge Base",
-                "EXOMEM_DISABLE_EMBEDDINGS": "1",
-                "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-                "EXOMEM_DISABLE_CLIP": "1",
-                "EXOMEM_DISABLE_RELEVANCE_CHECK": "1",
-                "EXOMEM_DISABLE_QUERY_LOG": "1",
-                "EXOMEM_DISABLE_RANKING_CONFIG": "1",
-                "EXOMEM_DISABLE_WARMUP": "1",
-                "EXOMEM_DISABLE_FILE_WATCHER": "1",
-                "EXOMEM_DISABLE_MODE_WATCH": "1",
-                "EXOMEM_CONFIG_PATH": str((home or self.tmp_root) / "exomem-config.json"),
+                "EVERMATTER_VAULT_PATH": str(vault),
+                "EVERMATTER_KB_DIRNAME": "Knowledge Base",
+                "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+                "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+                "EVERMATTER_DISABLE_CLIP": "1",
+                "EVERMATTER_DISABLE_RELEVANCE_CHECK": "1",
+                "EVERMATTER_DISABLE_QUERY_LOG": "1",
+                "EVERMATTER_DISABLE_RANKING_CONFIG": "1",
+                "EVERMATTER_DISABLE_WARMUP": "1",
+                "EVERMATTER_DISABLE_FILE_WATCHER": "1",
+                "EVERMATTER_DISABLE_MODE_WATCH": "1",
+                "EVERMATTER_CONFIG_PATH": str((home or self.tmp_root) / "exomem-config.json"),
                 "PYTHONUTF8": "1",
             }
         )
@@ -157,7 +157,7 @@ class FlowRunner:
         home: Path | None = None,
         expect_ok: bool = True,
     ) -> tuple[CommandRun, dict | None]:
-        argv = [self.ctx.python, "-m", "exomem", *args]
+        argv = [self.ctx.python, "-m", "evermatter", *args]
         t0 = time.perf_counter()
         proc = subprocess.run(
             argv,
@@ -884,7 +884,7 @@ def flow_assistant_onboarding(ctx: HarnessContext, runner: FlowRunner, bm: dict)
     demo_vault = ctx.tmp_root / "assistant-onboarding" / "demo-vault"
     demo_vault.mkdir(parents=True, exist_ok=True)
     shutil.copytree(
-        ctx.repo_root / "src" / "exomem" / "_sample_vault" / "Knowledge Base",
+        ctx.repo_root / "src" / "evermatter" / "_sample_vault" / "Knowledge Base",
         demo_vault / "Knowledge Base",
         dirs_exist_ok=True,
     )

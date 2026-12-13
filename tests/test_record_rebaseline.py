@@ -4,8 +4,8 @@ from pathlib import Path
 
 from record_fixtures import copy_x3_fixture
 
-from exomem import record_formats, record_governance, records
-from exomem import structured_collections as collections
+from evermatter import record_formats, record_governance, records
+from evermatter import structured_collections as collections
 
 
 def _activity_log(root: Path) -> None:

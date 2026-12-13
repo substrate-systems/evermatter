@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from test_working_set_index import _seed_structure, _write
 
-from exomem import (
+from evermatter import (
     commands,
     embeddings,
     lexstore,
@@ -16,7 +16,7 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem.runtime_resources import ModelBusyError
+from evermatter.runtime_resources import ModelBusyError
 
 # This module tests the `anchors` packet, the rollback mode; `maps` is the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")
@@ -85,7 +85,7 @@ def signatures(vault: Path, monkeypatch: pytest.MonkeyPatch):
     # A resident activation encoder with fixed outputs isolates admission and
     # resolution from model availability; the operation, catalogue, vector
     # pipeline, band, resolver, role lanes and egress are real.
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "embed_activation_passages", _PlantedEncoder().passages)
     monkeypatch.setattr(embeddings, "embed_activation_passages_if_loaded", _PlantedEncoder().passages)
     monkeypatch.setattr(embeddings, "activation_fingerprint", lambda: FINGERPRINT)
@@ -164,7 +164,7 @@ def test_disabled_semantics_cannot_reuse_enabled_packet(signatures, monkeypatch)
     vault, _calls, _background = signatures
     first = working_set_runtime.serve(vault, turn="Could the sled cope?", max_chars=4000)
     assert first["abstained"] is False
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     second = working_set_runtime.serve(vault, turn="Could the sled cope?", max_chars=4000)
     assert second["generation"]["semantic_evidence"] == "disabled"
     assert second["abstained"] is True
@@ -190,7 +190,7 @@ def test_lean_activation_preserves_page_content_corroboration(signatures, monkey
     from test_latency_gate import _seed_freshness_live
 
     vault, calls, _background = signatures
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _seed_freshness_live(vault)
     lexstore.ensure_fresh(vault)
     packet = commands.op_activate_context(vault, turn=turn)
@@ -224,7 +224,7 @@ def test_one_shared_word_is_not_its_own_lexical_corroboration(signatures, monkey
     from test_latency_gate import _seed_freshness_live
 
     vault, _calls, _background = signatures
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _seed_freshness_live(vault)
     lexstore.ensure_fresh(vault)
     packet = commands.op_activate_context(vault, turn=turn)
@@ -240,7 +240,7 @@ def test_single_word_exact_alias_still_resolves_without_lexical_corroboration(
     signatures, monkeypatch
 ):
     vault, _calls, _background = signatures
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _write(
         vault / "Knowledge Base/Products/Kestrel.md",
         "---\ntype: note\nstatus: active\n---\n# Kestrel\n\nA bicycle.\n",
@@ -256,10 +256,10 @@ def test_collection_override_keeps_outcome_and_next_action(signatures, monkeypat
 
     from test_working_set_index import _seed_planning
 
-    from exomem import planning
+    from evermatter import planning
 
     vault, _calls, _background = signatures
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     path = _seed_planning(vault)
     action = "Pack the northern corridor supplies"
     planning.add(
@@ -285,7 +285,7 @@ def test_new_anchor_gets_lexical_evidence_on_first_activation(
     from test_latency_gate import _seed_freshness_live
 
     vault, calls, _background = signatures
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _write(
         vault / "Knowledge Base/Products/Polar Hauler.md",
         "---\ntype: note\nstatus: active\n---\n# Polar Hauler\n\nReady for winter.\n",
@@ -307,7 +307,7 @@ def test_publication_between_evidence_and_compilation_cannot_mix_generations(
     signatures, monkeypatch
 ):
     vault, _calls, _background = signatures
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     original = working_set_runtime.lexical_evidence
 
     def changed(*args, **kwargs):
@@ -368,7 +368,7 @@ def test_one_word_or_one_unspaced_run_is_one_unit_of_lexical_evidence(
     from test_latency_gate import _seed_freshness_live
 
     vault, _calls, _background = signatures
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _write(
         vault / "Knowledge Base/Products/Tower Wagon.md",
         "---\ntype: note\nstatus: active\n---\n# Tower Wagon\n\n"
@@ -395,7 +395,7 @@ def test_shared_particles_never_make_an_unrelated_anchor_retrieved(signatures, m
     from test_latency_gate import _seed_freshness_live
 
     vault, _calls, _background = signatures
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _write(
         vault / "Knowledge Base/Products/Weekend Wagon.md",
         "---\ntype: note\nstatus: active\n---\n# Weekend Wagon\n\n"
@@ -420,7 +420,7 @@ def test_an_install_without_an_encoder_serves_the_old_packet_from_the_cache(vaul
     extra): the state is `absent`, as before step 4, the packet is the one
     embeddings-off serves, and a repeated turn is served from the packet cache."""
     _seed_structure(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(readiness, "should_defer", lambda component: False)
     monkeypatch.setattr(
         embeddings, "embed_activation_query_if_loaded", lambda text: pytest.fail("there is no encoder to ask")
@@ -437,10 +437,10 @@ def test_an_install_without_an_encoder_serves_the_old_packet_from_the_cache(vaul
     def shape(packet):
         return {key: packet[key] for key in ("abstained", "anchors", "units", "recent_context", "current_state")}
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     working_set_runtime.reset_caches_for_tests()
     off = commands.op_activate_context(vault, turn=turn)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
     working_set_runtime.reset_caches_for_tests()
     compiles = []
     real = working_set.compile_packet

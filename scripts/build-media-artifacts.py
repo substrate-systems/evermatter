@@ -123,7 +123,7 @@ def compare_faces(kind: str, spec: dict, built: Path, source: Path, fixtures: Pa
     import onnxruntime as ort
     from PIL import Image
 
-    from exomem import face_models, media_models
+    from evermatter import face_models, media_models
 
     def session(graph: Path):
         return ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
@@ -179,8 +179,8 @@ def compare_faces(kind: str, spec: dict, built: Path, source: Path, fixtures: Pa
 
 
 def pack(root: Path, spec: dict, destination: Path) -> dict:
-    from exomem.embedding_backend import artifact_sha256, write_artifact_asset
-    from exomem.media_models import artifact_spec
+    from evermatter.embedding_backend import artifact_sha256, write_artifact_asset
+    from evermatter.media_models import artifact_spec
 
     served = artifact_spec(spec)
     identity = artifact_sha256(root, served.files)
@@ -202,7 +202,7 @@ def main() -> None:
     # The Cyrillic recogniser is copied as bytes, so its build needs no ONNX tooling.
     onnx = None if args.kind == OCR_SECOND_READER else __import__("onnx")
 
-    from exomem.media_models import check_entry
+    from evermatter.media_models import check_entry
 
     spec = json.loads(args.registry.read_text())[args.kind]
     check_entry(args.kind, spec)
@@ -301,14 +301,17 @@ def main() -> None:
         if args.compare is not None:
             comparison = compare_faces(args.kind, spec, root, args.source, args.compare, args.detector_source)
     else:
+        sources = spec["recipe"].get("graph_sources", {})
         for name in spec["graphs"]:
+            source = args.source / sources.get(name, name)
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            if args.externalized:
-                shutil.copyfile(args.source / name, target)
-                shutil.copyfile((args.source / name).with_suffix(".data"), target.with_suffix(".data"))
+            # A renamed graph is re-saved: copying it would keep the old .data name inside the .onnx.
+            if args.externalized and source.name == target.name and source.with_suffix(".data").exists():
+                shutil.copyfile(source, target)
+                shutil.copyfile(source.with_suffix(".data"), target.with_suffix(".data"))
             else:
-                model = onnx.load(args.source / name, load_external_data=False)
+                model = onnx.load(source, load_external_data=False)
                 onnx.save_model(model, target, save_as_external_data=True, all_tensors_to_one_file=True, location=target.with_suffix(".data").name, size_threshold=1024)
         for name in spec["recipe"].get("offline_optimized", []):
             optimize_offline(root / name)

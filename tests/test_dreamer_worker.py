@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     deferred_index,
     dreamer,
     dreamer_families,
@@ -22,7 +22,7 @@ from exomem import (
     foreground_activity,
     freshness,
 )
-from exomem import vault as vault_module
+from evermatter import vault as vault_module
 
 
 @pytest.fixture(autouse=True)
@@ -30,7 +30,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     freshness.clear()
     dreamer.reset_for_tests()
     dreamer_store.clear_reader_memo()
-    monkeypatch.delenv("EXOMEM_DREAMER", raising=False)
+    monkeypatch.delenv("EVERMATTER_DREAMER", raising=False)
     yield
     dreamer.reset_for_tests()
     freshness.clear()
@@ -90,7 +90,7 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
 def _config(tmp_path: Path, value: str) -> None:
     import os
 
-    Path(os.environ["EXOMEM_CONFIG_PATH"]).write_text(json.dumps({"dreamer": value}), "utf-8")
+    Path(os.environ["EVERMATTER_CONFIG_PATH"]).write_text(json.dumps({"dreamer": value}), "utf-8")
 
 
 def _wait_for(predicate, timeout: float = 5.0) -> bool:
@@ -107,7 +107,7 @@ def _threads() -> list[threading.Thread]:
 
 
 def test_start_is_idempotent_and_stop_joins(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     vault = tmp_path / "vault"
     vault.mkdir()
     first = dreamer.start(vault)
@@ -277,7 +277,7 @@ def test_three_failures_back_off_and_report_failed(tmp_path: Path, monkeypatch) 
 
     rec = _Recorder(always)
     monkeypatch.setattr(dreamer_families, "REGISTRY", [rec.family()])
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     for attempt in range(1, 4):
         result = dreamer.run_once(vault)
         assert result.stop_reason == "error"
@@ -382,8 +382,8 @@ def test_a_busy_vault_in_quiet_mode_still_gets_a_tick_once_the_bound_passes(
 ) -> None:
     """The live service is pinned to quiet and agents call all day: the worker
     holds for the idle preference only until the bound, then ticks."""
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     vault = _vault(tmp_path, 2)
     skew = [0.0]
     clock = dreamer.Clock(monotonic=lambda: time.monotonic() + skew[0])
@@ -405,7 +405,7 @@ def test_a_slow_deferred_queue_delays_upkeep_without_starving_it(
 ) -> None:
     """A full-upsert queue that drains a dozen rows per pass can outlast days.
     The worker reads that real queue and holds a tick for it only until the bound."""
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     monkeypatch.setattr(foreground_activity, "idle_seconds", lambda _vault: 3600.0)  # idle an hour
     vault = _vault(tmp_path, 2)
     assert deferred_index.add_full(vault, ["Knowledge Base/Notes/Insights/page-00.md"]) == 1
@@ -442,7 +442,7 @@ def test_a_tick_cut_off_at_page_zero_does_not_restart_the_bound(
 ) -> None:
     """On a busy vault each tick is cut off at once by the next request. If that
     restarted the bound, the next tick would wait again and upkeep would starve."""
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     vault = _vault(tmp_path, 2)
     skew = [dreamer_policy.MAX_DEFER_SECONDS + 1.0]
     clock = dreamer.Clock(monotonic=lambda: time.monotonic() + skew[0])
@@ -466,7 +466,7 @@ def test_a_stopped_worker_never_comes_back(tmp_path: Path, monkeypatch) -> None:
     """A worker stopped mid-tick past the join timeout finishes that tick and
     exits: a later start runs a new worker, never the old one again."""
     vault = _vault(tmp_path, 2)
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     monkeypatch.setattr(dreamer_policy, "IDLE_SECONDS", 0.2)
     monkeypatch.setattr(dreamer_policy, "SETTLE_FLOOR_SECONDS", 0.2)
     monkeypatch.setattr(dreamer_policy, "settle_seconds", lambda _last: 0.2)
@@ -501,7 +501,7 @@ def test_an_interrupted_tick_keeps_the_held_reason(tmp_path: Path, monkeypatch) 
     them, so status keeps saying why they are held."""
     import dreamer_fixture as fx
 
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     vault = fx.build_realistic(tmp_path)  # a cold identity cache holds its pages
     results = fx.run_to_quiet(vault)
     assert results[-1].stop_reason == "deferred", results
@@ -523,7 +523,7 @@ def test_the_worker_thread_serves_an_overlay_label_on_a_governed_vault(
     from test_governance_egress import _reset_caches
     from test_upkeep_vocabulary_egress_twin import _govern
 
-    from exomem import lifecycle_statuses
+    from evermatter import lifecycle_statuses
 
     vault = fx.build(tmp_path, with_graph=False)
     fx.write(vault, fx.ENTITY, fx.entity(status="verified"))
@@ -538,7 +538,7 @@ def test_the_worker_thread_serves_an_overlay_label_on_a_governed_vault(
     freshness.clear()
     fx.seed(vault)
     fx.publish_graph(vault)
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     monkeypatch.setattr(dreamer_policy, "IDLE_SECONDS", 0.2)
     monkeypatch.setattr(dreamer_policy, "SETTLE_FLOOR_SECONDS", 0.2)
     monkeypatch.setattr(dreamer_policy, "settle_seconds", lambda _last: 0.2)

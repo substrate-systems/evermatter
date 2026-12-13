@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import commands as commands_module
-from exomem import (
+from evermatter import commands as commands_module
+from evermatter import (
     due_state,
     epistemic_graph,
     find_corpus,
@@ -21,7 +21,7 @@ from exomem import (
     recall_policy,
     writer_lease,
 )
-from exomem.governance import egress, projection_runtime, projection_timing
+from evermatter.governance import egress, projection_runtime, projection_timing
 
 
 def _graph_fixture(vault: Path) -> None:
@@ -155,7 +155,7 @@ def test_missing_graph_and_due_state_workers_enter_background_scope(
     monkeypatch.setattr(epistemic_graph, "graph_scheduling_enabled", lambda: True)
     monkeypatch.setattr(epistemic_graph, "publication_refusal_active", lambda _root: False)
     monkeypatch.setattr(due_state, "reconcile", lambda _root, **_kwargs: due_done.set())
-    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
     assert epistemic_graph.schedule_background_rebuild(tmp_path)
     assert due_state._schedule_reconcile(tmp_path, today=due_state.dt.date.today()) is None
     assert graph_done.wait(1) and due_done.wait(1)
@@ -204,7 +204,7 @@ def test_background_due_reconcile_yields_and_matches_synchronous_projection(
     yielded = threading.Event()
     release = threading.Event()
     threads = _captured_threads(monkeypatch)
-    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
     monkeypatch.setattr(
         foreground_activity.time,
         "sleep",

@@ -15,14 +15,14 @@ from pathlib import Path
 
 import pytest
 
-from exomem import client_config
+from evermatter import client_config
 
 WINDOWS_VAULT = "C:" + r"\vault"
 
 def _stdio_block() -> str:
     route = client_config.McpRoute.stdio(
         ["exomem", "--transport", "stdio"],
-        {"EXOMEM_VAULT_PATH": WINDOWS_VAULT},
+        {"EVERMATTER_VAULT_PATH": WINDOWS_VAULT},
     )
     return client_config.render_codex_block(route)
 
@@ -96,7 +96,7 @@ def test_http_route_renders_native_client_forms_without_credentials() -> None:
 
 def test_stdio_route_uses_json_so_claude_preserves_child_flags() -> None:
     route = client_config.McpRoute.stdio(
-        ["exomem", "--transport", "stdio"], {"EXOMEM_VAULT_PATH": WINDOWS_VAULT}
+        ["exomem", "--transport", "stdio"], {"EVERMATTER_VAULT_PATH": WINDOWS_VAULT}
     )
 
     argv = route.claude_add_argv("claude", scope="project")
@@ -112,7 +112,7 @@ def test_stdio_route_uses_json_so_claude_preserves_child_flags() -> None:
         "type": "stdio",
         "command": "exomem",
         "args": ["--transport", "stdio"],
-        "env": {"EXOMEM_VAULT_PATH": WINDOWS_VAULT},
+        "env": {"EVERMATTER_VAULT_PATH": WINDOWS_VAULT},
     }
 
 
@@ -123,7 +123,7 @@ def test_rendered_block_is_valid_toml_with_windows_paths() -> None:
     server = parsed["mcp_servers"]["evermatter"]
     assert server["command"] == "exomem"
     assert server["args"] == ["--transport", "stdio"]
-    assert server["env"]["EXOMEM_VAULT_PATH"] == WINDOWS_VAULT
+    assert server["env"]["EVERMATTER_VAULT_PATH"] == WINDOWS_VAULT
 
 
 def test_rendered_block_pins_stdio_transport() -> None:
@@ -217,7 +217,7 @@ def test_replace_swaps_a_held_legacy_section_and_its_sub_tables_instead_of_addin
         'command = "hand-tuned"\n'
         "\n"
         "[mcp_servers.exomem.env]\n"
-        'EXOMEM_VAULT_PATH = "/old/vault"\n'
+        'EVERMATTER_VAULT_PATH = "/old/vault"\n'
         "\n"
         "[mcp_servers.keeper]\n"
         'command = "keep-me"\n',
@@ -229,7 +229,7 @@ def test_replace_swaps_a_held_legacy_section_and_its_sub_tables_instead_of_addin
     assert outcome["action"] == "replaced"
     servers = tomllib.loads(path.read_text(encoding="utf-8"))["mcp_servers"]
     assert set(servers) == {"evermatter", "keeper"}
-    assert servers["evermatter"]["env"]["EXOMEM_VAULT_PATH"] == WINDOWS_VAULT
+    assert servers["evermatter"]["env"]["EVERMATTER_VAULT_PATH"] == WINDOWS_VAULT
     assert servers["keeper"]["command"] == "keep-me"
 
 

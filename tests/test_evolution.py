@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands
-from exomem import evolution
-from exomem import find as find_module
+from evermatter import commands
+from evermatter import evolution
+from evermatter import find as find_module
 
 # --- chain 1: widget-cache  A -> B -> C  (A's date is LATER than C's, on purpose) ---
 

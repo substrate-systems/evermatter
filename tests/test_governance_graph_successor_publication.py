@@ -7,14 +7,14 @@ from pathlib import Path
 import pytest
 from governance_projection_support import verified_namespace
 
-from exomem.governance import (
+from evermatter.governance import (
     catalog_publication,
     projected_graph,
     projection_measurement_store,
     projection_store,
     projections,
 )
-from exomem.governance.decisions import Decision
+from evermatter.governance.decisions import Decision
 
 _GRAPH_EXTRACTOR = "projected-graph-v1"
 _GRAPH_MODEL = "graph-schema-v1"

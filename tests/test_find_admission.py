@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph, lexstore
-from exomem import find as find_module
-from exomem.retrieval_explain import RetrievalTrace, attach_hit_explanations
+from evermatter import epistemic_graph, lexstore
+from evermatter import find as find_module
+from evermatter.retrieval_explain import RetrievalTrace, attach_hit_explanations
 
 QUERY = "orchard pruning"
 VISIBLE = 60
@@ -94,8 +94,8 @@ def test_a_restricted_recall_reads_as_if_hidden_pages_crowding_both_lexical_lane
     without the hidden pages gives. Admission no longer deepens the pool to the
     admitted corpus, so this holds only while the BM25 and keyword lanes rank
     admitted pages alone, BM25's corpus statistics included."""
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     present, absent = tmp_path / "present", tmp_path / "absent"
     hidden = _vault(present, hidden_pages=True)
     _vault(absent, hidden_pages=False)
@@ -126,8 +126,8 @@ def test_admitting_every_page_recalls_what_an_unrestricted_caller_recalls(
     here, every one admitted, and the caller asks for 10. A pool sized by the
     admitted corpus fused all of them, so deep BM25 ranks reached the served
     list and the post-fusion multipliers re-ordered a deeper pool."""
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     _vault(tmp_path, hidden_pages=True)
 
     unrestricted = _recall(tmp_path, None, query="orchard")
@@ -203,8 +203,8 @@ def test_a_hidden_namesake_never_changes_how_a_restricted_callers_links_resolve(
     so the visible target leaves the graph lane and `[[Shared Hub]]` stops
     counting toward a served hit's in-degree: both reveal the hidden page. Tied
     graph targets keep one order, whichever page the sidecar wrote first."""
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     present, absent = tmp_path / "present", tmp_path / "absent"
     for root, hidden_namesakes in ((present, True), (absent, False)):
         _namesake_vault(

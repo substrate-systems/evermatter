@@ -9,7 +9,7 @@ import time
 import numpy as np
 import pytest
 
-from exomem import cloud_cell, embedding_backend, embeddings, runtime_resources
+from evermatter import cloud_cell, embedding_backend, embeddings, runtime_resources
 
 
 def _install_gate(monkeypatch: pytest.MonkeyPatch) -> runtime_resources.ModelAdmissionGate:
@@ -23,7 +23,7 @@ def _install_gate(monkeypatch: pytest.MonkeyPatch) -> runtime_resources.ModelAdm
 def test_embed_query_if_loaded_returns_none_cold_without_loading(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_MODEL", None)
     monkeypatch.setattr(
         embedding_backend,
@@ -40,7 +40,7 @@ def test_embed_query_if_loaded_returns_none_cold_without_loading(
 def test_embed_query_if_loaded_honors_embedding_kill_switch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(
         embeddings, "_MODEL", object()
     )
@@ -51,7 +51,7 @@ def test_embed_query_if_loaded_honors_embedding_kill_switch(
 def test_activation_query_honors_embedding_kill_switch_in_both_topologies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(embeddings, "_MODEL", object())
     monkeypatch.setattr(embeddings, "_ACTIVATION_MODEL", object())
 
@@ -64,7 +64,7 @@ def test_activation_query_honors_embedding_kill_switch_in_both_topologies(
 def test_embed_query_if_loaded_uses_resident_query_encoding_options(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     _install_gate(monkeypatch)
     # This test describes the English recall model; a personal server now
     # encodes recall with the multilingual one (tests/test_recall_switch.py).
@@ -101,7 +101,7 @@ def test_embed_query_if_loaded_uses_resident_query_encoding_options(
 def test_embed_query_if_loaded_is_reentrant_for_admitted_owner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     gate = _install_gate(monkeypatch)
 
     class Model:
@@ -124,7 +124,7 @@ def test_embed_query_if_loaded_is_reentrant_for_admitted_owner(
 def test_embed_query_if_loaded_refuses_busy_execution_without_leaking_admission(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     gate = _install_gate(monkeypatch)
     entered = threading.Event()
     release = threading.Event()
@@ -161,7 +161,7 @@ def test_embed_query_if_loaded_refuses_busy_execution_without_leaking_admission(
 def test_embed_query_if_loaded_refuses_busy_model_singleton_lock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     entered = threading.Event()
     release = threading.Event()
     encoded = False
@@ -199,7 +199,7 @@ def test_embed_query_if_loaded_refuses_busy_model_singleton_lock(
 def test_embed_query_if_loaded_pins_resident_model_before_unload_can_release(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     captured = threading.Event()
     allow_guard = threading.Event()
     encode_started = threading.Event()
@@ -270,7 +270,7 @@ def test_embed_query_if_loaded_pins_resident_model_before_unload_can_release(
 def test_embed_query_if_loaded_releases_guard_and_admission_after_encode_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     gate = _install_gate(monkeypatch)
 
     class Model:
@@ -319,7 +319,7 @@ def test_an_interactive_query_is_served_while_a_bulk_batch_runs(
 ) -> None:
     """A bulk batch holds its execution slot for seconds on a real model; a query
     encode on a model that can run concurrently takes a lane of its own."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     gate = _install_gate(monkeypatch)
     monkeypatch.setattr(embeddings, "_INTERACTIVE_GATE", None)
     monkeypatch.setattr(embeddings, "_ACTIVATION_GATE", None)
@@ -353,7 +353,7 @@ def test_a_bulk_encode_releases_the_model_gate_between_batches(monkeypatch: pyte
     """One admission spans the whole encode; the execution slot is taken per
     batch, so nothing waits behind the whole of it. Batches go longest first, as
     sentence-transformers forms them, and rows come back in input order."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     gate = _install_gate(monkeypatch)
     monkeypatch.setattr(embedding_backend, "batch_size_for", lambda _device: 2)
     log: list[object] = []
@@ -394,7 +394,7 @@ def test_a_bulk_encode_releases_the_model_gate_between_batches(monkeypatch: pyte
 
 
 def test_the_activation_turn_is_read_at_40_tokens_in_both_topologies(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     _install_gate(monkeypatch)
     monkeypatch.setattr(embeddings, "_ACTIVATION_GATE", None)
     caps: list[object] = []
@@ -421,7 +421,7 @@ def test_the_activation_turn_is_read_at_40_tokens_in_both_topologies(monkeypatch
 def test_query_and_passage_prefixes_come_from_the_resident_profile(monkeypatch: pytest.MonkeyPatch) -> None:
     """Recall's own encodes read their prefixes off the loaded model's profile, so
     a model trained without bge's query instruction is never given it."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     _install_gate(monkeypatch)
     seen: list[list[str]] = []
 

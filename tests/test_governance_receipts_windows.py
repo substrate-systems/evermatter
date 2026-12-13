@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import mutation_lock
-from exomem.governance import receipts
+from evermatter import mutation_lock
+from evermatter.governance import receipts
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="native Windows receipt contract")
 

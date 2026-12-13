@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import corpus_aware, embeddings
+from evermatter import corpus_aware, embeddings
 
 A = "Knowledge Base/Notes/A.md"
 B = "Knowledge Base/Notes/B.md"
@@ -37,7 +37,7 @@ def no_encoder(monkeypatch: pytest.MonkeyPatch):
     def refuse(*args, **kwargs):
         raise AssertionError("the sidecar path must not encode")
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "embed_texts", refuse)
     monkeypatch.setattr(embeddings, "_embed_live_chunks", refuse)
     monkeypatch.setattr(embeddings, "get_model", refuse)
@@ -98,9 +98,9 @@ def test_a_page_whose_rows_are_not_exact_contributes_nothing(
 def test_disabled_embeddings_and_a_broken_sidecar_are_no_ops(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     assert corpus_aware.pairwise_best_cosine_from_sidecar(tmp_path, [(A, ["x"])]) == ({}, set())
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
 
     def broken(vault_root):
         raise RuntimeError("sidecar locked")

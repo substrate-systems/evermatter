@@ -11,10 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import access, commands, homes, init, layout, note_types, topic_carriers
-from exomem.governance.principal import library_scope
-from exomem.layout import Layout
-from exomem.vocabulary import registry
+from evermatter import access, commands, homes, init, layout, note_types, topic_carriers
+from evermatter.governance.principal import library_scope
+from evermatter.layout import Layout
+from evermatter.vocabulary import registry
 
 KB = "Knowledge Base"
 UNIT = "## Observations\n\n- [finding] The runbook lists the restart order.\n"

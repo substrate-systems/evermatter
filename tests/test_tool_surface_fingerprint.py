@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from mcp.types import Tool
 
-from exomem.tool_surface import discovery_contract
+from evermatter.tool_surface import discovery_contract
 
 
 def test_sdk_python_field_order_does_not_change_discovery_identity() -> None:

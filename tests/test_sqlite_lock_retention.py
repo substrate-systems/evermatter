@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from test_vocabulary_authority import NOW, _Control, _Custody, _floor, _owner_decision, _store
 
-from exomem import audit, claims, deferred_index, held_fs, index_paths
+from evermatter import audit, claims, deferred_index, held_fs, index_paths
 
 pytestmark = pytest.mark.skipif(
     not sys.platform.startswith("linux"),
@@ -221,7 +221,7 @@ def test_vocabulary_authority_connect_keeps_a_writers_reserved_lock(
     """A second authority connection must not let an independent writer bypass a reservation."""
     # This database runs in rollback-journal mode: its file locks are its only
     # guard against a writer in another process.
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     authority = _store(root)
     custody = _Custody(

@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import edit
-from exomem.kbdir import managed_join
+from evermatter import edit
+from evermatter.kbdir import managed_join
 
 TODAY = dt.date(2026, 6, 1)
 

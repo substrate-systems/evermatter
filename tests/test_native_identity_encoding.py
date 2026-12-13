@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from exomem.collection_store import native_identity
+from evermatter.collection_store import native_identity
 
 
 def test_current_uuid_keys_do_not_override_an_open_opaque_ingress_contract():

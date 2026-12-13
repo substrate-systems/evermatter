@@ -18,7 +18,7 @@ from typing import Any
 
 from membench.judge.blinding import shuffled
 
-from exomem.vault import parse_frontmatter
+from evermatter.vault import parse_frontmatter
 
 from . import private
 from .capture import capture_path

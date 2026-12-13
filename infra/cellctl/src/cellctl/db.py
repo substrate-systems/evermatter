@@ -164,6 +164,21 @@ async def has_media_usage_columns(connection: asyncpg.Connection) -> bool:
     return writable == len(MEDIA_USAGE_COLUMNS)
 
 
+async def protected_exports_purged(connection: asyncpg.Connection, cell_id: str) -> bool:
+    """Whether the executor has removed every protected export object of this cell, or none can exist.
+
+    An enrolled cell's `exports/` prefix is the executor's: cellctl's staging key cannot list it, so deletion waits
+    for the executor to stamp `protected_exports_purged_at`. A control database that predates the enrolment column
+    has no protected exports, so the wait is over."""
+    try:
+        purged = await connection.fetchval(
+            "SELECT encrypted_exports_enrolled_at IS NULL OR protected_exports_purged_at IS NOT NULL "
+            "FROM exomem_cloud_cells WHERE cell_id=$1", cell_id)
+    except asyncpg.UndefinedColumnError:
+        return True
+    return bool(purged)
+
+
 async def has_deletion_grant_column(connection: asyncpg.Connection) -> bool:
     """Whether Substrate's `deletion_grant` column exists and cellctl may read it (automate-cell-storage-deletion
     D1). The information schema lists only the columns that the session's role holds a privilege on."""
@@ -460,7 +475,8 @@ IMPORT_READ_COLUMNS = frozenset(ImportRow.__dataclass_fields__) - {
     OPERATION_GRANT_COLUMN,
     IMPORT_STORAGE_BINDING_COLUMN,
 }
-EXPORT_READ_COLUMNS = frozenset(ExportRow.__dataclass_fields__) - {OPERATION_GRANT_COLUMN}
+# A control database that predates migration 0102 has neither column; the row then reads as a legacy export.
+EXPORT_READ_COLUMNS = frozenset(ExportRow.__dataclass_fields__) - {OPERATION_GRANT_COLUMN, "recipient"}
 # These queries use SELECT *, so they also need SELECT on every column that exists.
 SELECT_ALL_TABLES = frozenset({"exomem_cloud_imports", "exomem_cloud_exports"})
 IMPORT_COLUMNS = frozenset({
@@ -577,6 +593,7 @@ async def read_exports(connection: asyncpg.Connection, cell_id: str):
     for record in records:
         fields = {name: record[name] for name in EXPORT_READ_COLUMNS}
         fields[OPERATION_GRANT_COLUMN] = record.get(OPERATION_GRANT_COLUMN)
+        fields["recipient"] = record.get("recipient")
         fields["export_id"] = str(fields["export_id"])
         rows.append(ExportRow(**fields))
     return rows

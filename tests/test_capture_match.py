@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import capture_match
-from exomem.capture_match import AMBIGUOUS, NO_MATCH, Fingerprint, Location, Original, Pool
+from evermatter import capture_match
+from evermatter.capture_match import AMBIGUOUS, NO_MATCH, Fingerprint, Location, Original, Pool
 
 BASE = int.from_bytes(bytes(range(0, 256, 8)), "big") ^ int.from_bytes(b"\xa5" * 32, "big")
 COPY = Fingerprint(BASE, 640, 480)
@@ -71,8 +71,8 @@ def test_an_empty_pool_matches_nothing():
     assert Pool().find(COPY) == NO_MATCH
 
 
+@pytest.mark.frame_codecs  # Confirm reads pixels; only the frame-codecs job installs a decoder.
 def test_a_candidate_that_cannot_be_read_again_is_not_confirmed(tmp_path):
-    pytest.importorskip("PIL")  # The core tier has no image decoder; there recovery never reaches confirm.
     gone = Location(tmp_path / "moved-away.jpg", ".jpg")
 
     assert not capture_match.confirm(gone, _original(0, "2021-05-06T07:08:09", "a"))

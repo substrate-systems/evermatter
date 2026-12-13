@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from canonical_snapshot import canonical_bytes
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     append_to_file,
     commands,
@@ -28,7 +28,7 @@ from exomem import (
     semantic_writes,
     temporal,
 )
-from exomem import (
+from evermatter import (
     vault as vault_module,
 )
 
@@ -867,7 +867,7 @@ def test_project_registry_plan_uses_one_guarded_read_snapshot(
 def test_log_rotation_rejects_concurrent_creation_of_absent_archive(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1")
     log_path = vault / "Knowledge Base" / "log.md"
     entries = "".join(
         f"## [2026-07-14] note | item-{index}\n\nbody\n\n"

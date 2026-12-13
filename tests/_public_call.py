@@ -14,7 +14,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from exomem import operation_entries, public_surface, public_tools
+from evermatter import operation_entries, public_surface, public_tools
 
 
 def _nested(tool: str, arguments: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:

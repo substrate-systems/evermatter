@@ -9,11 +9,11 @@ from test_collection_store_migration import env as env
 from test_collection_store_migration import migrate, printed, stop_writer
 from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
 
-from exomem import deferred_index, derived_drain, derived_receipts, memory_refs, pending_recall, record_formats
-from exomem import structured_collections as collections
-from exomem.collection_store import connection, legacy_originals, views
-from exomem.find import RetrievalIndexWarming
-from exomem.init import init_vault
+from evermatter import deferred_index, derived_drain, derived_receipts, memory_refs, pending_recall, record_formats
+from evermatter import structured_collections as collections
+from evermatter.collection_store import connection, legacy_originals, views
+from evermatter.find import RetrievalIndexWarming
+from evermatter.init import init_vault
 
 NOTE_ID = "99999999-9999-4999-8999-999999999999"
 NOTE = "Knowledge Base/Notes/Reference.md"

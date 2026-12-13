@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import upload_stage, vault
+from evermatter import upload_stage, vault
 
 PAYLOAD = b"upload stage payload " * 4096
 
@@ -122,7 +122,7 @@ def test_a_platform_that_cannot_witness_a_change_copies_and_names_it(
     destination = tmp_path / "Evidence" / "payload.bin"
     monkeypatch.setattr(vault, "STAT_GENERATION_TRUSTED", False)
 
-    with caplog.at_level(logging.INFO, logger="exomem.vault"):
+    with caplog.at_level(logging.INFO, logger="evermatter.vault"):
         with upload_stage.stage(tmp_path, io.BytesIO(PAYLOAD), limit=len(PAYLOAD), too_large=_too_large) as staged:
             vault.batch_atomic_write([_binary_write(destination, staged)], vault_root=tmp_path)
             assert destination.stat().st_ino != staged.inode
@@ -150,7 +150,7 @@ _HOLD_A_STAGE = textwrap.dedent(
     """
     import io, sys, time
     from pathlib import Path
-    from exomem import upload_stage
+    from evermatter import upload_stage
 
     with upload_stage.stage(Path(sys.argv[1]), io.BytesIO(b"x" * 1024), limit=4096, too_large=lambda: ValueError()) as staged:
         print(staged.path.name, flush=True)

@@ -40,6 +40,10 @@ spec:
                     type: string
                     maxLength: 32
                     pattern: '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+                # Absent means no floor. The single value is the cell backup's hourly retention policy.
+                backupRetentionFloor:
+                  type: string
+                  enum: [hourly]
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -124,13 +128,19 @@ spec:
         request.operation == 'CREATE' || semver(object.spec.floor).compareTo(semver(oldObject.spec.floor)) >= 0
       message: The cell image floor cannot be lowered.
     - expression: >-
+        request.operation == 'CREATE' || !has(oldObject.spec.backupRetentionFloor) || has(object.spec.backupRetentionFloor)
+      message: The backup retention floor cannot be removed once set.
+    # The verifier's rule compares the whole spec except images, so a field added later is closed to it by default.
+    - expression: >-
         request.userInfo.username != 'system:serviceaccount:exomem-release-policy:release-verifier' ||
-        (request.operation == 'UPDATE' && object.spec.floor == oldObject.spec.floor &&
+        (request.operation == 'UPDATE' &&
+          dyn(object.spec).transformMap(key, value, key != 'images', value) ==
+          dyn(oldObject.spec).transformMap(key, value, key != 'images', value) &&
           oldObject.spec.images.all(image, image in object.spec.images &&
             object.spec.images[image] == oldObject.spec.images[image]) &&
           dyn(object.metadata).transformMap(key, value, !(key in ['managedFields', 'resourceVersion', 'generation']), value) ==
           dyn(oldObject.metadata).transformMap(key, value, !(key in ['managedFields', 'resourceVersion', 'generation']), value))
-      message: The release verifier can append images to the existing record. It cannot change its floor, entries, or metadata.
+      message: The release verifier can append images to the existing record. It cannot change any other spec field, the existing entries, or metadata.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

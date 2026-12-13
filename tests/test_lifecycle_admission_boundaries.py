@@ -7,15 +7,14 @@ from pathlib import Path
 
 import pytest
 from _public_call import public_call
-from _test_diagnostics import cancel_cpython311_timed_dump
 from test_connector_boundary import SCOPE
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_connector_boundary import public_matter_writer as public_matter_writer
 from test_lifecycle_admission import IDENTITY, PAGE, SOURCE
 
-from exomem import relation_review, semantic_contract, semantic_writes, vocabulary_auxiliaries
-from exomem import vault as vault_module
-from exomem.governance import principal
+from evermatter import relation_review, semantic_contract, semantic_writes, vocabulary_auxiliaries
+from evermatter import vault as vault_module
+from evermatter.governance import principal
 
 # A restricted client writes only its configured scopes, so each case grants `limited` the public matter.
 pytestmark = pytest.mark.usefixtures("public_matter_writer")
@@ -50,7 +49,6 @@ def test_full_restricted_mcp_edit_ignores_denied_lifecycle_overflow(
     configured_boundary, vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Denied lifecycle state must not stop a supported compiled-page edit."""
-    cancel_cpython311_timed_dump()
 
     import asyncio
     import datetime as dt
@@ -59,7 +57,7 @@ def test_full_restricted_mcp_edit_ignores_denied_lifecycle_overflow(
 
     from fastmcp import Client
 
-    from exomem import memory_refs, server, state_migration, temporal
+    from evermatter import memory_refs, server, state_migration, temporal
 
     _, authenticate = configured_boundary
     _write_primary(vault)
@@ -81,7 +79,7 @@ def test_full_restricted_mcp_edit_ignores_denied_lifecycle_overflow(
             source="isolated full lifecycle edit proof",
         )
         state_migration.arm_connector_boundary_offline(root, authority=authority)
-        monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+        monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
         authenticate("limited")
         mcp = server.build_server(require_auth=False)
 

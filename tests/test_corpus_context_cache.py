@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     freshness,
     memory_refs,
@@ -28,9 +28,9 @@ from exomem import (
     semantic_language_registry,
     semantic_writes,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.vault import WikilinkResolver
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.vault import WikilinkResolver
 
 _PAGE_REL = "Knowledge Base/Notes/Insights/one.md"
 
@@ -77,7 +77,7 @@ def _page(*, title: str = "Page", body: str = "Body.\n") -> str:
 def _clean_cache(monkeypatch: pytest.MonkeyPatch):
     # The suite-wide conftest defaults the cache OFF; this suite exists to
     # exercise it, so opt back in and start cold.
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.reset_corpus_context_cache()
     freshness.clear()
     yield
@@ -338,7 +338,7 @@ def test_incremental_reconcile_matches_full_rebuild(
     assert bool(rebuilt_corpus) is rebuilds_corpus
 
     semantic_contract.reset_corpus_context_cache()
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     rebuilt = _shared_context(vault)
 
     assert rebuilt.relation_facts
@@ -385,7 +385,7 @@ def test_page_delta_patches_the_resolver_as_a_full_rebuild_would(
         incremental = _shared_context(vault)
 
     semantic_contract.reset_corpus_context_cache()
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     rebuilt = _shared_context(vault)
 
     assert _resolver_maps(incremental) == _resolver_maps(rebuilt)
@@ -416,7 +416,7 @@ def test_edit_to_a_page_sharing_its_id_keeps_relation_identities_distinct(
     incremental = _shared_context(vault)
 
     semantic_contract.reset_corpus_context_cache()
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     rebuilt = _shared_context(vault)
 
     assert len({fact.identity for fact in rebuilt.relation_facts}) == 2
@@ -449,7 +449,7 @@ def test_edit_to_a_unit_target_keeps_shared_id_inbound_identities(
     incremental = _shared_context(vault)
 
     semantic_contract.reset_corpus_context_cache()
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     rebuilt = _shared_context(vault)
 
     assert len({fact.identity for fact in rebuilt.relation_facts}) == 6
@@ -541,7 +541,7 @@ def test_a_page_delta_resolves_a_trailing_path_link_that_only_the_obsidian_rule_
         incremental = _shared_context(vault)
 
     semantic_contract.reset_corpus_context_cache()
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     rebuilt = _shared_context(vault)
 
     assert [fact.resolved_target_path for fact in rebuilt.relation_facts] == [f"{_INSIGHTS}/Sub/arrival.md"]
@@ -572,7 +572,7 @@ def test_a_page_delta_yields_the_corpus_a_full_build_would(
     assert derived and max(derived) < len(structural.pages), "the delta path derived the corpus"
 
     semantic_contract.reset_corpus_context_cache()
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     assert structural.as_dict() == _shared_context(tmp_path).as_dict()
     assert enriched.as_dict() == semantic_contract.build_corpus_context_with_census(tmp_path)[0].as_dict()
 
@@ -612,7 +612,7 @@ def test_pages_sharing_an_id_keep_the_fact_identities_a_full_build_gives(
     enriched = semantic_contract.build_corpus_context_with_census(tmp_path)[0]
 
     semantic_contract.reset_corpus_context_cache()
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     full_structural = _shared_context(tmp_path)
     full_enriched = semantic_contract.build_corpus_context_with_census(tmp_path)[0]
     assert structural.relation_facts == full_structural.relation_facts
@@ -626,7 +626,7 @@ def test_a_page_that_comes_to_claim_a_path_takes_the_links_naming_it_as_a_full_b
 ) -> None:
     # Failure caught: a link names a path no page holds, and a changed page now claims it, yet
     # the patched corpus keeps the link's stale fact, so a plan is judged on a link it misses.
-    from exomem import prior_claims
+    from evermatter import prior_claims
 
     _linked_vault(tmp_path)
     gone = f"{_INSIGHTS}/gone"
@@ -676,7 +676,7 @@ def test_a_link_with_a_blank_before_md_follows_its_page_like_a_full_build(
     enriched = semantic_contract.build_corpus_context_with_census(tmp_path)[0]
 
     semantic_contract.reset_corpus_context_cache()
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     assert structural.relation_facts == _shared_context(tmp_path).relation_facts
     assert enriched.relation_facts == semantic_contract.build_corpus_context_with_census(tmp_path)[0].relation_facts
 
@@ -1236,7 +1236,7 @@ def test_live_event_cache_rejects_synthetic_language_registry(vault: Path) -> No
 
 
 def test_kill_switch_disables_cache(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
     first = _shared_context(vault)
     second = _shared_context(vault)
     assert second is not first
@@ -1582,8 +1582,8 @@ def test_eviction_does_not_re_arm_populate(
 def test_a_warm_owner_view_follows_a_status_save_and_a_page_edit(vault: Path) -> None:
     """The owner's warm lifecycle view changes when a status save reclassifies a
     label without any page edit, and again when that page is edited."""
-    from exomem import commands
-    from exomem.governance.principal import library_scope
+    from evermatter import commands
+    from evermatter.governance.principal import library_scope
 
     page = vault / _PAGE_REL
     page.write_text(
@@ -1617,8 +1617,8 @@ def test_a_warm_owner_view_follows_a_relation_save_without_a_page_edit(vault: Pa
     Enrichment reads each page's relation definitions, which the structural
     corpus does not hold, so a reused enriched page must not keep the old meaning.
     """
-    from exomem import commands
-    from exomem.governance.principal import library_scope
+    from evermatter import commands
+    from evermatter.governance.principal import library_scope
 
     (vault / _PAGE_REL).write_text(
         _page(title="One", body="- vault.hosts [[Knowledge Base/Notes/Insights/two]]\n"),
@@ -1659,7 +1659,7 @@ def test_a_warm_supplied_view_follows_the_registry_it_is_handed(vault: Path) -> 
     one registry must not answer for a caller holding another, even over the
     same unchanged pages and overlay.
     """
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     (vault / _PAGE_REL).write_text(
         _page(title="One", body="- vault.hosts [[Knowledge Base/Notes/Insights/two]]\n"),
@@ -1698,8 +1698,8 @@ def _meeting_vault(
 
     `overlay` is saved through the registry; `raw` is written as is (an invalid one).
     """
-    from exomem import commands, note_types
-    from exomem.governance.principal import library_scope
+    from evermatter import commands, note_types
+    from evermatter.governance.principal import library_scope
     from test_note_type_registry import _withhold_note_types
 
     page = vault / _MEETING_REL
@@ -1735,7 +1735,7 @@ def _compiled_destination(vault: Path) -> str | None:
 def test_a_warm_unbound_view_never_inherits_the_owners_note_types(vault: Path) -> None:
     """An unbound call after the owner sees its own note types, not the owner's
     overlay carried on reused page states."""
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     _meeting_vault(
         vault,
@@ -1765,8 +1765,8 @@ def test_a_warm_unbound_view_never_inherits_the_owners_note_types(vault: Path) -
 def test_an_owner_with_an_invalid_overlay_refuses_after_an_unbound_call(vault: Path) -> None:
     """The owner's invalid overlay refuses even when an unbound call warmed the
     corpus without it."""
-    from exomem.governance.principal import library_scope
-    from exomem.cli_ops import OpError
+    from evermatter.governance.principal import library_scope
+    from evermatter.cli_ops import OpError
 
     _meeting_vault(
         vault, page_type="meeting-note", raw="schema_version: 1\nentries: [meeting-note]\n"

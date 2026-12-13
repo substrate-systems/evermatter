@@ -1,7 +1,7 @@
 """The vault suite's inputs: its private configuration, its cases, its arms and the impact selection.
 
 The cases and the frozen vault are private, so none of them lives in this repository. A JSON
-configuration names them (``EXOMEM_OUTCOME_VAULT_CONFIG``, by default ``cases/vault.json`` under the run
+configuration names them (``EVERMATTER_OUTCOME_VAULT_CONFIG``, by default ``cases/vault.json`` under the run
 root)::
 
     {
@@ -27,7 +27,7 @@ from pathlib import Path
 
 from ..workspace import RUN_ROOT
 
-CONFIG_ENV = "EXOMEM_OUTCOME_VAULT_CONFIG"
+CONFIG_ENV = "EVERMATTER_OUTCOME_VAULT_CONFIG"
 ARMS_FILE = Path(__file__).with_name("arms.json")
 INPUT_KEYS = ("vault", "snapshot_sha256", "records", "embedding_seed")
 CASE_KEYS = ("id", "turn", "as_of", "answer_facts", "decisive_refs", "ambiguous")

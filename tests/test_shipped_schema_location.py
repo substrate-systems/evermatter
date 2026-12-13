@@ -18,8 +18,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import init as init_module
-from exomem import vault as vault_module
+from evermatter import init as init_module
+from evermatter import vault as vault_module
 
 
 def _legacy_vault(root: Path) -> Path:
@@ -193,7 +193,7 @@ def test_the_agent_is_told_where_the_skill_actually_is() -> None:
     open, so it would fail on every migrated vault while every test that only
     checked the filesystem stayed green.
     """
-    from exomem import workflow_skills
+    from evermatter import workflow_skills
 
     for entry in workflow_skills.bootstrap_entries():
         assert entry["path"].startswith(".exomem/schema/workflow-skills/")
@@ -307,7 +307,7 @@ def test_the_moved_schema_still_survives_an_export() -> None:
     dropped it from every vault export, and the archive scaffold check requires
     `SKILL.md`, so the restored vault would then be refused outright.
     """
-    from exomem import vault_portability
+    from evermatter import vault_portability
 
     classification = vault_portability.classify_artifact(
         ".exomem/schema/SKILL.md"
@@ -323,7 +323,7 @@ def test_an_unregistered_dot_directory_is_still_disposable() -> None:
     Registering the schema must not turn the fail-closed default into a
     fail-open one for the next hidden sidecar somebody adds.
     """
-    from exomem import vault_portability
+    from evermatter import vault_portability
 
     classification = vault_portability.classify_artifact(
         ".some-new-cache/state.bin"
@@ -334,7 +334,7 @@ def test_an_unregistered_dot_directory_is_still_disposable() -> None:
 
 def test_an_archive_from_either_layout_passes_the_scaffold_check() -> None:
     """A vault exported before the move must still restore after it."""
-    from exomem import vault_portability
+    from evermatter import vault_portability
 
     legacy = [{"path": "Knowledge Base/index.md"}, {"path": "Knowledge Base/_Schema/SKILL.md"}]
     migrated = [{"path": "Knowledge Base/index.md"}, {"path": ".exomem/schema/SKILL.md"}]
@@ -350,7 +350,7 @@ def test_the_real_schema_reader_works_on_both_layouts(tmp_path: Path) -> None:
     reader that kept its own hard-coded path would still pass every resolver
     test while failing on every vault of the other shape.
     """
-    from exomem import schema as schema_module
+    from evermatter import schema as schema_module
 
     init_module.init_vault(tmp_path)
     migrated = schema_module.load_source_schema(tmp_path)
@@ -406,9 +406,9 @@ def test_the_incremental_patcher_skips_the_new_location_too(tmp_path: Path) -> N
 def test_the_compatibility_field_table_matches_the_source_page_type() -> None:
     """Releases up to 0.204.0 refuse to start without `references/frontmatter.md`, so a rollback onto a vault
     this release refreshed depends on it; its required fields must stay the ones `page-types.md` declares."""
-    from exomem.schema import REQUIRED_FIELD_ROW_PATTERN, _slice_section
+    from evermatter.schema import REQUIRED_FIELD_ROW_PATTERN, _slice_section
 
-    references = Path(__file__).resolve().parents[1] / "src" / "exomem" / "_scaffold" / "_Schema" / "references"
+    references = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "_scaffold" / "_Schema" / "references"
     compat = _slice_section((references / "frontmatter.md").read_text(encoding="utf-8"), "### source", "###")
     source = _slice_section((references / "page-types.md").read_text(encoding="utf-8"), "## source", "##")
     assert compat and source

@@ -31,11 +31,11 @@ def _run_cut(tmp_path: Path, cut: str) -> tuple[Path, Path, Path, subprocess.Com
         from pathlib import Path
         from types import SimpleNamespace
 
-        from exomem import graph_sync
-        from exomem import vault as vault_module
-        from exomem import writer_lease as writer_lease_module
-        from exomem.vault import BatchTargetSummary, BatchWriteError, PlannedWrite, batch_atomic_write
-        from exomem.writer_lease import LeaseConfig, LeaseManager
+        from evermatter import graph_sync
+        from evermatter import vault as vault_module
+        from evermatter import writer_lease as writer_lease_module
+        from evermatter.vault import BatchTargetSummary, BatchWriteError, PlannedWrite, batch_atomic_write
+        from evermatter.writer_lease import LeaseConfig, LeaseManager
 
         vault, state, marker = map(Path, sys.argv[1:4])
         cut = sys.argv[4]
@@ -104,8 +104,8 @@ def _run_cut(tmp_path: Path, cut: str) -> tuple[Path, Path, Path, subprocess.Com
 def _retry(vault: Path, state: Path, marker: Path) -> object:
     from types import SimpleNamespace
 
-    from exomem.vault import PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.vault import PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     def leaf(root: Path) -> dict[str, object]:
         with marker.open("a", encoding="utf-8") as handle:
@@ -128,7 +128,7 @@ def test_subprocess_crash_before_leaf_leaves_executing_claim_outcome_unknown(
     tmp_path: Path,
 ) -> None:
     """The child dies at the real guard boundary after claim, before leaf entry."""
-    from exomem.writer_lease import IdempotencyStore, OpError
+    from evermatter.writer_lease import IdempotencyStore, OpError
 
     state = tmp_path / "state"
     marker = tmp_path / "leaf-calls"
@@ -138,7 +138,7 @@ def test_subprocess_crash_before_leaf_leaves_executing_claim_outcome_unknown(
         import sys
         from pathlib import Path
 
-        from exomem.writer_lease import IdempotencyStore
+        from evermatter.writer_lease import IdempotencyStore
 
         class CrashBeforeLeaf:
             def __enter__(self):
@@ -186,7 +186,7 @@ def test_subprocess_crash_before_leaf_leaves_executing_claim_outcome_unknown(
 def test_ambiguous_subprocess_cuts_are_outcome_unknown_without_leaf_replay(
     tmp_path: Path, cut: str, exit_code: int
 ) -> None:
-    from exomem.writer_lease import OpError
+    from evermatter.writer_lease import OpError
 
     vault, state, marker, child = _run_cut(tmp_path, cut)
 
@@ -200,7 +200,7 @@ def test_ambiguous_subprocess_cuts_are_outcome_unknown_without_leaf_replay(
 def test_subprocess_receipt_cut_heals_only_the_matching_local_executing_row(
     tmp_path: Path,
 ) -> None:
-    from exomem import graph_sync
+    from evermatter import graph_sync
 
     vault, state, marker, child = _run_cut(tmp_path, "after_receipt")
 
@@ -219,7 +219,7 @@ def test_subprocess_receipt_cut_heals_only_the_matching_local_executing_row(
 def test_committed_cleanup_cut_with_lost_trusted_state_is_never_success(
     tmp_path: Path,
 ) -> None:
-    from exomem.writer_lease import OpError
+    from evermatter.writer_lease import OpError
 
     vault, state, marker, child = _run_cut(tmp_path, "committed_cleanup")
 

@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from exomem.activation_result import validate_stored_result
+from evermatter.activation_result import validate_stored_result
 
 
 def _timestamp(value: str) -> float:

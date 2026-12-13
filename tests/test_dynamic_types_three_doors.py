@@ -20,9 +20,9 @@ import pytest
 import yaml
 from starlette.testclient import TestClient
 
-from exomem import epistemic_graph, graph_sync, server
-from exomem.__main__ import main as cli_main
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import epistemic_graph, graph_sync, server
+from evermatter.__main__ import main as cli_main
+from evermatter.governance.principal import owner_principal, request_scope
 
 REGISTRY = {
     "schema_version": 1,
@@ -57,9 +57,9 @@ PARLOUR = "Rotary Parlour Unit"
 
 def _rest_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    for leaky in ("EXOMEM_UPLOAD_TOKEN", "EXOMEM_CF_ACCESS_TEAM_DOMAIN", "EXOMEM_CF_ACCESS_AUD"):
+    for leaky in ("EVERMATTER_UPLOAD_TOKEN", "EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "EVERMATTER_CF_ACCESS_AUD"):
         monkeypatch.delenv(leaky, raising=False)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     return TestClient(server.build_server(require_auth=False).http_app())
 
 
@@ -116,7 +116,7 @@ class Doors:
 def doors(
     vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> Doors:
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     return Doors(_rest_client(monkeypatch), capsys)
 
 

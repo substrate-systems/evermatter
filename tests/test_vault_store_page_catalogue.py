@@ -13,7 +13,7 @@ from test_vault_store_migration import (
     vault,  # noqa: F401  (a file-mode vault with built indexes)
 )
 
-from exomem import lexstore
+from evermatter import lexstore
 
 
 def test_a_store_mode_vault_without_its_file_index_still_tells_each_page_kind(vault):  # noqa: F811

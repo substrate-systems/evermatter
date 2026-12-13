@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from exomem import note_types
-from exomem.structured_filters import (
+from evermatter import note_types
+from evermatter.structured_filters import (
     FilterError,
     FilterShortcuts,
     compile_filter,

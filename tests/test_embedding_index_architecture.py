@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from exomem import embedding_index, embeddings
+from evermatter import embedding_index, embeddings
 
 
 def test_embedding_index_remains_reexported_from_embeddings() -> None:

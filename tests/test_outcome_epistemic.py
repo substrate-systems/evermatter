@@ -33,7 +33,7 @@ from membench.outcome.stats import paired_interval, stratified_bootstrap_ci
 def _subscription_run(monkeypatch):
     """A shell that carries an API key or a billing declaration must not decide what these tests run on."""
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("EXOMEM_OUTCOME_BILLING", raising=False)
+    monkeypatch.delenv("EVERMATTER_OUTCOME_BILLING", raising=False)
 
 
 # The shipped arms read their instruction block out of docs/prominence.md.
@@ -99,7 +99,7 @@ init = {"type": "system", "subtype": "init", "model": model, "apiKeySource": "no
 print(json.dumps(init), flush=True)
 
 if "exomem" in servers:
-    memory = Path(servers["exomem"]["env"]["EXOMEM_VAULT_PATH"]) / "fake-notes.txt"
+    memory = Path(servers["exomem"]["env"]["EVERMATTER_VAULT_PATH"]) / "fake-notes.txt"
 elif (cwd / "memory").is_dir():
     memory = cwd / "memory" / "notes.txt"
 else:
@@ -270,7 +270,7 @@ def scratch(tmp_path, monkeypatch):
     root = tmp_path / "root"
     root.mkdir()
     monkeypatch.setattr(command, "RUN_ROOT", root)
-    monkeypatch.setenv("EXOMEM_OUTCOME_ROOT", str(root))
+    monkeypatch.setenv("EVERMATTER_OUTCOME_ROOT", str(root))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
     before = set(threading.enumerate())
     yield SimpleNamespace(root=root, tmp=tmp_path)
@@ -300,7 +300,7 @@ def played(tmp_path_factory):
     before = set(threading.enumerate())
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(command, "RUN_ROOT", root)
-        mp.setenv("EXOMEM_OUTCOME_ROOT", str(root))
+        mp.setenv("EVERMATTER_OUTCOME_ROOT", str(root))
         mp.setenv("XDG_STATE_HOME", str(base / "xdg-state"))
         use_fake_cli(mp, cli)
         run_dir = play("r1", arms=ARMS)

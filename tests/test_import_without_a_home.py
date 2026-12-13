@@ -4,7 +4,7 @@
 home. That is the ordinary state of a Windows service account, a container
 started without `HOME`, and any child process handed a minimal environment --
 and three modules called it while their module bodies ran, so `import
-exomem.commands` failed there and the entire command surface was unreachable
+evermatter.commands` failed there and the entire command surface was unreachable
 for want of a directory nothing had asked for yet.
 
 These pin the invariant rather than the platform: an import may not resolve a
@@ -28,12 +28,12 @@ import pytest
 # the last one's dataclass field default.
 _MODULES = (
     "exomem",
-    "exomem.__main__",
-    "exomem.commands",
-    "exomem.server",
-    "exomem.writer_lease",
-    "exomem.install_hook",
-    "exomem.install_skill",
+    "evermatter.__main__",
+    "evermatter.commands",
+    "evermatter.server",
+    "evermatter.writer_lease",
+    "evermatter.install_hook",
+    "evermatter.install_skill",
 )
 
 _DENY_HOME = (
@@ -75,7 +75,7 @@ def test_a_lease_told_where_its_state_lives_needs_no_home() -> None:
     """
     result = _run_without_a_home(
         "from pathlib import PurePosixPath\n"
-        "from exomem.writer_lease import LeaseConfig\n"
+        "from evermatter.writer_lease import LeaseConfig\n"
         "config = LeaseConfig(state_dir=PurePosixPath('/srv/exomem/state'))\n"
         "print(config.state_dir)\n"
     )
@@ -93,7 +93,7 @@ def test_asking_for_the_default_without_a_home_still_reports_the_real_reason() -
     module.
     """
     result = _run_without_a_home(
-        "from exomem.writer_lease import LeaseConfig\n"
+        "from evermatter.writer_lease import LeaseConfig\n"
         "try:\n"
         "    LeaseConfig()\n"
         "except RuntimeError as error:\n"
@@ -106,7 +106,7 @@ def test_asking_for_the_default_without_a_home_still_reports_the_real_reason() -
 
 def test_the_deferred_names_still_resolve_where_there_is_a_home() -> None:
     """The values callers read are unchanged; only when they resolve moved."""
-    from exomem import install_hook, install_skill
+    from evermatter import install_hook, install_skill
 
     home = Path.home()
 
@@ -124,7 +124,7 @@ def test_the_deferred_names_still_resolve_where_there_is_a_home() -> None:
 
 def test_an_unknown_name_is_still_an_attribute_error() -> None:
     """A module `__getattr__` must not turn every typo into a Path."""
-    from exomem import install_hook, install_skill
+    from evermatter import install_hook, install_skill
 
     with pytest.raises(AttributeError):
         install_hook.DEFAULT_NOTHING_DIR

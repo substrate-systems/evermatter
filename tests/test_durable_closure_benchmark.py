@@ -26,7 +26,7 @@ def _disabled_media_custody():
     path = "Knowledge Base/Evidence/fixture.pdf"
     rows = [{"path": path, "outcome": "failed", "state": "blocked", "code": "MEDIA_BLOCKED"}]
     status = {"jobs": [{"id": 7, "path": path, "sidecar_path": path + ".md", "state": "blocked",
-                        "error": "MediaExtractionDisabled: EXOMEM_DISABLE_MEDIA_EXTRACTION is set"}]}
+                        "error": "MediaExtractionDisabled: EVERMATTER_DISABLE_MEDIA_EXTRACTION is set"}]}
     return path, rows, status
 
 
@@ -408,7 +408,7 @@ def test_scan_walker_does_not_publish_or_poll_control_per_page(tmp_path: Path) -
 def test_child_hook_measures_appeared_target_topology_reads_and_graph_execution_time(tmp_path: Path) -> None:
     state = tmp_path / "state"
     hook = benchmark.install_subprocess_instrumentation(state)
-    package = tmp_path / "exomem"
+    package = tmp_path / "evermatter"
     package.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
     (package / "index_sync.py").write_text("", encoding="utf-8")
@@ -435,7 +435,7 @@ def test_child_hook_measures_appeared_target_topology_reads_and_graph_execution_
     }
     code = (
         "from pathlib import Path; Path('appeared.md').write_bytes(b'appeared-body'); "
-        "from exomem.epistemic_graph import EpistemicGraphIndex as I; "
+        "from evermatter.epistemic_graph import EpistemicGraphIndex as I; "
         "index = I(); index._sources_linking_to({'appeared.md'}); index.drain_paths([]); index._rebuild_all_off_boundary()"
     )
     completed = subprocess.run(
@@ -453,7 +453,7 @@ def test_child_hook_measures_appeared_target_topology_reads_and_graph_execution_
 def test_child_hook_reports_reset_crossing_graph_work_as_pre_reset_spillover(tmp_path: Path) -> None:
     state = tmp_path / "state"
     hook = benchmark.install_subprocess_instrumentation(state)
-    package = tmp_path / "exomem"
+    package = tmp_path / "evermatter"
     package.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
     (package / "index_sync.py").write_text("", encoding="utf-8")
@@ -495,7 +495,7 @@ def test_child_hook_reports_reset_crossing_graph_work_as_pre_reset_spillover(tmp
     code = (
         "import json, os, threading, time\n"
         "from pathlib import Path\n"
-        "from exomem.epistemic_graph import EpistemicGraphIndex as I\n"
+        "from evermatter.epistemic_graph import EpistemicGraphIndex as I\n"
         "index = I()\n"
         "thread = threading.Thread(target=lambda: index.drain_paths([]))\n"
         "thread.start()\n"
@@ -816,7 +816,7 @@ def test_server_root_selects_actual_subprocess_package_and_changes_source_identi
     roots: list[Path] = []
     for name, marker in (("baseline", "baseline-source"), ("candidate", "candidate-source")):
         root = tmp_path / name
-        package = root / "src" / "exomem"
+        package = root / "src" / "evermatter"
         package.mkdir(parents=True)
         (package / "__init__.py").write_text(f"MARKER = {marker!r}\n", encoding="utf-8")
         roots.append(root)
@@ -826,8 +826,8 @@ def test_server_root_selects_actual_subprocess_package_and_changes_source_identi
 
     assert baseline["source"]["root"] == str((roots[0] / "src").resolve())
     assert candidate["source"]["root"] == str((roots[1] / "src").resolve())
-    assert baseline["source"]["package_origin"] == str((roots[0] / "src" / "exomem" / "__init__.py").resolve())
-    assert candidate["source"]["package_origin"] == str((roots[1] / "src" / "exomem" / "__init__.py").resolve())
+    assert baseline["source"]["package_origin"] == str((roots[0] / "src" / "evermatter" / "__init__.py").resolve())
+    assert candidate["source"]["package_origin"] == str((roots[1] / "src" / "evermatter" / "__init__.py").resolve())
     assert baseline["source"]["sha256"] != candidate["source"]["sha256"]
     assert baseline["python"]["executable"] == str(Path(sys.executable).absolute())
     assert isinstance(baseline["python"]["packages"], list)
@@ -841,9 +841,9 @@ def test_server_root_default_remains_current_tree_and_invalid_root_fails(tmp_pat
     try:
         benchmark.validate_server_root(tmp_path / "not-a-server")
     except ValueError as error:
-        assert "src/exomem" in str(error)
+        assert "src/evermatter" in str(error)
     else:
-        raise AssertionError("a runner root without src/exomem must fail before benchmark setup")
+        raise AssertionError("a runner root without src/evermatter must fail before benchmark setup")
 
 
 def test_runtime_provenance_keeps_the_supplied_venv_launcher_and_its_runtime_identity(tmp_path: Path) -> None:
@@ -868,8 +868,8 @@ def test_runtime_provenance_keeps_the_supplied_venv_launcher_and_its_runtime_ide
 
 def test_runtime_provenance_distinguishes_clean_git_from_unavailable_git(tmp_path: Path) -> None:
     clean_root = tmp_path / "clean"
-    (clean_root / "src" / "exomem").mkdir(parents=True)
-    (clean_root / "src" / "exomem" / "__init__.py").write_text("", encoding="utf-8")
+    (clean_root / "src" / "evermatter").mkdir(parents=True)
+    (clean_root / "src" / "evermatter" / "__init__.py").write_text("", encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(clean_root)], check=True)
     subprocess.run(["git", "-C", str(clean_root), "add", "."], check=True)
     subprocess.run(
@@ -879,8 +879,8 @@ def test_runtime_provenance_distinguishes_clean_git_from_unavailable_git(tmp_pat
 
     assert benchmark.runtime_provenance(clean_root, Path(sys.executable))["git"]["dirty"] is False
     non_git_root = tmp_path / "non-git"
-    (non_git_root / "src" / "exomem").mkdir(parents=True)
-    (non_git_root / "src" / "exomem" / "__init__.py").write_text("", encoding="utf-8")
+    (non_git_root / "src" / "evermatter").mkdir(parents=True)
+    (non_git_root / "src" / "evermatter" / "__init__.py").write_text("", encoding="utf-8")
     assert benchmark.runtime_provenance(non_git_root, Path(sys.executable))["git"]["dirty"] is None
 
 

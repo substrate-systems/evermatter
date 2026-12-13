@@ -9,15 +9,15 @@ import pytest
 from _public_call import public_call
 from pydantic import TypeAdapter
 
-from exomem import commands, epistemic_graph, index_sync
-from exomem import find as find_module
-from exomem import server as server_module
-from exomem.governance import principal as principal_module
+from evermatter import commands, epistemic_graph, index_sync
+from evermatter import find as find_module
+from evermatter import server as server_module
+from evermatter.governance import principal as principal_module
 
 
 def _build_server(monkeypatch: pytest.MonkeyPatch, vault: Path):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     return server_module.build_server(require_auth=False)
 
 
@@ -202,7 +202,7 @@ def test_retrieval_return_annotation_models_page_unit_mixed_and_explanation() ->
 def test_the_retired_compatibility_switch_lists_no_old_name(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MCP_LEGACY_COMPAT", "1")
+    monkeypatch.setenv("EVERMATTER_MCP_LEGACY_COMPAT", "1")
     tools = _mcp_tools(_build_server(monkeypatch, vault))
 
     assert not {"note", "create_file", "change_files", "manage_memory_file"} & tools.keys()

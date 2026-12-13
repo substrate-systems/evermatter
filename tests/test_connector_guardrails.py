@@ -10,7 +10,7 @@ import pytest
 pytestmark = pytest.mark.reads_repository_docs
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-TOOL_SURFACE_CONTRACT = REPO_ROOT / "src" / "exomem" / "tool_surface_contract.json"
+TOOL_SURFACE_CONTRACT = REPO_ROOT / "src" / "evermatter" / "tool_surface_contract.json"
 CHATGPT_PLUGIN_CONTRACT = (
     REPO_ROOT / "deploy" / "chatgpt" / "personal-plugin-contract.json"
 )

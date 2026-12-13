@@ -6,6 +6,41 @@ This runbook converges the K3s fleet and upgrades the `exomem-platform` Helm
 release: cellctl, the Cloud gateway and ingress, storage, the scheduler and its
 observability. Cell images roll out through cellctl, not through this release.
 
+## Setting names
+
+The chart, cellctl and the cells take every Evermatter setting under the `EVERMATTER_` prefix.
+A reader still accepts the earlier `EXOMEM_` prefix. The Cloud runbooks keep an `EXOMEM_` name
+only where something other than your shell reads that name:
+
+- The Substrate control plane's settings, such as `EXOMEM_ADMIN_TOKEN` and `EXOMEM_DEPLOY_TOKEN`,
+  and the GitHub, Vercel and Bitwarden Secrets Manager names of their values, among them the
+  `EXOMEM_SUBSTRATE_URL` variable of the `cloud-deploy` environment.
+- The scheduler's secret `EXOMEM_HOSTED_SCHEDULER_SECRET`, whose name the control-plane contract file fixes.
+
+Every shell variable that you export for a runbook command takes the `EVERMATTER_` prefix. The
+operator tools (`platform_upgrade.py`, `cloud_deploy.py`, `ansible_with_sops.sh`) also still read
+the earlier `EXOMEM_` name when the new one is unset. The shell variables are
+`EVERMATTER_PLATFORM_VALUES`, `EVERMATTER_UPGRADE_DIR`, `EVERMATTER_KEY_RETENTION_VALUES`,
+`EVERMATTER_REPOSITORY`, `EVERMATTER_CELLCTL_DSN`, `EVERMATTER_SUBSTRATE_URL`,
+`EVERMATTER_ADMIN_TOKEN`, `EVERMATTER_SECRET_TMPFS_DIR`, `EVERMATTER_DEDICATED_HOSTS`,
+`EVERMATTER_ADMIN_ADDRESSES`, `EVERMATTER_ACTIVE_SECRET_REGISTRY`,
+`EVERMATTER_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY`, `EVERMATTER_REPLACEMENT_PLAN` and
+`EVERMATTER_FLEET_INVENTORY`. The `cloud-deploy` job sets `EVERMATTER_DEPLOY_TOKEN` and
+`EVERMATTER_CLOUD_DEPLOY_ALERT_URL` for its script. When a tool finds both names of one input set
+to different values, it stops and names both variables without their values. Unset one of them.
+Each runbook section that needs `EVERMATTER_ADMIN_TOKEN` loads it for its steps only and ends with
+`unset EVERMATTER_ADMIN_TOKEN`.
+
+A shell from before the rename exports only the `EXOMEM_` names, and the runbook commands stop on an
+empty `EVERMATTER_` name. In that shell, copy each earlier name to its new name once. The loop
+unsets the earlier name when both then hold the same value, so a later export of one name cannot
+conflict. The loop leaves out `EVERMATTER_ADMIN_TOKEN`, which stays in the shell for one section only. The
+loop and the earlier names above go when task 5.1 of `rename-agent-surfaces-to-evermatter` removes the old names.
+
+```bash
+for name in PLATFORM_VALUES UPGRADE_DIR KEY_RETENTION_VALUES REPOSITORY CELLCTL_DSN SUBSTRATE_URL SECRET_TMPFS_DIR DEDICATED_HOSTS ADMIN_ADDRESSES ACTIVE_SECRET_REGISTRY ACTIVE_SECRET_REGISTRY_PUBLIC_KEY REPLACEMENT_PLAN FLEET_INVENTORY; do new="EVERMATTER_$name"; old="EXOMEM_$name"; [ -n "${!old:-}" ] || continue; export "$new=${!new:-${!old}}"; if [ "${!new}" = "${!old}" ]; then unset "$old"; fi; done
+```
+
 ## Preconditions
 
 Production mutation always uses a saved plan; a second plan is never computed
@@ -40,7 +75,7 @@ Prepare one private values file for the release. It must set:
 
 
 Keep its mode `0600` outside the repository and set its path in
-`EXOMEM_PLATFORM_VALUES`.
+`EVERMATTER_PLATFORM_VALUES`.
 
 ## Administration access
 
@@ -142,8 +177,8 @@ terraform -chdir=infra/terraform/foundation output -json \
   > "${deploy_work_dir}/foundation-output.json"
 infra/scripts/generate_ansible_inventory.py \
   "${deploy_work_dir}/foundation-output.json" "${deploy_work_dir}/inventory.json" \
-  --admin-addresses "${EXOMEM_ADMIN_ADDRESSES:?private NetBird address map required}" \
-  --dedicated-hosts "${EXOMEM_DEDICATED_HOSTS:?private dedicated host list required}"
+  --admin-addresses "${EVERMATTER_ADMIN_ADDRESSES:?private NetBird address map required}" \
+  --dedicated-hosts "${EVERMATTER_DEDICATED_HOSTS:?private dedicated host list required}"
 # The version of each hosted-node Ansible variable that
 # infra/contracts/active-ansible-selection-v1.json selects: server and agent
 # tokens, etcd keys, Tang keys and passphrases.
@@ -194,19 +229,19 @@ registry public key. Missing, extra, stale, changed, or unsigned entries stop
 deployment before Helm runs.
 
 ```bash
-: "${EXOMEM_ACTIVE_SECRET_REGISTRY:?set the signed active-secret registry path}"
-: "${EXOMEM_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY:?set its trusted Ed25519 public-key path}"
+: "${EVERMATTER_ACTIVE_SECRET_REGISTRY:?set the signed active-secret registry path}"
+: "${EVERMATTER_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY:?set its trusted Ed25519 public-key path}"
 infra/scripts/apply_active_sops_secrets.py \
   --matrix infra/contracts/secret-destinations-v1.json \
-  --registry "$EXOMEM_ACTIVE_SECRET_REGISTRY" \
-  --registry-public-key "$EXOMEM_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY" \
+  --registry "${EVERMATTER_ACTIVE_SECRET_REGISTRY:?set EVERMATTER_ACTIVE_SECRET_REGISTRY}" \
+  --registry-public-key "${EVERMATTER_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY:?set EVERMATTER_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY}" \
   --trust-contract infra/contracts/active-secret-registry-v1.json \
   --verify-only
 
 infra/scripts/apply_active_sops_secrets.py \
   --matrix infra/contracts/secret-destinations-v1.json \
-  --registry "$EXOMEM_ACTIVE_SECRET_REGISTRY" \
-  --registry-public-key "$EXOMEM_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY" \
+  --registry "${EVERMATTER_ACTIVE_SECRET_REGISTRY:?set EVERMATTER_ACTIVE_SECRET_REGISTRY}" \
+  --registry-public-key "${EVERMATTER_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY:?set EVERMATTER_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY}" \
   --trust-contract infra/contracts/active-secret-registry-v1.json
 ```
 
@@ -274,16 +309,234 @@ older digest stay on the nodes and do no harm.
 Keep the image qualification record and admission bindings outside the Helm release. A Helm rollback must preserve the active floor.
 
 1. Install the qualification record schema and publisher policy from `infra/image-admission`.
-2. Verify each supported serving, stopped, rollback and scratch restore image against its signed Cloud release evidence.
-3. Populate the current qualification record with the exact image references that meet the selected floor.
+2. Verify each supported serving, stopped, rollback and scratch restore image against its signed Cloud release evidence. Run the release verifier in seed mode for each release. It checks the release's signed proof, prints the record entry and writes nothing.
+
+   ```bash
+   docker run --rm "$VERIFIER_IMAGE" --repository=ghcr.io/substrate-systems/evermatter=substrate-systems/evermatter --repository=ghcr.io/artexis10/exomem=Artexis10/exomem --workflow=.github/workflows/release-please.yml --family=cloud --predicate-type=https://exomem.dev/attestations/image-family/v1 --release v0.228.0 --print
+   ```
+
+   Set `VERIFIER_IMAGE` to the digest-pinned verifier image of the release that you run, from its verifier attestation asset (step 2 of [Start the release verifier](#start-the-release-verifier)). Pass the same `--repository` pairs that `cellctl.cellImageRepositories` holds. Pass `--predicate-type` once for each type in `acceptedFamilyPredicateTypes` of `infra/helm/platform/files/image-admission-v1.json`; a release signed under the old type needs only that one. Expected result: a JSON object that maps each `repository@digest` to its version. A pair with no image for that release stays out of the object, and the command exits non-zero when no pair verified.
+3. Populate the current qualification record with the floor and the entries that step 2 printed. The verifier cannot create the record.
 4. Install the workload qualification policy and bindings. Prove an unqualified image is refused in managed and scratch namespaces.
 5. Account for live Pods, older revisions and pending Jobs. Drain any unqualified workload before enabling closed workload enforcement.
-6. Set `operatorDeploy.minimumRelease` to the verified floor and use the platform upgrade command. It checks the independent admission resources.
+6. Set `operatorDeploy.minimumRelease` to the verified floor and use the platform upgrade command. It checks the independent admission resources. It also waits until no Kyverno webhook rule can stop a cell Pod, StatefulSet or Job while Kyverno is down: a rule counts only when it fails closed and its selectors match the labels the cell objects and namespaces render with. If such a rule stays, the command stops: wait until `deployment/kyverno-admission-controller` is Ready, then rerun it. Start no cell create or upgrade while a rule stays on a Ready Kyverno.
 
-The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
+The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. While the backup retention floor is set, the upgrade command also refuses any render that lacks `CELLCTL_ENFORCE_POD_TEMPLATES=true`, because the floor alone does not close the Pod template, and the chart's closed templates (`cellOperations.enforcePodTemplates`, off by default) keep injected code out of the containers that hold a repository credential. A manual `helm rollback` skips that check, so roll back by hand only to a revision with `cellOperations.enforcePodTemplates` on. The CI job "Scoped image admission runtime" checks that cell creation, Pod replacement, an upgrade, a cell rollback, a backup and a scratch restore are admitted while Kyverno is down. It does not check image pulls, serving, a platform rollback or a failed platform upgrade with Kyverno down. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
 
-The verifier adds an image only after its published proof qualifies. A desired image awaiting qualification leaves the current cell serving.
-To raise the floor, hold new upgrades and restores until existing attempts finish. Check their recovery images before changing the record.
+The release verifier adds an image only after its published proof qualifies. The signed family proof must name the release tag, the tag's commit, the release workflow and the builder of the configured repository pair. A desired image awaiting qualification leaves the current cell serving.
+
+### Start the release verifier
+
+The release verifier is a CronJob in `exomem-release-policy` that runs every five minutes, under the `release-verifier` account of `infra/image-admission`. It is off until you turn it on. It is a root of trust for which images run in a cell that holds the backup credential, so the admission policy below limits it to the repositories that you list.
+
+1. Apply the list of repositories, then the policy, then the binding, in this order. A binding without its list refuses every append by the verifier.
+
+   ```bash
+   kubectl apply -f infra/image-admission/release-verifier-repositories.yaml
+   ```
+
+   ```bash
+   kubectl wait --for=condition=Established crd/cellimagerepositorysets.release.exomem.io --timeout=60s
+   ```
+
+   ```bash
+   echo '{"apiVersion":"release.exomem.io/v1alpha1","kind":"CellImageRepositorySet","metadata":{"name":"current","namespace":"exomem-release-policy"},"spec":{"repositories":["ghcr.io/substrate-systems/evermatter","ghcr.io/artexis10/exomem"]}}' | kubectl apply -f -
+   ```
+
+   ```bash
+   kubectl apply -f infra/image-admission/release-verifier-policy.yaml
+   ```
+
+   ```bash
+   kubectl apply -f infra/image-admission/release-verifier-policy-binding.yaml
+   ```
+
+   ```bash
+   kubectl get validatingadmissionpolicy exomem-release-verifier-repositories -o jsonpath='{.status.typeChecking.expressionWarnings}'
+   ```
+
+   Expected result: the last command prints nothing. List here the same `ghcr.io` repositories as `cellctl.cellImageRepositories`. A repository in only one of the two lists is refused or never checked, and neither case widens the verifier's rights.
+2. Set `releaseVerifier.image` to the digest in the release's verifier attestation asset. The asset is named `evermatter-image-release-verifier-<commit>-<digest>-<run>-<attempt>.sigstore.json`; a release cut before the name switch names it `exomem-image-release-verifier-...`. Check the digest with `gh attestation verify oci://ghcr.io/substrate-systems/evermatter-release-verifier@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
+3. The first release that publishes the verifier image creates a new `evermatter-release-verifier` package. The verifier CronJob has no image pull secret, so set the package's visibility to public in the organisation's GitHub package settings before the first Job runs.
+4. Set `releaseVerifier.enabled` to `true` and upgrade the release.
+5. After five minutes, list the verifier's Jobs.
+
+   ```bash
+   kubectl -n exomem-release-policy get jobs -l app.kubernetes.io/name=release-verifier
+   ```
+
+   Expected result: the newest Job shows `Complete`, and `kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.images}'` lists each release at or above the floor.
+
+A failed Job alerts nobody. The one alert is the cloud-deploy canary: a release whose image the verifier never records fails the canary when `CLOUD_DEPLOY_POLL_TIMEOUT_SECONDS` ends (3600 seconds by default). When that happens, read the newest failed Job's log.
+
+- A line that starts `refused` names an image and the reason that its check failed. Any `gh` failure counts as a refusal, including a failed read of Sigstore's trusted root or log, so the cause can be an outage and not a forged proof. Check the Sigstore status, then run the check again: delete the last retry Job, if one exists, and create a new one. A refusal that repeats with the same reason on a healthy Sigstore is a proof that does not hold: do not add that image to the record by hand until you know the cause.
+
+  ```bash
+  kubectl -n exomem-release-policy delete job release-verifier-retry --ignore-not-found
+  ```
+
+  ```bash
+  kubectl -n exomem-release-policy create job --from=cronjob/release-verifier release-verifier-retry
+  ```
+- A line that starts `failed` names a lasting failure, and the Job exits non-zero. `the record exomem-release-policy/current could not be read` and `the in-cluster Kubernetes configuration could not be loaded` name what to check; `tags of <repository> could not be read` means the tag read failed. `the API server refused the entry` names the remedy: when the line names the policy `exomem-release-verifier-repositories`, list the repository in CellImageRepositorySet `current` as step 1 does; otherwise a full record (1024 entries) refuses every entry, and you raise the floor as the next section says.
+- A line that starts `pending` is normal. A release's tag exists before its image and proof, and the next run tries again. A run that reaches its deadline also leaves the unchecked releases `pending`, and the next run continues with them.
+
+### Raise the cell image floor
+
+A raise narrows the images that a compromised `cellctl` can choose. It deletes every recorded image below the new
+floor, so no cell can start, restore or roll back onto one. The command refuses the raise while a workload or
+recovery in an admitted namespace still needs a removed image, and it names each one. Run it from a checkout of the
+release that the platform runs, in an admin session.
+
+Treat a raise as irreversible. Only a cluster-admin can undo it, by deleting the record and creating it again with a
+lower floor. While the record is missing, admission refuses every cell start. Never delete the record for another reason.
+
+An etcd snapshot restore from before a raise also brings back the old floor and the removed images. After such a
+restore, run the raise again, as step 6 of
+[After restoring etcd from an older snapshot](cloud-node-loss.md#after-restoring-etcd-from-an-older-snapshot) says.
+
+1. Move the fleet `cell_image` and every cell's desired image to an image at or above the new floor.
+2. Wait until the release verifier has recorded an image at or above the new floor.
+3. Run `uv run --frozen python infra/scripts/raise_cell_image_floor.py X.Y.Z`, with the floor written without a `v`.
+4. Read the first output line.
+
+Expected result: the first line reads `Raised the cell image floor from A to X.Y.Z`, followed by `Admission refuses the
+removed images and admits the kept ones`. A `warning:` line names an image below the new floor that the control
+database can start a cell on: the fleet `cell_image`, a desired image, the rollout's last good image, or the last
+image of a cell that has no StatefulSet. Repeat step 1 for it. A `warning:` line that says the targets are unknown
+means the read failed, so none of those images was checked. Check them by hand with the steps below. A `warning:` line that says the floor stays below the configured minimum means the next platform upgrade stops until you raise the floor again. A `note:` line names an image that the record
+never held, which admission already refuses.
+
+The command reads the database through a one-off Pod that copies the live `cellctl` Deployment's pod template, so the
+read works while `cellctl` is scaled to 0. It reads before the patch and again for the report, and it deletes the Pod each
+time. To check the four images by hand, when the targets are unknown:
+
+1. Run the query that lists every image that can start a cell, with its release from the image history.
+
+   ```bash
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "WITH images AS (SELECT 'fleet cell_image' AS source, value #>> '{}' AS image FROM exomem_cloud_settings WHERE key = 'cell_image' UNION SELECT 'last_good_image', last_good_image FROM exomem_cloud_rollout WHERE id = 1 UNION SELECT 'desired_image', desired_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted' UNION SELECT 'observed_image', observed_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted') SELECT images.source, images.image, history.release_tag FROM images LEFT JOIN exomem_cloud_image_history history ON regexp_replace(history.image, '^.*@', '') = regexp_replace(images.image, '^.*@', '') ORDER BY 1, 2"
+   ```
+
+2. List the images that the record keeps.
+
+   ```bash
+   kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.images}'
+   ```
+
+3. Move each image of step 1 that step 2 does not list onto a kept image, as step 1 of the raise says, when its
+   `release_tag` is empty or below the floor. Before you change a StatefulSet's image by hand, confirm a current backup of
+   that cell: a change by hand gets no pre-upgrade backup or barrier check. Leave an image at or above the floor that
+   step 2 does not list. It waits for the release verifier to record it.
+
+Expected result: every image of step 1 appears in the record, has a `release_tag` at or above the floor, or sits in an
+empty row.
+
+When the first line starts with `Refused`, the command changed nothing in this run. Each listed item names its next action.
+
+1. Clear each listed item, or wait for it to finish.
+2. Run the command again.
+3. If the list keeps changing or an item has no explanation, note the replica count of `cellctl`.
+4. Run `kubectl -n exomem-cloud scale deployment/cellctl --replicas=0`. Cells keep serving, but no backup, upgrade or relocation starts.
+5. Clear or wait out each listed item, then run the command again.
+6. When the command raises the floor, scale `cellctl` back to the noted replica count.
+
+Expected result: the command raises the floor, and `cellctl` runs at its noted replica count.
+
+When the first line starts with `The patch call failed`, the command could not read the record afterwards, so it does
+not know whether the floor was raised. A line that says the record still holds the old floor means it was not raised.
+The output also names one image that the raise removes.
+
+1. Run the command again with the same floor. It reads the record first.
+2. Read the first line. `The floor is already X.Y.Z` means the earlier patch took effect.
+3. If the first line starts with `Record raised, enforcement of the removed set unconfirmed`, nothing names a removed image of known release, so nothing was probed. An image of unknown release is never a probe, because every record refuses it. Run the command again with `--probe IMAGE`, using the image that the first run named.
+4. If no earlier output names one, list the image history and pick an image whose release is below the floor and that `kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.images}'` no longer lists.
+
+   ```bash
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT image, release_tag FROM exomem_cloud_image_history WHERE release_tag IS NOT NULL ORDER BY release_tag"
+   ```
+
+Expected result: the run probes admission with a removed image, then prints
+`The floor is already X.Y.Z. Admission refuses the removed images and admits the kept ones.`, or `The floor is X.Y.Z.` after a
+`--probe`. At the held floor, an image that the record does not hold counts as removed when its release in the image
+history is below the floor or unknown. A workload that names one makes the command exit 2 with its next action.
+An image at or above the floor that the verifier has not recorded yet only appears as a `note:` line.
+
+When the first line starts with `Record raised, but workloads or recoveries still name a removed image`, the floor is
+raised and admission refuses each listed item. A compromised `cellctl` that moved a cell onto a removed image during
+the raise leaves that cell stuck here, even after `cellctl` is honest again.
+
+1. Read each listed item. Each names its next action.
+2. If an item has no explanation, run `kubectl -n exomem-cloud scale deployment/cellctl --replicas=0` and keep it there.
+3. Clear each item, or wait for it to finish.
+4. For each removed image that a listed item names, run the command with `X.Y.Z --probe IMAGE`.
+
+Expected result: each probe prints `The floor is X.Y.Z. Admission refuses the removed images and admits the kept ones.`
+
+When the first line starts with `Record raised, enforcement unconfirmed`, no probe has shown that admission refuses a
+removed image. Treat the removed images as still admitted, and keep `cellctl` at 0 if you paused it.
+
+1. Read the lines under the first line. Each names a namespace and what its probe saw.
+2. Run the command on the `Probe again with:` line.
+3. If it still fails after five minutes, run `kubectl get validatingadmissionpolicy exomem-qualified-cell-image -o jsonpath='{.status.typeChecking}'`.
+4. Fix the cause that the probe lines or the type-checking output name, then run step 2 again.
+
+Expected result: the probe command prints `The floor is X.Y.Z. Admission refuses the removed images and admits the kept ones.`
+
+### Turn on the hourly retention floor
+
+The floor makes admission refuse every `daily` backup in a cell namespace, and every other command that holds a
+backup repository's credential, except the fixed `cell-backup` (hourly, none or restore-point), `cell-restore`, `cell-original-offer`
+and restic verification commands. It also refuses a shared process namespace in a pod that holds the credential, an
+ephemeral container that targets a container that holds it, and an exec lifecycle hook or exec probe on such a container. Cells keep their daily and weekly restore points. The step
+cannot be undone: the record policy refuses a change that removes the field. The operator restore tools must come from a release that
+includes this fix: an older tool renders a restore Job with a shell fallback, and the floor refuses that Job.
+
+1. Confirm that you measured the fleet cost of hourly retention and accepted it.
+2. Confirm that `operatorDeploy.enabled` is `true`, `operatorDeploy.minimumRelease` is set and `cellOperations.enforcePodTemplates` is `true`. cellctl reads the floor only when the first two are set.
+3. Confirm that every pruning Pod runs with the source and writer fence that the `contain-cloud-controller-compromise` design requires.
+4. Apply the record schema and its policy first, from the repository root.
+
+   ```bash
+   kubectl apply -f infra/image-admission/qualification-record.yaml
+   kubectl wait --for=condition=Established crd/cellimagequalifications.release.exomem.io --timeout=60s
+   ```
+
+5. After the schema is established, apply the workload policy and its bindings.
+
+   ```bash
+   kubectl apply -f infra/image-admission/workload-qualification.yaml -f infra/image-admission/workload-qualification-bindings.yaml
+   kubectl get validatingadmissionpolicy exomem-qualified-cell-image -o jsonpath='{.status.typeChecking.expressionWarnings}'
+   ```
+
+6. Set the floor.
+
+   ```bash
+   kubectl -n exomem-release-policy patch cellimagequalification/current --type=merge -p '{"spec":{"backupRetentionFloor":"hourly"}}'
+   kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.backupRetentionFloor}'
+   ```
+
+7. Wait 16 minutes. A backup Job that began before step 6 ends within its 900 s deadline.
+8. Read the cellctl log for a failed read of the floor.
+
+   ```bash
+   kubectl -n exomem-cloud logs deployment/cellctl --since=30m | grep 'backup retention floor' || echo 'no floor read error'
+   ```
+
+Expected result: the second command of step 5 prints nothing, the second command of step 6 prints `hourly`, and step 8 prints
+`no floor read error`. Count the floor in force only after step 7. From then on cellctl renders `hourly` backups and admission refuses `daily`.
+
+Steps 4 and 5 apply on their own whenever a release changes `infra/image-admission`. Run them before the next platform upgrade: the
+upgrade command compares the live policies with this checkout and stops when they differ. They change no decision while the record has no floor.
+
+Never delete or recreate the record. A new record has no floor, and a deleted record denies every cell start until you restore it.
+The floor binds every Job and Pod that holds a cell's repository credential, stored-key cells included. It cannot stop cellctl:
+cellctl holds a stored-key cell's backup password and key, so it can prune that cell's repository without a Job. Until
+D5 and D9 of the design move stored-key cells onto the custodian's keys, only Object Lock limits cellctl there.
+
+The floor alone fixes the retention token and the command. It does not pin environment names or mounts, so
+containment of injected code under the floor relies on the chart's closed templates (`cellOperations.enforcePodTemplates`,
+step 2). While the record holds the floor, the upgrade command refuses a render with that setting off. Step 2 and a
+manual `helm rollback` are not checked: confirm the setting yourself, and roll back by hand only to a revision with it on.
 
 ### Enable the protected executor
 
@@ -298,7 +551,13 @@ Pod, claim, volume and LogicalVolume from the Kubernetes API with get-only acces
 4. Create the Secret `protectedExecutor.restoreSecretName` in the executor namespace with that secret, and give Substrate the same value.
 5. Set `protectedExecutor.substrateOrigin` to Substrate's https origin. If Substrate answers on a private address, set `protectedExecutor.substrateEgressCidrs` to it.
 6. Set `protectedExecutor.metricsScrapeNamespace` to the namespace of your metrics scraper, or leave it empty to admit none.
-7. Render and apply the release. The executor becomes Ready.
+7. When `cellOperations.allowProtectedExports` is `true`, also create the Secret `protectedExecutor.stagingSecretName`
+   in the executor namespace, with the `executor_staging` key's fields `keyId` and `applicationKey`. The Pod mounts it
+   only with the switch on. If the Secret is missing, the executor still serves restore and registration while every
+   export step answers `EXPORT_EXECUTOR_STAGING_UNAVAILABLE`; create the Secret and roll the executor again. If object
+   storage answers on a private address, set `protectedExecutor.stagingEgressCidrs` to one `/32` entry for that host,
+   never to a network range.
+8. Render and apply the release. The executor becomes Ready.
 
 A faulty kubelet or storage driver that mounts another volume than the Pod's claim names is outside this design.
 
@@ -307,7 +566,7 @@ A faulty kubelet or storage driver that mounts another volume than the Pod's cla
 Do this before every platform upgrade. The sources tell `cellctl` when the platform copies of a deleted cell's
 keys expire, as [Cloud cell deletion](cloud-cell-deletion.md#when-the-platform-copies-of-a-deleted-cells-keys-expire) says.
 An upgrade does not wait on the render. The chart's default is an empty list, so a cell deleted before the next
-upgrade with the render gets no key-expiry date. Without `EXOMEM_KEY_RETENTION_VALUES`, the upgrade command prints one warning line that says so.
+upgrade with the render gets no key-expiry date. Without `EVERMATTER_KEY_RETENTION_VALUES`, the upgrade command prints one warning line that says so.
 The render reads each backup bucket's lifecycle rules and lock back from the provider, so a source cannot be older
 than the bucket's real rules. It refuses a source that it cannot prove, and writes no file then.
 
@@ -315,11 +574,11 @@ than the bucket's real rules. It refuses a source that it cannot prove, and writ
    repository. The files hold the roots' sensitive outputs, so keep them there and delete them in step 4.
 
    ```bash
-   : "${EXOMEM_UPGRADE_DIR:?set a private upgrade directory outside the repository}"
+   : "${EVERMATTER_UPGRADE_DIR:?set a private upgrade directory outside the repository}"
    umask 077
-   terraform -chdir=infra/terraform/durability output -json > "$EXOMEM_UPGRADE_DIR/durability.json"
-   terraform -chdir=infra/terraform/cell-data output -json > "$EXOMEM_UPGRADE_DIR/cell-data.json"
-   terraform -chdir=<infrastructure repository>/infra/terraform/control-durability output -json > "$EXOMEM_UPGRADE_DIR/control-durability.json"
+   terraform -chdir=infra/terraform/durability output -json > "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/durability.json"
+   terraform -chdir=infra/terraform/cell-data output -json > "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/cell-data.json"
+   terraform -chdir=<infrastructure repository>/infra/terraform/control-durability output -json > "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/control-durability.json"
    ```
 
 2. Set the six environment variables of the list-only keys, from the private store where you keep them. Never write a key on a command line.
@@ -330,7 +589,7 @@ than the bucket's real rules. It refuses a source that it cannot prove, and writ
 3. Run the render. It prints one line for each source that it refuses, with a reason token and no bucket, key or account.
 
    ```bash
-   uv run --frozen python infra/scripts/render_key_retention_sources.py --durability "$EXOMEM_UPGRADE_DIR/durability.json" --cell-data "$EXOMEM_UPGRADE_DIR/cell-data.json" --control-durability "$EXOMEM_UPGRADE_DIR/control-durability.json" --output "$EXOMEM_UPGRADE_DIR/key-retention-sources.json"
+   uv run --frozen python infra/scripts/render_key_retention_sources.py --durability "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/durability.json" --cell-data "${EVERMATTER_UPGRADE_DIR}/cell-data.json" --control-durability "${EVERMATTER_UPGRADE_DIR}/control-durability.json" --output "${EVERMATTER_UPGRADE_DIR}/key-retention-sources.json"
    ```
 
    Expect `wrote 3 key retention sources`. Each token says what to fix:
@@ -341,15 +600,15 @@ than the bucket's real rules. It refuses a source that it cannot prove, and writ
    `UNFINISHED_UPLOADS_UNBOUNDED` is a bucket rule that does not cancel unfinished uploads, so apply its root's Terraform first
    and update that bucket's `lifecycleRules` in the key watcher's pinned set in the same step;
    `OUTPUT_MISSING` is an output file that lacks a value. Do not edit the file by hand.
-4. Delete the three Terraform output files. Set the path of the render in `EXOMEM_KEY_RETENTION_VALUES`.
+4. Delete the three Terraform output files. Set the path of the render in `EVERMATTER_KEY_RETENTION_VALUES`.
 
    ```bash
-   rm "$EXOMEM_UPGRADE_DIR/durability.json" "$EXOMEM_UPGRADE_DIR/cell-data.json" "$EXOMEM_UPGRADE_DIR/control-durability.json"
-   export EXOMEM_KEY_RETENTION_VALUES="$EXOMEM_UPGRADE_DIR/key-retention-sources.json"
+   rm "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/durability.json" "${EVERMATTER_UPGRADE_DIR}/cell-data.json" "${EVERMATTER_UPGRADE_DIR}/control-durability.json"
+   export EVERMATTER_KEY_RETENTION_VALUES="${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/key-retention-sources.json"
    ```
 
 Pass the render after the private values file, so it replaces the empty list. Helm merges later files over earlier ones.
-The upgrade command and the manual fallback both pass it when `EXOMEM_KEY_RETENTION_VALUES` is set, and go ahead without it otherwise. A planned retention change
+The upgrade command and the manual fallback both pass it when `EVERMATTER_KEY_RETENTION_VALUES` is set, and go ahead without it otherwise. A planned retention change
 updates the Terraform and the key watcher's pinned set together, which raises no drift alert, so render again and upgrade then.
 `cellctl.keyRetentionMaxAge` (30 days by default) sets how old a source may be at a cell's last live key. Keep it longer than the usual time between platform upgrades.
 
@@ -360,7 +619,7 @@ After the upgrade, `kubectl -n exomem-cloud get deployment cellctl -o jsonpath='
 
 `infra/scripts/platform_upgrade.py` runs the review, the upgrade, the verify, the platform
 Deployment record and the `cloud-deploy` dispatch as one command (automate-cloud-releases D7).
-Each review step stops the command before anything changes. `EXOMEM_UPGRADE_DIR` is a private
+Each review step stops the command before anything changes. `EVERMATTER_UPGRADE_DIR` is a private
 directory outside the repository; the command keeps the tag's checkout, the render and the
 dry run there. A render holds the private values, so keep it out of tickets and chat.
 Helm and kubectl must reach the cluster API from the machine that runs the command.
@@ -368,7 +627,7 @@ Install the Conftest version in `infra/tool-versions.env` on that machine.
 The command checks the rendered CSI workloads with the release's policy before it changes the cluster.
 It waits for the CSI node DaemonSet to roll out before it records success.
 
-With `EXOMEM_CELLCTL_DSN` set, the command runs the tag's schema check locally against that DSN.
+With `EVERMATTER_CELLCTL_DSN` set, the command runs the tag's schema check locally against that DSN.
 Without it, the command streams the tag's cellctl package, and the key custodian package that it imports, into the running cellctl pod's writable `/tmp`.
 It runs `/opt/cellctl/bin/python -m cellctl.schema_check --dsn-env CELLCTL_DATABASE_DSN` with `PYTHONPATH` pointing to the temporary copy, then removes it.
 A failed check stops at `schema-check` before the upgrade changes anything. This path needs a running cellctl pod.
@@ -387,8 +646,8 @@ Namespace `exomem-cloud` enforces the Pod Security `restricted` profile, so the 
 capabilities dropped. A plain `kubectl run` is refused, and the refusal names the missing fields.
 
 ```bash
-: "${EXOMEM_PLATFORM_VALUES:?set the reviewed private platform values path}"
-: "${EXOMEM_UPGRADE_DIR:?set a private upgrade directory outside the repository}"
+: "${EVERMATTER_PLATFORM_VALUES:?set the reviewed private platform values path}"
+: "${EVERMATTER_UPGRADE_DIR:?set a private upgrade directory outside the repository}"
 umask 077
 uv run --frozen python infra/scripts/platform_upgrade.py "$TAG"
 ```
@@ -437,7 +696,7 @@ Do "If the upgrade fails" only after a failure.
 1. Run this read-only query as the cellctl database role.
 
    ```bash
-   psql "$EXOMEM_CELLCTL_DSN" --command "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'exomem_cloud_cells' ORDER BY column_name"
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'exomem_cloud_cells' ORDER BY column_name"
    ```
 
    Expect every name in `CELL_COLUMNS` in `infra/cellctl/src/cellctl/db.py`. The information schema lists only the columns
@@ -445,7 +704,7 @@ Do "If the upgrade fails" only after a failure.
 2. Save a temporary copy of the backup key columns of each cell that is not deleted.
 
    ```bash
-   psql "$EXOMEM_CELLCTL_DSN" --csv --command "SELECT cell_id, backup_key_wrapped, backup_key_version, cell_root_key_wrapped, cell_root_key_version FROM exomem_cloud_cells WHERE desired_state <> 'deleted' ORDER BY cell_id" > "$EXOMEM_UPGRADE_DIR/cell-keys-before.csv"
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --csv --command "SELECT cell_id, backup_key_wrapped, backup_key_version, cell_root_key_wrapped, cell_root_key_version FROM exomem_cloud_cells WHERE desired_state <> 'deleted' ORDER BY cell_id" > "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/cell-keys-before.csv"
    ```
 
    Expect one row for each cell that is not deleted, with `cell_root_key_wrapped` empty on every row.
@@ -482,7 +741,7 @@ The upgrade can fail at its apply or at its wait. Either way, the new cellctl ca
 3. Count the converted cells.
 
    ```bash
-   psql "$EXOMEM_CELLCTL_DSN" --command "SELECT count(*) FROM exomem_cloud_cells WHERE cell_root_key_wrapped IS NOT NULL"
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT count(*) FROM exomem_cloud_cells WHERE cell_root_key_wrapped IS NOT NULL"
    ```
 
 4. If the count is 0, roll back to the revision that you noted in step 3 of "Before the upgrade".
@@ -496,7 +755,7 @@ The upgrade can fail at its apply or at its wait. Either way, the new cellctl ca
 6. If the count is 0, delete the temporary copy. Nothing converted, so the copy has no use.
 
    ```bash
-   rm "$EXOMEM_UPGRADE_DIR/cell-keys-before.csv"
+   rm "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/cell-keys-before.csv"
    ```
 
 7. After the rollback, list the cellctl Deployment.
@@ -525,7 +784,7 @@ Use the platform upgrade command when enabling or running the independent image 
 For legacy image admission, use these manual steps when the platform upgrade command cannot run or a review step needs a hand check. An upgrade that crosses 0.147.0 also needs "Cross the backup key conversion" above.
 
 Helm loads the chart's own `values.yaml` as the defaults, so pass only the private values file and then the key retention render.
-The commands below pass the render through `retention`, which stays empty when `EXOMEM_KEY_RETENTION_VALUES` is unset.
+The commands below pass the render through `retention`, which stays empty when `EVERMATTER_KEY_RETENTION_VALUES` is unset.
 A cell deleted before the next upgrade with the render then gets no key-expiry date.
 Do not add `--values infra/helm/platform/values.yaml`. That second pass turns the default
 `cellStorage.local.maxCellGib: null` into a deleted key, and the schema then refuses the render with
@@ -533,15 +792,15 @@ Do not add `--values infra/helm/platform/values.yaml`. That second pass turns th
 
 #### Review the release
 
-Run these steps before every upgrade. `EXOMEM_UPGRADE_DIR` is a private directory outside the repository.
+Run these steps before every upgrade. `EVERMATTER_UPGRADE_DIR` is a private directory outside the repository.
 A render holds the private values, so keep it out of tickets and chat.
 
 ```bash
-: "${EXOMEM_PLATFORM_VALUES:?set the reviewed private platform values path}"
-: "${EXOMEM_UPGRADE_DIR:?set a private upgrade directory outside the repository}"
+: "${EVERMATTER_PLATFORM_VALUES:?set the reviewed private platform values path}"
+: "${EVERMATTER_UPGRADE_DIR:?set a private upgrade directory outside the repository}"
 umask 077
 retention=()
-if [ -n "${EXOMEM_KEY_RETENTION_VALUES:-}" ]; then retention=(--values "$EXOMEM_KEY_RETENTION_VALUES"); fi
+if [ -n "${EVERMATTER_KEY_RETENTION_VALUES:-}" ]; then retention=(--values "$EVERMATTER_KEY_RETENTION_VALUES"); fi
 ```
 
 1. Build the chart dependencies. The script registers each chart repository, then runs `helm dependency build`.
@@ -556,20 +815,20 @@ if [ -n "${EXOMEM_KEY_RETENTION_VALUES:-}" ]; then retention=(--values "$EXOMEM_
 
    ```bash
    helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks \
-     --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" > "$EXOMEM_UPGRADE_DIR/new.yaml"
+     --values "${EVERMATTER_PLATFORM_VALUES:?set EVERMATTER_PLATFORM_VALUES}" "${retention[@]}" > "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/new.yaml"
    ```
 
    Expect no error. A schema error names the key to change.
 3. Save the manifest of the live release.
 
    ```bash
-   helm get manifest exomem-platform --namespace exomem-platform > "$EXOMEM_UPGRADE_DIR/live.yaml"
+   helm get manifest exomem-platform --namespace exomem-platform > "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/live.yaml"
    ```
 
 4. Compare the two manifests. Name each added, removed or changed object, and each workload whose pod template changes.
 
    ```bash
-   diff -u "$EXOMEM_UPGRADE_DIR/live.yaml" "$EXOMEM_UPGRADE_DIR/new.yaml"
+   diff -u "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/live.yaml" "${EVERMATTER_UPGRADE_DIR}/new.yaml"
    ```
 
    Expect only changes that the release should make. `helm template` cannot read the cluster, so its render can add
@@ -578,7 +837,7 @@ if [ -n "${EXOMEM_KEY_RETENTION_VALUES:-}" ]; then retention=(--values "$EXOMEM_
 
    ```bash
    helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" --dry-run=server > "$EXOMEM_UPGRADE_DIR/dry-run.yaml"
+     --values "${EVERMATTER_PLATFORM_VALUES:?set EVERMATTER_PLATFORM_VALUES}" "${retention[@]}" --dry-run=server > "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/dry-run.yaml"
    ```
 
    Expect no error. A `lookup` check or an ownership conflict names the object.
@@ -592,14 +851,14 @@ and the dry run ends without an error.
 
    ```bash
    helm template exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" --show-only templates/namespaces.yaml | kubectl apply -f -
+     --values "${EVERMATTER_PLATFORM_VALUES:?set EVERMATTER_PLATFORM_VALUES}" "${retention[@]}" --show-only templates/namespaces.yaml | kubectl apply -f -
    ```
 
 2. With legacy image admission and no backup key conversion, upgrade the release and expect Helm to complete.
 
    ```bash
    helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" \
+     --values "${EVERMATTER_PLATFORM_VALUES:?set EVERMATTER_PLATFORM_VALUES}" "${retention[@]}" \
      --atomic --wait --timeout 10m
    ```
 
@@ -607,7 +866,7 @@ and the dry run ends without an error.
 
    ```bash
    helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" \
+     --values "${EVERMATTER_PLATFORM_VALUES:?set EVERMATTER_PLATFORM_VALUES}" "${retention[@]}" \
      --wait --timeout 10m
    ```
 
@@ -767,10 +1026,10 @@ Do these steps once, after Substrate has shipped the image history and you have 
    gh secret set EXOMEM_CLOUD_DEPLOY_ALERT_URL --env cloud-deploy -R substrate-systems/evermatter
    ```
 
-5. Set Substrate's public origin. Load it into `EXOMEM_SUBSTRATE_URL` first, as an `https://` URL:
+5. Set Substrate's public origin. Load it into `EVERMATTER_SUBSTRATE_URL` first, as an `https://` URL:
 
    ```bash
-   gh variable set EXOMEM_SUBSTRATE_URL --env cloud-deploy --body "$EXOMEM_SUBSTRATE_URL" -R substrate-systems/evermatter
+   gh variable set EXOMEM_SUBSTRATE_URL --env cloud-deploy --body "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}" -R substrate-systems/evermatter
    ```
 
 6. Optional: set the poll interval and timeout in seconds. The defaults are 30 and 3600.
@@ -792,12 +1051,12 @@ To stop the automation, delete `EXOMEM_DEPLOY_TOKEN` from the environment. The w
 
 ### Read and clear a paused rollout
 
-Load `EXOMEM_ADMIN_TOKEN` and `EXOMEM_SUBSTRATE_URL` into the shell for these steps only.
+Load `EVERMATTER_ADMIN_TOKEN` and `EVERMATTER_SUBSTRATE_URL` into the shell for these steps only.
 
 1. Read the rollout view:
 
    ```bash
-   curl --fail-with-body -sS -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" "$EXOMEM_SUBSTRATE_URL/api/exomem/admin/cloud-release/rollout" | jq .view
+   : "${EVERMATTER_ADMIN_TOKEN:?set EVERMATTER_ADMIN_TOKEN}" "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}" && curl --fail-with-body -sS -H @<(printf 'Authorization: Bearer %s\n' "$EVERMATTER_ADMIN_TOKEN") "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release/rollout" | jq .view
    ```
 
 2. Find the held cell and its error in cellctl's log:
@@ -809,16 +1068,19 @@ Load `EXOMEM_ADMIN_TOKEN` and `EXOMEM_SUBSTRATE_URL` into the shell for these st
 3. Fix the cause. For a broken release, fix forward: set the fixed release's image and tag with the admin token.
 
    ```bash
-   jq -n --arg image "$FIXED_IMAGE" --arg release "$FIXED_TAG" '{cellImage: $image, release: $release}' | curl --fail-with-body -sS -X PUT -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" -H 'Content-Type: application/json' --data @- "$EXOMEM_SUBSTRATE_URL/api/exomem/admin/cloud-release" | jq .success
+   : "${EVERMATTER_ADMIN_TOKEN:?set EVERMATTER_ADMIN_TOKEN}" "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}" && jq -n --arg image "$FIXED_IMAGE" --arg release "$FIXED_TAG" '{cellImage: $image, release: $release}' | curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EVERMATTER_ADMIN_TOKEN") -H 'Content-Type: application/json' --data @- "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release" | jq .success
    ```
 
 4. Clear the pause:
 
    ```bash
-   curl --fail-with-body -sS -X PUT -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" -H 'Content-Type: application/json' --data '{"clearRolloutPause":true}' "$EXOMEM_SUBSTRATE_URL/api/exomem/admin/cloud-release" | jq .success
+   : "${EVERMATTER_ADMIN_TOKEN:?set EVERMATTER_ADMIN_TOKEN}" "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}" && curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EVERMATTER_ADMIN_TOKEN") -H 'Content-Type: application/json' --data '{"clearRolloutPause":true}' "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release" | jq .success
    ```
 
-Expected result: step 4 prints `true`, step 1 then shows `"paused": false`, and `cloud-rollout-paused` resolves on
+5. Run step 1 again and check that it shows `"paused": false`.
+6. Remove the admin token from the shell with `unset EVERMATTER_ADMIN_TOKEN`.
+
+Expected result: step 4 prints `true`, step 5 shows `"paused": false`, and `cloud-rollout-paused` resolves on
 cellctl's next pass.
 
 ### End a forward-only hold
@@ -833,24 +1095,26 @@ Do one of these:
   "Read and clear a paused rollout". Without the cell's own image, cellctl retries the cell's pinned target, not the
   fixed release. A second miss holds the cell again. After the cell is Ready on the fixed release, clear its own
   image with the admin token, so that later releases reach it.
-  1. Load `EXOMEM_ADMIN_TOKEN` and `EXOMEM_SUBSTRATE_URL` into the shell, as in "Read and clear a paused rollout". Set `CELL_ID` to the held cell, and `FIXED_IMAGE` to the fixed release's image. Choose only a release the canary already runs: a cell's own image bypasses the canary-first rule.
+  1. Load `EVERMATTER_ADMIN_TOKEN` and `EVERMATTER_SUBSTRATE_URL` into the shell, as in "Read and clear a paused rollout". Set `CELL_ID` to the held cell, and `FIXED_IMAGE` to the fixed release's image. Choose only a release the canary already runs: a cell's own image bypasses the canary-first rule.
   2. Set the cell's own image. The token goes in through a header file that the shell builds from the variable, so it never appears in curl's argument list:
 
      ```bash
-     jq -n --arg cell "$CELL_ID" --arg image "$FIXED_IMAGE" '{cellId: $cell, cellDesiredImage: $image}' | curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EXOMEM_ADMIN_TOKEN") -H 'Content-Type: application/json' --data @- "$EXOMEM_SUBSTRATE_URL/api/exomem/admin/cloud-release" | jq .success
+     : "${EVERMATTER_ADMIN_TOKEN:?set EVERMATTER_ADMIN_TOKEN}" "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}" && jq -n --arg cell "$CELL_ID" --arg image "$FIXED_IMAGE" '{cellId: $cell, cellDesiredImage: $image}' | curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EVERMATTER_ADMIN_TOKEN") -H 'Content-Type: application/json' --data @- "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release" | jq .success
      ```
 
   3. Clear the pause (step 4 of "Read and clear a paused rollout"). Wait until the cell is Ready on the fixed release.
   4. Clear the cell's own image. A `null` value returns the cell to the fleet's `cell_image`:
 
      ```bash
-     jq -n --arg cell "$CELL_ID" '{cellId: $cell, cellDesiredImage: null}' | curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EXOMEM_ADMIN_TOKEN") -H 'Content-Type: application/json' --data @- "$EXOMEM_SUBSTRATE_URL/api/exomem/admin/cloud-release" | jq .success
+     : "${EVERMATTER_ADMIN_TOKEN:?set EVERMATTER_ADMIN_TOKEN}" "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}" && jq -n --arg cell "$CELL_ID" '{cellId: $cell, cellDesiredImage: null}' | curl --fail-with-body -sS -X PUT -H @<(printf 'Authorization: Bearer %s\n' "$EVERMATTER_ADMIN_TOKEN") -H 'Content-Type: application/json' --data @- "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release" | jq .success
      ```
 
   Expected result: steps 2 and 4 each print `true`.
 - Restore by hand with [cloud-operator-restore.md](cloud-operator-restore.md), from the attempt's own backup
   (`exomem.io/pre-upgrade-snapshot` on the cell's StatefulSet). Then set the cell's own image with the admin token,
   and do step 4.
+
+After either option, remove the admin token from the shell with `unset EVERMATTER_ADMIN_TOKEN`.
 
 ### Never withdraw across a one-way barrier
 
@@ -886,25 +1150,36 @@ is for a stopped self-hosted server; this runbook has no Cloud procedure for it.
 | `cloud-rollout-stalled` | A cell has stayed behind its target for longer than `alerts.rollout_stalled_warn_seconds` | Find the cell in cellctl's log. A busy cell rolls only in the last `cellctl.upgradeWindow.forceMinutes` of its window: raise that value, or set `cellctl.upgradeWindow.enabled: false` for one platform upgrade |
 | `cloud-rollout-canary-waiting` | The canary has stayed behind its target for longer than `alerts.canary_wait_warn_seconds` | Check the canary's pod and readiness. A canary that is stopped or refused holds every tenant |
 
+### Respond to a protected-executor alert
+
+These alerts exist only on a cluster with the Prometheus operator's `monitoring.coreos.com/v1/PrometheusRule` API and a scrape namespace set in `protectedExecutor.metricsScrapeNamespace`.
+
+| Alert | Meaning | Step |
+|---|---|---|
+| `ExomemExecutorRouteErrors` | More than `alerts.executor_route_error_ratio` of the executor's restore, registration or export answers over `alerts.executor_alert_window_seconds` were `unavailable` or `failed` | Read the executor log (`kubectl -n exomem-protected-executor logs deployment/exomem-protected-executor`). Check the control database, the Kubernetes API and Substrate first; for export-only errors check the staging Secret and bucket as "Enable the protected executor" says. Correct the dependency, then roll the executor |
+| `ExomemExecutorRouteLatency` | The executor's p95 route latency over `alerts.executor_alert_window_seconds` is above `alerts.executor_route_latency_p95_seconds` | Check the same dependencies and the executor's CPU use. A relay under export load is capacity, not an attack: raise `protectedExecutor.resources` or reduce concurrent exports after measuring the relay |
+
 ### Find the cells pinned off the fleet image
 
 The rollout view counts these cells but does not name them.
 
-Load `EXOMEM_ADMIN_TOKEN`, `EXOMEM_SUBSTRATE_URL` and `EXOMEM_CELLCTL_DSN` into the shell for these steps only.
+Load `EVERMATTER_ADMIN_TOKEN`, `EVERMATTER_SUBSTRATE_URL` and `EVERMATTER_CELLCTL_DSN` into the shell for these steps only.
 
 1. Read the fleet's image from the rollout view:
 
    ```bash
-   FLEET_IMAGE=$(curl --fail-with-body -sS -H "Authorization: Bearer $EXOMEM_ADMIN_TOKEN" "$EXOMEM_SUBSTRATE_URL/api/exomem/admin/cloud-release/rollout" | jq -r .view.cell_image)
+   : "${EVERMATTER_ADMIN_TOKEN:?set EVERMATTER_ADMIN_TOKEN}" "${EVERMATTER_SUBSTRATE_URL:?set EVERMATTER_SUBSTRATE_URL}" && FLEET_IMAGE=$(curl --fail-with-body -sS -H @<(printf 'Authorization: Bearer %s\n' "$EVERMATTER_ADMIN_TOKEN") "$EVERMATTER_SUBSTRATE_URL/api/evermatter/admin/cloud-release/rollout" | jq -er '.view.cell_image // empty') && : "${FLEET_IMAGE:?the rollout view returned no fleet image}"
    ```
 
 2. List each running or read-only cell whose own image is another:
 
    ```bash
-   psql "$EXOMEM_CELLCTL_DSN" --command "SELECT cell_id, desired_image FROM exomem_cloud_cells WHERE desired_state IN ('running','read_only') AND desired_image IS NOT NULL AND desired_image <> '$FLEET_IMAGE' ORDER BY cell_id"
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT cell_id, desired_image FROM exomem_cloud_cells WHERE desired_state IN ('running','read_only') AND desired_image IS NOT NULL AND desired_image <> '${FLEET_IMAGE:?set FLEET_IMAGE with step 1}' ORDER BY cell_id"
    ```
 
 3. For each cell, set `CELL_ID` and clear its own image with step 4 of "End a forward-only hold". A cell whose own image stays set keeps the alert active.
+
+4. Remove the admin token and the image from the shell with `unset EVERMATTER_ADMIN_TOKEN FLEET_IMAGE`, so a later pass cannot reuse a stale image.
 
 Expected result: step 2 lists no rows, and `cloud-cell-pinned` resolves on the next `cloud-deploy` run.
 
@@ -925,6 +1200,44 @@ upgrade window. A step that retires the previous key version must wait until eve
 For an urgent re-render, set `cellctl.upgradeWindow.enabled: false` for the rotation's platform upgrade. cellctl then
 re-applies cells one at a time as soon as each is eligible. Set it back to `true` after the retire step.
 
+### Clear an `IDENTITY_CONFLICT`
+
+`IDENTITY_CONFLICT` means that cellctl found a namespace or volume that the cell's row does not account for.
+cellctl stops the cell: the row reads `observed_state = failed` and `ready = false`.
+cellctl does nothing more for that cell until its `generation` is higher than its `observed_generation`.
+These are the causes:
+
+- Both `exo-cell-<cell id>` and `evm-cell-<cell id>` exist.
+- The cell's namespace exists without the label `exomem.io/cloud-cell=<cell id>`, or with another cell's ID.
+- The cell's claim binds a volume that the row, the claim or the storage class does not match.
+
+1. Set `CELL_ID`, then read the row:
+
+   ```bash
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT cell_id, observed_state, last_error_code, volume_id, generation, observed_generation FROM exomem_cloud_cells WHERE cell_id = '$CELL_ID'"
+   ```
+
+   Expect `last_error_code` to read `IDENTITY_CONFLICT`.
+2. Read the cell's namespaces and their labels, under both names:
+
+   ```bash
+   kubectl get namespace "exo-cell-$CELL_ID" "evm-cell-$CELL_ID" --ignore-not-found --show-labels
+   ```
+
+3. If both namespaces exist, list the claims and pods in each: `kubectl -n "<name>" get persistentvolumeclaim,pods`.
+4. If `exo-cell-$CELL_ID` holds the cell's `cell-data` claim, delete `evm-cell-$CELL_ID`. Delete it only when it holds no claim and no pod.
+5. If `evm-cell-$CELL_ID` holds the claim, stop and escalate. No procedure moves a cell between names.
+6. If a namespace has no label for the cell, or a volume does not match, stop. Find the cell's data first, as "Row error codes" in [Cloud node loss](cloud-node-loss.md#row-error-codes) says. Never relabel to clear the code.
+7. After you remove the cause, raise the row's generation so that cellctl looks at the cell again. Only the control database's owner can do this, and it is a production write: run it only with that authority.
+
+   ```sql
+   UPDATE exomem_cloud_cells SET generation = generation + 1 WHERE cell_id = '<cell id>';
+   ```
+
+   The `UPDATE` must report `UPDATE 1`.
+
+Expected result: within a few minutes the row's `last_error_code` is empty and its `observed_state` leaves `failed`.
+
 ## After the backup key conversion
 
 Do this section once, after the upgrade's verify step (the command runs it, or "Manual fallback › Verify").
@@ -942,7 +1255,7 @@ A cell with local storage backs up each hour. Another cell backs up once a day, 
 3. Put the copy time in this query. Run it until each `last_backup_at` is after the rollout end.
 
    ```bash
-   psql "$EXOMEM_CELLCTL_DSN" --command "SELECT cell_id, last_backup_at FROM exomem_cloud_cells WHERE cell_root_key_wrapped IS NOT NULL AND created_at < '<copy time>+00' AND desired_state IN ('running','read_only') ORDER BY cell_id"
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT cell_id, last_backup_at FROM exomem_cloud_cells WHERE cell_root_key_wrapped IS NOT NULL AND created_at < '<copy time>+00' AND desired_state IN ('running','read_only') ORDER BY cell_id"
    ```
 
    The query leaves out a cell created after the copy, because the copy does not hold it.
@@ -965,7 +1278,7 @@ A cell with local storage backs up each hour. Another cell backs up once a day, 
 11. When each listed cell has a backup after the rollout end, delete the temporary copy of the key columns.
 
     ```bash
-    rm "$EXOMEM_UPGRADE_DIR/cell-keys-before.csv"
+    rm "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/cell-keys-before.csv"
     ```
 
 Expected result: `cell-keys-before.csv` is gone, and each listed cell has a backup that is newer than the rollout end.

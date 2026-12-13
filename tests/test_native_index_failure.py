@@ -5,7 +5,7 @@ from test_collection_query_index_migrations import revise
 from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 
-from exomem.collection_store import index_migrations, typed_storage
+from evermatter.collection_store import index_migrations, typed_storage
 
 
 @pytest.mark.parametrize("trigger", ["backfill", "append"])

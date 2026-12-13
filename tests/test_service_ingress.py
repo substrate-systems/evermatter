@@ -8,7 +8,7 @@ import json
 import httpx
 import pytest
 
-from exomem.service_ingress import IngressLimits, ServiceIngress
+from evermatter.service_ingress import IngressLimits, ServiceIngress
 
 
 def _scope(

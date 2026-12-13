@@ -18,8 +18,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from exomem import env_compat
-from exomem.remote_setup_wizard import parse_env
+from evermatter import env_compat
+from evermatter.remote_setup_wizard import parse_env
 
 URL = "http://127.0.0.1:8765/upload"
 ENV = Path(__file__).resolve().parents[1] / ".env"
@@ -27,7 +27,7 @@ ENV = Path(__file__).resolve().parents[1] / ".env"
 
 def _token() -> str:
     token = env_compat.rename_settings(parse_env(ENV.read_text(encoding="utf-8")))[0].get(
-        "EXOMEM_UPLOAD_TOKEN", ""  # the internal name; the .env may set it under any of its names
+        "EVERMATTER_UPLOAD_TOKEN", ""  # the internal name; the .env may set it under any of its names
     )
     if token.strip():
         return token.strip()
@@ -74,7 +74,7 @@ def main() -> None:
     tok = _token()
 
     if args.minted:
-        from exomem import upload_tokens
+        from evermatter import upload_tokens
 
         valid = _post({"Authorization": f"Bearer {upload_tokens.mint(tok)}"})
         expired = _post({"Authorization": f"Bearer {upload_tokens.mint(tok, ttl=-10)}"})
@@ -85,7 +85,7 @@ def main() -> None:
         raise SystemExit(0 if ok else 1)
 
     if args.write:
-        from exomem import upload_tokens
+        from evermatter import upload_tokens
 
         ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         data = f"exomem /upload smoke test {ts}\n".encode()

@@ -11,5 +11,6 @@
     "Skills/reading-notes/SKILL.md"
   ],
   "destination": null,
-  "trigger_turn": 1
+  "trigger_turn": 1,
+  "fits_from_turn": 0
 }

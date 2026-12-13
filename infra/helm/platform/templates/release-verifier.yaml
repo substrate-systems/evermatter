@@ -1,0 +1,157 @@
+{{- if .Values.releaseVerifier.enabled }}
+{{- /*
+contain-cloud-controller-compromise D8: the release verifier. Every five minutes it reads the release tags of
+each configured cell image repository, checks a new release's signed proof, and appends that release's image
+to the cell image qualification record. cellctl cannot write the record and the record's admission policy
+narrows what this identity may append, so a compromise of cellctl reaches no way to qualify an image.
+
+The namespace, the service account release-verifier and its Role come from infra/image-admission
+(qualification-record.yaml), which the operator applies before this chart; this template adds only the Job
+schedule and the network rules. The repository pairs, the workflow and the image family come from the values
+that the cell image admission reads, so the verifier checks what the cluster admits.
+*/ -}}
+{{- include "exomem.requirePrivateRangesDenied" (dict "root" . "feature" "releaseVerifier") }}
+{{- $verifier := .Values.releaseVerifier }}
+{{- $deploy := .Values.operatorDeploy }}
+{{- $profile := .Files.Get "files/image-admission-v1.json" | fromJson }}
+{{- /* qualification-record.yaml and its admission rules fix this name for the service account. */ -}}
+{{- $name := "release-verifier" }}
+{{- if not .Values.cellctl.cellImageRepositories }}
+{{- fail "releaseVerifier requires cellctl.cellImageRepositories" }}
+{{- end }}
+{{- /* The API server's own address, as for the key custodian: namespaces.yaml already refuses an empty edge.apiServerCidrs. */ -}}
+{{- $apiServerCidrs := .Values.edge.apiServerCidrs }}
+# Default-deny, like every platform namespace: the policy below allows the verifier's own traffic.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: {{ $verifier.namespace }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+  namespace: {{ $verifier.namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/part-of: exomem-cloud
+spec:
+  timeZone: Etc/UTC
+  schedule: "*/5 * * * *"
+  # A start that the controller missed for two minutes waits for the next period instead of queueing behind it.
+  startingDeadlineSeconds: 120
+  # Two runs would only race to append the same release.
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # A failed run is a missed run: the next period retries it, and the runbook names the alert.
+      backoffLimit: 0
+      # Under the five-minute period, so a hung run never blocks the next one. A run that ends early has
+      # already recorded every release it verified, because each append is its own patch. The value is
+      # also the run's --deadline-seconds below, so one value is the real bound.
+      {{- $deadlineSeconds := 240 }}
+      activeDeadlineSeconds: {{ $deadlineSeconds }}
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: {{ $name }}
+            app.kubernetes.io/part-of: exomem-cloud
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ $name }}
+          # The account itself mounts no token (qualification-record.yaml); this pod needs it to patch the record.
+          automountServiceAccountToken: true
+          terminationGracePeriodSeconds: 30
+          {{- with .Values.keyCustodian.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: {{ $name }}
+              image: {{ $verifier.image | quote }}
+              imagePullPolicy: IfNotPresent
+              # The image's entrypoint is the verifier; these arguments are all it takes.
+              args:
+                {{- range .Values.cellctl.cellImageRepositories }}
+                - {{ printf "--repository=%s=%s" .repository .builder | quote }}
+                {{- end }}
+                - {{ printf "--workflow=%s" $deploy.workflow | quote }}
+                - {{ printf "--family=%s" $deploy.cellFamily | quote }}
+                # An older verifier image keeps the last --predicate-type only, so the type that the signer emits stays last.
+                {{- range $profile.acceptedFamilyPredicateTypes }}
+                - {{ printf "--predicate-type=%s" . | quote }}
+                {{- end }}
+                # The Job's own deadline: each candidate gets an even share of what remains.
+                - {{ printf "--deadline-seconds=%d" $deadlineSeconds | quote }}
+              resources:
+                {{- $verifier.resources | toYaml | nindent 16 }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                # gh keeps its Sigstore trust-root cache here; the rest of the filesystem is read-only.
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi
+---
+# No ingress. Egress reaches only cluster DNS, the API server at its own address on 6443 (kube-router
+# evaluates egress after DNAT, so the Service IP does not match), and public HTTPS for GitHub, the
+# registry and Sigstore's trust root. cells.jobEgressExcept keeps every private range out of that last rule.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ $verifier.namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        {{- range $apiServerCidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 6443
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- .Values.cells.jobEgressExcept | toYaml | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 443
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+{{- end }}

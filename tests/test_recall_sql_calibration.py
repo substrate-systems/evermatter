@@ -21,14 +21,14 @@ def lexical_reference(tmp_path, monkeypatch):
     """Build real managed state; the unavailable encoder cannot hide a load."""
     import synth_vault
 
-    from exomem import due_state, embeddings, readiness
+    from evermatter import due_state, embeddings, readiness
 
     root = tmp_path / "vault"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "leases"))
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
-    for setting in ("EXOMEM_DISABLE_EMBEDDINGS", "EXOMEM_DISABLE_CLIP",
-                    "EXOMEM_DISABLE_RANKING", "EXOMEM_DISABLE_MEDIA_EXTRACTION"):
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "leases"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
+    for setting in ("EVERMATTER_DISABLE_EMBEDDINGS", "EVERMATTER_DISABLE_CLIP",
+                    "EVERMATTER_DISABLE_RANKING", "EVERMATTER_DISABLE_MEDIA_EXTRACTION"):
         monkeypatch.setenv(setting, "1")
 
     def unavailable_encoder():
@@ -54,7 +54,7 @@ def lexical_reference(tmp_path, monkeypatch):
 
 
 def test_keyword_row_includes_real_page_resolution_and_hit_construction(lexical_reference):
-    from exomem import command_surface, commands
+    from evermatter import command_surface, commands
 
     root, query = lexical_reference
     command = command_surface.resolve_command("ask_memory", commands.PRODUCT_COMMANDS)
@@ -78,8 +78,8 @@ def test_keyword_row_includes_real_page_resolution_and_hit_construction(lexical_
 
 
 def test_retained_catalogue_handle_is_neither_fresh_nor_closed(lexical_reference, monkeypatch):
-    from exomem import lexstore
-    from exomem.governance import principal
+    from evermatter import lexstore
+    from evermatter.governance import principal
 
     root, _query = lexical_reference
     store = lexstore.get_store(root)

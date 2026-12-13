@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import context_pack, epistemic_graph, find_candidates, freshness
-from exomem import find as find_module
-from exomem import vault as vault_module
+from evermatter import context_pack, epistemic_graph, find_candidates, freshness
+from evermatter import find as find_module
+from evermatter import vault as vault_module
 
 
 def _write(root: Path, rel: str, text: str) -> Path:
@@ -108,7 +108,7 @@ def test_suppressed_refresh_purges_existing_graph_rows_when_disabled(
     finally:
         conn.close()
 
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     index.refresh_paths([raw])
 
     conn = index._connect()

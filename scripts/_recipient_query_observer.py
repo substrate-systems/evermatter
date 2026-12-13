@@ -43,6 +43,7 @@ def observe_query_timeouts(log_path: Path):
                     setattr(owner, name, original)
 
     try:
+        # Release boundary: the observed service runs under the installed interpreter, which the compatible rollback makes an earlier release; the D5 removal review flips it.
         from exomem.collection_store import (
             connection,
             derived_rows,
@@ -263,7 +264,7 @@ def observe_query_timeouts(log_path: Path):
                         frame["failure_phase_stack"] = [mark[0] for mark in frame["stack"]]
                         caller = sys._getframe(1)
                         module = caller.f_globals.get("__name__", "")
-                        if module.startswith("exomem.query_engine."):
+                        if module.startswith(("evermatter.query_engine.", "exomem.query_engine.")):  # either release's prefix
                             frame["failure_check_caller"] = {
                                 "module": module, "function": caller.f_code.co_name,
                                 "line": caller.f_lineno,
@@ -272,7 +273,8 @@ def observe_query_timeouts(log_path: Path):
                         if parent is not None:
                             module = parent.f_globals.get("__name__", "")
                             # Native storage checks the same deadline; retain its technical frame too.
-                            if module.startswith(("exomem.query_engine.", "exomem.collection_store.")):
+                            if module.startswith(("evermatter.query_engine.", "evermatter.collection_store.",
+                                                  "exomem.query_engine.", "exomem.collection_store.")):
                                 frame["failure_check_parent"] = {
                                     "module": module, "function": parent.f_code.co_name,
                                     "line": parent.f_lineno,
@@ -350,7 +352,8 @@ def observe_query_timeouts(log_path: Path):
                         while trace is not None and len(frames) < 8:
                             module = trace.tb_frame.f_globals.get("__name__", "")
                             # Fixed query, storage and crypto namespaces expose no paths or local values.
-                            if module.startswith(("exomem.query_engine.", "exomem.collection_store.", "cryptography.fernet")):
+                            if module.startswith(("evermatter.query_engine.", "evermatter.collection_store.", "cryptography.fernet",
+                                                  "exomem.query_engine.", "exomem.collection_store.")):
                                 frames.append({"module": module, "function": trace.tb_frame.f_code.co_name,
                                                "line": trace.tb_lineno})
                             trace = trace.tb_next

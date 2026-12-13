@@ -16,7 +16,7 @@ import pytest
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_private_vocabulary_instances import private_instances as private_instances
 
-from exomem import (
+from evermatter import (
     embedding_index,
     embeddings,
     readiness,
@@ -25,7 +25,7 @@ from exomem import (
     semantic_units,
     sidecar_store,
 )
-from exomem import find as find_module
+from evermatter import find as find_module
 
 PARENTS = 30
 UNITS_PER_PARENT = 9
@@ -163,8 +163,8 @@ def test_unit_vector_search_returns_what_the_full_scan_returned(
         )
     conn.close()
     if profile == "service-v1":
-        monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-        monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+        monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
         monkeypatch.setattr(embedding_index.EmbeddingIndex, "DISK_BLOCK_ROWS", 7)
     query = np.zeros(dim, dtype=np.float32)
     query[:9] = [1, -1, 1, 0, 1, -1, 0, 1, 1]
@@ -356,7 +356,7 @@ def test_selected_winners_and_profiles_ignore_hidden_and_suppressed_transport_ro
     profile: str,
 ) -> None:
     """A warm k=1 query must fill its slot after suppression, across block ties."""
-    from exomem.governance import principal
+    from evermatter.governance import principal
 
     monkeypatch.setattr(embedding_index.cloud_cell, "resource_policy", lambda: profile)
     monkeypatch.setattr(embedding_index.EmbeddingIndex, "DISK_BLOCK_ROWS", 3)
@@ -399,7 +399,7 @@ def test_selected_winners_and_profiles_ignore_hidden_and_suppressed_transport_ro
             states.append(state)
     allowed = {state.path for state in states}
     expected = min(f"{states[n].parent_ref}#winner" for n in (2, 3))
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: index)
     monkeypatch.setattr(readiness, "should_defer", lambda _name: False)
     interpretations: dict[str, int] = {}

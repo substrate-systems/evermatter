@@ -7,7 +7,7 @@ supervisor while replacing its private worker. It is opt-in for a Linux or WSL
 `systemd --user` release service. macOS, Windows, direct HTTP and stdio installs
 keep their existing behavior.
 
-Install a release that includes `exomem.service_manager`, then enable the mode:
+Install a release that includes `evermatter.service_manager`, then enable the mode:
 
 ```sh
 bash scripts/install-service.sh --release --seamless --profile standard
@@ -54,8 +54,8 @@ records the declared revision, artifact digest, original filename, and verified
 installed interpreter/package identity in `provenance.json` beside it.
 
 ```sh
-<operator-python> -m exomem.service_upgrade --runtime-dir <runtime-dir> \
-  --wheel /absolute/path/to/exomem-0.80.0-py3-none-any.whl \
+<operator-python> -m evermatter.service_upgrade --runtime-dir <runtime-dir> \
+  --wheel /absolute/path/to/evermatter-0.80.0-py3-none-any.whl \
   --source-revision <40-hex-commit> --profile standard
 ```
 
@@ -77,7 +77,7 @@ Once the target is confirmed active, the operator also re-runs `install-hook`,
 from the newly promoted release, for every local Claude Code profile that
 already wires the retrieve nudge hook: the default `~/.claude` plus any
 sibling `~/.claude-*` profile whose `settings.json` (resolved through a
-symlink, if it is one) names `exomem-retrieve-nudge.sh`. A profile that never
+symlink, if it is one) names `evermatter-retrieve-nudge.sh`. A profile that never
 wired the hook is left untouched. This never fails or rolls back the upgrade
 itself -- a per-profile error, such as the installer's own refusal of a
 group-writable config, is reported under `hook_refresh` in the upgrade result
@@ -88,8 +88,8 @@ For status or recovery, read the runtime directory from the rendered unit's
 `--runtime-dir` argument and use the launcher's interpreter:
 
 ```sh
-<launcher-python> -m exomem.service_upgrade --runtime-dir <runtime-dir> --status
-<launcher-python> -m exomem.service_upgrade --runtime-dir <runtime-dir> --resume
+<launcher-python> -m evermatter.service_upgrade --runtime-dir <runtime-dir> --status
+<launcher-python> -m evermatter.service_upgrade --runtime-dir <runtime-dir> --resume
 ```
 
 The private control socket is owner-only. A failed transition after the old
@@ -131,12 +131,12 @@ cgroup are gone before touching the launcher venv or installed configuration:
 ```sh
 set -euo pipefail
 . scripts/_service-common.sh
-unit="$(exomem_unit_file)"
-exomem_service_is_managed "$unit"
-service_id="$(exomem_service_id "$unit")"
-launcher="$(exomem_service_python "$unit")"
-runtime_dir="$(exomem_managed_runtime_dir "$unit" "$launcher")"
-status_json="$("$launcher" -m exomem.service_upgrade --runtime-dir "$runtime_dir" --status)"
+unit="$(evermatter_unit_file)"
+evermatter_service_is_managed "$unit"
+service_id="$(evermatter_service_id "$unit")"
+launcher="$(evermatter_service_python "$unit")"
+runtime_dir="$(evermatter_managed_runtime_dir "$unit" "$launcher")"
+status_json="$("$launcher" -m evermatter.service_upgrade --runtime-dir "$runtime_dir" --status)"
 printf '%s\n' "$status_json" | "$launcher" -c '
 import json
 import sys
@@ -148,13 +148,13 @@ if status.get("phase") != "ready" or status.get("pending") is not None or not is
 if active.get("python") == sys.argv[1]:
     raise SystemExit("stage the current worker release with scripts/upgrade.sh before launcher maintenance")
 ' "$launcher"
-port="$(exomem_service_port "$unit")"
-main_pid="$(exomem_service_worker_pid "$service_id")"
-listeners="$(exomem_listener_pids "$port")"
+port="$(evermatter_service_port "$unit")"
+main_pid="$(evermatter_service_worker_pid "$service_id")"
+listeners="$(evermatter_listener_pids "$port")"
 [[ "$main_pid" =~ ^[1-9][0-9]*$ && "$listeners" == "$main_pid" ]]
 group="$(systemctl --user show "$service_id" --property ControlGroup --value)"
 systemctl --user stop "$service_id"
-exomem_assert_service_stopped "$main_pid" "$port" "$service_id"
+evermatter_assert_service_stopped "$main_pid" "$port" "$service_id"
 "$launcher" - "$group" <<'PY'
 import sys
 from pathlib import Path
@@ -168,7 +168,7 @@ if root.exists():
         if members.read_text().strip():
             raise SystemExit("service cgroup still has processes; maintenance refused")
 PY
-env_file="$(exomem_service_binding_path "$unit" "$launcher")"
+env_file="$(evermatter_service_binding_path "$unit" "$launcher")"
 cp -p "$env_file" "$env_file.before-maintenance"
 cp -p "$unit" "$unit.before-maintenance"
 ```
@@ -176,22 +176,23 @@ cp -p "$unit" "$unit.before-maintenance"
 Keep the unit stopped if any proof fails. The backups preserve `service.env`'s
 owner-only permissions. Replace a reviewed `service.env` only now, using
 `install -m 600 PATH_TO_REVIEWED_ENV "$env_file"`; use
-`systemctl --user edit --full exomem.service` for
-unit changes. A changed vault or state root takes effect at this start. The
+`systemctl --user edit --full evermatter.service` (`exomem.service` on an install
+that has not moved) for unit changes. A changed vault or state root takes effect at this start. The
 supervisor proves the placement that the unit's environment gives, starts the
 worker on it and records it, and the journal notes the change. While a stop
 intent or a launcher refresh receipt is open, the supervisor keeps the recorded
 placement instead, and the journal reports that the replacement uses a
 different vault or state directory. Finish that refresh with its resume command
 first. For a supervisor package update, install into the stopped
-launcher interpreter with `./.uvbin/uv pip install --refresh-package exomem --python "$launcher" "exomem==VERSION"`; worker releases continue to use
+launcher interpreter with `./.uvbin/uv pip install --refresh-package evermatter --python "$launcher" "evermatter==VERSION"`; worker releases continue to use
 `scripts/upgrade.sh`. A launcher from a release before stop reservation refuses
 the active record that a newer supervisor wrote, because the record carries
 `stop_reservation_protocol` and `worker_placement`. Downgrade the launcher only
 to a release with stop reservation. To go below it, remove those two keys from
 `"$runtime_dir/active.json"` while the unit is stopped, then start the unit. Validate the edited unit with
 `systemd-analyze verify "$unit"`, then run `systemctl --user daemon-reload`
-and `systemctl --user start exomem.service`. Check managed `--status`,
+and `systemctl --user start evermatter.service` (or `exomem.service` on an install
+that has not moved). Check managed `--status`,
 `/health/ready`, and that unauthenticated `/mcp` still returns 401 before
 accepting the maintenance. Changing OAuth issuer or signing keys requires
 clients to authorize again. If startup fails, leave the unit stopped and
@@ -235,10 +236,18 @@ are for managed units only. The launcher receives the release that serves now, w
 extras of `--profile`.
 
 Either option starts the run as a transient user unit named
-`exomem-unattended-upgrade-<service id>.service`, so a closed terminal does not end it
-between the stop and the start. The script runs `systemctl --user reset-failed` on that unit
+`<name>-unattended-upgrade-<service id>.service`, so a closed terminal does not end it
+between the stop and the start. `<name>` is `evermatter` for a new install or one moved to the
+new names, and `exomem` for an install that keeps the old names. The script runs `systemctl --user reset-failed` on that unit
 before each run, and starts it without `--collect`. A run that stops leaves its unit failed
-until the next run resets it. A second run is refused while the first is active.
+until the next run resets it. A second run is refused while the first is active, also when
+the first started under the names from before a move.
+
+A managed upgrade holds the default unit's installer lock until it exits, so the move to the
+new names refuses while an upgrade runs. An unattended upgrade hands the lock to its transient
+run, which holds it until the run exits. The move also refuses while an unattended run from
+an earlier release is active. After a move, the move resets a failed run unit under the old
+names; that run's journal and report keep its outcome.
 
 ### Triggers
 
@@ -283,8 +292,8 @@ exits 1.
    deletes. The venv needs disk for the launcher's packages. A failure here means the
    rollback would not work, so the run does not stop the unit.
 8. A new vault backup completes with no findings. The script uses the active worker's
-   interpreter and reads `EXOMEM_VAULT_PATH` and `EXOMEM_STATE_ROOT` from `service.env`.
-   It also reads `EXOMEM_VAULT_BACKUP_CONFIG` there and falls back to the invoking
+   interpreter and reads `EVERMATTER_VAULT_PATH` and `EVERMATTER_STATE_ROOT` from `service.env`.
+   It also reads `EVERMATTER_VAULT_BACKUP_CONFIG` there and falls back to the invoking
    environment when the service setting is empty. The usual setting aliases apply.
 9. The quiet check: consecutive status reads over a bounded window show no active and no
    queued request. A request in flight keeps the window busy and the run stops.
@@ -312,7 +321,7 @@ the worker serving and reports the hold.
 
 A serving release that predates `matrix_warm` cannot report that state. The script waits for
 the lexical repair, then for a settle window, and records the warm state as `unknown`.
-The window, `EXOMEM_UNATTENDED_SETTLE`, has a floor value that no measurement set. Size it
+The window, `EVERMATTER_UNATTENDED_SETTLE`, has a floor value that no measurement set. Size it
 from a rehearsal on a large vault before you rely on it.
 
 When the launcher install fails, the script reinstalls the frozen set with `uv pip install
@@ -357,8 +366,8 @@ Nothing pushes an alert. The run leaves these local surfaces, and an operator or
 job must read them.
 
 - The transient unit stays failed. `systemctl --user status
-  exomem-unattended-upgrade-<service id>.service` shows it, and its journal holds the run's
-  output.
+  <name>-unattended-upgrade-<service id>.service` shows it, and its journal holds the run's
+  output. The report's `run_unit` names it.
 - The report, `unattended-install.json` in the managed runtime directory, is an owner-only
   file (0600) in an owner-only directory. It names the outcome (`running`, `completed` or
   `failed`), the step that the run reached or failed at, the state of the unit (`unchanged`,
@@ -378,14 +387,14 @@ The waits below are for rehearsal and tests. The defaults are safe for a host.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `EXOMEM_UNATTENDED_QUIET_READS` | 5 | Consecutive quiet status reads that the quiet check needs. |
-| `EXOMEM_UNATTENDED_QUIET_INTERVAL` | 2 | Seconds between those reads. |
-| `EXOMEM_UNATTENDED_QUIET_WINDOW` | 60 | Seconds the quiet check waits, in whole intervals. |
-| `EXOMEM_UNATTENDED_TERM_WAIT` | 30 | Seconds to wait for the main process after SIGTERM. |
-| `EXOMEM_UNATTENDED_SETTLE` | 120 | Seconds to settle when the release has no `matrix_warm` field. |
-| `EXOMEM_UNATTENDED_POLL` | 2 | Seconds between readiness reads while waiting. |
+| `EVERMATTER_UNATTENDED_QUIET_READS` | 5 | Consecutive quiet status reads that the quiet check needs. |
+| `EVERMATTER_UNATTENDED_QUIET_INTERVAL` | 2 | Seconds between those reads. |
+| `EVERMATTER_UNATTENDED_QUIET_WINDOW` | 60 | Seconds the quiet check waits, in whole intervals. |
+| `EVERMATTER_UNATTENDED_TERM_WAIT` | 30 | Seconds to wait for the main process after SIGTERM. |
+| `EVERMATTER_UNATTENDED_SETTLE` | 120 | Seconds to settle when the release has no `matrix_warm` field. |
+| `EVERMATTER_UNATTENDED_POLL` | 2 | Seconds between readiness reads while waiting. |
 
-The warm and verify waits use the unit's `EXOMEM_COLD_START_SECONDS`.
+The warm and verify waits use the unit's `EVERMATTER_COLD_START_SECONDS`.
 
 ## Rehearse a release on a copy
 
@@ -474,7 +483,7 @@ runtime directory have a 104-byte limit.
 11. Unless `/tmp/xr/home/local-token` exists from this `rehearsal.env`, issue a local session with the issue command below.
 12. Start the transient unit with the `systemd-run` command below.
 13. Wait until `curl http://127.0.0.1:PORT/health/ready` answers 200 and the latest repair event is `lexical_repair_finished`.
-14. Run `/tmp/xr/launcher/bin/python -m exomem.service_upgrade --runtime-dir /tmp/xr/managed --status` and confirm `phase: ready` with no pending transition.
+14. Run `/tmp/xr/launcher/bin/python -m evermatter.service_upgrade --runtime-dir /tmp/xr/managed --status` and confirm `phase: ready` with no pending transition.
 15. In a second terminal, run `rm -f /tmp/xr/stop-probes`, then start the probe loop below.
 16. Note the log-selection time, then switch with the `service_upgrade` command below.
 17. Read `last_transition.handoff` in the printed result; expect the completed handoff record.
@@ -485,7 +494,7 @@ runtime directory have a 104-byte limit.
 22. Stop the unit: `systemctl --user stop exomem-rehearsal.service`.
 23. To rehearse the next release from this one, keep `/tmp/xr`. Otherwise remove it: `rm -rf /tmp/xr`.
 
-Read the live launcher's version for step 2 with `<launcher-python> -m exomem --version`,
+Read the live launcher's version for step 2 with `<launcher-python> -m evermatter --version`,
 and the serving version for step 3 from `active.version` in the private status.
 The copy's launcher runs the supervisor, so a launcher at the serving version
 would hide a supervisor change that the live launcher does not have.
@@ -494,7 +503,7 @@ Use the pre-switch time only to select handoff logs. The fixed 45-minute
 observation window starts after the completed handoff and target readiness.
 
 ```sh
-/tmp/xr/worker/bin/python -c 'from pathlib import Path; from exomem.state_paths import vault_state_key; print(vault_state_key(Path("/tmp/xr/vault")))'
+/tmp/xr/worker/bin/python -c 'from pathlib import Path; from evermatter.state_paths import vault_state_key; print(vault_state_key(Path("/tmp/xr/vault")))'
 ```
 
 The service writes its state while you copy it. The state copy command copies
@@ -579,7 +588,7 @@ The issue command runs in a subshell from the empty working directory, so a
 `.env` file elsewhere cannot override the copy's signing key or storage:
 
 ```sh
-( cd /tmp/xr/cwd && set -a && . /tmp/xr/rehearsal.env && /tmp/xr/worker/bin/exomem auth issue-local --client rehearsal --output /tmp/xr/home/local-token )
+( cd /tmp/xr/cwd && set -a && . /tmp/xr/rehearsal.env && /tmp/xr/worker/bin/evermatter auth issue-local --client rehearsal --output /tmp/xr/home/local-token )
 ```
 
 The probe loop sends one MCP read and one MCP write, then waits 30 seconds.
@@ -623,11 +632,11 @@ show-environment` first, and add `-p UnsetEnvironment=NAME` to the unit for each
 variable there that reaches a live or external system.
 
 ```sh
-systemd-run --user --collect --unit=exomem-rehearsal.service -p Type=simple -p MemoryMax=MEMORY_LIMIT -p KillMode=control-group -p SendSIGKILL=yes -p TimeoutStopSec=30 -p EnvironmentFile=/tmp/xr/rehearsal.env -p WorkingDirectory=/tmp/xr/cwd /tmp/xr/launcher/bin/python -m exomem.service_manager serve --runtime-dir /tmp/xr/managed --worker-python /tmp/xr/worker/bin/python --host 127.0.0.1 --port PORT --unit-name exomem-rehearsal.service
+systemd-run --user --collect --unit=exomem-rehearsal.service -p Type=simple -p MemoryMax=MEMORY_LIMIT -p KillMode=control-group -p SendSIGKILL=yes -p TimeoutStopSec=30 -p EnvironmentFile=/tmp/xr/rehearsal.env -p WorkingDirectory=/tmp/xr/cwd /tmp/xr/launcher/bin/python -m evermatter.service_manager serve --runtime-dir /tmp/xr/managed --worker-python /tmp/xr/worker/bin/python --host 127.0.0.1 --port PORT --unit-name exomem-rehearsal.service
 ```
 
 ```sh
-HOME=/tmp/xr/home UV_CACHE_DIR=LIVE_UV_CACHE EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH=1 /tmp/xr/launcher/bin/python -m exomem.service_upgrade --runtime-dir /tmp/xr/managed --package-version VERSION --profile standard
+HOME=/tmp/xr/home UV_CACHE_DIR=LIVE_UV_CACHE EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH=1 /tmp/xr/launcher/bin/python -m evermatter.service_upgrade --runtime-dir /tmp/xr/managed --package-version VERSION --profile standard
 ```
 
 `UV_CACHE_DIR` keeps staging on the existing package cache instead of the empty
@@ -688,7 +697,7 @@ directories it could not remove; the next upgrade tries them again. `skipped`
 names why retention stopped early, for example `interrupted` or an unreadable
 record.
 
-`scripts/upgrade.sh` runs the `exomem.service_upgrade` module installed in the
+`scripts/upgrade.sh` runs the `evermatter.service_upgrade` module installed in the
 launcher venv. Retention therefore reaches a host only after an offline
 launcher upgrade, described above. Until then, the summary line reads
 `Release retention: this operator predates release retention`. To remove unused
@@ -698,8 +707,9 @@ the CLI sync and the managed-install manifest helpers:
 
 1. Install this release in an interpreter outside the service, such as a tested checkout's venv.
 2. Read the runtime directory from the rendered unit's `--runtime-dir` argument.
-3. Read the profile from `service_profile` in `~/.config/exomem/managed-install.json`.
-4. From the checkout root, run `<operator-python> -m exomem.service_upgrade --runtime-dir <runtime-dir> --profile <profile>`.
+3. Read the profile from `service_profile` in `~/.config/evermatter/managed-install.json`
+   (`~/.config/exomem/managed-install.json` on an install that has not moved).
+4. From the checkout root, run `<operator-python> -m evermatter.service_upgrade --runtime-dir <runtime-dir> --profile <profile>`.
 5. Read the printed JSON result: it contains a `release_retention` report.
 
 ## The standby sequence
@@ -764,11 +774,19 @@ waited out.
       "semantic_corpus": "waiting"
     },
     "cutover_ready": false,
+    "applicable": true,
     "standby": true,
     "carried_from_standby": []
   }
 }
 ```
+
+`applicable` is true on a standby and on a worker promoted from one. A process that
+is neither, such as a Cloud cell, a one-worker service or a cold-started worker,
+never hands over to a replacement. It reports `"applicable": false`, an empty
+`components` object and `cutover_ready` false. That says only that the process has
+no cutover. Its own warm-up still shows in the readiness `reasons` and `retrieval`
+fields.
 
 Adoption is what makes the promoted worker's first governed write incremental:
 it proves the inherited sidecar against disk and makes that checkpoint this
@@ -1158,7 +1176,8 @@ fence. The supervisor reads it from one file, and only when it starts the
 migrator. It gives the credential to the migrator's environment alone, never
 to the serving worker or the standby, and never on a command line.
 
-1. Find the directory that holds the unit's `service.env`, usually `~/.config/exomem`.
+1. Find the directory that holds the unit's `service.env`, usually
+   `~/.config/evermatter` (`~/.config/exomem` on an install that has not moved).
 2. Create the file `operator.env` in that directory.
 3. Write one line in it: `EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN=<operator token>`.
 4. Run `chmod 600 operator.env`.
@@ -1217,13 +1236,14 @@ changes during every handoff, or whose collections take longer than the
 budget, migrates offline instead:
 
 1. Stop the Evermatter service.
-2. Run `(set -a; . ~/.config/exomem/operator.env; evermatter collections migrate --vault <vault> --apply)`.
+2. Run `(set -a; . ~/.config/evermatter/operator.env; evermatter collections migrate --vault <vault> --apply)`.
 3. Start the Evermatter service.
 
 Step 2 reads the operator credential from the protected file in a subshell, so
 the credential never enters your shell history or your login shell. Use the
-directory that holds your `operator.env` if it is not `~/.config/exomem`. The apply reports
-`marker_admitted` when the migration is finished. For a blocked collection,
+directory that holds your `operator.env` if it is not the install default
+(`~/.config/evermatter`, or `~/.config/exomem` on an install that has not moved).
+The apply reports `marker_admitted` when the migration is finished. For a blocked collection,
 fix its files as the report says, then repeat the steps.
 
 #### A pending migration
@@ -1369,7 +1389,7 @@ replacement's whole warm.
 
 ## Independent read-only recall monitoring
 
-The installed `exomem.recall_canary` module runs public MCP cases without a source checkout.
+The installed `evermatter.recall_canary` module runs public MCP cases without a source checkout.
 Its `--check availability` mode checks one response per case by default.
 Each configured tool needs a successful positive case with its declared references and material.
 An expected abstention checks only its declared negative case.
@@ -1392,7 +1412,7 @@ It requires its sample count, warm proof, known contention and verified deployme
 The observer package identity describes the caller, while the deployment identity comes from the operator.
 Neither identity proves the other.
 
-The `exomem.canary_systemd` adapter installs only `exomem-recall-canary.service` and `exomem-recall-canary.timer`.
+The `evermatter.canary_systemd` adapter installs only `exomem-recall-canary.service` and `exomem-recall-canary.timer`.
 The oneshot has a finite timeout, and systemd prevents concurrent executions of that service.
 It has no runtime dependency, restart policy or repair action.
 The observer never shares the worker's interpreter.
@@ -1401,7 +1421,7 @@ After an upgrade installs a release and the service passes its health check, `sc
 A host with no installed observer skips this step.
 The host has one observer, and it watches the default service.
 An upgrade of another unit, named with `--unit-file`, leaves the observer alone.
-The step runs the new release's `exomem.canary_systemd upgrade` command, which does five things:
+The step runs the new release's `evermatter.canary_systemd upgrade` command, which does five things:
 
 1. It builds a new virtual environment named for the release, beside the installed observer's environment.
 2. It installs the released package into that environment without editing it, with the checkout's pinned uv or else the uv on `PATH`.
@@ -1418,6 +1438,9 @@ Any other layout needs the explicit install below.
 
 A failure in this step never fails or rolls back the upgrade.
 The script prints one warning with the command to retry, and the installed observer keeps its previous interpreter.
+The command's result names the refusal under `refusal`: the adapter's own fixed text, the failed program with its exit status, or the error's operating-system reason or class.
+It never carries a path, an argument or program output.
+Doctor's `recall.canary` check shows the same `refusal` when the observer reads as `unconfigured`.
 The command removes the environment it built for the failed move, also a partial one from a failed install, unless the unit runs from it.
 It keeps a directory with that release name that existed before the command ran.
 
@@ -1425,6 +1448,10 @@ While the observer runs another release than the service, `status` reports `not-
 It reports `not-measuring` too when the last report came from an earlier observer than the installed one.
 In that state doctor's `recall.canary` check warns "not measuring the serving release" and names the command that moves the observer.
 A failed report from the observer of the serving release still fails the check.
+The upgrade of another unit, named with `--unit-file`, runs its preflight doctor with `--canary-observes-another-service`.
+With that option, a failed observer gives a warning, not a failure, because the observer watches the default service.
+The upgrade of the default unit never passes the option, and doctor without it fails on a failed observer.
+If a pinned target release has no such option, the preflight runs doctor without it.
 `serving_release` comes from the managed-install manifest; without one, `status` compares no releases.
 
 Retention keeps the environment the unit now uses and the one it used before.

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import attention, commands, memory_refs, review_state
+from evermatter import attention, commands, memory_refs, review_state
 
 IDENTITY = "11111111-1111-4111-8111-111111111111"
 

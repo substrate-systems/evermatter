@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, semantic_writes, server
-from exomem import vault as vault_module
+from evermatter import commands, semantic_writes, server
+from evermatter import vault as vault_module
 
 KB = "Knowledge Base"
 PROFILE = f"{KB}/Notes/Profiles/games.md"
@@ -144,8 +144,8 @@ def _public(mcp, tool: str, **arguments: object) -> dict:
 @pytest.fixture
 def mcp(pages: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(server, "load_dotenv", lambda *_a, **_k: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(pages))
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(pages))
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     return server.build_server(require_auth=False)
 
 
@@ -195,8 +195,8 @@ def test_a_connected_agent_corrects_a_profile_claim_with_the_review_its_preview_
 
 def test_a_connected_agent_creates_a_profile_with_the_review_its_preview_returned(vault: Path, owner_scope: None, monkeypatch) -> None:
     monkeypatch.setattr(server, "load_dotenv", lambda *_a, **_k: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     mcp = server.build_server(require_auth=False)
     page = {
         "title": "Games", "content": CHEAP, "type": "profile", "fields": {"topics": ["games"]},

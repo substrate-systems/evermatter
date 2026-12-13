@@ -63,9 +63,9 @@ def test_reconcile_heals_resolver_after_8dot3_registry_drift(vault: Path) -> Non
     resolve to any file in the vault" writer warning). After the fix, the
     entry survives.
     """
-    from exomem import find as find_module
-    from exomem import freshness
-    from exomem.file_watcher import FileWatcher
+    from evermatter import find as find_module
+    from evermatter import freshness
+    from evermatter.file_watcher import FileWatcher
 
     notes = vault / "Knowledge Base" / "Notes" / "Failures"
     notes.mkdir(parents=True, exist_ok=True)
@@ -128,7 +128,7 @@ def test_on_files_changed_canonicalizes_8dot3_short_form_to_long_form_key(
     short-form event path (as a watchdog `on_modified` callback would report
     it) must key the registry map under the file's long form — not the raw
     short form — so it lines up with the walk side's keys."""
-    from exomem import freshness
+    from evermatter import freshness
 
     notes = vault / "Knowledge Base" / "Notes" / "Failures"
     notes.mkdir(parents=True, exist_ok=True)

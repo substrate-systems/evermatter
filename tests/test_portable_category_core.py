@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import semantic_language_registry as language_registry
+from evermatter import semantic_language_registry as language_registry
 
 # Decision 1: the sixteen immutable core category keys.
 CORE_CATEGORY_KEYS = frozenset(

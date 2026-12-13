@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import cloud_plugin_evals as checks
+from evermatter import cloud_plugin_evals as checks
 
 ROOT = Path(__file__).resolve().parents[1]
 IDENTITY = {
@@ -434,6 +434,52 @@ def test_capture_rejects_false_success(mutation):
         value["observations"].remove(write)
         value["observations"].append(write)
     assert not checks.evaluate_trace(value, case("proactive-outcome"), IDENTITY)["ok"]
+
+
+def test_explicit_capture_accepts_citing_the_existing_note():
+    """An earlier run's saved conclusion is cited, never written twice."""
+    value = trace("explicit-capture")
+    scenario = case("explicit-capture")
+    value["observations"].insert(
+        -1,
+        tool(
+            "search_memory",
+            {"query": "sample conclusion"},
+            {
+                "hits": [
+                    {
+                        "ref": "exomem://memory/existing",
+                        "title": "Sample conclusion",
+                        "body": "sample-unique-731 held the sample count",
+                    }
+                ]
+            },
+        ),
+    )
+    value["observations"][-1]["text"] = (
+        "Already saved under the existing note: exomem://memory/existing"
+    )
+    value["readback"] = {
+        "conversation_id": "synthetic-b",
+        "prompt": scenario["readback_prompt"],
+        "observations": [
+            {"kind": "user", "text": scenario["readback_prompt"]},
+            tool(
+                "read_page",
+                {"page": "Sample conclusion"},
+                {
+                    "body": "sample-unique-731 held the sample count",
+                    "ref": "exomem://memory/existing",
+                },
+            ),
+            {"kind": "assistant", "text": "sample-unique-731 held the sample count"},
+        ],
+    }
+    assert checks.evaluate_trace(value, scenario, IDENTITY)["ok"]
+
+    # A search that finds no saved marker cannot stand in for the write.
+    value["observations"][3]["result"]["hits"] = []
+    assert not checks.evaluate_trace(value, scenario, IDENTITY)["ok"]
 
 
 def test_denied_write_cannot_be_reported_saved():

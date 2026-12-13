@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import dreamer_store, review_state, state_paths
+from evermatter import dreamer_store, review_state, state_paths
 
 NOW = 1_800_000_000.0
 FAMILY = "upkeep_hydration"

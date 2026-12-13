@@ -38,7 +38,7 @@ from test_vault_store_migration import build_indexes, migrate_apply, rollback_ap
 from test_vault_store_projector import NOTES
 from test_vault_store_rederive import settle_to_the_end
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     delete_file,
     file_watcher,
@@ -62,10 +62,10 @@ from exomem import (
     trash_metadata,
     writer_lease,
 )
-from exomem import vault as vault_module
-from exomem.collection_store import connection as collection_connection
-from exomem.governance.principal import library_scope
-from exomem.vault_store import derivation, held, importer, projector, read, rederive, write
+from evermatter import vault as vault_module
+from evermatter.collection_store import connection as collection_connection
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import derivation, held, importer, projector, read, rederive, write
 
 coordinator_url = store_media_suite.coordinator_url
 vault = store_media_suite.vault
@@ -117,8 +117,8 @@ def checkpoint_of(root):
 def side_row(root, rel):
     with closing(media_jobs.MediaJobStore(root)._connect(readonly=True)) as conn:
         conn.row_factory = sqlite3.Row
-        return conn.execute("SELECT counted, flagged, reason FROM media_reference_rows WHERE companion_rel = ?",
-                            (rel,)).fetchone()
+        return conn.execute("SELECT counted, flagged, reason, binary_rel FROM media_reference_rows "
+                            "WHERE companion_rel = ?", (rel,)).fetchone()
 
 
 def lag_of(root):
@@ -176,9 +176,9 @@ def stored_original(stored, store_thread):
 
 def run_media_child(stored, log_dir):
     result = subprocess.run(
-        [sys.executable, "-m", "exomem.media_worker_child", "--vault", str(stored),
+        [sys.executable, "-m", "evermatter.media_worker_child", "--vault", str(stored),
          "--parent-pid", str(os.getpid()), "--idle-seconds", "0.1"],
-        env={**os.environ, "EXOMEM_LOG_DIR": str(log_dir)},
+        env={**os.environ, "EVERMATTER_LOG_DIR": str(log_dir)},
         capture_output=True, text=True, timeout=60, check=False,
     )
     assert result.returncode == 0, result.stderr
@@ -359,7 +359,7 @@ def test_an_upload_past_the_suffix_bound_is_answered_busy_before_its_body_until_
     def blocked_behind_projection(*_args, **_kwargs):
         raise trash_metadata.PlacementChanged(placement)
 
-    with monkeypatch.context() as blocked, caplog.at_level("INFO", logger="exomem.media_bindings"):
+    with monkeypatch.context() as blocked, caplog.at_level("INFO", logger="evermatter.media_bindings"):
         blocked.setattr(media_bindings, "_derive_round", blocked_behind_projection)
         followed = media_bindings.follow(stored)
         busy = media_store.upload_refusal(stored, 10, "clip.mp4", "source", before_body=True)
@@ -1080,6 +1080,51 @@ def test_a_page_nested_too_deep_to_read_is_named_in_the_total_instead_of_stoppin
     assert [path for path, _reason in head.blockers] == [rel]
 
 
+def test_a_bound_page_edited_to_lose_its_binding_keeps_the_total_unknown(stored, selected_store, store_thread):
+    """Catches a page whose edit removed its stored-object reference after the original was stored: the total would
+    count it as a page that never named an original, and an upload would then be admitted on a total that has
+    lost that original's bytes. The total stays unknown, naming the page, until a save restores the binding."""
+    assert media_bindings.recover(stored)
+    path = stored_original(stored, store_thread)
+    assert media_store.offload(stored, path) is not None
+    assert media_bindings.follow_store(stored)
+    companion = originals.sidecar_path(path).relative_to(stored).as_posix()
+    assert media_bindings.head_total(stored).state == media_bindings.COUNTED
+
+    put_page(store_thread, companion, b"---\ntitle: an owner's edit\n---\n")
+    assert media_bindings.follow_store(stored)
+
+    head = media_bindings.head_total(stored)
+    assert head.state == media_bindings.UNKNOWN
+    assert [blocked for blocked, _reason in head.blockers] == [companion]
+
+
+def test_a_rebuild_keeps_the_original_a_page_lost_so_a_later_edit_cannot_forget_it(stored, selected_store, store_thread):
+    """Catches a rebuild that reads a bound page without its earlier binding: a page edited to a broken reference
+    would get an unknown row that names no original, and the next edit that drops the reference would then leave
+    the total counted with that original's bytes gone. The unknown row names the original, so the total stays
+    unknown until a save restores the binding."""
+    assert media_bindings.recover(stored)
+    path = stored_original(stored, store_thread)
+    assert media_store.offload(stored, path) is not None
+    assert media_bindings.follow_store(stored)
+    companion = originals.sidecar_path(path).relative_to(stored).as_posix()
+    assert media_bindings.head_total(stored).state == media_bindings.COUNTED
+    bound = originals.sidecar_path(path).with_suffix("").relative_to(stored).as_posix()
+
+    put_page(store_thread, companion, b"---\nstored_object:\n  schema: 1\n---\n")
+    assert media_bindings.rebuild(stored)
+    row = side_row(stored, companion)
+    assert (row["counted"], row["flagged"], row["binary_rel"]) == (0, 1, bound), row["reason"]
+
+    put_page(store_thread, companion, b"---\ntitle: an owner's edit\n---\n")
+    assert media_bindings.follow_store(stored)
+
+    head = media_bindings.head_total(stored)
+    assert head.state == media_bindings.UNKNOWN
+    assert [blocked for blocked, _reason in head.blockers] == [companion]
+
+
 def stuck_reading(monkeypatch, page):
     """Make every read of ``page`` by the projection fail, as a page whose stored bytes cannot be read does."""
     classify = media_bindings.classify
@@ -1488,7 +1533,7 @@ def test_a_rebuild_names_its_store_snapshot_and_releases_it_before_staging(
         stored, selected_store, store_thread, monkeypatch):
     """Catches a rebuild whose store snapshot the WAL bound cannot name, or that holds it through staging and
     publication, which keeps every store commit made meanwhile in the WAL."""
-    from exomem.collection_store import connection as store_connection
+    from evermatter.collection_store import connection as store_connection
 
     allow(selected_store, stored, 100)
     bind(store_thread, range(2), size=10)
@@ -1743,7 +1788,7 @@ def test_a_rebuild_keeps_its_projection_while_another_ledger_writer_has_the_slot
 
 
 def test_a_busy_ledger_leaves_follow_behind_without_losing_its_checkpoint(stored, selected_store, store_thread):
-    from exomem.writer_lease import read_commit_generation
+    from evermatter.writer_lease import read_commit_generation
 
     assert media_bindings.rebuild(stored)
     previous = checkpoint_of(stored)
@@ -1861,6 +1906,61 @@ def test_a_page_the_projection_cannot_count_gets_an_unknown_row_flagged_only_for
     row = side_row(stored, rel)
     assert followed.state == media_bindings.HEAD and checkpoint_of(stored).complete
     assert (row["counted"], row["flagged"]) == (0, int(flagged)), row["reason"]
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param(lambda rel: _bound("", rel), id="incomplete identity"),
+    pytest.param(lambda rel: (f"---\nevidence_file: ../outside.bin\nbinary_sha256: {'a' * 64}\n"
+                              "binary_size: 3\n---\n").encode(), id="unsafe path"),
+])
+def test_a_page_without_a_stored_copy_reference_keeps_the_owner_total_known_and_still_stops_eviction(
+        stored, selected_store, store_thread, body):
+    """Catches one companion page with no stored copy, which the allowance counts as zero bytes, making every
+    offload refuse `MEDIA_ALLOWANCE_UNKNOWN`; and a fix that also lifts the page's eviction flag."""
+    assert media_bindings.recover(stored)
+    bind(store_thread, [1], size=30)
+    rel = f"{NOTES}/classified.bin.md"
+    put_page(store_thread, rel, body(rel))
+
+    media_bindings.follow_until(stored)
+
+    total = media_bindings.head_total(stored)
+    assert (total.state, total.used_bytes) == (media_bindings.COUNTED, 30), total.blockers
+    with closing(media_jobs.MediaJobStore(stored)._connect(readonly=True)) as ledger:
+        assert [path for path, _reason in media_bindings.flagged_pages(ledger)] == [rel]
+
+
+def test_the_doctor_names_the_companion_notes_that_block_eviction_by_path(stored, selected_store, store_thread):
+    """Catches an owner who learns only that eviction stopped, with no note to repair."""
+    from evermatter import doctor
+
+    assert media_bindings.recover(stored)
+    rel = f"{NOTES}/classified.bin.md"
+    put_page(store_thread, rel, _bound("", rel))
+    media_bindings.follow_until(stored)
+
+    check = doctor._check_media_blocking_companions(stored)
+
+    assert check.status == "warn" and rel in check.message
+    assert [page["path"] for page in check.details["pages"]] == [rel]
+
+
+@pytest.mark.parametrize(("flagged", "says", "more"), [(5, "5 companion note(s) stop", False),
+                                                       (7, "At least 5 companion note(s) stop", True)])
+def test_the_doctor_does_not_report_the_notes_it_names_as_the_total(stored, flagged, says, more):
+    """Catches a doctor that prints the five notes it names as the count of every note that blocks eviction."""
+    from evermatter import doctor
+
+    with closing(media_jobs.MediaJobStore(stored)._connect()) as conn, conn:
+        media_bindings._create_projection_tables(conn)
+        conn.executemany(
+            "INSERT INTO media_reference_rows (companion_rel, counted, flagged, displaced, owned, reason) "
+            "VALUES (?, 0, 1, 0, 0, 'unreadable')", [(f"{NOTES}/note-{number}.bin.md",) for number in range(flagged)])
+
+    check = doctor._check_media_blocking_companions(stored)
+
+    assert check.status == "warn" and says in check.message
+    assert len(check.details["pages"]) == 5 and check.details["more"] is more
 
 
 def test_a_trash_page_without_a_placement_marks_the_reference_unknown(stored, selected_store, store_thread):
@@ -2298,7 +2398,7 @@ def test_window_status_and_the_storage_record_use_the_current_projection(stored,
     from test_media_store import _window_policy, _window_status
 
     _window_policy(selected_store, monkeypatch)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     assert media_bindings.recover(stored)
     bind(store_thread, range(1), size=30)
     assert media_bindings.follow_store(stored)

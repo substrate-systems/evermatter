@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import derived_drain, model_reaper, process_memory, readiness
+from evermatter import derived_drain, model_reaper, process_memory, readiness
 
 
 @pytest.fixture(autouse=True)
@@ -103,8 +103,8 @@ def test_the_reaper_and_the_drain_share_one_allowance(
 
 def test_service_releases_freed_heap_between_adjacent_disk_heavy_turns(monkeypatch):
     """The legacy minute-long throttle lets freed heap overlap later file reads."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     calls = []
     monkeypatch.setattr(process_memory, "_MALLOC_TRIM", lambda pad: calls.append(pad) or 1)
     assert process_memory.trim_allocator(clock=lambda: 100.0)
@@ -215,7 +215,7 @@ def test_a_drain_pass_that_completes_nothing_does_not_trim(
 
 
 def test_sensor_worker_children_inherit_the_arena_bound() -> None:
-    from exomem import sensor_worker
+    from evermatter import sensor_worker
 
     env = sensor_worker.child_env({"MALLOC_ARENA_MAX": "2", "PATH": "/usr/bin"})
     assert env["MALLOC_ARENA_MAX"] == "2"

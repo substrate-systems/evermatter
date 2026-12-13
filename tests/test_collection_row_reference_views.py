@@ -16,11 +16,11 @@ from test_collection_row_references import (
 from test_collection_store_importer import preview_store
 from test_collection_store_writer import store as store  # noqa: F401
 
-from exomem import record_governance
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.record_memory import record_memory
+from evermatter import record_governance
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.record_memory import record_memory
 
 K1 = "00000000-0000-4000-8000-0000000000c1"
 K2 = "00000000-0000-4000-8000-0000000000c2"

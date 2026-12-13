@@ -1,0 +1,65 @@
+# The semantic categories Evermatter ships. A category says what a unit is for: a decision, a
+# risk, an open question. The set is a starting point, never the permitted set; a vault adds
+# categories, and aliases for a core category, in `_Schema/semantic-language-registry.yaml`.
+# Descriptions are generic. `aliases` are the other spellings, in lower_snake form, that name the
+# category: a unit that carries one has the category, and so does a working-set section or tag.
+# `heading_labels` are further spellings a working-set heading may use for the category,
+# never a claim marker: a section `## Next steps` yields `action`, while `- [next_steps]` stays
+# unregistered. `traits` state what code does
+# with the category, from the closed set in `evermatter.semantic_kinds.KIND_TRAITS`; only
+# `preference` records the person's own view in every vault, so `decision` and `constraint`
+# carry no `position` trait.
+schema_version: 1
+registry: categories
+entries:
+  decision:
+    description: A choice that was made together with its rationale.
+    aliases: [decisions]
+  fact:
+    description: A verified statement taken to be true.
+    aliases: [facts]
+    attributes: {heading_labels: [current_state, status, summary]}
+  finding:
+    description: Something learned from investigation or observation.
+    aliases: [findings]
+  insight:
+    description: A non-obvious realization or interpretation.
+    aliases: [insights]
+  constraint:
+    description: A limit or boundary that must be respected.
+    aliases: [constraints]
+  requirement:
+    description: Something that must be satisfied.
+    aliases: [requirements]
+  assumption:
+    description: Something taken as given without proof.
+    aliases: [assumptions]
+  risk:
+    description: A possible future problem and its potential impact.
+    aliases: [risks]
+  problem:
+    description: A described issue that needs resolution.
+    aliases: [problems]
+  question:
+    description: An open question awaiting an answer.
+    aliases: [questions, open_question, open_questions]
+  action:
+    description: A task or next step to carry out.
+    aliases: [actions]
+    attributes: {heading_labels: [next_steps]}
+  technique:
+    description: A reusable method or approach.
+    aliases: [techniques]
+    attributes: {heading_labels: [method, methods]}
+  preference:
+    description: A stated inclination or choice of style.
+    aliases: [preferences]
+    attributes: {traits: [position]}
+  code:
+    description: A code snippet or code-level detail.
+  design:
+    description: A design description, plan, or approach.
+    aliases: [designs]
+  config:
+    description: A configuration value or setting.
+    aliases: [configs, configuration, configurations]

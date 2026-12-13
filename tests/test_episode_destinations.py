@@ -23,13 +23,13 @@ from typing import get_args
 import pytest
 from granted_writer import grant_writer
 
-from exomem import commands, curation, episode_workflow, memory_refs
-from exomem import episode_model as model
-from exomem import schema as schema_module
-from exomem.episode_store import EpisodeStore
-from exomem.governance import egress
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-from exomem.vault import content_hash
+from evermatter import commands, curation, episode_workflow, memory_refs
+from evermatter import episode_model as model
+from evermatter import schema as schema_module
+from evermatter.episode_store import EpisodeStore
+from evermatter.governance import egress
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.vault import content_hash
 
 KEY = "ep-" + "7d" * 16
 INSIGHTS = "Knowledge Base/Notes/Insights"
@@ -216,7 +216,7 @@ def _withhold_notes_from(vault: Path, audience: str) -> None:
         encoding="utf-8",
     )
     egress.clear_decision_memo()
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     membership.clear_memo()
     policy._CACHE.clear()  # noqa: SLF001
@@ -599,7 +599,7 @@ def _thesis_leaf(pages: list[str], *, key: str = "home", revision: int = 1) -> d
 
 
 def _fresh_session_index(vault: Path) -> None:
-    from exomem import find, lexstore, working_set_index, working_set_runtime
+    from evermatter import find, lexstore, working_set_index, working_set_runtime
 
     find.clear_cache()
     lexstore.ensure_fresh(vault)
@@ -808,7 +808,7 @@ def test_the_capture_guidance_carries_the_precommit_review_and_final_pass() -> N
     """Wired into 3.4: the scaffold and its lifecycle-capable adapter copy."""
     root = Path(__file__).resolve().parents[1]
     for tools in (
-        root / "src/exomem/_scaffold/_Schema/references/tools.md",
+        root / "src/evermatter/_scaffold/_Schema/references/tools.md",
         root / "plugins/claude-code/skills/evermatter/references/tools.md",
     ):
         text = tools.read_text(encoding="utf-8")

@@ -10,20 +10,20 @@ from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path,
 from test_collection_store_writer import store as store
 from test_governance_egress import SCOPE_ID, _external, write_rule, write_scope
 
-from exomem import structured_collections as collections
-from exomem.collection_store.preview import preview_store
-from exomem.governance import authorization_custody, connector_boundary, policy, schema_v4, tool
-from exomem.governance import store as authority_store
-from exomem.governance.principal import ClientBinding, OriginSessionBinding, RequestPrincipal, owner_principal, request_scope
-from exomem.record_memory import record_memory
+from evermatter import structured_collections as collections
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance import authorization_custody, connector_boundary, policy, schema_v4, tool
+from evermatter.governance import store as authority_store
+from evermatter.governance.principal import ClientBinding, OriginSessionBinding, RequestPrincipal, owner_principal, request_scope
+from evermatter.record_memory import record_memory
 
 
 @pytest.mark.parametrize("profile", ["records", "planning"])
 def test_builtin_reads_resolve_ownership_with_a_vault_added_planning_horizon(store, profile):
     """A custom Planning view must not re-enter ownership or field admission during a read."""
-    from exomem.collection_store import connection
-    from exomem.plan_memory import plan_memory
-    from exomem.planning_values import registry_path
+    from evermatter.collection_store import connection
+    from evermatter.plan_memory import plan_memory
+    from evermatter.planning_values import registry_path
 
     create(store)
     overlay = registry_path(store.root)
@@ -53,8 +53,8 @@ def test_quarantined_hold_requires_unrestricted_owner_despite_a_broad_grant(stor
     from test_collection_store_edit_back import passes
     from test_governance_egress import GRANT_ID, SCOPE_ID, _gov_dir
 
-    from exomem.collection_store import capability, governance
-    from exomem.governance import raw_protection
+    from evermatter.collection_store import capability, governance
+    from evermatter.governance import raw_protection
 
     create(store)
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.COLLECTION_VIEWS_V1})
@@ -119,8 +119,8 @@ def test_a_current_log_read_requires_every_row_and_complete_fields(store, protec
     """A raw log cannot release a hidden sibling or evade field release through its frame."""
     from test_collection_store_writer import log_manifest_text
 
-    from exomem import commands
-    from exomem.collection_store import authority
+    from evermatter import commands
+    from evermatter.collection_store import authority
 
     text = log_manifest_text()
     if protection == "field":
@@ -167,8 +167,8 @@ def test_an_observed_summary_correction_keeps_owner_counts_private_when_a_row_is
     from test_collection_store_summary import create as create_summary
     from test_collection_store_summary import pages
 
-    from exomem import commands
-    from exomem.collection_store import capability
+    from evermatter import commands
+    from evermatter.collection_store import capability
 
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {
         capability.COLLECTION_VIEWS_V1, capability.RECORDS_SUMMARY_V1})
@@ -354,7 +354,7 @@ def test_raw_source_cannot_enter_guest_provenance_without_policy(request):
 
 def test_inspection_coverage_omits_withheld_observation_refs(store):
     """Observation coverage cannot disclose a restricted ancillary page."""
-    from exomem import due_state
+    from evermatter import due_state
 
     create(store)
     manifest = store.root / manifest_path()
@@ -407,8 +407,8 @@ def test_inspection_omits_withheld_rows_before_decoding_payloads(store):
 @pytest.mark.parametrize("route", ["facade", "records", "planning", "adapter"])
 def test_nested_query_cannot_reuse_another_principals_release(store, route):
     """A lower principal cannot inherit an owner's in-flight visible rows."""
-    from exomem import planning, record_formats, record_governance
-    from exomem.cli_ops import OpError
+    from evermatter import planning, record_formats, record_governance
+    from evermatter.cli_ops import OpError
 
     profile = "planning" if route == "planning" else "records"
     create(store, profile)
@@ -438,8 +438,8 @@ def test_copied_context_cannot_read_on_another_connection_thread(store):
     from concurrent.futures import ThreadPoolExecutor
     from contextvars import copy_context
 
-    from exomem import record_formats
-    from exomem.collection_store.connection import CollectionStoreError
+    from evermatter import record_formats
+    from evermatter.collection_store.connection import CollectionStoreError
 
     create(store)
     store.append_record(CID, item={"title": "Owner secret"}, item_key=KEY, why="capture")
@@ -499,7 +499,7 @@ def test_query_excludes_hidden_rows_from_counts_and_preserves_continuation(store
 
 
 def test_planning_hierarchy_omits_withheld_ancestor(store):
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     create(store, "planning")
     store.append_record(CID, item={"title": "Parent", "kind": "outcome"},
@@ -739,7 +739,7 @@ def inspection_token(store, who):
 
 def test_real_issue_redeem_consume_without_projected_file(store, monkeypatch):
     """A real L6 grant can release one canonical row without a Markdown view."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     create(store)
     store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
@@ -775,7 +775,7 @@ def test_real_issue_redeem_consume_without_projected_file(store, monkeypatch):
 def test_grant_reviewed_under_one_scheme_redeems_under_the_other(store, monkeypatch, reviewed, redeemed,
                                                                   flip_before_grant):
     """A grant's identity and fingerprint do not follow the emitted scheme, so the flip and its rollback keep it."""
-    from exomem import context_refs, reserved_paths
+    from evermatter import context_refs, reserved_paths
 
     create(store)
     store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
@@ -858,7 +858,7 @@ def test_manifest_class_is_independent_of_row_classes(store):
 
 
 def redeem(store, who, token):
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     with request_scope(who), reserved_paths._owner_authority_scope("govern_memory"):
         return tool.op_govern_memory(store.root, "grant", principal=who, token=token)
@@ -868,8 +868,8 @@ def test_preserved_source_grant_keeps_its_file_hash_basis(store, tmp_path, monke
     """A real file grant admits provenance only while its reviewed bytes survive."""
     import hashlib
 
-    from exomem.governance import egress, membership
-    from exomem.governance.decisions import decide
+    from evermatter.governance import egress, membership
+    from evermatter.governance.decisions import decide
 
     create(store)
     source = "Knowledge Base/Sources/private.md"
@@ -994,7 +994,7 @@ def test_another_session_cannot_redeem_or_consume_the_grant(store, monkeypatch):
 @pytest.mark.parametrize("changed", ["purpose", "verified-session"])
 def test_nested_query_rechecks_the_complete_principal(store, monkeypatch, changed):
     """The same audience cannot borrow a different purpose or verified session's grant."""
-    from exomem import record_governance
+    from evermatter import record_governance
 
     create(store)
     store.append_record(CID, item={"title": "Granted"}, item_key=KEY, why="capture")
@@ -1025,7 +1025,7 @@ def test_ten_thousand_subjects_use_one_real_authority_catalog_read(store, monkey
     """An identity-only catalog cannot issue a grant lookup or decode payloads per row."""
     import uuid
 
-    from exomem.collection_store import tokens
+    from evermatter.collection_store import tokens
 
     create(store)
     encoded = json.dumps({"title": "Row"})
@@ -1172,8 +1172,8 @@ def test_v1_migration_backfills_canonical_metadata_and_restores_manifest_protect
     """A shipped V1 store must acquire metadata from its own immutable manifest and row."""
     import sqlite3
 
-    from exomem import vault
-    from exomem.collection_store import connection, schema, tokens, types
+    from evermatter import vault
+    from evermatter.collection_store import connection, schema, tokens, types
 
     engine = connection._writer_engine(str(tmp_path / "v1.sqlite"))
     core = engine.connect()
@@ -1214,9 +1214,9 @@ def test_v1_migration_backfills_canonical_metadata_and_restores_manifest_protect
 
 def test_manifest_grant_uses_its_own_basis_and_does_not_release_a_row(store, monkeypatch):
     """Manifest and row grants stay separate even when both have the same scope."""
-    from exomem import due_state
-    from exomem.collection_store import governance
-    from exomem.governance import egress
+    from evermatter import due_state
+    from evermatter.collection_store import governance
+    from evermatter.governance import egress
 
     create(store)
     store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
@@ -1258,7 +1258,7 @@ def test_manifest_grant_uses_its_own_basis_and_does_not_release_a_row(store, mon
 
 def test_owner_connector_ceiling_filters_canonical_rows_and_live_summary_cache(store, tmp_path, monkeypatch):
     """Owner normalization cannot expose hidden row counts, values, or cached inspection seals."""
-    from exomem.governance.principal import ClientBinding, OriginSessionBinding
+    from evermatter.governance.principal import ClientBinding, OriginSessionBinding
 
     create(store)
     store.append_record(CID, item={"title": "Allowed"}, item_key=KEY, why="capture")
@@ -1270,7 +1270,7 @@ def test_owner_connector_ceiling_filters_canonical_rows_and_live_summary_cache(s
         "issuer": "urn:fixture:issuer", "client_id": "configured-client", "denied_scope_ids": [scope_id],
     }]}
     config.write_text(json.dumps(document))
-    monkeypatch.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
     who = RequestPrincipal("owner", surface="mcp", issuer_family="mcp-oauth:fixture", remote_owner=True,
         client_binding=ClientBinding("urn:fixture:issuer", "configured-client"),
         origin_session=OriginSessionBinding("fixture-session", "fixture-generation", "fixture-audience"))
@@ -1298,7 +1298,7 @@ def test_hidden_sibling_presence_cannot_change_limited_inspection_guards_or_audi
     scope_id = next(iter(policy.load(store.root).scopes))
     config = tmp_path / "host-boundary.json"
     config.write_text(json.dumps({"version": 1, "default_denied_scope_ids": [scope_id], "clients": []}))
-    monkeypatch.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
     who = owner_principal(surface="rest")
     with preview_store(store.root, store.handle), request_scope(who):
         before = store.inspect_collection(CID)
@@ -1316,8 +1316,8 @@ def test_hidden_row_allocation_cannot_change_limited_collection_observations(tmp
     """Hidden rows before or after admitted rows cannot change snapshots, queries, or inspection."""
     import datetime as dt
 
-    from exomem.collection_store import connection
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
 
     observations = []
     for hidden_position in (None, "before", "after"):
@@ -1337,7 +1337,7 @@ def test_hidden_row_allocation_cannot_change_limited_collection_observations(tmp
             scope_id = next(iter(policy.load(root).scopes))
             config = tmp_path / "host-boundary.json"
             config.write_text(json.dumps({"version": 1, "default_denied_scope_ids": [scope_id], "clients": []}))
-            monkeypatch.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
+            monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
             with preview_store(root, handle), request_scope(owner_principal(surface="rest")):
                 observed_at = dt.datetime.now(dt.UTC)
                 query = record_memory(root, "query", collection=CID)
@@ -1353,7 +1353,7 @@ def test_hidden_row_allocation_cannot_change_limited_collection_observations(tmp
                 for key in ("store_id", "classification_basis"):
                     inspection["field_release_basis"].pop(key)
                 observations.append((query, inspection))
-        monkeypatch.delenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG")
+        monkeypatch.delenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG")
     assert observations[0] == observations[1] == observations[2]
     query, inspection = observations[0]
     assert [row["title"] for row in query["rows"]] == ["Allowed"]
@@ -1398,8 +1398,8 @@ def test_a_collection_floor_reaches_every_row_and_a_row_adds_classes_but_never_r
 
 def test_a_row_keeps_a_reverted_class_through_its_next_write_and_a_write_cannot_add_it(store):
     """A revert that makes the next write to a labelled row fail, or that lets a write add the retired class."""
-    from exomem import sensitivity_classes
-    from exomem.vocabulary import registry
+    from evermatter import sensitivity_classes
+    from evermatter.vocabulary import registry
 
     def overlay(status):
         sensitivity_classes.registry_path(store.root).parent.mkdir(parents=True, exist_ok=True)
@@ -1430,8 +1430,8 @@ def test_a_row_keeps_a_reverted_class_through_its_next_write_and_a_write_cannot_
 def test_a_revision_keeps_a_reverted_floor_class_and_cannot_add_it_back(store):
     """A revert that refuses every revision of a collection whose floor carries the retired class, or that lets a
     revision put it back on the floor."""
-    from exomem import sensitivity_classes
-    from exomem.vocabulary import registry
+    from evermatter import sensitivity_classes
+    from evermatter.vocabulary import registry
 
     def overlay(status):
         sensitivity_classes.registry_path(store.root).parent.mkdir(parents=True, exist_ok=True)

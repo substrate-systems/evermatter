@@ -7,14 +7,17 @@ reaches it.
 
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 
 import pytest
+from test_collection_store_service import Service, _until
 from test_collection_store_service import call as served_call
 from test_collection_store_service import service as service  # noqa: F401 - the fixture, by name
 
-from exomem.collection_store import import_draft, importer
+from evermatter import writer_lease
+from evermatter.collection_store import import_draft, importer, runtime
 
 EXPORT = "id,name,fee\n" + "".join(f"{n},Member {n},{n % 3}\n" for n in range(101, 113))
 
@@ -40,9 +43,30 @@ def test_a_preview_without_a_collection_drafts_the_create_on_a_served_store_vaul
     assert reply["draft"]["operation"] == "create" and reply["draft"]["key"]["field"] == "id"
 
 
+def test_a_preview_sent_while_a_starting_service_opens_its_store_waits_for_the_store(service, monkeypatch):
+    """Defect: a preview sent while a starting service still opened its store answered that no collection store serves
+    this vault, with no retry, though the same call ran once the store had opened."""
+    root = service.root
+    source = saved(root, "members.csv", EXPORT)
+    service.stop()
+    opened = threading.Event()
+    open_store = runtime.StoreServer._open
+    monkeypatch.setattr(runtime.StoreServer, "_open", lambda server: (opened.wait(10), open_store(server))[1])
+    restarted = Service(root, writer_lease.start_server_lifecycle())
+    try:
+        _until(lambda: runtime.served(root))
+        assert runtime._server(root.resolve()).runtime is None  # the store is still opening
+        threading.Timer(0.3, opened.set).start()
+
+        assert preview(root, source)["rows"]["total"] == 12
+    finally:
+        opened.set()
+        restarted.stop()
+
+
 def send(root: Path, route: dict) -> dict:
     """Send one drafted call as the preview spelled it, through the served route."""
-    from exomem.operation_entries import unspell_call
+    from evermatter.operation_entries import unspell_call
 
     tool, arguments = route["tool"], route["args"]
     if tool != "record_memory":

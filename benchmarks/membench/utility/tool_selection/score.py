@@ -25,7 +25,7 @@ from typing import Any
 
 from markdown_it import MarkdownIt
 
-from exomem.cli_ops import INVALID_OPERATION_ARGUMENTS
+from evermatter.cli_ops import INVALID_OPERATION_ARGUMENTS
 from membench.utility.switch_eval.tap import tool_payloads
 
 from .cases import Case
@@ -194,8 +194,8 @@ def canonical_data(state: Mapping) -> dict:
 
 def _read_audit_ids(previous: Mapping, current: Mapping, call: Mapping, resolved) -> set[tuple]:
     """Match one verified observational receipt to this served read and its source-defined scrubber marker."""
-    from exomem.governance.principal import OWNER_AUDIENCE
-    from exomem.governance.scrubber import NOTICE
+    from evermatter.governance.principal import OWNER_AUDIENCE
+    from evermatter.governance.scrubber import NOTICE
 
     if call["outcome"] != "served" or resolved.read_only is not True:
         return set()
@@ -220,7 +220,7 @@ def _read_audit_ids(previous: Mapping, current: Mapping, call: Mapping, resolved
 
 def _quality_state(state: Mapping, baseline: Mapping, allowed_read_audit: set[tuple]) -> Mapping:
     """Separate only matched, append-only read audit from data effects; retain the raw snapshot unchanged."""
-    from exomem.governance import receipts, store
+    from evermatter.governance import receipts, store
 
     prior, actual = baseline.get("governance", {}), state.get("governance", {})
     if actual.get("status") != "known" or not allowed_read_audit:
@@ -286,8 +286,8 @@ def _source(state: Mapping, path: str) -> str:
 
 def _review_without_registry_promotion(key: Key, before: Mapping, after: Mapping) -> Mapping:
     """Admit only the source-owned promotion for the independently requested registry keys."""
-    from exomem import promotions, review_state
-    from exomem.vocabulary import registry_specs
+    from evermatter import promotions, review_state
+    from evermatter.vocabulary import registry_specs
 
     actual = after.get("review", {})
     if key.registry is None:
@@ -327,15 +327,15 @@ def _canonical_checks(key: Key, before: Mapping, after: Mapping, *, final: bool)
     """Check declared changes and every undeclared canonical domain, including intermediate effects."""
     if "files" not in before and "files" not in after:
         return []  # Archived collection-only recordings remain readable under their original instrument.
-    from exomem import (
+    from evermatter import (
         compiled_history,
         memory_refs,
         record_history,
         relation_review,
         semantic_contract,
     )
-    from exomem.adoption_run import SAVE_STAMPS
-    from exomem.kbdir import kb_dirname
+    from evermatter.adoption_run import SAVE_STAMPS
+    from evermatter.kbdir import kb_dirname
 
     reasons = []
     allowed = {item.path for item in key.files}
@@ -361,8 +361,8 @@ def _canonical_checks(key: Key, before: Mapping, after: Mapping, *, final: bool)
                     or actual.get("outcomes") != key.adoption["outcomes"]):
                 reasons.append("adoption planning changed the selected files or imported them")
             if final or actual != prior:
-                from exomem.adoption_plan import item_digest
-                from exomem.adoption_run import plan_id_for
+                from evermatter.adoption_plan import item_digest
+                from evermatter.adoption_run import plan_id_for
 
                 plan = actual.get("plan") or {}
                 if not isinstance(plan, Mapping):
@@ -552,7 +552,7 @@ def _canonical_checks(key: Key, before: Mapping, after: Mapping, *, final: bool)
 
 def _allowed_log_change(before: Mapping, after: Mapping, targets: set[str]) -> bool:
     """Admit one source-defined operation-log entry for an intended target, preserving prior entries."""
-    from exomem.kbdir import kb_prefix
+    from evermatter.kbdir import kb_prefix
 
     def sections(tokens):
         starts = [index for index, token in enumerate(tokens)
@@ -588,7 +588,7 @@ def compact_calls(tap_events: Sequence[Mapping]) -> list[dict]:
     codes in the result envelope (read as JSON, never from prose).
     """
 
-    from exomem import mutation_terminal
+    from evermatter import mutation_terminal
 
     calls = []
     for event in tap_events:

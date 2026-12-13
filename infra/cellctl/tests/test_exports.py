@@ -16,11 +16,13 @@ from kubernetes.client.exceptions import ApiException
 
 from cellctl import db, reconcile
 from cellctl.capacity import GIB
+from cellctl.decide import ReconcileConfig
 from cellctl.export_layout import MAX_PART_BYTES, job_name, staging_claim_name
 from cellctl.exports import (
     ARCHIVE_BOUND,
     PACK,
     PAUSE,
+    SIZE_MARGIN_PERCENT,
     UPLOAD,
     VERIFY,
     ExportJob,
@@ -28,6 +30,7 @@ from cellctl.exports import (
     ExportSize,
     decide_export,
     etag_digest,
+    export_deadline,
     export_size,
     pause_window,
 )
@@ -58,6 +61,12 @@ PAUSE_REPORT = {"phase": "pause", "members": 3, "member_bytes": 4096, "evicted":
                 "planned_bytes": 8192, "used": 3 * 1024 * 1024, "total": 10 * 1024 ** 3}
 # Shared with the cell command's own test (tests/test_cloud_export.py).
 DIGEST_VECTOR = "91124627b9b8d6bffcbbfb35d09b5fb3cea67f87e4e84d341fac87ba0d0586da"
+# An owner's request names a recipient and carries the grant Substrate signed; cellctl only relays both.
+# What a protected pack's success carries: the sealed length and digest, and the version that the executor published.
+PROTECTED_PACK_REPORT = {"phase": "pack", "bytes": 123456, "sha256": "ab" * 32, "version": "version-1"}
+PROTECTED_RECIPIENT = "age1" + "q" * 58
+PROTECTED_GRANT = "signed.operation.grant"
+EXECUTOR_URL = "https://exomem-protected-executor.exomem-protected.svc:8770/internal/v1/export"
 
 
 def _row(**fields) -> CellRow:
@@ -266,6 +275,9 @@ class Harness:
     def __init__(self, cell_db, monkeypatch) -> None:
         self.cell_db = cell_db
         self.cluster = FakeClusterGateway()
+        self.config = _cluster_config()
+        # Overrides for what the cluster reports about each cell's namespace, such as the protected-exports label.
+        self.observed: dict[str, object] = {}
         self.s3 = FakeS3()
         self.jobs: dict[tuple[str, str], ExportJob] = {}
         self.cluster.observe_export_job = lambda namespace, export_id, *, step: self.jobs.get(
@@ -283,23 +295,38 @@ class Harness:
 
     async def run(self, now: datetime = NOW) -> None:
         await reconcile.reconcile_once(self.cellctl, self.cluster, FakeHetznerVolumeProvider(),
-                                       _secrets_config(), _cluster_config(), now=now)
+                                       _secrets_config(), self.config, now=now)
+
+    def observe(self, cell_id: str) -> ClusterObservation:
+        return _observed_from_applied(self.cluster, cell_id, **self.observed)
+
+    def protect(self) -> None:
+        """The platform serves protected exports: the chart's switch is on and enrolment labelled the namespace."""
+        self.config = replace(self.config, export_executor_url=EXECUTOR_URL, enforce_pod_templates=True,
+                              protected_executor_namespace="exomem-protected")
+        self.observed["namespace_protected_exports"] = True
 
     async def serve(self, cell_id: str, desired_state: str = "running") -> None:
         await _seed_cell(self.cell_db, cell_id, f"tenant-{cell_id}")
         await self.run()
-        self.cluster.observations[cell_id] = _observed_from_applied(self.cluster, cell_id)
+        self.cluster.observations[cell_id] = self.observe(cell_id)
         await self.run()
         if desired_state != "running":
             await self.app.execute("UPDATE exomem_cloud_cells SET desired_state=$2 WHERE cell_id=$1", cell_id,
                                    desired_state)
             await self.run()
-            self.cluster.observations[cell_id] = _observed_from_applied(self.cluster, cell_id)
+            self.cluster.observations[cell_id] = self.observe(cell_id)
             await self.run()
 
     async def request(self, cell_id: str) -> str:
         return str(await self.app.fetchval(
             "INSERT INTO exomem_cloud_exports(cell_id) VALUES($1) RETURNING export_id", cell_id))
+
+    async def request_protected(self, cell_id: str) -> str:
+        """An owner's encrypted export: Substrate writes the recipient and the signed grant with the request."""
+        return str(await self.app.fetchval(
+            "INSERT INTO exomem_cloud_exports(cell_id, recipient, operation_grant) "
+            "VALUES($1, $2, $3) RETURNING export_id", cell_id, PROTECTED_RECIPIENT, PROTECTED_GRANT))
 
     async def export(self, export_id: str) -> asyncpg.Record:
         return await self.app.fetchrow("SELECT * FROM exomem_cloud_exports WHERE export_id=$1", uuid.UUID(export_id))
@@ -327,7 +354,7 @@ class Harness:
         """Hold the cell, release its volume, act as the pause Job, then let the
         runtime take its volume back."""
         await self.run()
-        self.cluster.observations[cell_id] = _observed_from_applied(self.cluster, cell_id)
+        self.cluster.observations[cell_id] = self.observe(cell_id)
         await self.run()
         job = self.created(export_id, PAUSE)
         self.jobs[(export_id, PAUSE)] = ExportJob(exists=True, succeeded=True, pods_present=True, finished_at=NOW,
@@ -335,7 +362,7 @@ class Harness:
         await self.run()  # records the plan and stops the pause Job
         self.jobs[(export_id, PAUSE)] = ExportJob()
         await self.run()  # the pause Job is gone, so the hold ends
-        self.cluster.observations[cell_id] = _observed_from_applied(self.cluster, cell_id)
+        self.cluster.observations[cell_id] = self.observe(cell_id)
         return job
 
     async def pack(self, cell_id: str, export_id: str, archive: bytes, *, planned_bytes: int = 8192) -> dict:
@@ -754,3 +781,137 @@ async def test_an_upgrade_waits_while_an_export_packs_and_starts_once_the_export
         rollout = await db.read_rollout(harness.cellctl)
         assert (rollout.error_code, rollout.held_cell_id) == (None, None)
 
+
+
+# --- protected rows: the executor, not cellctl, holds the object (contain-cloud-controller-compromise D4) ---
+
+
+async def test_a_protected_export_reaches_ready_from_its_jobs_without_cellctl_touching_storage(cell_db, monkeypatch):
+    """Defect: cellctl creates the upload, presigns parts, completes or links a protected export, which gives the
+    controller's staging key a hand in the owner's ciphertext, or it waits for a verification the pack already did."""
+    async with Harness(cell_db, monkeypatch) as harness:
+        harness.protect()
+        await harness.serve(CELL)
+        export_id = await harness.request_protected(CELL)
+        await harness.pause(CELL, export_id)
+        await harness.run()
+        upload = harness.created(export_id, UPLOAD)["spec"]["template"]["spec"]["containers"][0]["command"]
+        harness.jobs[(export_id, UPLOAD)] = ExportJob(exists=True, active=True, pods_present=True)
+        await harness.run()  # the pack starts beside the running upload
+        pack = harness.created(export_id, PACK)["spec"]["template"]["spec"]["containers"][0]["command"]
+        assert "--protected" in upload and "--part-url" not in upload
+        assert "--protected" in pack and any(argument.startswith("--grant=") for argument in pack)
+        packing = await harness.export(export_id)
+        assert packing["observed_state"] == "packing" and packing["upload_id"] is None
+
+        harness.jobs[(export_id, UPLOAD)] = ExportJob(exists=True, succeeded=True, pods_present=True, finished_at=NOW)
+        harness.jobs[(export_id, PACK)] = ExportJob(exists=True, succeeded=True, pods_present=True, finished_at=NOW,
+                                                    report=PROTECTED_PACK_REPORT)
+        await harness.run()
+        ready = await harness.export(export_id)
+        assert ready["observed_state"] == "ready" and ready["expires_at"] == NOW + timedelta(hours=24)
+        assert (ready["upload_id"], ready["archive_version_id"], ready["download_url"]) == (None, None, None)
+        assert (ready["archive_bytes"], ready["archive_sha256"]) == (123456, "ab" * 32)
+        assert ("delete_export_staging", namespace_name(CELL), export_id) in harness.cluster.events
+        assert harness.s3.calls == [] and harness.s3.uploads == {}
+
+
+async def test_a_protected_pack_that_succeeds_without_its_digest_fails_the_row_instead_of_looping(cell_db, monkeypatch):
+    """Defect: Substrate refuses a ready row with no digest, so a pack whose report was lost makes every pass fail
+    on the same write and the row stays packing until its deadline."""
+    async with Harness(cell_db, monkeypatch) as harness:
+        harness.protect()
+        await harness.serve(CELL)
+        export_id = await harness.request_protected(CELL)
+        await harness.pause(CELL, export_id)
+        await harness.run()
+        harness.jobs[(export_id, UPLOAD)] = ExportJob(exists=True, active=True, pods_present=True)
+        await harness.run()
+        harness.jobs[(export_id, PACK)] = ExportJob(exists=True, succeeded=True, pods_present=True, finished_at=NOW)
+        await harness.run()
+        failed = await harness.export(export_id)
+        assert (failed["observed_state"], failed["error_code"]) == ("failed", "EXPORT_FAILED")
+
+
+async def test_a_protected_export_ends_with_the_pack_failure_that_the_job_reports(cell_db, monkeypatch):
+    """Defect: a pack that the executor refused leaves the row packing until its deadline, or reports no cause."""
+    async with Harness(cell_db, monkeypatch) as harness:
+        harness.protect()
+        await harness.serve(CELL)
+        export_id = await harness.request_protected(CELL)
+        await harness.pause(CELL, export_id)
+        await harness.run()
+        await harness.run()
+        harness.jobs[(export_id, UPLOAD)] = ExportJob(exists=True, active=True, pods_present=True)
+        harness.jobs[(export_id, PACK)] = ExportJob(exists=True, failed=True, report={"error": "EXPORT_TOO_LARGE"})
+        await harness.run()
+        failed = await harness.export(export_id)
+        assert (failed["observed_state"], failed["error_code"]) == ("failed", "EXPORT_TOO_LARGE")
+        assert harness.s3.calls == []
+
+
+async def test_a_protected_row_fails_without_a_hold_while_the_platform_serves_none(cell_db, monkeypatch):
+    """Defect: a protected request in a deployment with the switch off, or a namespace that enrolment never
+    labelled, holds the cell and renders a Job with no executor to call."""
+    async with Harness(cell_db, monkeypatch) as harness:
+        await harness.serve(CELL)
+        export_id = await harness.request_protected(CELL)
+        await harness.run()
+        refused = await harness.export(export_id)
+        assert (refused["observed_state"], refused["error_code"]) == ("failed", "EXPORT_FAILED")
+        assert json.loads(refused["packing_report"])["diagnostic"] == "protected_exports_disabled"
+        assert (await harness.cell(CELL)).hold_kind is None and harness.cluster.jobs == []
+
+
+async def test_a_protected_ready_export_expires_by_bookkeeping_and_is_never_linked_by_cellctl(cell_db, monkeypatch):
+    """Defect: cellctl answers a link request for an object it does not own, or removes it with its own key."""
+    async with Harness(cell_db, monkeypatch) as harness:
+        harness.protect()
+        await harness.serve(CELL)
+        export_id = await harness.request_protected(CELL)
+        await harness.pause(CELL, export_id)
+        await harness.run()
+        await harness.run()
+        harness.jobs[(export_id, UPLOAD)] = ExportJob(exists=True, succeeded=True, pods_present=True, finished_at=NOW)
+        harness.jobs[(export_id, PACK)] = ExportJob(exists=True, succeeded=True, pods_present=True, finished_at=NOW,
+                                                    report=PROTECTED_PACK_REPORT)
+        await harness.run()
+        await harness.app.execute("UPDATE exomem_cloud_exports SET link_requested_at=now() WHERE export_id=$1",
+                                  uuid.UUID(export_id))
+        await harness.run(NOW + timedelta(minutes=1))
+        assert (await harness.export(export_id))["download_url"] is None
+
+        await harness.run(NOW + timedelta(hours=25))
+        assert (await harness.export(export_id))["observed_state"] == "expired"
+        assert harness.s3.calls == []
+
+
+def test_a_protected_export_deadline_adds_the_readback_at_the_floor_rate():
+    """Defect: the pack's deadline ends it mid-readback, because only the plain transfer was allowed for."""
+    planned = 20 * GIB
+    config = replace(ReconcileConfig(), export_readback_floor_mib=10)
+    sealed_bound = -(-planned * SIZE_MARGIN_PERCENT // 100)
+    readback = timedelta(seconds=-(-sealed_bound // (10 * MIB)))
+    assert export_deadline(planned, config, protected=True) - export_deadline(planned, config) == readback
+    assert readback > timedelta(minutes=30)  # a floor that slow is the cost of a full-length readback
+
+
+async def test_a_cell_with_protected_exports_is_deleted_only_after_the_executor_stamps_its_purge(cell_db):
+    """Defect: deletion proves the staging bucket empty with a key that cannot list the executor's `exports/`
+    prefix, so a deleted tenant's ciphertext outlives its cell."""
+    owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
+    try:
+        await _seed_cell(cell_db, CELL, "tenant-enrolled")
+        await _seed_cell(cell_db, OTHER_CELL, "tenant-plain")
+        await owner.execute("UPDATE exomem_cloud_cells SET encrypted_exports_enrolled_at=now() WHERE cell_id=$1", CELL)
+        connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+        try:
+            assert await db.protected_exports_purged(connection, OTHER_CELL) is True
+            assert await db.protected_exports_purged(connection, CELL) is False
+            await owner.execute("UPDATE exomem_cloud_cells SET desired_state='deleted', protected_exports_purged_at=now() "
+                                "WHERE cell_id=$1", CELL)
+            assert await db.protected_exports_purged(connection, CELL) is True
+        finally:
+            await connection.close()
+    finally:
+        await owner.close()

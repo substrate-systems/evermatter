@@ -8,8 +8,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import backfill, embeddings, extract, media_jobs, media_processing, media_worker
-from exomem.clip_index import CLIP_DIM, ClipIndex
+from evermatter import backfill, embeddings, extract, media_jobs, media_processing, media_worker
+from evermatter.clip_index import CLIP_DIM, ClipIndex
 
 
 def _drop_media(vault: Path, rel: str, data: bytes = b"\xff\xd8\xffmedia") -> Path:
@@ -96,7 +96,7 @@ def test_worker_purges_raw_clip_rows_without_clip_or_sidecar_reads(
             raise AssertionError("raw Records sidecar must not be opened")
         return original_read_text(self, *args, **kwargs)
 
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     monkeypatch.setattr(Path, "read_text", deny_raw_sidecar)
     monkeypatch.setattr(
         embeddings,

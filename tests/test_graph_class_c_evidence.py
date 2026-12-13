@@ -34,10 +34,10 @@ from typing import Any
 
 import pytest
 
-from exomem import epistemic_graph, freshness, graph_sync
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.epistemic_graph import EpistemicGraphIndex
+from evermatter import epistemic_graph, freshness, graph_sync
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.epistemic_graph import EpistemicGraphIndex
 
 PAGE_A = "Knowledge Base/Notes/Insights/class-c-a.md"
 PAGE_B = "Knowledge Base/Notes/Insights/class-c-b.md"
@@ -76,7 +76,7 @@ def _governed_write(root: Path, rel: str, content: str) -> None:
     switched off: these tests ask what the pass concludes about movement the
     registry recorded, and the registry still records the write.
     """
-    from exomem.writer_lease import get_manager, mark_active_mutation_committed
+    from evermatter.writer_lease import get_manager, mark_active_mutation_committed
 
     def leaf(vault_root: Path, **_kwargs: Any) -> dict[str, Any]:
         target = vault_root / rel
@@ -203,9 +203,9 @@ def test_recorded_movement_keeps_recall_live_and_the_corpus_cache_warm(
     No epoch is allocated at any point, and find and the corpus cache stay
     warm. An unscoped mark is what used to cool both for every reader.
     """
-    from exomem import semantic_contract
+    from evermatter import semantic_contract
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.reset_corpus_context_cache()
     semantic_contract.build_corpus_context(vault)
     cache_key = semantic_contract._corpus_cache_key(vault)
@@ -309,7 +309,7 @@ def test_a_page_with_a_decomposed_name_does_not_block_a_whole_vault_rebuild(
     """
     import unicodedata
 
-    from exomem import find_corpus
+    from evermatter import find_corpus
 
     root = tmp_path / "vault"
     (root / "Knowledge Base/Notes/Insights").mkdir(parents=True)

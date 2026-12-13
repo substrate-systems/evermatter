@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, freshness, lexstore
+from evermatter import commands, freshness, lexstore
 
 REVIEW_FIELDS = {
     "validate_only",

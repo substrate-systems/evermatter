@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import extract, media_brakes, media_jobs, media_worker, onnx_asr_runtime, preserve
+from evermatter import extract, media_brakes, media_jobs, media_worker, onnx_asr_runtime, preserve
 
 _WINDOW = 16_000 * 30  # samples in one engine window
 
@@ -75,7 +75,7 @@ def _hanging_child() -> subprocess.Popen:
 def _supervised(vault: Path, monkeypatch: pytest.MonkeyPatch, launch) -> media_worker.MediaWorker:
     """A real supervisor whose children hang past a 1 s watchdog; `launch` claims and starts one."""
     _cloud_brakes(monkeypatch)
-    monkeypatch.setenv("EXOMEM_MEDIA_JOB_TIMEOUT_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_MEDIA_JOB_TIMEOUT_SECONDS", "1")
     monkeypatch.setattr(media_worker, "_probe_writer_authority", lambda: None)
     monkeypatch.setattr(media_worker, "_SUPERVISE_POLL_SECONDS", 0.05)
     monkeypatch.setattr(media_worker, "_MEMORY_WAIT_SECONDS", 0.2)

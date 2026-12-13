@@ -18,9 +18,9 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from exomem.cell_deletion_grant import load_public_keys, verify_grant
-from exomem.media_edge import MediaEdge
-from exomem.media_edge_b2 import B2
+from evermatter.cell_deletion_grant import load_public_keys, verify_grant
+from evermatter.media_edge import MediaEdge
+from evermatter.media_edge_b2 import B2
 from tests.fake_b2 import LIST_KEY_ID
 from tests.test_media_edge import CELL_A, CELL_B, Harness, name_of
 

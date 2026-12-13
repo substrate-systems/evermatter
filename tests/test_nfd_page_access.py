@@ -8,9 +8,11 @@ single-path doors -- `get`/`read_memory` and `move_file`'s source -- opened
 only the NFKC spelling and reported the page missing. See
 `reserved_paths.resolve_physical_relative`.
 
-`edit` and `replace` resolve a path before validation, authorization and any
-dry run, so they refuse an NFD-named page (`NON_CANONICAL_NAME`) rather than
-rename it as a side effect; `move_file` onto the same path canonicalizes it.
+`edit` opens the name it found on disk and writes the page in place, so an
+NFD-named page keeps its name and gains no twin. `replace` resolves a path
+before validation, authorization and any dry run, so it refuses an NFD-named
+page (`NON_CANONICAL_NAME`) rather than rename it as a side effect;
+`move_file` onto the same path canonicalizes it.
 """
 
 from __future__ import annotations
@@ -22,11 +24,11 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import commands, edit as edit_module, move_file as move_module
-from exomem import replace as replace_module, server
-from exomem.governance import egress, policy
-from exomem.governance.principal import RequestPrincipal, request_scope
-from exomem.vault import content_hash
+from evermatter import commands, edit as edit_module, move_file as move_module
+from evermatter import replace as replace_module, server
+from evermatter.governance import egress, policy
+from evermatter.governance.principal import RequestPrincipal, request_scope
+from evermatter.vault import content_hash
 
 TODAY = dt.date(2026, 5, 24)
 
@@ -114,11 +116,11 @@ def _govern_deny(vault: Path) -> None:
 def _rest_client(vault: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
     for leaky in (
-        "EXOMEM_REST_API_KEY", "EXOMEM_UPLOAD_TOKEN",
-        "EXOMEM_CF_ACCESS_TEAM_DOMAIN", "EXOMEM_CF_ACCESS_AUD",
+        "EVERMATTER_REST_API_KEY", "EVERMATTER_UPLOAD_TOKEN",
+        "EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "EVERMATTER_CF_ACCESS_AUD",
     ):
         monkeypatch.delenv(leaky, raising=False)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     mcp = server.build_server(require_auth=False)
     return TestClient(mcp.http_app())
 
@@ -173,7 +175,7 @@ def test_nfd_named_page_is_readable_via_rest_read_memory(
     assert "probe body" in body["body"]
 
 
-def test_nfd_named_page_edit_via_rest_is_refused_without_renaming(
+def test_nfd_named_page_edit_via_rest_edits_it_in_place(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rel = _nfd_page(vault)
@@ -190,11 +192,10 @@ def test_nfd_named_page_edit_via_rest_is_refused_without_renaming(
         },
         headers={"Authorization": "Bearer sekret"},
     )
-    assert r.status_code != 200, r.text
-    assert "NON_CANONICAL_NAME" in r.text
+    assert r.status_code == 200, r.text
 
     directory = vault.joinpath(*_DIRECTORY)
-    assert (directory / _DECOMPOSED_NAME).exists()
+    assert "rest edited" in (directory / _DECOMPOSED_NAME).read_text(encoding="utf-8")
     assert not (directory / _COMPOSED_NAME).exists()
 
 
@@ -270,27 +271,48 @@ def test_withheld_nfd_collision_reads_as_missing_to_restricted_caller(vault: Pat
     assert str(withheld.value) == str(absent.value)
 
 
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"new_body": _page_text("edited body").split("---\n\n", 1)[1]},
-        {"new_body": _page_text("edited body").split("---\n\n", 1)[1], "validate_only": True},
-        {"new_body": ""},
-    ],
-    ids=["commit", "validate-only", "semantic-refusal"],
-)
-def test_edit_never_renames_an_nfd_page_while_resolving_it(vault: Path, kwargs: dict) -> None:
-    """Resolving a path is not a write: no dry run, refused edit, or
-    unauthorized caller may leave the page renamed behind it."""
+def test_edit_of_an_nfd_page_writes_it_in_place_and_keeps_its_name(vault: Path) -> None:
+    rel = _nfd_page(vault)
+    directory = vault.joinpath(*_DIRECTORY)
+
+    edit_module.edit(
+        vault,
+        path=rel,
+        why="NFD edit probe",
+        new_body=_page_text("edited body").split("---\n\n", 1)[1],
+        today=TODAY,
+    )
+
+    assert "edited body" in (directory / _DECOMPOSED_NAME).read_text(encoding="utf-8")
+    assert not (directory / _COMPOSED_NAME).exists()
+
+
+def test_a_validate_only_edit_leaves_an_nfd_page_as_it_was(vault: Path) -> None:
+    rel = _nfd_page(vault)
+    directory = vault.joinpath(*_DIRECTORY)
+    before = _snapshot(directory)
+
+    edit_module.edit(
+        vault,
+        path=rel,
+        why="NFD edit probe",
+        new_body=_page_text("edited body").split("---\n\n", 1)[1],
+        validate_only=True,
+        today=TODAY,
+    )
+
+    assert _snapshot(directory) == before
+
+
+def test_a_refused_edit_leaves_an_nfd_page_as_it_was(vault: Path) -> None:
     rel = _nfd_page(vault)
     directory = vault.joinpath(*_DIRECTORY)
     before = _snapshot(directory)
 
     with pytest.raises(edit_module.EditError) as refused:
-        edit_module.edit(vault, path=rel, why="NFD edit probe", today=TODAY, **kwargs)
+        edit_module.edit(vault, path=rel, why="NFD edit probe", new_body="", today=TODAY)
 
-    assert refused.value.code == "NON_CANONICAL_NAME"
-    assert "move_file" in refused.value.reason
+    assert refused.value.code == "SEMANTIC_CONTRACT_BLOCKED"
     assert _snapshot(directory) == before
 
 
@@ -334,7 +356,7 @@ def test_replace_never_renames_an_nfd_page_while_resolving_it(
 
 
 def test_move_file_onto_its_own_name_canonicalizes_an_nfd_page(vault: Path) -> None:
-    """The governed way to fix an NFD name that edit and replace refuse."""
+    """The governed way to fix an NFD name that replace refuses."""
     rel = _nfd_page(vault)
     directory = vault.joinpath(*_DIRECTORY)
 
@@ -462,7 +484,7 @@ def test_a_scoped_folder_listing_still_refuses_a_new_alias_spelling(vault: Path,
     """A build refuses an alias that appears while it uses its retained folder listing."""
     import os
 
-    from exomem import held_fs, reserved_paths
+    from evermatter import held_fs, reserved_paths
 
     directory = vault.joinpath(*_DIRECTORY)
     _write_page(directory, _DECOMPOSED_NAME)
@@ -510,7 +532,7 @@ def test_a_scoped_folder_listing_still_refuses_a_new_alias_spelling(vault: Path,
 def test_scoped_folder_listings_keep_a_total_name_budget(vault: Path, monkeypatch, limit: int) -> None:
     import sys
 
-    from exomem import held_fs, reserved_paths
+    from evermatter import held_fs, reserved_paths
 
     if sys.platform != "linux":
         pytest.skip("only Linux reuses held directory listings")

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import find as find_module
-from exomem import freshness, recall_policy
-from exomem import vault as vault_module
+from evermatter import find as find_module
+from evermatter import freshness, recall_policy
+from evermatter import vault as vault_module
 
 
 def test_peek_recall_publication_is_cold_and_never_reprojects(

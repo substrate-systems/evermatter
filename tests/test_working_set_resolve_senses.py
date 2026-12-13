@@ -26,10 +26,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import entity_types
-from exomem import working_set_conversation as conversation_module
-from exomem import working_set_resolve as resolve_module
-from exomem.working_set_index import WorkingSetIndex
+from evermatter import entity_types
+from evermatter import working_set_conversation as conversation_module
+from evermatter import working_set_resolve as resolve_module
+from evermatter.working_set_index import WorkingSetIndex
 
 
 def _row(

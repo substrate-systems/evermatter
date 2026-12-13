@@ -6,13 +6,13 @@ from pathlib import Path
 import pytest
 from record_fixtures import copy_vehicle_maintenance_fixture, copy_x3_fixture
 
-from exomem import record_formats, records, writer_lease
-from exomem import structured_collections as collections
+from evermatter import record_formats, records, writer_lease
+from evermatter import structured_collections as collections
 
 
 @pytest.fixture(autouse=True)
 def _isolated_writer_lease(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
     writer_lease.reset_managers_for_tests()
     yield
     writer_lease.reset_managers_for_tests()

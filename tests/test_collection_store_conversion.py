@@ -37,9 +37,9 @@ from test_collection_store_writer import CID, KEY, OTHER
 from granted_writer import grant_writer
 from test_governance_egress import EXTERNAL, SCOPE_ID, write_rule, write_scope
 
-from exomem import commands, records, state_migration, writer_lease
-from exomem import structured_collections as collections
-from exomem.collection_store import (
+from evermatter import commands, records, state_migration, writer_lease
+from evermatter import structured_collections as collections
+from evermatter.collection_store import (
     capability,
     connection,
     conversion,
@@ -49,7 +49,7 @@ from exomem.collection_store import (
     runtime,
     summary,
 )
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 FLOOR = "collections-sqlite-only-v1"
 # The env fixture silences the due-state carrier; a case that reads the due-state projection restores it.
@@ -208,7 +208,7 @@ def test_conversion_refuses_when_a_rule_scoped_to_an_item_path_would_change_who_
 def test_an_update_to_a_converted_row_files_its_due_state_under_the_collection(served, monkeypatch):
     """Defect: an update to a converted row files its due-state values under the old item path, while an
     append and a full due-state pass file a summary row under its collection, so the row is listed twice."""
-    from exomem import due_state
+    from evermatter import due_state
 
     monkeypatch.setattr(records, "_due_state_carrier", DUE_STATE_CARRIER)
     root = served

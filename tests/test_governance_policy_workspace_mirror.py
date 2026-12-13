@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import reserved_paths, writer_lease
-from exomem.governance import policy
+from evermatter import reserved_paths, writer_lease
+from evermatter.governance import policy
 
 POLICY_A = b"governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\npaths:\n  - Notes/**\n"
 POLICY_B = b"governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\npaths:\n  - Sources/**\n"
@@ -21,7 +21,7 @@ def _lease_state(
 ) -> Iterator[None]:
     state = tmp_path / "lease-state"
     state.mkdir(mode=0o700)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(state))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(state))
     writer_lease.reset_managers_for_tests()
     yield
     writer_lease.reset_managers_for_tests()

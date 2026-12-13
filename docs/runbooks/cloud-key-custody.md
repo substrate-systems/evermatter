@@ -2,6 +2,8 @@
 
 # Evermatter Cloud key custody
 
+Names that start with `EXOMEM_` in this runbook are secret names or control-plane settings that read only that name. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+
 Each cell reads and writes its backups with one object-store key. The key custodian creates
 that key. `cellctl` holds no credential that creates or deletes keys. In the founder account it holds no credential that
 reads, writes or deletes files; its one key there can only list the media bucket.
@@ -19,7 +21,9 @@ Each credential has one holder.
 | Credential | Account | Restricted to | Capabilities | Held by |
 | --- | --- | --- | --- | --- |
 | `exomem-cell-data-key-custodian` | cell-data | None. B2 allows key creation only on an account-level key. | `listKeys`, `writeKeys`, `deleteKeys` | The key custodian, in Secret `exomem-key-custodian-b2` |
-| `exomem-cell-data-cellctl-staging` | cell-data | The staging bucket | `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | `cellctl`, for exports, imports and the staging sweep of a deletion |
+| `exomem-cell-data-cellctl-staging` | cell-data | The whole staging bucket | `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | `cellctl`, until "Scope the staging keys" moves it to the scoped key and deletes this one |
+| `exomem-cell-data-cellctl-staging-cells` | cell-data | The staging bucket and the prefix `cells/` | `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | `cellctl`, for exports, imports and the staging sweep of a deletion, in Secret `exomem-cloud-cell-data-staging` |
+| `exomem-cell-data-executor-staging` | cell-data | The staging bucket and the prefix `exports/` | `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | Nobody yet. The protected executor will hold it for encrypted exports. Once the unscoped key is deleted, no other key can write there. |
 | `exomem-cell-data-cellctl-backup-list` | cell-data | The locked backup bucket | `listBuckets`, `listFiles` | `cellctl`, to count backup versions for the log and to relay deletion grants |
 | `exomem-cell-data-key-watcher-backup-list` | cell-data | The locked backup bucket | `listFiles`, `readFileRetentions` | The key watcher, to list each deleted cell's backup prefix and to read the lock end of each current backup version, in secrets `B2_WATCHER_BACKUP_LIST_KEY_ID` and `B2_WATCHER_BACKUP_LIST_KEY` of environment `key-watcher` |
 | Lock extender | cell-data | Backup bucket | Object Lock maintenance | The extender's own Secret and namespace. See [cell-data Terraform](../../infra/terraform/cell-data/keys.tf). |
@@ -36,6 +40,37 @@ Each credential has one holder.
 The key custodian creates each per-cell key and each purge key. `cellctl` cannot create that Secret.
 Until D3 is in force, `cellctl` can render a Job that reads the Secret, so it can reach a cell's key by that route.
 No other credential can create or delete a key.
+
+## Scope the staging keys
+
+B2 keys are immutable, and the provider restores no deleted key. So the scoped `cellctl` key and the executor key
+are new keys. The first apply only adds them, and `cellctl` keeps the unscoped key until its Secret changes. A
+later change deletes the unscoped key in a second apply. Until step 4, the key watcher reports the two new keys
+as unpinned. Those alerts are expected for that window.
+
+1. Use the HCP Terraform credentials, as [Cloud Terraform backend](cloud-terraform-backend.md) says.
+   Map the BWS entries `EXOMEM_CELL_DATA_B2_MASTER_KEY_ID` and `EXOMEM_CELL_DATA_B2_MASTER_KEY` to `TF_VAR_cell_data_b2_application_key_id` and `TF_VAR_cell_data_b2_application_key`, through `bwsx-run`.
+2. Plan the cell-data root: `infra/scripts/plan.sh cell-data <plan file>`
+   Expect `2 to add, 0 to change, 0 to destroy`: `cellctl_staging_cells` and `executor_staging`. If the plan holds any other change, stop.
+3. With the operator's approval, apply the saved plan: `infra/scripts/apply_saved_plan.sh cell-data <plan file>`
+4. Pin both new key IDs. Do steps 7 to 11 of "Replace the watcher's backup list key", but add the IDs to the `cell-data` account's `pinned_key_ids` and keep the old ID. Read the IDs from the outputs `cellctl_staging_cells_application_key_id` and `executor_staging_application_key_id`.
+5. Prepare the SOPS handoff as "Preconditions" in [Secret handoff and rotation](cloud-secrets.md#preconditions) says.
+6. Write version `v2` of `cellctl`'s staging Secret from the scoped key. Expect the new file `infra/secrets/cloud/exomem-cloud-cell-data-staging.v2.sops.json`:
+   `terraform -chdir=infra/terraform/cell-data output -json | jq -c '{keyId: .cellctl_staging_cells_application_key_id.value, applicationKey: .cellctl_staging_cells_application_key.value}' | infra/scripts/secret_handoff.py --matrix infra/contracts/secret-destinations-v1.json --repository-root "$PWD" --secret cloud_cloud_cell_data_staging --version v2 --destination k3s.cloud.exomem-cloud-cell-data-staging.active --source stdin`
+7. In `infra/contracts/active-secret-selection-v1.json`, set `k3s.cloud.exomem-cloud-cell-data-staging.active` to `v2`.
+8. Have the secret-release custodian sign a new registry pair, as "Signed active-secret registry" in [Secret handoff and rotation](cloud-secrets.md#signed-active-secret-registry) says.
+9. Merge the new ciphertext, the selection and the new pair under `infra/contracts/active-secret-registries/` through a pull request.
+10. Set `EVERMATTER_ACTIVE_SECRET_REGISTRY` and `EVERMATTER_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the new pair. Do "Apply the active secrets" in [Cloud platform deploy](cloud-platform-deploy.md#apply-the-active-secrets).
+11. Restart `cellctl` so that it reads the new Secret, and wait for the rollout:
+    `kubectl --namespace exomem-cloud rollout restart deployment/cellctl && kubectl --namespace exomem-cloud rollout status deployment/cellctl --timeout=10m`
+12. Start an export of a running cell through the product. Expect it to reach `ready`. An import and a deletion's staging sweep use the same key under `cells/`.
+13. Merge the change that deletes `b2_application_key.cellctl_staging` from `infra/terraform/cell-data/keys.tf`.
+14. Plan the cell-data root again. Expect `0 to add, 0 to change, 1 to destroy`, the deletion of `cellctl_staging`. If the plan holds any other change, stop.
+15. With the operator's approval, apply the saved plan: `infra/scripts/apply_saved_plan.sh cell-data <plan file> --allow-destructive 'b2_application_key.cellctl_staging'`
+16. Remove the old staging key ID from `pinned_key_ids`, with steps 7 to 11 of "Replace the watcher's backup list key".
+17. Run the watcher once: `gh workflow run b2-key-watcher.yml`.
+
+Expected result: the watcher run ends with `0 active` for both accounts, and a second export of a running cell reaches `ready`.
 
 ## Pin the media keys
 
@@ -109,7 +144,7 @@ Do this before the purge is turned on, after "Pin the media watch". Agree the ch
    `bwsx-run EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID -- sh -c 'printf "%s" "$EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID"' | gh secret set B2_WATCHER_BACKUP_LIST_KEY_ID --env key-watcher`
    Do the same for `EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY` into `B2_WATCHER_BACKUP_LIST_KEY`.
 8. Set the address of Substrate's deletion set. It has the same capability as `KEY_WATCHER_ALERT_URL`:
-   `bwsx-run EXOMEM_KEY_WATCHER_ALERT_URL -- sh -c 'printf "%s" "$EXOMEM_KEY_WATCHER_ALERT_URL"' | sed 's#/api/exomem/alerts/#/api/exomem/cell-deletions/#' | gh secret set KEY_WATCHER_DELETIONS_URL --env key-watcher`
+   `bwsx-run EXOMEM_KEY_WATCHER_ALERT_URL -- sh -c 'printf "%s" "$EXOMEM_KEY_WATCHER_ALERT_URL"' | sed -E 's#/api/(exomem|evermatter)/alerts/#/api/evermatter/cell-deletions/#' | gh secret set KEY_WATCHER_DELETIONS_URL --env key-watcher`
 9. Open your copy of the current pinned set.
 10. In the `cell-data` account, add the ID from `key_watcher_backup_list_application_key_id` to `pinned_key_ids`.
 11. If you planned step 3, add the ID from `cloud_media_edge_list_application_key_id` to `pinned_key_ids` in the `founder` account.
@@ -241,7 +276,7 @@ Keep the source `stdin`, the value shape `json-object` and the key set `keyId`, 
     Expect the barrier to link to "Deliver the Secret".
 16. Merge the pull request as the repository's delivery rules say.
     Expect the merge on `main`.
-17. Set `EXOMEM_ACTIVE_SECRET_REGISTRY` and `EXOMEM_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the new pair's `.json` and `.public.pem` files.
+17. Set `EVERMATTER_ACTIVE_SECRET_REGISTRY` and `EVERMATTER_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the new pair's `.json` and `.public.pem` files.
     Expect both variables name existing files.
 18. Do "Apply the active secrets" in [Cloud platform deploy](cloud-platform-deploy.md#apply-the-active-secrets).
     Expect `Applied active destination k3s.lock-extension.exomem-lock-extender-b2.active at v1`.
@@ -325,7 +360,7 @@ First complete "Deliver the Secret", "Pin the key in the watcher", "Rehearse on 
    Set `lockExtender.enabled` to `true`. Keep `retentionDays` equal to the bucket's default retention and `marginDays` equal to the watcher's margin.
    Expect the file to hold `lockExtender.enabled: true` and a digest for the image.
 2. Render the chart.
-   `helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks --values "$EXOMEM_PLATFORM_VALUES" | grep -c 'keycustodian.lock_extender'`
+   `helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks --values "${EVERMATTER_PLATFORM_VALUES:?set EVERMATTER_PLATFORM_VALUES}" | grep -c 'keycustodian.lock_extender'`
    Expect `1`. The chart refuses a threshold at or above R, an image without a digest, and a namespace that `cellctl` can write.
 3. Do "Review the release" in [Cloud platform deploy](cloud-platform-deploy.md#render-and-upgrade-the-release).
    Expect the extender's objects and a custodian Deployment image change if the digest changes. Review other release changes separately.
@@ -613,15 +648,18 @@ An export or import object left in the old bucket is orphaned.
 
 The key custodian is in release 0.157.0 and later. The cell-deletion purge is in release 0.171.0 and later.
 Take the `cellctl.image` digest from the cellctl attestation asset of the release that you choose.
-The asset is named `exomem-image-cellctl-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Check the digest with
-`gh attestation verify oci://ghcr.io/substrate-systems/evermatter-cellctl@sha256:<digest> --owner substrate-systems --source-ref refs/tags/v<version>`.
-A release cut before the repository moved published its image as `ghcr.io/artexis10/exomem-cellctl`; verify it with `--owner artexis10`.
+The asset is named `evermatter-image-cellctl-<commit>-<digest>-<run>-<attempt>.sigstore.json`; a release cut before the name switch names it `exomem-image-cellctl-...`. Check the digest with
+`gh attestation verify oci://ghcr.io/substrate-systems/evermatter-cellctl@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
+The command passes only when the repository's release workflow signed the image on that release tag.
+A release cut before the repository moved published its image as `ghcr.io/artexis10/exomem-cellctl`, built by `Artexis10/exomem`; verify it with
+`gh attestation verify oci://ghcr.io/artexis10/exomem-cellctl@sha256:<digest> --owner artexis10 --signer-workflow Artexis10/exomem/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
+That command names the owner, not the repository: GitHub reports the moved repository as not found when `--repo` names it.
 Use that one `cellctl.image` digest in both releases.
 
 A release has a key custodian image of its own when its assets include a file named
-`exomem-image-key-custodian-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Take the `keyCustodian.image` digest from that asset.
+`evermatter-image-key-custodian-<commit>-<digest>-<run>-<attempt>.sigstore.json` (`exomem-image-key-custodian-...` on a release cut before the name switch). Take the `keyCustodian.image` digest from that asset.
 Check the digest with
-`gh attestation verify oci://ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest> --owner substrate-systems --source-ref refs/tags/v<version>`.
+`gh attestation verify oci://ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
 A release without that asset runs the key custodian from the `cellctl` image, and its chart refuses the value `keyCustodian.image`.
 The key custodian Deployment has no image pull secret. Before a cluster first runs the key custodian image, set the `evermatter-key-custodian` package's visibility to public in the organisation's GitHub package settings.
 
@@ -641,7 +679,7 @@ each new cell. Run release B right after release A.
 
 ### Prepare release A
 
-1. Set `EXOMEM_PLATFORM_VALUES` and `EXOMEM_UPGRADE_DIR`, as "Review the release" in [Cloud platform deploy](cloud-platform-deploy.md#render-and-upgrade-the-release) says.
+1. Set `EVERMATTER_PLATFORM_VALUES` and `EVERMATTER_UPGRADE_DIR`, as "Review the release" in [Cloud platform deploy](cloud-platform-deploy.md#render-and-upgrade-the-release) says.
 2. Run this read-only query for exports on the control database. Expect no rows.
    `SELECT export_id, cell_id, observed_state FROM exomem_cloud_exports WHERE observed_state IS NULL OR observed_state IN ('packing','ready') OR upload_id IS NOT NULL OR archive_version_id IS NOT NULL;`
 3. Run this read-only query for imports. Expect no rows.
@@ -655,7 +693,7 @@ each new cell. Run release B right after release A.
    `kubectl label namespace exomem-key-custody app.kubernetes.io/managed-by=Helm`
 8. Annotate the namespace with the release name and the release namespace.
    `kubectl annotate namespace exomem-key-custody meta.helm.sh/release-name=exomem-platform meta.helm.sh/release-namespace=exomem-platform`
-9. Set `EXOMEM_ACTIVE_SECRET_REGISTRY` and `EXOMEM_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the
+9. Set `EVERMATTER_ACTIVE_SECRET_REGISTRY` and `EVERMATTER_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the
    `cloud-production-v2` pair under `infra/contracts/active-secret-registries/`.
    The pair adds the three cell-data credentials and drops `exomem-cloud-b2-key-management`.
    Dropping a destination does not delete its Secret. The old controller Secret stays until "Destroy the old controller key".
@@ -665,7 +703,7 @@ each new cell. Run release B right after release A.
 12. List the Secret of the key custodian. Release B needs it.
     `kubectl --namespace exomem-key-custody get secret exomem-key-custodian-b2`
 13. Save the live values of the release as a reference. They are private: keep them out of tickets and chat.
-    `helm get values exomem-platform --namespace exomem-platform > "$EXOMEM_UPGRADE_DIR/live-values.yaml"`
+    `helm get values exomem-platform --namespace exomem-platform > "${EVERMATTER_UPGRADE_DIR:?set EVERMATTER_UPGRADE_DIR}/live-values.yaml"`
 14. Remove `cellctl.b2AccountId` and `cellctl.b2KeyManagementSecretName` from the private values file. The chart schema refuses both keys.
 15. Set `cellData.backupBucketName`, `cellData.backupBucketId` and `cellData.stagingBucketName` from the `infra/terraform/cell-data` outputs.
     The staging bucket must differ from the backup bucket.
@@ -678,7 +716,7 @@ each new cell. Run release B right after release A.
 21. If the release has a key custodian image of its own, set `keyCustodian.image` to `ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest>`, the digest from "Choose the releases". The schema refuses the key custodian without it.
 
 Expected result: the private values file holds the keys above. Its render has no `key-custod` object.
-`helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks --values "$EXOMEM_PLATFORM_VALUES" | grep -c key-custod`
+`helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks --values "${EVERMATTER_PLATFORM_VALUES:?set EVERMATTER_PLATFORM_VALUES}" | grep -c key-custod`
 prints `0`.
 
 ### Run release A
@@ -698,7 +736,7 @@ prints `0`.
 11. Do "Verify" in the same runbook.
 12. Read the `cellctl` pod again. If `RESTARTS` is above 0, find the cause before release B.
 13. Compare the converted cells with all cells, for each desired state.
-   `psql "$EXOMEM_CELLCTL_DSN" --command "SELECT desired_state, count(*) AS cells, count(cell_root_key_wrapped) AS converted FROM exomem_cloud_cells GROUP BY desired_state ORDER BY desired_state"`
+   `psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT desired_state, count(*) AS cells, count(cell_root_key_wrapped) AS converted FROM exomem_cloud_cells GROUP BY desired_state ORDER BY desired_state"`
 
 Expected result: the `cellctl` pod is Ready and has 0 restarts. Every cell pod is Ready and was replaced once.
 In the query of step 13, `converted` equals `cells` for each `running` and `read_only` row, and it is 0 for `deleted`.
@@ -716,7 +754,7 @@ A `stopped` cell converts when it next starts. The temporary copy of the key col
 7. Read its log. Expect `key custodian:` lines, and no line with `not served`, `not read`, `cannot be read` or `sweep failed`.
    `kubectl --namespace exomem-key-custody logs deployment/key-custodian`
 8. Count the cell namespaces.
-   `kubectl get namespaces --output name | grep -c '^namespace/exo-cell-'`
+   `kubectl get namespaces --output name | grep -cE '^namespace/(exo|evm)-cell-'`
 9. Count the cell key Secrets.
    `kubectl get secrets --all-namespaces --field-selector metadata.name=cell-object-store-key --output name | wc -l`
 10. Compare the two counts. Expect them equal. A deleting cell, or a cell that a deletion grant names, has no key.

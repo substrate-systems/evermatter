@@ -10,9 +10,9 @@ from typing import Any
 
 import pytest
 
-from exomem import commands, find_types, freshness, lexstore
-from exomem import find as find_module
-from exomem.governance.principal import library_scope
+from evermatter import commands, find_types, freshness, lexstore
+from evermatter import find as find_module
+from evermatter.governance.principal import library_scope
 
 _PROFILE_KEYS = {
     "capability",

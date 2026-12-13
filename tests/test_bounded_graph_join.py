@@ -44,10 +44,10 @@ from typing import Any
 
 import pytest
 
-from exomem import deferred_index, epistemic_graph, freshness, graph_sync
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.epistemic_graph import EpistemicGraphIndex
+from evermatter import deferred_index, epistemic_graph, freshness, graph_sync
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.epistemic_graph import EpistemicGraphIndex
 
 PAGE_A = "Knowledge Base/Notes/Insights/bounded-join-a.md"
 PAGE_B = "Knowledge Base/Notes/Insights/bounded-join-b.md"
@@ -119,7 +119,7 @@ def _invoke_with_registered_rebuild(
     kwargs: dict[str, Any] | None = None,
 ) -> Any:
     """Drive a real committed mutation whose leaf registers `builder`."""
-    from exomem.writer_lease import LeaseConfig, LeaseManager, mark_active_mutation_committed
+    from evermatter.writer_lease import LeaseConfig, LeaseManager, mark_active_mutation_committed
 
     required = checkpoint or _checkpoint(1)
     state_dir = vault_root / "state"
@@ -195,7 +195,7 @@ def test_a_direct_mutation_guard_also_returns_while_its_rebuild_runs(
     `observe_memory` append blocked for 300 s while the `remember` before it
     took 14.3 s. Same defect, second site, so the same bound has to reach it.
     """
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     entered = threading.Event()
     release = threading.Event()
@@ -232,7 +232,7 @@ def test_a_direct_mutation_guard_also_returns_while_its_rebuild_runs(
     assert outcome is not None and outcome.covers(required)
 
 
-#: Every `wait_for_registered` call in `src/exomem/` that waits WITHOUT a bound,
+#: Every `wait_for_registered` call in `src/evermatter/` that waits WITHOUT a bound,
 #: keyed by module and enclosing function, and why that is allowed. The first
 #: pass at #576 bounded one site and left an identical unbounded join two hundred
 #: lines away in the same file, which then produced the worst case in production;
@@ -258,7 +258,7 @@ _DECLARED_UNBOUNDED_JOINS = {
 
 
 def _wait_for_registered_calls() -> dict[str, bool]:
-    """Every call in `src/exomem/`, keyed by site, mapped to whether it is bounded.
+    """Every call in `src/evermatter/`, keyed by site, mapped to whether it is bounded.
 
     Read out of the source rather than from a hand list, and attributed to the
     enclosing function so a site that moves within its file keeps its identity
@@ -396,8 +396,8 @@ def test_parent_receipted_handoff_does_not_join_registered_rebuild(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A durable parent result may return pending while its full receipt remains."""
-    from exomem import writer_lease
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import writer_lease
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     state_dir = vault / "parent-handoff-state"
     manager = LeaseManager(LeaseConfig(state_dir=state_dir))
@@ -443,8 +443,8 @@ def test_parent_receipted_handoff_detaches_refresh_fallback_registration(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The incremental refresh fallback also leaves the parent result pending."""
-    from exomem import writer_lease
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import writer_lease
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     state_dir = vault / "parent-refresh-fallback-state"
     manager = LeaseManager(LeaseConfig(state_dir=state_dir))
@@ -494,7 +494,7 @@ def test_parent_receipted_handoff_scope_does_not_relax_standalone(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The parent exception is exact to its vault and state root."""
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     state_dir = vault / "parent-handoff-state"
     manager = LeaseManager(LeaseConfig(state_dir=state_dir))
@@ -541,7 +541,7 @@ def test_detached_registered_start_keeps_an_absent_or_foreign_waiter(
     vault: Path,
 ) -> None:
     """A parent fanout may release only the exact registration it observed."""
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     state_dir = vault / "detached-identity-state"
     coordinator = LeaseManager(
@@ -633,8 +633,8 @@ def test_a_write_whose_repair_is_queued_says_the_graph_is_catching_up(
     fact from durable state instead: a committed checkpoint that the sidecar has
     not acknowledged, with work still queued against it.
     """
-    from exomem import deferred_index
-    from exomem.writer_lease import LeaseConfig, LeaseManager, mark_active_mutation_committed
+    from evermatter import deferred_index
+    from evermatter.writer_lease import LeaseConfig, LeaseManager, mark_active_mutation_committed
 
     required = _checkpoint(1)
     state_dir = vault / "state"
@@ -665,8 +665,8 @@ def test_a_covering_acknowledgement_does_not_hide_outstanding_graph_repair(
     vault: Path, repair: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Committed bytes stay successful while queued or withdrawn graph work stays pending."""
-    from exomem import index_sync
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import index_sync
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     manager = LeaseManager(LeaseConfig(state_dir=vault / "state"))
 
@@ -751,7 +751,7 @@ def test_a_pending_graph_outcome_is_kept_in_full_diagnostics_not_the_compact_rep
     catch-up is the normal state of a fast write. A failed outcome is the one
     that reaches the reply, as a notice.
     """
-    from exomem.mutation_terminal import committed_terminal, project_terminal
+    from evermatter.mutation_terminal import committed_terminal, project_terminal
 
     required = _checkpoint(3)
     pending = graph_sync.committed_graph_pending(required)
@@ -996,8 +996,8 @@ def test_the_cli_drains_before_it_exits(monkeypatch: pytest.MonkeyPatch) -> None
     version of this that only tested `drain_active_rebuilds` in isolation would
     pass with the call site missing.
     """
-    from exomem import __main__ as cli
-    from exomem import service_standby
+    from evermatter import __main__ as cli
+    from evermatter import service_standby
 
     drained: list[float] = []
     monkeypatch.setattr(service_standby, "_activation", SimpleNamespace(graph_cleanup_attempted=True))
@@ -1015,8 +1015,8 @@ def test_the_cli_drains_before_it_exits(monkeypatch: pytest.MonkeyPatch) -> None
 @pytest.mark.parametrize("managed", [False, True])
 def test_server_exit_preserves_unmanaged_completion_wait(monkeypatch, managed):
     """Only managed cleanup consumes the exit wait; Hosted keeps its budget."""
-    from exomem import __main__ as cli
-    from exomem import service_standby
+    from evermatter import __main__ as cli
+    from evermatter import service_standby
 
     budgets = []
     monkeypatch.setattr(service_standby, "_activation", SimpleNamespace(graph_cleanup_attempted=managed))
@@ -1033,8 +1033,8 @@ def test_service_shutdown_stops_registered_private_build_and_late_successor(vaul
     """Service exit must release real private graph work and keep recovery owed."""
     import asyncio
 
-    from exomem import foreground_priority, server_runtime
-    from exomem.writer_lease import active_manager
+    from evermatter import foreground_priority, server_runtime
+    from evermatter.writer_lease import active_manager
 
     activation = server_runtime.LocalRuntimeActivation(vault, fallback_seconds=60)
     state = active_manager()._mutation_coordinator_for(vault).state_root
@@ -1094,8 +1094,8 @@ def test_service_shutdown_stops_warming_and_its_coalesced_followup(vault, monkey
     """Query-triggered warming shares shutdown even without a registration."""
     import asyncio
 
-    from exomem import foreground_priority, server_runtime
-    from exomem.writer_lease import active_manager
+    from evermatter import foreground_priority, server_runtime
+    from evermatter.writer_lease import active_manager
 
     activation = server_runtime.LocalRuntimeActivation(vault, fallback_seconds=60)
     mutation = active_manager()._mutation_coordinator_for(vault)
@@ -1137,8 +1137,8 @@ def test_shutdown_retains_completed_publication_and_stops_newer_pass(vault, late
     """Finishing an admitted publication is success for its covered waiter."""
     import asyncio
 
-    from exomem import server_runtime
-    from exomem.writer_lease import active_manager
+    from evermatter import server_runtime
+    from evermatter.writer_lease import active_manager
 
     activation = server_runtime.LocalRuntimeActivation(vault, fallback_seconds=60)
     state = active_manager()._mutation_coordinator_for(vault).state_root
@@ -1222,7 +1222,7 @@ def test_standalone_join_returns_pending_past_its_default_budget(
     not a reason to let a committed write wait out a whole-vault pass
     (`seamless-managed-worker-handoff` D4).
     """
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     state_dir = vault / "standalone-budget-state"
     manager = LeaseManager(LeaseConfig(state_dir=state_dir))
@@ -1249,8 +1249,8 @@ def test_standalone_join_takes_the_request_deadline_when_one_is_nearer(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With a request in scope the wait ends before its deadline, not at the default."""
-    from exomem import request_budget
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import request_budget
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     state_dir = vault / "standalone-deadline-state"
     manager = LeaseManager(LeaseConfig(state_dir=state_dir))
@@ -1282,7 +1282,7 @@ def test_standalone_join_takes_the_request_deadline_when_one_is_nearer(
 def test_standalone_join_budget_defaults_without_a_request(
     monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import request_budget
+    from evermatter import request_budget
 
     monkeypatch.setattr(request_budget, "current", lambda: None)
 

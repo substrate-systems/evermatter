@@ -14,8 +14,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from exomem import media_replicas, media_store, originals
-from exomem.media_edge_protocol import (
+from evermatter import media_replicas, media_store, originals
+from evermatter.media_edge_protocol import (
     ABSENT_CODE,
     COLLECTOR_AUDIENCE,
     OBJECTS_PATH,
@@ -23,8 +23,8 @@ from exomem.media_edge_protocol import (
     STATUS_MISMATCH,
     STATUS_TOO_LARGE,
 )
-from exomem.media_edge_store import CREDENTIAL_FILE_ENV, URL_ENV, EdgeStore
-from exomem.media_store import MediaStoreError, ObjectTooLarge, ReplicaAbsent
+from evermatter.media_edge_store import CREDENTIAL_FILE_ENV, URL_ENV, EdgeStore
+from evermatter.media_store import MediaStoreError, ObjectTooLarge, ReplicaAbsent
 from tests.test_media_edge import CELL_A, Harness
 from tests.test_media_store import _offload, _preserved, selected_store  # noqa: F401
 from tests.test_upload_sessions import _listening
@@ -183,7 +183,7 @@ def test_an_oversized_edge_absence_envelope_is_unavailable(tmp_path: Path, opera
 
 
 def test_offload_evict_and_hydrate_round_trip_through_the_edge(vault: Path, selected_store, tmp_path: Path, monkeypatch):  # noqa: F811
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     values, config = selected_store
     harness = Harness(tmp_path / "edge", max_object_bytes=10_000_000)
     credential = tmp_path / "credential"
@@ -208,7 +208,7 @@ def test_a_condemned_version_is_never_evicted_on_or_reused_and_its_bytes_go_up_a
         vault: Path, selected_store, tmp_path: Path, monkeypatch):  # noqa: F811
     """A restored or exported cell can hold an original whose name a later hold condemned. Evicting on that version,
     or reusing it for a duplicate, would leave the bytes only in a version that the bucket rule deletes."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     values, config = selected_store
     harness = Harness(tmp_path / "edge", max_object_bytes=10_000_000)
     credential = tmp_path / "credential"
@@ -256,3 +256,45 @@ def test_a_head_without_a_known_status_is_an_outage(tmp_path: Path, status):
         with pytest.raises(MediaStoreError) as outage:
             _store(host, port, tmp_path).head("1" * 64, "version")
     assert outage.value.code == "MEDIA_STORE_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("headers", [
+    # A missing digest.
+    [(b"x-exomem-status", b"current"), (b"x-exomem-size", b"16")],
+    # A malformed digest is the same outage.
+    [(b"x-exomem-status", b"current"), (b"x-exomem-size", b"16"), (b"x-exomem-sha256", b"not-a-digest")],
+    # The spellings disagree: neither may win an integrity value.
+    [(b"x-exomem-status", b"current"), (b"x-exomem-size", b"16"),
+     (b"x-exomem-sha256", SHA256.encode()), (b"x-evermatter-sha256", b"1" * 64)],
+    # A missing size cannot stand in an ObjectHead either.
+    [(b"x-exomem-status", b"current"), (b"x-exomem-sha256", SHA256.encode())],
+    # A conflicting size pair fails closed.
+    [(b"x-exomem-status", b"current"), (b"x-exomem-sha256", SHA256.encode()),
+     (b"x-exomem-size", b"16"), (b"x-evermatter-size", b"32")],
+])
+def test_a_head_without_a_usable_size_and_digest_is_an_outage(tmp_path: Path, headers):
+    """A 200 without the size and digest is the outage a missing header always was, never a damage finding."""
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [*headers, (b"content-length", b"0")]})
+        await send({"type": "http.response.body", "body": b""})
+
+    with _listening(app) as (host, port):
+        with pytest.raises(MediaStoreError) as outage:
+            _store(host, port, tmp_path).head("1" * 64, "version")
+    assert outage.value.code == "MEDIA_STORE_UNAVAILABLE"
+
+
+def test_a_head_answered_under_the_renamed_spellings_reads_the_same(tmp_path: Path):
+    """An edge that already writes `x-evermatter-` answers identically while writers flip."""
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": [
+            (b"x-evermatter-status", b"current"), (b"x-evermatter-size", b"16"),
+            (b"x-evermatter-sha256", SHA256.encode()), (b"content-length", b"0"),
+        ]})
+        await send({"type": "http.response.body", "body": b""})
+
+    with _listening(app) as (host, port):
+        head = _store(host, port, tmp_path).head("1" * 64, "version")
+    assert head is not None
+    assert (head.size, head.sha256, head.condemned) == (16, SHA256, False)

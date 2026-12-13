@@ -54,21 +54,21 @@ def test_guest_child_cpu_policy_matches_the_executed_python_profile() -> None:
     script = (
         f"import {{buildExomemChildEnvironment}} from {json.dumps(module)};"
         "console.log(JSON.stringify(buildExomemChildEnvironment({"
-        "EXOMEM_MODE:'performance',EXOMEM_DEVICE:'cuda',EXOMEM_EMBED_DEVICE:'cuda:1',"
-        "EXOMEM_CLIP_DEVICE:'mps',CUDA_VISIBLE_DEVICES:'0'},{})));"
+        "EVERMATTER_MODE:'performance',EVERMATTER_DEVICE:'cuda',EVERMATTER_EMBED_DEVICE:'cuda:1',"
+        "EVERMATTER_CLIP_DEVICE:'mps',CUDA_VISIBLE_DEVICES:'0'},{})));"
     )
     result = subprocess.run([bun, "-e", script], capture_output=True, text=True, check=True, timeout=20)
     environment = json.loads(result.stdout)
     settings = lme_profile().settings
-    assert environment.get("EXOMEM_DEVICE") == "cpu"
+    assert environment.get("EVERMATTER_DEVICE") == "cpu"
     assert {key: environment.get(key) for key in settings} == settings
 
 
 def test_guest_initialization_keeps_machine_state_inside_owned_work_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.init import init_vault
-    from exomem.state_paths import vault_state_dir
+    from evermatter.init import init_vault
+    from evermatter.state_paths import vault_state_dir
 
     bun = shutil.which("bun")
     if bun is None:
@@ -79,7 +79,7 @@ def test_guest_initialization_keeps_machine_state_inside_owned_work_root(
     script = (
         f"import {{buildExomemChildEnvironment,exomemOwnedStateEnvironment}} from {json.dumps(module)};"
         "console.log(JSON.stringify(buildExomemChildEnvironment("
-        f"{{EXOMEM_STATE_ROOT:{json.dumps(str(ambient_state))}}},"
+        f"{{EVERMATTER_STATE_ROOT:{json.dumps(str(ambient_state))}}},"
         f"exomemOwnedStateEnvironment({json.dumps(str(work))}))));"
     )
     result = subprocess.run([bun, "-e", script], capture_output=True, text=True, check=True, timeout=20)
@@ -188,7 +188,7 @@ def test_registration_patch_is_canonical_and_touches_only_three_files() -> None:
     assert "src/orchestrator/" not in text
     assert "package.json" not in text
     assert "bun.lock" not in text
-    assert "src/exomem" not in text
+    assert "src/evermatter" not in text
     assert b"\r\n" not in patch
 
     lock = json.loads(LOCKFILE.read_text(encoding="utf-8"))
@@ -274,7 +274,7 @@ def test_registration_preimages_are_the_reviewed_upstream_bytes() -> None:
     [
         ("providers/_guest_transport.ts", ("30_000", "180_000", "70_000", "120_000")),
         ("providers/basic-memory/index.ts", ("receipt", "containerTag", "documentIds")),
-        ("providers/exomem/index.ts", ("EXOMEM_VAULT_PATH", "EXOMEM_REST_API_KEY", "hybrid")),
+        ("providers/exomem/index.ts", ("EVERMATTER_VAULT_PATH", "EVERMATTER_REST_API_KEY", "hybrid")),
     ],
 )
 def test_provider_sources_carry_fail_closed_contract_markers(

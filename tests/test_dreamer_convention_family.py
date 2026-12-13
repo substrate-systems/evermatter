@@ -19,7 +19,7 @@ from pathlib import Path
 import dreamer_fixture as fx
 import pytest
 
-from exomem import (
+from evermatter import (
     dreamer,
     dreamer_families,
     dreamer_store,

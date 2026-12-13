@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from keycustodian.cells import cell_id_from_namespace
+from keycustodian.cells import CELL_ID_RE, namespace_names
 
 from .errors import describe_error
 from .k8s_client import VERIFICATION_CENSUS_SECONDS, VerificationCreateRejected
@@ -19,7 +19,6 @@ from .manifests import (
     RESTIC_VERIFICATION_GRACE_SECONDS,
     RESTIC_VERIFICATION_MAX_DEADLINE_SECONDS,
     RESTIC_VERIFICATION_MAX_PARTS,
-    namespace_name,
     restic_verification_command,
     restic_verification_invocation,
     restic_verification_job_name,
@@ -45,7 +44,7 @@ class VerificationConfig:
     def __post_init__(self) -> None:
         if (
             len(self.cell_ids) > 1024
-            or any(not isinstance(cell_id, str) or not cell_id_from_namespace(namespace_name(cell_id))
+            or any(not isinstance(cell_id, str) or not CELL_ID_RE.fullmatch(cell_id)
                    for cell_id in self.cell_ids)
             or len(set(self.cell_ids)) != len(self.cell_ids)
         ):
@@ -249,7 +248,7 @@ async def sync_verifications(
     records = {}
     pending = []
     due = []
-    selected = {namespace_name(cell_id) for cell_id in config.cell_ids}
+    selected = {name for cell_id in config.cell_ids for name in namespace_names(cell_id)}
     for namespace, target in targets.items():
         record = VerificationReceipt.parse(target.annotation)
         if record is not None and (record.statefulset_uid != target.statefulset_uid or record.started_at > now):

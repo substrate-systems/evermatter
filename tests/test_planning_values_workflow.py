@@ -23,11 +23,11 @@ from lifecycle_fixtures import (
 )
 from test_vocabulary_registries import _govern, _reset_governance, _served
 
-from exomem import audit as audit_module
-from exomem import commands
-from exomem import due_state as due_state_module
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
+from evermatter import audit as audit_module
+from evermatter import commands
+from evermatter import due_state as due_state_module
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
 
 FAMILY = "unreflected_outcomes"
 
@@ -114,7 +114,7 @@ def test_a_vault_status_is_used_classified_archived_and_reverted(
             "operation": "save",
             "proposal": {
                 "upsert": {
-                    "status.waiting": {"attributes": {"class": "open"}},
+                    "status.on-hold": {"attributes": {"class": "open"}},
                     "status.parked": {"attributes": {"class": "dropped"}},
                     "horizon.off": {},
                 }
@@ -124,7 +124,7 @@ def test_a_vault_status_is_used_classified_archived_and_reverted(
         },
     )
     receipt = " ".join(saved["vocabulary_receipt"])
-    assert "registered status.waiting" in receipt
+    assert "registered status.on-hold" in receipt
     assert "registered status.parked" in receipt
 
     # A new scaffolded collection gets a view for the saved horizon.
@@ -146,7 +146,7 @@ def test_a_vault_status_is_used_classified_archived_and_reverted(
 
     # plan_memory accepts the vault status; due-state and the audit read it as open.
     assert "error" not in _add(call, vault, "Batch 1")
-    assert "error" not in _triage(call, "Batch 1", "waiting")
+    assert "error" not in _triage(call, "Batch 1", "on-hold")
     reported = report_event(vault, "Batch 1")
     assert reported["due_state"]["categories"] == {FAMILY: 1}
     assert _open_titles(vault) == {"Batch 1"}
@@ -162,7 +162,7 @@ def test_a_vault_status_is_used_classified_archived_and_reverted(
     assert due_state_module.served_entries(vault) == []
     assert "error" not in _archive(call, "Batch 1")
 
-    assert "error" not in _add(call, vault, "Batch 2", status="waiting")
+    assert "error" not in _add(call, vault, "Batch 2", status="on-hold")
 
     # The owner reverts the save.
     history = call("schema_memory", {"subject": "planning-values", "operation": "history"})
@@ -176,13 +176,13 @@ def test_a_vault_status_is_used_classified_archived_and_reverted(
             "why": "the owner keeps the shipped statuses",
         },
     )
-    assert "removed horizon.off, status.parked, status.waiting" in restored["vocabulary_receipt"][0]
+    assert "removed horizon.off, status.on-hold, status.parked" in restored["vocabulary_receipt"][0]
 
     # Stored items keep their removed statuses and still read.
     rows = call("plan_memory", {"action": "query", "collection": PLANNING_PATH, "lifecycle": "all"})
     statuses = {row["title"]: (row["status"], row["lifecycle"]) for row in rows["rows"]}
     assert statuses["Batch 1"] == ("parked", "archived")
-    assert statuses["Batch 2"] == ("waiting", "active")
+    assert statuses["Batch 2"] == ("on-hold", "active")
     inspected = call("plan_memory", {"action": "inspect", "collection": PLANNING_PATH})
     assert "UNREGISTERED_PLAN_VALUE" in {item["code"] for item in inspected["diagnostics"]}
 
@@ -197,7 +197,7 @@ def test_a_vault_status_is_used_classified_archived_and_reverted(
         },
     )
     assert "error" not in renamed, renamed
-    added = _add(call, vault, "Batch 3", status="waiting")
+    added = _add(call, vault, "Batch 3", status="on-hold")
     assert "error" in added
     assert added["error"]["code"] == "INVALID_PLAN"
 
@@ -240,8 +240,8 @@ def _update(call, title: str, changes: dict) -> dict:
 def test_registry_parents_bind_only_the_writes_that_depend_on_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance.principal import RequestPrincipal, request_scope
-    from exomem.plan_memory import plan_memory
+    from evermatter.governance.principal import RequestPrincipal, request_scope
+    from evermatter.plan_memory import plan_memory
 
     vault, call = _served(tmp_path, monkeypatch)
     seed_vault(vault)
@@ -296,7 +296,7 @@ def test_registry_parents_bind_only_the_writes_that_depend_on_them(
 def test_a_restricted_reconcile_does_not_reopen_an_item_a_vault_status_settled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
     vault, call = _served(tmp_path, monkeypatch)
     seed_vault(vault)

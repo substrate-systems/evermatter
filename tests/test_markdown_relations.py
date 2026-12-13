@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from exomem import markdown_relations
+from evermatter import markdown_relations
 
 
 def test_canonical_relations_parse_with_line_and_target() -> None:

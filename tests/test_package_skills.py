@@ -17,9 +17,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import package_skills as package_module
-from exomem import semantic_authoring, workflow_skills
-from exomem.public_artifact_privacy import assert_public_artifacts_clean
+from evermatter import package_skills as package_module
+from evermatter import semantic_authoring, workflow_skills
+from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,7 +33,7 @@ def _assert_contract(text: str) -> None:
     contract = semantic_authoring.AUTHORING_CONTRACT
     concise = semantic_authoring.render_concise()
     assert concise in normalized
-    assert f"exomem-semantic-authoring:v{contract.version}" in normalized
+    assert f"evermatter-semantic-authoring:v{contract.version}" in normalized
     assert contract.content_digest in normalized
 
 
@@ -227,6 +227,26 @@ def test_every_authoring_archive_is_standalone(tmp_path: Path) -> None:
             )
 
 
+def test_reference_retargeting_touches_only_markdown_link_targets() -> None:
+    text = (
+        "Read [the contract](references/semantic-authoring.md) and "
+        "[its section](references/writing.md#people-and-the-owners-page); "
+        "the literal path references/notes.md in prose is not a link, "
+        "nor is `[a](references/code.md)` in code. "
+        "An angle form [angle](<references/angle.md>) and an "
+        "[unrelated](guides/other.md) one round it out."
+    )
+
+    retargeted = package_module._retarget_shared_references(text)
+
+    assert "](../evermatter/references/semantic-authoring.md)" in retargeted
+    assert "](../evermatter/references/writing.md#people-and-the-owners-page)" in retargeted
+    assert "](<../evermatter/references/angle.md>)" in retargeted
+    assert "](guides/other.md)" in retargeted
+    assert "path references/notes.md in prose" in retargeted
+    assert "`[a](references/code.md)`" in retargeted
+
+
 def test_packaging_rejects_authoring_workflow_that_only_references_core(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -304,7 +324,7 @@ def test_builds_and_unpacks_every_public_contract_distribution(
     shutil.copytree(
         REPO_ROOT / "src", build_source / "src", ignore=shutil.ignore_patterns("__pycache__")
     )
-    sample_kb = build_source / "src" / "exomem" / "_sample_vault" / "Knowledge Base"
+    sample_kb = build_source / "src" / "evermatter" / "_sample_vault" / "Knowledge Base"
     local_runtime_state = (
         sample_kb / ".refs.sqlite",
         sample_kb / ".embeddings.sqlite-wal",
@@ -329,23 +349,23 @@ def test_builds_and_unpacks_every_public_contract_distribution(
     wheel = next(dist.glob("*.whl"))
     assert_public_artifacts_clean((wheel,), labels={wheel: f"wheel/{wheel.name}"})
     with zipfile.ZipFile(wheel) as built:
-        core_path = "exomem/_scaffold/_Schema/SKILL.md"
+        core_path = "evermatter/_scaffold/_Schema/SKILL.md"
         assert not {
-            "exomem/_sample_vault/Knowledge Base/.refs.sqlite",
-            "exomem/_sample_vault/Knowledge Base/.embeddings.sqlite-wal",
+            "evermatter/_sample_vault/Knowledge Base/.refs.sqlite",
+            "evermatter/_sample_vault/Knowledge Base/.embeddings.sqlite-wal",
         } & set(built.namelist())
         _assert_contract(
             built.read(core_path).decode("utf-8")
-            + built.read("exomem/_scaffold/_Schema/references/semantic-authoring.md").decode("utf-8")
+            + built.read("evermatter/_scaffold/_Schema/references/semantic-authoring.md").decode("utf-8")
         )
-        assert "exomem/_scaffold/_Schema/references/page-types.md" in built.namelist()
-        assert "exomem/semantic_authoring.py" in built.namelist()
-        assert "exomem/_plugins/claude-server.zip" in built.namelist()
+        assert "evermatter/_scaffold/_Schema/references/page-types.md" in built.namelist()
+        assert "evermatter/semantic_authoring.py" in built.namelist()
+        assert "evermatter/_plugins/claude-server.zip" in built.namelist()
         for name in skills:
-            path = f"exomem/_scaffold/_Schema/workflow-skills/{name}/SKILL.md"
+            path = f"evermatter/_scaffold/_Schema/workflow-skills/{name}/SKILL.md"
             _assert_workflow_contract(
                 built.read(path).decode("utf-8"),
-                built.read("exomem/_scaffold/_Schema/references/semantic-authoring.md").decode("utf-8"),
+                built.read("evermatter/_scaffold/_Schema/references/semantic-authoring.md").decode("utf-8"),
             )
 
     sdist = next(dist.glob("*.tar.gz"))
@@ -354,23 +374,23 @@ def test_builds_and_unpacks_every_public_contract_distribution(
         names = built.getnames()
         prefix = names[0].split("/", 1)[0]
         assert not {
-            f"{prefix}/src/exomem/_sample_vault/Knowledge Base/.refs.sqlite",
-            f"{prefix}/src/exomem/_sample_vault/Knowledge Base/.embeddings.sqlite-wal",
+            f"{prefix}/src/evermatter/_sample_vault/Knowledge Base/.refs.sqlite",
+            f"{prefix}/src/evermatter/_sample_vault/Knowledge Base/.embeddings.sqlite-wal",
         } & set(names)
-        core_path = f"{prefix}/src/exomem/_scaffold/_Schema/SKILL.md"
+        core_path = f"{prefix}/src/evermatter/_scaffold/_Schema/SKILL.md"
         core = built.extractfile(core_path)
         assert core is not None
         reference = built.extractfile(
-            f"{prefix}/src/exomem/_scaffold/_Schema/references/semantic-authoring.md"
+            f"{prefix}/src/evermatter/_scaffold/_Schema/references/semantic-authoring.md"
         )
         assert reference is not None
         _assert_contract(core.read().decode("utf-8") + reference.read().decode("utf-8"))
-        assert f"{prefix}/src/exomem/semantic_authoring.py" in names
+        assert f"{prefix}/src/evermatter/semantic_authoring.py" in names
         assert (
-            f"{prefix}/src/exomem/_scaffold/_Schema/references/page-types.md" in names
+            f"{prefix}/src/evermatter/_scaffold/_Schema/references/page-types.md" in names
         )
         for name in skills:
-            path = f"{prefix}/src/exomem/_scaffold/_Schema/workflow-skills/{name}/SKILL.md"
+            path = f"{prefix}/src/evermatter/_scaffold/_Schema/workflow-skills/{name}/SKILL.md"
             member = built.extractfile(path)
             assert member is not None
             # The one reference was checked above; each workflow only links it.
@@ -383,7 +403,7 @@ def test_builds_and_unpacks_every_public_contract_distribution(
 def test_every_workflow_carries_the_same_preamble() -> None:
     """Each workflow repeats the lines that send the agent to the core skill and the authoring contract, so a
     workflow read alone still finds them. This keeps the nine copies in step: an edit to one must reach all."""
-    root = Path(__file__).resolve().parents[1] / "src" / "exomem" / "_scaffold" / "_Schema" / "workflow-skills"
+    root = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "_scaffold" / "_Schema" / "workflow-skills"
     preambles = {}
     for skill in sorted(root.glob("*/SKILL.md")):
         body = skill.read_text(encoding="utf-8").split("\n---\n", 1)[1]

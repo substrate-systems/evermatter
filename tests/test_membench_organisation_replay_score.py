@@ -526,7 +526,7 @@ def test_a_missing_key_file_and_a_foreign_kb_folder_refuse_with_exit_2(tmp_path,
     argv += ["--expect", "d01", "--to", str(tmp_path / "scores")]
     assert replay_main(argv) == 2
     write_key(keys, pair_key("d01", "generic_or_none", [], "none_required"))
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Another Folder")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Another Folder")
     assert replay_main(argv) == 2
 
 

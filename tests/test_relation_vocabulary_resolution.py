@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import memory_schema, relation_registry, relation_vocabulary
+from evermatter import memory_schema, relation_registry, relation_vocabulary
 
 
 def _proposal(**extensions):
@@ -65,7 +65,7 @@ def test_resolver_refuses_invalid_limit() -> None:
 def test_indexed_observations_page_in_sql_with_exact_offset_metadata(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     connection = sqlite3.connect(":memory:")
     connection.execute(
@@ -150,7 +150,7 @@ def test_indexed_observations_page_in_sql_with_exact_offset_metadata(
 def test_indexed_observations_use_canonical_unbounded_separator_normalization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     connection = sqlite3.connect(":memory:")
     connection.execute(

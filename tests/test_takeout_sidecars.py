@@ -26,7 +26,7 @@ from test_app_export_import import (  # noqa: F401 -- `_private_journal_folder` 
 from test_cloud_import_windows import Rig, rig  # noqa: F401 -- `rig` is a fixture that the window test needs
 from test_notes_mail_exports import JPEG
 
-from exomem import (
+from evermatter import (
     adoption_consume,
     client_artifacts,
     cloud_import_job,
@@ -36,8 +36,8 @@ from exomem import (
     import_windows,
     lexstore,
 )
-from exomem import find as find_module
-from exomem.vault import parse_frontmatter
+from evermatter import find as find_module
+from evermatter.vault import parse_frontmatter
 
 ALBUM = "Takeout/Google Photos/Lake trip"
 UPLOADED = dt.datetime(2025, 1, 9, 8, 30, tzinfo=dt.UTC)
@@ -417,7 +417,7 @@ def test_the_same_takeout_imported_again_files_nothing_and_counts_every_sidecar_
 
 def test_the_reply_to_a_second_import_says_the_sidecars_captions_were_not_applied_because_the_vault_held_the_photos(vault: Path) -> None:
     """Catches a reply that reads as if the new sidecars captioned the photos, when the vault already held them and kept its own pages."""
-    from exomem import adoption_run
+    from evermatter import adoption_run
 
     members = {f"{ALBUM}/IMG_80.jpg": photo("IMG_80.jpg"), f"{ALBUM}/IMG_80.jpg.json": sidecar("IMG_80.jpg", caption="Kept")}
     file_to_done(vault, stage_takeout(vault, members), calls=200)
@@ -580,7 +580,7 @@ def test_no_photo_files_before_every_sidecar_is_read_when_the_pass_outlasts_a_ca
 
 def test_yielding_after_the_first_scan_counts_each_member_once(vault: Path, monkeypatch) -> None:
     """Catches telling the caller there are four files left in a two-file Takeout stage."""
-    from exomem import adoption_run
+    from evermatter import adoption_run
 
     name = "IMG_56.jpg"
     import_id = stage_takeout(vault, {f"{ALBUM}/{name}": photo(name), f"{ALBUM}/{name}.json": sidecar(name)})
@@ -594,7 +594,7 @@ def test_yielding_after_the_first_scan_counts_each_member_once(vault: Path, monk
 
 def test_filing_after_a_saved_preview_reads_sidecars_before_filing_photos(vault: Path) -> None:
     """Catches resuming the saved preview without discovering the paired sidecar."""
-    from exomem import adoption_run
+    from evermatter import adoption_run
 
     name = "IMG_57.jpg"
     import_id = stage_takeout(vault, {
@@ -614,7 +614,7 @@ def test_filing_after_a_saved_preview_reads_sidecars_before_filing_photos(vault:
 
 def test_filing_resumes_a_continuation_saved_before_sidecar_discovery(vault: Path, monkeypatch) -> None:
     """Catches resuming a pre-upgrade scan by token and filing its sidecar as a standalone page."""
-    from exomem import adoption_run
+    from evermatter import adoption_run
 
     name = "IMG_58.jpg"
     import_id = stage_takeout(vault, {
@@ -736,7 +736,7 @@ def test_a_caption_files_in_the_description_section_with_a_card_number_removed_a
 
 def test_the_file_reply_names_each_sidecar_by_what_became_of_its_photo_and_none_as_not_selected(vault: Path) -> None:
     """Catches a done reply that says the owner left a sidecar out when filing read it, and asks for a review of one that did its work."""
-    from exomem import adoption_run
+    from evermatter import adoption_run
 
     import_id = stage_takeout(vault, {
         f"{ALBUM}/IMG_50.jpg": photo("IMG_50.jpg"),
@@ -774,8 +774,8 @@ def _jpeg_file(*, taken: str | None, seed: int) -> bytes:
 
 def _read_again_by_the_media_worker(vault: Path, import_id: str, monkeypatch) -> dict[str, str]:
     """Run the media worker over every filed photo, as it runs after a filing; return each page's text by the photo's path in the stage."""
-    from exomem import extract, media_worker
-    from exomem.ocr_models import OcrReading
+    from evermatter import extract, media_worker
+    from evermatter.ocr_models import OcrReading
 
     monkeypatch.setattr(extract, "_ocr_png", lambda _png: OcrReading("", ()))
     monkeypatch.setattr(extract, "_has_audio_stream", lambda _path: False)
@@ -824,8 +824,8 @@ def test_a_filed_photo_with_a_dated_name_and_no_sidecar_takes_its_date_from_the_
 @pytest.mark.frame_codecs
 def test_the_owner_backfill_dates_a_filed_photo_from_the_name_its_owner_gave_it(vault: Path) -> None:
     """Catches a backfill that reads the filer's stored name, so a filed photo whose name states its time stays undated."""
-    from exomem import capture_backfill
-    from exomem.governance.principal import library_scope
+    from evermatter import capture_backfill
+    from evermatter.governance.principal import library_scope
 
     members = {f"{ALBUM}/20200314_101112.jpg": _jpeg_file(taken=None, seed=5)}
     _import_id, pages, _view = one_photo_albums(vault, members)

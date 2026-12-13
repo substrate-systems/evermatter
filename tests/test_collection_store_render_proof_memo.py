@@ -12,10 +12,10 @@ from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
-from exomem.collection_store import history, views
-from exomem.collection_store.preview import preview_store
-from exomem.governance import egress, lifecycle
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter.collection_store import history, views
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance import egress, lifecycle
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 @pytest.fixture

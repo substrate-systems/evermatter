@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph, freshness
+from evermatter import epistemic_graph, freshness
 
 
 @pytest.fixture(autouse=True)
@@ -132,7 +132,7 @@ def test_a_repeated_decline_is_logged_once_and_a_changed_one_again(
     """
     _built_graph(tmp_path)
 
-    with caplog.at_level("INFO", logger="exomem.epistemic_graph"):
+    with caplog.at_level("INFO", logger="evermatter.epistemic_graph"):
         assert epistemic_graph.recover_suspended_graph(tmp_path) is False
         assert epistemic_graph.recover_suspended_graph(tmp_path) is False
 

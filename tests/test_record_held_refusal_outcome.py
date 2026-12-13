@@ -12,9 +12,9 @@ from pathlib import Path
 import pytest
 from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item, setup_ledger_collection
 
-from exomem import commands, record_formats, writer_lease
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
+from evermatter import commands, record_formats, writer_lease
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
 
 HELD_DIRECTORY = "Knowledge Base/Records/Publications/Held"
 

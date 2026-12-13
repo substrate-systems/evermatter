@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import test_media_store
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     maintenance_jobs,
     media_jobs,
@@ -23,8 +23,8 @@ from exomem import (
     reserved_paths,
     state_migration,
 )
-from exomem.cli_ops import OpError
-from exomem.governance.principal import library_scope
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import library_scope
 
 # A configured media store, for the cases that offload an original.
 selected_store = test_media_store.selected_store
@@ -264,7 +264,7 @@ def test_a_filing_restored_by_hand_while_its_page_names_an_emptied_trash_entry_k
     gone, reads take it for the deleted original, so the conversion reports success and the original reads missing."""
     from test_vault_store_media import ORIGINAL_BYTES, offloaded
 
-    from exomem import delete_file, set_frontmatter_field
+    from evermatter import delete_file, set_frontmatter_field
 
     original = "Knowledge Base/Notes/Media/loose.txt"
     offloaded(vault, original)

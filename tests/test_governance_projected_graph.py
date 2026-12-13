@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 from governance_projection_support import verified_namespace
 
-from exomem.governance import projected_graph, projected_retrieval, projection_store, projections
-from exomem.governance.decisions import Decision
+from evermatter.governance import projected_graph, projected_retrieval, projection_store, projections
+from evermatter.governance.decisions import Decision
 
 
 def _key() -> projections.ProjectionNamespaceKey:

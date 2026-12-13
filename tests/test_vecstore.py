@@ -19,9 +19,9 @@ import pytest
 
 sqlite_vec = pytest.importorskip("sqlite_vec")
 
-from exomem import embeddings as embeddings_module  # noqa: E402
-from exomem import vecstore  # noqa: E402
-from exomem.embeddings import CLIP_DIM, VECTOR_DIM, ClipIndex, EmbeddingIndex  # noqa: E402
+from evermatter import embeddings as embeddings_module  # noqa: E402
+from evermatter import vecstore  # noqa: E402
+from evermatter.embeddings import CLIP_DIM, VECTOR_DIM, ClipIndex, EmbeddingIndex  # noqa: E402
 
 # ---------------------------------------------------------------- helpers
 
@@ -79,8 +79,8 @@ def _fresh_vec_state(monkeypatch: pytest.MonkeyPatch):
     vec0 (this is "exactly as the old `auto` behaved"). Individual tests still
     override to `numpy` where they assert the kill-switch / parity paths."""
     vecstore.reset_load_memo()
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "sqlite-vec")
-    monkeypatch.delenv("EXOMEM_VEC_QUANT", raising=False)
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "sqlite-vec")
+    monkeypatch.delenv("EVERMATTER_VEC_QUANT", raising=False)
     yield
     vecstore.reset_load_memo()
 
@@ -135,7 +135,7 @@ def test_legacy_blobs_only_sidecar_is_backfilled_on_first_use(tmp_path, monkeypa
     it. This is also the re-enable path: after running numpy-default for a while,
     opting back into `sqlite-vec` rebuilds the drifted shadow tables from blobs."""
     rng = np.random.default_rng(9)
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     legacy, vecs_by_file = _build_text_index(tmp_path, rng, files=5, chunks_per_file=4)
     plain = sqlite3.connect(legacy.path)
     try:
@@ -143,7 +143,7 @@ def test_legacy_blobs_only_sidecar_is_backfilled_on_first_use(tmp_path, monkeypa
     finally:
         plain.close()
 
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "sqlite-vec")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "sqlite-vec")
     idx = EmbeddingIndex(tmp_path)
     query = vecs_by_file["Knowledge Base/Notes/note-002.md"][1]
     hits = idx.search(query, k=3)
@@ -223,15 +223,15 @@ def test_f32_search_parity_with_numpy(tmp_path, monkeypatch):
     idx, _ = _build_text_index(tmp_path, rng, files=25, chunks_per_file=20)  # 500 rows
     queries = _unit_rows(rng, 20, VECTOR_DIM)
 
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "sqlite-vec")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "sqlite-vec")
     vec_idx = EmbeddingIndex(tmp_path)
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     np_idx = EmbeddingIndex(tmp_path)
 
     for q in queries:
-        monkeypatch.setenv("EXOMEM_VEC_BACKEND", "sqlite-vec")
+        monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "sqlite-vec")
         vec_hits = vec_idx.search(q, k=10)
-        monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+        monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
         np_hits = np_idx.search(q, k=10)
         assert [(h[0], h[1]) for h in vec_hits] == [(h[0], h[1]) for h in np_hits]
         assert [h[2] for h in vec_hits] == [h[2] for h in np_hits]  # chunk_text joined back
@@ -253,9 +253,9 @@ def test_clip_f32_search_parity_with_numpy(tmp_path, monkeypatch):
     queries = _unit_rows(rng, 10, CLIP_DIM)
 
     for q in queries:
-        monkeypatch.setenv("EXOMEM_VEC_BACKEND", "sqlite-vec")
+        monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "sqlite-vec")
         vec_hits = ClipIndex(tmp_path).search(q, k=8)
-        monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+        monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
         np_hits = ClipIndex(tmp_path).search(q, k=8)
         assert [(h[0], h[1]) for h in vec_hits] == [(h[0], h[1]) for h in np_hits]
         np.testing.assert_allclose(
@@ -334,7 +334,7 @@ def test_binary_mode_recovers_planted_neighbors_with_exact_scores(tmp_path, monk
             2.0 + f,
         )
 
-    monkeypatch.setenv("EXOMEM_VEC_QUANT", "binary")
+    monkeypatch.setenv("EVERMATTER_VEC_QUANT", "binary")
     quant_idx = EmbeddingIndex(tmp_path)
     hits = quant_idx.search(anchor, k=5)
     assert {h[0] for h in hits} == {"Knowledge Base/near.md"}
@@ -374,7 +374,7 @@ def test_knn_k_above_vec0_cap_is_clamped_not_fatal(tmp_path, monkeypatch):
     assert hits[0][0] == "Knowledge Base/Notes/note-001.md"
     assert not idx._vec_failed
 
-    monkeypatch.setenv("EXOMEM_VEC_QUANT", "binary")
+    monkeypatch.setenv("EVERMATTER_VEC_QUANT", "binary")
     quant_idx = EmbeddingIndex(tmp_path)
     hits = quant_idx.search(query, k=1000)  # 1000*8 > 4096: over-fetch must clamp
     assert len(hits) == 6

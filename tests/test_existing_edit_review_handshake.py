@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     commands,
     relation_review,
@@ -167,7 +167,7 @@ def test_public_edit_guidance_explains_frontmatterless_policy() -> None:
     assert "references/writing.md" in guidance
     guidance = " ".join((
         Path(__file__).resolve().parents[1]
-        / "src/exomem/_scaffold/_Schema/references/writing.md"
+        / "src/evermatter/_scaffold/_Schema/references/writing.md"
     ).read_text(encoding="utf-8").split())
 
     assert "ordinary Markdown" in guidance
@@ -406,7 +406,7 @@ def test_full_bootstrap_and_edit_description_teach_both_recovery_paths(
 ) -> None:
     bootstrap = commands.op_bootstrap(vault, profile="full")
     full = json.dumps(bootstrap)
-    from exomem.edit_operations import public_edit_operation_schema
+    from evermatter.edit_operations import public_edit_operation_schema
 
     description = (commands.op_edit_memory.__doc__ or "") + json.dumps(public_edit_operation_schema())
 

@@ -27,7 +27,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from exomem.env_compat import SETTING_PREFIXES
+from evermatter.env_compat import SETTING_PREFIXES
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_PUBLIC_TOOLS = (
@@ -44,8 +44,9 @@ REAL_EXTRACTION_PROFILE = "real-extraction"
 def validate_server_root(server_root: Path) -> Path:
     """Resolve a benchmark target only when it exposes an importable source tree."""
     target = Path(server_root).resolve()
-    if not (target / "src" / "exomem").is_dir():
-        raise ValueError(f"--server-root must contain src/exomem: {target}")
+    # Release boundary: a comparison arm is a checkout or release with its own interpreter, and it can predate the rename; the D5 removal review flips it.
+    if not any((target / "src" / name).is_dir() for name in ("evermatter", "exomem")):
+        raise ValueError(f"--server-root must contain src/evermatter or src/exomem: {target}")
     return target
 
 
@@ -95,14 +96,17 @@ def runtime_provenance(server_root: Path, python: Path) -> dict[str, Any]:
     source_root = target / "src"
     python_path = Path(python)
     environment = _target_source_environment(target)
+    # Release boundary: a comparison arm is a checkout or release with its own interpreter, and it can predate the rename; the D5 removal review flips it.
+    package_name = "evermatter" if (source_root / "evermatter").is_dir() else "exomem"
     package_origin = _command_output(
-        [str(python_path), "-c", "import exomem, pathlib; print(pathlib.Path(exomem.__file__).resolve())"],
+        [str(python_path), "-c",
+         f"import {package_name}, pathlib; print(pathlib.Path({package_name}.__file__).resolve())"],
         cwd=target,
         env=environment,
     )
-    expected_package = (source_root / "exomem").resolve()
-    if package_origin is None or not Path(package_origin).is_relative_to(expected_package):
-        raise RuntimeError("selected python did not import exomem from --server-root/src")
+    imported = None if package_origin is None else Path(package_origin)
+    if imported is None or imported.parent.name != package_name or not imported.is_relative_to(source_root):
+        raise RuntimeError("selected python did not import the package from --server-root/src")
     runtime_output = _command_output(
         [
             str(python_path),
@@ -404,7 +408,7 @@ def required_tools_missing(discovered: Iterable[str]) -> list[str]:
     A call is present when its grouped command is listed, or when every public tool that carries
     it is: the product's own listing says which tools those are.
     """
-    from exomem.operation_entries import listed_tools
+    from evermatter.operation_entries import listed_tools
 
     discovered = set(discovered)
     return sorted(
@@ -558,7 +562,7 @@ def attach_ledger_measurements(
     server interval. An unexpected count or tool ordering invalidates the
     measurement rather than guessing from a similarly named row.
     """
-    from exomem.activation_result import validate_stored_result
+    from evermatter.activation_result import validate_stored_result
 
     joined: list[dict[str, Any]] = []
     if len(calls) != len(ledger_rows):
@@ -627,19 +631,19 @@ def benchmark_environment(state: Path, vault: Path, *, server_root: Path = ROOT)
     }
     env.update(
         {
-            "EXOMEM_VAULT_PATH": str(vault),
-            "EXOMEM_STATE_ROOT": str(state / "state"),
-            "EXOMEM_CONFIG_PATH": str(state / "config.json"),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(state / "leases"),
-            "EXOMEM_CALL_LEDGER_DIR": str(state / "ledger"),
-            "EXOMEM_LOG_DIR": str(state / "logs"),
-            "EXOMEM_DISABLE_EMBEDDINGS": "1",
-            "EXOMEM_DISABLE_RELEVANCE_CHECK": "1",
-            "EXOMEM_DISABLE_QUERY_LOG": "1",
-            "EXOMEM_DISABLE_RANKING_CONFIG": "1",
+            "EVERMATTER_VAULT_PATH": str(vault),
+            "EVERMATTER_STATE_ROOT": str(state / "state"),
+            "EVERMATTER_CONFIG_PATH": str(state / "config.json"),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(state / "leases"),
+            "EVERMATTER_CALL_LEDGER_DIR": str(state / "ledger"),
+            "EVERMATTER_LOG_DIR": str(state / "logs"),
+            "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+            "EVERMATTER_DISABLE_RELEVANCE_CHECK": "1",
+            "EVERMATTER_DISABLE_QUERY_LOG": "1",
+            "EVERMATTER_DISABLE_RANKING_CONFIG": "1",
             # Production's synchronous managed warm-up.  This happens before
             # the public workflow clock starts, never as an inline repair.
-            "EXOMEM_EAGER_BOOT": "1",
+            "EVERMATTER_EAGER_BOOT": "1",
             "XDG_STATE_HOME": str(state / "xdg"),
             "PYTHONPATH": str(target / "src"),
             "FASTMCP_CHECK_FOR_UPDATES": "off",
@@ -812,7 +816,7 @@ def wrap_topology_discovery(module, name):
     setattr(module, name, counted)
 
 try:
-    from exomem import index_sync, epistemic_graph, find, vault
+    from evermatter import index_sync, epistemic_graph, find, vault
     wrap_graph_execution(epistemic_graph.EpistemicGraphIndex, "drain_paths", "incremental", "graph_drain_attempts", "graph_drain_completed", "graph_incremental_execution_elapsed_ms", "graph_pre_reset_spillover_incremental_completed", "graph_pre_reset_spillover_incremental_full_invocation_elapsed_ms")
     wrap_graph_execution(epistemic_graph.EpistemicGraphIndex, "_rebuild_all_off_boundary", "rebuild", "graph_rebuild_attempts", "graph_rebuild_completed", "graph_rebuild_execution_elapsed_ms", "graph_pre_reset_spillover_rebuild_completed", "graph_pre_reset_spillover_rebuild_full_invocation_elapsed_ms")
     wrap_topology_discovery(epistemic_graph.EpistemicGraphIndex, "_sources_linking_to")
@@ -929,7 +933,10 @@ def materialize_corpus(vault: Path, *, pages: int, server_root: Path = ROOT) -> 
     kb = vault / "Knowledge Base"
     schema = kb / "_Schema"
     if not schema.exists():
-        shutil.copytree(target / "src" / "exomem" / "_scaffold" / "_Schema", schema)
+        scaffold = next(
+            target / "src" / name for name in ("evermatter", "exomem") if (target / "src" / name).is_dir()
+        )
+        shutil.copytree(scaffold / "_scaffold" / "_Schema", schema)
     tracker = kb / "Notes" / "Insights" / "active-tracker.md"
     archived = kb / "Notes" / "Insights" / "archived-runbook.md"
     critique = kb / "Notes" / "Insights" / "critique.md"
@@ -1186,7 +1193,7 @@ class PublicSurfaceClient:
         return getattr(self._client, name)
 
     async def call_tool_mcp(self, tool: str, arguments: Mapping[str, Any]) -> Any:
-        from exomem.operation_entries import spell_call
+        from evermatter.operation_entries import spell_call
 
         leaf_arguments = {k: v for k, v in arguments.items() if k not in _SERVER_BOUND_FIELDS}
         return await self._client.call_tool_mcp(*spell_call(tool, leaf_arguments, "public"))
@@ -1388,9 +1395,10 @@ async def run_public_workflow(
     env["DURABLE_CLOSURE_INSTRUMENTATION_CONTROL"] = str(state / "instrumentation-control.json")
     env["PYTHONPATH"] = os.pathsep.join((str(instrumentation_dir), env["PYTHONPATH"]))
     if profile == MODEL_FREE_PROFILE:
-        env.update({"EXOMEM_DISABLE_MEDIA_EXTRACTION": "1", "EXOMEM_DISABLE_CLIP": "1"})
+        env.update({"EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1", "EVERMATTER_DISABLE_CLIP": "1"})
     transport = StdioTransport(
         command=str(launcher),
+        # Release boundary: a comparison arm is a checkout or release with its own interpreter, and it can predate the rename; the D5 removal review flips it.
         args=["-m", "exomem", "--transport", "stdio"],
         env=env,
         cwd=str(target),
@@ -1521,7 +1529,7 @@ async def run_public_workflow(
                     "enqueue_succeeded": media_enqueue_succeeded,
                     "durable_jobs": custody_jobs,
                     "extraction_status": "blocked",
-                    "extraction_block_reason": "EXOMEM_DISABLE_MEDIA_EXTRACTION=1",
+                    "extraction_block_reason": "EVERMATTER_DISABLE_MEDIA_EXTRACTION=1",
                 })
         tracker_path = corpus["active_tracker"]
         tracker_observation = await _observe_reviewed(
@@ -1898,7 +1906,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--profile", choices=(MODEL_FREE_PROFILE, REAL_EXTRACTION_PROFILE), default=MODEL_FREE_PROFILE)
     parser.add_argument("--variant", choices=("optimized", "stress"), default="optimized")
     parser.add_argument("--python", type=Path, default=Path(sys.executable))
-    parser.add_argument("--server-root", type=Path, default=ROOT, help="target checkout containing src/exomem")
+    parser.add_argument("--server-root", type=Path, default=ROOT, help="target checkout containing src/evermatter (src/exomem before the rename)")
     parser.add_argument("--state", type=Path, required=True, help="empty disposable benchmark state root")
     parser.add_argument("--vault", type=Path, required=True, help="empty disposable benchmark vault")
     parser.add_argument("--timeout", type=float, default=60.0)

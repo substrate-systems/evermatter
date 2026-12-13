@@ -30,13 +30,13 @@ from test_collection_store_s1_gate import _until
 from test_collection_store_service import ON, Service, _coordinator_unreachable, call
 from test_governance_egress import write_rule, write_scope
 
-from exomem import commands, writer_lease
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import capability, runtime
-from exomem.collection_store.connection import CollectionStoreError
-from exomem.governance.principal import request_scope
-from exomem.record_memory import record_memory
+from evermatter import commands, writer_lease
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import capability, runtime
+from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.governance.principal import request_scope
+from evermatter.record_memory import record_memory
 
 DATASET = "Knowledge Base/Records/dataset/_collection.md"
 STORE_TITLE = "X3 training sessions"  # held by a store collection after the migration

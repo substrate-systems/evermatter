@@ -7,11 +7,11 @@ from dataclasses import asdict
 
 import pytest
 
-from exomem import structured_collections as collections
-from exomem.collection_store import native_enum, native_metadata, native_temporal
-from exomem.collection_store.typed_storage import TypedStorageError
-from exomem.query_engine.buckets import Basis
-from exomem.query_engine.scalars import InstantSpelling, ScalarValueError, scalar_key
+from evermatter import structured_collections as collections
+from evermatter.collection_store import native_enum, native_metadata, native_temporal
+from evermatter.collection_store.typed_storage import TypedStorageError
+from evermatter.query_engine.buckets import Basis
+from evermatter.query_engine.scalars import InstantSpelling, ScalarValueError, scalar_key
 
 CID = "00000000-0000-4000-8000-000000000001"
 

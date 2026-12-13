@@ -3,7 +3,7 @@ fresh isolated vaults, and a deliberate wrong-order J1 variant (final replace
 skipped) fails its chain checks — proving the checks bite.
 
 Vaults are per-test ``tmp_path`` children; ``journey_env`` pins
-EXOMEM_VAULT_PATH + the lexical/deterministic profile for every subprocess.
+EVERMATTER_VAULT_PATH + the lexical/deterministic profile for every subprocess.
 """
 
 from __future__ import annotations
@@ -129,7 +129,7 @@ def test_pinned_clock_controls_the_local_day_of_produced_note_paths(tmp_path: Pa
     instant = dt.datetime(2022, 1, 2, 1, 2, tzinfo=dt.UTC)
     workdir = tmp_path / "pinned-day"
     env = journey_env(workdir / "vault", workdir, instant)
-    env.pop("EXOMEM_TRACKD_INSTANT")
+    env.pop("EVERMATTER_TRACKD_INSTANT")
     probe = subprocess.run(
         [sys.executable, "-c", "pass"],
         cwd=Path(__file__).resolve().parents[1],
@@ -138,7 +138,7 @@ def test_pinned_clock_controls_the_local_day_of_produced_note_paths(tmp_path: Pa
         text=True,
     )
     assert probe.returncode != 0
-    assert "EXOMEM_TRACKD_INSTANT is required by Track D" in probe.stderr
+    assert "EVERMATTER_TRACKD_INSTANT is required by Track D" in probe.stderr
 
     result = run_j2_correction(workdir, instant=instant)
 

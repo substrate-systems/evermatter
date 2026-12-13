@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import held_fs, kbdir, note_types
-from exomem import vault as vault_module
-from exomem.kbdir import Layout, Managed
+from evermatter import held_fs, kbdir, note_types
+from evermatter import vault as vault_module
+from evermatter.kbdir import Layout, Managed
 from tests.conftest import bind_root_vault
 
 # Today's answer for each branch of the nested rule, spelled out for the default root name:
@@ -38,8 +38,8 @@ def test_nested_strings_are_identical_with_the_layout_given_and_without_it() -> 
 
 
 def test_nested_strings_follow_the_root_name_override(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`EXOMEM_KB_DIRNAME` renames the wrapper for tests; the layout argument must not bypass it."""
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Wiki")
+    """`EVERMATTER_KB_DIRNAME` renames the wrapper for tests; the layout argument must not bypass it."""
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Wiki")
 
     assert kbdir.managed_join("a.md", layout=Layout.NESTED) == "Wiki/a.md"
     assert kbdir.managed_split("Wiki/a.md", layout=Layout.NESTED) == "a.md"
@@ -155,7 +155,7 @@ def test_the_last_vault_resolved_wins(vault: Path, tmp_path: Path, monkeypatch: 
     bind_root_vault(tmp_path / "rootvault", monkeypatch)
     assert kbdir.bound().layout is Layout.ROOT
 
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     vault_module.resolve_vault()
 
     assert kbdir.bound().layout is Layout.NESTED

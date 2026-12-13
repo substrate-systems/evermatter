@@ -11,8 +11,8 @@ import os
 
 import pytest
 
-from exomem import commands, extract, media_jobs, media_processing, media_worker, preserve, speech_attach
-from exomem.vault import parse_frontmatter
+from evermatter import commands, extract, media_jobs, media_processing, media_worker, preserve, speech_attach
+from evermatter.vault import parse_frontmatter
 
 CELL_TEXT = "[0:01] the cell's own transcript"
 FAKE = b"FAKEBYTES"
@@ -20,8 +20,8 @@ FAKE = b"FAKEBYTES"
 
 @pytest.fixture(autouse=True)
 def _isolated_runtime(tmp_path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
     monkeypatch.setattr(speech_attach, "container_duration", lambda _path: 120.0)

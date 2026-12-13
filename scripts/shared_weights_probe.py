@@ -153,8 +153,8 @@ def mapping_accounting(pid: int, paths: list[str]) -> dict:
 def session_options(*, disabled: bool = False, config: dict | None = None):
     import onnxruntime as ort
 
-    from exomem import embedding_backend as backend
-    from exomem import runtime_resources
+    from evermatter import embedding_backend as backend
+    from evermatter import runtime_resources
 
     options = ort.SessionOptions()
     options.graph_optimization_level = (
@@ -207,8 +207,8 @@ def latency_child(configuration: dict) -> None:
     import onnxruntime as ort
     from tokenizers import Tokenizer
 
-    from exomem import embedding_backend as backend
-    from exomem import runtime_resources
+    from evermatter import embedding_backend as backend
+    from evermatter import runtime_resources
 
     if configuration["product"]:
         os.environ[runtime_resources.ONNX_SHARE_WEIGHTS_ENV] = (
@@ -310,7 +310,7 @@ def child(variant: dict, reference: str) -> None:
     import onnxruntime as ort
     from tokenizers import Tokenizer
 
-    from exomem import embedding_backend as backend
+    from evermatter import embedding_backend as backend
 
     started = time.perf_counter()
     mapping = None
@@ -536,7 +536,7 @@ def main() -> int:
         parser.error("Linux /proc smaps_rollup is required")
     import onnxruntime as ort
 
-    from exomem import embedding_backend as backend
+    from evermatter import embedding_backend as backend
 
     served = backend.served_artifact(MODEL)
     # Refuse rebuilding a missing cache artifact: this probe never acquires models.

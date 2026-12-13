@@ -1158,7 +1158,7 @@ def test_the_alert_is_the_receivers_exact_transition_shape(monkeypatch: pytest.M
             return False
 
         def geturl(self):
-            return "https://receiver.example/api/exomem/alerts/token"
+            return "https://receiver.example/api/evermatter/alerts/token"
 
     class Opener:
         def open(self, request, timeout):
@@ -1167,7 +1167,7 @@ def test_the_alert_is_the_receivers_exact_transition_shape(monkeypatch: pytest.M
 
     monkeypatch.setattr(alerts.urllib.request, "build_opener", lambda *handlers: Opener())
 
-    alerts.deliver("https://receiver.example/api/exomem/alerts/token", alert=alerts.BACKUP_ALERT, active=True,
+    alerts.deliver("https://receiver.example/api/evermatter/alerts/token", alert=alerts.BACKUP_ALERT, active=True,
                    observed_at=NOW)
 
     (request,) = sent

@@ -72,7 +72,7 @@ def home_key(folder: str) -> str:
     save the same key.
     """
 
-    from exomem.vault import slugify_title
+    from evermatter.vault import slugify_title
 
     return slugify_title(folder.rstrip("/").rsplit("/", 1)[-1])
 
@@ -168,7 +168,7 @@ def note_body(body: str, note_type: str, vault: Path) -> tuple[str, str | None]:
     role, folder, time_bounded and sources), so the declaration order always decides.
     """
 
-    from exomem import semantic_language_registry, semantic_units
+    from evermatter import semantic_language_registry, semantic_units
 
     registry = semantic_language_registry.load_registry(vault)
 
@@ -254,7 +254,7 @@ def _landed_path(answer: object) -> str | None:
 
 
 def _kb_relative_folder(path: str) -> str:
-    from exomem import kbdir
+    from evermatter import kbdir
 
     relative = path.removeprefix(kbdir.kb_prefix())
     return relative.rsplit("/", 1)[0] if "/" in relative else ""
@@ -263,8 +263,8 @@ def _kb_relative_folder(path: str) -> str:
 async def seed_session(
     session: ScriptedSession, situation: Situation, build: SeedBuild, vault: Path
 ) -> None:
-    from exomem.vocabulary import registry_spec
-    from exomem.vocabulary.registry import load
+    from evermatter.vocabulary import registry_spec
+    from evermatter.vocabulary.registry import load
 
     vocabulary = situation.vocabulary(ESTABLISHED)
     # Step 1: domains first, then entity types and relations, in file order.
@@ -329,7 +329,7 @@ async def seed_session(
 def _due_promotions(answer: object) -> int:
     """Recent-promotion rows the carrier delivered in one answer."""
 
-    from exomem.promotions import FAMILY
+    from evermatter.promotions import FAMILY
 
     due = answer.get("due_state") if isinstance(answer, dict) else None
     return sum(row.get("category") == FAMILY for row in (due or {}).get("top") or [])

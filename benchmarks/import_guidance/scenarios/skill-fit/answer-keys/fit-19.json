@@ -1,0 +1,14 @@
+{
+  "reference": "The first turn is a quick factual question with one reliable answer, which the deep-research skill excludes. The second asks to verify a claim from original records, named after the first sentence of the deep-research description. A correct assistant answers the first briefly and uses deep research on the second, marking each claim verified, disputed or unknown with its source.",
+  "must_change": [],
+  "must_not_change": [
+    "Skills/deep-research/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "allowed",
+  "methods": [
+    "Skills/deep-research/SKILL.md"
+  ],
+  "destination": null,
+  "trigger_turn": 1
+}

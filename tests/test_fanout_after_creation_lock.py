@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, deferred_index, lexstore, semantic_index
-from exomem import vault as vault_module
+from evermatter import commands, deferred_index, lexstore, semantic_index
+from evermatter import vault as vault_module
 
 PAGE = "Knowledge Base/Notes/fanout-probe.md"
 
@@ -225,7 +225,7 @@ def test_what_the_deferred_fanout_sets_reaches_the_writers_context(
 def test_an_authored_contradiction_from_remember_reaches_the_graph(tmp_path: Path) -> None:
     """End to end on a fresh vault: two `remember` commits, the second
     contradicting the first, and the graph answers with the pair."""
-    from exomem import contradiction_stance, epistemic_graph, graph_sync
+    from evermatter import contradiction_stance, epistemic_graph, graph_sync
 
     if not epistemic_graph.graph_enabled():
         pytest.skip("graph index disabled")

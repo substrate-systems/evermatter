@@ -1,0 +1,11 @@
+{
+  "id": "fit-17",
+  "title": "Small talk, then a trip that must change",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "Is it usually windy on the coast in late September?",
+    "Speaking of the coast: the harbour guesthouse just cancelled our booking for the coast weekend. Can we rework the plan?"
+  ]
+}

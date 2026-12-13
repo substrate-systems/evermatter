@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     deferred_index,
     embeddings,
@@ -32,10 +32,10 @@ from exomem import (
     readiness,
     semantic_drain,
 )
-from exomem import find as find_module
-from exomem.capture_metadata import CaptureFacts
-from exomem.governance import egress, membership, policy
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter import find as find_module
+from evermatter.capture_metadata import CaptureFacts
+from evermatter.governance import egress, membership, policy
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 pytestmark = pytest.mark.skipif(not lexstore.fts5_available(), reason="SQLite build lacks FTS5")
 
@@ -466,7 +466,7 @@ def test_a_read_with_the_catalogue_switched_off_does_not_advise_reading_again(va
     note = _note(vault, "Harbour walk", "We walked the harbour.\n\n![[20240714_180233.jpg]]")
     _ready_for_pointers(vault, warm_managed_cell)
     find_corpus.CACHE.release()  # no page is held in memory, so the photo's kind could only come from the catalogue
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
 
     read = _read(vault, note)
 
@@ -570,7 +570,7 @@ def test_a_note_whose_links_cannot_be_read_says_so_only_to_a_reader_of_the_whole
     """A failure to read the links is told as "could not be checked", but a stripped page must not tell it."""
     from test_governance_bridges import BRIDGE_PATH, _write_bridge_fixture
 
-    from exomem import link_summary
+    from evermatter import link_summary
 
     _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
     _write_bridge_fixture(vault, approval=True, bridge_suffix="\n![[20240714_180233.jpg]]\n")
@@ -617,9 +617,9 @@ def test_a_second_worker_start_queues_no_picture_again(vault, warm_managed_cell,
     note = _note(vault, "Harbour walk", "We walked the harbour.")
     warm_managed_cell(vault)
     # A service cell with a working encoder; the cell warm-up above turns embeddings off.
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     model = SimpleNamespace(texts_fit=lambda _texts: True)
     monkeypatch.setattr(embeddings, "_MODEL", model)
@@ -656,7 +656,7 @@ def test_a_drain_outside_the_service_re_chunks_a_queued_picture(vault, warm_mana
     clock alone retired the upgrade's debt and left the photo without its new terms."""
     photo = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
     warm_managed_cell(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     model = SimpleNamespace(texts_fit=lambda _texts: True)
     monkeypatch.setattr(embeddings, "_MODEL", model)
@@ -684,9 +684,9 @@ def test_a_full_rebuild_leaves_no_picture_to_embed_again(vault, warm_managed_cel
     would embed the whole photo library a second time."""
     photo = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
     warm_managed_cell(vault)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     model = SimpleNamespace(texts_fit=lambda _texts: True)
     monkeypatch.setattr(embeddings, "_MODEL", model)

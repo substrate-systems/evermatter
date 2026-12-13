@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from test_passage_evidence import passage_tools, publish_reference  # noqa: F401
 
-from exomem import (
+from evermatter import (
     bm25,
     commands,
     embedding_index,
@@ -93,7 +93,7 @@ def test_a_lexical_match_is_answered_only_from_published_current_bytes(
     """Lexical candidates come from stored chunk text, which can be stale against the Source or
     hold an edit that the corpus has not published."""
     # The capture starts a background graph rebuild that can unpublish the corpus after the edit.
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
     call, encoder = passage_tools
     save(call, "Harbour survey", [
         {"key": "repeats-one-word", "text": "Lantern lantern oil"},

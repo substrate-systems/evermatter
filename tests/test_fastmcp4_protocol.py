@@ -17,16 +17,16 @@ import pytest
 from key_value.aio.stores.memory import MemoryStore
 from test_authorization_session_wire_reconnect import _configure_v4_authority
 
-from exomem import command_surface, server
-from exomem.auth_sessions import SessionAuthority, SessionIdentity
-from exomem.governance import (
+from evermatter import command_surface, server
+from evermatter.auth_sessions import SessionAuthority, SessionIdentity
+from evermatter.governance import (
     authorization_custody,
     authorization_session_lifecycle,
     store,
 )
-from exomem.governance import principal as principal_module
-from exomem.governance.authorization_transport import AuthorizationSessionMiddleware
-from exomem.session_oauth import ExomemSessionOAuthProxy
+from evermatter.governance import principal as principal_module
+from evermatter.governance.authorization_transport import AuthorizationSessionMiddleware
+from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
 LEGACY_VERSION = "2025-11-25"
 MODERN_VERSION = "2026-07-28"
@@ -64,7 +64,7 @@ def protocol_harness(vault: Path, tmp_path: Path) -> _Harness:
         audience=AUDIENCE,
     )
     verifier = _NeverExternalVerifier()
-    oauth = ExomemSessionOAuthProxy(
+    oauth = EvermatterSessionOAuthProxy(
         session_authority=authority,
         upstream_authorization_endpoint="https://github.com/login/oauth/authorize",
         upstream_token_endpoint="https://github.com/login/oauth/access_token",
@@ -77,7 +77,7 @@ def protocol_harness(vault: Path, tmp_path: Path) -> _Harness:
         jwt_signing_key="protocol-regression-jwt-root",
         require_authorization_consent=False,
     )
-    mcp = server.ExomemFastMCP("protocol-regression", auth=oauth)
+    mcp = server.EvermatterFastMCP("protocol-regression", auth=oauth)
     mcp.add_middleware(AuthorizationSessionMiddleware(vault))
     leaf_calls: list[str] = []
 

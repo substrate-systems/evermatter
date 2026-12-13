@@ -43,7 +43,7 @@ class CloudArm(Arm):
 
     def run_python(self, code: str, *arguments: str) -> str:
         if code == SESSION_ISSUE:
-            return self.env["EXOMEM_CLOUD_CELL_TOKEN"]
+            return self.env["EVERMATTER_CLOUD_CELL_TOKEN"]
         return super().run_python(code, *arguments)
 
     async def start(self, *, quiescence_limit: float | None) -> dict:
@@ -102,7 +102,7 @@ def arm_cases(profile: dict, arm: str, cases: list[dict]) -> list[dict]:
 
 
 def manifest() -> dict:
-    paths = [*sorted(path for path in (ROOT / "src/exomem").rglob("*")
+    paths = [*sorted(path for path in (ROOT / "src/evermatter").rglob("*")
                     if path.is_file() and "__pycache__" not in path.parts),
              *sorted((ROOT / "scripts").glob("*.py")), *sorted(PROFILE.parent.glob("*profile.json")),
              *sorted((ROOT / "benchmarks/recall_parity").glob("*.py")),
@@ -126,7 +126,7 @@ def freeze_source(root: Path) -> dict:
 def runtime(profile: dict) -> dict:
     from packaging.utils import canonicalize_name
 
-    import exomem
+    import evermatter
 
     installed = {}
     for distribution in importlib.metadata.distributions():
@@ -141,13 +141,13 @@ def runtime(profile: dict) -> dict:
     limits = {name: (cgroup / name).read_text().strip()
               for name in ("cpu.max", "memory.max", "memory.swap.max", "cpuset.cpus.effective")}
     quota, period = limits["cpu.max"].split()
-    if (mismatches or not Path(exomem.__file__).is_relative_to(ROOT / "src")
+    if (mismatches or not Path(evermatter.__file__).is_relative_to(ROOT / "src")
             or quota == "max" or int(quota) != int(period) * profile["reference_cpus"]
             or limits["memory.max"] != str(profile["memory_limit_gib"] * 1024**3)
             or limits["memory.swap.max"] != "0"
             or len(os.sched_getaffinity(0)) != profile["reference_cpus"]):
-        raise RuntimeError(f"runtime contract differs: dependencies={mismatches}, limits={limits}, origin={exomem.__file__}")
-    return {"python": sys.version, "module_origin": exomem.__file__, "dependencies": installed,
+        raise RuntimeError(f"runtime contract differs: dependencies={mismatches}, limits={limits}, origin={evermatter.__file__}")
+    return {"python": sys.version, "module_origin": evermatter.__file__, "dependencies": installed,
             "dependency_mismatches": mismatches, "cgroup": limits, "affinity": sorted(os.sched_getaffinity(0))}
 
 
@@ -156,17 +156,17 @@ def record_worker_launch() -> None:
     receipt = os.environ.pop("PASSAGE_WORKER_RECEIPT")
     profile = json.loads(PROFILE.read_text())
     modules = {name: importlib.util.find_spec(name).origin for name in
-               ("exomem", "exomem.service_manager", "fastmcp", "httpx2", "numpy", "onnxruntime")}
+               ("evermatter", "evermatter.service_manager", "fastmcp", "httpx2", "numpy", "onnxruntime")}
     write_json(Path(receipt), {"pid": os.getpid(), "ppid": os.getppid(),
                "executable": sys.executable, "prefix": sys.prefix,
                "proc_exe": str(Path("/proc/self/exe").resolve()), "module_origins": modules,
                "runtime": runtime(profile), "source": manifest(),
-               "matrix_bytes": os.environ.get("EXOMEM_PASSAGE_MATRIX_BYTES")})
+               "matrix_bytes": os.environ.get("EVERMATTER_PASSAGE_MATRIX_BYTES")})
     if observation_path := os.environ.pop("INVENTORY_CALL_OBSERVATIONS", None):
         global _WORKER_INVENTORY_OBSERVER
         truth = json.loads(Path(os.environ.pop("INVENTORY_EXPECTED_SOURCES")).read_text())
         _WORKER_INVENTORY_OBSERVER = observe_inventory_work(
-            Path(observation_path), Path(os.environ["EXOMEM_VAULT_PATH"]), [row["key"][-1] for row in truth])
+            Path(observation_path), Path(os.environ["EVERMATTER_VAULT_PATH"]), [row["key"][-1] for row in truth])
         _WORKER_INVENTORY_OBSERVER.__enter__()
 
 
@@ -177,8 +177,8 @@ def arguments_digest(arguments: dict) -> str:
 @contextmanager
 def observe_inventory_work(path: Path, vault: Path, sources: list[str]):
     """Observe the real dispatcher and producers; never count a background proof as request work."""
-    from exomem import capture_inventory, embeddings, server
-    from exomem import vault as vault_module
+    from evermatter import capture_inventory, embeddings, server
+    from evermatter import vault as vault_module
 
     canonical = {os.path.abspath(vault / source) for source in sources}
     connect, dispatch = sqlite3.connect, server.PublicCommandNameMiddleware.on_call_tool
@@ -366,7 +366,7 @@ def paired_comparison(samples: list[dict], profile: dict) -> list[dict]:
 
 
 def fixture(vault: Path, profile: dict, *, expected: list[dict] | None = None) -> list[str]:
-    from exomem import add, source_capture
+    from evermatter import add, source_capture
 
     reference = json.loads((REFERENCE / "profile.json").read_text())
     words, _digest = reference_source(reference, REFERENCE)
@@ -490,8 +490,8 @@ def inventory_traversal(samples: list[dict], cases: list[dict], truth: list[dict
 def verify_rows(vault: Path, index, paths: list[str], profile: dict) -> dict:
     import numpy as np
 
-    from exomem import find as find_module
-    from exomem import lexstore, passage_evidence, source_capture
+    from evermatter import find as find_module
+    from evermatter import lexstore, passage_evidence, source_capture
 
     checked = chunks = 0
     digest = hashlib.sha256()
@@ -544,7 +544,7 @@ def verify_rows(vault: Path, index, paths: list[str], profile: dict) -> dict:
 def prepare(arm: Arm, profile: dict) -> dict:
     from managed_recall import enter_managed_recall
 
-    from exomem import (
+    from evermatter import (
         due_state,
         embeddings,
         freshness,
@@ -553,13 +553,13 @@ def prepare(arm: Arm, profile: dict) -> dict:
         memory_refs,
         recall_space,
     )
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     os.environ.update(arm.env)
     # Preparation runs before the coordinator exists, under the offline fixture owner.
-    for name in ("EXOMEM_WRITER_LEASE_URL", "EXOMEM_WRITER_LEASE_VAULT_ID",
-                 "EXOMEM_WRITER_LEASE_REPLICA_ID", "EXOMEM_WRITER_LEASE_TOKEN",
-                 "EXOMEM_WRITER_LEASE_TOPOLOGY"):
+    for name in ("EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_VAULT_ID",
+                 "EVERMATTER_WRITER_LEASE_REPLICA_ID", "EVERMATTER_WRITER_LEASE_TOKEN",
+                 "EVERMATTER_WRITER_LEASE_TOPOLOGY"):
         os.environ.pop(name, None)
     logging_config.configure_logging(arm.logs, process="cli")
     arm.init_vault()
@@ -596,7 +596,7 @@ def prepare(arm: Arm, profile: dict) -> dict:
 
 
 def prepare_inventory(arm: Arm, root: Path, profile: dict) -> dict:
-    from exomem import (
+    from evermatter import (
         due_state,
         embedding_backend,
         embedding_index,
@@ -609,12 +609,12 @@ def prepare_inventory(arm: Arm, root: Path, profile: dict) -> dict:
         recall_space,
         semantic_index,
     )
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     os.environ.update(arm.env)
-    for name in ("EXOMEM_WRITER_LEASE_URL", "EXOMEM_WRITER_LEASE_VAULT_ID",
-                 "EXOMEM_WRITER_LEASE_REPLICA_ID", "EXOMEM_WRITER_LEASE_TOKEN",
-                 "EXOMEM_WRITER_LEASE_TOPOLOGY"):
+    for name in ("EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_VAULT_ID",
+                 "EVERMATTER_WRITER_LEASE_REPLICA_ID", "EVERMATTER_WRITER_LEASE_TOKEN",
+                 "EVERMATTER_WRITER_LEASE_TOPOLOGY"):
         os.environ.pop(name, None)
     arm.init_vault()
     served = embedding_backend.served_artifact(embeddings.MODEL_NAME)
@@ -651,13 +651,13 @@ def prepare_inventory(arm: Arm, root: Path, profile: dict) -> dict:
             raise RuntimeError("inventory fixture projection is incomplete")
         rows = verify_rows(arm.vault, index, paths, profile)
     cases = inventory_cases(profile, truth, identity.identity_digest)
-    from exomem.recall_canary import load_cases
+    from evermatter.recall_canary import load_cases
 
     load_cases(json.dumps(cases).encode())
     write_json(root / "frozen-cases.json", cases)
     slots = paired_slots({"modes": ["inventory"], "repeats": profile["repeats"], "callers": [1]}, cases)
     write_json(root / "attempt-slots.json", slots)
-    from exomem.request_latency_contract import load_contract
+    from evermatter.request_latency_contract import load_contract
 
     write_json(root / "frozen-protocol.json", {
         "profile": profile, "bar": load_contract().bar("inventory-page").model_dump(mode="json"),
@@ -687,7 +687,7 @@ async def inventory_preparation(arm: Arm, root: Path, profile: dict) -> dict:
 
 
 def inventory_sql_proof(index, truth: list[dict], profile: dict) -> dict:
-    from exomem import embedding_index
+    from evermatter import embedding_index
 
     originals = sorted(truth, key=lambda row: row["key"])[:profile["page_limit"]]
     rows = {}
@@ -814,8 +814,8 @@ async def measure(arm: Arm, root: Path, profile: dict, preparation: dict, *,
     from fastmcp import Client
     from fastmcp.client.transports import StreamableHttpTransport
 
-    from exomem.recall_canary import load_cases, measure_call
-    from exomem.request_latency_contract import load_contract
+    from evermatter.recall_canary import load_cases, measure_call
+    from evermatter.request_latency_contract import load_contract
 
     contract = load_contract()
     bars = {callers: contract.bar(name) for callers, name in
@@ -844,7 +844,7 @@ async def measure(arm: Arm, root: Path, profile: dict, preparation: dict, *,
         if (worker["pid"] != arm.worker.pid or worker["executable"] != arm.python
                 or worker["source"] != json.loads((root / "source-before.json").read_text())
                 or worker["runtime"]["dependencies"] != runtime(profile)["dependencies"]
-                or worker["matrix_bytes"] != arm.worker_settings["EXOMEM_PASSAGE_MATRIX_BYTES"]):
+                or worker["matrix_bytes"] != arm.worker_settings["EVERMATTER_PASSAGE_MATRIX_BYTES"]):
             raise RuntimeError("controlled worker identity differs from its controller receipt")
         async with AsyncExitStack() as stack:
             clients = [arm.client]
@@ -931,8 +931,8 @@ async def measure(arm: Arm, root: Path, profile: dict, preparation: dict, *,
 
 
 def summarize_mode(samples: list[dict], profile: dict) -> list[dict]:
-    from exomem import latency_watch
-    from exomem.request_latency_contract import load_contract
+    from evermatter import latency_watch
+    from evermatter.request_latency_contract import load_contract
 
     contract = load_contract()
     bars = {callers: contract.bar(name) for callers, name in
@@ -973,16 +973,16 @@ def vector_digest(path: Path) -> dict:
 
 def copied_fixture(baseline: Path, destination: Path, profile: dict, preparation: dict, *,
                    coordination: Path | None = None) -> dict:
-    from exomem import index_paths
-    from exomem.governance.principal import library_scope
+    from evermatter import index_paths
+    from evermatter.governance.principal import library_scope
 
     if destination.exists():
         # A fresh target prevents a mistaken baseline path from overwriting retained evidence.
         raise RuntimeError("paired fixture destination already exists; use a fresh working copy")
     for name in ("vault", "state"):
         shutil.copytree(baseline / "arm" / name, destination / name, copy_function=shutil.copy2)
-    os.environ.update(EXOMEM_VAULT_PATH=str(destination / "vault"), EXOMEM_STATE_ROOT=str(destination / "state"),
-                      EXOMEM_WRITER_LEASE_STATE_DIR=str(coordination or destination / "lease"))
+    os.environ.update(EVERMATTER_VAULT_PATH=str(destination / "vault"), EVERMATTER_STATE_ROOT=str(destination / "state"),
+                      EVERMATTER_WRITER_LEASE_STATE_DIR=str(coordination or destination / "lease"))
     path = index_paths.sidecar_path(destination / "vault")
     proxy = SimpleNamespace(path=path, identity=SimpleNamespace(**preparation["encoder"]), chunk_scoring_mode=None)
     paths = [f"Knowledge Base/Sources/reference-{number:04d}.md" for number in range(profile["sources"])]
@@ -1014,8 +1014,8 @@ def resource_summary(path: Path) -> dict:
 
 
 def summarize_inventory(samples: list[dict], cases: list[dict], profile: dict) -> dict:
-    from exomem import latency_watch
-    from exomem.request_latency_contract import load_contract
+    from evermatter import latency_watch
+    from evermatter.request_latency_contract import load_contract
 
     contract = load_contract()
     bar = contract.bar("inventory-page")
@@ -1059,17 +1059,17 @@ def summarize_inventory(samples: list[dict], cases: list[dict], profile: dict) -
 
 def make_arm(name: str, root: Path, profile: dict) -> CloudArm:
     settings = worker_settings(embeddings=True, passthrough=json.loads((REFERENCE / "profile.json").read_text())["worker_environment"])
-    settings.pop("EXOMEM_PRELOAD_MODELS", None)
-    settings.update(EXOMEM_CPU_THREADS=str(profile["cpu_threads"]), EXOMEM_SYNC_WORKERS=str(profile["sync_workers"]),
-                    EXOMEM_CLOUD_RESOURCE_POLICY="service-v1", EXOMEM_CLOUD_CELL="1",
-                    EXOMEM_CLOUD_CELL_ID="passage-latency", EXOMEM_CLOUD_CELL_TOKEN=uuid.uuid4().hex)
+    settings.pop("EVERMATTER_PRELOAD_MODELS", None)
+    settings.update(EVERMATTER_CPU_THREADS=str(profile["cpu_threads"]), EVERMATTER_SYNC_WORKERS=str(profile["sync_workers"]),
+                    EVERMATTER_CLOUD_RESOURCE_POLICY="service-v1", EVERMATTER_CLOUD_CELL="1",
+                    EVERMATTER_CLOUD_CELL_ID="passage-latency", EVERMATTER_CLOUD_CELL_TOKEN=uuid.uuid4().hex)
     settings.update(profile["mode_environment"][name])
     return CloudArm(name, sys.executable, root / "arm", root, worker_settings=settings, file_watcher=True)
 
 
 async def inventory_measure(root: Path, baseline: Path, profile: dict, *, plan_only: bool = False) -> dict:
-    from exomem.recall_canary import load_cases, measure_call
-    from exomem.request_latency_contract import load_contract
+    from evermatter.recall_canary import load_cases, measure_call
+    from evermatter.request_latency_contract import load_contract
 
     if root.resolve().is_relative_to(baseline.resolve()) or baseline.resolve().is_relative_to(root.resolve()):
         raise RuntimeError("inventory output and retained preparation must have separate roots")
@@ -1266,7 +1266,7 @@ async def paired(root: Path, baseline: Path, profile: dict, *, plan_only: bool =
     slots = paired_slots(profile, cases)
     (root / "frozen-cases.json").write_bytes(raw_cases)
     write_json(root / "attempt-slots.json", slots)
-    from exomem.request_latency_contract import load_contract
+    from evermatter.request_latency_contract import load_contract
 
     write_json(root / "frozen-protocol.json", {
         "profile": profile, "bars": [load_contract().bar(name).model_dump(mode="json") for name in profile["decision"]["bars"]],

@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from test_derived_batch_receipts import _commit_and_prove, _prepare_one
 
-from exomem import (
+from evermatter import (
     deferred_index,
     derived_drain,
     derived_receipts,

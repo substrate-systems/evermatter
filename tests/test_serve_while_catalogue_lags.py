@@ -18,7 +18,7 @@ import pytest
 from conftest import initialize_vault_state_offline
 from fastmcp import FastMCP
 
-from exomem import find, freshness, lexstore, readiness, server_assets, warmup
+from evermatter import find, freshness, lexstore, readiness, server_assets, warmup
 
 
 @pytest.fixture(autouse=True)
@@ -74,15 +74,15 @@ class _Runtime:
 @pytest.fixture
 def runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Runtime:
     """A managed process whose warm proved the catalogue exactly, once."""
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
     vault = tmp_path / "vault"
     page = vault / "Knowledge Base" / "probe.md"
     page.parent.mkdir(parents=True)
     page.write_text("# Probe\n\ninitial\n", encoding="utf-8")
     steady = vault / "Knowledge Base" / "steady.md"
     steady.write_text("# Steady\n\nunchanged\n", encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     initialize_vault_state_offline(vault, source="serve while lagging fixture")
     entries = [(str(page), freshness.stat_signature(page)) for page in (page, steady)]
     for scope in freshness.SCOPES:

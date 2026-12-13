@@ -33,8 +33,8 @@ from test_epistemic_language_parity import (
     build_graph,
 )
 
-from exomem import activation, relation_census, relation_registry, semantic_blocks, semantic_units
-from exomem import semantic_language_registry as language_registry
+from evermatter import activation, relation_census, relation_registry, semantic_blocks, semantic_units
+from evermatter import semantic_language_registry as language_registry
 
 REGISTRY = "Knowledge Base/_Schema/semantic-language-registry.yaml"
 

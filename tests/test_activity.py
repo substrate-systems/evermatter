@@ -15,9 +15,9 @@ from pathlib import Path
 import pytest
 from test_call_ledger import version_1_row
 
-from exomem import call_ledger, commands
-from exomem.cli_ops import OpError
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter import call_ledger, commands
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 T0 = dt.datetime(2026, 3, 1, 9, 0, tzinfo=dt.UTC)
 
@@ -25,10 +25,10 @@ T0 = dt.datetime(2026, 3, 1, 9, 0, tzinfo=dt.UTC)
 @pytest.fixture
 def ledger(tmp_path, monkeypatch):
     directory = tmp_path / "logs"
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(directory))
-    monkeypatch.delenv("EXOMEM_DISABLE_CALL_LEDGER", raising=False)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
-    monkeypatch.delenv("EXOMEM_HOSTED_CELL", raising=False)
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(directory))
+    monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_HOSTED_CELL", raising=False)
     directory.mkdir()
     path = directory / "ledger.jsonl"
     call_ledger.reset_chain_cache()  # an earlier test's failed append is not this ledger's
@@ -323,9 +323,9 @@ def test_activity_is_refused_to_anyone_but_the_owner(vault, ledger):
 
 def test_a_fresh_vault_counts_zero_notes(tmp_path, ledger, monkeypatch):
     """A new cell must say zero ("waiting for the first note"), not unknown."""
-    from exomem.init import init_vault
+    from evermatter.init import init_vault
 
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "machine.json"))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "machine.json"))
     fresh = tmp_path / "fresh"
     init_vault(fresh)
 
@@ -336,10 +336,10 @@ def test_the_note_count_includes_every_saved_page(tmp_path, ledger, monkeypatch)
     """The owner counts everything saved, not compiled notes only: an owner who has
     captured only sources or records must not read "Waiting for the first note".
     A collection's manifest is structure: creating a collection saves nothing."""
-    from exomem.init import init_vault
-    from exomem.vault import kb_root
+    from evermatter.init import init_vault
+    from evermatter.vault import kb_root
 
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "machine.json"))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "machine.json"))
     fresh = tmp_path / "fresh"
     init_vault(fresh)
     for rel in (
@@ -361,7 +361,7 @@ def test_the_note_count_includes_every_saved_page(tmp_path, ledger, monkeypatch)
 )
 def test_a_folder_that_can_be_listed_but_not_entered_counts_as_unknown(vault, ledger):
     """A count that failed to read part of the vault is not a smaller vault."""
-    from exomem.vault import kb_root
+    from evermatter.vault import kb_root
 
     notes = kb_root(vault) / "Notes"
     mode = notes.stat().st_mode

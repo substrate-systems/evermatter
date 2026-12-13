@@ -36,7 +36,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from exomem.env_compat import SETTING_PREFIXES
+from evermatter.env_compat import SETTING_PREFIXES
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
@@ -48,9 +48,9 @@ from private_vault_snapshot import (  # noqa: E402
     refuse_unsafe_destination,
 )
 
-#: EXOMEM_* env vars this script keeps from the inherited environment; every
+#: EVERMATTER_* env vars this script keeps from the inherited environment; every
 #: other one is stripped before the first turn runs (module docstring).
-_KEPT_EXOMEM_ENV = frozenset({"EXOMEM_DISABLE_EMBEDDINGS"})
+_KEPT_EXOMEM_ENV = frozenset({"EVERMATTER_DISABLE_EMBEDDINGS"})
 
 
 class TurnsFileError(ValueError):
@@ -69,8 +69,8 @@ def refuse_path_inside_a_repository(path: Path, *, label: str) -> Path:
 
 
 def prepare_environment(snapshot: Path, *, state_dir: str | None) -> None:
-    """Strip inherited `EXOMEM_*` env vars except the kept set, set
-    `EXOMEM_VAULT_PATH` to the snapshot, and set `XDG_STATE_HOME` under the
+    """Strip inherited `EVERMATTER_*` env vars except the kept set, set
+    `EVERMATTER_VAULT_PATH` to the snapshot, and set `XDG_STATE_HOME` under the
     snapshot's parent UNLESS `--state-dir` was given explicitly.
 
     Never honours an inherited `XDG_STATE_HOME` (review round 3, MINOR 8): on
@@ -81,9 +81,9 @@ def prepare_environment(snapshot: Path, *, state_dir: str | None) -> None:
     """
     for key in [k for k in os.environ if k.startswith(SETTING_PREFIXES) and k not in _KEPT_EXOMEM_ENV]:
         del os.environ[key]
-    os.environ["EXOMEM_VAULT_PATH"] = str(snapshot)
+    os.environ["EVERMATTER_VAULT_PATH"] = str(snapshot)
     # This check judges resolved and partial anchors, which only the anchors packet carries.
-    os.environ["EXOMEM_ACTIVATION_PACKET"] = "anchors"
+    os.environ["EVERMATTER_ACTIVATION_PACKET"] = "anchors"
     os.environ["XDG_STATE_HOME"] = (
         state_dir if state_dir else str(snapshot.parent / f"{snapshot.name}-activation-state")
     )
@@ -116,7 +116,7 @@ def run_turn(vault_root: Path, entry: dict[str, Any]) -> dict[str, Any]:
     """Run one turn through the real product surface and judge it against
     its own `expect`/`expect_abstain`, if either is given.
     """
-    from exomem import commands
+    from evermatter import commands
 
     turn = str(entry["turn"])
     packet = commands.op_activate_context(vault_root, turn=turn)

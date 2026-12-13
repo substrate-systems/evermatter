@@ -7,6 +7,7 @@ After=network-online.target
 [Service]
 Type=notify
 Environment=K3S_DATA_DIR=/var/lib/rancher/k3s
+EnvironmentFile={{ k3s_etcd_s3_env_file }}
 ExecStart=/usr/local/bin/k3s server --config /etc/rancher/k3s/config.yaml
 KillMode=process
 Delegate=yes

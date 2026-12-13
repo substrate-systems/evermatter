@@ -17,7 +17,7 @@ from uuid import UUID
 import pytest
 from test_planning_mutation import _manifest
 
-from exomem import (
+from evermatter import (
     commands,
     planning,
     working_set_index,
@@ -120,7 +120,7 @@ def test_an_unreadable_item_page_reports_its_home(
     """The item lookup fails; the plan anchors fall back to their collection,
     exactly as before the item page was known."""
 
-    from exomem import record_formats
+    from evermatter import record_formats
 
     real = record_formats.load_adapter
 
@@ -152,7 +152,7 @@ def test_an_unreadable_item_page_reports_its_home(
 
 
 def _manifest_of(vault: Path):
-    from exomem import structured_collections
+    from evermatter import structured_collections
 
     return next(
         manifest

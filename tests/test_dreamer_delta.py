@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import dreamer_delta, dreamer_store, freshness
-from exomem import vault as vault_module
+from evermatter import dreamer_delta, dreamer_store, freshness
+from evermatter import vault as vault_module
 
 
 @pytest.fixture(autouse=True)

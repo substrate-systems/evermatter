@@ -15,7 +15,7 @@ from urllib.parse import unquote, unquote_plus
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel, model_validator
 
-from exomem.governance.scrubber import scrub_text
+from evermatter.governance.scrubber import scrub_text
 
 
 SCHEMA_VERSION = 1

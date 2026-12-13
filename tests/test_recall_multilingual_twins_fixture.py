@@ -13,7 +13,7 @@ from pathlib import Path
 
 from epistemic.corpora import recall_multilingual, recall_multilingual_twins
 
-from exomem import bm25
+from evermatter import bm25
 
 _TWINS_DIGEST = "21affdd45f610f19e984aa661c3d9125157f2d5e1c3a9ca71a64095f53ff8eff"
 _FIXTURE_VAULT = Path(__file__).resolve().parent / "fixtures"

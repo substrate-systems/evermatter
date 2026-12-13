@@ -14,10 +14,10 @@ import pytest
 from test_capture_backfill import _backfill, _file
 from test_capture_metadata_index import _reset
 
-from exomem import capture_dates, capture_match, lexstore, maintenance_jobs, memory_refs
-from exomem import find as find_module
-from exomem.cli_ops import OpError
-from exomem.vault import parse_frontmatter
+from evermatter import capture_dates, capture_match, lexstore, maintenance_jobs, memory_refs
+from evermatter import find as find_module
+from evermatter.cli_ops import OpError
+from evermatter.vault import parse_frontmatter
 
 pytestmark = [
     pytest.mark.frame_codecs,
@@ -262,7 +262,7 @@ def test_a_source_filter_alone_lists_only_photos_dated_by_that_source(vault, lib
 
 
 def test_originals_root_is_refused_on_evermatter_cloud(vault, archive, monkeypatch):
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
 
     with pytest.raises(OpError) as refused:
         _backfill(vault, originals_root=str(archive))

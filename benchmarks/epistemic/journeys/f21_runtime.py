@@ -53,12 +53,12 @@ def seed_runtime_vault(root: Path) -> Path:
     not something to route around with a direct file write.
     """
 
-    from exomem import commands, init, state_migration
-    from exomem import schema as schema_module
+    from evermatter import commands, init, state_migration
+    from evermatter import schema as schema_module
 
-    if not os.environ.get("EXOMEM_STATE_ROOT"):
+    if not os.environ.get("EVERMATTER_STATE_ROOT"):
         raise F21SeedRefused(
-            "f21 runtime seed requires an explicit EXOMEM_STATE_ROOT outside the vault"
+            "f21 runtime seed requires an explicit EVERMATTER_STATE_ROOT outside the vault"
         )
     root = Path(root)
     init.init_vault(root, vault_layout="nested")
@@ -123,8 +123,8 @@ def maintenance_pass(root: Path) -> dict:
     a just-written vault happens to be in mid-flight.
     """
 
-    from exomem import commands
-    from exomem import find as find_module
+    from evermatter import commands
+    from evermatter import find as find_module
 
     find_module.clear_cache()
     result = commands.op_reconcile(Path(root))

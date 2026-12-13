@@ -16,7 +16,7 @@ from pathlib import Path
 import dreamer_fixture as fx
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     context_catalogue,
     dreamer,
@@ -28,8 +28,8 @@ from exomem import (
     upkeep,
     working_set_index,
 )
-from exomem import vault as vault_module
-from exomem.writer_lease import invoke_command
+from evermatter import vault as vault_module
+from evermatter.writer_lease import invoke_command
 
 KB = fx.KB
 PROFILE = f"{KB}/Notes/Profiles/games.md"
@@ -121,7 +121,7 @@ def _vault(tmp_path: Path, *, global_profile: bool = False, links: str = "", lin
 
 
 def _tool(vault: Path, name: str, **kwargs):
-    from exomem.command_surface import resolve_command
+    from evermatter.command_surface import resolve_command
 
     command = resolve_command(name, commands.PRODUCT_COMMANDS)
     assert command is not None

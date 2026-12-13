@@ -13,14 +13,14 @@ from pathlib import Path
 import pytest
 from test_record_timeline_schema import LAMPS, equipment_manifest
 
-from exomem import records
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, history, timeline
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope, owner_principal, request_scope
-from exomem.record_memory import record_memory
+from evermatter import records
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, history, timeline
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
+from evermatter.record_memory import record_memory
 
 LAMPS_PATH = "Knowledge Base/Records/Lamps/_collection.md"
 SOURCE = "Knowledge Base/Sources/inventory.md"

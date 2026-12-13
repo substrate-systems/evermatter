@@ -1,8 +1,8 @@
 cluster-init: true
-token: {{ k3s_server_token | to_json }}
+token-file: {{ k3s_server_token_file | to_json }}
 {% if k3s_agent_token | length > 0 %}
 # Agents join with this token only (add-cloud-node-provisioning N5).
-agent-token: {{ k3s_agent_token | to_json }}
+agent-token-file: {{ k3s_agent_token_file | to_json }}
 {% endif %}
 node-ip: {{ private_node_ip | to_json }}
 advertise-address: {{ private_node_ip | to_json }}
@@ -61,8 +61,8 @@ etcd-s3-bucket: {{ k3s_etcd_s3_bucket | to_json }}
 # name already carries the deployment prefix, so repeating it here bought
 # nothing.
 etcd-s3-folder: etcd-snapshot
-etcd-s3-access-key: {{ k3s_etcd_s3_access_key | to_json }}
-etcd-s3-secret-key: {{ k3s_etcd_s3_secret_key | to_json }}
+# The upload key reaches K3s as AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY from the
+# unit's EnvironmentFile; config.yaml stays readable without carrying it.
 # A COUNT of snapshots to keep on S3, not a duration — the previous 336 read as
 # "14 days of hours" but means 336 objects. Expiry is owned by the bucket's
 # lifecycle rule (hide at 30 days, delete one day later), so this is set above

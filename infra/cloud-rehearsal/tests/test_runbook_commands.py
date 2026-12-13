@@ -28,9 +28,10 @@ def test_the_shipped_runbook_yields_the_blocks_the_release_mode_runs() -> None:
     assert "--data '{\"clearRolloutPause\":true}'" in clear
     # These two sit inside a list item: the parser takes the fence out of its indentation and keeps the shell intact.
     own_image, clear_own_image = blocks[FORWARD_ONLY_HOLD]
-    assert own_image.startswith("jq -n --arg cell") and "cellDesiredImage: $image}" in own_image
-    assert "-H @<(printf 'Authorization: Bearer %s\\n' \"$EXOMEM_ADMIN_TOKEN\")" in own_image
-    assert clear_own_image.startswith("jq -n --arg cell") and "cellDesiredImage: null}" in clear_own_image
+    # Each starts with the guard that stops the line on an empty admin token.
+    assert own_image.startswith(': "${EVERMATTER_ADMIN_TOKEN:?') and "cellDesiredImage: $image}" in own_image
+    assert "-H @<(printf 'Authorization: Bearer %s\\n' \"$EVERMATTER_ADMIN_TOKEN\")" in own_image
+    assert clear_own_image.startswith(': "${EVERMATTER_ADMIN_TOKEN:?') and "cellDesiredImage: null}" in clear_own_image
     assert blocks[ROTATE_KEY][0].startswith("kubectl get pods -A -l app.kubernetes.io/name=exomem-cell")
 
 
@@ -90,9 +91,9 @@ def test_the_runbooks_shell_sees_only_the_loaded_variables_and_its_evidence_hold
     # An operator's own proxy, kubeconfig or token in this process must not decide whether a command works,
     # and the report is uploaded, so a token a command prints must not reach it.
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
-    monkeypatch.setenv("EXOMEM_ADMIN_TOKEN", "the-operators-own-token")
-    block = 'printf "%s %s %s\\n" "${HTTPS_PROXY-unset}" "$EXOMEM_ADMIN_TOKEN" "Authorization: Bearer $FIXED_TAG"'
+    monkeypatch.setenv("EVERMATTER_ADMIN_TOKEN", "the-operators-own-token")
+    block = 'printf "%s %s %s\\n" "${HTTPS_PROXY-unset}" "$EVERMATTER_ADMIN_TOKEN" "Authorization: Bearer $FIXED_TAG"'
     runner = RunbookRunner({"h": [block]}, tmp_path / "kubeconfig", tmp_path / "home", "/usr/bin:/bin", ("loaded-token",))
-    ran = runner.run("h", 1, {"EXOMEM_ADMIN_TOKEN": "loaded-token", "FIXED_TAG": "another-credential"})
+    ran = runner.run("h", 1, {"EVERMATTER_ADMIN_TOKEN": "loaded-token", "FIXED_TAG": "another-credential"})
     assert ran.stdout == "unset loaded-token Authorization: Bearer another-credential\n"
     assert ran.evidence(runner.secrets)["stdout"] == "unset [redacted] Authorization: Bearer [redacted]"

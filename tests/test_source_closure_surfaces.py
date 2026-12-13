@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import capabilities, commands, schema, server, source_closure
-from exomem.__main__ import main as cli_main
-from exomem.governance import principal as principal_module
+from evermatter import capabilities, commands, schema, server, source_closure, write_intake
+from evermatter.__main__ import main as cli_main
+from evermatter.governance import principal as principal_module
 
 MISSING = "Knowledge Base/Sources/Articles/uncaptured-original"
 BODY = {
@@ -71,7 +71,7 @@ def _shared_block(error: dict) -> dict:
     differ per door; the block they share is what is left once the kept fields are set aside.
     """
     shared = dict(error)
-    assert shared.pop("fate").startswith("Your input is kept as exomem://queued-write/")
+    assert shared.pop("fate").startswith(f"Your input is kept as {write_intake.REF_PREFIX}")
     assert shared.pop("kept")["redeem"]
     assert shared.pop("kept_diagnostics")["kept_state"] == "kept"
     return shared
@@ -82,8 +82,8 @@ def _rest_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "source-closure-test")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "source-closure-test")
     return TestClient(server.build_server(require_auth=False).http_app())
 
 
@@ -178,4 +178,4 @@ def test_human_cli_renders_source_closure_code_message_and_remediation(
     assert code == 1
     assert "UNRESOLVED_SOURCE_CITATION" in rendered
     assert "do not resolve to captured material" in rendered
-    assert "Capture the original material" in rendered
+    assert "cite_as" in rendered

@@ -11,19 +11,19 @@ from test_collection_store_writer import CID, KEY, OTHER, create
 from test_collection_store_writer import store as store
 from test_governance_egress import write_scope
 
-from exomem import page_ids, query_data, record_governance
-from exomem.cli_ops import OpError
-from exomem.collection_store import typed_storage
-from exomem.collection_store.preview import bind_row, preview_store
-from exomem.governance import policy
-from exomem.governance.principal import (
+from evermatter import page_ids, query_data, record_governance
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import typed_storage
+from evermatter.collection_store.preview import bind_row, preview_store
+from evermatter.governance import policy
+from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
     RequestPrincipal,
     owner_principal,
     request_scope,
 )
-from exomem.record_memory import record_memory
+from evermatter.record_memory import record_memory
 
 ROWS = 1_100
 MAPPING = {
@@ -95,7 +95,7 @@ def test_a_withheld_row_id_is_refused_like_an_absent_one(store, tmp_path, monkey
     config = tmp_path / "host-boundary.json"
     config.write_text(json.dumps({"version": 1, "default_denied_scope_ids": [scope_id], "clients": [{
         "issuer": "urn:fixture:issuer", "client_id": "configured-client", "denied_scope_ids": [scope_id]}]}))
-    monkeypatch.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
     limited_owner = RequestPrincipal(
         "owner", surface="mcp", issuer_family="mcp-oauth:fixture", remote_owner=True,
         client_binding=ClientBinding("urn:fixture:issuer", "configured-client"),
@@ -127,7 +127,7 @@ def test_a_record_id_is_refused_as_one_only_for_a_row_the_caller_may_read(store,
     config = tmp_path / "host-boundary.json"
     config.write_text(json.dumps({"version": 1, "default_denied_scope_ids": [scope_id], "clients": [{
         "issuer": "urn:fixture:issuer", "client_id": "configured-client", "denied_scope_ids": [scope_id]}]}))
-    monkeypatch.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
     limited_owner = RequestPrincipal(
         "owner", surface="mcp", issuer_family="mcp-oauth:fixture", remote_owner=True,
         client_binding=ClientBinding("urn:fixture:issuer", "configured-client"),

@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import (
+from evermatter import (
     embedding_backend,
     embeddings,
     extract,
@@ -82,7 +82,7 @@ def test_an_image_with_two_faces_gets_two_rows_in_read_media_region_form(
     pytest.importorskip("PIL")  # The core tier has no image decoder; the face step decodes the picture.
     from PIL import Image
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(embeddings, "embed_image", lambda path: np.ones(embeddings.CLIP_DIM, dtype=np.float32))
     monkeypatch.setattr(face_models, "load", _SquareFaces)
     turn_faces_on(vault)
@@ -144,7 +144,7 @@ def preserve_video(vault: Path, tmp_path: Path, scenes: list[tuple[int, int, int
 def use_fake_clip(monkeypatch: pytest.MonkeyPatch) -> None:
     from test_clip import _FakeClip
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(embeddings, "get_clip_model", lambda: _FakeClip())
 
 
@@ -171,7 +171,7 @@ def test_a_video_in_scene_mode_gets_face_rows_at_its_scene_keyframes_and_its_sce
 ) -> None:
     """Catches duplicate faces from the scene-frame images that the video's keyframes already cover."""
     use_fake_clip(monkeypatch)
-    monkeypatch.setenv("EXOMEM_VIDEO_SCENE_FRAMES", "1")
+    monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "1")
     monkeypatch.setattr(face_models, "load", _SquareFaces)
     monkeypatch.setattr(
         extract,
@@ -200,8 +200,8 @@ def test_a_face_model_that_fails_its_digest_check_leaves_extraction_and_clip_as_
 ) -> None:
     """Catches a face failure that blocks ordinary media processing."""
     pytest.importorskip("onnxruntime")  # Without the runtime, loading stops before any digest is read.
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     clip_vector = np.linspace(-1.0, 1.0, embeddings.CLIP_DIM, dtype=np.float32)
     clip_vector /= np.linalg.norm(clip_vector)
     monkeypatch.setattr(embeddings, "embed_image", lambda path: clip_vector)
@@ -269,9 +269,9 @@ def test_turning_faces_off_during_a_backfill_processes_no_further_picture(
     pytest.importorskip("PIL")  # The core tier has no image decoder; the face step decodes the picture.
     import threading
 
-    from exomem import face_operations
+    from evermatter import face_operations
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(embeddings, "embed_image", lambda path: np.ones(embeddings.CLIP_DIM, dtype=np.float32))
     worker = media_worker.MediaWorker(vault)
     for number in range(4):
@@ -314,7 +314,7 @@ def test_a_changed_original_drops_the_faces_of_its_old_bytes(vault: Path, monkey
     pytest.importorskip("PIL")  # The core tier has no image decoder; the face step decodes the picture.
     import os
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(embeddings, "embed_image", lambda path: np.ones(embeddings.CLIP_DIM, dtype=np.float32))
     monkeypatch.setattr(face_models, "load", _SquareFaces)
     turn_faces_on(vault)
@@ -325,7 +325,7 @@ def test_a_changed_original_drops_the_faces_of_its_old_bytes(vault: Path, monkey
     worker._process(clip_job(vault, stored, "image"))
     assert len(face_rows(vault)) == 1
 
-    from exomem import media_processing
+    from evermatter import media_processing
 
     held = media_processing.held_path(vault, vault / stored.path)
     with open(held, "r+b") as original:  # The same picture with one byte of its comment changed.
@@ -345,9 +345,9 @@ def test_a_picture_removed_while_its_faces_commit_keeps_no_face_row(
 ) -> None:
     """Catches the faces of an erased photo stored after its removal ran, which no later pass finds."""
     pytest.importorskip("PIL")  # The core tier has no image decoder; the face step decodes the picture.
-    from exomem import face_groups, index_sync, media_processing, reconcile
+    from evermatter import face_groups, index_sync, media_processing, reconcile
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(embeddings, "embed_image", lambda path: np.ones(embeddings.CLIP_DIM, dtype=np.float32))
     stored = preserve.preserve_bytes(
         vault, scope="Rental", category="photos", filename="porch.jpg", data=red_square_photo("porch"), text="porch"
@@ -381,7 +381,7 @@ def test_a_damaged_face_index_leaves_a_new_picture_findable_by_what_it_shows(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Catches one damaged face file stopping image search from learning every picture added after it."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(embeddings, "embed_image", lambda path: np.ones(embeddings.CLIP_DIM, dtype=np.float32))
     turn_faces_on(vault)
     face_store.index_path(vault).write_bytes(b"not a database, just bytes" * 200)

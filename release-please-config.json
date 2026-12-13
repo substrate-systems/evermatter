@@ -40,7 +40,7 @@
         },
         {
           "type": "generic",
-          "path": "src/exomem/__init__.py"
+          "path": "src/evermatter/__init__.py"
         },
         {
           "type": "generic",
@@ -59,9 +59,14 @@
           "type": "json",
           "path": "server.json",
           "jsonpath": "$.packages[0].version"
+        },
+        {
+          "type": "json",
+          "path": "gemini-extension.json",
+          "jsonpath": "$.version"
         }
       ]
     }
   },
-  "last-release-sha": "addeb22700853be82efae0d2b1191d684eab0c67"
+  "last-release-sha": "59801f51d2abef3eecdde34375d38dd469e595a4"
 }

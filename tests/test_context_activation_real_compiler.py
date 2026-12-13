@@ -52,8 +52,8 @@ from epistemic.corpora.context_activation import (
 from membench.utility import context_activation as audit
 from membench.utility import context_activation_product as product
 
-from exomem import activation_result, capture_carrier
-from exomem.public_artifact_privacy import assert_public_artifacts_clean
+from evermatter import activation_result, capture_carrier
+from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
 # The packets are compiled once per module, so the whole module runs on the `anchors` packet, the rollback
 # mode; `maps` is the shipped default.
@@ -275,7 +275,7 @@ _RUNS: dict[str, Run] = {}
 def _note_units(tree: product.Tree) -> dict[str, tuple[str, ...]]:
     """Every unit any shipped role lane serves from each gold note's page."""
 
-    from exomem import context_roles, working_set
+    from evermatter import context_roles, working_set
 
     registry = context_roles.load_roles(tree.root)
     out: dict[str, tuple[str, ...]] = {}
@@ -547,7 +547,7 @@ def test_both_trees_publish_every_canonical_structure_and_the_graph(run: Run) ->
 
 
 def test_trusted_refs_are_the_producers_own_spelling(run: Run) -> None:
-    from exomem import memory_refs, vault
+    from evermatter import memory_refs, vault
 
     tree = run.tree(0)
     refs = dict(tree.binding.key_to_ref)
@@ -763,7 +763,7 @@ def test_every_fixture_runs_cold_so_no_continuity_path_is_exercised(run: Run) ->
 
 
 def test_current_runtime_topology_audit_names_every_unreachable_gold_identity(run: Run) -> None:
-    from exomem import working_set
+    from evermatter import working_set
 
     # Amendment A1: corpus v4 clears the carry's corpus-size floor, so the
     # carry is live and no finding says it refuses.
@@ -794,7 +794,7 @@ def test_current_runtime_planning_resolves_the_gold_item_filed_under_its_collect
 
 
 def test_current_runtime_gold_note_categories_are_registered_by_the_corpus_vault(run: Run) -> None:
-    from exomem import semantic_language_registry
+    from evermatter import semantic_language_registry
 
     tree = run.tree(0)
     registry = semantic_language_registry.load_registry(tree.root)

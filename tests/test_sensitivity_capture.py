@@ -14,9 +14,9 @@ from typing import Any
 import pytest
 from fastmcp import Client
 
-from exomem import client_artifacts, commands, sensitivity_classes, writer_lease
-from exomem import server as server_module
-from exomem.vault import content_hash, parse_frontmatter
+from evermatter import client_artifacts, commands, sensitivity_classes, writer_lease
+from evermatter import server as server_module
+from evermatter.vault import content_hash, parse_frontmatter
 
 CARD = "Test Person\nDocument number: X0000000\nIssued by the Republic of Testland.\n"
 
@@ -25,9 +25,9 @@ CARD = "Test Person\nDocument number: X0000000\nIssued by the Republic of Testla
 def agent(vault: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[[str, dict[str, Any]], dict]:
     """Call a public tool the way an agent does, through the MCP server, as the vault owner."""
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
     app = server_module.build_server(require_auth=False)
 
     def call(tool: str, arguments: dict[str, Any]) -> dict:
@@ -368,7 +368,7 @@ def test_an_episode_revision_keeps_a_reverted_class_and_a_new_episode_cannot_tak
 ) -> None:
     """A revert that refuses the next recap of an episode whose page holds the retired class, or that
     lets a new episode take it."""
-    from exomem.vocabulary import registry
+    from evermatter.vocabulary import registry
 
     def overlay(status: str) -> None:
         sensitivity_classes.registry_path(vault).write_text(

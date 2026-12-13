@@ -40,11 +40,11 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph, freshness, graph_sync
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.epistemic_graph import EpistemicGraphIndex
-from exomem.file_watcher import FileWatcher
+from evermatter import epistemic_graph, freshness, graph_sync
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.epistemic_graph import EpistemicGraphIndex
+from evermatter.file_watcher import FileWatcher
 
 PAGE_A = "Knowledge Base/Notes/Insights/exhaustion-a.md"
 PAGE_B = "Knowledge Base/Notes/Insights/exhaustion-b.md"

@@ -12,11 +12,11 @@ import pytest
 from _public_call import public_call
 from starlette.testclient import TestClient
 
-from exomem import commands, workflow_skills
-from exomem import server as server_module
-from exomem.__main__ import _simple_cli_action_names, main
-from exomem.capabilities import ActiveSurfaceDescriptor, active_surface
-from exomem.command_surface import DEFAULT_TOOL_SHAPE, listed_names
+from evermatter import commands, workflow_skills
+from evermatter import server as server_module
+from evermatter.__main__ import _simple_cli_action_names, main
+from evermatter.capabilities import ActiveSurfaceDescriptor, active_surface
+from evermatter.command_surface import DEFAULT_TOOL_SHAPE, listed_names
 
 GENERIC_PROFILES = ("compact", "full", "diagnostics")
 PROFILES = (*GENERIC_PROFILES, "session")
@@ -212,13 +212,13 @@ def _configure_server(
     tier2_enabled: bool,
 ) -> None:
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
     if tier2_enabled:
-        monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+        monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     else:
-        monkeypatch.setenv("EXOMEM_DISABLE_TIER2", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_TIER2", "1")
 
 
 @pytest.mark.parametrize("tier2_enabled", [True, False])
@@ -273,7 +273,7 @@ def test_all_rest_bootstrap_profiles_match_openapi_operations(
     tier2_enabled: bool,
 ) -> None:
     _configure_server(monkeypatch, vault, tier2_enabled=tier2_enabled)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     mcp = server_module.build_server(require_auth=False)
     client = TestClient(mcp.http_app())
     auth = {"Authorization": "Bearer sekret"}

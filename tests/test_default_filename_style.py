@@ -12,13 +12,13 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import add as add_module
-from exomem import doctor as doctor_module
-from exomem import find as find_module
-from exomem import freshness, readiness
-from exomem import note as note_module
-from exomem import schema as schema_module
-from exomem import vault as vault_module
+from evermatter import add as add_module
+from evermatter import doctor as doctor_module
+from evermatter import find as find_module
+from evermatter import freshness, readiness
+from evermatter import note as note_module
+from evermatter import schema as schema_module
+from evermatter import vault as vault_module
 
 TODAY = dt.date(2026, 5, 18)
 
@@ -26,7 +26,7 @@ TODAY = dt.date(2026, 5, 18)
 @pytest.fixture(autouse=True)
 def _no_style_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """The shipped default is under test, so no style may reach the vault from outside it."""
-    monkeypatch.delenv("EXOMEM_FILENAME_STYLE", raising=False)
+    monkeypatch.delenv("EVERMATTER_FILENAME_STYLE", raising=False)
 
 
 def _insight(vault_root: Path, title: str) -> note_module.NoteResult:
@@ -279,7 +279,7 @@ def test_a_source_keeps_its_dated_slug_name_by_default(
 def test_a_source_follows_a_style_the_vault_chose(
     vault: Path, source_schema: schema_module.SourceSchema, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "title")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "title")
 
     result = add_module.add(
         vault,
@@ -297,7 +297,7 @@ def test_a_source_follows_a_style_the_vault_chose(
 def test_a_source_named_by_its_title_reports_a_name_that_differs_from_it(
     vault: Path, source_schema: schema_module.SourceSchema, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "title")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "title")
 
     result = add_module.add(
         vault,
@@ -329,7 +329,7 @@ def test_doctor_reports_the_style_and_where_it_came_from(
     from_vault = _style_check(vault)
     assert from_vault.details == {"style": "slug", "source": "project-keys.yaml"}
 
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "title")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "title")
     from_environment = _style_check(vault)
     assert from_environment.details == {"style": "title", "source": "environment"}
 
@@ -337,7 +337,7 @@ def test_doctor_reports_the_style_and_where_it_came_from(
 def test_doctor_fails_an_unrecognised_style_instead_of_raising(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "kebab")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "kebab")
 
     check = _style_check(vault)
 
@@ -349,9 +349,9 @@ def test_a_new_page_does_not_take_over_a_bare_link_to_an_older_page_with_its_tit
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # An older page: slug-named, so a bare link to its title finds it only by the title.
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
     older = _insight(vault, "BRÛLERIE ÖTZBERG")
-    monkeypatch.delenv("EXOMEM_FILENAME_STYLE")
+    monkeypatch.delenv("EVERMATTER_FILENAME_STYLE")
     assert Path(older.path).name == "brulerie-otzberg.md"
     before, warning = vault_module.normalize_wikilink("BRÛLERIE ÖTZBERG", vault)
     assert warning is None and before.endswith("/brulerie-otzberg")
@@ -371,9 +371,9 @@ def test_a_new_page_does_not_take_over_a_bare_link_to_an_older_page_with_its_tit
 def test_a_write_without_a_resident_title_index_builds_none_and_names_the_page_by_its_title(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
     _insight(vault, "Brûlerie Ötzberg")
-    monkeypatch.delenv("EXOMEM_FILENAME_STYLE")
+    monkeypatch.delenv("EVERMATTER_FILENAME_STYLE")
 
     def scanned(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("a link-free write scanned the vault for titles")
@@ -408,9 +408,9 @@ def test_a_managed_service_write_without_a_resident_title_index_starts_the_one_r
 def test_a_note_with_links_checks_titles_from_the_snapshot_that_its_links_need(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
     _insight(vault, "Brûlerie Ötzberg")
-    monkeypatch.delenv("EXOMEM_FILENAME_STYLE")
+    monkeypatch.delenv("EVERMATTER_FILENAME_STYLE")
     builds = _count_snapshots(monkeypatch)
 
     new = note_module.note(
@@ -441,7 +441,7 @@ def test_a_write_that_names_nothing_by_a_title_carries_no_title_check_warning(
         status="draft",
         today=TODAY,
     )
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
     slugged = _insight(vault, "Brûlerie Ötzberg")
 
     assert not _unchecked(explicit) and not _unchecked(slugged)
@@ -566,6 +566,6 @@ def test_the_environment_style_applies_without_reading_a_malformed_project_keys_
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _write_project_keys(vault, "filename_style: [slug]\n")
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
 
     assert vault_module.filename_style_source(vault) == ("slug", "environment")

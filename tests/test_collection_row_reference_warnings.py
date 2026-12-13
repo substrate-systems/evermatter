@@ -17,9 +17,9 @@ from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import _external, write_rule, write_scope
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
-from exomem import structured_collections as collections
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import reference_report
+from evermatter import structured_collections as collections
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import reference_report
 
 K1 = "00000000-0000-4000-8000-0000000000c1"
 

@@ -21,16 +21,16 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastmcp.server import dependencies
 
-from exomem import client_artifacts, commands
+from evermatter import client_artifacts, commands
 
 FILE = {"file_id": "file-one", "download_url": "https://files.example/a?secret=yes", "file_name": "proof.bin"}
 DATA = b"broker-owned original bytes"
 
 
 def _cloud(monkeypatch: pytest.MonkeyPatch, operation="save_evidence") -> None:
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "cell-one")
-    monkeypatch.setenv("EXOMEM_CLOUD_ARTIFACT_BROKER_URL", "http://10.0.0.7:8767")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "cell-one")
+    monkeypatch.setenv("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL", "http://10.0.0.7:8767")
     descriptor = [FILE["file_id"], FILE["download_url"], None, FILE["file_name"]]
     digest = hashlib.sha256(json.dumps(descriptor, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
     grant = jwt.encode(
@@ -80,7 +80,7 @@ def test_cloud_preservation_stores_broker_bytes_without_cell_public_dns(vault: P
         raise OSError("cell DNS forbidden")
 
     monkeypatch.setattr(socket, "getaddrinfo", denied_dns)
-    from exomem import cloud_artifact_transport as transport
+    from evermatter import cloud_artifact_transport as transport
     monkeypatch.setattr(transport, "_PrivateConnection", _BrokerConnection)
     result = (commands.op_preserve_artifacts(vault, scope="case", category="raw", files=[FILE]) if operation == "save_evidence" else commands.op_capture_source(vault, source_schema, title="Original file", source_type="research-report", files=[FILE]))
     assert attempted == [], "Cloud preservation attempted forbidden cell DNS"
@@ -93,7 +93,7 @@ def test_cloud_preservation_stores_broker_bytes_without_cell_public_dns(vault: P
 @pytest.mark.parametrize("failure", ["digest", "length", "filename", "mime", "broker", "grant", "endpoint"])
 def test_cloud_refuses_unverified_bytes_without_final_artifact(vault, monkeypatch, failure):
     """Catch corrupt broker metadata and missing authority becoming stored data."""
-    from exomem import cloud_artifact_transport as transport
+    from evermatter import cloud_artifact_transport as transport
 
     _cloud(monkeypatch)
     mkstemp = transport.tempfile.mkstemp
@@ -113,7 +113,7 @@ def test_cloud_refuses_unverified_bytes_without_final_artifact(vault, monkeypatc
     if failure == "grant":
         monkeypatch.setattr(dependencies, "get_http_headers", lambda: {})
     if failure == "endpoint":
-        monkeypatch.setenv("EXOMEM_CLOUD_ARTIFACT_BROKER_URL", "http://broker.example:8767")
+        monkeypatch.setenv("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL", "http://broker.example:8767")
     result = commands.op_preserve_artifacts(vault, scope="case", category="raw", files=[FILE])
     assert result["summary"]["failed"] == 1
     assert "stored_path" not in result["files"][0]
@@ -124,8 +124,8 @@ def test_cloud_refuses_unverified_bytes_without_final_artifact(vault, monkeypatc
 
 @pytest.fixture
 def broker_authority():
-    from exomem import artifact_broker as broker
-    from exomem.cloud_artifact_transport import descriptor_digest
+    from evermatter import artifact_broker as broker
+    from evermatter.cloud_artifact_transport import descriptor_digest
 
     key = Ed25519PrivateKey.generate()
     pem = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
@@ -164,7 +164,7 @@ def test_broker_refuses_altered_authority_before_fetch(broker_authority, changed
 
 
 def test_broker_accepts_both_gateway_keys_during_rotation(broker_authority):
-    from exomem.artifact_broker import ArtifactBroker
+    from evermatter.artifact_broker import ArtifactBroker
 
     _, current, claims, body = broker_authority
     upcoming = Ed25519PrivateKey.generate()
@@ -208,7 +208,7 @@ def test_broker_consumes_attempts_and_shares_budget_without_live_nonce_eviction(
 
 def test_broker_direct_fetch_retains_ssrf_and_443_boundary(monkeypatch):
     """Catch the shared fetch seam allowing private addresses or alternate ports."""
-    from exomem import cloud_artifact_transport as transport
+    from evermatter import cloud_artifact_transport as transport
 
     monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))])
     for url in ("https://files.example/a", "https://files.example:8443/a"):
@@ -219,7 +219,7 @@ def test_broker_direct_fetch_retains_ssrf_and_443_boundary(monkeypatch):
 
 def test_descriptor_digest_matches_schema_file_id_whitespace_normalization():
     """Catch valid schema-trimmed handles being refused by the broker grant."""
-    from exomem.cloud_artifact_transport import descriptor_digest
+    from evermatter.cloud_artifact_transport import descriptor_digest
     padded = {**FILE, "file_id": "\u0085\u001c file-one \u202f"}
     assert descriptor_digest(padded) == descriptor_digest(FILE)
 
@@ -228,7 +228,7 @@ def test_descriptor_digest_matches_schema_file_id_whitespace_normalization():
 def test_broker_cancellation_keeps_slots_until_worker_or_response_finishes(broker_authority, tmp_path, monkeypatch, phase):
     """Catch cancellation orphaning staged files or prematurely freeing slots."""
     app, key, claims, body = broker_authority
-    from exomem import artifact_broker as broker
+    from evermatter import artifact_broker as broker
     if phase == "timeout":
         monkeypatch.setattr(broker, "_RESPONSE_SECONDS", 0.1)
     entered, release_worker = threading.Event(), threading.Event()
@@ -285,7 +285,7 @@ def test_broker_cancellation_keeps_slots_until_worker_or_response_finishes(broke
 
 def test_broker_http_stream_uses_canonical_safe_fetch_and_bounds_reads(broker_authority, tmp_path, monkeypatch):
     """Catch protocol drift, leaked temporary bytes, or unbounded request reads."""
-    from exomem import artifact_broker as broker
+    from evermatter import artifact_broker as broker
     app, key, claims, body = broker_authority
     class Remote(_BrokerConnection):
         def putrequest(self, *_a, **_kw):

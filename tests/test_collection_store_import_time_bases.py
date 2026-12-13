@@ -16,11 +16,11 @@ from test_collection_store_import_exports import agent, finish, preserve_export
 from test_collection_store_importer import CID, setup
 from test_collection_store_writer import store as store
 
-from exomem import commands
-from exomem import structured_collections as collections
-from exomem.collection_store import importer, typed_storage
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import commands
+from evermatter import structured_collections as collections
+from evermatter.collection_store import importer, typed_storage
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
 
 OWNER = owner_principal(surface="mcp")
 FIELDS = (

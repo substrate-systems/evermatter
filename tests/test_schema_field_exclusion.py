@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit as audit_module
-from exomem import create_file as create_file_module
-from exomem import (
+from evermatter import audit as audit_module
+from evermatter import create_file as create_file_module
+from evermatter import (
     planning,
     recall_policy,
     record_formats,
@@ -14,8 +14,8 @@ from exomem import (
     records,
     vault,
 )
-from exomem import set_frontmatter_field as set_frontmatter_field_module
-from exomem import structured_collections as collections
+from evermatter import set_frontmatter_field as set_frontmatter_field_module
+from evermatter import structured_collections as collections
 
 COLLECTION_ID = "12345678-1234-4abc-8def-123456789abc"
 RECORD_ID = "11111111-1111-4111-8111-111111111111"

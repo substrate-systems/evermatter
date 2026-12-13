@@ -13,8 +13,8 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 
-from exomem.collection_store import connection
-from exomem.vault_store import store_guard
+from evermatter.collection_store import connection
+from evermatter.vault_store import store_guard
 
 
 def test_every_table_of_a_migrated_store_has_a_registry_entry_and_a_new_one_fails_the_walk(stored, writer):  # noqa: F811

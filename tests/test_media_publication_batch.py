@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     deferred_index,
     epistemic_graph,
@@ -28,19 +28,19 @@ from exomem import (
     preserve,
     prior_extraction,
 )
-from exomem import (
+from evermatter import (
     find as find_module,
 )
-from exomem import vault as vault_module
-from exomem.asr_facts import AsrFacts
-from exomem.cli_ops import OpError
-from exomem.vault_store import media as store_media
+from evermatter import vault as vault_module
+from evermatter.asr_facts import AsrFacts
+from evermatter.cli_ops import OpError
+from evermatter.vault_store import media as store_media
 
 
 @pytest.fixture(autouse=True)
 def _isolated_runtime(tmp_path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.delenv(extract.ASR_LANGUAGE_ENV, raising=False)
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
@@ -120,7 +120,7 @@ def test_reprocess_that_creates_a_page_completes_the_graph_without_a_fallback(
     _prime_graph(vault)
 
     media_processing.reprocess_media(vault, binary, language="et")
-    caplog.set_level(logging.INFO, logger="exomem.epistemic_graph")
+    caplog.set_level(logging.INFO, logger="evermatter.epistemic_graph")
     _run_child_to_idle(vault)
     worker._drain_parent_results()
 
@@ -169,8 +169,8 @@ def test_a_batch_of_results_takes_one_hold_advances_the_generation_once_and_land
     """
     _speech_engine(monkeypatch)
     worker, pairs = _recorded_results(vault, ["one.mp3", "two.mp3", "three.mp3"])
-    caplog.set_level(logging.INFO, logger="exomem.writer_lease")
-    caplog.set_level(logging.INFO, logger="exomem.epistemic_graph")
+    caplog.set_level(logging.INFO, logger="evermatter.writer_lease")
+    caplog.set_level(logging.INFO, logger="evermatter.epistemic_graph")
     caplog.clear()  # count only the measured call; another test may have enabled INFO already
 
     worker._drain_parent_results()
@@ -290,7 +290,7 @@ def test_a_result_that_cannot_stage_stays_pending_while_the_others_commit_in_the
         return real_writes(job, *args, **kwargs)
 
     monkeypatch.setattr(worker, "_extraction_writes", extraction_writes)
-    caplog.set_level(logging.INFO, logger="exomem.writer_lease")
+    caplog.set_level(logging.INFO, logger="evermatter.writer_lease")
     caplog.clear()  # count only the measured call; another test may have enabled INFO already
 
     worker._drain_parent_results()
@@ -321,7 +321,7 @@ def test_a_refused_boundary_leaves_the_whole_batch_pending_and_costs_one_attempt
         return real_hold(root, operation, unit, guard)
 
     monkeypatch.setattr(store_media, "holding_boundary", refuse_once)
-    caplog.set_level(logging.INFO, logger="exomem.writer_lease")
+    caplog.set_level(logging.INFO, logger="evermatter.writer_lease")
     caplog.clear()  # count only the measured call; another test may have enabled INFO already
 
     worker._drain_parent_results()
@@ -467,7 +467,7 @@ def test_a_multi_path_reprocess_request_queues_completed_paths_without_advancing
     worker = media_worker.MediaWorker(vault, execution_mode="process")
     _transcribe_all(vault, [binary for binary, _sidecar in pairs], worker)
     paths = [binary.relative_to(vault).as_posix() for binary, _sidecar in pairs]
-    caplog.set_level(logging.INFO, logger="exomem.writer_lease")
+    caplog.set_level(logging.INFO, logger="evermatter.writer_lease")
     caplog.clear()  # count only the measured call; another test may have enabled INFO already
 
     result = commands.op_process_media(vault, paths=paths, operation="reprocess", language="et")
@@ -492,7 +492,7 @@ def test_a_reprocess_request_plans_every_path_outside_the_boundary_and_commits_a
     fresh.write_bytes(b"\x00\x00\x00\x18ftypM4A fake audio")
     rels = [path.relative_to(vault).as_posix() for path in (pairs[0][0], fresh, pairs[1][0])]
     planning_under_boundary = _boundary_held_during(monkeypatch, "_read_provenance")
-    caplog.set_level(logging.INFO, logger="exomem.writer_lease")
+    caplog.set_level(logging.INFO, logger="evermatter.writer_lease")
     caplog.clear()  # count only the measured call; another test may have enabled INFO already
 
     result = commands.op_process_media(vault, paths=rels, operation="reprocess")

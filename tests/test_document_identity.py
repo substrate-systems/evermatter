@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from _identity_pdf import XMP_HEAD, XMP_TAIL, make_pdf, xmp_with_doi
 
-from exomem import document_identity as identity
+from evermatter import document_identity as identity
 
 CLAIM = "https://doi.org/10.5555/aaa"
 
@@ -257,7 +257,7 @@ def test_the_reader_child_dumps_no_core_when_pdfium_aborts_under_its_cap() -> No
     pytest.importorskip("resource")
     code = (
         "import resource\n"
-        "from exomem import document_identity as d\n"
+        "from evermatter import document_identity as d\n"
         "d.read_pdf = lambda path: d.PdfEvidence(unavailable=str(resource.getrlimit(resource.RLIMIT_CORE)))\n"
         "d._child([str(1 << 30)])\n"
     )

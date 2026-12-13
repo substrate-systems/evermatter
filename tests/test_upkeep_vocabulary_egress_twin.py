@@ -22,10 +22,10 @@ import dreamer_fixture as fx
 import pytest
 from test_governance_egress import SCOPE_ID, _external, write_rule
 
-from exomem import commands, dreamer, dreamer_families, dreamer_store, freshness, upkeep
-from exomem.governance import egress, membership, policy
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.writer_lease import invoke_command
+from evermatter import commands, dreamer, dreamer_families, dreamer_store, freshness, upkeep
+from evermatter.governance import egress, membership, policy
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.writer_lease import invoke_command
 
 LATER = time.time() + 3 * 3600
 #: Sorts before every visible note, so withheld rows come first in each key.

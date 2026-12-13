@@ -18,9 +18,9 @@ from test_collection_store_service import _store_thread_held_with_intake_on, ser
 from test_collection_store_writer import CID
 from test_records_receipt_names_the_row import _tool, served  # noqa: F401
 
-from exomem import server as server_module
-from exomem import write_intake
-from exomem.public_tools import TOOLS
+from evermatter import server as server_module
+from evermatter import write_intake
+from evermatter.public_tools import TOOLS
 
 
 def _required(tool) -> list[str]:

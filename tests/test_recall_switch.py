@@ -13,10 +13,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import cloud_cell, embeddings, readiness, recall_space
-from exomem import find as find_module
-from exomem.embedding_index import EmbeddingIndex
-from exomem.kbdir import kb_dirname
+from evermatter import cloud_cell, embeddings, readiness, recall_space
+from evermatter import find as find_module
+from evermatter.embedding_index import EmbeddingIndex
+from evermatter.kbdir import kb_dirname
 
 M3 = "BAAI/bge-m3"
 BASE = "BAAI/bge-base-en-v1.5"
@@ -26,12 +26,12 @@ BASE = "BAAI/bge-base-en-v1.5"
     ("env", "model"),
     [
         ({}, M3),
-        ({"EXOMEM_CLOUD_CELL": "1"}, M3),
-        ({"EXOMEM_CLOUD_CELL": "true"}, M3),
+        ({"EVERMATTER_CLOUD_CELL": "1"}, M3),
+        ({"EVERMATTER_CLOUD_CELL": "true"}, M3),
         # A malformed flag is read as a cell, as content-private logging reads it.
         # An explicit model wins over the deployment's default, either way.
-        ({"EXOMEM_RECALL_MODEL": BASE}, BASE),
-        ({"EXOMEM_RECALL_MODEL": BASE, "EXOMEM_CLOUD_CELL": "1"}, BASE),
+        ({"EVERMATTER_RECALL_MODEL": BASE}, BASE),
+        ({"EVERMATTER_RECALL_MODEL": BASE, "EVERMATTER_CLOUD_CELL": "1"}, BASE),
     ],
 )
 def test_the_recall_encoder_follows_the_deployment(env: dict[str, str], model: str) -> None:
@@ -40,7 +40,7 @@ def test_the_recall_encoder_follows_the_deployment(env: dict[str, str], model: s
 
 @pytest.mark.parametrize("value", ["", "0", "false", "no", "off", "1", "true", "yes", "on"])
 def test_the_cell_flags_read_as_the_runtime_reads_them(value: str) -> None:
-    cloud = {"EXOMEM_CLOUD_CELL": value}
+    cloud = {"EVERMATTER_CLOUD_CELL": value}
     assert recall_space.cell_mode(cloud) == cloud_cell.cloud_mode_enabled(cloud)
 
 
@@ -70,9 +70,9 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "Retries wait a growing delay so clients do not hammer a service.\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
     readiness.reset()
@@ -86,7 +86,7 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _profile(vault: Path) -> dict:
-    from exomem import commands
+    from evermatter import commands
 
     find_module.clear_cache()
     return commands.op_ask_memory(
@@ -141,7 +141,7 @@ def test_while_a_re_embed_runs_the_lane_names_the_serving_sidecars_model(
 def test_a_disabled_lane_names_the_recall_encoder(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     lanes = _profile(vault)["lanes"]
     assert lanes["vector"] == {"status": "disabled", "reason": "embeddings_disabled", "model": M3}
 
@@ -152,14 +152,14 @@ def test_a_disabled_lane_names_the_recall_encoder(
 def test_cloud_doctor_reports_reembedding_instead_of_warming_a_refused_encoder(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import doctor
+    from evermatter import doctor
 
     monkeypatch.setattr(embeddings, "MODEL_NAME", BASE)
     EmbeddingIndex(vault).upsert_file(
         f"{kb_dirname()}/Notes/retry.md", ["Retry. Retries wait."], _Encoder(768)(["x"]), 1.0
     )
     monkeypatch.setattr(embeddings, "MODEL_NAME", M3)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setattr(doctor, "_resolved_embedding_backend", lambda: "onnx")
     monkeypatch.setattr(doctor, "_vector_stack_available", lambda _backend: True)
     monkeypatch.setattr(doctor, "_model_cached", lambda _hub, _dirname: False)
@@ -177,7 +177,7 @@ def test_cloud_doctor_reports_reembedding_instead_of_warming_a_refused_encoder(
 def test_doctor_probes_the_sidecar_with_the_encoder_that_serves_it(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import doctor
+    from evermatter import doctor
 
     loaded: list[str] = []
 
@@ -196,7 +196,7 @@ def test_doctor_probes_the_sidecar_with_the_encoder_that_serves_it(
     monkeypatch.setattr(doctor, "_vector_stack_available", lambda _backend: True)
     monkeypatch.setattr(doctor, "_model_cached", lambda _hub, dirname: dirname.endswith("bge-base-en-v1.5"))
     monkeypatch.setattr(
-        "exomem.embedding_backend.load_encoder",
+        "evermatter.embedding_backend.load_encoder",
         lambda name, **_kwargs: loaded.append(name) or _Legacy(),
     )
 

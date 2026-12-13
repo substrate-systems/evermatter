@@ -11,10 +11,15 @@ import json
 from test_adoption_file import _file_to_the_end
 from test_adoption_file import small_pages as small_pages  # noqa: F401 - the fixture, by name
 from test_adoption_paging import PDF, _stage
+from test_root_store import stored_root as stored_root  # noqa: F401 - the fixture, by name
 
-from exomem import source_inspection, table_calls
-from exomem import vault as vault_module
-from exomem.collection_store import importer
+from evermatter import commands, source_inspection, table_calls
+from evermatter import vault as vault_module
+from evermatter.collection_store import importer
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.operation_entries import unspell_call
+from evermatter.vault_store import read as store_read
+from evermatter.writer_lease import invoke_command
 
 
 def export(number: int) -> bytes:
@@ -86,3 +91,40 @@ def test_a_filing_reply_reads_no_file_over_the_inspection_limit_and_names_such_f
     assert (tables["too_large"], tables["not_checked"]) == (4, 0)
     assert "hold tables" not in tables["text"]
     assert len(tables["files"]) == 4 and all(entry["listed"] is None for entry in tables["files"])
+
+
+def test_the_preview_that_a_store_mode_vault_lists_for_a_filed_file_reads_it(stored_root):
+    """Defect: a store-mode vault keeps the filed page in its store, which the importer's file guard cannot witness,
+    so the preview listed for the file just filed answered IMPORT_SOURCE_NOT_FOUND."""
+    loans = "loan_id,title,due\nL1,Atlas,2026-12-01\nL2,Herbal,2026-12-03\nL3,Rain,2026-12-05\n"
+    with request_scope(owner_principal(surface="mcp")):
+        filed = _file_to_the_end(stored_root, _stage(stored_root, {"loans.csv": loans.encode()}))
+        [entry] = filed["tables"]["files"]
+        assert store_read.serves(stored_root, entry["path"])
+
+        [table] = entry["listed"]
+        tool, arguments = table["preview"]["tool"], table["preview"]["args"]
+        if not any(command.name == tool for command in commands.COMMANDS):
+            tool, arguments = unspell_call(tool, arguments, "public")
+        command = next(command for command in commands.COMMANDS if command.name == tool)
+        reply = invoke_command(command, stored_root, **arguments)
+
+    assert reply["rows"]["total"] == 3 and reply["draft"]["operation"] == "create"
+
+
+def test_the_draft_of_a_file_filed_into_a_store_mode_vault_takes_the_name_it_was_handed_over_with(stored_root):
+    """Defect: the draft read the page's front matter through the fenced original, found no name there, and took the
+    dated page name ("2026-12-06-library-loans") as the collection's title."""
+    loans = "loan_id,title\nL1,Atlas\nL2,Herbal\n"
+    with request_scope(owner_principal(surface="mcp")):
+        filed = _file_to_the_end(stored_root, _stage(stored_root, {"library-loans.csv": loans.encode()}))
+        [entry] = filed["tables"]["files"]
+        assert entry["path"].rsplit("/", 1)[-1] != "library-loans.md"  # the page has a dated name
+        [table] = entry["listed"]
+        tool, arguments = table["preview"]["tool"], table["preview"]["args"]
+        if not any(command.name == tool for command in commands.COMMANDS):
+            tool, arguments = unspell_call(tool, arguments, "public")
+        command = next(command for command in commands.COMMANDS if command.name == tool)
+        reply = invoke_command(command, stored_root, **arguments)
+
+    assert reply["draft"]["title"] == "library-loans"

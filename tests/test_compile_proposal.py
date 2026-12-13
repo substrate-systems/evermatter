@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import compile_proposal as cp
-from exomem import corpus_aware, note
-from exomem import find as find_module
+from evermatter import compile_proposal as cp
+from evermatter import corpus_aware, note
+from evermatter import find as find_module
 
 _ARTICLE = "Knowledge Base/Sources/Articles/2026-05-04-best-egcg-supplements"
 _SESSION = "Knowledge Base/Sources/Sessions/2026-05-05-metabolism-curriculum-design"

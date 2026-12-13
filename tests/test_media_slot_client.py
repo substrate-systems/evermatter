@@ -19,8 +19,8 @@ from test_media_slot_lease import (
     _one_address_per_cell,
 )
 
-from exomem import media_slot_lease as lease_module
-from exomem.media_slot_client import SlotClient
+from evermatter import media_slot_lease as lease_module
+from evermatter.media_slot_client import SlotClient
 
 
 def _ask(client: SlotClient, mib: int) -> bool:

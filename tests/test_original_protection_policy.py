@@ -12,7 +12,7 @@ from test_media_store import _offload
 from test_media_store import selected_store as selected_store
 from test_original_fixity import _stored
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     media_bindings,
     media_jobs,
@@ -25,10 +25,10 @@ from exomem import (
     originals,
     preserve,
 )
-from exomem import (
+from evermatter import (
     vault as vault_files,
 )
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
 
 @pytest.mark.parametrize("selected_store", [False], indirect=True)

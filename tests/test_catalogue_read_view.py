@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import freshness, lexstore
-from exomem.governance.principal import library_scope
+from evermatter import freshness, lexstore
+from evermatter.governance.principal import library_scope
 
 
 @library_scope()
@@ -16,12 +16,12 @@ def test_explicit_python_backend_keeps_managed_recall_available(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
     """The supported kill switch must keep serving through the Python fallback."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     page = vault / "Knowledge Base/Notes/python-fallback.md"
     page.write_text("# Fallback\n\npythonfallbackmarker\n", encoding="utf-8")
     warm_managed_cell(vault)
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
 
     hits = find_module.find(
         vault,
@@ -40,7 +40,7 @@ def test_fts5_absence_keeps_the_normal_table_catalogue_available(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Losing content ranking must not disable maintained unit metadata."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     page = vault / "Knowledge Base/Notes/normal-table.md"
     page.write_text(
@@ -67,7 +67,7 @@ def test_stale_selection_keeps_existing_recovery_after_releasing_its_view(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Serving a valid stale projection must still trigger convergence."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     page = vault / "Knowledge Base/Notes/stale-recovery.md"
     page.write_text("# Recovery\n\nstalerecoverymarker\n", encoding="utf-8")
@@ -77,7 +77,7 @@ def test_stale_selection_keeps_existing_recovery_after_releasing_its_view(
     rebuilt: list[bool] = []
 
     def recover(root, **_kwargs):
-        from exomem import file_watcher
+        from evermatter import file_watcher
 
         assert root == vault.resolve()
         assert lexstore._admitted_catalog_view(vault) is None
@@ -104,7 +104,7 @@ def test_changed_projected_inputs_cannot_borrow_the_live_checkpoint(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Lineage reuse must not bless content that the retained catalogue lacks."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     stable = vault / "Knowledge Base/Notes/lag-stable.md"
     stable.write_text("# Stable\n\nrealprojectionlag\n", encoding="utf-8")
@@ -138,8 +138,8 @@ def test_encoder_cutover_cannot_cache_old_serving_results_under_the_new_key(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, result_level: str
 ) -> None:
     """A pointer switch during encoding must degrade and leave the answer uncached."""
-    from exomem import embeddings, find_types, index_paths
-    from exomem import find as find_module
+    from evermatter import embeddings, find_types, index_paths
+    from evermatter import find as find_module
 
     page = vault / "Knowledge Base/Notes/encoding-cutover.md"
     page.write_text(
@@ -148,7 +148,7 @@ def test_encoder_cutover_cannot_cache_old_serving_results_under_the_new_key(
         encoding="utf-8",
     )
     warm_managed_cell(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
     old_path = index_paths.sidecar_path(vault)
     encodings: list[bool] = []
     searched: list[Path] = []
@@ -202,7 +202,7 @@ def test_data_publication_preserves_an_admitted_recall(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
     """A normal publication must not cancel unrelated admitted evidence."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     stable = vault / "Knowledge Base" / "Notes" / "publication-stable.md"
     stable.write_text("# Stable\n\npublicationmarker\n", encoding="utf-8")
@@ -249,7 +249,7 @@ def test_keyword_grouping_retains_its_snapshot_after_match_selection(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A later parent and source hash cannot enter the second keyword statement."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     for name in ("earlier-parent", "later-parent"):
         (vault / f"Knowledge Base/Notes/{name}.md").write_text(f"# {name}\n", encoding="utf-8")
@@ -304,8 +304,8 @@ def test_catalogue_data_lag_follows_the_restricted_readers_view(
     """A private edit stays silent; an unrelated visible edit still reports lag."""
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem import find as find_module
-    from exomem.governance.principal import request_scope
+    from evermatter import find as find_module
+    from evermatter.governance.principal import request_scope
 
     shown = vault / "Knowledge Base/Notes/Insights/coverage-shown.md"
     hidden = vault / "Knowledge Base/Notes/Patterns/coverage-hidden.md"
@@ -372,10 +372,10 @@ def test_withheld_deletion_uses_only_the_selections_exact_published_verdict(
 
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem import find as find_module
-    from exomem.governance import egress
-    from exomem.governance.principal import request_scope
-    from exomem.published_admission import admission_of
+    from evermatter import find as find_module
+    from evermatter.governance import egress
+    from evermatter.governance.principal import request_scope
+    from evermatter.published_admission import admission_of
 
     shown = vault / "Knowledge Base/Notes/Insights/deletion-shown.md"
     hidden = vault / "Knowledge Base/Notes/Patterns/deletion-hidden.md"
@@ -439,10 +439,10 @@ def test_optional_verdict_metadata_failure_preserves_valid_recall(
     """An interrupted retention query loses deletion proof, not the shown hit."""
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem import find as find_module
-    from exomem.governance import egress
-    from exomem.governance.principal import request_scope
-    from exomem.published_admission import admission_of
+    from evermatter import find as find_module
+    from evermatter.governance import egress
+    from evermatter.governance.principal import request_scope
+    from evermatter.published_admission import admission_of
 
     shown = vault / "Knowledge Base/Notes/Insights/proof-shown.md"
     hidden = vault / "Knowledge Base/Notes/Patterns/proof-hidden.md"
@@ -498,11 +498,11 @@ def test_grant_changes_during_hybrid_finish_retire_deleted_withheld_proof(
     """A held row snapshot must not extend a withheld verdict across new grants."""
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem import embeddings
-    from exomem import find as find_module
-    from exomem.governance import egress
-    from exomem.governance.principal import request_scope
-    from exomem.published_admission import admission_of
+    from evermatter import embeddings
+    from evermatter import find as find_module
+    from evermatter.governance import egress
+    from evermatter.governance.principal import request_scope
+    from evermatter.published_admission import admission_of
 
     shown = vault / "Knowledge Base/Notes/Insights/grant-shown.md"
     hidden = vault / "Knowledge Base/Notes/Patterns/grant-hidden.md"
@@ -552,8 +552,8 @@ def test_changed_selected_ranking_page_is_omitted_and_the_partial_answer_is_not_
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, evidence: str
 ) -> None:
     """Metadata ranking must not let later selected bytes borrow an admitted hash."""
-    from exomem import find as find_module
-    from exomem import find_candidates, find_types
+    from evermatter import find as find_module
+    from evermatter import find_candidates, find_types
 
     changed = vault / "Knowledge Base/Notes/ranking-changed.md"
     stable = vault / "Knowledge Base/Notes/ranking-stable.md"
@@ -570,7 +570,7 @@ def test_changed_selected_ranking_page_is_omitted_and_the_partial_answer_is_not_
         )
     before = source.read_bytes()
     warm_managed_cell(vault)
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "16")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "16")
     original = find_candidates.collect_candidates
     altered = False
 
@@ -610,7 +610,7 @@ def test_publication_omits_changed_canonical_evidence_without_blanking_recall(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, mode: str, query: str
 ) -> None:
     """A page whose tags change cannot borrow the admitted catalogue's old eligibility."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     stable = vault / "Knowledge Base/Notes/hash-stable.md"
     changed = vault / "Knowledge Base/Notes/hash-changed.md"
@@ -663,7 +663,7 @@ def test_changed_unit_parent_reduces_coverage_without_poisoning_the_cache(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, registered: bool, exact: bool
 ) -> None:
     """Missed events and published updates both preserve unaffected unit recall."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     paths = [
         vault / "Knowledge Base/Notes/unit-stable.md",
@@ -682,7 +682,7 @@ def test_changed_unit_parent_reduces_coverage_without_poisoning_the_cache(
     filters = {"unit.category": {"$eq": "config"}} if exact else None
     prior_score = None
     if registered:
-        monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+        monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
         baseline = find_module.find(
             vault,
             query="unitguardmarker",
@@ -749,13 +749,13 @@ def test_hybrid_cache_miss_releases_the_catalogue_around_providers(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Provider work cannot hold publication back or reuse the discarded lookup."""
-    from exomem import embeddings, find_types
-    from exomem import find as find_module
+    from evermatter import embeddings, find_types
+    from evermatter import find as find_module
 
     stable = vault / "Knowledge Base/Notes/provider-stable.md"
     stable.write_text("# Stable\n\nproviderboundary\n", encoding="utf-8")
     warm_managed_cell(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
     store = lexstore.get_store(vault)
     calls: list[str] = []
 
@@ -812,8 +812,8 @@ def test_main_unit_annotations_keep_the_selected_bytes_through_reranking(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A later canonical edit cannot replace selected unit material during annotation."""
-    from exomem import embeddings
-    from exomem import find as find_module
+    from evermatter import embeddings
+    from evermatter import find as find_module
 
     parent = vault / "Knowledge Base/Notes/annotation-source.md"
     authored = (
@@ -862,8 +862,8 @@ def test_selected_pending_annotations_survive_global_retirement(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, catalogue_available: bool,
 ) -> None:
     """Retirement preserves held bytes and leading blanks, including without a catalogue."""
-    from exomem import embeddings, pending_recall, readiness
-    from exomem import find as find_module
+    from evermatter import embeddings, pending_recall, readiness
+    from evermatter import find as find_module
 
     parent = vault / "Knowledge Base/Notes/pending-annotation.md"
     authored = (
@@ -897,7 +897,7 @@ def test_selected_pending_annotations_survive_global_retirement(
     monkeypatch.setattr(freshness, "recall_pending_coverage", lambda _root: current[0])
     filters = {"unit.category": {"$eq": "config"}}
     if not catalogue_available:
-        monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+        monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
         monkeypatch.setattr(readiness, "runtime_managed", lambda: False)
         filters = {"$and": [
             {"unit.tags": {"$contains": "held"}},
@@ -936,8 +936,8 @@ def test_delayed_widening_omits_bytes_changed_during_reranking(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Widening cannot fetch B under A's saved eligibility and hash."""
-    from exomem import embeddings
-    from exomem import find as find_module
+    from evermatter import embeddings
+    from evermatter import find as find_module
 
     inside = vault / "Knowledge Base/Notes/widen-main.md"
     outside = vault / "Reference/widen-outside.md"
@@ -971,8 +971,8 @@ def test_interpretation_changes_during_reranking_still_refuse(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, identity: str
 ) -> None:
     """A retained data view grants no continuing policy or interpretation authority."""
-    from exomem import embeddings
-    from exomem import find as find_module
+    from evermatter import embeddings
+    from evermatter import find as find_module
 
     parent = vault / "Knowledge Base/Notes/identity-final.md"
     parent.write_text("# Identity\n\nfinalidentitymarker\n", encoding="utf-8")
@@ -1003,13 +1003,13 @@ def test_hot_hybrid_cache_does_not_prepare_models(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A hot answer must not reload or encode a query before its cache lookup."""
-    from exomem import embeddings, find_types
-    from exomem import find as find_module
+    from evermatter import embeddings, find_types
+    from evermatter import find as find_module
 
     stable = vault / "Knowledge Base/Notes/hot-provider.md"
     stable.write_text("# Stable\n\nhotproviderboundary\n", encoding="utf-8")
     warm_managed_cell(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
     calls: list[str] = []
 
     class Index:
@@ -1063,8 +1063,8 @@ def test_managed_unit_and_page_lanes_prepare_one_query_outside_selection(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, result_level: str
 ) -> None:
     """Mixed retrieval must not encode again under its page or unit SQL view."""
-    from exomem import embeddings
-    from exomem import find as find_module
+    from evermatter import embeddings
+    from evermatter import find as find_module
 
     parent = vault / "Knowledge Base/Notes/prepared-unit.md"
     parent.write_text(
@@ -1073,7 +1073,7 @@ def test_managed_unit_and_page_lanes_prepare_one_query_outside_selection(
         encoding="utf-8",
     )
     warm_managed_cell(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
     calls: list[str] = []
 
     class Index:
@@ -1112,8 +1112,8 @@ def test_mixed_recall_prepares_each_distinct_serving_and_build_space(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A migration may need two encoders; page preparation cannot borrow the unit space."""
-    from exomem import embeddings, recall_migration, recall_space
-    from exomem import find as find_module
+    from evermatter import embeddings, recall_migration, recall_space
+    from evermatter import find as find_module
 
     parent = vault / "Knowledge Base/Notes/build-space.md"
     parent.write_text(
@@ -1122,7 +1122,7 @@ def test_mixed_recall_prepares_each_distinct_serving_and_build_space(
         encoding="utf-8",
     )
     warm_managed_cell(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
     encodings = []
     searches = []
 
@@ -1185,11 +1185,11 @@ def test_prepared_dense_busy_keeps_its_existing_outcome(
     """Moving dense preparation must not turn model contention into a lexical success."""
     from types import SimpleNamespace
 
-    from exomem import embeddings, runtime_resources
-    from exomem import find as find_module
+    from evermatter import embeddings, runtime_resources
+    from evermatter import find as find_module
 
     warm_managed_cell(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
     calls = []
 
     def encode(_texts, *, is_query):
@@ -1219,13 +1219,13 @@ def test_prepared_image_failure_keeps_its_existing_outcome(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, busy: bool
 ) -> None:
     """Image dependency failure is optional; model contention retains its typed refusal."""
-    from exomem import embeddings, runtime_resources
-    from exomem import find as find_module
+    from evermatter import embeddings, runtime_resources
+    from evermatter import find as find_module
 
     parent = vault / "Knowledge Base/Notes/image-fallback.md"
     parent.write_text("# Image fallback\n\nimagefallbackmarker\n", encoding="utf-8")
     warm_managed_cell(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP")
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP")
     failure = (
         runtime_resources.ModelBusyError("model compute is busy")
         if busy
@@ -1273,7 +1273,7 @@ def test_failed_selection_releases_its_catalogue(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, failure: type[BaseException]
 ) -> None:
     """Errors and cancellation must not leave a WAL reader blocking the publisher."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     warm_managed_cell(vault)
     retained = []
@@ -1297,7 +1297,7 @@ def test_nested_recall_restores_its_callers_catalogue(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An inner recall sees new data without replacing the outer selection."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     stable = vault / "Knowledge Base/Notes/nested-stable.md"
     stable.write_text("# Stable\n\nnestedpublication\n", encoding="utf-8")
@@ -1380,7 +1380,7 @@ def test_admission_readers_still_require_an_explicit_checkpoint_inside_selection
     vault: Path, warm_managed_cell
 ) -> None:
     """A retained view cannot turn an unknown admission checkpoint into authority."""
-    from exomem.published_admission import Admission
+    from evermatter.published_admission import Admission
 
     warm_managed_cell(vault)
     store = lexstore.get_store(vault)
@@ -1410,7 +1410,7 @@ def test_a_source_erasure_retires_the_request_held_view(
     Refusing that read then scheduled a catalogue repair, though the eraser had already dropped the rows."""
     import threading
 
-    from exomem import source_custody, writer_lease
+    from evermatter import source_custody, writer_lease
 
     page = vault / "Knowledge Base/Notes/erased-during-request.md"
     page.write_text("# Erased\n\n- [config] erasedduringrequest marker ^erased-unit\n", encoding="utf-8")

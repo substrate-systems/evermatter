@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     delete_file,
     graph_sync,
     held_fs,
@@ -17,15 +17,15 @@ from exomem import (
     reserved_paths,
     state_paths,
 )
-from exomem.governance import lifecycle
-from exomem.governance.principal import library_scope
+from evermatter.governance import lifecycle
+from evermatter.governance.principal import library_scope
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="native Windows lifecycle contract")
 
 
 @pytest.fixture(autouse=True)
 def writer_state_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "machine-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "machine-state"))
 
 
 def _note(vault: Path, name: str) -> tuple[str, Path]:
@@ -55,7 +55,7 @@ def _govern(vault: Path, relative: str) -> None:
         "audience: external\nceiling: 4\n",
         encoding="utf-8",
     )
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()

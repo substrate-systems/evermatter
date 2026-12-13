@@ -23,7 +23,7 @@ from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, vaul
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_workflow_contracts import _proposal as workflow_contract_proposal
 
-from exomem import (
+from evermatter import (
     bm25,
     commands,
     curation,
@@ -34,14 +34,14 @@ from exomem import (
     request_budget,
     workflow_contracts,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, preview, runtime
-from exomem.curation import CurationError
-from exomem.governance import artifact_census
-from exomem.vault_store import availability, derivation, projection, read, verify, write
-from exomem.vault_store import batch as store_batch
-from exomem.vault_store import mode as store_mode
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, preview, runtime
+from evermatter.curation import CurationError
+from evermatter.governance import artifact_census
+from evermatter.vault_store import availability, derivation, projection, read, verify, write
+from evermatter.vault_store import batch as store_batch
+from evermatter.vault_store import mode as store_mode
 
 GAMMA = "Knowledge Base/Notes/Gamma.md"
 OUTSIDE = "Outside/Loose.md"
@@ -113,8 +113,38 @@ def planned(root, rel, text, **keywords):
     return vault_module.PlannedWrite(root / rel, text, **keywords)
 
 
+def test_settings_count_only_present_pages_without_opening_a_database_per_review_item(served, monkeypatch):
+    from evermatter import due_state, memory_settings
+
+    # A settings change returns this count while other saves wait for the writer.
+    missing = [f"Knowledge Base/Notes/Removed-{i}.md" for i in range(32)]
+    pages = {
+        path: {"open": [{"path": path, "item_id": f"item-{i}", "due_since": "2025-01-01",
+                         "ref": f"item-{i}", "fingerprint": f"version-{i}"}]}
+        for i, path in enumerate([ALPHA, BETA, *missing])
+    }
+    assert due_state.save(served, {
+        "version": due_state.SCHEMA_VERSION, "categories": {"prediction_window": pages},
+    })
+    opens = 0
+    database = connection.store_path(served).name
+    connect = sqlite3.connect
+
+    def counted(path, *args, **kwargs):
+        nonlocal opens
+        if database in str(path):
+            opens += 1
+        return connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", counted)
+    reply = memory_settings.op_memory_settings(served)
+
+    assert any("2 items" in sentence and "review" in sentence for sentence in reply["state"])
+    assert opens < len(missing)
+
+
 def test_source_metadata_between_request_checkouts_uses_canonical_store_without_a_projection(served, writer):  # noqa: F811
-    from exomem import memory_refs, source_custody, writer_lease
+    from evermatter import memory_refs, source_custody, writer_lease
 
     reference = memory_refs.memory_ref(memory_refs.new_id())
     manager = writer_lease.active_manager()
@@ -142,9 +172,9 @@ def test_source_capture_stores_sealed_original_declarations_without_manifest_fil
         served, writer, source_schema, selected_store, monkeypatch):  # noqa: F811
     from test_media_store import _offload
 
-    from exomem import add, media_bindings, media_store, source_custody, writer_lease
+    from evermatter import add, media_bindings, media_store, source_custody, writer_lease
 
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
     original = b"Sealed transcript retained by the canonical store.\n"
     manager = writer_lease.active_manager()
     with manager.mutation_guard(served):
@@ -184,9 +214,9 @@ def test_unenrolled_original_hydration_preserves_a_callers_sql_transaction(
         served, writer, source_schema, selected_store, monkeypatch):  # noqa: F811
     from test_media_store import _offload
 
-    from exomem import add, media_bindings, media_store, source_custody, writer_lease
+    from evermatter import add, media_bindings, media_store, source_custody, writer_lease
 
-    monkeypatch.delenv("EXOMEM_SOURCE_ERASURE_POLICY", raising=False)
+    monkeypatch.delenv("EVERMATTER_SOURCE_ERASURE_POLICY", raising=False)
     original = b"Ordinary original with Source custody disabled.\n"
     with writer_lease.active_manager().mutation_guard(served):
         saved = add.add(served, source_schema, title="Ordinary attachment", content="", source_type="session",
@@ -217,7 +247,7 @@ def test_create_note_is_searchable_and_linked_when_it_returns_and_writes_no_mark
     """A write acknowledged before its rows are: the note returns and a search misses it."""
     # Under the service profile a write once queued a semantic receipt that no turn reads.
     monkeypatch.setattr(mode, "service_profile_enabled", lambda: True)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     before = tree(served)
     receipts = deferred_index.snapshot(served)
     result = commands.op_remember(
@@ -592,7 +622,7 @@ def test_a_failure_while_deriving_keeps_the_page_and_reports_it_failed(served, w
         raise RuntimeError("derivation failed")
 
     with monkeypatch.context() as patch:
-        patch.setattr("exomem.lexstore.write_page_rows", fail)
+        patch.setattr("evermatter.lexstore.write_page_rows", fail)
         write.commit(
             writer,
             write.StoreChange(
@@ -741,7 +771,7 @@ def test_a_fan_out_that_a_caller_runs_after_its_own_batch_refreshes_no_sidecar_i
     """File-mode rows written beside the store's, by a caller that fans out after its own batch."""
     refreshed = []
     monkeypatch.setattr(
-        "exomem.index_sync.upsert_after_write", lambda *arguments, **keywords: refreshed.append(1)
+        "evermatter.index_sync.upsert_after_write", lambda *arguments, **keywords: refreshed.append(1)
     )
     assert vault_module.post_commit_batch_fanout(served, [served / ALPHA], None, None) is True
     assert refreshed == []
@@ -1114,9 +1144,9 @@ def test_a_page_written_into_a_split_lands_in_the_fuller_stored_spelling(served)
 
 
 @pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
-def test_a_stored_split_is_merged_into_its_canonical_spelling(served):
+def test_a_stored_split_is_merged_into_its_canonical_spelling(served, writer):  # noqa: F811
     """Defect: the merge reads only the disk and misses pages that only the store holds."""
-    from exomem import path_variants
+    from evermatter import path_variants
 
     for stem in ("Gamma", "Delta"):
         vault_module.batch_atomic_write(
@@ -1124,10 +1154,14 @@ def test_a_stored_split_is_merged_into_its_canonical_spelling(served):
             vault_root=served,
             post_commit_fanout=False,
         )
-    vault_module.batch_atomic_write(
-        [planned(served, "Knowledge Base/Notes/stored only/Epsilon.md", GAMMA_TEXT, create_only=True)],
-        vault_root=served,
-        post_commit_fanout=False,
+    # A governed write refuses a second spelling, so the split arrives as an outside edit leaves it.
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR,
+            "an outside edit that splits a folder",
+            puts=(write.PagePut("Knowledge Base/Notes/stored only/Epsilon.md", GAMMA_TEXT.encode()),),
+        ),
     )
 
     preview = path_variants.preview(served)
@@ -1139,6 +1173,33 @@ def test_a_stored_split_is_merged_into_its_canonical_spelling(served):
     ]
     rows = store_rows(served, "SELECT path FROM store_pages WHERE path LIKE ?", "Knowledge Base/Notes/%Epsilon.md")
     assert rows == [("Knowledge Base/Notes/Stored Only/Epsilon.md",)]
+
+
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+def test_a_stored_split_merges_a_subfolder_that_only_the_other_spelling_holds(served, writer):  # noqa: F811
+    """Defect: each move opened `Stored Only/Trip/` beside the rest of `stored only/Trip/`, which the case check
+    refused as a new split, so only a subfolder's last file moved and the merge never finished."""
+    from evermatter import path_variants
+
+    _store_pages(served, "Knowledge Base/Notes/Stored Only", ["Gamma", "Delta"])
+    trip = [f"Knowledge Base/Notes/stored only/Trip/{stem}.md" for stem in ("Epsilon", "Zeta")]
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR,
+            "an outside edit that splits a folder",
+            puts=tuple(write.PagePut(rel, GAMMA_TEXT.encode()) for rel in trip),
+        ),
+    )
+
+    preview = path_variants.preview(served)
+    result = path_variants.apply(served, plan_id=preview["plan_id"], why="merge the stored split")
+
+    assert (preview["split_count"], preview["move_count"]) == (1, 2)
+    assert (result["outcome"], result["moved_count"], result["skipped"]) == ("committed", 2, [])
+    rows = store_rows(served, "SELECT path FROM store_pages WHERE path LIKE ? ORDER BY path", "Knowledge Base/Notes/%/Trip/%")
+    assert rows == [(rel.replace("stored only", "Stored Only"),) for rel in trip]
+    assert path_variants.preview(served)["split_count"] == 0
 
 
 def _store_pages(root, folder, stems):
@@ -1185,7 +1246,7 @@ def test_a_stored_group_never_gains_a_third_spelling(served):
 
 def test_a_stored_separator_pair_is_merged_into_its_canonical_spelling(served):
     """Defect: the merge groups stored folders by case only, so a stored pair that differs by a hyphen stays two."""
-    from exomem import path_variants
+    from evermatter import path_variants
 
     _store_pages(served, "Knowledge Base/Notes/Stored-Only", ["Gamma", "Delta"])
     _store_pages(served, "Knowledge Base/Notes/stored only", ["Epsilon"])
@@ -1245,8 +1306,8 @@ def test_the_rows_that_governed_commands_commit_equal_a_cold_derivation_from_the
 
 def test_a_file_capture_finds_its_duplicate_without_walking_the_vault(served, tmp_path, monkeypatch):
     """Each file of a batch commits under the mutation guard; a whole-catalogue reconcile there grows with the vault."""
-    from exomem import client_artifacts, lexstore, schema
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import client_artifacts, lexstore, schema
+    from evermatter.governance.principal import owner_principal, request_scope
 
     def walk(self):
         raise AssertionError("a store-mode capture reconciled the whole catalogue under the mutation guard")

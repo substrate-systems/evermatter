@@ -17,10 +17,10 @@ from test_vault_store_migration import build_indexes, migrate_apply, vault  # no
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, damage_every_owned_projection, restrict_external
 
-from exomem import commands, edit, find, semantic_index
-from exomem import vault as vaults
-from exomem.governance.principal import request_scope
-from exomem.vault_store import read, write
+from evermatter import commands, edit, find, semantic_index
+from evermatter import vault as vaults
+from evermatter.governance.principal import request_scope
+from evermatter.vault_store import read, write
 
 pytestmark = pytest.mark.timeout(900)
 

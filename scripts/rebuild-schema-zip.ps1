@@ -4,7 +4,7 @@
   Thin wrapper -> the cross-platform Python builder, scripts/rebuild-schema-zip.py.
 .DESCRIPTION
   Assembles the claude.ai `.skill` zip from the public scaffold
-  (src/exomem/_scaffold/_Schema), overlaying your real project-keys.yaml only when
+  (src/evermatter/_scaffold/_Schema), overlaying your real project-keys.yaml only when
   --vault is passed explicitly. Requires Python (no Compress-Archive needed).
 .EXAMPLE
   pwsh -File scripts/rebuild-schema-zip.ps1

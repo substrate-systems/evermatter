@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import env_compat, server_auth
-from exomem.__main__ import main
-from exomem.auth_sessions import SessionRecord, SessionStoreUnavailable
+from evermatter import env_compat, server_auth
+from evermatter.__main__ import main
+from evermatter.auth_sessions import SessionRecord, SessionStoreUnavailable
 
 
 def _record(*, generation: str = "current", status: str = "active") -> SessionRecord:
@@ -60,7 +60,7 @@ class FakeAuthority:
 
 
 def _install_authority(monkeypatch: pytest.MonkeyPatch, authority: FakeAuthority) -> None:
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://kb.example.com/")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://kb.example.com/")
     monkeypatch.setattr(
         server_auth,
         "build_session_authority",
@@ -138,11 +138,11 @@ def test_auth_sessions_marks_sessions_that_act_as_the_owner(
         replace(_record(), session_id="qrstuvwxyzABCDEF", github_user_id=5678),
     ]
     _install_authority(monkeypatch, FakeAuthority(records))
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "1234")
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "1234")
     if binding is None:
-        monkeypatch.delenv("EXOMEM_OWNER_OAUTH_SUBJECT", raising=False)
+        monkeypatch.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT", raising=False)
     else:
-        monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", binding)
+        monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", binding)
 
     assert main(["auth", "sessions", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -203,19 +203,19 @@ def test_auth_usage_errors_exit_two(argv: list[str]) -> None:
 def test_auth_missing_config_exits_two(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.delenv("EXOMEM_BASE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_BASE_URL", raising=False)
 
     assert main(["auth", "sessions"]) == 2
-    assert "EXOMEM_BASE_URL" in capsys.readouterr().err
+    assert "EVERMATTER_BASE_URL" in capsys.readouterr().err
 
 
 def test_auth_authority_loads_dotenv_from_service_working_directory(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / ".env").write_text("EXOMEM_BASE_URL=https://dotenv.example.com\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("EVERMATTER_BASE_URL=https://dotenv.example.com\n", encoding="utf-8")
     # The loader writes the process environment: have monkeypatch remove what it writes.
-    monkeypatch.setenv("EXOMEM_BASE_URL", "removed-below")
-    monkeypatch.delenv("EXOMEM_BASE_URL")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "removed-below")
+    monkeypatch.delenv("EVERMATTER_BASE_URL")
     seen: list[str] = []
     monkeypatch.setattr(
         server_auth,
@@ -231,7 +231,7 @@ def test_auth_promotes_legacy_env_after_loading_dotenv(
     tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     authority = FakeAuthority([])
-    monkeypatch.delenv("EXOMEM_BASE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_BASE_URL", raising=False)
     monkeypatch.delenv("KB_MCP_BASE_URL", raising=False)
     (tmp_path / ".env").write_text("KB_MCP_BASE_URL=https://legacy.example.com\n", encoding="utf-8")
     seen: list[str] = []
@@ -246,13 +246,13 @@ def test_auth_promotes_legacy_env_after_loading_dotenv(
     assert main(["auth", "sessions", "--json"]) == 0
     assert seen == ["https://legacy.example.com"]
     assert json.loads(capsys.readouterr().out) == {"sessions": []}
-    os.environ.pop("EXOMEM_BASE_URL", None)
+    os.environ.pop("EVERMATTER_BASE_URL", None)
 
 
 def test_auth_factory_storage_failure_exits_one_without_details(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://kb.example.com")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://kb.example.com")
 
     def fail_factory(*, base_url: str):
         raise OSError(f"cannot create store for {base_url} with secret-token")
@@ -271,12 +271,12 @@ def test_auth_real_oauth_configuration_error_exits_two(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The merged session helper uses RuntimeError for invalid OAuth env."""
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://kb.example.com")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://kb.example.com")
     monkeypatch.setenv("GITHUB_CLIENT_ID", "github-client")
     monkeypatch.setenv("GITHUB_CLIENT_SECRET", "github-secret")
-    monkeypatch.setenv("EXOMEM_GITHUB_USERNAME", "octocat")
-    monkeypatch.setenv("EXOMEM_OAUTH_STORAGE_URL", "https://coordinator.example")
-    monkeypatch.delenv("EXOMEM_JWT_SIGNING_KEY", raising=False)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USERNAME", "octocat")
+    monkeypatch.setenv("EVERMATTER_OAUTH_STORAGE_URL", "https://coordinator.example")
+    monkeypatch.delenv("EVERMATTER_JWT_SIGNING_KEY", raising=False)
 
     def representative_session_helper(*, base_url: str):
         return server_auth.build_oauth(require_auth=True, base_url=base_url)
@@ -291,7 +291,7 @@ def test_auth_real_oauth_configuration_error_exits_two(
     assert main(["auth", "sessions"]) == 2
     error = capsys.readouterr().err
     assert "auth configuration error" in error
-    assert "EXOMEM_JWT_SIGNING_KEY" in error
+    assert "EVERMATTER_JWT_SIGNING_KEY" in error
 
 
 def test_auth_authority_failure_exits_one(

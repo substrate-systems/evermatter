@@ -2,6 +2,8 @@
 
 # Secret handoff and rotation
 
+Names that start with `EXOMEM_` in this runbook are secret names, control-plane settings that read only that name, or an earlier shell variable that a step clears on purpose. [Cloud platform deploy](cloud-platform-deploy.md#setting-names) lists them.
+
 This runbook is the supported path from a bound BWS entry, Terraform, an operator
 prompt, or a pipe into Vercel and the static K3s Secret set. The command validates the
 versioned destination matrix before reading a value. Values never appear in
@@ -167,7 +169,7 @@ digest locally; never send the token itself to Vercel:
 
 ```bash
 token="$(openssl rand -hex 32)"
-printf '%s' "https://substratesystems.io/api/exomem/alerts/${token}" \
+printf '%s' "https://evermatter.ai/api/evermatter/alerts/${token}" \
   | infra/scripts/secret_handoff.py \
     --matrix "$matrix" \
     --repository-root "$repo_root" \
@@ -277,7 +279,7 @@ Keep the non-secret generated host variables in the normal ignored
 `group_vars/hosted_nodes.yml`. Pass the encrypted values through the
 executable wrapper; it refuses a non-tmpfs workspace, writes mode `0600`
 plaintext only inside a private tmpfs directory, and removes it on exit.
-`active_ansible_vars.py` passes the version of each hosted-node Ansible
+These runs are operator-only: the wrapper logs in as `exomem-admin` with become and handles host secrets. `active_ansible_vars.py` passes the version of each hosted-node Ansible
 variable that `infra/contracts/active-ansible-selection-v1.json` selects. It
 refuses when that file names a destination the secret matrix does not declare,
 or a version whose SOPS file is missing. Escrowing a new version activates
@@ -287,7 +289,8 @@ is [Rotate the agent token](cloud-dedicated-host.md#rotate-the-agent-token). Run
 the wrapper with the selected versions:
 
 ```bash
-export EXOMEM_SECRET_TMPFS_DIR="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is required}"
+export EVERMATTER_SECRET_TMPFS_DIR="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is required}"
+unset EXOMEM_SECRET_TMPFS_DIR
 export SOPS_AGE_KEY_FILE=/secure/operator/exomem-hosted.agekey
 
 fleet_vars_text="$(infra/scripts/active_ansible_vars.py hosted-node)"

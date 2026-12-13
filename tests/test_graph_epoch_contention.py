@@ -33,8 +33,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph, graph_sync, reserved_paths
-from exomem.kbdir import kb_dirname
+from evermatter import epistemic_graph, graph_sync, reserved_paths
+from evermatter.kbdir import kb_dirname
 
 
 def _kb(tmp_path: Path) -> Path:
@@ -224,7 +224,7 @@ def test_a_durably_queued_repair_counts_as_a_provisioned_handoff(tmp_path: Path)
     `graph_sync: failed` / `GRAPH_SYNC_HANDOFF_MISSING` and telling the caller
     to reconcile, against a graph that converged with zero drift.
     """
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     root = _kb(tmp_path)
     required = _install_epoch(root, floor=3, checkpoint=3)
@@ -244,7 +244,7 @@ def test_a_queued_repair_never_excuses_a_flight_that_was_never_registered(
     created would pass a check that can never fail -- the guard would be
     vacuous rather than relaxed.
     """
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     root = _kb(tmp_path)
     required = _install_epoch(root, floor=3, checkpoint=3)
@@ -257,7 +257,7 @@ def test_a_drain_finishing_during_handoff_check_counts_as_completed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Published acknowledgement must replace the queue proof it just consumed."""
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     root = _kb(tmp_path)
     required = _install_epoch(root, floor=3, checkpoint=3)
@@ -288,7 +288,7 @@ def test_a_drain_finishing_during_handoff_check_counts_as_completed(
 
 def test_a_pending_full_rebuild_marker_also_provisions_the_handoff(tmp_path: Path) -> None:
     """A batch too large to enumerate queues a marker instead of paths."""
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     root = _kb(tmp_path)
     required = _install_epoch(root, floor=3, checkpoint=3)
@@ -305,7 +305,7 @@ def test_an_unqueued_unregistered_checkpoint_is_still_a_missing_handoff(
     nothing queued: no one will ever repair the graph for this write, and that
     has to stay loud.
     """
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     root = _kb(tmp_path)
     required = _install_epoch(root, floor=3, checkpoint=3)

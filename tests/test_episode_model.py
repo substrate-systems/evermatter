@@ -6,7 +6,7 @@ import pytest
 
 
 def test_start_episode_derives_an_identity() -> None:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     state = episode_model.start_episode("turn-42", {"excerpt": "Observation."})
 
@@ -14,7 +14,7 @@ def test_start_episode_derives_an_identity() -> None:
 
 
 def test_recaps_inherit_one_material_binding_without_copying_or_refreshing_it() -> None:
-    from exomem import episode_model as model
+    from evermatter import episode_model as model
 
     material = {"version": 1, "items": [{
         "key": "display", "original": {
@@ -46,7 +46,7 @@ def test_recaps_inherit_one_material_binding_without_copying_or_refreshing_it() 
     }}]},
 ])
 def test_invalid_material_journal_evidence_cannot_be_replayed(envelope) -> None:
-    from exomem import episode_model as model
+    from evermatter import episode_model as model
 
     with pytest.raises(model.EpisodeError, match="EPISODE_MATERIAL_INVALID"):
         model.start_episode("material-history", {"excerpt": "Recap.", "materials": envelope})
@@ -82,7 +82,7 @@ def _proposal(*steps: dict[str, object]) -> dict[str, object]:
 
 
 def _bound_plan(step: dict[str, object]) -> dict[str, object]:
-    from exomem import curation
+    from evermatter import curation
 
     plan = curation.validate_forward_plan(
         {
@@ -105,7 +105,7 @@ def _bound_plan(step: dict[str, object]) -> dict[str, object]:
 
 
 def _prepared() -> tuple[dict[str, object], str, str, dict[str, object]]:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     state = episode_model.start_episode("turn-42", _input())
     state = episode_model.declare_candidate(state, "observation")
@@ -120,7 +120,7 @@ def _prepared() -> tuple[dict[str, object], str, str, dict[str, object]]:
 
 
 def test_identity_is_stable_across_reordered_candidates_and_leaves() -> None:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     first = episode_model.declare_candidate(episode_model.start_episode("turn-42", _input()), "b")
     first = episode_model.declare_candidate(first, "a")
@@ -136,7 +136,7 @@ def test_identity_is_stable_across_reordered_candidates_and_leaves() -> None:
 
 
 def test_evidence_bounds_digest_only_and_revision_churn() -> None:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     state = episode_model.start_episode("turn-42", {"digest": "a" * 64})
     assert state["input_revisions"][0]["recovery"] == "unavailable"
@@ -149,7 +149,7 @@ def test_evidence_bounds_digest_only_and_revision_churn() -> None:
 
 
 def test_binding_checks_current_curation_operation_and_closed_proposal() -> None:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     state, _candidate_id, _leaf_id, step = _prepared()
     assert state["candidates"][0]["leaves"][0]["binding"]["operation_id"]
@@ -168,7 +168,7 @@ def test_binding_checks_current_curation_operation_and_closed_proposal() -> None
 
 
 def test_uncertain_attempt_blocks_retry_rebind_removal_and_change_until_reconciliation() -> None:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     state, candidate_id, leaf_id, _step_value = _prepared()
     attempted = episode_model.mark_attempt_started(state, candidate_id, leaf_id)
@@ -194,7 +194,7 @@ def test_uncertain_attempt_blocks_retry_rebind_removal_and_change_until_reconcil
 
 
 def test_committed_effect_cannot_escape_dedupe_under_new_candidate_key() -> None:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     state, candidate_id, leaf_id, step = _prepared()
     state = episode_model.mark_attempt_started(state, candidate_id, leaf_id)
@@ -221,7 +221,7 @@ def test_committed_effect_cannot_escape_dedupe_under_new_candidate_key() -> None
 
 
 def test_correction_invalidates_current_review_but_not_historical_review_or_input() -> None:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     state, _candidate_id, _leaf_id, _step_value = _prepared()
     reviewed = episode_model.attest_precommit(state, 1)
@@ -236,7 +236,7 @@ def test_correction_invalidates_current_review_but_not_historical_review_or_inpu
 
 
 def test_postcommit_keeps_pending_separate_from_coverage_for_partial_multileaf_work() -> None:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     state = episode_model.start_episode("turn-42", _input())
     state = episode_model.declare_candidate(state, "two-leaves")
@@ -276,7 +276,7 @@ def test_postcommit_keeps_pending_separate_from_coverage_for_partial_multileaf_w
 
 
 def test_binding_accepts_a_real_curation_store_sealed_plan(vault) -> None:  # noqa: ANN001
-    from exomem import curation, episode_model
+    from evermatter import curation, episode_model
 
     step = _step()
     plan = {
@@ -307,7 +307,7 @@ def test_binding_accepts_a_real_curation_store_sealed_plan(vault) -> None:  # no
 
 
 def test_changed_unattempted_effect_requires_explicit_effect_revision() -> None:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     state, candidate_id, _leaf_id, _step_value = _prepared()
     changed = _step(suffix="one")
@@ -324,7 +324,7 @@ def test_changed_unattempted_effect_requires_explicit_effect_revision() -> None:
 
 
 def test_reviewer_regressions_for_dispositions_duplicates_and_routes() -> None:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     deferred, candidate_id, leaf_id, _step_value = _prepared()
     deferred = episode_model.set_disposition(
@@ -355,7 +355,7 @@ def test_reviewer_regressions_for_dispositions_duplicates_and_routes() -> None:
 
 
 def test_uncertain_metadata_is_frozen_and_proven_uncommitted_effect_can_revise() -> None:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     state, candidate_id, leaf_id, step = _prepared()
     attempted = episode_model.mark_attempt_started(state, candidate_id, leaf_id)
@@ -390,7 +390,7 @@ def test_uncertain_metadata_is_frozen_and_proven_uncommitted_effect_can_revise()
 
 
 def test_binding_rejects_invalid_run_and_postcommit_duplicates() -> None:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     state, candidate_id, leaf_id, step = _prepared()
     binding = _bound_plan(step)
@@ -424,7 +424,7 @@ def test_binding_rejects_invalid_run_and_postcommit_duplicates() -> None:
 
 
 def test_digest_only_input_cannot_be_precommitted_or_completed() -> None:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     state = episode_model.start_episode("turn-digest", {"digest": "a" * 64})
     with pytest.raises(episode_model.EpisodeError, match="EPISODE_RECOVERY_UNAVAILABLE"):
@@ -432,7 +432,7 @@ def test_digest_only_input_cannot_be_precommitted_or_completed() -> None:
 
 
 def test_binding_preserves_entity_candidate_from_real_curation_plan(vault) -> None:  # noqa: ANN001
-    from exomem import curation, episode_model
+    from evermatter import curation, episode_model
 
     args = {
         "entity_type": "organization",
@@ -489,7 +489,7 @@ def test_binding_preserves_entity_candidate_from_real_curation_plan(vault) -> No
 
 
 def test_no_capture_route_has_no_effect_and_cannot_be_routed() -> None:
-    from exomem import episode_model as model
+    from evermatter import episode_model as model
 
     state = model.declare_candidate(model.start_episode("abstain", _input()), "incidental")
     candidate = state["candidates"][0]["candidate_id"]
@@ -506,7 +506,7 @@ def test_no_capture_route_has_no_effect_and_cannot_be_routed() -> None:
 
 
 def test_routed_disposition_requires_a_proposal() -> None:
-    from exomem import episode_model as model
+    from evermatter import episode_model as model
 
     state = model.declare_candidate(model.start_episode("unproposed", _input()), "candidate")
     with pytest.raises(model.EpisodeError, match="EPISODE_DISPOSITION_INVALID"):
@@ -514,7 +514,7 @@ def test_routed_disposition_requires_a_proposal() -> None:
 
 
 def test_new_effect_revision_starts_at_one() -> None:
-    from exomem import episode_model as model
+    from evermatter import episode_model as model
 
     state = model.declare_candidate(model.start_episode("new-effect", _input()), "candidate")
     with pytest.raises(model.EpisodeError, match="EPISODE_EFFECT_REVISION_REQUIRED"):
@@ -526,7 +526,7 @@ def test_new_effect_revision_starts_at_one() -> None:
 
 
 def _proven_uncommitted(state, candidate, leaf_id, receipt):
-    from exomem import episode_model as model
+    from evermatter import episode_model as model
 
     state = model.mark_attempt_started(state, candidate, leaf_id)
     leaf = state["candidates"][0]["leaves"][0]
@@ -548,7 +548,7 @@ def _changed_effect(step):
 
 
 def test_retry_history_survives_new_attempt_and_effect_revision(monkeypatch) -> None:
-    from exomem import episode_model as model
+    from evermatter import episode_model as model
 
     state, candidate, leaf_id, step = _prepared()
     original_binding = copy.deepcopy(state["candidates"][0]["leaves"][0]["binding"])
@@ -574,7 +574,7 @@ def test_retry_history_survives_new_attempt_and_effect_revision(monkeypatch) -> 
 
 
 def test_historical_effect_cannot_rebind_or_disappear_after_revision() -> None:
-    from exomem import episode_model as model
+    from evermatter import episode_model as model
 
     state, candidate, leaf_id, step = _prepared()
     state = _proven_uncommitted(state, candidate, leaf_id, "a" * 64)
@@ -586,7 +586,7 @@ def test_historical_effect_cannot_rebind_or_disappear_after_revision() -> None:
 
 
 def test_input_evidence_may_carry_the_refs_a_recap_concerns() -> None:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     refs = ["exomem://memory/69b2b4d3-d4c3-4361-8714-91b8f1b1c0b1"]
     state = episode_model.start_episode("turn-42", {"digest": "a" * 64, "about": refs})
@@ -632,7 +632,7 @@ def _routed_leaf(route: str, kind: str) -> dict[str, object]:
     ],
 )
 def test_a_route_refuses_leaf_kinds_it_does_not_own(route: str, kind: str) -> None:
-    from exomem import episode_model as model
+    from evermatter import episode_model as model
 
     state = model.declare_candidate(model.start_episode("turn-route", _input()), "c")
     candidate = state["candidates"][0]["candidate_id"]
@@ -650,7 +650,7 @@ def test_a_route_refuses_leaf_kinds_it_does_not_own(route: str, kind: str) -> No
     ],
 )
 def test_a_route_admits_its_own_leaf_kinds(route: str, kind: str) -> None:
-    from exomem import episode_model as model
+    from evermatter import episode_model as model
 
     state = model.declare_candidate(model.start_episode("turn-route", _input()), "c")
     candidate = state["candidates"][0]["candidate_id"]
@@ -659,7 +659,7 @@ def test_a_route_admits_its_own_leaf_kinds(route: str, kind: str) -> None:
 
 
 def test_a_revised_proposal_withdraws_its_disposition() -> None:
-    from exomem import episode_model as model
+    from evermatter import episode_model as model
 
     state = model.start_episode("turn-42", _input())
     state = model.declare_candidate(state, "observation")
@@ -674,7 +674,7 @@ def test_a_revised_proposal_withdraws_its_disposition() -> None:
 
 def test_legacy_attempt_state_adds_no_invocation_or_association_defaults() -> None:
     """Replay of the original attempt protocol must retain its original state shape."""
-    from exomem import episode_model as model
+    from evermatter import episode_model as model
 
     state, candidate, leaf, _step = _prepared()
     legacy = model.mark_attempt_started(state, candidate, leaf)

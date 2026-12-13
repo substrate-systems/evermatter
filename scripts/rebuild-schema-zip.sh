@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Thin wrapper -> the cross-platform Python builder, scripts/rebuild-schema-zip.py.
-# It assembles the claude.ai zip from the public scaffold (src/exomem/_scaffold/_Schema),
+# It assembles the claude.ai zip from the public scaffold (src/evermatter/_scaffold/_Schema),
 # overlaying your real project-keys.yaml only when --vault is passed explicitly.
 # Requires Python (no `zip` CLI needed).
 set -euo pipefail

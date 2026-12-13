@@ -8,8 +8,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from exomem import source_formats
-from exomem.vocabulary import registry
+from evermatter import source_formats
+from evermatter.vocabulary import registry
 
 CHATGPT_ITEM = {"mapping": {}, "current_node": None, "title": "Tide tables"}
 CLAUDE_ITEM = {"chat_messages": [], "uuid": "00000000-0000-0000-0000-000000000001", "name": "Kite frame"}

@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import embeddings, extract
-from exomem.ocr_models import OcrReading
+from evermatter import embeddings, extract
+from evermatter.ocr_models import OcrReading
 
 pytestmark = pytest.mark.frame_codecs
 SAMPLES = Path(__file__).parent / "fixtures" / "media-samples"
@@ -42,7 +42,7 @@ def test_a_portrait_raw_decodes_upright_not_turned():
     """Defect: the camera orientation is ignored or applied the wrong way, so text reads sideways or upside down."""
     from PIL import Image, ImageChops, ImageStat
 
-    from exomem import image_codecs
+    from evermatter import image_codecs
 
     with Image.open(SAMPLES / "ocr-eng.png") as drawn:
         upright = drawn.convert("L")

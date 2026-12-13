@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import (
+from evermatter import (
     attention,
     commands,
     epistemic_graph,
@@ -86,7 +86,7 @@ def test_edit_creates_missing_section_only_when_opted_in(tmp_path: Path) -> None
     (create_missing_section=True), while the default still errors on a missing
     heading so an interactive typo doesn't silently spawn a section. Regression
     for the audit's accept-relation HIGH: remember() emits no `## Relations`."""
-    from exomem import edit as edit_module
+    from evermatter import edit as edit_module
 
     p = tmp_path / "Knowledge Base" / "Notes" / "Insights" / "n.md"
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -386,9 +386,9 @@ def test_relation_triage_does_not_resolve_activation_items(tmp_path: Path) -> No
 
 def _client(vault: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "queue-key")
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_TEAM_DOMAIN", raising=False)
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_AUD", raising=False)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "queue-key")
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_AUD", raising=False)
     return TestClient(server.build_server(require_auth=False).http_app())
 
 

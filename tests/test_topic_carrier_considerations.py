@@ -17,16 +17,16 @@ from test_context_catalogue import INSIGHTS, KB, _built, _page, _write
 from test_planning_mutation import _manifest
 from test_topic_carriers import AREA, _carrier, _save
 
-from exomem import context_catalogue as cc
-from exomem import (
+from evermatter import context_catalogue as cc
+from evermatter import (
     planning,
     review_state,
     vocabulary_delivery,
     vocabulary_notifications,
     vocabulary_review,
 )
-from exomem import topic_carrier_considerations as tcc
-from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+from evermatter import topic_carrier_considerations as tcc
+from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
 TAG = "quay-works"
 FOLDER = "Areas/Harbour"

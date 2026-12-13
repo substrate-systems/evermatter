@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     capabilities,
     commands,
@@ -22,7 +22,7 @@ from exomem import (
     semantic_language_registry,
     vault,
 )
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 PAGE_ID = "00000000-0000-4000-8000-000000000081"
 PAGE = "Knowledge Base/Notes/Insights/observe.md"
@@ -991,7 +991,7 @@ def test_the_hosted_add_summary_says_which_source_the_page_now_cites(tmp_path: P
 
     The agent's reply must carry it too.
     """
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     _write_source_page(tmp_path)
     _write_page(tmp_path)
@@ -1225,26 +1225,76 @@ def test_rich_kind_resolution_rejects_out_of_scope_project(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize(
-    "content",
-    ["Looks like an implicit #tag", "Looks like implicit context (desktop)"],
+    ("content", "stored_content", "read_tags", "read_context"),
+    [
+        ("Meeting notes #project #alpha", "Meeting notes", ["project", "alpha"], None),
+        ("Fixed in #3671 and #3673", "Fixed in #3671 and", ["3673"], None),
+        ("Looks like implicit context (desktop)", "Looks like implicit context", [], "desktop"),
+    ],
 )
-def test_compact_content_cannot_be_silently_reinterpreted(
+def test_content_ending_like_tags_or_context_saves_as_written_and_the_reply_names_what_was_read(
     tmp_path: Path,
     content: str,
+    stored_content: str,
+    read_tags: list[str],
+    read_context: str | None,
 ) -> None:
+    """Defect: documented `- [category] text #tags` syntax was refused as ambiguous."""
     page = _write_page(tmp_path)
-    before = page.read_bytes()
 
-    with pytest.raises(ValueError, match="AMBIGUOUS_SEMANTIC_UNIT_CONTENT"):
-        commands.op_observe_memory(
-            tmp_path,
-            path=PAGE,
-            operation="add",
-            category="rule",
-            content=content,
+    result = commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="add", category="rule", content=content,
+    )
+
+    # The line keeps the caller's text: nothing is moved or rewritten.
+    assert f"- [rule] {content} ^{result['unit']['anchor']}\n" in page.read_text(encoding="utf-8")
+    assert result["unit"]["content"] == stored_content
+    assert result["unit"]["tags"] == read_tags and result["unit"]["context"] == read_context
+    assert result["suffix_read"] == {"tags": read_tags, "context": read_context}
+    named = [f"#{tag}" for tag in read_tags] + ([f"({read_context})"] if read_context else [])
+    assert all(item in result["outcome"] for item in named)
+
+
+def test_the_summary_the_agent_reads_names_the_tags_read_from_the_text(tmp_path: Path) -> None:
+    """Catches the sentence living in the raw result while the surface the agent reads omits it."""
+    from evermatter import writer_lease
+
+    _write_page(tmp_path)
+    command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "observe_memory")
+
+    with request_scope(owner_principal(surface="cli")):
+        result = writer_lease.invoke_command(
+            command, tmp_path, path=PAGE, operation="add", category="rule",
+            content="Meeting notes #project #alpha",
         )
 
-    assert page.read_bytes() == before
+    assert "#project #alpha" in result["user_summary"]
+
+
+@pytest.mark.parametrize(
+    ("content", "tags", "context"),
+    [
+        ("Text (a)", None, "b"),
+        ("Costs 12 EUR (incl. VAT)", ["price"], None),
+        ("Text #x (a)", ["y"], None),
+    ],
+)
+def test_content_that_already_saves_keeps_its_exact_line_and_fields(
+    tmp_path: Path, content: str, tags: list[str] | None, context: str | None,
+) -> None:
+    page = _write_page(tmp_path)
+
+    result = commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="add", category="rule", content=content,
+        tags=tags, context=context,
+    )
+
+    suffix = "".join(f" #{tag}" for tag in tags or []) + (f" ({context})" if context else "")
+    line = f"- [rule] {content}{suffix} ^{result['unit']['anchor']}\n"
+    assert line in page.read_text(encoding="utf-8")
+    assert result["unit"]["content"] == content
+    assert result["unit"]["tags"] == (tags or []) and result["unit"]["context"] == context
+    assert "suffix_read" not in result
 
 
 def test_validate_then_reviewed_none_commit_round_trips_exact_transition(
@@ -1498,7 +1548,7 @@ def test_a_ref_addressed_add_with_compact_metadata_is_refused_without_a_vault_wa
     expected = str(after_page_read.value.leaf_error())
     assert expected.startswith("COMPACT_METADATA_REQUIRES_RICH_KIND: ")
 
-    def no_walk(*_args: object) -> list:
+    def no_walk(*_args: object, **_kwargs: object) -> list:
         raise AssertionError("a refusal its arguments decide must not walk the vault")
 
     monkeypatch.setattr(memory_refs, "_scan_pages", no_walk)
@@ -1654,6 +1704,95 @@ def test_an_early_compact_refusal_still_lets_a_malformed_date_win(tmp_path: Path
     with pytest.raises(ValueError) as bad_tag:
         commands.op_observe_memory(tmp_path, as_of="2026-07-01", tags=["bad tag!"], **arguments)
     assert str(bad_tag.value).startswith("INVALID_SEMANTIC_TAG")
+
+
+@pytest.mark.parametrize("invalid", [
+    {"tags": ["bad tag!"]},
+    {"category": "9 lives"},
+    {"relations": [{"kind": "supports"}]},
+    {"as_of": "2026-07-02", "until": "2026-07-01"},
+], ids=["tag", "category", "relation", "date-order"])
+def test_an_add_with_an_invalid_canonical_argument_gets_the_commit_refusal_from_the_call_alone(
+    tmp_path: Path, invalid: dict,
+) -> None:
+    """Defect: the busy intake found no refusal in these arguments, queued the add, and the
+    replay refused it."""
+    page = _write_page(tmp_path)
+    before = page.read_bytes()
+    arguments = {"operation": "add", "category": "rule", "content": "A rule", **invalid}
+
+    with pytest.raises(observe_memory.ObserveMemoryError) as from_the_page_path:
+        observe_memory.observe_memory(tmp_path, path=PAGE, **arguments)
+    from_the_call = observe_memory.argument_refusal(arguments)
+
+    assert from_the_call is not None
+    assert str(from_the_call.leaf_error()) == str(from_the_page_path.value.leaf_error())
+    assert page.read_bytes() == before
+
+
+@pytest.mark.parametrize("invalid", [
+    {"tags": ["bad tag!"]},
+    {"category": "9 lives"},
+    {"relations": [{"kind": "supports"}]},
+    {"as_of": "2026-07-02", "until": "2026-07-01"},
+], ids=["tag", "category", "relation", "date-order"])
+def test_an_insert_with_an_invalid_canonical_argument_is_refused_at_the_call_as_an_add_is(
+    invalid: dict,
+) -> None:
+    """Defect: an insert writes a new unit as an add does, but the call left its arguments to the
+    replay, so a bad one queued behind a busy boundary. The call reads no vault mode; a valid
+    insert still passes it (`test_vault_store_unit_anchors`)."""
+    add = {"operation": "add", "category": "rule", "content": "A rule", **invalid}
+
+    from_the_call = observe_memory.argument_refusal(
+        {**add, "operation": "insert", "unit": "first-rule"}
+    )
+
+    assert from_the_call is not None
+    assert str(from_the_call.leaf_error()) == str(observe_memory.argument_refusal(add).leaf_error())
+
+
+@pytest.mark.parametrize("stated", [
+    {"kind": "claim"},
+    {"kind": "claim", "verdict": "not-a-verdict"},
+], ids=["kind", "unknown-verdict"])
+@pytest.mark.parametrize("invalid", [
+    {"tags": ["bad tag!"]},
+    {"relations": [{"kind": "supports"}]},
+    {"as_of": "2026-07-02", "until": "2026-07-01"},
+], ids=["tag", "relation", "date-order"])
+def test_a_stated_kind_or_verdict_no_longer_lets_an_argument_the_commit_refuses_queue(
+    tmp_path: Path, stated: dict, invalid: dict,
+) -> None:
+    """Defect: a call that stated a kind or a verdict skipped the argument checks, so a bad tag,
+    relation or date order queued behind a busy boundary and failed at its replay. The commit
+    refuses each one whatever the kind."""
+    page = _write_page(tmp_path)
+    before = page.read_bytes()
+    arguments = {"operation": "add", "category": "rule", "content": "A rule", **stated, **invalid}
+
+    with pytest.raises(observe_memory.ObserveMemoryError):
+        observe_memory.observe_memory(tmp_path, path=PAGE, **arguments)
+
+    assert observe_memory.argument_refusal(arguments, include_compact=False) is not None
+    assert page.read_bytes() == before
+
+
+def test_an_add_that_states_a_kind_a_verdict_and_dates_passes_the_call_and_lands(
+    tmp_path: Path,
+) -> None:
+    """Guard: the call refuses only what the commit refuses, so a valid rich add is never refused
+    before it runs."""
+    page = _write_page(tmp_path)
+    arguments = {"operation": "add", "kind": "claim", "category": "rule",
+                 "content": "The window holds in July", "verdict": "confirmed",
+                 "tags": ["release"], "context": "desktop",
+                 "as_of": "2026-07-01", "until": "2026-07-31"}
+
+    assert observe_memory.argument_refusal(arguments, include_compact=False) is None
+    observe_memory.observe_memory(tmp_path, path=PAGE, **arguments)
+
+    assert "The window holds in July" in page.read_text(encoding="utf-8")
 
 
 def test_observe_accepts_legacy_vault_reference_inside_governed_kb(
@@ -1996,7 +2135,7 @@ def test_a_compact_update_names_the_relations_it_loses_without_asking_to_send_th
 
 def test_the_hosted_update_summary_carries_the_dropped_relation(tmp_path: Path) -> None:
     """Catches the sentence living in the raw result while the surface the agent reads omits it."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     _write_belief_page(tmp_path)
     page = _write_page(tmp_path, source=_page_source(

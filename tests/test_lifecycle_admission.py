@@ -11,7 +11,7 @@ from _public_call import public_call
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_connector_boundary import public_matter_writer as public_matter_writer
 
-from exomem import (
+from evermatter import (
     compiled_history,
     memory_refs,
     relation_review,
@@ -20,8 +20,8 @@ from exomem import (
     state_migration,
     temporal,
 )
-from exomem import vault as vault_module
-from exomem.governance import principal
+from evermatter import vault as vault_module
+from evermatter.governance import principal
 
 # A restricted client writes only its configured scopes, so each case grants `limited` the public matter.
 pytestmark = pytest.mark.usefixtures("public_matter_writer")
@@ -53,7 +53,7 @@ def test_restricted_mcp_edit_commits_stable_identity_and_prepared_state(
     )
     stop = state_migration.assert_offline_migration_authority(source="isolated lifecycle setup")
     state_migration.arm_connector_boundary_offline(vault, authority=stop)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     mcp = server.build_server(require_auth=False)
     authenticate("limited")
@@ -134,7 +134,7 @@ def test_restricted_mcp_edit_matches_absent_and_withheld_entity_worlds(
             )
         stop = state_migration.assert_offline_migration_authority(source="isolated lifecycle twin setup")
         state_migration.arm_connector_boundary_offline(root, authority=stop)
-        monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+        monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
         mcp = server.build_server(require_auth=False)
         authenticate("limited")
 

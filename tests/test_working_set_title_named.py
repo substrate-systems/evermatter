@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from test_working_set_carry import _seed_prose_corpus
 
-from exomem import lexstore, working_set, working_set_index, working_set_runtime
+from evermatter import lexstore, working_set, working_set_index, working_set_runtime
 
 NAMED = "Knowledge Base/Notes/Research/quorra-review-cycle.md"
 BODY_ONLY = "Knowledge Base/Notes/Research/quorra-scratch.md"

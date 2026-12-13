@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import kbdir
-from exomem.vault import WikilinkResolver, normalize_wikilink
+from evermatter import kbdir
+from evermatter.vault import WikilinkResolver, normalize_wikilink
 
 
 @pytest.fixture(params=[kbdir.Layout.NESTED, kbdir.Layout.ROOT])

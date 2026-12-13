@@ -15,7 +15,7 @@ import test_pending_recall_delta as delta
 import yaml
 from test_pending_recall_delta import _lane2_state, managed_runtime  # noqa: F401
 
-from exomem import (
+from evermatter import (
     deferred_index,
     derived_drain,
     derived_receipts,
@@ -466,8 +466,8 @@ def test_restricted_recall_discloses_no_hidden_pending_coverage(
     tmp_path: Path,
     hidden_count: int,
 ) -> None:
-    from exomem import commands
-    from exomem.governance import principal
+    from evermatter import commands
+    from evermatter.governance import principal
 
     visible = "Knowledge Base/Notes/visible.md"
     delta._write(
@@ -669,8 +669,8 @@ def test_governed_identity_uncertainty_obeys_the_callers_release_floor(
 ) -> None:
     from test_derived_identifier_egress import _govern
 
-    from exomem import commands, plan_progress
-    from exomem.governance import bridges, egress, policy, principal
+    from evermatter import commands, plan_progress
+    from evermatter.governance import bridges, egress, policy, principal
 
     identity = "12345678-1234-4234-8234-123456789012"
     ref = memory_refs.memory_ref(identity)
@@ -792,7 +792,7 @@ def test_governed_identity_uncertainty_obeys_the_callers_release_floor(
 def test_edit_by_reference_settles_unprovable_pending_pages_from_canonical_bytes(
     tmp_path: Path, blocked_bytes: bytes, outcome: str
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     identity = "87654321-4321-4321-8321-210987654321"
     stable = "Knowledge Base/Notes/stable.md"
@@ -854,7 +854,7 @@ def test_pending_identity_admission_retains_unproved_byte_bound_authority(
     monkeypatch: pytest.MonkeyPatch,
     authority: str,
 ) -> None:
-    from exomem.governance import egress, policy, principal
+    from evermatter.governance import egress, policy, principal
 
     path = "Knowledge Base/Notes/pending.md"
     scope = policy.Scope(id="scope", source="synthetic", paths=("Notes/**",))
@@ -929,7 +929,7 @@ def test_overflow_hidden_identity_admission_never_reads_pending_bodies(
 ) -> None:
     from test_derived_identifier_egress import _govern
 
-    from exomem.governance import egress, principal
+    from evermatter.governance import egress, principal
 
     identity = "12345678-1234-4234-8234-123456789012"
     visible = "Knowledge Base/Notes/visible.md"
@@ -997,7 +997,7 @@ def test_pending_keyword_lane_keeps_its_finite_candidate_budget(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     for index in range(400):
         delta._write(
@@ -1098,7 +1098,7 @@ def test_mixed_service_batch_removes_tombstone_while_semantic_publication_waits(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
     removed = "Knowledge Base/Notes/removed.md"
     present = "Knowledge Base/Notes/present.md"
@@ -1111,9 +1111,9 @@ def test_mixed_service_batch_removes_tombstone_while_semantic_publication_waits(
             delta._batch_path(present, before=None, after="# Present\n"),
         ),
     )
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(semantic_drain, "request", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(semantic_drain, "publication_ready", lambda *_args, **_kwargs: False)
     reports = {
@@ -1154,8 +1154,8 @@ def test_independent_pending_floor_preserves_a_released_reference(
 ) -> None:
     from test_derived_identifier_egress import SCOPE_ID, _govern
 
-    from exomem import commands
-    from exomem.governance import egress, principal
+    from evermatter import commands
+    from evermatter.governance import egress, principal
 
     identity = "12345678-1234-4234-8234-123456789012"
     ref = memory_refs.memory_ref(identity)
@@ -1210,7 +1210,7 @@ def test_raw_pending_admission_proves_only_metadata_denials_without_body_reads(
     monkeypatch: pytest.MonkeyPatch,
     release: str,
 ) -> None:
-    from exomem.governance import policy, principal, raw_protection
+    from evermatter.governance import policy, principal, raw_protection
 
     path = f"Knowledge Base/Notes/{raw_protection.PREFIX}artifact.txt"
     guest = principal.RequestPrincipal("guest", surface="mcp", issuer_family="synthetic")

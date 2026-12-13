@@ -16,7 +16,7 @@ from test_vault_store_write_path import (  # noqa: F401 - the fixtures are the w
     writer,
 )
 
-from exomem import (
+from evermatter import (
     add,
     commands,
     markdown_original_repair,
@@ -25,9 +25,9 @@ from exomem import (
     state_paths,
     writer_lease,
 )
-from exomem.governance.principal import library_scope
-from exomem.vault import content_hash, parse_frontmatter
-from exomem.vault_store import read
+from evermatter.governance.principal import library_scope
+from evermatter.vault import content_hash, parse_frontmatter
+from evermatter.vault_store import read
 
 WORD = "zebrafish"
 # A UTF-16 file with a byte order mark: the bytes that a UTF-8-only reader turns into nothing.
@@ -60,7 +60,7 @@ def test_a_markdown_original_stored_as_md_bin_is_searchable_after_the_repair_and
 ):
     """Catches a repair that finds no page in the store, edits more than the two fields, queues no job,
     or leaves the original unextracted, so search still sees only the title."""
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     saved = _capture_as_the_earlier_release_did(served, source_schema, monkeypatch)
     binary = served / saved.artifact_path
     assert saved.artifact_path.endswith(".md.bin")

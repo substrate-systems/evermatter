@@ -20,7 +20,7 @@ fixture digest and corpus hash it references, every case's per-anchor-kind
 result, which incident classes fail, and that the attachment cases abstain.
 It carries no timestamp and no path. Editing a fixture after it exists voids
 it: the digest test below goes red, and the run must be redone, never
-rescored. Re-record it with ``EXOMEM_WRITE_CONVERSATION_BASELINE=1``.
+rescored. Re-record it with ``EVERMATTER_WRITE_CONVERSATION_BASELINE=1``.
 
 Embeddings are disabled (the compiler under test is the model-free one).
 """
@@ -63,8 +63,8 @@ from membench.utility.context_activation_conversation import (
     served_keys,
 )
 
-from exomem import commands, lexstore, working_set_index, working_set_runtime
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter import commands, lexstore, working_set_index, working_set_runtime
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 # The packets are compiled once per module, so the whole module runs on the `anchors` packet, the rollback
 # mode; `maps` is the shipped default.
@@ -146,7 +146,7 @@ _RUN: dict[str, Run] = {}
 
 
 def _execute(root: Path, monkeypatch: pytest.MonkeyPatch) -> Run:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     manifest = build_corpus(root)
     lexstore.ensure_fresh(root)
     working_set_runtime.reset_caches_for_tests()
@@ -644,7 +644,7 @@ def test_the_baseline_manifest_is_deterministic_and_carries_no_time_or_path(run:
     assert text == json.dumps(baseline_manifest(run), sort_keys=True, indent=2)
     for forbidden in ("/tmp", "/home", "T00:", "timestamp", "exomem://memory/"):
         assert forbidden not in text, forbidden
-    if os.environ.get("EXOMEM_WRITE_CONVERSATION_BASELINE") == "1":
+    if os.environ.get("EVERMATTER_WRITE_CONVERSATION_BASELINE") == "1":
         BASELINE_PATH.write_text(text + "\n", encoding="utf-8")
 
 

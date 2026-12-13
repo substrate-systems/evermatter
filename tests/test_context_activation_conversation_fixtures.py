@@ -46,8 +46,8 @@ from epistemic.corpora.context_activation_conversation import (
     title_of,
 )
 
-from exomem import working_set_index
-from exomem.public_artifact_privacy import assert_public_artifacts_clean
+from evermatter import working_set_index
+from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
 pytestmark = pytest.mark.timeout(600)
 
@@ -526,15 +526,15 @@ def test_the_withheld_page_is_governed_and_withheld_from_the_restricted_audience
     root, manifest = corpus
     from epistemic.corpora.context_activation_conversation import RESTRICTED_AUDIENCE
 
-    from exomem import commands, lexstore, working_set_runtime
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter import commands, lexstore, working_set_runtime
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
     withheld = manifest.key_to_path[WITHHELD_KEY]
     visible = manifest.key_to_path["h_kestrel"]
     governance = root / "Knowledge Base" / "_Governance"
     assert list((governance / "scopes").glob("*.yaml")) and list((governance / "rules").glob("*.yaml"))
     restricted = RequestPrincipal(audience_id=RESTRICTED_AUDIENCE, surface="mcp", purpose=None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     lexstore.ensure_fresh(root)
     working_set_runtime.reset_caches_for_tests()
     working_set_index.WorkingSetIndex(root).rebuild()

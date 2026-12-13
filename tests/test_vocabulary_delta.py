@@ -16,9 +16,9 @@ from test_private_vocabulary_instances import SCOPE, private_instances  # noqa: 
 from test_recent_promotions import _as
 from test_vocabulary_registries import _served
 
-from exomem import commands, vocabulary_delta
-from exomem import due_state as due_state_module
-from exomem.governance.principal import library_scope
+from evermatter import commands, vocabulary_delta
+from evermatter import due_state as due_state_module
+from evermatter.governance.principal import library_scope
 
 
 @pytest.fixture(autouse=True)
@@ -171,7 +171,7 @@ def test_the_delta_in_a_real_activation_updates_the_serialized_length(
     budget = packet["budget"]
     assert budget["used_chars"] <= budget["limit_chars"]
     without_field = {**packet, "budget": {key: value for key, value in budget.items() if key != "serialized_chars"}}
-    from exomem import context_views
+    from evermatter import context_views
 
     assert budget["serialized_chars"] == context_views.serialized_chars(without_field)
 
@@ -268,7 +268,7 @@ def test_bootstrap_new_and_the_delta_list_the_same_keys(
 
 
 def test_a_restricted_session_learns_nothing_of_a_private_promotion(private_instances, vault, monkeypatch) -> None:  # noqa: F811
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     def packet_for(principal, session: str) -> dict:
         _as(monkeypatch, session)
@@ -322,7 +322,7 @@ def test_a_caller_whose_history_is_withheld_is_never_served_rows_read_for_anothe
     history."""
     from test_governance_egress import EXTERNAL, write_rule, write_scope
 
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
     owner, external = owner_principal(), RequestPrincipal(audience_id=EXTERNAL, surface="mcp")
 
@@ -363,7 +363,7 @@ def test_a_caller_whose_declared_purpose_withholds_the_history_is_not_served_row
     share the registries they are admitted to and can still differ on what their history shows."""
     from test_governance_egress import EXTERNAL, write_rule, write_scope
 
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
     def packet_for(purpose: str | None, session: str) -> dict:
         _as(monkeypatch, session)

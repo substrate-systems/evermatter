@@ -5,11 +5,11 @@ from pathlib import Path
 import pytest
 from test_planning_mutation import _manifest
 
-from exomem.structured_collections import CollectionError
+from evermatter.structured_collections import CollectionError
 
 
 def test_planning_query_uses_the_authored_horizon_without_rebucketing(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -41,7 +41,7 @@ def test_planning_query_uses_the_authored_horizon_without_rebucketing(tmp_path: 
 
 def test_a_filter_without_an_op_matches_by_equality(tmp_path: Path) -> None:
     # The query grammar defaults a missing op to equality; the answer must not be refused.
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -62,7 +62,7 @@ def test_a_filter_without_an_op_matches_by_equality(tmp_path: Path) -> None:
 
 
 def test_planning_default_horizon_view_selects_the_authored_bucket(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -86,7 +86,7 @@ def test_planning_default_horizon_view_selects_the_authored_bucket(tmp_path: Pat
 
 
 def test_planning_query_returns_bounded_descendant_edges(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -125,7 +125,7 @@ def test_planning_query_returns_bounded_descendant_edges(tmp_path: Path) -> None
 
 
 def test_planning_query_returns_only_ancestor_edges_from_a_work_item(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -179,7 +179,7 @@ def test_planning_query_returns_only_ancestor_edges_from_a_work_item(tmp_path: P
 
 
 def test_planning_saved_views_refuse_conflicting_filters_or_lifecycle(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -199,7 +199,7 @@ def test_planning_saved_views_refuse_conflicting_filters_or_lifecycle(tmp_path: 
 
 
 def test_planning_hierarchy_caps_roots_as_well_as_expanded_nodes(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import (
+from evermatter import (
     commands,
     memory_schema,
     relation_registry,
@@ -67,7 +67,7 @@ def test_presentation_metadata_survives_save_without_changing_relation_meaning(
 
 @pytest.fixture(autouse=True)
 def owner_library_scope():
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     with library_scope():
         yield

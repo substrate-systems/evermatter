@@ -27,22 +27,22 @@ def lme_profile() -> Profile:
         settings={
             # Empty is the product's set-only spelling for enabled. It also
             # activates ExomemLocalAdapter's semantic-load refusal in setup.
-            "EXOMEM_DISABLE_EMBEDDINGS": "",
-            "EXOMEM_DISABLE_WARMUP": "1",
-            "EXOMEM_DISABLE_FILE_WATCHER": "1",
-            "EXOMEM_DISABLE_MODE_WATCH": "1",
-            "EXOMEM_DISABLE_CORPUS_CACHE": "1",
-            "EXOMEM_VEC_BACKEND": "numpy",
-            "EXOMEM_LEXICAL_BACKEND": "python",
-            "EXOMEM_MODE": "normal",
-            "EXOMEM_DEVICE": "cpu",
-            "EXOMEM_EMBED_DEVICE": "cpu",
-            "EXOMEM_CLIP_DEVICE": "cpu",
+            "EVERMATTER_DISABLE_EMBEDDINGS": "",
+            "EVERMATTER_DISABLE_WARMUP": "1",
+            "EVERMATTER_DISABLE_FILE_WATCHER": "1",
+            "EVERMATTER_DISABLE_MODE_WATCH": "1",
+            "EVERMATTER_DISABLE_CORPUS_CACHE": "1",
+            "EVERMATTER_VEC_BACKEND": "numpy",
+            "EVERMATTER_LEXICAL_BACKEND": "python",
+            "EVERMATTER_MODE": "normal",
+            "EVERMATTER_DEVICE": "cpu",
+            "EVERMATTER_EMBED_DEVICE": "cpu",
+            "EVERMATTER_CLIP_DEVICE": "cpu",
             "CUDA_VISIBLE_DEVICES": "",
             # The canonical lane is CPU/numpy even on hosts that expose an
             # unusable NVIDIA driver. Device pins above select CPU; this
             # separate doctor allowance alone does not select a device.
-            "EXOMEM_ALLOW_CPU_TORCH": "1",
+            "EVERMATTER_ALLOW_CPU_TORCH": "1",
             # Model weights must already exist in the local cache. A cache
             # miss is the semantic environment fault above, never a network
             # side effect hidden inside an otherwise offline benchmark run.
@@ -70,7 +70,7 @@ class LmeExomemAdapter(ExomemLocalAdapter):
     def setup(self, workdir: Path, profile: Profile) -> None:
         """Name LME's semantic prerequisites before the shared core can degrade."""
 
-        semantic_requested = not profile.settings.get("EXOMEM_DISABLE_EMBEDDINGS", "1")
+        semantic_requested = not profile.settings.get("EVERMATTER_DISABLE_EMBEDDINGS", "1")
         if semantic_requested and importlib.util.find_spec("sentence_transformers") is None:
             raise AdapterEnvironmentError(
                 "missing semantic capability: sentence_transformers is not installed; "
@@ -79,8 +79,8 @@ class LmeExomemAdapter(ExomemLocalAdapter):
             )
         try:
             super().setup(workdir, profile)
-            if not profile.settings.get("EXOMEM_DISABLE_CLIP"):
-                from exomem import embeddings
+            if not profile.settings.get("EVERMATTER_DISABLE_CLIP"):
+                from evermatter import embeddings
 
                 embeddings.get_clip_model()
         except AdapterEnvironmentError:
@@ -105,7 +105,7 @@ class LmeExomemAdapter(ExomemLocalAdapter):
             raise TypeError("ingest_case events must be non-empty and match the neutral case handle")
         if self._vault is None or self._schema is None:
             raise AdapterEnvironmentError("adapter not set up")
-        from exomem import commands, find as find_module
+        from evermatter import commands, find as find_module
 
         results: list[OpResult] = []
         grouped: dict[int, list[ProtocolEvent]] = {}
@@ -151,7 +151,7 @@ class LmeExomemAdapter(ExomemLocalAdapter):
 
     def retrieve_text(self, question_text: str, question_date: dt.datetime, *, limit: int = 10) -> list[str]:
         """Hydrate selected hits through read_memory, exactly as the guest does."""
-        from exomem import commands
+        from evermatter import commands
 
         del question_date  # Session time belongs in evidence, not a private clock patch.
         hits = self.search(question_text, limit)

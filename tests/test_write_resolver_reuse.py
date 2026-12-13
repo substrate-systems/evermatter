@@ -21,13 +21,13 @@ from pathlib import Path
 
 import pytest
 
-from exomem import edit as edit_module
-from exomem import find as find_module
-from exomem import freshness, index_sync
-from exomem import link as link_module
-from exomem import note as note_module
-from exomem import vault as vault_module
-from exomem.vault import WikilinkResolver, walk_vault_md
+from evermatter import edit as edit_module
+from evermatter import find as find_module
+from evermatter import freshness, index_sync
+from evermatter import link as link_module
+from evermatter import note as note_module
+from evermatter import vault as vault_module
+from evermatter.vault import WikilinkResolver, walk_vault_md
 
 
 @pytest.fixture

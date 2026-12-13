@@ -14,7 +14,7 @@ import types
 
 import pytest
 
-from exomem import accel, embedding_backend, embeddings, model_reaper, readiness
+from evermatter import accel, embedding_backend, embeddings, model_reaper, readiness
 
 
 def _stop_test_reaper() -> None:
@@ -229,7 +229,7 @@ def test_reap_once_soft_fails_per_slot() -> None:
 def test_default_cache_slots_reap_only_when_cpu_caches_are_evictable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import bm25, find
+    from evermatter import bm25, find
 
     calls: list[str] = []
     monkeypatch.setattr(
@@ -273,7 +273,7 @@ def test_default_cache_slots_reap_only_when_cpu_caches_are_evictable(
     monkeypatch.setattr(accel, "gpu_mem", lambda: None)
 
     # Quiet releases idle caches outright; normal waits for memory pressure (test_model_reaper.py).
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     slots = [s for s in model_reaper.default_slots() if s.name.endswith("cache") or s.name.endswith("caches") or s.name == "index-matrices"]
     reaped = model_reaper._reap_once(slots, now=time.monotonic() + 2.0, threshold=1.0)
     assert reaped == ["index-matrices", "bm25-cache", "find-ram-caches"]
@@ -281,7 +281,7 @@ def test_default_cache_slots_reap_only_when_cpu_caches_are_evictable(
     assert "find-broad" not in calls
 
     calls.clear()
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     slots = [s for s in model_reaper.default_slots() if s.name.endswith("cache") or s.name.endswith("caches") or s.name == "index-matrices"]
     reaped = model_reaper._reap_once(slots, now=time.monotonic() + 2.0, threshold=1.0)
     assert reaped == []
@@ -315,9 +315,9 @@ def test_reaper_start_fires_then_stops() -> None:
 
 
 def test_idle_seconds_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_IDLE_MINUTES", raising=False)
+    monkeypatch.delenv("EVERMATTER_IDLE_MINUTES", raising=False)
     assert model_reaper.idle_seconds() == model_reaper.DEFAULT_IDLE_SECONDS
-    monkeypatch.setenv("EXOMEM_IDLE_MINUTES", "5")
+    monkeypatch.setenv("EVERMATTER_IDLE_MINUTES", "5")
     assert model_reaper.idle_seconds() == 300.0
-    monkeypatch.setenv("EXOMEM_IDLE_MINUTES", "garbage")
+    monkeypatch.setenv("EVERMATTER_IDLE_MINUTES", "garbage")
     assert model_reaper.idle_seconds() == model_reaper.DEFAULT_IDLE_SECONDS

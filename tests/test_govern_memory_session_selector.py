@@ -9,10 +9,10 @@ from typing import get_args
 
 import pytest
 
-from exomem import commands, reserved_paths
-from exomem.command_surface import Command
-from exomem.governance import authorization_session_lifecycle, operations, store
-from exomem.governance.principal import RequestPrincipal
+from evermatter import commands, reserved_paths
+from evermatter.command_surface import Command
+from evermatter.governance import authorization_session_lifecycle, operations, store
+from evermatter.governance.principal import RequestPrincipal
 
 NOW = 1_800_000_000
 
@@ -24,7 +24,7 @@ def _governance_dispatcher_authority():
 
 
 def _command() -> Command:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     return Command(
         name="govern_memory",
@@ -103,7 +103,7 @@ def test_session_arguments_refuse_before_state_creation(
     kwargs: dict[str, object],
     code: str,
 ) -> None:
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     vault = tmp_path / "vault"
     with pytest.raises(GovernanceError) as error:
@@ -113,7 +113,7 @@ def test_session_arguments_refuse_before_state_creation(
 
 
 def test_session_action_is_forbidden_on_every_other_operation(tmp_path: Path) -> None:
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     vault = tmp_path / "vault"
     with pytest.raises(GovernanceError) as error:
@@ -130,7 +130,7 @@ def test_session_action_is_forbidden_on_every_other_operation(tmp_path: Path) ->
 def test_unverified_or_mismatched_legacy_handle_cannot_claim_session(
     tmp_path: Path,
 ) -> None:
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     vault = tmp_path / "vault"
     with pytest.raises(GovernanceError) as absent:
@@ -159,8 +159,8 @@ def test_valid_open_refuses_missing_v4_store_without_creating_v3(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import tool as governance_tool
-    from exomem.governance.tool import GovernanceError
+    from evermatter.governance import tool as governance_tool
+    from evermatter.governance.tool import GovernanceError
 
     vault = tmp_path / "vault"
     monkeypatch.setattr(
@@ -203,7 +203,7 @@ def test_verified_context_routes_status_without_forwarding_raw_bearer(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import tool as governance_tool
+    from evermatter.governance import tool as governance_tool
 
     context = _context()
     principal = _principal(context, legacy_echo=context.session_id)
@@ -271,7 +271,7 @@ def test_verified_session_authoring_routes_by_internal_context_without_public_ha
     handler_name: str,
     arguments: dict[str, object],
 ) -> None:
-    from exomem.governance import tool as governance_tool
+    from evermatter.governance import tool as governance_tool
 
     context = _context()
     principal = _principal(context)
@@ -300,8 +300,8 @@ def test_v4_authoring_rejects_a_caller_selected_legacy_handle_before_leaf(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import tool as governance_tool
-    from exomem.governance.tool import GovernanceError
+    from evermatter.governance import tool as governance_tool
+    from evermatter.governance.tool import GovernanceError
 
     monkeypatch.setattr(
         governance_tool.store,
@@ -326,8 +326,8 @@ def test_v4_authoring_rejects_a_caller_selected_legacy_handle_before_leaf(
 def test_missing_store_cannot_reopen_legacy_caller_handle_authority(
     tmp_path: Path,
 ) -> None:
-    from exomem.governance import tool as governance_tool
-    from exomem.governance.tool import GovernanceError
+    from evermatter.governance import tool as governance_tool
+    from evermatter.governance.tool import GovernanceError
 
     vault = tmp_path / "vault"
     principal = _principal(legacy_echo="caller-selected")
@@ -349,8 +349,8 @@ def test_verified_grant_binds_product_redemption_to_context_policy_and_membershi
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import authorization_session_authority
-    from exomem.governance import tool as governance_tool
+    from evermatter.governance import authorization_session_authority
+    from evermatter.governance import tool as governance_tool
 
     context = _context()
     principal = _principal(context)

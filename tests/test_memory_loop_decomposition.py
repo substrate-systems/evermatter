@@ -32,7 +32,7 @@ from epistemic.memory_loop import decomposition as fx
 from epistemic.memory_loop import observation as obs
 from epistemic.memory_loop.contract import read_state
 
-from exomem.public_artifact_privacy import assert_public_artifacts_clean
+from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
 pytestmark = pytest.mark.timeout(600)
 
@@ -272,7 +272,7 @@ _FLAT_MORNINGS = {
 
 
 def _declared_candidate():
-    from exomem import episode_model
+    from evermatter import episode_model
 
     state = episode_model.declare_candidate(
         episode_model.start_episode("turn-partition", {"excerpt": "Tea tasted flat on Monday."}), "flat-mornings"
@@ -317,7 +317,7 @@ def _copy(built, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     source, world = built
     root = tmp_path / "vault"
     shutil.copytree(source, root)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
     return root, world
 
 
@@ -362,7 +362,7 @@ PREFERENCE = (
 
 
 def _note(root: Path, title: str, slug: str, body: str) -> str:
-    from exomem import note
+    from evermatter import note
 
     arguments = {
         "vault_root": root,
@@ -392,8 +392,8 @@ def _note(root: Path, title: str, slug: str, body: str) -> str:
 
 
 def _append(root: Path, path: str, extra: str) -> None:
-    from exomem import commands
-    from exomem.vault import content_hash
+    from evermatter import commands
+    from evermatter.vault import content_hash
 
     text = (root / path).read_text(encoding="utf-8")
     operation = {
@@ -565,9 +565,9 @@ def test_more_pages_than_clusters_fails_the_ceiling(
 def _recap(root: Path, **fields) -> dict:
     """An ``episode_memory`` recap: retained input, never a cluster home."""
 
-    from exomem import commands
-    from exomem import schema as schema_module
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands
+    from evermatter import schema as schema_module
+    from evermatter.governance.principal import owner_principal, request_scope
 
     with request_scope(owner_principal(surface="mcp")):
         return commands.op_episode_memory(

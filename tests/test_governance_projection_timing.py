@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import writer_lease
-from exomem.governance import egress, projection_runtime, projections
+from evermatter import writer_lease
+from evermatter.governance import egress, projection_runtime, projections
 
 _CHECKED_RELEASE_MANIFEST = (
     Path(__file__).parents[1]
@@ -30,7 +30,7 @@ _CHECKED_VECTOR_RELEASE_MANIFEST = (
 
 def _timing_module():
     try:
-        return importlib.import_module("exomem.governance.projection_timing")
+        return importlib.import_module("evermatter.governance.projection_timing")
     except ImportError:
         pytest.fail("governed projection timing registry is unavailable")
 
@@ -161,15 +161,15 @@ def test_exact_vector_cpu_environment_selects_its_own_completion_class(
 ) -> None:
     timing = _timing_module()
     for name in (
-        "EXOMEM_DISABLE_EMBEDDINGS",
-        "EXOMEM_EMBED_DEVICE",
-        "EXOMEM_TORCH_DEVICE",
+        "EVERMATTER_DISABLE_EMBEDDINGS",
+        "EVERMATTER_EMBED_DEVICE",
+        "EVERMATTER_TORCH_DEVICE",
     ):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
-    monkeypatch.setenv("EXOMEM_DEVICE", "cpu")
-    monkeypatch.setenv("EXOMEM_EMBED_BACKEND", "torch")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
+    monkeypatch.setenv("EVERMATTER_DEVICE", "cpu")
+    monkeypatch.setenv("EVERMATTER_EMBED_BACKEND", "torch")
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     monkeypatch.setenv("MKL_NUM_THREADS", "1")
 
@@ -187,9 +187,9 @@ def test_exact_vector_cpu_environment_selects_its_own_completion_class(
     assert request_class.padding_ms == 1_000
     assert request_class.deadline_ms == 1_500
 
-    monkeypatch.setenv("EXOMEM_EMBED_DEVICE", "cuda")
+    monkeypatch.setenv("EVERMATTER_EMBED_DEVICE", "cuda")
     assert timing.model_runtime_profile_from_environment() is None
-    monkeypatch.delenv("EXOMEM_EMBED_DEVICE")
+    monkeypatch.delenv("EVERMATTER_EMBED_DEVICE")
     monkeypatch.setenv("OMP_NUM_THREADS", "2")
     assert timing.model_runtime_profile_from_environment() is None
 

@@ -14,9 +14,9 @@ import test_collection_store_service
 from test_collection_store_service import CID, LATER, call
 from test_write_no_loss import _kept_rows
 
-from exomem import request_budget, write_intake
-from exomem.cli_ops import OpError
-from exomem.collection_store.writer import CollectionWriter
+from evermatter import request_budget, write_intake
+from evermatter.cli_ops import OpError
+from evermatter.collection_store.writer import CollectionWriter
 
 # The store service fixture is the one real store in the suite; it needs its module's helpers.
 service = test_collection_store_service.service
@@ -88,7 +88,7 @@ def test_a_keyed_save_refused_after_its_caller_left_is_kept_at_the_claim_site(se
 
 def test_an_unkeyed_save_refused_after_its_caller_left_is_kept_by_the_completion_hook(service, monkeypatch) -> None:
     """With no claim, the hook that follows the request's end writes the row, and a second write changes nothing."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     seen: list = []
     keep = writer_lease.keep_abandoned_request

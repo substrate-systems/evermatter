@@ -14,19 +14,24 @@ import json
 import logging
 import re
 import uuid
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from dataclasses import replace as dataclass_replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import asyncpg
+import urllib3.exceptions
+import yaml
+from keycustodian.cells import namespace_names
 from keycustodian.storage.interface import cell_object_prefix
 from kubernetes.client.rest import ApiException
 
 from . import alerts, cell_readiness, db
 from .backup_source import MEDIA_COLLECTION_COMPLETE
-from .barriers import crosses_backward, crosses_forward, image_digest, needs_history, parse_release
+from .barriers import crosses_backward, crosses_forward, image_release, needs_history
 from .break_glass import BreakGlassSettings, OpeningBinding, overdue_bindings
 from .capacity import (
     GIB,
@@ -87,17 +92,25 @@ from .exports import HOLD as EXPORT_HOLD
 from .imports import StagedObjects
 from .key_expiry import backup_expiry, key_expiry, retained_inventory
 from .manifests import (
+    ARTIFACT_BROKER_METRICS_PORT,
+    ARTIFACT_BROKER_POD_LABEL_VALUE,
     BACKUP_JOB_NAME,
     CANDIDATE_SINCE_ANNOTATION,
     CLONE_CLAIM_NAME,
     GATEWAY_NAMESPACE,
+    IMAGE_VIEW_RAISE_MIB,
     JOB_EGRESS_POLICY,
     RENDER_VERSION,
+    RESTORE_POINT_RETENTION,
     SNAPSHOT_ID_RE,
     SNAPSHOT_NAME,
     STORAGE_CLASS,
+    STORE_MIGRATE,
+    STORE_MIGRATION_ANNOTATION,
+    STORE_ROLLBACK,
     UPGRADE_WINDOW_ANNOTATION,
     UPGRADE_WINDOW_AT_ANNOTATION,
+    BackupRetention,
     CellManifestSpec,
     ResourceSettings,
     backup_job_store,
@@ -108,7 +121,9 @@ from .manifests import (
     clone_claim_name,
     dedicated_placement,
     hold_job_name,
+    memory_mib,
     namespace_name,
+    raise_memory,
     render_backup_family_secret,
     render_backup_job,
     render_cell_manifests,
@@ -124,6 +139,7 @@ from .manifests import (
     render_restore_job,
     render_volume_snapshot,
     restic_verification_repository,
+    setting_prefix,
     snapshot_backup_name,
     upgrade_start_annotations,
 )
@@ -161,6 +177,7 @@ from .rollout import (
 )
 from .schema_check import SchemaGap, check_schema
 from .secrets import derive_cell_bearer, unwrap_secret, wrap_secret
+from .setting_alias import CANONICAL_PREFIX
 from .state import (
     BACKUP_FAILED,
     BACKUP_OUTCOME_FAILED,
@@ -181,6 +198,7 @@ from .state import (
     ClusterObservation,
     Decision,
     MediaCensus,
+    NewestEtcdSnapshots,
     row_hold_kind,
 )
 from .storage.topolvm import (
@@ -215,6 +233,81 @@ logger = logging.getLogger("cellctl")
 
 # Engine names are a value of the comma-separated cell variable, so a name holds no comma.
 _MEDIA_ENGINE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
+
+
+def _link_providers_pack_path() -> Path:
+    """The runtime pack's one source: beside cellctl in its image, or in the repository in a source run."""
+    bundled = Path(__file__).with_name("link-providers.yaml")
+    if bundled.exists():
+        return bundled
+    return Path(__file__).resolve().parents[4] / "src/evermatter/vocabulary/packs/core/link-providers.yaml"
+
+
+def _read_link_acquisition_column_reservations() -> dict[str, str]:
+    """The reservation action of each deployment column, read from the pack rather than copied here."""
+    document = yaml.safe_load(_link_providers_pack_path().read_text(encoding="utf-8"))
+    columns = document.get("columns") if isinstance(document, dict) else None
+    declared = document.get("reservations") if isinstance(document, dict) else None
+    if not isinstance(columns, dict) or not isinstance(declared, list) or not all(
+        isinstance(name, str) and isinstance(value, Mapping) and value.get("reservation") in declared
+        for name, value in columns.items()
+    ):
+        raise ValueError(
+            "link-providers.yaml columns must map each deployment column to a reservation that its "
+            "`reservations` list declares")
+    return {name: value["reservation"] for name, value in columns.items()}
+
+
+_LINK_ACQUISITION_COLUMN_RESERVATIONS = _read_link_acquisition_column_reservations()
+LINK_ACQUISITION_COLUMNS = frozenset(_LINK_ACQUISITION_COLUMN_RESERVATIONS)
+LINK_ACQUISITION_ROUTES = frozenset({"direct-http", "page-capture", "feed-list", "link-only"})
+#: The states an override maps a route or host to, as `acquisition_policy._OVERRIDE_STATES` closes them.
+_LINK_ACQUISITION_OVERRIDE_STATES = frozenset({"off", "link-only"})
+
+
+def _is_link_acquisition_host_suffix(value: str) -> bool:
+    """A copy of `link_providers.is_host_suffix`: the form a `hosts` override name takes."""
+    return "." in value and value == value.lower() and not value.startswith(".") and all(
+        part and part.replace("-", "").isalnum() for part in value.split(".")
+    )
+
+
+def _check_link_acquisition_setting(setting: object) -> None:
+    """Check a link-acquisition setting's shape and names, as the runtime's `setting_from` will."""
+    entries_ok = isinstance(setting, Mapping) and all(
+        isinstance(setting.get(key, {}), Mapping)
+        and all(
+            isinstance(name, str) and name and state in _LINK_ACQUISITION_OVERRIDE_STATES
+            for name, state in setting.get(key, {}).items())
+        for key in ("routes", "hosts")
+    )
+    if (
+        not entries_ok
+        or set(setting) - {"column", "routes", "hosts"}
+        or not isinstance(setting.get("column", ""), str)
+    ):
+        raise ValueError(
+            "a link acquisition setting takes the keys column, routes and hosts; routes and hosts map a name "
+            "to off or link-only"
+        )
+    column = setting.get("column")
+    if column is not None and column not in LINK_ACQUISITION_COLUMNS:
+        raise ValueError(f"a link acquisition column is one of {', '.join(sorted(LINK_ACQUISITION_COLUMNS))}")
+    if column is not None and _LINK_ACQUISITION_COLUMN_RESERVATIONS.get(column) == "record":
+        raise ValueError(
+            f"a cloud cell cannot take the {column} column: keeping a reserved page is a personal install's choice, "
+            "and the hosted service never stores one; use a column whose reservation is link-only"
+        )
+    unknown = set(setting.get("routes", {})) - LINK_ACQUISITION_ROUTES
+    if unknown:
+        raise ValueError(
+            f"a link acquisition route is one of {', '.join(sorted(LINK_ACQUISITION_ROUTES))}; "
+            f"{', '.join(sorted(unknown))} is not one")
+    bad_hosts = [name for name in setting.get("hosts", {}) if not _is_link_acquisition_host_suffix(name)]
+    if bad_hosts:
+        raise ValueError(
+            "a link acquisition host override is a lower-case domain such as example.com; "
+            f"{', '.join(sorted(bad_hosts))} is not one")
 
 # D4 amendment (2026-10-05): a pass follows the last one after the fast
 # interval while anything is in transition, and after the idle interval once
@@ -376,6 +469,9 @@ class LoopMemory:
     cleanup_seeded: bool = False
     # automate-cell-storage-deletion D1: what the grant relay learned from its listings.
     relay: RelayMemory = field(default_factory=RelayMemory)
+    # The upgrade or restore step last logged for each cell in such a hold (_log_upgrade_step). A
+    # restart forgets it, so each held cell's current step is logged once more.
+    upgrade_steps: dict[str, tuple[object, ...]] = field(default_factory=dict)
     # When the node-local datastore snapshots were last listed, whether or not the listing worked.
     node_snapshots_listed_at: datetime | None = None
     # Task 2.8 and D10: each platform alert's state last delivered (absent:
@@ -400,10 +496,21 @@ class LoopMemory:
     # resolution until every serving cell is judged again.
     recall_read_at: datetime | None = None
     recall_verdicts: dict[str, bool] = field(default_factory=dict)
+    # hosted-tenant-cell: when the serving cells' vault store blocks were last read, each read cell's last
+    # (mode, last outcome), and the census last logged.
+    vault_store_read_at: datetime | None = None
+    vault_store_states: dict[str, tuple[str, str]] = field(default_factory=dict)
+    vault_store_logged: str | None = None
     recall_logged: tuple[list[str], list[str]] = field(default_factory=lambda: ([], []))
     # automate-cloud-releases D4: when to read again a cell's traffic history that
     # did not answer, so an unreadable cell is not read every pass.
     history_retry_at: dict[str, datetime] = field(default_factory=dict)
+    # The image history's release tags by digest, from the last read that worked. A pass whose read fails
+    # renders from it, so a cell's setting names and render digest stay put; empty, every image gets the old names.
+    image_releases: dict[str, str] = field(default_factory=dict)
+    # False until one image history read works. Before then the empty map would give every cell the old names,
+    # and a cell already on EVERMATTER_ names would restart twice: back to EXOMEM_ now, forward after a read.
+    image_releases_read: bool = False
     # D8: the cells each rollout alert last named in the log.
     rollout_logged: dict[str, list[str]] = field(default_factory=dict)
     # The cell-originals-damaged alert, judged from the same readiness answers:
@@ -418,10 +525,15 @@ class LoopMemory:
     # Tasks 5.5 and 5.6: when the dedicated hosts were last read, and the
     # (bad, unreadable) nodes each host alert last logged: the email names none.
     host_alerts_at: datetime | None = None
+    # acquire-sources-from-links D11: when the artifact broker's metrics were last read.
+    broker_alerts_at: datetime | None = None
     host_alert_nodes: dict[str, tuple[list[str], list[str]]] = field(default_factory=dict)
     # D6 amendment (task 4.8): when the break-glass bindings were last listed, and the overdue ones last logged.
     break_glass_checked_at: datetime | None = None
     break_glass_overdue: list[str] = field(default_factory=list)
+    # When the etcd snapshot records were last read, and the state the log last named: None until a read gave one.
+    etcd_snapshots_checked_at: datetime | None = None
+    etcd_snapshots_logged: bool | None = None
     # D4: when this process first saw each node absent from the API, until it
     # is seen present again. A restart restarts every clock.
     node_absent_since: dict[str, datetime] = field(default_factory=dict)
@@ -563,6 +675,8 @@ class ClusterConfig:
     isolation_policy_name: str = DEFAULT_ISOLATION_POLICY_NAME
     isolation_binding_name: str = DEFAULT_ISOLATION_BINDING_NAME
     artifact_broker_url: str = ""
+    # The namespace of the artifact broker's pod, whose metrics feed the acquisition saturation alert. "" reads none.
+    artifact_broker_metrics_namespace: str = ""
     artifact_broker_cell_ids: tuple[str, ...] = ()
     # serve-cloud-artifact-handles: one switch for every cell, so a cell created
     # later needs no edit. The list stays as the canary that precedes it.
@@ -577,6 +691,10 @@ class ClusterConfig:
     # Every cell receives the same key as its proof key (contain-cloud-controller-compromise D1);
     # only a listed cell also receives it as its upload key, which is the upload switch.
     upload_cell_ids: tuple[str, ...] = ()
+    # add-cloud-upload-sessions D4: the upload cells that also serve sessions, and their cap. A list,
+    # not a switch, so a canary serves sessions before the rest; a cell outside it never does.
+    upload_session_cell_ids: tuple[str, ...] = ()
+    upload_session_max_bytes: int = 0
     upload_public_key: str = ""
     proof_next_public_key: str = ""
     # contain-cloud-controller-compromise D4: the PEM public key that verifies the signed grants of an
@@ -586,6 +704,8 @@ class ClusterConfig:
     enforce_pod_templates: bool = False
     require_qualified_images: bool = False
     import_registration_url: str = ""
+    # The executor's export origin plus its path, which the chart sets with the protected-exports switch. "" is off.
+    export_executor_url: str = ""
     # The namespace of the protected executor, which the import registration policy names as its one peer.
     protected_executor_namespace: str = ""
     dedicated_cell_ids: tuple[str, ...] = ()
@@ -596,12 +716,26 @@ class ClusterConfig:
     # here only after it is on in each existing cell through the selection above, so the
     # default changes no existing cell's render. An empty default renders as before.
     media_engine_fleet_default: tuple[str, ...] = ()
+    # acquire-sources-from-links: the link-acquisition setting every cell runs, and a cell's own setting, which
+    # wins key by key. Both stay empty by default, which renders nothing and leaves a cell on its own column.
+    link_acquisition_fleet_default: Mapping[str, Any] = field(default_factory=dict)
+    link_acquisition_cell_settings: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    # Engines a pass refused per cell — e.g. `images` where the cell's node cannot fit
+    # the decode budget's raise. Recomputed each pass; the rendered set is the selection
+    # minus the denial, so a lifted refusal re-renders the cell.
+    media_engine_denials: Mapping[str, frozenset[str]] = field(default_factory=dict)
     # erase-captured-source: identity system -> the cells whose owner enabled erasure for it.
     # A selection with no fleet default, because each cell's enablement is its owner's decision.
     source_erasure_cell_ids: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     # add-face-search D9a: the cells where the operator enabled face search. No fleet default: a
     # cell not named here refuses faces whatever its owner chooses.
     faces_hosted_cell_ids: tuple[str, ...] = ()
+    # hosted-tenant-cell: store migration admission, configuration data that an upgrade hold pins at its start
+    # and that no render digest includes. The canary cells, whether every cell is admitted, and the cells to
+    # roll back, which stay out of `migrate` while listed.
+    store_migration_cell_ids: tuple[str, ...] = ()
+    store_migration_fleet_default: bool = False
+    store_migration_rollback_cell_ids: tuple[str, ...] = ()
     # add-cloud-media-store D4-D6: the media edge's settings; None leaves every cell as before.
     media_edge: MediaEdgeConfig | None = None
     # Whether the schema has the media key columns. run_loop observes it on each connect; it is
@@ -631,7 +765,7 @@ class ClusterConfig:
         if (
             not isinstance(cell_ids, tuple)
             or len(cell_ids) > 1024
-            or any(not isinstance(cell_id, str) or not re.fullmatch(r"[a-z2-7]{16}", cell_id) for cell_id in cell_ids)
+            or any(not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id) for cell_id in cell_ids)
             or len(set(cell_ids)) != len(cell_ids)
         ):
             raise ValueError("dedicated placement requires at most 1024 unique base32 cell IDs")
@@ -642,7 +776,7 @@ class ClusterConfig:
         if (
             not isinstance(cell_ids, tuple)
             or len(cell_ids) > 1024
-            or any(not isinstance(cell_id, str) or not re.fullmatch(r"[a-z2-7]{16}", cell_id) for cell_id in cell_ids)
+            or any(not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id) for cell_id in cell_ids)
             or len(set(cell_ids)) != len(cell_ids)
             or ((cell_ids or self.artifact_broker_all_cells) and not self.artifact_broker_url)
         ):
@@ -666,6 +800,18 @@ class ClusterConfig:
             or (cell_ids and not self.upload_public_key.strip())
         ):
             raise ValueError("upload activation requires a public key and at most 1024 unique base32 cell IDs")
+        session_cells = self.upload_session_cell_ids
+        if (
+            not isinstance(session_cells, tuple)
+            or not all(isinstance(cell_id, str) for cell_id in session_cells)
+            or len(set(session_cells)) != len(session_cells)
+            or not set(session_cells) <= set(self.upload_cell_ids)
+            or not isinstance(self.upload_session_max_bytes, int)
+            or isinstance(self.upload_session_max_bytes, bool)
+            or self.upload_session_max_bytes < 0
+            or (session_cells and not self.upload_session_max_bytes)
+        ):
+            raise ValueError("upload session cells must be unique upload cells, with a positive byte cap")
         check_operation_key_rotation(
             proof=self.upload_public_key, proof_next=self.proof_next_public_key,
             grant=self.grant_public_key, grant_next=self.grant_next_public_key,
@@ -676,7 +822,7 @@ class ClusterConfig:
                 or not _MEDIA_ENGINE_NAME.fullmatch(engine)
                 or not isinstance(cell_ids, tuple)
                 or len(cell_ids) > 1024
-                or any(not isinstance(cell_id, str) or not re.fullmatch(r"[a-z2-7]{16}", cell_id) for cell_id in cell_ids)
+                or any(not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id) for cell_id in cell_ids)
                 or len(set(cell_ids)) != len(cell_ids)
             ):
                 raise ValueError("a media engine selection maps lower-case engine names to unique base32 cell IDs")
@@ -687,6 +833,11 @@ class ClusterConfig:
             or len(set(default)) != len(default)
         ):
             raise ValueError("a media engine fleet default is a list of unique lower-case engine names")
+        _check_link_acquisition_setting(self.link_acquisition_fleet_default)
+        for cell_id, setting in self.link_acquisition_cell_settings.items():
+            if not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id):
+                raise ValueError("a link acquisition cell setting maps base32 cell IDs to settings")
+            _check_link_acquisition_setting(setting)
         for system, cell_ids in self.source_erasure_cell_ids.items():
             if (
                 not isinstance(system, str)
@@ -705,6 +856,21 @@ class ClusterConfig:
             or len(set(faces)) != len(faces)
         ):
             raise ValueError("a face search selection is a list of unique base32 cell IDs")
+        for selection in (self.store_migration_cell_ids, self.store_migration_rollback_cell_ids):
+            if (
+                not isinstance(selection, tuple)
+                or len(selection) > 1024
+                or any(not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id) for cell_id in selection)
+                or len(set(selection)) != len(selection)
+            ):
+                raise ValueError("a store migration selection is a list of unique base32 cell IDs")
+        if not isinstance(self.store_migration_fleet_default, bool):
+            raise ValueError("the store migration fleet default is true or false")
+        if self.store_migration_fleet_default:
+            # Every upgrade hold admits each file-mode cell again, so a fleet default would retry every failed
+            # cell across the fleet, each retry a new 14-day restore point. Lift this when 7.5 stops that.
+            raise ValueError("the store migration fleet default stays false until make-vault-store-canonical "
+                             "task 7.5 stops re-admitting a cell whose last attempt failed; list the cells instead")
 
     @property
     def reads_media_keys(self) -> bool:
@@ -713,7 +879,8 @@ class ClusterConfig:
         identity, and a deleted cell still loses its bundle."""
         return self.media_edge is not None or self.media_key_columns
 
-    def workload_for_cell(self, cell_id: str) -> tuple[ResourceSettings, dict]:
+    def base_workload_for_cell(self, cell_id: str) -> tuple[ResourceSettings, dict]:
+        """The cell's pod resources before any media-engine raise."""
         if cell_id in self.dedicated_cell_ids:
             return self.resources, dedicated_placement(cell_id)
         policy = self.shared_worker
@@ -726,6 +893,18 @@ class ClusterConfig:
             }
         return self.resources, {}
 
+    def workload_for_cell(self, cell_id: str) -> tuple[ResourceSettings, dict]:
+        resources, placement = self.base_workload_for_cell(cell_id)
+        if "images" in self.media_engines_for_cell(cell_id).split(","):
+            # The decode child's budget must be scheduler-visible, or a node could
+            # overcommit the memory the child's VmData limit grants it.
+            resources = dataclass_replace(
+                resources,
+                memory_request=raise_memory(resources.memory_request, IMAGE_VIEW_RAISE_MIB),
+                memory_limit=raise_memory(resources.memory_limit, IMAGE_VIEW_RAISE_MIB),
+            )
+        return resources, placement
+
     def artifact_broker_for_cell(self, cell_id: str) -> str:
         selected = self.artifact_broker_all_cells or cell_id in self.artifact_broker_cell_ids
         return self.artifact_broker_url if selected else ""
@@ -733,11 +912,20 @@ class ClusterConfig:
     def import_registration_for(self, observation: ClusterObservation) -> str:
         return self.import_registration_url if observation.namespace_import_registration else ""
 
+    def export_executor_for(self, observation: ClusterObservation) -> str:
+        """The executor URL for a cell's protected exports; "" until the switch is on and enrolment labelled the
+        namespace. It is not part of the render digest: only an export applies the policy and Jobs that use it."""
+        return (self.export_executor_url if observation.namespace_protected_exports and self.enforce_pod_templates else "")
+
     def media_slot_for_cell(self, cell_id: str) -> str:
         selected = self.media_slot_all_cells or cell_id in self.media_slot_cell_ids
         return self.media_slot_url if selected else ""
     def upload_public_key_for_cell(self, cell_id: str) -> str:
         return self.upload_public_key if cell_id in self.upload_cell_ids else ""
+
+    def upload_session_max_bytes_for_cell(self, cell_id: str) -> int:
+        """The session cap a cell gets, or 0: only a listed session cell serves sessions."""
+        return self.upload_session_max_bytes if cell_id in self.upload_session_cell_ids else 0
 
     def media_engines_for_cell(self, cell_id: str) -> str:
         """The value of the cell's media engine switch; "" when nothing selects an engine for it.
@@ -746,7 +934,25 @@ class ClusterConfig:
         renders the same value however it is spelled and never re-renders a running cell.
         """
         own = {engine for engine, ids in self.media_engine_cell_ids.items() if cell_id in ids}
-        return ",".join(sorted(own | set(self.media_engine_fleet_default)))
+        denied = set(self.media_engine_denials.get(cell_id, ()))
+        return ",".join(sorted((own | set(self.media_engine_fleet_default)) - denied))
+
+    def link_acquisition_for_cell(self, cell_id: str) -> str:
+        """The value of the cell's link-acquisition setting; "" when neither the cell nor the fleet sets one.
+
+        The cell's own keys win over the fleet default one by one, so a canary can change one route and keep the
+        fleet's other overrides. Sorted compact JSON renders the same setting as the same value however it is spelled.
+        """
+        fleet, own = self.link_acquisition_fleet_default, self.link_acquisition_cell_settings.get(cell_id, {})
+        merged: dict[str, Any] = {}
+        column = own.get("column", fleet.get("column"))
+        if column is not None:
+            merged["column"] = column
+        for key in ("routes", "hosts"):
+            entries = {**fleet.get(key, {}), **own.get(key, {})}
+            if entries:
+                merged[key] = entries
+        return json.dumps(merged, sort_keys=True, separators=(",", ":")) if merged else ""
 
     def source_erasure_policy_for_cell(self, cell_id: str) -> str:
         """The cell's Source erasure policy as the runtime reads it; "" keeps erasure off."""
@@ -757,6 +963,19 @@ class ClusterConfig:
         """Whether the operator enabled face search for this cell."""
         return cell_id in self.faces_hosted_cell_ids
 
+    def store_migration_selects(self, cell_id: str) -> bool:
+        """Whether the store migration values name this cell, so its upgrade start reads its vault mode."""
+        return (self.store_migration_fleet_default or cell_id in self.store_migration_cell_ids
+                or cell_id in self.store_migration_rollback_cell_ids)
+
+    def store_migration_action(self, cell_id: str, mode: str) -> str | None:
+        """The action an upgrade hold starting now pins for the cell whose readiness reports `mode`, or None.
+        A listed rollback cell never migrates; an unknown mode pins nothing."""
+        if cell_id in self.store_migration_rollback_cell_ids:
+            return STORE_ROLLBACK if mode == cell_readiness.VAULT_MODE_STORE else None
+        admitted = self.store_migration_fleet_default or cell_id in self.store_migration_cell_ids
+        return STORE_MIGRATE if admitted and mode == cell_readiness.VAULT_MODE_FILE else None
+
 
 class ClusterGateway:
     """The subset of ClusterClient + storage that reconcile.py needs, kept
@@ -766,7 +985,9 @@ class ClusterGateway:
         self, cells: dict[str, str]
     ) -> dict[str, ClusterObservation | Exception]: ...  # pragma: no cover
     def apply_all(self, manifests: list[dict]) -> None: ...  # pragma: no cover
+    def probe_image_admission(self, namespace: str, image: str) -> None: ...  # pragma: no cover
     def qualified_cell_images(self) -> frozenset[str]: ...  # pragma: no cover
+    def backup_retention_floor(self) -> str | None: ...  # pragma: no cover
     def delete_namespace(self, name: str) -> None: ...  # pragma: no cover
     def delete_cell_secrets(self, namespace: str, *, cell_id: str) -> bool: ...  # pragma: no cover
     def delete_secret(self, namespace: str, name: str, *, cell_id: str) -> bool: ...  # pragma: no cover
@@ -786,8 +1007,7 @@ class ClusterGateway:
     def retain_volume(self, name: str) -> None: ...  # pragma: no cover
     def delete_claim(self, namespace: str) -> None: ...  # pragma: no cover
     def run_job(self, manifest: dict) -> None: ...  # pragma: no cover
-    def namespace_absent(self, name: str) -> bool: ...  # pragma: no cover
-    def pv_absent_for_namespace(self, namespace: str) -> bool: ...  # pragma: no cover
+    def cell_volumes_absent(self, cell_id: str) -> bool: ...  # pragma: no cover
     def source_logical_volume(self, local: LocalStorage, volume_id: str, node: str | None) -> dict: ...  # pragma: no cover
     def logical_volume(self, local: LocalStorage, name: str) -> dict: ...  # pragma: no cover
     def patch_logical_volume(self, local: LocalStorage, name: str, spec: dict) -> None: ...  # pragma: no cover
@@ -799,11 +1019,13 @@ class ClusterGateway:
     def capacity_inputs(
         self, *, csi_driver: str, shared_policy: SharedWorkerPolicy | None = None
     ) -> CapacityObservation: ...  # pragma: no cover
+    def node_memory(self) -> dict[str, tuple[int, int, dict[str, int]]]: ...  # pragma: no cover
     def local_capacity_inputs(self, local: LocalStorage) -> LocalCapacityObservation: ...  # pragma: no cover
     def list_break_glass_bindings(self, role: str, ttl_label: str) -> list[OpeningBinding]: ...  # pragma: no cover
     def read_secret_value(self, namespace: str, name: str, key: str) -> str: ...  # pragma: no cover
     def scrape_pod_metrics(self, namespace: str, selector: str, port: int) -> dict[str, str]: ...  # pragma: no cover
     def read_cell_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]: ...  # pragma: no cover
+    def read_target_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]: ...  # pragma: no cover
     def read_cell_traffic_history(self, addresses: dict[str, str]) -> dict[str, bytes]: ...  # pragma: no cover
     def patch_statefulset_annotations(
         self, namespace: str, annotations: dict[str, str | None], *, uid: str | None = None
@@ -814,6 +1036,7 @@ class ClusterGateway:
     def read_cell_deletions(self) -> dict[str, str] | None: ...  # pragma: no cover
     def apply_cell_deletions(self, manifest: dict) -> None: ...  # pragma: no cover
     def list_node_snapshots(self) -> list[datetime | None]: ...  # pragma: no cover
+    def newest_etcd_snapshots(self) -> NewestEtcdSnapshots: ...  # pragma: no cover
     def media_edge_evidence(self, url: str) -> EdgeEvidence: ...  # pragma: no cover
 
 
@@ -877,6 +1100,7 @@ def _augment_deletion_observation(
     storage: StorageConfig = DEFAULT_STORAGE,
     backup_listing=None,
     staging: Callable[[], StagedObjects] | None = None,
+    exports_purged: bool = True,
 ) -> ClusterObservation:
     """D10's absence proofs. The K8s Namespace's disappearance already shows
     up as `namespace_exists` on the base observation; the PV, the Hetzner
@@ -893,8 +1117,8 @@ def _augment_deletion_observation(
     instead of) the existing Hetzner-volume-by-id check.
     """
 
-    namespace_absent_confirmed = not observation.namespace_exists
-    namespace = namespace_name(row.cell_id)
+    # D7: neither of the cell's namespace names may remain.
+    namespace_absent_confirmed = not observation.namespace_exists and not observation.namespace_twin_exists
     # Probe in deletion order: an unavailable later service must not block
     # an earlier cleanup action. Unreached proofs stay false (fail closed).
     if storage.local is not None:
@@ -902,13 +1126,17 @@ def _augment_deletion_observation(
         # the PVs claimed from the namespace, the cell's logical volume, its
         # snapshots and their clones must all be gone, unless they sit on a
         # node confirmed destroyed. The Hetzner check below still applies.
-        no_pv_claims_namespace = namespace_absent_confirmed and cell_data_absent(
-            _with_recent_absences(cluster.local_volume_state(storage.local), now or datetime.now(UTC),
-                                  memory or LoopMemory()),
-            namespace=namespace, volume_id=row.volume_id,
-        )
+        # Read local storage only once both namespaces are gone: deletion order, as before D7.
+        no_pv_claims_namespace = False
+        if namespace_absent_confirmed:
+            local_state = _with_recent_absences(cluster.local_volume_state(storage.local), now or datetime.now(UTC),
+                                                memory or LoopMemory())
+            no_pv_claims_namespace = all(
+                cell_data_absent(local_state, namespace=name, volume_id=row.volume_id)
+                for name in namespace_names(row.cell_id)
+            )
     else:
-        no_pv_claims_namespace = namespace_absent_confirmed and cluster.pv_absent_for_namespace(namespace)
+        no_pv_claims_namespace = namespace_absent_confirmed and cluster.cell_volumes_absent(row.cell_id)
     # Hetzner is asked only once the namespace and every PV claim are gone,
     # since the volume cannot be released before that.
     hetzner_volume_absent = row.volume_id is None or (
@@ -921,7 +1149,10 @@ def _augment_deletion_observation(
     prefix = cell_object_prefix(row.cell_id)
     # Exports and imports are staged under the cell's prefix whichever cell it is, and no row tracks
     # them once the cell is gone: only a listing proves the staging bucket holds none of its data.
-    staging_objects_absent_confirmed = pv_absent_confirmed and staging is not None and staging().absent(prefix)
+    # An enrolled cell's `exports/` prefix is the executor's; cellctl's key cannot list it, so the executor's purge
+    # stamp stands for it (`exports_purged`).
+    staging_objects_absent_confirmed = (
+        pv_absent_confirmed and exports_purged and staging is not None and staging().absent(prefix))
     # The locked bucket holds no old cell's backups, so counting its versions says nothing for one.
     if staging_objects_absent_confirmed and backup_listing is not None and not row.has_stored_object_store_key:
         _log_locked_backup_versions(backup_listing, row.cell_id, prefix)
@@ -1060,6 +1291,7 @@ def _compute_render_digest(
     storage_class: str = STORAGE_CLASS,
     media_credential_version: int | None = None,
     import_registration_url: str = "",
+    env_prefix: str = CANONICAL_PREFIX,
 ) -> str:
     """D4: a SHA-256 over the non-secret render inputs -- the renderer
     version, chart-level cell settings, the set of cell_token_key versions
@@ -1091,6 +1323,10 @@ def _compute_render_digest(
         material["media_slot_url"] = slot_url
     if import_registration_url:
         material["import_registration_url"] = import_registration_url
+    if env_prefix != CANONICAL_PREFIX:
+        # A cell whose image reads EVERMATTER_ names restarts onto them once, through the digest re-apply and its
+        # window; a cell that keeps the old names keeps its digest.
+        material["setting_prefix"] = env_prefix
     if cluster_config.upload_public_key:
         # Every cell sees its digest move when the key is first configured, and a changed signing pair restarts it.
         material["proof_public_key"] = cluster_config.upload_public_key
@@ -1099,11 +1335,19 @@ def _compute_render_digest(
     upload_key = cluster_config.upload_public_key_for_cell(row.cell_id)
     if upload_key:
         material["upload_public_key"] = upload_key
+    session_max = cluster_config.upload_session_max_bytes_for_cell(row.cell_id)
+    if session_max:
+        # Enabling sessions or changing their cap restarts only that cell, like the upload key.
+        material["upload_session_max_bytes"] = session_max
     engines = cluster_config.media_engines_for_cell(row.cell_id)
     if engines:
         # Only a cell whose engine set changes sees its digest move: a canary restarts
         # one cell, and a default that names what a cell already runs restarts none.
         material["media_engines"] = engines
+    link_acquisition = cluster_config.link_acquisition_for_cell(row.cell_id)
+    if link_acquisition:
+        # A changed setting restarts only the cells whose rendered setting changes.
+        material["link_acquisition"] = link_acquisition
     erasure = cluster_config.source_erasure_policy_for_cell(row.cell_id)
     if erasure:
         # Enabling erasure restarts only that cell; every other cell keeps its digest.
@@ -1239,6 +1483,47 @@ def _run_prepare_jobs(
                 return
 
 
+async def _probe_upgrade_candidates(
+    cluster: ClusterGateway,
+    rows: list[CellRow],
+    upgrade_candidates: set[str],
+    cell_image: str | None,
+) -> set[str]:
+    """The candidates whose target image change admission answered, bounded to one outage wait per pass."""
+
+    rows_by_id = {row.cell_id: row for row in rows}
+    probed: set[str] = set()
+    for candidate in sorted(upgrade_candidates):
+        target = target_image(rows_by_id[candidate], cell_image)
+        if target is None:
+            continue
+        try:
+            # A cell stopped for an upgrade that admission cannot admit stays down at least until the target apply.
+            await asyncio.to_thread(cluster.probe_image_admission, namespace_name(candidate), target)
+        except ApiException as error:
+            if _is_refusal(error):
+                logger.error(
+                    "cellctl: the image admission probe of cell %s was refused: status=%s reason=%s",
+                    candidate, error.status, error.reason,
+                )
+                # The real first target apply records the refusal through the existing TARGET_REJECTED path.
+                probed.add(candidate)
+                continue
+            logger.error(
+                "cellctl: the image admission probe of cell %s failed: status=%s reason=%s",
+                candidate, error.status, error.reason,
+            )
+            break
+        except urllib3.exceptions.HTTPError as error:
+            logger.error(
+                "cellctl: the image admission probe of cell %s could not reach the apiserver: %s",
+                candidate, type(error).__name__,
+            )
+            break
+        probed.add(candidate)
+    return probed
+
+
 def _select_backup_candidates(
     rows: list[CellRow],
     observations: dict[str, ClusterObservation],
@@ -1340,14 +1625,6 @@ def _select_relocation_candidates(
         return set()
     room = config.relocation_concurrency - sum(1 for row in rows if in_flight(row))
     return {row.cell_id for row in due[: max(0, room)]}
-
-
-def _release(image: str | None, releases: dict[str, str]):
-    """automate-cloud-releases D3: the release an image maps to through the image
-    history, or None when it maps to none."""
-
-    digest = image_digest(image)
-    return parse_release(releases.get(digest)) if digest else None
 
 
 def _serving(row: CellRow) -> bool:
@@ -1640,6 +1917,7 @@ async def _sync_catalogue_builds(
                     or catalogue_build_name(target) in cancelled):
                 continue
             resources, placement = cluster_config.workload_for_cell(row.cell_id)
+            # No image_releases: the catalogue build Job carries no Evermatter setting name to choose a prefix for.
             spec = CellManifestSpec(
                 row.cell_id, target, replicas=1, read_only=row.desired_state == "read_only",
                 resources=resources, catalogue_build_resources=config.resources,
@@ -2019,6 +2297,96 @@ def _media_edge_settled(
     return False
 
 
+async def _refuse_unfittable_image_cells(
+    cluster: ClusterGateway,
+    cluster_config: ClusterConfig,
+    rows: list[CellRow],
+    observations: dict[str, ClusterObservation],
+) -> ClusterConfig:
+    """Refuse `images` where the cell's node cannot fit the decode budget's raise.
+
+    A cell's local volume pins it to its node, so a raised request that node cannot
+    fit would leave the restarted pod Pending — a down cell. The refusal renders the
+    cell without the engine, with a warning naming the reason; a cell with no pinned
+    node yet is left to the scheduler, whose check is the raised request itself.
+
+    The accounting does not flap: a pod already scheduled on the node gets its
+    current request added back, because re-rendering replaces exactly that request.
+    Cells pinned to one node are checked together in a stable order — cells already
+    rendering the engine first, then by cell id — each admitted raise subtracted
+    before the next, so the same cells win on every pass. When the read itself
+    fails, a cell already rendering `images` keeps it; only a new selection waits
+    for a successful read.
+    """
+    selected = [
+        row.cell_id for row in rows
+        if row.desired_state != "deleted"
+        and "images" in cluster_config.media_engines_for_cell(row.cell_id).split(",")
+    ]
+    if not selected:
+        return cluster_config
+    by_node: dict[str, list[str]] = {}
+    for cell_id in selected:
+        observation = observations.get(cell_id)
+        node = (observation.pv_node or observation.pod_node) if observation is not None else None
+        if node:
+            by_node.setdefault(node, []).append(cell_id)
+    if not by_node:
+        return cluster_config
+
+    def renders_images(cell_id: str) -> bool:
+        observation = observations.get(cell_id)
+        engines = (observation.statefulset_media_engines or "") if observation is not None else ""
+        return "images" in engines.split(",")
+
+    denials: dict[str, frozenset[str]] = {}
+    mib = 1024 * 1024
+
+    def hold_new_selections(node: str, reason: str) -> None:
+        """A node that cannot be assessed: rendering cells keep the engine, new selections wait."""
+        waiting = [cell_id for cell_id in by_node[node] if not renders_images(cell_id)]
+        for cell_id in waiting:
+            denials[cell_id] = frozenset({"images"})
+        logger.warning(
+            "cellctl: cannot read node %s memory (%s); cells already rendering the image-view engine keep it, "
+            "a new selection waits for a successful read",
+            node, reason,
+        )
+
+    try:
+        fleet = await asyncio.to_thread(cluster.node_memory)
+    except Exception as error:  # noqa: BLE001 - a failed read must not undo an admitted decision
+        for node in sorted(by_node):
+            hold_new_selections(node, _describe_error(error))
+    else:
+        for node in sorted(by_node):
+            reading = fleet.get(node)
+            if reading is None:
+                hold_new_selections(node, "the node is absent from the fleet read")
+                continue
+            allocatable, reserved, cell_requests = reading
+            free = allocatable - reserved
+            # Cells already rendering first, then by cell id: the same cells win every pass.
+            ordered = sorted(by_node[node], key=lambda cell: (not renders_images(cell), cell))
+            for cell_id in ordered:
+                base, _placement = cluster_config.base_workload_for_cell(cell_id)
+                raised = (memory_mib(base.memory_request) + IMAGE_VIEW_RAISE_MIB) * mib
+                current = cell_requests.get(cell_id, 0)
+                needed = max(0, raised - current)
+                if free >= needed:
+                    free -= needed
+                    continue
+                denials[cell_id] = frozenset({"images"})
+                logger.warning(
+                    "cellctl: cell %s cannot run the image-view engine: node %s has %d MiB free of %d MiB "
+                    "allocatable, under the %d MiB the cell's raised request still needs",
+                    cell_id, node, free // mib, allocatable // mib, needed // mib,
+                )
+    if not denials:
+        return cluster_config
+    return dataclass_replace(cluster_config, media_engine_denials=denials)
+
+
 async def reconcile_once(
     connection: asyncpg.Connection,
     cluster: ClusterGateway,
@@ -2047,6 +2415,7 @@ async def reconcile_once(
     # D6 amendment: a stopped reaper must show even while cellctl's own confinement is missing, so this
     # runs before the self-check below, which can end the pass. It never ends a pass itself.
     await _break_glass_alert(cluster, cluster_config, now, memory)
+    await _etcd_snapshot_alert(cluster, cluster_config, now, memory)
 
     # D4 self-check: without cellctl's own admission confinement in place,
     # its ClusterRole is close to cluster-admin. Do nothing this pass rather
@@ -2123,8 +2492,9 @@ async def reconcile_once(
     observations = _with_lost_nodes(observations, memory, now)
     await _backup_age_alert(cluster, cluster_config, rows, observations, now, memory)
     await _growth_alert(cluster, cluster_config, rows, observations, now, memory)
-    await _cell_health_alerts(cluster, cluster_config, rows, observations, now, memory)
+    readiness_answers = await _cell_health_alerts(cluster, cluster_config, rows, observations, now, memory)
     await _host_alerts(cluster, cluster_config, now, memory)
+    await _broker_alerts(cluster, cluster_config, now, memory)
     local_capacity = None
     if cluster_config.storage.local is not None and cluster_config.storage.local.reservations:
         try:
@@ -2147,11 +2517,24 @@ async def reconcile_once(
     any_restoring = any(
         _restore_blocks_upgrades(row, observations[row.cell_id], rollout, now, config) for row in non_deleted_rows
     )
+    # The image-view engine's budget raise is scheduler-visible; a cell whose pinned
+    # node cannot fit the raise gets the engine refused rather than a pod stuck Pending.
+    cluster_config = await _refuse_unfittable_image_cells(cluster, cluster_config, rows, observations)
+    # Every render names a cell's settings from its image's release (CellManifestSpec.env_name), and the names
+    # are part of the render digest, so the image history is read on every pass. It holds one row per release.
+    history_error: asyncpg.PostgresError | None = None
+    try:
+        memory.image_releases = await db.read_image_releases(connection)
+        memory.image_releases_read = True
+    except asyncpg.PostgresError as error:
+        history_error = error
+    image_releases = memory.image_releases
     render_digests = {
         row.cell_id: _compute_render_digest(
             row, cluster_config, secrets_config, _claim_class(cluster_config, observations[row.cell_id]),
             _media_credential_version(cluster_config, media_active, row),
             cluster_config.import_registration_for(observations[row.cell_id]),
+            setting_prefix(current_image(row, observations[row.cell_id]), image_releases),
         )
         for row in rows
     }
@@ -2255,31 +2638,37 @@ async def reconcile_once(
             qualification=qualification,
         )
         _run_prepare_jobs(cluster, non_deleted_rows, observations, due, cell_image, now, config, qualification)
+        upgrade_candidates = await _probe_upgrade_candidates(
+            cluster, non_deleted_rows, upgrade_candidates, cell_image,
+        )
         await _publish_canary_wait(
             connection, rollout, non_deleted_rows, observations, cell_image, refused, frozenset(packing_cells),
             qualification,
         )
-        render_digest_candidate = _select_render_digest_candidate(
-            non_deleted_rows, observations, render_digests, now, config, parked, statefulset_blocked, due=due
-        )
+        if memory.image_releases_read:
+            render_digest_candidate = _select_render_digest_candidate(
+                non_deleted_rows, observations, render_digests, now, config, parked, statefulset_blocked, due=due
+            )
     # automate-cloud-releases D3: map the images of every attempt to releases, only
     # when a one-way `cell` barrier makes the releases matter.
     releases: dict[str, str] | None = {}
     if needs_history(config.upgrade_barriers) and (any_upgrading or upgrade_candidates):
-        try:
-            releases = await db.read_image_releases(connection)
-        except asyncpg.PostgresError as error:
+        releases = image_releases
+        if history_error is not None:
             # Fail closed: no attempt starts, and a running attempt that misses holds instead of restoring.
             logger.error("cellctl: the image history could not be read; no upgrade starts this pass: %s",
-                         _describe_error(error))
+                         _describe_error(history_error))
             releases = None
             upgrade_candidates = set()
+    elif history_error is not None:
+        logger.warning("cellctl: the image history could not be read; renders keep the setting names of the "
+                       "last read: %s", _describe_error(history_error))
     if upgrade_candidates and releases is not None:
         for candidate in set(upgrade_candidates):
             candidate_row = next(row for row in non_deleted_rows if row.cell_id == candidate)
             candidate_observation = observations[candidate]
-            if crosses_backward(_release(current_image(candidate_row, candidate_observation), releases),
-                                _release(target_image(candidate_row, cell_image), releases),
+            if crosses_backward(image_release(current_image(candidate_row, candidate_observation), releases),
+                                image_release(target_image(candidate_row, cell_image), releases),
                                 config.upgrade_barriers):
                 logger.error("cellctl: the target of cell %s lies before a one-way barrier that its image is past; "
                              "the rollout pauses with %s", candidate, UPGRADE_BACKWARD_CROSSING)
@@ -2292,8 +2681,8 @@ async def reconcile_once(
                 break
     crossing = {
         row.cell_id: releases is None or crosses_forward(
-            _release(observations[row.cell_id].statefulset_previous_image or row.observed_image, releases),
-            _release(observations[row.cell_id].statefulset_upgrade_target or target_image(row, cell_image),
+            image_release(observations[row.cell_id].statefulset_previous_image or row.observed_image, releases),
+            image_release(observations[row.cell_id].statefulset_upgrade_target or target_image(row, cell_image),
                      releases),
             config.upgrade_barriers,
         )
@@ -2322,6 +2711,11 @@ async def reconcile_once(
     export_slots = ExportSlots(config.export_concurrency_per_node, [
         _export_node(row, observations[row.cell_id]) for row in rows if row.cell_id in packing_cells])
     managed_work: set[str] = set()
+    default_backup_retention = DefaultBackupRetention(cluster, qualified=cluster_config.require_qualified_images)
+    await _read_waiting_targets(cluster, observations)
+    store_migrations = await _store_migration_pins(cluster, cluster_config, observations, upgrade_candidates)
+    if not fleet_unobserved:
+        await _vault_store_census(cluster, non_deleted_rows, observations, now, memory, answers=readiness_answers)
     for row in rows:
         try:
             fast |= await _reconcile_row(
@@ -2352,6 +2746,8 @@ async def reconcile_once(
                 export_slots=export_slots,
                 fleet_observations=observations,
                 managed_work=managed_work,
+                default_backup_retention=default_backup_retention,
+                store_migration=store_migrations.get(row.cell_id),
             )
         except Exception as error:  # noqa: BLE001 - one bad row must not take the pass down
             if isinstance(error, _ROW_SESSION_ERRORS) or connection.is_closed():
@@ -2623,6 +3019,9 @@ RECALL_LAG_INTERVAL = timedelta(minutes=1)
 
 
 BREAK_GLASS_CHECK_INTERVAL = timedelta(minutes=1)
+# K3s snapshots every 30 minutes, and the bound is hours, so a read every few minutes finds a stop in time;
+# the list holds a record per bucket copy for the prune window, a few pages.
+ETCD_SNAPSHOT_CHECK_INTERVAL = timedelta(minutes=5)
 
 
 async def _break_glass_alert(
@@ -2653,6 +3052,50 @@ async def _break_glass_alert(
             logger.warning("cellctl: break-glass bindings are past their TTL, so the reaper is not ending them: %s",
                            ", ".join(overdue))
     await _deliver_alert(cluster, cluster_config, memory, alerts.BREAK_GLASS_OVERDUE_ALERT, bool(overdue), now)
+
+
+async def _etcd_snapshot_alert(
+    cluster: ClusterGateway, cluster_config: ClusterConfig, now: datetime, memory: LoopMemory
+) -> None:
+    """One platform alert while the newest usable etcd snapshot, or the newest copy in the snapshot bucket, is
+    older than `alerts.etcd_snapshot_warn_age_seconds`, or no usable record of either kind exists. K3s keeps
+    taking and uploading them on its own schedule, so nothing else says that it has stopped. Records that cannot
+    be listed leave the alert as it stands and show in the log on every read: unknown, never fresh. Nothing is
+    read where the alert is off, or with no receiver to tell. Like the break-glass check, it runs before the
+    self-check, since a pass the self-check ends must not hide it."""
+
+    thresholds = cluster_config.alert_thresholds
+    after = thresholds.etcd_snapshot_stale_after if thresholds is not None else None
+    if after is None or cluster_config.alert_delivery_secret is None:
+        return
+    if (memory.etcd_snapshots_checked_at is not None
+            and now - memory.etcd_snapshots_checked_at < ETCD_SNAPSHOT_CHECK_INTERVAL):
+        # Between reads, a delivery that failed retries on `_deliver_alert`'s own clock with the last decided
+        # state, not on the next read: a receiver that is back is told within a minute, not five.
+        if memory.etcd_snapshots_logged is not None:
+            await _deliver_alert(cluster, cluster_config, memory, alerts.ETCD_SNAPSHOT_ALERT,
+                                 memory.etcd_snapshots_logged, now)
+        return
+    memory.etcd_snapshots_checked_at = now
+    try:
+        newest = await asyncio.to_thread(cluster.newest_etcd_snapshots)
+    except Exception as error:  # noqa: BLE001 - an alert must not take the pass down
+        logger.error("cellctl: %s: the etcd snapshot records could not be listed, so their age is unknown: %s",
+                     alerts.ETCD_SNAPSHOT_ALERT, _describe_error(error))
+        newest = None
+    stale = alerts.etcd_snapshots_stale(newest, now, after=after)
+    if stale is None:
+        return
+    if stale != memory.etcd_snapshots_logged:
+        memory.etcd_snapshots_logged = stale
+        if stale:
+            logger.warning("cellctl: %s: newest usable node-local snapshot %s, newest usable bucket copy %s; "
+                           "the bound is %d seconds", alerts.ETCD_SNAPSHOT_ALERT,
+                           newest.node_local or "none", newest.bucket or "none", int(after.total_seconds()))
+        else:
+            logger.info("cellctl: %s: node-local snapshots and bucket copies are within %d seconds",
+                        alerts.ETCD_SNAPSHOT_ALERT, int(after.total_seconds()))
+    await _deliver_alert(cluster, cluster_config, memory, alerts.ETCD_SNAPSHOT_ALERT, stale, now)
 
 
 async def _host_alerts(
@@ -2709,6 +3152,34 @@ async def _host_alerts(
             await _deliver_alert(cluster, cluster_config, memory, alert, firing, now)
 
 
+# The artifact broker's pod, as the cells' network policies name it (manifests.py); its /metrics is on its own port, not the cells' Service port.
+_BROKER_SELECTOR = f"app.kubernetes.io/name={ARTIFACT_BROKER_POD_LABEL_VALUE}"
+
+
+async def _broker_alerts(
+    cluster: ClusterGateway, cluster_config: ClusterConfig, now: datetime, memory: LoopMemory
+) -> None:
+    """acquire-sources-from-links D11: one platform alert while the artifact broker's link-fetch pools or its
+    used-grant table are saturated. A broker that cannot be read sends nothing (alerts.acquire_saturation).
+    Nothing is read where no broker namespace is configured, or with no receiver to tell."""
+
+    namespace = cluster_config.artifact_broker_metrics_namespace
+    if not namespace or cluster_config.alert_delivery_secret is None:
+        return
+    if memory.broker_alerts_at is not None and now - memory.broker_alerts_at < HOST_ALERT_INTERVAL:
+        return
+    memory.broker_alerts_at = now
+    try:
+        scrapes = await asyncio.to_thread(cluster.scrape_pod_metrics, namespace, _BROKER_SELECTOR, ARTIFACT_BROKER_METRICS_PORT)
+    except Exception as error:  # noqa: BLE001 - an alert must not take the pass down
+        logger.error("cellctl: the artifact broker pod could not be listed, so no saturation alert is read: %s",
+                     _describe_error(error))
+        return
+    firing = await asyncio.to_thread(alerts.acquire_saturation, scrapes)
+    if firing is not None:
+        await _deliver_alert(cluster, cluster_config, memory, alerts.ACQUIRE_SATURATED_ALERT, firing, now)
+
+
 async def _backup_age_alert(
     cluster: ClusterGateway,
     cluster_config: ClusterConfig,
@@ -2738,18 +3209,18 @@ async def _cell_health_alerts(
     observations: dict[str, ClusterObservation],
     now: datetime,
     memory: LoopMemory,
-) -> None:
+) -> dict[str, bytes] | None:
     """Three platform alerts with the observability contract's thresholds: a
     serving cell that stayed unready for pending_operation_warn_seconds
     (cell-unavailable), one whose volume has less than
     pvc_reserved_free_bytes free (cell-disk-low), and one whose recall has
     served an unchanged, lagging catalogue for recall_lag_warn_seconds
     (cell-recall-lagging). The cells go to the log, by id, because the email
-    names none."""
+    names none. Returns the serving cells' readiness answers when the recall read ran this pass, else None."""
 
     thresholds = cluster_config.alert_thresholds
     if thresholds is None:
-        return
+        return None
     _note_cell_health(memory, rows, observations, now)
 
     unavailable = alerts.unavailable_cells(memory.unready_since, now, after=thresholds.unavailable_after)
@@ -2778,7 +3249,8 @@ async def _cell_health_alerts(
     if firing is not None:
         await _deliver_alert(cluster, cluster_config, memory, alerts.DISK_LOW_ALERT, firing, now)
 
-    await _readiness_alerts(cluster, cluster_config, rows, observations, now, memory, after=thresholds.recall_lag_after)
+    return await _readiness_alerts(cluster, cluster_config, rows, observations, now, memory,
+                                   after=thresholds.recall_lag_after)
 
 
 def _readiness_verdicts(
@@ -2815,7 +3287,7 @@ async def _readiness_alerts(
     memory: LoopMemory,
     *,
     after: timedelta,
-) -> None:
+) -> dict[str, bytes] | None:
     """cell-recall-lagging and cell-originals-damaged, from each serving
     cell's readiness answer, read from its health-only port at most once a
     RECALL_LAG_INTERVAL.
@@ -2826,10 +3298,12 @@ async def _readiness_alerts(
     stored originals. An answer that cannot be judged (none, a lag too young,
     or no fixity pass yet) keeps the cell's last definite verdict: it says
     nothing new, and a stalled cell's last verdict is the stall. A cell that
-    leaves service forgets its verdicts. Nothing is read with no receiver to tell."""
+    leaves service forgets its verdicts. Nothing is read with no receiver to tell. Returns this pass's answers,
+    or None when this pass read none."""
 
     if cluster_config.alert_delivery_secret is None:
-        return
+        return None
+    read: dict[str, bytes] | None = None
     if memory.recall_read_at is None or now - memory.recall_read_at >= RECALL_LAG_INTERVAL:
         memory.recall_read_at = now
         serving = {row.cell_id for row in rows if row.desired_state in alerts.SERVING_STATES}
@@ -2848,6 +3322,7 @@ async def _readiness_alerts(
             except Exception as error:  # noqa: BLE001 - every cell then reads as unjudged
                 logger.error("cellctl: %s: no cell readiness could be read: %s", alerts.RECALL_LAG_ALERT,
                              _describe_error(error))
+        read = answers
         verdicts, latest = _readiness_verdicts(
             memory.recall_verdicts, serving, addresses, answers,
             lambda body: cell_readiness.recall_lag_verdict(body, after=after), alerts.RECALL_LAG_ALERT)
@@ -2884,6 +3359,7 @@ async def _readiness_alerts(
     firing = alerts.any_flagged(rows, memory.originals_verdicts)
     if firing is not None:
         await _deliver_alert(cluster, cluster_config, memory, alerts.ORIGINALS_DAMAGED_ALERT, firing, now)
+    return read
 
 
 def _note_cell_health(
@@ -3161,6 +3637,176 @@ def _local_growth(
     return accepted
 
 
+def _waits_for_target(observation: ClusterObservation) -> bool:
+    """automate-cloud-releases D10: an upgrade whose applied target is not ready yet, with a pod to read."""
+    return (observation.statefulset_hold_kind == "upgrade" and observation.statefulset_target_applied_at is not None
+            and not observation.pod_ready and observation.target_pod_ip is not None)
+
+
+async def _read_waiting_targets(cluster: ClusterGateway, observations: dict[str, ClusterObservation]) -> None:
+    """Read every waiting target's not-ready answer in one concurrent batch and fold the rebuild evidence into
+    its observation. One batch per pass, never a read per row: a catalogue-identity release can leave a target
+    waiting on every node at once, and serial reads would add each one's timeout to the pass. A read that fails
+    leaves the evidence unread, which never extends a deadline."""
+
+    addresses = {cell_id: obs.target_pod_ip for cell_id, obs in observations.items() if _waits_for_target(obs)}
+    if not addresses:
+        return
+    try:
+        bodies = await asyncio.to_thread(cluster.read_target_readiness, addresses)
+    except Exception as error:  # noqa: BLE001 - outside the row loop, a raise would leave every cell unreconciled
+        logger.warning("cellctl: the waiting targets' readiness answers could not be read, so none extends a "
+                       "deadline this pass: %s", type(error).__name__)
+        return
+    for cell_id in addresses:
+        body = bodies.get(cell_id)
+        try:
+            evidence = None if body is None else cell_readiness.rebuild_evidence(body)
+        except Exception as error:  # noqa: BLE001 - one cell's untrusted answer must not stop the fleet's pass
+            logger.warning("cellctl: cell %s's readiness answer could not be judged, so it extends no deadline: %s",
+                           cell_id, type(error).__name__)
+            evidence = None
+        observations[cell_id] = dataclass_replace(observations[cell_id], target_rebuild_evidence=evidence)
+
+
+async def _store_migration_pins(
+    cluster: ClusterGateway,
+    cluster_config: ClusterConfig,
+    observations: dict[str, ClusterObservation],
+    candidates: set[str],
+) -> dict[str, str]:
+    """hosted-tenant-cell: the store migration action that each upgrade hold starting this pass pins, from the vault
+    mode its readiness reports now. Only the candidates that the values name are read, in one batch, so a fleet with
+    none named reads nothing. A cell that cannot be read pins nothing and upgrades in the mode it has."""
+
+    addresses = {cell_id: observations[cell_id].ready_pod_ip for cell_id in sorted(candidates)
+                 if cluster_config.store_migration_selects(cell_id) and observations[cell_id].ready_pod_ip}
+    if not addresses:
+        return {}
+    try:
+        answers = await asyncio.to_thread(cluster.read_cell_readiness, addresses)
+    except Exception as error:  # noqa: BLE001 - outside the row loop, a raise would leave every cell unreconciled
+        logger.error("cellctl: no vault mode could be read for the starting upgrades, so none pins a store "
+                     "migration: %s", _describe_error(error))
+        return {}
+    pins: dict[str, str] = {}
+    for cell_id in addresses:
+        mode = cell_readiness.vault_store_state(answers[cell_id])[0] if cell_id in answers else None
+        action = cluster_config.store_migration_action(cell_id, mode) if mode is not None else None
+        logger.info("cellctl: cell %s starts an upgrade in vault mode %s; store migration: %s", cell_id,
+                    mode or cell_readiness.VAULT_UNKNOWN, action or "none")
+        if action is not None:
+            pins[cell_id] = action
+    return pins
+
+
+# How often the serving cells' vault store blocks are read for the census. A mode changes only inside a hold.
+VAULT_STORE_READ_INTERVAL = timedelta(minutes=10)
+
+
+async def _vault_store_census(
+    cluster: ClusterGateway, rows: list[CellRow], observations: dict[str, ClusterObservation], now: datetime,
+    memory: LoopMemory, *, answers: dict[str, bytes] | None = None,
+) -> None:
+    """hosted-tenant-cell: read each serving cell's vault mode and cell-init's last outcome, log each cell whose
+    pair changed, and log the count of cells by mode and by outcome whenever it changes. A cell with no ready pod
+    or no answer counts as unread and keeps its last logged pair.
+
+    ``answers`` are the readiness answers that the recall read took this pass: the census counts them and sends no
+    request of its own. Without them, the census reads the fleet itself at most once a VAULT_STORE_READ_INTERVAL."""
+
+    if answers is None and (memory.vault_store_read_at is not None
+                            and now - memory.vault_store_read_at < VAULT_STORE_READ_INTERVAL):
+        return
+    memory.vault_store_read_at = now
+    serving = [row.cell_id for row in rows if _serving(row)]
+    addresses = {cell_id: ip for cell_id in serving if (ip := observations[cell_id].ready_pod_ip)}
+    if answers is None:
+        answers = {}
+        if addresses:
+            try:
+                answers = await asyncio.to_thread(cluster.read_cell_readiness, addresses)
+            except Exception as error:  # noqa: BLE001 - every cell then counts as unread
+                logger.error("cellctl: no vault store block could be read: %s", _describe_error(error))
+    read = {cell_id: cell_readiness.vault_store_state(answers[cell_id]) for cell_id in addresses if cell_id in answers}
+    for cell_id, state in sorted(read.items()):
+        before = memory.vault_store_states.get(cell_id)
+        if state != before:
+            logger.info("cellctl: cell %s vault mode %s, last store outcome %s (was %s)", cell_id, *state,
+                        "unread" if before is None else f"{before[0]}, {before[1]}")
+    memory.vault_store_states = {cell_id: memory.vault_store_states[cell_id] for cell_id in serving
+                                 if cell_id in memory.vault_store_states} | read
+    modes = Counter(state[0] for state in read.values())
+    outcomes = Counter(state[1] for state in read.values())
+    census = (", ".join(f"{count} {mode}" for mode, count in sorted(modes.items()))
+              + f", {len(serving) - len(read)} unread; last outcomes: "
+              + (", ".join(f"{code} {count}" for code, count in sorted(outcomes.items())) or "none"))
+    if census != memory.vault_store_logged:
+        memory.vault_store_logged = census
+        logger.info("cellctl: vault store census of %d serving cell(s): %s", len(serving), census)
+
+
+# The holds whose steps _log_upgrade_step records: a release upgrade and the restore that a missed attempt starts.
+_UPGRADE_HOLDS = frozenset({"upgrade", "restore"})
+
+
+def _short_image(image: str | None) -> str | None:
+    """An image's digest prefix, or a fixed marker for a reference without one, so the log never carries a name."""
+    if image is None:
+        return None
+    if "@sha256:" not in image:
+        return "no-digest"
+    return image.rsplit("@sha256:", 1)[1][:12]
+
+
+def _log_upgrade_step(cell_id: str, observation: ClusterObservation, decision: Decision, now: datetime,
+                      memory: LoopMemory) -> None:
+    """Log each step of a cell's upgrade or restore hold once, when it changes.
+
+    decide() is pure and an attempt spans many passes, so without these lines a missed
+    readiness deadline leaves only the pause: when the target was applied, how long the pod
+    stayed not ready and when the restore started are otherwise lost. Only image digests,
+    phases, counts and error codes are logged, never cell content."""
+
+    if decision.hold_kind not in _UPGRADE_HOLDS and observation.statefulset_hold_kind not in _UPGRADE_HOLDS:
+        memory.upgrade_steps.pop(cell_id, None)
+        return
+    error = decision.rollout_updates.get("error_code") or decision.row_updates.get("last_error_code")
+    restore = ("restic" if decision.run_restore_job_snapshot is not None
+               else "clone" if decision.run_clone_restore_job else None)
+    step = (decision.hold_kind, decision.upgrade_phase, decision.replicas, decision.image,
+            decision.target_applied_at is not None, observation.pod_ready, decision.run_backup_job, restore,
+            decision.create_snapshot or decision.create_clone, error, observation.target_rebuild_evidence,
+            (observation.target_pod_restarts or 0) > 0)
+    if memory.upgrade_steps.get(cell_id) == step:
+        return
+    memory.upgrade_steps[cell_id] = step
+    # Only the cluster's record counts as applied: this line is written before the pass's own apply, which can be
+    # refused. A pass that applies the target says so with applies_target.
+    applied = observation.statefulset_target_applied_at
+    applies_target = applied is None and decision.target_applied_at is not None
+    waited = None if applied is None else int((now - applied).total_seconds())
+    if decision.hold_kind is None:
+        # A decision without a hold can also be one that applies nothing (an identity conflict, a missing volume),
+        # so the line names what the cluster still shows rather than claiming the hold ended.
+        logger.info("cellctl: cell %s upgrade step: decision without a hold, cluster_hold=%s replicas=%d image=%s "
+                    "pod_ready=%s error=%s", cell_id, observation.statefulset_hold_kind, decision.replicas,
+                    _short_image(decision.image), observation.pod_ready, error)
+        # Kept, not dropped: while the exit apply is refused the next pass decides the same exit and logs nothing.
+        # The first pass with no upgrade or restore hold on either side drops it.
+        return
+    logger.info(
+        "cellctl: cell %s upgrade step: hold=%s phase=%s replicas=%d image=%s target=%s previous=%s "
+        "pod_ready=%s target_applied_at=%s applies_target=%s waited_seconds=%s rebuild=%s restarts=%s backup_job=%s "
+        "restore=%s restore_point=%s error=%s",
+        cell_id, decision.hold_kind, decision.upgrade_phase, decision.replicas, _short_image(decision.image),
+        _short_image(decision.upgrade_target), _short_image(decision.previous_image), observation.pod_ready,
+        applied.isoformat() if applied else None, applies_target, waited, observation.target_rebuild_evidence,
+        observation.target_pod_restarts, decision.run_backup_job, restore,
+        decision.create_snapshot or decision.create_clone or decision.pre_upgrade_snapshot is not None
+        or decision.pre_upgrade_volume_snapshot is not None, error)
+
+
 async def _reconcile_row(
     connection: asyncpg.Connection,
     cluster: ClusterGateway,
@@ -3190,6 +3836,8 @@ async def _reconcile_row(
     export_slots: ExportSlots | None = None,
     crossing: bool = False,
     canary: bool = False,
+    default_backup_retention: DefaultBackupRetention,
+    store_migration: str | None = None,
 ) -> bool:
     """Returns whether the row's observation changed (and was written)."""
 
@@ -3319,8 +3967,11 @@ async def _reconcile_row(
         node = _export_node(row, observation)
         slot_free = export_slots is None or export_slots.free(node)
         export_decision = decide_export(row, export_item, observation, export_job, now=now, config=config,
-                                        volume_unavailable=volume_unavailable, slot_free=slot_free)
-        if export_decision is not None and export_decision.export_transport == "create" and export_slots is not None:
+                                        volume_unavailable=volume_unavailable, slot_free=slot_free,
+                                        protected_exports=bool(cluster_config.export_executor_for(observation)))
+        # The start of packing takes the slot. A protected row creates no upload, so "create" does not mark it.
+        if (export_decision is not None and export_slots is not None
+                and export_decision.export_updates.get("observed_state") == "packing"):
             export_slots.take(node)
         if export_decision is None and export_item.observed_state is None and not slot_free:
             await _note_export_waiting(connection, row, export_item)
@@ -3330,7 +3981,8 @@ async def _reconcile_row(
         # runtime, so routine reconciliation decides the cell meanwhile.
         jobs = {step: cluster.observe_export_job(namespace_name(row.cell_id), export_item.export_id, step=step)
                 for step in (UPLOAD, PACK, VERIFY)}
-        transfer = transfer_step(row, export_item, jobs, now=now, config=config)
+        transfer = transfer_step(row, export_item, jobs, now=now, config=config,
+                                 protected_exports=bool(cluster_config.export_executor_for(observation)))
         if transfer is not None:
             transfer_run = await _apply_transfer(connection, cluster, row, export_item, transfer, secrets_config,
                                                  cluster_config)
@@ -3393,6 +4045,7 @@ async def _reconcile_row(
         observation = _augment_deletion_observation(
             observation, row, cluster, volume_provider, now, memory, storage=cluster_config.storage,
             backup_listing=backup_listing, staging=lambda: _staged_objects(cluster_config, secrets_config),
+            exports_purged=await db.protected_exports_purged(connection, row.cell_id),
         )
         revocation_pending, revocation = _media_revocation(cluster_config, row, media_active, memory, now)
         if revocation is not None and revocation != _media_store_of(row):
@@ -3439,7 +4092,9 @@ async def _reconcile_row(
         storage_room=storage_room,
         crossing=crossing,
         canary=canary,
+        store_migration=store_migration,
     )
+    _log_upgrade_step(row.cell_id, observation, decision, now, memory)
     prune_snapshot = decision.row_updates.get("last_backup_snapshot")
     prune_snapshot_changed = (prune_snapshot is not None and "last_backup_at" not in decision.row_updates
                               and prune_snapshot != row.last_backup_snapshot)
@@ -3471,7 +4126,8 @@ async def _reconcile_row(
             # This patch owns the hold keys; the next StatefulSet apply removes them first (_apply_cell_manifests).
             await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace_name(row.cell_id),
                                     upgrade_start_annotations(decision.hold_started_at.isoformat(),
-                                                              decision.previous_image, decision.upgrade_target))
+                                                              decision.previous_image, decision.upgrade_target,
+                                                              decision.store_migration))
             return await _write_observed(connection, row, decision.row_updates, now)
         return await _write_observed(connection, row, {}, now) or prune_snapshot_changed
     local = cluster_config.storage.local
@@ -3690,6 +4346,7 @@ async def _reconcile_row(
             storage_class,
             media_version,
             registration_url,
+            setting_prefix(decision.image, memory.image_releases),
         )
         # D6/D8: the backup-retry-after backoff must survive a hold ending,
         # so unless this decision explicitly changes it, the currently
@@ -3733,6 +4390,8 @@ async def _reconcile_row(
             cell_id=row.cell_id,
             image=decision.image,
             replicas=decision.replicas,
+            # D3 of rename-agent-surfaces-to-evermatter: the image's release chooses the setting names.
+            image_releases=memory.image_releases,
             read_only=decision.read_only,
             # Local claims keep backup growth; attachable claims follow desired storage.
             storage_gib=(max(row.size_gib, decision.grow_storage_gib or 0) if guarded else row.size_gib)
@@ -3753,11 +4412,14 @@ async def _reconcile_row(
             pre_upgrade_snapshot=decision.pre_upgrade_snapshot,
             pre_upgrade_volume_snapshot=decision.pre_upgrade_volume_snapshot,
             target_applied_at=decision.target_applied_at.isoformat() if decision.target_applied_at else None,
+            rebuild_seen_at=decision.rebuild_seen_at.isoformat() if decision.rebuild_seen_at else None,
             restored_snapshot=decision.restored_snapshot,
             backup_outcome=decision.backup_outcome,
             relocation_volume=decision.relocation_volume,
             upgrade_target=decision.upgrade_target,
             upgrade_phase=decision.upgrade_phase,
+            store_migration=decision.store_migration,
+            store_restore_point=decision.store_restore_point,
             rollout_annotations=_rollout_annotation_items(observation),
             grow_storage_gib=decision.grow_storage_gib,
             backup_family_request=decision.backup_family_request,
@@ -3771,6 +4433,7 @@ async def _reconcile_row(
             artifact_broker_url=cluster_config.artifact_broker_for_cell(row.cell_id),
             media_slot_url=cluster_config.media_slot_for_cell(row.cell_id),
             upload_public_key=cluster_config.upload_public_key_for_cell(row.cell_id),
+            upload_session_max_bytes=cluster_config.upload_session_max_bytes_for_cell(row.cell_id),
             proof_public_key=cluster_config.upload_public_key,
             proof_next_public_key=cluster_config.proof_next_public_key,
             # D9: exports and imports are presigned in the staging bucket, so a Job checks its URLs there.
@@ -3780,8 +4443,10 @@ async def _reconcile_row(
             grant_next_public_key=cluster_config.grant_next_public_key,
             enforce_pod_templates=cluster_config.enforce_pod_templates,
             import_registration_url=registration_url,
+            export_executor_url=cluster_config.export_executor_for(observation),
             protected_executor_namespace=cluster_config.protected_executor_namespace,
             media_engines=cluster_config.media_engines_for_cell(row.cell_id),
+            link_acquisition=cluster_config.link_acquisition_for_cell(row.cell_id),
             source_erasure_policy=cluster_config.source_erasure_policy_for_cell(row.cell_id),
             faces_hosted=cluster_config.faces_hosted_for_cell(row.cell_id),
             b2_key_id=key_id,
@@ -3829,6 +4494,8 @@ async def _reconcile_row(
                 previous_image=None,
                 pre_upgrade_snapshot=None,
                 target_applied_at=None,
+                store_migration=None,
+                store_restore_point=None,
             )
             reject_refused, reject_applied = _apply_cell_manifests(
                 cluster, row.cell_id, render_cell_manifests(reject_spec), hold_active=True, statefulset_exists=True,
@@ -3925,16 +4592,38 @@ async def _reconcile_row(
                 _run_cell_job(cluster, row.cell_id, render_clone_claim(
                     spec, snapshot_name=snapshot_name, clone_name=clone_name, clone_class=local.clone_class), job_refused)
             if decision.run_backup_job:
+                # One retention for the whole hold: this hold's Job keeps the retention it started with, because its
+                # template is immutable and a different read on a later pass would fail the re-apply as a refusal.
+                retention = observation.backup_job_retention or await default_backup_retention()
+                source = _backup_source(decision, spec, retention)
+                refusals = len(job_refused)
                 _run_cell_job(
                     cluster,
                     row.cell_id,
                     render_backup_job(
                         spec,
                         **backup_job_store(cluster_config, stored_key=bool(spec.b2_key_id)),
-                        **_backup_source(decision, spec),
+                        **source,
                     ),
                     job_refused,
                 )
+                if source["retention"] == RESTORE_POINT_RETENTION and len(job_refused) > refusals:
+                    # hosted-tenant-cell: an admission floor that predates restore points refuses the Job. The hold
+                    # drops its admission, which no later pass restores, and the ordinary backup runs instead.
+                    job_refused.pop()
+                    await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace_name(row.cell_id),
+                                            {STORE_MIGRATION_ANNOTATION: None})
+                    spec = dataclass_replace(spec, store_migration=None, store_restore_point=None)
+                    _run_cell_job(
+                        cluster,
+                        row.cell_id,
+                        render_backup_job(
+                            spec,
+                            **backup_job_store(cluster_config, stored_key=bool(spec.b2_key_id)),
+                            **_backup_source(decision, spec, retention),
+                        ),
+                        job_refused,
+                    )
             if decision.run_restore_job_snapshot:
                 _run_cell_job(
                     cluster,
@@ -4035,6 +4724,12 @@ def _staging_client(cluster_config: ClusterConfig, secrets_config: SecretsConfig
     return _staging_s3_client(cluster_config, secrets_config.staging_key_id, secrets_config.staging_application_key)
 
 
+def _row_storage(item: ExportRow, secrets_config: SecretsConfig, cluster_config: ClusterConfig) -> ExportStorage | None:
+    """The transport for a row's own object, or None for a protected row: the executor holds that object, and
+    cellctl never builds a client that could reach it."""
+    return None if item.protected else _export_storage(secrets_config, cluster_config)
+
+
 def _export_storage(secrets_config: SecretsConfig, cluster_config: ClusterConfig) -> ExportStorage:
     """The transport for every cell's exports, in the staging bucket under the cell's own prefix."""
 
@@ -4090,6 +4785,7 @@ async def _sync_restic_work(
         row, observation, location = inputs[namespace]
         resources, placement = config.workload_for_cell(row.cell_id)
         # This Job refers to the same existing Secrets as backup. It does not resolve or render them.
+        # No image_releases: the verification Job carries no Evermatter setting name to choose a prefix for.
         spec = CellManifestSpec(
             cell_id=row.cell_id, image=observation.statefulset_image, replicas=1,
             read_only=row.desired_state == "read_only", bearer_current="", backup_password="",
@@ -4107,15 +4803,15 @@ async def _sync_restic_work(
 
 
 async def _remove_export(
-    connection: asyncpg.Connection, cluster: ClusterGateway, row: CellRow, item: ExportRow, storage: ExportStorage,
-    updates: dict[str, object],
+    connection: asyncpg.Connection, cluster: ClusterGateway, row: CellRow, item: ExportRow,
+    storage: ExportStorage | None, updates: dict[str, object],
 ) -> None:
     """Deletes the export's Jobs, staging claim and verification Secret, every
     version of its object and its uploads, then records `updates` with the
     upload released. A failure keeps
     upload_id, so every later pass retries the abort. On a deleted cell the
     outcome is recorded anyway; the staging bucket's lifecycle removes a
-    leftover object."""
+    leftover object. A protected row has no `storage`: the executor removes its object."""
 
     namespace = namespace_name(row.cell_id)
     try:
@@ -4126,7 +4822,8 @@ async def _remove_export(
         cluster.delete_export_staging(namespace, item.export_id)
         if not cluster.delete_secret(namespace, verification_secret_name(item.export_id), cell_id=row.cell_id):
             return
-        await asyncio.to_thread(storage.remove, item)
+        if storage is not None:
+            await asyncio.to_thread(storage.remove, item)
     except Exception as error:  # noqa: BLE001 - object storage may be down; the row keeps the retry
         logger.error("cellctl: removing export %s of cell %s failed: %s", item.export_id, row.cell_id,
                      _describe_error(error))
@@ -4148,7 +4845,7 @@ async def _settle_exports(
         if step is None:
             continue
         action, updates = step
-        storage = _export_storage(secrets_config, cluster_config)
+        storage = _row_storage(item, secrets_config, cluster_config)
         if action == "link":
             url = await asyncio.to_thread(storage.link, item, expires_in=int(config.export_link_ttl.total_seconds()))
             await db.write_export(connection, item.export_id, {**updates, "download_url": url}, link_issued=True)
@@ -4167,7 +4864,7 @@ async def _export_transport(
     before the hold is written and the StatefulSet applied."""
 
     namespace = namespace_name(row.cell_id)
-    storage = _export_storage(secrets_config, cluster_config) if decision.export_transport else None
+    storage = _row_storage(item, secrets_config, cluster_config) if decision.export_transport else None
     if decision.export_transport == "create":
         decision.export_updates["upload_id"] = await asyncio.to_thread(storage.create, item)
     await db.write_export(connection, item.export_id, decision.export_updates)
@@ -4191,7 +4888,7 @@ async def _apply_transfer(
 
     namespace = namespace_name(row.cell_id)
     updates, transport = dict(transfer.export_updates), transfer.transport
-    storage = _export_storage(secrets_config, cluster_config) if transport else None
+    storage = _row_storage(item, secrets_config, cluster_config) if transport else None
     if transport == "complete":
         try:
             version = await asyncio.to_thread(storage.complete, item, json.loads(updates["packing_report"]))
@@ -4227,7 +4924,8 @@ async def _run_transfer_job(
     deadline = max(1, int((transfer_deadline(item, config) - now).total_seconds()))
     job_spec = dataclass_replace(spec, image=state["image"])
     part_urls: list[str] = []
-    if step == UPLOAD:
+    # A protected row's Jobs ask the executor for each part, so cellctl presigns nothing for them.
+    if step == UPLOAD and not item.protected:
         part_urls = await asyncio.to_thread(_export_storage(secrets_config, cluster_config).part_urls, item,
                                             size.parts, expires_in=deadline)
     elif step == VERIFY:
@@ -4269,13 +4967,42 @@ def _note_growth(memory: LoopMemory, row: CellRow, observation: ClusterObservati
                f" to {decision.grow_storage_gib} GiB" if decision.grow_storage_gib is not None else "")
 
 
-def _backup_source(decision, spec: CellManifestSpec) -> dict[str, object]:
+class DefaultBackupRetention:
+    """The retention of a backup that keeps its claim and prunes, for one pass. It renders `daily` until the
+    operator sets the record's backupRetentionFloor, then `hourly`. Only qualified mode reads the record: the
+    floor lives beside the qualified-image record, and admission applies it only there. The read happens when a
+    backup Job is first rendered, so a pass that renders none makes no read, and the answer holds for the pass.
+    The retention of a hold that already has its Job comes from that Job, never from this read."""
+
+    def __init__(self, cluster: ClusterGateway, *, qualified: bool) -> None:
+        self._cluster = cluster
+        self._qualified = qualified
+        self._retention: BackupRetention | None = None
+
+    async def __call__(self) -> BackupRetention:
+        if self._retention is None:
+            self._retention = await self._read()
+        return self._retention
+
+    async def _read(self) -> BackupRetention:
+        if not self._qualified:
+            return "daily"
+        try:
+            floor = await asyncio.to_thread(self._cluster.backup_retention_floor)
+        except Exception as error:  # noqa: BLE001 - `hourly` keeps every point `daily` keeps and passes admission either way.
+            logger.error("cellctl could not read the backup retention floor, so backups render hourly: %s",
+                         _describe_error(error))
+            return "hourly"
+        return "daily" if floor is None else "hourly"
+
+
+def _backup_source(decision, spec: CellManifestSpec, default_retention: BackupRetention) -> dict[str, object]:
     """D3: the hourly hold reads its clone and prunes only on its first run
     after 02:00 UTC. No pre-upgrade backup prunes: on a cell without
     snapshot support the prune would hold restic's exclusive lock inside
     the stop (automate-cloud-releases D6). A planned move's stopped backup
     never prunes either. Every other backup keeps its claim and the nightly
-    prune, as before local storage."""
+    prune, with `default_retention`."""
 
     if decision.hold_kind == SNAPSHOT_BACKUP:
         return {
@@ -4284,14 +5011,16 @@ def _backup_source(decision, spec: CellManifestSpec) -> dict[str, object]:
             "retention": "hourly" if decision.backup_prune else "none",
         }
     if decision.hold_kind == "upgrade":
+        # hosted-tenant-cell: an admitted hold's backup is its tagged restore point, and it does not prune either.
+        retention = RESTORE_POINT_RETENTION if spec.store_migration else "none"
         # Only a snapshot-backed attempt reads a clone. Old and reservation-backed
         # local attempts still run a stopped restic backup on the live claim.
         if spec.pre_upgrade_volume_snapshot is not None:
-            return {"claim_name": clone_claim_name(spec.pre_upgrade_volume_snapshot), "retention": "none"}
-        return {"retention": "none"}
+            return {"claim_name": clone_claim_name(spec.pre_upgrade_volume_snapshot), "retention": retention}
+        return {"retention": retention}
     if decision.hold_kind == MOVE:
         return {"retention": "none"}
-    return {"retention": "daily"}
+    return {"retention": default_retention}
 
 
 def _touch_heartbeat(path: str) -> None:

@@ -15,7 +15,7 @@ import dreamer_fixture as fx
 import pytest
 from test_governance_egress import SCOPE_ID, _external, write_rule
 
-from exomem import (
+from evermatter import (
     attention,
     commands,
     dreamer,
@@ -24,8 +24,8 @@ from exomem import (
     freshness,
     upkeep,
 )
-from exomem.governance import egress, membership, policy
-from exomem.governance.principal import request_scope
+from evermatter.governance import egress, membership, policy
+from evermatter.governance.principal import request_scope
 
 
 @pytest.fixture(autouse=True)
@@ -192,10 +192,10 @@ def test_a_worker_held_by_its_gate_says_why_even_to_a_process_without_it(
     could tell a starved worker from one that never started."""
     import time
 
-    from exomem import dreamer_policy
+    from evermatter import dreamer_policy
 
     vault = fx.build(tmp_path)
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     # Nothing in this process has been idle for an hour: the foreground gate holds.
     monkeypatch.setattr(dreamer_policy, "IDLE_SECONDS", 3600.0)
     dreamer.start(vault)

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
 
-    from exomem.derived_receipts import (
+    from evermatter.derived_receipts import (
         DerivedAdvisoryCandidate,
         DerivedAdvisoryPublication,
         DerivedAdvisoryResult,
@@ -37,7 +37,7 @@ def _identity(rows) -> tuple[tuple[str, int, str], ...]:
 
 
 def _protocol():
-    return importlib.import_module("exomem.derived_receipts")
+    return importlib.import_module("evermatter.derived_receipts")
 
 
 class DerivedReceiptProtocolFake:
@@ -163,7 +163,7 @@ class DerivedReceiptProtocolFake:
                 f"{batch_id}:write_advisory:1:{advisory_target_rel_path}:"
                 f"{advisory_target_fingerprint}".encode()
             ).hexdigest()[:32]
-            from exomem import context_refs
+            from evermatter import context_refs
 
             result_ref = f"{context_refs.SCHEME}://{context_refs.WRITE_ADVISORY_RESULT}{digest}"
         elif (

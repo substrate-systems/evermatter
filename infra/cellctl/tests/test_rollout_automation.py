@@ -562,6 +562,10 @@ async def test_a_held_tenant_resumes_toward_its_canaried_target_after_a_person_c
     fleet = await Fleet.start(cell_db, TENANT, config=ReconcileConfig(upgrade_barriers=ONE_WAY_CELL))
     try:
         await _history_table(fleet.admin, {IMAGE_A: "v1.4.0", IMAGE_B: "v1.6.0", IMAGE_C: "v1.7.0"})
+        # IMAGE_A now maps past settings release S1, so each cell re-applies once onto EVERMATTER_ names.
+        for minutes in (20, 10):
+            await fleet.run(NOON - timedelta(minutes=minutes))
+            _observe(fleet.cluster, OWNER, TENANT)
         await _set_cell_image(cell_db, IMAGE_B)
         now = await fleet.finish(OWNER, await fleet.to_target_applied(OWNER, NOON))
         now = await fleet.to_target_applied(TENANT, now)
@@ -619,6 +623,77 @@ async def test_an_attempt_past_every_barrier_restores_as_before(cell_db: CellDat
         await fleet.run(now + ReconcileConfig().upgrade_ready_deadline + timedelta(minutes=1))
 
         assert _annotations(fleet.cluster, OWNER)["exomem.io/hold"] == "restore"
+    finally:
+        await fleet.close()
+
+
+def _setting_prefixes(cluster: FakeClusterGateway, cell_id: str) -> set[str]:
+    pod = _statefulset(cluster, cell_id)["spec"]["template"]["spec"]
+    names = {entry["name"] for container in pod["initContainers"] + pod["containers"] for entry in container["env"]}
+    return {name.split("_", 1)[0] + "_" for name in names if name.startswith(("EXOMEM_", "EVERMATTER_"))}
+
+
+async def test_an_upgrade_to_a_release_that_reads_evermatter_names_switches_the_cells_names(
+    cell_db: CellDatabase,
+) -> None:
+    # Catches a render that ignores the image history, so no cell ever gets the new names, or a fleet-wide switch.
+    fleet = await Fleet.start(cell_db, TENANT)
+    try:
+        await _history_table(fleet.admin, {IMAGE_A: "v0.205.0", IMAGE_B: "v0.206.0"})
+        await _set_cell_image(cell_db, IMAGE_B)
+
+        await fleet.to_target_applied(OWNER, NOON)
+
+        assert _image(fleet.cluster, OWNER) == IMAGE_B
+        assert _setting_prefixes(fleet.cluster, OWNER) == {"EVERMATTER_"}
+        assert _setting_prefixes(fleet.cluster, TENANT) == {"EXOMEM_"}
+    finally:
+        await fleet.close()
+
+
+async def test_a_converged_cell_whose_image_reads_evermatter_names_switches_through_a_digest_reapply(
+    cell_db: CellDatabase,
+) -> None:
+    # Catches a pod template that changes with no render digest change: windows and backups would not see it.
+    fleet = await Fleet.start(cell_db, TENANT)
+    try:
+        before = {cell: _annotations(fleet.cluster, cell)["exomem.io/render-digest"] for cell in (OWNER, TENANT)}
+        await _history_table(fleet.admin, {IMAGE_A: "v0.206.0"})
+        await _set_cell_image(cell_db, IMAGE_A)
+
+        for seconds in (0, 5, 10):
+            await fleet.run(NOON + timedelta(seconds=seconds))
+            _observe(fleet.cluster, OWNER, TENANT)
+
+        switched = [cell for cell in (OWNER, TENANT)
+                    if _annotations(fleet.cluster, cell)["exomem.io/render-digest"] != before[cell]]
+        assert switched
+        assert all(_setting_prefixes(fleet.cluster, cell) == {"EVERMATTER_"} for cell in switched)
+        assert _image(fleet.cluster, OWNER) == _image(fleet.cluster, TENANT) == IMAGE_A
+    finally:
+        await fleet.close()
+
+
+async def test_a_new_process_whose_history_read_fails_keeps_a_switched_cells_names(cell_db: CellDatabase) -> None:
+    # Catches a fresh cellctl that renders from an empty history and restarts a switched cell twice.
+    fleet = await Fleet.start(cell_db)
+    try:
+        await _history_table(fleet.admin, {IMAGE_A: "v0.206.0"})
+        await _set_cell_image(cell_db, IMAGE_A)
+        for seconds in (0, 5):
+            await fleet.run(NOON + timedelta(seconds=seconds))
+            _observe(fleet.cluster, OWNER)
+        assert _setting_prefixes(fleet.cluster, OWNER) == {"EVERMATTER_"}
+        switched = _annotations(fleet.cluster, OWNER)["exomem.io/render-digest"]
+
+        await fleet.admin.execute("ALTER TABLE exomem_cloud_image_history RENAME TO image_history_away")
+        fleet.memory = LoopMemory()  # a new cellctl process
+        for seconds in (10, 15, 20):
+            await fleet.run(NOON + timedelta(seconds=seconds))
+            _observe(fleet.cluster, OWNER)
+
+        assert _setting_prefixes(fleet.cluster, OWNER) == {"EVERMATTER_"}
+        assert _annotations(fleet.cluster, OWNER)["exomem.io/render-digest"] == switched
     finally:
         await fleet.close()
 

@@ -22,14 +22,14 @@ from pathlib import Path
 
 import pytest
 
-from exomem import deferred_index
-from exomem import doctor as doctor_module
-from exomem import graph_sync
-from exomem.kbdir import kb_dirname
+from evermatter import deferred_index
+from evermatter import doctor as doctor_module
+from evermatter import graph_sync
+from evermatter.kbdir import kb_dirname
 
 
 def _seed_lexical_pages(vault: Path, count: int) -> None:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     sidecar = lexstore.lexical_path(vault)
     sidecar.parent.mkdir(parents=True, exist_ok=True)
@@ -504,9 +504,9 @@ def test_mixed_graph_and_lexical_orphans_report_both_families(vault: Path) -> No
 def test_write_path_flags_all_enabled_passes(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EVENT_INDEXES", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EVENT_INDEXES", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", raising=False)
 
     check = doctor_module._check_write_path_env_flags(vault)
 
@@ -519,46 +519,46 @@ def test_write_path_flags_all_enabled_passes(
 def test_corpus_cache_disabled_alone_warns(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EVENT_INDEXES", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EVENT_INDEXES", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", raising=False)
 
     check = doctor_module._check_write_path_env_flags(vault)
 
     assert check.status == "warn"
-    assert "EXOMEM_DISABLE_CORPUS_CACHE" in check.message
+    assert "EVERMATTER_DISABLE_CORPUS_CACHE" in check.message
 
 
 def test_graph_scheduling_disabled_alone_warns(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EVENT_INDEXES", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EVENT_INDEXES", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
 
     check = doctor_module._check_write_path_env_flags(vault)
 
     assert check.status == "warn"
-    assert "EXOMEM_DISABLE_GRAPH_SCHEDULING" in check.message
+    assert "EVERMATTER_DISABLE_GRAPH_SCHEDULING" in check.message
 
 
 def test_event_indexes_disabled_with_nonempty_queue_surfaces(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EVENT_INDEXES", "1")
     deferred_index.add_full(vault, ["Knowledge Base/deferred/x.md"])
 
     check = doctor_module._check_write_path_env_flags(vault)
 
     assert check.status in {"warn", "fail"}
-    assert "EXOMEM_DISABLE_EVENT_INDEXES" in check.message
+    assert "EVERMATTER_DISABLE_EVENT_INDEXES" in check.message
     assert check.details["full_upserts"] == 1
 
 
 def test_event_indexes_disabled_with_deep_queue_fails(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EVENT_INDEXES", "1")
     deferred_index.add_full(
         vault, [f"Knowledge Base/deferred/{i}.md" for i in range(400)]
     )
@@ -571,9 +571,9 @@ def test_event_indexes_disabled_with_deep_queue_fails(
 def test_write_path_flags_without_vault_reports_env_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EVENT_INDEXES", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EVENT_INDEXES", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", raising=False)
 
     check = doctor_module._check_write_path_env_flags(None)
 
@@ -586,8 +586,8 @@ def test_write_path_flags_without_vault_reports_env_only(
 def test_new_checks_are_wired_into_the_ordered_report(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EVENT_INDEXES", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EVENT_INDEXES", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", raising=False)
 
     report = doctor_module.doctor(vault=str(vault))
 

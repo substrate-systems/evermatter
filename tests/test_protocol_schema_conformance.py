@@ -52,7 +52,7 @@ def emitted(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     with (
         mock.patch.dict(
             os.environ,
-            {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EXOMEM_DISABLE_EMBEDDINGS": "1"},
+            {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EVERMATTER_DISABLE_EMBEDDINGS": "1"},
         ),
         mock.patch("lme.runner.start_manifest", side_effect=pinned_start_manifest),
     ):

@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import curation
-from exomem import episode_model as model
+from evermatter import curation
+from evermatter import episode_model as model
 
 
 def _prepared(vault: Path):
@@ -99,7 +99,7 @@ def test_real_commit_reconciles_without_writes_or_reexecution(vault: Path, monke
         pytest.fail("reconciliation must not execute a writer")
 
     monkeypatch.setattr(curation, "_dispatch_step", must_not_execute)
-    from exomem.episode_reconciliation import reconcile_curation_leaf
+    from evermatter.episode_reconciliation import reconcile_curation_leaf
 
     reconciled = reconcile_curation_leaf(vault, state, candidate, leaf)
 
@@ -129,7 +129,7 @@ def test_missing_receipt_stays_uncertain_until_existing_owner_recovers(
     with pytest.raises(curation.CurationFault, match=barrier):
         _apply(vault, proposed)
     before = _files(vault)
-    from exomem.episode_reconciliation import reconcile_curation_leaf
+    from evermatter.episode_reconciliation import reconcile_curation_leaf
 
     with pytest.raises(model.EpisodeError, match="EPISODE_OUTCOME_UNCERTAIN"):
         reconcile_curation_leaf(vault, state, candidate, leaf)
@@ -154,7 +154,7 @@ def test_failed_receipt_is_not_proof_of_noncommit(vault: Path, monkeypatch):
     with pytest.raises(curation.CurationError, match="CURATION_RETRYABLE_FAILURE"):
         _apply(vault, proposed)
     assert store.reconstruct(proposed["run_id"])["receipts"][0]["outcome"] == "failed"
-    from exomem.episode_reconciliation import reconcile_curation_leaf
+    from evermatter.episode_reconciliation import reconcile_curation_leaf
 
     with pytest.raises(model.EpisodeError, match="EPISODE_OUTCOME_UNCERTAIN"):
         reconcile_curation_leaf(vault, state, candidate, leaf)
@@ -181,7 +181,7 @@ def test_older_retryable_receipt_cannot_release_a_newer_uncertain_attempt(vault:
         curation.resume(vault, run_id=proposed["run_id"], plan_id=proposed["plan_id"])
     receipts = store.reconstruct(proposed["run_id"])["receipts"]
     assert len(receipts) == 1 and receipts[0]["retryable"] is True
-    from exomem.episode_reconciliation import reconcile_curation_leaf
+    from evermatter.episode_reconciliation import reconcile_curation_leaf
 
     with pytest.raises(model.EpisodeError, match="EPISODE_OUTCOME_UNCERTAIN"):
         reconcile_curation_leaf(vault, state, candidate, leaf)
@@ -209,7 +209,7 @@ def test_missing_or_corrupt_authoritative_evidence_cannot_confirm_commit(
     else:
         paths[artifact].write_text('{"version":false}', encoding="utf-8")
     before = _files(vault)
-    from exomem.episode_reconciliation import reconcile_curation_leaf
+    from evermatter.episode_reconciliation import reconcile_curation_leaf
 
     with pytest.raises(model.EpisodeError, match="EPISODE_OUTCOME_UNCERTAIN"):
         reconcile_curation_leaf(vault, state, candidate, leaf)
@@ -221,7 +221,7 @@ def test_changed_postimage_never_becomes_a_safe_retry(vault: Path):
     result = _apply(vault, proposed)
     destination = vault / result["step"]["path"]
     destination.write_text(destination.read_text() + "\nLater independent change.\n")
-    from exomem.episode_reconciliation import reconcile_curation_leaf
+    from evermatter.episode_reconciliation import reconcile_curation_leaf
 
     # The commit is history: the later edit is a current-coverage finding, not a reason to retry.
     reconciled = reconcile_curation_leaf(vault, state, candidate, leaf)
@@ -244,7 +244,7 @@ def test_receipt_cannot_be_rebound_to_another_leaf(vault: Path, field: str, valu
     state, candidate, leaf, proposed, _store = _prepared(vault)
     _apply(vault, proposed)
     state["candidates"][0]["leaves"][0]["binding"][field] = value
-    from exomem.episode_reconciliation import reconcile_curation_leaf
+    from evermatter.episode_reconciliation import reconcile_curation_leaf
 
     with pytest.raises(model.EpisodeError, match="EPISODE_"):
         reconcile_curation_leaf(vault, state, candidate, leaf)
@@ -258,7 +258,7 @@ def test_witness_through_symlink_is_not_accepted(vault: Path, tmp_path: Path):
     external.write_bytes(witness.read_bytes())
     witness.unlink()
     witness.symlink_to(external)
-    from exomem.episode_reconciliation import reconcile_curation_leaf
+    from evermatter.episode_reconciliation import reconcile_curation_leaf
 
     with pytest.raises(model.EpisodeError, match="EPISODE_OUTCOME_UNCERTAIN"):
         reconcile_curation_leaf(vault, state, candidate, leaf)
@@ -269,7 +269,7 @@ def test_projection_state_does_not_substitute_for_a_receipt(vault: Path):
     store.write_state(
         proposed["run_id"], {"phase": "completed", "committed_steps": ["save-observation"]}
     )
-    from exomem.episode_reconciliation import reconcile_curation_leaf
+    from evermatter.episode_reconciliation import reconcile_curation_leaf
 
     with pytest.raises(model.EpisodeError, match="EPISODE_OUTCOME_UNCERTAIN"):
         reconcile_curation_leaf(vault, state, candidate, leaf)
@@ -282,7 +282,7 @@ def test_receipt_result_must_match_atomic_witness(vault: Path):
     receipt = json.loads(path.read_text())
     receipt["result_digest"] = "0" * 64
     path.write_text(json.dumps(receipt))
-    from exomem.episode_reconciliation import reconcile_curation_leaf
+    from evermatter.episode_reconciliation import reconcile_curation_leaf
 
     with pytest.raises(model.EpisodeError, match="EPISODE_OUTCOME_UNCERTAIN"):
         reconcile_curation_leaf(vault, state, candidate, leaf)
@@ -291,8 +291,8 @@ def test_receipt_result_must_match_atomic_witness(vault: Path):
 def test_evidence_read_waits_for_existing_vault_consistency_boundary(vault: Path, monkeypatch):
     state, candidate, leaf, proposed, _store = _prepared(vault)
     _apply(vault, proposed)
-    from exomem.episode_reconciliation import reconcile_curation_leaf
-    from exomem.writer_lease import active_manager
+    from evermatter.episode_reconciliation import reconcile_curation_leaf
+    from evermatter.writer_lease import active_manager
 
     started, evidence_read = threading.Event(), threading.Event()
     original_load = curation.CurationStore.load_plan

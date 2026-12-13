@@ -9,17 +9,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     attention as attention_module,
 )
-from exomem import (
+from evermatter import (
     audit as audit_module,
 )
-from exomem import (
+from evermatter import (
     commands,
     semantic_writes,
 )
-from exomem import (
+from evermatter import (
     server as server_module,
 )
 

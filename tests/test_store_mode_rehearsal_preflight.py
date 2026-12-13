@@ -136,17 +136,17 @@ def test_a_port_that_already_listens_is_refused(layout, live):
 
 
 def test_inherited_exomem_settings_never_reach_a_child(layout, settings, monkeypatch):
-    for name in ("EXOMEM_STATE_ROOT", "EXOMEM_VAULT_PATH", "EXOMEM_LOG_DIR", "XDG_STATE_HOME"):
+    for name in ("EVERMATTER_STATE_ROOT", "EVERMATTER_VAULT_PATH", "EVERMATTER_LOG_DIR", "XDG_STATE_HOME"):
         monkeypatch.setenv(name, "/the/live/installation")
-    monkeypatch.setenv("EXOMEM_SOMETHING_NEW", "inherited")
+    monkeypatch.setenv("EVERMATTER_SOMETHING_NEW", "inherited")
     env = rehearsal.child_env(layout, settings)
-    assert "EXOMEM_SOMETHING_NEW" not in env
+    assert "EVERMATTER_SOMETHING_NEW" not in env
     scratch = layout.scratch.resolve()
     for name in (
-        "EXOMEM_STATE_ROOT",
-        "EXOMEM_LOG_DIR",
-        "EXOMEM_CONFIG_PATH",
-        "EXOMEM_WRITER_LEASE_STATE_DIR",
+        "EVERMATTER_STATE_ROOT",
+        "EVERMATTER_LOG_DIR",
+        "EVERMATTER_CONFIG_PATH",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR",
         "HOME",
         "TMPDIR",
         "XDG_STATE_HOME",
@@ -155,8 +155,8 @@ def test_inherited_exomem_settings_never_reach_a_child(layout, settings, monkeyp
         "XDG_DATA_HOME",
     ):
         assert Path(env[name]).resolve().is_relative_to(scratch), name
-    assert env["EXOMEM_VAULT_PATH"] == str(layout.vault)
-    assert env["EXOMEM_WRITER_LEASE_URL"] == settings.coordinator_url
+    assert env["EVERMATTER_VAULT_PATH"] == str(layout.vault)
+    assert env["EVERMATTER_WRITER_LEASE_URL"] == settings.coordinator_url
 
 
 def test_a_child_neither_asks_pypi_for_a_release_nor_writes_bytecode(layout, settings):
@@ -183,11 +183,11 @@ def test_an_interpreter_that_sets_a_setting_after_the_run_passed_is_refused(
     """
     launcher = tmp_path / "python-with-a-hidden-setting"
     launcher.write_text(
-        f'#!/bin/sh\nEXOMEM_STATE_ROOT="{live}/state" exec "{sys.executable}" "$@"\n',
+        f'#!/bin/sh\nEVERMATTER_STATE_ROOT="{live}/state" exec "{sys.executable}" "$@"\n',
         encoding="utf-8",
     )
     launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
-    with pytest.raises(rehearsal.Refusal, match="EXOMEM_STATE_ROOT"):
+    with pytest.raises(rehearsal.Refusal, match="EVERMATTER_STATE_ROOT"):
         rehearsal.preflight(layout, [live], settings, python=str(launcher))
 
 
@@ -247,3 +247,43 @@ def test_a_stderr_line_ahead_of_a_refusal_does_not_hide_its_code(layout, setting
 
     assert answer["code"] == "VAULT_STORE_RELEASE_NOTHING_HELD"
     assert answer["_exit"] == 1
+
+
+# --- Comparing answers ------------------------------------------------------------------------
+
+
+def test_a_canary_difference_counts_every_field_and_leads_with_the_notice():
+    """Defect: one inserted hit shifted every later hit, and the six-field cap hid the notice that said why."""
+    hit = {"id": "a", "path": "a.md", "ref": "r", "title": "A", "type": "note", "updated": "1"}
+    other = {"id": None, "path": "b.json", "ref": None, "title": "B", "type": "dataset", "updated": "2"}
+    first = {"hits": [hit, hit, hit], "notice": "results may be incomplete"}
+    second = {"hits": [hit, other, hit]}
+    row = {"case": "c", "outcome": "ok", "ms": 1}
+    [found] = rehearsal.compare_canary([{**row, "answer": first}], [{**row, "answer": second}])
+    assert found["differing_fields"] == len(found["fields"]) == 7
+    assert found["fields"][0]["field"] == "notice"
+
+
+def test_a_phase_whose_search_lane_stays_warming_is_reported_as_still_warming(vault, monkeypatch):
+    """Defect: the warm-up sent a flag the served search refuses, so every phase read as warm at once."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastmcp import Client
+
+    from evermatter import commands, server
+
+    def warming(*args, **kwargs):
+        return {"hits": [], "warming": {"components": ["dataset_values"]}}
+
+    monkeypatch.setattr(commands, "op_find", warming)
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: False)  # a checkout's .env must not reroute the vault
+    case = SimpleNamespace(id="c", tool="search_memory",
+                           arguments={"query": "anything", "options": {"mode": "keyword"}})
+
+    async def warm_up():
+        async with Client(server.build_server(require_auth=False)) as client:
+            return await rehearsal.await_lanes_warm(client, [case], bound=0.0)
+
+    found = asyncio.run(warm_up())
+    assert found["still_warming"] == [{"case": "c", "lanes": ["dataset_values"]}]

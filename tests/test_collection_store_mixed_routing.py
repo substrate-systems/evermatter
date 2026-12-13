@@ -9,7 +9,7 @@ from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 from test_incident_records_routing import _routed_state
 
-from exomem import (
+from evermatter import (
     collection_claims,
     due_state,
     plan_progress,
@@ -19,19 +19,19 @@ from exomem import (
     records_disposition,
     working_set_state,
 )
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import authority
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.plan_memory import plan_memory
-from exomem.record_memory import record_memory
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import authority
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.plan_memory import plan_memory
+from evermatter.record_memory import record_memory
 
 
 @pytest.fixture
 def mixed(store, monkeypatch):
-    monkeypatch.setattr("exomem.records._capture_sweep_carrier", lambda *a, **kw: None)
-    monkeypatch.setattr("exomem.records._due_state_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
     for profile, cid in (("records", KEY), ("planning", OTHER)):
         path = manifest_path(profile).replace("Work", "Legacy")
         records.create_collection(store.root, path, manifest_text(profile).replace(CID, cid),
@@ -135,13 +135,13 @@ def test_foreign_hint_identity_cannot_override_the_canonical_collection(mixed):
 @pytest.mark.parametrize("unreadable", [False, True])
 def test_unknown_store_ownership_withholds_the_whole_inventory_but_not_notes(mixed, monkeypatch, tmp_path, unreadable):
     """Unknown collection ownership cannot release a partial inventory or ordinary Records files."""
-    from exomem.get_page import get_page
+    from evermatter.get_page import get_page
 
     broken = tmp_path / "broken.sqlite"
     broken.write_bytes(b"not a database")
     if unreadable:
         broken.chmod(0)
-    monkeypatch.setattr("exomem.collection_store.connection.store_path", lambda root: broken)
+    monkeypatch.setattr("evermatter.collection_store.connection.store_path", lambda root: broken)
     with pytest.raises(OpError, match="^COLLECTION_STORE_UNAVAILABLE:"):
         record_governance.inventory_collections(mixed.root)
     note = mixed.root / "Knowledge Base/Notes/Independent.md"
@@ -151,7 +151,7 @@ def test_unknown_store_ownership_withholds_the_whole_inventory_but_not_notes(mix
 
 
 def test_canonical_inventory_ignores_a_hints_foreign_identity_and_profile(service):
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     root = service.root
     marker = json.loads(authority.read_marker(root))
@@ -169,7 +169,7 @@ def test_canonical_inventory_ignores_a_hints_foreign_identity_and_profile(servic
 
 
 def test_canonical_profile_controls_sweeps_despite_edited_hint_and_view(service):
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     root = service.root
     marker = json.loads(authority.read_marker(root))
@@ -268,7 +268,7 @@ def test_mixed_hidden_file_item_never_surfaces_as_a_recurrence(service):
     title = "Widget panel froze on load"
     record_memory(mixed.root, "append", collection=path,
                   item={"title": title}, item_key=OTHER, why="capture")
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     def refresh():
         claims = due_state._recompute_claims(mixed.root)
@@ -314,7 +314,7 @@ def test_mixed_file_routing_keeps_owner_natural_key_evidence(service):
         target = next(target for target in targets if target.collection == path)
         assert collection_claims.normalize_text(title) in target.natural_key_values
 
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     runtime._SERVERS[mixed.root].call(bound)
 
@@ -322,11 +322,11 @@ def test_mixed_file_routing_keeps_owner_natural_key_evidence(service):
 @pytest.mark.parametrize("identity", ["unissued-owner", "remote-tenant"])
 def test_unknown_store_inventory_is_unavailable_to_unissued_or_remote_principals(mixed, monkeypatch, tmp_path, identity):
     """An owner label or RAW tenant exemption that exposes otherwise withheld C inventory metadata."""
-    from exomem.governance.principal import RequestPrincipal, resolve_rest_principal
+    from evermatter.governance.principal import RequestPrincipal, resolve_rest_principal
 
     broken = tmp_path / "unavailable.sqlite"
     broken.write_bytes(b"not a database")
-    monkeypatch.setattr("exomem.collection_store.connection.store_path", lambda root: broken)
+    monkeypatch.setattr("evermatter.collection_store.connection.store_path", lambda root: broken)
     who = (RequestPrincipal("owner", surface="mcp") if identity == "unissued-owner"
            else resolve_rest_principal("tenant:unrelated"))
     with request_scope(who), pytest.raises(OpError) as refused:

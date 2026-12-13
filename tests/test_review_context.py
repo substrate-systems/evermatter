@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import attention, epistemic_graph, review_context
-from exomem import find as find_module
+from evermatter import attention, epistemic_graph, review_context
+from evermatter import find as find_module
 
 TARGET = "Knowledge Base/Notes/Insights/review-target.md"
 RELATED = "Knowledge Base/Notes/Insights/related-note.md"
@@ -121,8 +121,8 @@ def test_review_context_contract_is_bounded_and_json_serializable(
 def test_review_context_excludes_managed_attribution_before_clipping(
     review_item_vault: tuple[Path, object],
 ) -> None:
-    from exomem import commands
-    from exomem.governance import egress
+    from evermatter import commands
+    from evermatter.governance import egress
 
     vault, _item = review_item_vault
     carrier = "<!-- exomem-origin:v2 " + "PRIVATE-ASSESSMENT " * 60 + "-->\n"
@@ -291,8 +291,8 @@ def test_review_context_withholds_a_code_pushed_carrier_only_from_a_restricted_r
     """A restricted reader never gets a carrier's payload; the owner reads its code as written."""
     from test_episode_recovery import _write_source_rule
 
-    from exomem import commands, writer_lease
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter import commands, writer_lease
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
     vault, _item = review_item_vault
     carrier = "<!-- exomem-origin:v1 PRIVATE-ASSESSMENT -->"
@@ -323,7 +323,7 @@ def test_review_context_reports_a_pooled_original_as_present(vault: Path, monkey
     pooled original reads `exists: false` and an agent treats evidence that is stored as gone."""
     import datetime as dt
 
-    from exomem import artifact_lifecycle, original_pool, preserve
+    from evermatter import artifact_lifecycle, original_pool, preserve
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     original_pool.enable(vault)

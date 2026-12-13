@@ -23,9 +23,9 @@ from typing import Any
 
 import pytest
 
-from exomem import find as find_module
-from exomem import freshness, lexstore
-from exomem.structured_filters import compile_filter
+from evermatter import find as find_module
+from evermatter import freshness, lexstore
+from evermatter.structured_filters import compile_filter
 
 needs_fts5 = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="this SQLite build lacks FTS5"

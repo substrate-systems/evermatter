@@ -6,8 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
-from exomem import claims, embeddings
-from exomem import find as find_module
+from evermatter import claims, embeddings
+from evermatter import find as find_module
 
 
 def _row(rel: str) -> tuple[str, str, str, np.ndarray, str, str, float]:
@@ -30,8 +30,8 @@ def test_raw_record_incremental_update_purges_without_parsing_or_feature_gates(
     rel = "Knowledge Base/Records/Health/session.md"
     index = claims.ClaimIndex(vault)
     index.upsert_many([_row(rel)])
-    monkeypatch.delenv("EXOMEM_CLAIM_LEVEL", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(find_module._CACHE, "get", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("raw Record parsed")))
 
     claims.upsert_claims_after_write(vault, [path])
@@ -86,8 +86,8 @@ def test_incremental_race_does_not_publish_after_policy_changes(
         "---\ntype: insight\nstatus: active\n---\n\n# Race\n\n## Claim\n\nMust remain private.\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
 
     def _race_embed(texts, *, is_query=False):
         (vault / "Knowledge Base" / "_access.yaml").write_text(
@@ -191,8 +191,8 @@ def test_incremental_claim_write_falls_back_live_until_rebuild_restores_complete
         "---\ntype: insight\nstatus: active\n---\n\n# Ordinary\n\n## Claim\n\nFirst claim.\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings,
         "embed_texts",

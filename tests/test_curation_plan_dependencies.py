@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, curation, temporal
-from exomem.vault import content_hash
+from evermatter import commands, curation, temporal
+from evermatter.vault import content_hash
 
 HOME = "Knowledge Base/Notes/Insights/curation-home.md"
 

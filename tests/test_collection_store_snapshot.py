@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import held_fs, reserved_paths
-from exomem.collection_store import authority, connection, schema, snapshot, tokens
+from evermatter import held_fs, reserved_paths
+from evermatter.collection_store import authority, connection, schema, snapshot, tokens
 
 COLLECTION_ID = "00000000-0000-4000-8000-000000000001"
 H = "a" * 64
@@ -201,9 +201,9 @@ def test_indexed_native_snapshot_retains_exact_current_values_and_correction_his
     """Copied native indexes must validate before import recovery can publish their store."""
     from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
 
-    from exomem.collection_store import typed_storage
-    from exomem.collection_store.writer import CollectionWriter
-    from exomem.governance.principal import library_scope
+    from evermatter.collection_store import typed_storage
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import library_scope
 
     root, stage, writer = genesis
     (root / "Knowledge Base").mkdir()
@@ -424,7 +424,7 @@ def test_copy_cancellation_releases_pinned_source_and_owned_scratch(genesis, mon
 
 @pytest.fixture
 def replica_workspace(genesis):
-    from exomem.collection_store import replica
+    from evermatter.collection_store import replica
 
     root, _, _ = genesis
     token = "b" * 32
@@ -442,7 +442,7 @@ def replica_workspace(genesis):
     "busy gate",
 ])
 def test_replica_cancellation_retires_only_the_proven_allocation(replica_workspace, monkeypatch, obstruction):
-    from exomem.writer_lease import active_manager
+    from evermatter.writer_lease import active_manager
 
     root, token, stage, identity = replica_workspace
     path = stage / f"{snapshot._PREFIX}{token}.sqlite"

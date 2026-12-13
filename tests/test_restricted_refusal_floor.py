@@ -21,10 +21,10 @@ from _vault_backend import backend_writer, delete_page, prepare_vault, write_pag
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 
-from exomem import commands, memory_refs, query_log, writer_lease
-from exomem.governance import egress, membership, policy, projection_timing, receipts
-from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
-from exomem.vault_store import derivation, read
+from evermatter import commands, memory_refs, query_log, writer_lease
+from evermatter.governance import egress, membership, policy, projection_timing, receipts
+from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
+from evermatter.vault_store import derivation, read
 
 READ_MEMORY = next(item for item in commands.PRODUCT_COMMANDS if item.name == "read_memory")
 EXTERNAL = RequestPrincipal(audience_id="external", surface="mcp")
@@ -408,8 +408,8 @@ def test_a_restricted_withheld_refusal_writes_no_read_log_row(
     vault: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The read log feeds the owner's recency signals; a refused read is no read."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_QUERY_LOG", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
     reads = tmp_path / "reads.jsonl"
     monkeypatch.setattr(query_log, "READS_PATH", reads)
     withheld = "Knowledge Base/Notes/Hidden/withheld-example.md"
@@ -432,15 +432,15 @@ def test_mcp_refusals_of_withheld_and_missing_pages_take_the_same_time(
     """Through the served MCP stack, logging and error handling included."""
     from fastmcp import Client
 
-    from exomem import server
-    from exomem.governance import principal
+    from evermatter import server
+    from evermatter.governance import principal
 
     withheld = "Knowledge Base/Notes/Hidden/withheld-example.md"
     missing = "Knowledge Base/Notes/Hidden/missing-example.md"
     _write_page(vault, withheld, memory_refs.new_id())
     _restrict_external(vault, folder="Hidden", ceiling=egress.LEVEL_NONE)
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     caller = RequestPrincipal(audience_id="external", surface="mcp", issuer_family="example-issuer")
     monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: caller)
     elapsed: dict[str, list[float]] = {withheld: [], missing: []}

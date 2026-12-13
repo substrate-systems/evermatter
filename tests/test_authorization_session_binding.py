@@ -6,7 +6,7 @@ import hmac
 
 import pytest
 
-from exomem.governance import authorization_sessions, scrubber
+from evermatter.governance import authorization_sessions, scrubber
 
 
 def _credential(locator: bytes, secret: bytes) -> str:

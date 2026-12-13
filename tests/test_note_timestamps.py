@@ -16,12 +16,12 @@ from __future__ import annotations
 import datetime as dt
 from pathlib import Path
 
-from exomem import audit as audit_module
-from exomem import audit_fix as audit_fix_module
-from exomem import edit as edit_module
-from exomem import find as find_module
-from exomem import temporal
-from exomem import vault as vault_module
+from evermatter import audit as audit_module
+from evermatter import audit_fix as audit_fix_module
+from evermatter import edit as edit_module
+from evermatter import find as find_module
+from evermatter import temporal
+from evermatter import vault as vault_module
 
 NOTE_REL = "Knowledge Base/Notes/Insights/stamped-note.md"
 

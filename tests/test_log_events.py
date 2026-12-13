@@ -9,8 +9,8 @@ import logging
 
 import pytest
 
-from exomem import log_events
-from exomem.log_events import (
+from evermatter import log_events
+from evermatter.log_events import (
     EVENT_CATALOG,
     JsonLinesFormatter,
     KeyValueFormatter,

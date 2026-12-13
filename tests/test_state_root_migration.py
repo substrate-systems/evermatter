@@ -38,13 +38,13 @@ from test_collection_store_s1_gate import abc as abc
 
 
 def _reset_resolution_cache() -> None:
-    from exomem import state_migration
+    from evermatter import state_migration
 
     state_migration.reset_state_resolution_cache_for_tests()
 
 
 def _offline_authority():
-    from exomem import state_migration
+    from evermatter import state_migration
 
     return state_migration.assert_offline_migration_authority(
         source="state-root migration test",
@@ -52,7 +52,7 @@ def _offline_authority():
 
 
 def _migrate(vault: Path, *, adopt: str | None = None):
-    from exomem import state_migration
+    from evermatter import state_migration
 
     return state_migration.migrate_vault_state_offline(
         vault,
@@ -63,7 +63,7 @@ def _migrate(vault: Path, *, adopt: str | None = None):
 
 def _seed_state(vault: Path) -> dict[str, bytes]:
     """Create a vault carrying one member of each movable top-level family."""
-    from exomem.kbdir import kb_dirname
+    from evermatter.kbdir import kb_dirname
 
     kb = vault / kb_dirname()
     kb.mkdir(parents=True, exist_ok=True)
@@ -117,7 +117,7 @@ def _seed_state(vault: Path) -> dict[str, bytes]:
 
 def test_rollback_session_binds_backup_reference_by_operation(tmp_path: Path) -> None:
     """A backup restore marker carries its immutable verified backup reference."""
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     _seed_state(vault)
@@ -142,7 +142,7 @@ def test_rollback_session_binds_backup_reference_by_operation(tmp_path: Path) ->
 
 @pytest.mark.parametrize("field", ("timestamp", "seq", "byte_offset"))
 def test_rollback_marker_rejects_boolean_numeric_fields(tmp_path: Path, field: str) -> None:
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     manifest = state_migration._new_manifest(vault, state_migration._descriptor_ids())
@@ -203,7 +203,7 @@ def test_rollback_marker_rejects_boolean_numeric_fields(tmp_path: Path, field: s
 def test_rollback_endpoint_path_accepts_numbered_receipt_parts(
     tmp_path: Path, leaf: str, valid: bool
 ) -> None:
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     manifest = state_migration._new_manifest(vault, state_migration._descriptor_ids())
@@ -246,7 +246,7 @@ def test_rollback_endpoint_path_accepts_numbered_receipt_parts(
 
 
 def test_marker_free_v2_manifest_remains_ready_after_adoption(tmp_path: Path) -> None:
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     vault = tmp_path / "vault"
     _seed_state(vault)
@@ -262,7 +262,7 @@ def test_marker_free_v2_manifest_remains_ready_after_adoption(tmp_path: Path) ->
 
 def test_legacy_adoption_requires_a_receipt_head_descending_from_d1(tmp_path: Path) -> None:
     """Descriptor adoption cannot accept an unanchored legacy receipt head."""
-    from exomem.governance import receipts
+    from evermatter.governance import receipts
 
     vault = tmp_path / "vault"
     instance_id = "1" * 32
@@ -359,7 +359,7 @@ def test_governance_adoption_replays_each_durable_crash_cut(
     legacy_residue: bool,
     expected: str,
 ) -> None:
-    from exomem import state_migration
+    from evermatter import state_migration
 
     assert (
         state_migration._governance_adoption_replay_action(  # noqa: SLF001 - crash matrix seam
@@ -375,7 +375,7 @@ def test_governance_adoption_replays_each_durable_crash_cut(
 
 
 def test_governance_adoption_replay_refuses_mixed_authorities() -> None:
-    from exomem import state_migration
+    from evermatter import state_migration
 
     with pytest.raises(state_migration.StateMigrationOfflineRequired):
         state_migration._governance_adoption_replay_action(  # noqa: SLF001 - crash matrix seam
@@ -389,7 +389,7 @@ def test_governance_adoption_replay_refuses_mixed_authorities() -> None:
 
 def test_governance_adoption_recovers_only_sqlite_residue_after_main_unlink(tmp_path: Path) -> None:
     """The copied-marker replay owns sidecars left by its own main unlink cut."""
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     kb = vault / "Knowledge Base"
@@ -408,7 +408,7 @@ def test_governance_adoption_recovers_only_sqlite_residue_after_main_unlink(tmp_
 
 def test_legacy_adoption_refuses_main_file_snapshot_with_sqlite_sidecars(tmp_path: Path) -> None:
     """A raw held main-file read never silently omits committed WAL frames."""
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     kb = vault / "Knowledge Base"
@@ -432,10 +432,10 @@ def _install_complete_rollback_adoption_fixture(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[Path, str, bytes]:
     """Install actual exact-v3 D1/A authorities and their receipt anchor."""
-    from exomem import sidecar_store, state_migration, state_paths
-    from exomem.governance import receipts, store
+    from evermatter import sidecar_store, state_migration, state_paths
+    from evermatter.governance import receipts, store
 
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(vault.parent / "machine-state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(vault.parent / "machine-state"))
     state_dir = state_paths.ensure_vault_state_dir(vault)
     external = store.sidecar_path(vault)
     external.parent.mkdir(parents=True, exist_ok=True)
@@ -557,7 +557,7 @@ def test_governance_store_vault_adoption_replays_real_durable_cuts_without_touch
     cut: str,
 ) -> None:
     """Each adoption crash cut resumes against real v3 stores and receipt evidence."""
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -591,8 +591,8 @@ def test_governance_store_vault_adoption_refuses_external_change_before_legacy_u
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The final A proof is inside identity coordination and gates legacy unlink."""
-    from exomem import state_migration
-    from exomem.governance import store
+    from evermatter import state_migration
+    from evermatter.governance import store
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -627,7 +627,7 @@ def test_governance_store_vault_adoption_refuses_external_change_before_legacy_u
 
 
 def _kb_state_names(vault: Path) -> set[str]:
-    from exomem.kbdir import kb_dirname
+    from evermatter.kbdir import kb_dirname
 
     kb = vault / kb_dirname()
     if not kb.is_dir():
@@ -638,8 +638,8 @@ def _kb_state_names(vault: Path) -> set[str]:
 def test_unreadable_knowledge_base_scan_fails_before_manifest_publication(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     kb = vault / kb_dirname()
@@ -665,8 +665,8 @@ def test_unreadable_knowledge_base_scan_fails_before_manifest_publication(
 def test_doctor_fails_explicitly_when_knowledge_base_scan_is_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import doctor, state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import doctor, state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     kb = vault / kb_dirname()
@@ -691,8 +691,8 @@ def test_doctor_fails_explicitly_when_knowledge_base_scan_is_unreadable(
 def test_ready_gate_refuses_an_active_legacy_wal_writer_without_mutation(
     tmp_path: Path,
 ) -> None:
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     database = vault / kb_dirname() / ".claims.sqlite"
@@ -737,8 +737,8 @@ def test_ready_gate_refuses_a_legacy_subprocess_wal_writer_then_preserves_commit
 ) -> None:
     """An old writer ignores the new lock and commits after startup refuses."""
 
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     database = vault / kb_dirname() / ".claims.sqlite"
@@ -808,7 +808,7 @@ writer.close()
 def test_ready_gate_refuses_a_stale_complete_manifest_without_resuming_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import doctor, state_migration, state_paths
+    from evermatter import doctor, state_migration, state_paths
 
     vault = tmp_path / "vault"
     (vault / "Knowledge Base").mkdir(parents=True)
@@ -860,7 +860,7 @@ def test_doctor_passes_a_complete_manifest_that_records_store_compatibility(
     physical families, reported it as stale, and told the operator to stop every
     writer and run an offline migration that the state does not need.
     """
-    from exomem import doctor, state_migration, state_paths
+    from evermatter import doctor, state_migration, state_paths
 
     vault = tmp_path / "vault"
     (vault / "Knowledge Base").mkdir(parents=True)
@@ -888,7 +888,7 @@ def test_doctor_refuses_state_that_ordinary_startup_cannot_admit(
     tmp_path: Path,
     manifest_state: str,
 ) -> None:
-    from exomem import doctor, state_migration, state_paths
+    from evermatter import doctor, state_migration, state_paths
 
     vault = tmp_path / "vault"
     (vault / "Knowledge Base/Notes").mkdir(parents=True)
@@ -910,8 +910,8 @@ def test_doctor_refuses_state_that_ordinary_startup_cannot_admit(
 def test_explicit_offline_migration_over_an_existing_vault_migrates(
     tmp_path: Path,
 ) -> None:
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     members = _seed_state(vault)
@@ -958,8 +958,8 @@ def test_explicit_offline_migration_over_an_existing_vault_migrates(
 def test_an_interrupted_migration_resumes_without_loss(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     members = _seed_state(vault)
@@ -1005,8 +1005,8 @@ def test_migration_never_deletes_bytes_it_did_not_verify(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The copy-verify-delete pin: a failed verification keeps the source."""
-    from exomem import state_migration
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     members = _seed_state(vault)
@@ -1036,7 +1036,7 @@ def test_every_moved_file_passes_through_verification(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Non-vacuity for the verify gate: one verification per moved file."""
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     members = _seed_state(vault)
@@ -1061,8 +1061,8 @@ def test_every_moved_file_passes_through_verification(
 def test_complete_manifest_with_legacy_duplicate_refuses_until_offline_adoption(
     tmp_path: Path,
 ) -> None:
-    from exomem import doctor, state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import doctor, state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     _seed_state(vault)
@@ -1096,8 +1096,8 @@ def test_complete_manifest_with_legacy_duplicate_refuses_until_offline_adoption(
 def test_dual_state_without_marker_refuses_to_guess(tmp_path: Path) -> None:
     import os
 
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     members = _seed_state(vault)
@@ -1145,8 +1145,8 @@ def test_dual_state_without_marker_refuses_to_guess(tmp_path: Path) -> None:
 
 def test_a_vault_with_neither_builds_fresh(tmp_path: Path) -> None:
     """Task 1.4 at the migration layer: adoption on a new machine."""
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname() / "Notes").mkdir(parents=True)
@@ -1167,8 +1167,8 @@ def test_a_vault_with_neither_builds_fresh(tmp_path: Path) -> None:
 
 def test_fresh_migration_caches_the_canonical_ready_resolution(tmp_path: Path) -> None:
     """A fresh root moves no bytes but is immediately admissible for startup."""
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname()).mkdir(parents=True)
@@ -1185,7 +1185,7 @@ def test_fresh_migration_caches_the_canonical_ready_resolution(tmp_path: Path) -
 
 
 def test_doctor_placement_is_ok_after_a_clean_migration(tmp_path: Path) -> None:
-    from exomem import doctor
+    from evermatter import doctor
     _reset_resolution_cache()
 
     vault = tmp_path / "vault"
@@ -1199,7 +1199,7 @@ def test_doctor_placement_is_ok_after_a_clean_migration(tmp_path: Path) -> None:
 def test_manifest_is_durable_in_progress_before_the_first_family_moves(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     vault = tmp_path / "vault"
     _seed_state(vault)
@@ -1221,8 +1221,8 @@ def test_manifest_is_durable_in_progress_before_the_first_family_moves(
 
 
 def test_unexplained_external_state_without_legacy_source_refuses(tmp_path: Path) -> None:
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname() / "Notes").mkdir(parents=True)
@@ -1255,8 +1255,8 @@ def test_unexplained_external_state_without_legacy_source_refuses(tmp_path: Path
 def test_invalid_or_newer_manifest_fails_closed(
     tmp_path: Path, manifest_bytes: bytes
 ) -> None:
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname() / "Notes").mkdir(parents=True)
@@ -1271,8 +1271,8 @@ def test_invalid_or_newer_manifest_fails_closed(
 def test_unreadable_manifest_fails_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname() / "Notes").mkdir(parents=True)
@@ -1291,8 +1291,8 @@ def test_unreadable_manifest_fails_closed(
 def test_complete_manifest_descriptor_upgrade_migrates_new_family_first(
     tmp_path: Path,
 ) -> None:
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname() / "Notes").mkdir(parents=True)
@@ -1325,7 +1325,7 @@ def test_the_migration_descriptor_set_changes_only_with_a_state_migration() -> N
     set forces the migrator on upgrade, and a release with the earlier set refuses the migrated
     state. Only a family that once lived inside the vault has legacy state to move.
     """
-    from exomem import state_migration
+    from evermatter import state_migration
 
     released = {
         "authorization-projections", "claims-store", "clip-store", "deferred-index-store", "due-state",
@@ -1345,7 +1345,7 @@ def test_the_migration_descriptor_set_changes_only_with_a_state_migration() -> N
 def test_collection_compatibility_enrollment_requires_live_authority_and_replays(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -1401,7 +1401,7 @@ def test_collection_compatibility_enrollment_requires_live_authority_and_replays
 def test_interrupted_enrollment_retains_fence_and_invalidates_cached_readiness(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import state_migration
+    from evermatter import state_migration
 
     monkeypatch.setattr(state_migration, "supported_state_compatibility_ids", lambda: ())
     vault = tmp_path / "vault"
@@ -1429,7 +1429,7 @@ def test_interrupted_enrollment_retains_fence_and_invalidates_cached_readiness(
 
 
 def test_enrollment_rereads_manifest_under_authority_instead_of_cached_readiness(tmp_path: Path) -> None:
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -1450,8 +1450,8 @@ def test_enrollment_rereads_manifest_under_authority_instead_of_cached_readiness
 def test_optional_compatibility_survives_family_upgrade_interruption_and_adoption(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import state_migration
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname()).mkdir(parents=True)
@@ -1487,7 +1487,7 @@ def test_optional_compatibility_survives_family_upgrade_interruption_and_adoptio
 
 
 def test_unknown_compatibility_prefix_is_not_an_optional_descriptor(tmp_path: Path) -> None:
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -1506,7 +1506,7 @@ def _remove_descriptor_from_complete_manifest(
     vault: Path,
     descriptor_id: str,
 ) -> tuple[Path, Path]:
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     _reset_resolution_cache()
     _migrate(vault)
@@ -1523,8 +1523,8 @@ def _remove_descriptor_from_complete_manifest(
 def test_descriptor_upgrade_refuses_foreign_destination_only_bytes(
     tmp_path: Path,
 ) -> None:
-    from exomem import state_migration
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname() / "Notes").mkdir(parents=True)
@@ -1548,7 +1548,7 @@ def test_descriptor_upgrade_refuses_foreign_destination_only_bytes(
 def test_descriptor_upgrade_accepts_destination_only_bytes_only_with_adoption(
     tmp_path: Path,
 ) -> None:
-    from exomem.kbdir import kb_dirname
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname() / "Notes").mkdir(parents=True)
@@ -1572,7 +1572,7 @@ def test_descriptor_upgrade_accepts_destination_only_bytes_only_with_adoption(
 def test_descriptor_upgrade_accepts_destination_bytes_matching_legacy_source(
     tmp_path: Path,
 ) -> None:
-    from exomem.kbdir import kb_dirname
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname() / "Notes").mkdir(parents=True)
@@ -1595,7 +1595,7 @@ def test_descriptor_upgrade_accepts_destination_bytes_matching_legacy_source(
 
 
 def test_descriptor_upgrade_preserves_the_both_empty_case(tmp_path: Path) -> None:
-    from exomem.kbdir import kb_dirname
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname() / "Notes").mkdir(parents=True)
@@ -1615,8 +1615,8 @@ def test_tree_removal_crash_replay_converges_a_resurrected_empty_legacy_tree(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     legacy_tree = vault / kb_dirname() / ".graph-commit-receipts"
@@ -1665,7 +1665,7 @@ def test_empty_tree_removal_propagates_unlink_and_parent_flush_failures(
     failure: str,
     message: str,
 ) -> None:
-    from exomem import held_fs, state_migration
+    from evermatter import held_fs, state_migration
 
     class Directory:
         def __enter__(self):
@@ -1721,8 +1721,8 @@ def test_every_migration_crash_cut_resumes_without_loss(
     monkeypatch: pytest.MonkeyPatch,
     crash_point: str,
 ) -> None:
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     members = _seed_state(vault)
@@ -1759,7 +1759,7 @@ def test_every_migration_crash_cut_resumes_without_loss(
 def test_destination_and_manifest_parent_directories_are_fsynced_before_delete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     vault = tmp_path / "vault"
     _seed_state(vault)
@@ -1794,8 +1794,8 @@ def test_destination_and_manifest_parent_directories_are_fsynced_before_delete(
 def test_sqlite_main_and_journal_members_publish_as_one_family_before_delete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     kb = vault / kb_dirname()
@@ -1852,7 +1852,7 @@ def test_published_manifest_member_paths_are_normalized_and_key_bound(
     source: str,
     destination: str,
 ) -> None:
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -1893,7 +1893,7 @@ def test_published_manifest_member_paths_are_normalized_and_key_bound(
 def test_published_manifest_destination_cannot_escape_through_a_symlink(
     tmp_path: Path,
 ) -> None:
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -1928,8 +1928,8 @@ def test_published_manifest_destination_cannot_escape_through_a_symlink(
 def test_published_manifest_source_cannot_escape_through_a_symlink(
     tmp_path: Path,
 ) -> None:
-    from exomem import state_migration
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     knowledge_base = vault / kb_dirname()
@@ -1969,7 +1969,7 @@ def test_published_manifest_source_cannot_escape_through_a_symlink(
 def test_concurrent_migrators_serialize_one_family_move(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import state_migration
+    from evermatter import state_migration
 
     vault = tmp_path / "vault"
     _seed_state(vault)
@@ -2001,15 +2001,15 @@ def test_concurrent_migrators_serialize_one_family_move(
 
     descriptor_count = len(
         __import__(
-            "exomem.reserved_paths", fromlist=["external_state_descriptors"]
+            "evermatter.reserved_paths", fromlist=["external_state_descriptors"]
         ).external_state_descriptors()
     )
     assert moves <= descriptor_count, "a second migrator repeated family work"
 
 
 def test_target_adjacent_scratch_is_not_migrated(tmp_path: Path) -> None:
-    from exomem import held_fs, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import held_fs, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     kb = vault / kb_dirname()
@@ -2039,8 +2039,8 @@ def test_fresh_deployment_admits_without_offline_migration(tmp_path: Path) -> No
     offline stop window could protect, so the read-only gate bootstraps the
     first empty complete manifest itself instead of refusing.
     """
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname() / "Notes").mkdir(parents=True)
@@ -2064,8 +2064,8 @@ def test_fresh_deployment_admits_without_offline_migration(tmp_path: Path) -> No
 def test_mixed_marker_requires_support_before_bootstrap_or_cached_admission(
     tmp_path: Path, existing_state: bool, monkeypatch: pytest.MonkeyPatch, abc,
 ) -> None:
-    from exomem import state_migration, state_paths
-    from exomem.collection_store import authority
+    from evermatter import state_migration, state_paths
+    from evermatter.collection_store import authority
 
     abc.release()
     vault = tmp_path / "copied-vault"
@@ -2096,9 +2096,9 @@ def test_mixed_marker_requires_support_before_bootstrap_or_cached_admission(
 
 
 def test_malformed_mixed_marker_refuses_without_bootstrapping(tmp_path: Path) -> None:
-    from exomem import state_migration, state_paths
-    from exomem.collection_store import authority
-    from exomem.collection_store.connection import CollectionStoreError
+    from evermatter import state_migration, state_paths
+    from evermatter.collection_store import authority
+    from evermatter.collection_store.connection import CollectionStoreError
 
     vault = tmp_path / "vault"
     marker = authority.marker_path(vault)
@@ -2115,8 +2115,8 @@ def test_malformed_mixed_marker_refuses_without_bootstrapping(tmp_path: Path) ->
 
 def test_admission_still_refuses_legacy_vault_state_without_manifest(tmp_path: Path) -> None:
     """Legacy in-vault bytes without a manifest keep the offline-required refusal."""
-    from exomem import state_migration
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     kb = vault / kb_dirname()
@@ -2131,8 +2131,8 @@ def test_admission_still_refuses_legacy_vault_state_without_manifest(tmp_path: P
 
 def test_admission_still_refuses_external_state_without_manifest(tmp_path: Path) -> None:
     """External-root bytes without a manifest are unexplained: refuse, never bless."""
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname()).mkdir(parents=True)
@@ -2152,8 +2152,8 @@ def test_bootstrap_fences_state_that_lands_after_the_manifest_write(
     """The migration lock is not exclusion of an older writer: bytes that land
     after the bootstrap's manifest write must roll the manifest back, never
     leave a false-complete authority whose remediation discards them."""
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     kb = vault / kb_dirname()
@@ -2188,8 +2188,8 @@ def test_bootstrap_under_lock_recheck_catches_state_between_scan_and_lock(
     keeps it WITHOUT ever publishing a manifest — the write-fence would also
     retract, but publishing a complete authority over known-dirty state even
     transiently is what the under-lock check exists to prevent."""
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname()).mkdir(parents=True)
@@ -2232,8 +2232,8 @@ def test_orphaned_manifest_staging_temp_does_not_brick_fresh_admission(
     """A crash during `_write_manifest` orphans `.{MANIFEST}.*.tmp` staging in
     the state root; that bookkeeping must never count as external state, or
     the crashed fresh deployment can never admit again."""
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname()).mkdir(parents=True)
@@ -2259,8 +2259,8 @@ def test_bootstrap_refuses_promptly_when_the_migration_lock_is_held(
     refuses within the bounded budget instead of hanging the boot."""
     import time as time_module
 
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname()).mkdir(parents=True)
@@ -2296,8 +2296,8 @@ def test_bootstrap_retracts_the_manifest_when_the_fence_scan_itself_fails(
 ) -> None:
     """A fence scan that cannot run verified nothing: the just-published
     manifest must be retracted, never left as a false-complete authority."""
-    from exomem import state_migration, state_paths
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration, state_paths
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname()).mkdir(parents=True)
@@ -2329,8 +2329,8 @@ def test_bootstrap_that_cannot_publish_a_manifest_refuses_rather_than_recursing(
     """The re-entry after a bootstrap is bounded: when the written manifest is
     not visible to the next read, the gate refuses instead of re-bootstrapping
     forever."""
-    from exomem import state_migration
-    from exomem.kbdir import kb_dirname
+    from evermatter import state_migration
+    from evermatter.kbdir import kb_dirname
 
     vault = tmp_path / "vault"
     (vault / kb_dirname()).mkdir(parents=True)

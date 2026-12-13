@@ -246,7 +246,7 @@ def test_cpu_pressure_reads_the_sixty_second_average_and_names_an_unreadable_fil
 
 
 def absolute_cases():
-    from exomem.recall_canary import load_cases
+    from evermatter.recall_canary import load_cases
 
     return load_cases(json.dumps([
         {"id": name, "group": "source_read", "tool": "read_page", "arguments": {"page": name},
@@ -274,7 +274,7 @@ def test_absolute_lifecycle_warms_every_case_before_timing_and_never_pauses(monk
             events.append("timeable")
 
         def run_python(self, _):
-            return json.dumps({"python": "python", "python_version": "3.12", "module_origin": "exomem/__init__.py",
+            return json.dumps({"python": "python", "python_version": "3.12", "module_origin": "evermatter/__init__.py",
                                "version": "1.0"})
 
         async def stop(self):
@@ -317,7 +317,7 @@ def absolute_result():
             "pressure_wait_observations": [], "pressure_cadence_seconds": 1.0,
             "pressure_max_gap_seconds": 1.0, "pressure_threshold_avg60": 10.0,
             "timings": {"ready_s": 0.1, "quiescent_s": 0.1}},
-        "runtime": {"python": "python", "python_version": "3.12", "module_origin": "exomem/__init__.py",
+        "runtime": {"python": "python", "python_version": "3.12", "module_origin": "evermatter/__init__.py",
                     "version": "1.0"}}
 
 
@@ -375,12 +375,12 @@ def test_absolute_unknown_pressure_stays_unknown(monkeypatch, value) -> None:
 
 
 def test_absolute_requests_the_watcher_by_omitting_even_a_zero_disable_value(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "0")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "0")
     paired = gate.Arm("paired", "python", tmp_path / "paired", tmp_path, worker_settings={})
     absolute = gate.Arm("absolute", "python", tmp_path / "absolute", tmp_path,
-                        worker_settings={"EXOMEM_DISABLE_FILE_WATCHER": "0"}, file_watcher=True)
-    assert paired.env["EXOMEM_DISABLE_FILE_WATCHER"] == "1"
-    assert "EXOMEM_DISABLE_FILE_WATCHER" not in absolute.env
+                        worker_settings={"EVERMATTER_DISABLE_FILE_WATCHER": "0"}, file_watcher=True)
+    assert paired.env["EVERMATTER_DISABLE_FILE_WATCHER"] == "1"
+    assert "EVERMATTER_DISABLE_FILE_WATCHER" not in absolute.env
 
 
 # --- The two refusals -----------------------------------------------------------
@@ -508,7 +508,7 @@ def test_a_summary_and_its_fragment_validate_against_the_stored_schema() -> None
 
 
 def test_an_arm_can_overlay_a_governed_fixture_without_changing_its_notes(tmp_path: Path) -> None:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     arm = gate.Arm("overlay", sys.executable, tmp_path / "arm", tmp_path.parent, worker_settings={})
     profile = {**json.loads((ROOT / "benchmarks/recall-latency/profile.json").read_text()),
@@ -525,8 +525,8 @@ def test_an_arm_can_overlay_a_governed_fixture_without_changing_its_notes(tmp_pa
 
 def test_every_planning_item_is_valid_and_sits_under_a_parent_the_registry_allows() -> None:
     """A hierarchy that the worker would refuse is caught here, before a paired run loads it."""
-    from exomem import planning
-    from exomem.planning_values import PlanningValues
+    from evermatter import planning
+    from evermatter.planning_values import PlanningValues
 
     registry = PlanningValues(None)
     profile = json.loads((ROOT / "benchmarks" / "mcp-read-latency" / "profile.json").read_text())
@@ -546,8 +546,8 @@ def test_every_planning_item_is_valid_and_sits_under_a_parent_the_registry_allow
 
 def product_tool_check():
     """Return a check that a call names a tool the product lists and passes the product's own argument rules."""
-    from exomem import commands
-    from exomem.public_surface import PASSTHROUGH_COMMANDS, public_surface
+    from evermatter import commands
+    from evermatter.public_surface import PASSTHROUGH_COMMANDS, public_surface
 
     surface = public_surface()
     available = commands.product_commands_for("mcp")
@@ -593,7 +593,7 @@ def test_the_fixture_loader_calls_only_tools_the_product_lists_with_arguments_it
 def test_every_generated_case_names_a_tool_the_product_lists_with_arguments_it_accepts(tmp_path: Path) -> None:
     from synth_vault import gen_collection_cases, gen_note_cases
 
-    from exomem.recall_canary import load_cases
+    from evermatter.recall_canary import load_cases
 
     check = product_tool_check()
     profile = json.loads((ROOT / "benchmarks" / "mcp-read-latency" / "profile.json").read_text())

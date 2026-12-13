@@ -17,9 +17,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import find as find_module
-from exomem import freshness
-from exomem import vault as vault_module
+from evermatter import find as find_module
+from evermatter import freshness
+from evermatter import vault as vault_module
 
 
 @pytest.fixture(autouse=True)
@@ -156,7 +156,7 @@ def test_kill_switch_disables_live_triple_but_snapshot_still_matches_walk(
     _seed_both_scopes(vault)
     assert freshness.triple(vault, "kb") is not None
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EVENT_INDEXES", "1")
     assert freshness.triple(vault, "kb") is None
 
     kb_truth = _fresh_walk_triple(vault, "kb")
@@ -276,7 +276,7 @@ def test_scope_boundary_schema_dir_updates_neither(vault: Path) -> None:
 def test_policy_change_before_publication_supersedes_the_off_boundary_projection(
     vault: Path,
 ) -> None:
-    from exomem import recall_policy
+    from evermatter import recall_policy
 
     _seed_both_scopes(vault)
     before = freshness.consumer_checkpoint(vault, "kb")
@@ -340,7 +340,7 @@ def test_policy_identity_change_clears_reconcile_bridge(
     bridgeable tainted reconcile delta recorded before it can never resume
     through the new projection (checkpoints read as incomplete, exposing no
     partial suffix)."""
-    from exomem import recall_policy
+    from evermatter import recall_policy
 
     state = {"fingerprint": "fingerprint-before"}
     real_identity = recall_policy.recall_policy_identity
@@ -475,7 +475,7 @@ def test_rebaseline_respects_event_index_kill_switch(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _seed_both_scopes(vault)
-    monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EVENT_INDEXES", "1")
 
     result = freshness.rebaseline(vault)
 

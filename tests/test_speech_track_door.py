@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from fastmcp import Client
 
-from exomem import (
+from evermatter import (
     call_ledger,
     commands,
     extract,
@@ -30,9 +30,9 @@ from exomem import (
     speech_tracks,
     writer_lease,
 )
-from exomem import server as server_module
-from exomem.cli_ops import OpError
-from exomem.vault import parse_frontmatter
+from evermatter import server as server_module
+from evermatter.cli_ops import OpError
+from evermatter.vault import parse_frontmatter
 
 RATE = 16000
 HOST_AND_GUEST = [{"name": "Host", "stream": 0}, {"name": "Guest", "stream": 1}]
@@ -46,10 +46,10 @@ PINNED = [
 @pytest.fixture
 def build(vault, monkeypatch, tmp_path):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     call_ledger.reset_chain_cache()
     yield lambda: server_module.build_server(require_auth=False)
     writer_lease.reset_managers_for_tests()
@@ -298,7 +298,7 @@ def test_a_declaration_replaces_a_labelled_transcript_as_reprocess_does_and_keep
 def test_a_caller_who_may_not_write_the_recordings_source_is_refused_before_anything_is_read_or_queued(
     build, vault: Path, engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import egress, membership, policy, principal
+    from evermatter.governance import egress, membership, policy, principal
 
     relative, _binary, sidecar = recording(vault, "interview.m4a")
     engine.text = "[0:00] [Speaker A]: Welcome.\n[0:03] [Speaker B]: Thank you."

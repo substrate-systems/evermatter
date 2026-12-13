@@ -1,4 +1,4 @@
-# Evermatter (formerly Exomem)
+# Evermatter
 
 <!-- mcp-name: io.github.substrate-systems/evermatter -->
 
@@ -15,7 +15,7 @@ call MCP tools. Your files stay plain, local, portable, and editable outside the
 server.
 
 ```text
-agent -> MCP tools -> exomem -> your Markdown / Obsidian vault
+agent -> MCP tools -> evermatter -> your Markdown / Obsidian vault
 ```
 
 ## Prove it in 30 seconds
@@ -28,7 +28,7 @@ One command, no install, no config, no vault of your own needed:
 
 ```text
 Evermatter demo — bundled sample vault, keyword mode, fully local
-vault: /tmp/exomem-demo-XXXXXX
+vault: /tmp/evermatter-demo-XXXXXX
 
 1. doctor: PASS (0.8s)
 2. find "retrieval": PASS (0.1s)
@@ -79,7 +79,7 @@ Claude Code session:
 
 ```
 /plugin marketplace add substrate-systems/evermatter
-/plugin install evermatter@exomem
+/plugin install evermatter@evermatter
 ```
 
 Then choose the route. If you already run Evermatter as a service for phone or
@@ -93,9 +93,10 @@ For local-only use, run `evermatter setup --vault "/path/to/vault" --stdio`.
 Stdio is intentionally explicit because each client session owns its process
 and can load its own embedding runtime.
 
-The plugin was called `exomem` before the rename, and the marketplace keeps that name.
-Claude Code moves the plugin settings from `exomem` to `evermatter`.
-If Claude Code reports that `evermatter` is not cached, run `/plugin install evermatter@exomem`.
+The plugin was called `exomem` before the rename, and so was the marketplace. If
+you added the marketplace earlier you need do nothing: your install keeps
+updating. Claude Code moves the plugin settings from `exomem` to `evermatter`.
+If Claude Code reports that `evermatter` is not cached, run `/plugin install evermatter@evermatter`.
 Then run `/reload-plugins` or restart Claude Code before you rerun setup.
 
 The plugin's server key changed from `exomem` to `evermatter` too. Claude Code stores a
@@ -215,7 +216,7 @@ The individual steps (`evermatter init` / `doctor` / `install-skill` /
 `install-hook`, plus `claude mcp add`) still exist as the manual path — see
 [QUICKSTART.md](QUICKSTART.md).
 
-The skill installs under the Claude Code name `exomem` — the same name as the
+The skill installs under the Claude Code name `evermatter` — the same name as the
 connector, so skill, server, and tools all read as one product. The skill is
 recommended for Claude Code —
 the server gives Claude the tools, the skill is what makes it use them. Hooks
@@ -286,6 +287,7 @@ uv run evermatter demo
 | Claude Code | `evermatter setup` registers it for you (see above) |
 | Codex CLI | `codex mcp add` plus optional `evermatter install-hook --client codex` - see [docs/ai-assistant-guide.md#codex-cli](docs/ai-assistant-guide.md#codex-cli) |
 | claude.ai or hosted chat | Remote MCP/connector - see [docs/remote-quickstart.md](docs/remote-quickstart.md) and [docs/ai-assistant-guide.md#hosted-chat-clients](docs/ai-assistant-guide.md#hosted-chat-clients) |
+| Gemini CLI or Google Antigravity (Evermatter Cloud) | Extension or remote MCP address - see "Evermatter Cloud in Gemini CLI and Antigravity" below |
 | Any MCP client | Generic stdio config - see below and [docs/ai-assistant-guide.md#generic-stdio-mcp-clients](docs/ai-assistant-guide.md#generic-stdio-mcp-clients); call `read_instructions()` first |
 | Docker (no Python) | One `docker run` line — see below and [docs/docker.md](docs/docker.md) |
 
@@ -293,7 +295,7 @@ uv run evermatter demo
 <summary>Codex CLI</summary>
 
 ```bash
-codex mcp add exomem --env EVERMATTER_VAULT_PATH="/path/to/vault" -- exomem --transport stdio
+codex mcp add evermatter --env EVERMATTER_VAULT_PATH="/path/to/vault" -- evermatter --transport stdio
 ```
 
 Optional local hooks, using the same Evermatter scripts as Claude Code:
@@ -315,7 +317,7 @@ Or add it directly to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.evermatter]
-command = "exomem"
+command = "evermatter"
 args = ["--transport", "stdio"]
 env = { EVERMATTER_VAULT_PATH = "/path/to/vault" }
 ```
@@ -323,10 +325,39 @@ env = { EVERMATTER_VAULT_PATH = "/path/to/vault" }
 </details>
 
 <details>
+<summary>Evermatter Cloud in Gemini CLI and Antigravity</summary>
+
+Both clients sign you in to your Evermatter account in a browser. Neither needs a key.
+
+Gemini CLI installs the Evermatter extension, which adds the Cloud MCP server and the Evermatter skills. It installs the latest release and updates with later ones:
+
+```bash
+gemini extensions install https://github.com/substrate-systems/evermatter
+```
+
+Then start `gemini` and run `/mcp auth evermatter` once to sign in.
+
+Antigravity has no extension step. Open its MCP server settings and its raw config file, `mcp_config.json`, then add this entry. This entry and the sign-in behaviour below are not yet checked against Antigravity's documentation:
+
+```json
+{
+  "mcpServers": {
+    "evermatter": {
+      "serverUrl": "https://mcp.evermatter.ai/mcp"
+    }
+  }
+}
+```
+
+Antigravity then opens the sign-in page when it first connects. This entry adds the Evermatter tools without the Evermatter skills, so ask your assistant to call `read_instructions(profile="compact")` at the start of a session.
+
+</details>
+
+<details>
 <summary>Any MCP client (generic stdio)</summary>
 
 ```json
-{"mcpServers": {"evermatter": {"command": "exomem", "args": ["--transport", "stdio"], "env": {"EVERMATTER_VAULT_PATH": "/path/to/vault"}}}}
+{"mcpServers": {"evermatter": {"command": "evermatter", "args": ["--transport", "stdio"], "env": {"EVERMATTER_VAULT_PATH": "/path/to/vault"}}}}
 ```
 
 After connecting, ask the agent to call `read_instructions()` before using the KB. Claude
@@ -356,9 +387,9 @@ idle; opt into GPU residency with `EVERMATTER_MODE=performance` when you want it
 The image also runs as an always-on remote server via `docker compose` with a
 tunnel sidecar — see [docs/docker.md](docs/docker.md). Windows users with a live
 vault should usually prefer the native install (WSL2 bind mounts miss live
-file-watch events). macOS cannot serve a vault today: exomem's held-filesystem
+file-watch events). macOS cannot serve a vault today: Evermatter's held-filesystem
 substrate, which every governed write acquires a reserved-path root through, has
-a Linux backend and a Windows backend and no darwin implementation, so `exomem`
+a Linux backend and a Windows backend and no darwin implementation, so `evermatter`
 refuses there and `evermatter doctor` says why.
 
 </details>
@@ -399,7 +430,7 @@ These settings do not require a Windows reboot; existing driver state may remain
 
 ## What it does
 
-- **Searches the vault you already own.** Markdown stays in place; exomem does
+- **Searches the vault you already own.** Markdown stays in place; Evermatter does
   not import copies into a proprietary note store.
 - **Adopts messy vaults safely.** `adopt` starts with a read-only report and
   explicit copy and compile-planning options, so originals remain archival until you choose.
@@ -416,13 +447,13 @@ These settings do not require a Windows reboot; existing driver state may remain
 ## Why use it
 
 Most AI note tools make you move into their app or ingest your files into their
-store. exomem works the other way around: agents come to your vault.
+store. Evermatter works the other way around: agents come to your vault.
 
 | Compared with | Difference |
 | --- | --- |
-| Doc-chat / RAG apps | exomem works over live files instead of imported copies. |
-| Basic MCP note servers | exomem adds typed knowledge operations, multimodal extraction, audit queues, and CLI/REST parity. |
-| Memory hidden inside one assistant | exomem is client-agnostic: use the same vault from Claude Code, Codex, Cursor, scripts, or a custom chatbot. |
+| Doc-chat / RAG apps | Evermatter works over live files instead of imported copies. |
+| Basic MCP note servers | Evermatter adds typed knowledge operations, multimodal extraction, audit queues, and CLI/REST parity. |
+| Memory hidden inside one assistant | Evermatter is client-agnostic: use the same vault from Claude Code, Codex, Cursor, scripts, or a custom chatbot. |
 
 For a deeper point-in-time comparison, see
 [docs/comparison-engraph.md](docs/comparison-engraph.md). The reproducible
@@ -457,7 +488,7 @@ Agents should route normal user requests through simple actions first, then use 
 
 ## Core tools
 
-exomem exposes typed MCP tools for common knowledge-base work:
+Evermatter exposes typed MCP tools for common knowledge-base work:
 
 | Tool | Purpose |
 | --- | --- |
@@ -615,8 +646,8 @@ substitute. What "absent" means, per tier:
 
 Every setting takes the `EVERMATTER_` prefix. The earlier `EXOMEM_` and `KB_MCP_`
 prefixes still work as aliases, so an existing `.env` or service file needs no
-change. When one setting holds different values under two names, `EXOMEM_` wins
-over `EVERMATTER_`, and `EVERMATTER_` wins over `KB_MCP_`. The service logs a
+change. When one setting holds different values under two names, `EVERMATTER_` wins
+over `EXOMEM_`, and `EXOMEM_` wins over `KB_MCP_`. The service logs a
 warning only when an `EVERMATTER_` and an `EXOMEM_` name differ; a `KB_MCP_` name
 that loses is ignored silently. For `VAULT_PATH`, `STATE_ROOT` and
 `HOSTED_STATE_ROOT`, that difference stops the service instead. To settle it, set
@@ -648,10 +679,10 @@ years after it is published. Earlier versions stay AGPL-3.0-or-later;
 | Path | Licence |
 |---|---|
 | `plugins/` (the Claude Code and Evermatter Cloud client plugins) | Apache-2.0, see [`plugins/claude-code/LICENSE`](plugins/claude-code/LICENSE) |
-| `src/exomem/_scaffold/` (the starter skill and vault scaffold) | Apache-2.0, see [`src/exomem/_licenses/Apache-2.0.txt`](src/exomem/_licenses/Apache-2.0.txt) |
+| `src/evermatter/_scaffold/` (the starter skill and vault scaffold) | Apache-2.0, see [`src/evermatter/_licenses/Apache-2.0.txt`](src/evermatter/_licenses/Apache-2.0.txt) |
 | `infra/topolvm/` | Apache-2.0, upstream's own licence |
 
-The plugin hooks under `plugins/claude-code/hooks/` are copies of `src/exomem/_hooks/`. The
+The plugin hooks under `plugins/claude-code/hooks/` are copies of `src/evermatter/_hooks/`. The
 source stays FSL-1.1-ALv2; the copies the plugin ships are Apache-2.0.
 
 Evermatter Cloud offers its source from the app and from the MCP handshake, which names the

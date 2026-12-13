@@ -11,15 +11,15 @@ from threading import get_ident
 
 import pytest
 
-from exomem import bm25, lifecycle_statuses, warmup
-from exomem import find as find_module
-from exomem.governance.principal import library_scope
+from evermatter import bm25, lifecycle_statuses, warmup
+from evermatter import find as find_module
+from evermatter.governance.principal import library_scope
 
 
 def _count_walks(vault: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     """Count TOP-LEVEL kb-tree and vault-tree walks (_walk_md recurses into
     itself per subdirectory; only root-level invocations are walks)."""
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     kb_root = vault / "Knowledge Base"
     # Background index repair has its own walk budget, outside this request.
@@ -47,7 +47,7 @@ def _count_walks(vault: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
 def test_steady_state_walk_budget(vault: Path, monkeypatch) -> None:
     """A warmed repeat hybrid query stat-walks each scope at most once
     (freshness snapshot) plus the keyword lane's single parse walk."""
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")  # force the lanes to run
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")  # force the lanes to run
     find_module.find(vault, query="metabolism")  # warm BM25/resolver/pages
     counts = _count_walks(vault, monkeypatch)
     find_module.find(vault, query="metabolism")
@@ -58,7 +58,7 @@ def test_steady_state_walk_budget(vault: Path, monkeypatch) -> None:
 
 
 def test_kb_only_scope_never_walks_vault(vault: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     find_module.find(vault, query="metabolism", scope="kb-only", graph=False)
     counts = _count_walks(vault, monkeypatch)
     find_module.find(vault, query="metabolism", scope="kb-only", graph=False)
@@ -102,7 +102,7 @@ def test_bm25_sees_delete(vault: Path) -> None:
 
 
 def test_bm25_cache_status_and_unload_rebuilds(vault: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     bm25.clear_cache()
     cold = bm25.cache_status()
     cold.pop("hits", None)  # the reaper's use counter runs across the whole process
@@ -235,9 +235,9 @@ def test_warm_caches_populates(vault: Path, monkeypatch) -> None:
     # lexical sidecar is synced/populated and the rank-bm25 corpus stays cold
     # on purpose (not holding N token lists resident is the backend's win);
     # on the python rung the corpus cache is built as it always was.
-    from exomem import lexstore
+    from evermatter import lexstore
 
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     warmup.warm_caches(vault, preload_cpu_caches=True)
     assert find_module._CACHE.entries  # pages parsed
     if lexstore.backend() != "python" and lexstore.fts5_available():
@@ -257,7 +257,7 @@ def test_warm_caches_populates(vault: Path, monkeypatch) -> None:
 
 
 def test_warmup_disabled_by_env(vault: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
     assert warmup.warm_caches(vault) == {}
     assert not find_module._CACHE.entries
 
@@ -269,14 +269,14 @@ def test_warmup_soft_fails_on_broken_vault(tmp_path: Path) -> None:
 
 
 def test_quiet_cold_find_matches_warm_cache_find(vault: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     find_module.clear_cache()
     bm25.clear_cache()
     assert warmup.warm_caches(vault) == {}
     cold = find_module.find(vault, query="metabolism", mode="hybrid", limit=10)
 
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
     find_module.clear_cache()
     bm25.clear_cache()
     warmup.warm_caches(vault)

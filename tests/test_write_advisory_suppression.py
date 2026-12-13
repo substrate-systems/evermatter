@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit as audit_module
-from exomem import commands, corpus_aware, mutation_terminal, review_state
-from exomem import edit as edit_module
-from exomem import note as note_module
-from exomem import replace as replace_module
+from evermatter import audit as audit_module
+from evermatter import commands, corpus_aware, mutation_terminal, review_state
+from evermatter import edit as edit_module
+from evermatter import note as note_module
+from evermatter import replace as replace_module
 
 _IDENTITY_RE = re.compile(
     rf"\[review: (?P<ref>{re.escape(review_state.REVIEW_PREFIX)}write-advisory/[0-9a-f]{{24}}); "
@@ -74,7 +74,7 @@ def _wire_edit_candidate(
 ) -> None:
     # The suite disables embeddings globally; an empty value opens the real edit
     # advisory gate while the detector itself remains deterministic below.
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "")
     # These tests exercise identity/suppression after a measured overlap, not
     # backend availability. Supply its scores before the strict route sweep.
     monkeypatch.setattr(
@@ -220,7 +220,7 @@ def test_unreadable_review_state_fails_open_to_advisory_emission(vault: Path) ->
 
 def test_declared_rival_pair_produces_no_duplicate_advisory(vault: Path) -> None:
     """Scenario: A declared rival pair produces no duplicate advisory."""
-    from exomem import contradiction_stance
+    from evermatter import contradiction_stance
 
     path = _target(vault)
     candidate = _candidate(vault)
@@ -362,7 +362,7 @@ def test_legacy_replace_suppresses_dismissed_advisory_and_identifies_remaining_o
     dismissed = _candidate(vault, "dismissed-counterpart")
     remaining = _candidate(vault, "remaining-counterpart")
     candidates = [dismissed, remaining]
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "")
     monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *args, **kwargs: {})
     monkeypatch.setattr(corpus_aware, "suggest_related", lambda *args, **kwargs: [])
     monkeypatch.setattr(corpus_aware, "detect_duplicates", lambda *args, **kwargs: [])

@@ -64,12 +64,12 @@ from membench.utility.switch_eval.tap import (
 )
 from membench.utility.switch_eval.tap import __file__ as TAP_SCRIPT
 
-from exomem import context_refs
-from exomem.runtime_resources import CPU_THREADS_ENV
+from evermatter import context_refs
+from evermatter.runtime_resources import CPU_THREADS_ENV
 
 
 def test_arm_filters_keep_published_read_tools_and_remove_only_activation_from_pull_only() -> None:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     commands = {command.name: command for command in product_commands_for("mcp")}
     published = {command.public_name for command in commands.values()}
@@ -94,14 +94,14 @@ def test_arm_n_configures_an_actor_with_no_exomem_server_hook_or_instruction_lin
     spec = arm_specs()["N"]
     files = arm_files(layout, spec)
     argv = session_argv(AgentEnvelope(Path("/bin/claude"), "1"), spec, files, model="m")
-    env = session_env({"EXOMEM_VAULT_PATH": "/v", "KB_MODE": "x", "PATH": "/usr/bin"}, Slot(layout.slot), spec)
+    env = session_env({"EVERMATTER_VAULT_PATH": "/v", "KB_MODE": "x", "PATH": "/usr/bin"}, Slot(layout.slot), spec)
     named = arm_hashes(spec, hook_home=layout.slot / "hook-home", surface=None)
 
     assert json.loads(files.contents["mcp.json"]) == {"mcpServers": {}}
     assert files.settings is None and "--settings" not in argv
     assert argv[argv.index("--allowedTools") + 1] == argv[argv.index("--tools") + 1] == ""
     assert files.contents["instructions.md"] == (TEXTS / "actor.md").read_text(encoding="utf-8").strip() + "\n"
-    assert not [name for name in env if name.startswith(("EXOMEM_", "KB_"))]
+    assert not [name for name in env if name.startswith(("EVERMATTER_", "KB_"))]
     assert not named["arm_hash"].startswith("pending")
 
 
@@ -204,7 +204,7 @@ def _inputs(case_id: str = "case-1", arm: str = "A") -> SessionInputs:
         planned=PlannedSession(f"{case_id}--{arm}--r1", case_id, arm, 1, 0),
         tree="snapshot",
         argv=("agent-cli", "-p", "--input-format", "stream-json"),
-        env={"EXOMEM_STATE_ROOT": "/run/slot/state", "PATH": "/usr/bin"},
+        env={"EVERMATTER_STATE_ROOT": "/run/slot/state", "PATH": "/usr/bin"},
         cwd=Path("/run/slot/cwd"),
         turns=("What did we decide about the release?",),
         scored_turn=0,
@@ -792,9 +792,9 @@ def test_a_server_exit_during_the_gate_is_a_retried_setup_fault(tmp_path: Path) 
 
 
 def test_the_warming_guard_tracks_the_product_refusal_constants() -> None:
-    from exomem.activation_result import INDEX_WARMING
-    from exomem.find import _RECALL_PROJECTION_STALE_COMPONENT, RetrievalIndexWarming
-    from exomem.readiness import COMPONENTS
+    from evermatter.activation_result import INDEX_WARMING
+    from evermatter.find import _RECALL_PROJECTION_STALE_COMPONENT, RetrievalIndexWarming
+    from evermatter.readiness import COMPONENTS
 
     assert REQUIRED_CLEAR_COMPONENTS == {_RECALL_PROJECTION_STALE_COMPONENT, "embeddings", "clip"}
     assert {"embeddings", "clip"} <= set(COMPONENTS)
@@ -1429,7 +1429,7 @@ def test_the_builder_publishes_vectors_and_the_active_pointer(vault: Path, monke
     from membench.utility.switch_eval import state
     from membench.utility.switch_eval.state import build_state
 
-    from exomem import embedding_backend, embeddings, index_paths, recall_migration, state_paths
+    from evermatter import embedding_backend, embeddings, index_paths, recall_migration, state_paths
 
     # Keep the real product publication and storage; replace only the encoder boundary.
     class Encoder:
@@ -1447,9 +1447,9 @@ def test_the_builder_publishes_vectors_and_the_active_pointer(vault: Path, monke
         def release(self):
             pass
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_MODEL_OFFLINE", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_MODEL_OFFLINE", "1")
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
 
@@ -1477,7 +1477,7 @@ def test_the_builder_publishes_vectors_and_the_active_pointer(vault: Path, monke
         assert built["product_source"] == observed_source
         # Sessions serve cold copies: the sidecars must already carry the key the server asks for,
         # or every map and packet reads as stale.
-        from exomem import context_catalogue, find, working_set_index, working_set_runtime
+        from evermatter import context_catalogue, find, working_set_index, working_set_runtime
 
         serving_key = working_set_runtime._key_text(find.FreshnessSnapshot(vault).projection_key("kb"))
         reopened_index = working_set_index.WorkingSetIndex(vault)
@@ -1536,7 +1536,7 @@ def test_the_builder_publishes_vectors_and_the_active_pointer(vault: Path, monke
         with pytest.raises(state.StateError, match="source changed"):
             build_state(vault)
 
-        from exomem.context_catalogue import ContextCatalogue
+        from evermatter.context_catalogue import ContextCatalogue
 
         monkeypatch.setattr(embeddings, "upsert_after_write_status", upsert)
         monkeypatch.setattr(embeddings, "reconstruct_publication", reconstruct)
@@ -1665,7 +1665,7 @@ def test_the_real_startup_wrapper_refuses_unconverged_media(tmp_path: Path) -> N
 
     REPO_ROOT = Path(__file__).resolve().parents[1]
     source = tmp_path / "source"
-    shutil.copytree(REPO_ROOT / "src" / "exomem" / "_scaffold" / "_Schema", source / "Knowledge Base" / "_Schema")
+    shutil.copytree(REPO_ROOT / "src" / "evermatter" / "_scaffold" / "_Schema", source / "Knowledge Base" / "_Schema")
     attachment = source / "Knowledge Base" / "attachment.txt"
     attachment.write_text("A synthetic text attachment.")
     layout = Layout(tmp_path / "run")
@@ -1686,7 +1686,7 @@ def _governed_vault_source(root: Path) -> Path:
 
     REPO_ROOT = Path(__file__).resolve().parents[1]
     source = root / "source"
-    shutil.copytree(REPO_ROOT / "src" / "exomem" / "_scaffold" / "_Schema", source / "Knowledge Base" / "_Schema")
+    shutil.copytree(REPO_ROOT / "src" / "evermatter" / "_scaffold" / "_Schema", source / "Knowledge Base" / "_Schema")
     (source / "Knowledge Base" / "readiness.md").write_text(
         "# Readiness\n\nA readiness probe note that any recall for readiness finds.\n"
     )
@@ -1743,7 +1743,7 @@ def test_a_governed_session_read_is_filed_and_the_next_session_starts(tmp_path: 
 
     from membench.utility.switch_eval import state
 
-    from exomem.governance import receipts
+    from evermatter.governance import receipts
 
     layout = Layout(tmp_path / "run")
     spec = replace(arm_specs()["P"], profile="neutral-lexical")
@@ -1835,10 +1835,10 @@ def test_a_receipts_directory_that_leaves_the_vault_is_refused_not_followed(buil
 def test_a_kb_folder_override_is_refused_unless_it_names_the_servers_default(monkeypatch: pytest.MonkeyPatch) -> None:
     from membench.utility.switch_eval.state import StateError, require_default_kb_dirname
 
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Knowledge Base")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Knowledge Base")
     require_default_kb_dirname()
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Notes")
-    with pytest.raises(StateError, match="EXOMEM_KB_DIRNAME"):
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Notes")
+    with pytest.raises(StateError, match="EVERMATTER_KB_DIRNAME"):
         require_default_kb_dirname()
 
 
@@ -1981,7 +1981,7 @@ def test_an_interrupted_arm_copy_retries_from_the_shared_baseline(
 def seed_build_round(tmp_path: Path) -> tuple[Layout, Layout, Path]:
     from membench.utility.switch_eval import state
 
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     layout, donor = Layout(tmp_path / "run"), Layout(tmp_path / "archive")
     source = tmp_path / "snapshot"
@@ -2026,7 +2026,7 @@ def test_seeded_state_republishes_and_captures_each_arm_with_original_vector_pro
     from membench.utility.switch_eval import __main__ as cli
     from membench.utility.switch_eval import state
 
-    from exomem import state_paths
+    from evermatter import state_paths
 
     layout, donor, source = seed_build_round
     baseline = donor.shared_tree("snapshot")
@@ -2145,7 +2145,7 @@ def test_seed_mismatches_refuse_before_moving_the_original_vault(
 ) -> None:
     from membench.utility.switch_eval import state
 
-    from exomem import state_migration
+    from evermatter import state_migration
 
     layout, donor, source = seed_build_round
     baseline = donor.shared_tree("snapshot")
@@ -2287,7 +2287,7 @@ def failed_checkpoint(seed_build_round: tuple[Layout, Layout, Path]) -> tuple[La
     from membench.utility.switch_eval import __main__ as cli
     from membench.utility.switch_eval import state
 
-    from exomem.commands import product_commands_for, resolve_command
+    from evermatter.commands import product_commands_for, resolve_command
 
     layout, archive, source = seed_build_round
     baseline = archive.shared_tree("snapshot")
@@ -2340,7 +2340,7 @@ def test_failed_checkpoint_import_preserves_opaque_inputs_and_earns_new_state_pr
     from membench.utility.switch_eval import state
     from membench.utility.switch_eval.score import check_trees
 
-    from exomem import state_paths
+    from evermatter import state_paths
 
     layout, archive, source = failed_checkpoint
     predecessor_bytes = (archive.run / "inputs.json").read_bytes()
@@ -2522,11 +2522,11 @@ def test_checkpoint_import_refuses_a_changed_experimental_contract(
     if changed == "protocol":
         inputs["protocol"]["PULL_BUDGET_PER_TURN"] = protocol.PULL_BUDGET_PER_TURN // 2
     elif changed == "retrieval_profile":
-        del inputs["retrieval_profile"]["settings"]["EXOMEM_LEXICAL_BACKEND"]
+        del inputs["retrieval_profile"]["settings"]["EVERMATTER_LEXICAL_BACKEND"]
     elif changed == "invalid_tool":
         inputs["protocol"]["READ_TOOLS"][0] = "unknown-command"
     else:
-        from exomem.commands import product_commands_for
+        from evermatter.commands import product_commands_for
 
         other = next(command for command in product_commands_for("mcp")
                      if command.name not in inputs["protocol"]["READ_TOOLS"])

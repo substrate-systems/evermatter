@@ -14,9 +14,9 @@ from types import SimpleNamespace
 import pytest
 from benchmark_capabilities import require_posix_file_modes
 
-from exomem import cli_ops, graph_sync, media_jobs
-from exomem import move_file as move_module
-from exomem import vault as vault_module
+from evermatter import cli_ops, graph_sync, media_jobs
+from evermatter import move_file as move_module
+from evermatter import vault as vault_module
 
 _WORKSPACE_RE = re.compile(r"^\.exomem-batch-[0-9a-f]{32}$")
 
@@ -516,8 +516,8 @@ def test_batch_atomic_write_uses_private_workspaces_and_fans_out_once(
 
     monkeypatch.setattr(vault_module.tempfile, "mkstemp", reject_named_backup)
     monkeypatch.setattr(vault_module.held_fs, "publish_bytes", observe_flip)
-    monkeypatch.setattr("exomem.file_watcher.register_self_write", register)
-    monkeypatch.setattr("exomem.index_sync.upsert_after_write", index)
+    monkeypatch.setattr("evermatter.file_watcher.register_self_write", register)
+    monkeypatch.setattr("evermatter.index_sync.upsert_after_write", index)
 
     replaced = vault_module.batch_atomic_write(
         [
@@ -642,9 +642,9 @@ def test_batch_atomic_write_replaces_and_creates_on_windows(
     existing = parent / "existing.md"
     created = parent / "created.md"
     existing.write_bytes(b"old\n")  # text mode would write CRLF on Windows and change the hash
-    monkeypatch.setattr("exomem.file_watcher.register_self_write", lambda *_: None)
+    monkeypatch.setattr("evermatter.file_watcher.register_self_write", lambda *_: None)
     monkeypatch.setattr(
-        "exomem.index_sync.upsert_after_write", lambda *_args, **_kwargs: None
+        "evermatter.index_sync.upsert_after_write", lambda *_args, **_kwargs: None
     )
 
     replaced = vault_module.batch_atomic_write(
@@ -1671,8 +1671,8 @@ def test_batch_atomic_write_fans_out_once_before_committed_cleanup_error(
         "cleanup",
         retain_workspace_during_cleanup,
     )
-    monkeypatch.setattr("exomem.file_watcher.register_self_write", register)
-    monkeypatch.setattr("exomem.index_sync.upsert_after_write", index)
+    monkeypatch.setattr("evermatter.file_watcher.register_self_write", register)
+    monkeypatch.setattr("evermatter.index_sync.upsert_after_write", index)
 
     with pytest.raises(vault_module.BatchWriteError) as incomplete:
         vault_module.batch_atomic_write(

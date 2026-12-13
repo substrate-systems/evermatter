@@ -7,14 +7,14 @@ import uuid
 
 import pytest
 
-from exomem import generated_fragment_store as generated
-from exomem import (
+from evermatter import generated_fragment_store as generated
+from evermatter import (
     held_fs,
     native_copy_custody,
     source_native_custody,
     writer_lease,
 )
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 @pytest.fixture

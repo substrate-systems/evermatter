@@ -6,15 +6,15 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import add as add_module
-from exomem import audit as audit_module
-from exomem import cli_ops, source_closure
-from exomem import create_file as create_file_module
-from exomem import edit as edit_module
-from exomem import note as note_module
-from exomem import schema as schema_module
-from exomem import set_frontmatter_field as set_frontmatter_module
-from exomem import vault as vault_module
+from evermatter import add as add_module
+from evermatter import audit as audit_module
+from evermatter import cli_ops, source_closure
+from evermatter import create_file as create_file_module
+from evermatter import edit as edit_module
+from evermatter import note as note_module
+from evermatter import schema as schema_module
+from evermatter import set_frontmatter_field as set_frontmatter_module
+from evermatter import vault as vault_module
 
 
 def _compiled(*sources: str, include_field: bool = True) -> str:
@@ -79,6 +79,56 @@ def test_current_path_and_stable_reference_close(vault: Path) -> None:
     assert stable.closed is True
     assert current.resolved_paths == (rel,)
     assert stable.resolved_paths == (rel,)
+
+
+def test_withheld_slashed_title_cannot_make_a_readable_citation_ambiguous(vault: Path) -> None:
+    title = "Ridge / Ledger"
+    readable = "Knowledge Base/Sources/Articles/readable.md"
+    withheld = "Knowledge Base/Sources/Articles/withheld.md"
+    _captured(vault, readable)
+    _captured(vault, withheld)
+    resolver = vault_module.WikilinkResolver.from_entries(vault, ((readable, title), (withheld, title)))
+
+    result = source_closure.inspect_source_closure(
+        vault, _compiled(title), resolver=resolver, authorize_path=lambda path: path == readable,
+    )
+
+    assert result.closed
+    assert result.resolved_paths == (readable,)
+
+
+def test_a_visible_namesake_outside_the_ranked_slice_still_makes_a_backlink_ambiguous(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evermatter import find, working_set
+
+    original = "Knowledge Base/Sources/Articles/original.md"
+    ranked = "Knowledge Base/Notes/ranked.md"
+    namesake = "Knowledge Base/Notes/other.md"
+    shared_title = "Shared title"
+    _captured(vault, original, ingested_into=f'ingested_into: ["[[{shared_title}]]"]')
+    (vault / ranked).write_text(_compiled(original), encoding="utf-8")
+    (vault / namesake).write_text(_compiled(), encoding="utf-8")
+    resolver = vault_module.WikilinkResolver.from_entries(
+        vault, ((original, "Original"), (ranked, shared_title), (namesake, shared_title)),
+    )
+    monkeypatch.setattr(find, "borrow_query_resolver", lambda *_args, **_kwargs: resolver)
+
+    assert working_set._compiled_first(vault, [original, ranked], visible=None) == [original, ranked]
+
+
+def test_a_fresh_source_path_beats_an_older_source_with_that_title(vault: Path) -> None:
+    live = "Knowledge Base/Sources/Articles/new.md"
+    old = "Knowledge Base/Sources/Articles/old.md"
+    key = live.removesuffix(".md")
+    _captured(vault, old)
+    snapshot = vault_module.WikilinkResolver.from_entries(vault, ((old, key),))
+    _captured(vault, live)
+
+    result = source_closure.inspect_source_closure(vault, _compiled(key), resolver=snapshot)
+
+    assert result.closed
+    assert result.resolved_paths == (live,)
 
 
 def test_external_locators_and_ineligible_pages_do_not_close(vault: Path) -> None:
@@ -182,6 +232,51 @@ def test_cite_before_capture_refuses_without_partial_state(vault: Path) -> None:
         "unresolved_sources_truncated": False,
     }
     assert not (vault / "Knowledge Base/Notes/Insights/Cite before capture.md").exists()
+
+
+def _save_reply_before_the_resolver_catches_up(vault: Path, source_schema, monkeypatch, **save) -> dict:
+    """A save's compact reply, with the resolver a following write uses still at the vault before the save."""
+    from evermatter import commands, find, mutation_terminal
+
+    stale = find.writer_resolver_snapshot(vault)
+    saved = commands.op_capture_source(vault, source_schema, **save)
+    monkeypatch.setattr(find, "writer_resolver_snapshot", lambda *args, **kwargs: stale.fork())
+    return mutation_terminal.project_terminal(
+        mutation_terminal.committed_terminal(saved, request_id="r", receipt_id=None, idempotency_key=None),
+        "compact", outcome_verb="saved",
+    )
+
+
+def test_a_source_saved_a_moment_ago_is_cited_by_the_path_its_save_reply_names(
+    vault: Path, source_schema, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect (2026-12-05): create_note right after save_source refused the new Source as unresolved, because
+    the derived rows did not hold it yet and the reply gave the agent no value that skips them."""
+    reply = _save_reply_before_the_resolver_catches_up(
+        vault, source_schema, monkeypatch,
+        title="Zebra export", source_kind="session", content="The export's final text.",
+    )
+
+    result = _remember(vault, title="Zebra conclusion", sources=reply["cite_as"])
+
+    assert (vault / result.path).is_file()
+    assert f"[[{result.path.removesuffix('.md')}]]" in (vault / reply["cite_as"][0]).read_text(encoding="utf-8")
+
+
+def test_a_title_citation_of_a_source_saved_a_moment_ago_names_the_value_to_cite_instead(
+    vault: Path, source_schema, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The title can still miss a Source that no derived row holds yet. The refusal then says what to cite."""
+    _save_reply_before_the_resolver_catches_up(
+        vault, source_schema, monkeypatch,
+        title="Zebra export", source_kind="session", content="The export's final text.",
+    )
+
+    with pytest.raises(note_module.NoteError) as caught:
+        _remember(vault, title="Zebra conclusion", sources=["Zebra export"])
+
+    assert caught.value.code == "UNRESOLVED_SOURCE_CITATION"
+    assert "`cite_as`" in cli_ops.error_dict(caught.value)["remediation"]
 
 
 def test_mixed_create_refuses_without_touching_resolved_source(vault: Path) -> None:

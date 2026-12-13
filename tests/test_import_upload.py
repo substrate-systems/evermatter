@@ -24,7 +24,7 @@ from _curl_send import curl_request
 from fastmcp import Client, FastMCP
 from test_adoption_paging import PDF
 
-from exomem import (
+from evermatter import (
     adoption_run,
     archive_members,
     auth_sessions,
@@ -33,13 +33,14 @@ from exomem import (
     held_uploads,
     import_stage,
     import_upload,
+    media_capacity,
     server,
     server_auth,
     server_transfer,
     upload_handoff,
     writer_lease,
 )
-from exomem.governance import principal
+from evermatter.governance import principal
 
 PAGE = 2
 
@@ -49,11 +50,11 @@ def agent(vault, tmp_path, monkeypatch):
     """A vault, a session that may hold uploads, and an upload receiver; `agent.mcp` builds the tool surface."""
     monkeypatch.setattr(adoption_run, "MAX_CANDIDATES_DEFAULT", PAGE)
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://capture.example")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.delenv("EXOMEM_UPLOAD_TOKEN", raising=False)
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://capture.example")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.delenv("EVERMATTER_UPLOAD_TOKEN", raising=False)
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_TEAM_DOMAIN", raising=False)
     authority = auth_sessions.SessionAuthority.local(
         directory=tmp_path / "sessions", signing_root="synthetic-private-signing-key",
         issuer="https://capture.example", audience="https://capture.example/mcp")
@@ -333,7 +334,7 @@ def _zeros() -> dict[str, bytes]:
 def test_an_archive_that_breaks_a_limit_is_refused_by_name_and_leaves_no_stage(
         agent, monkeypatch, name, archive, code, member):
     """Catches a refusal that leaves a partial `_Imports` stage, writes outside it, or keeps the archive held."""
-    monkeypatch.setenv("EXOMEM_IMPORT_MAX_EXPANDED_BYTES", "2000")
+    monkeypatch.setenv("EVERMATTER_IMPORT_MAX_EXPANDED_BYTES", "2000")
     monkeypatch.setattr(archive_members, "MAX_ENTRIES", 3)
     body = archive()
 
@@ -358,7 +359,7 @@ def test_an_archive_that_breaks_a_limit_is_refused_by_name_and_leaves_no_stage(
 def test_an_archive_that_does_not_fit_stops_the_import_and_unpacks_once_there_is_room(agent, duplicate_index, monkeypatch):
     """Catches a full volume that is reported as a refused archive, or that drops the hold the retry needs."""
     archive = _tar({f"doc{n}.pdf": PDF + bytes([n]) for n in range(3)})
-    monkeypatch.setenv("EXOMEM_IMPORT_RESERVE_BYTES", str(1 << 60))
+    monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", str(1 << 60))
 
     async def journey():
         async with agent.mcp() as client:
@@ -366,7 +367,7 @@ def test_an_archive_that_does_not_fit_stops_the_import_and_unpacks_once_there_is
             assert (await agent.send(step, archive)).status_code == 201
             token = step["token"]
             stopped = await agent.file(client, upload=token)
-            monkeypatch.setenv("EXOMEM_IMPORT_RESERVE_BYTES", "0")
+            monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", "0")
             return stopped, await agent.file_to_done(client, token)
 
     stopped, replies = asyncio.run(journey())
@@ -400,7 +401,7 @@ def test_a_plain_tar_that_holds_a_zip_imports_every_member(agent, duplicate_inde
 
 def test_a_gzip_stream_that_runs_on_after_the_end_block_is_not_read_to_its_end(agent, duplicate_index, monkeypatch):
     """Catches an unpack that reads past the end block: a few kilobytes of padding would cost minutes of the server."""
-    monkeypatch.setenv("EXOMEM_IMPORT_MAX_EXPANDED_BYTES", "100000")
+    monkeypatch.setenv("EVERMATTER_IMPORT_MAX_EXPANDED_BYTES", "100000")
     monkeypatch.setattr(archive_members, "MAX_ENTRIES", 3)
     padded = gzip.compress(_tar({"a.pdf": PDF}, mode="w") + bytes(32 * 1024**2))
 
@@ -489,6 +490,8 @@ def test_the_import_runs_on_a_platform_without_statvfs_or_sync(agent, duplicate_
     monkeypatch.delattr(os, "sync", raising=False)
     # Windows answers `shutil.disk_usage` itself; the POSIX version needs `os.statvfs`.
     monkeypatch.setattr(shutil, "disk_usage", lambda path: types.SimpleNamespace(total=1 << 40, used=0, free=1 << 40))
+    # Windows reads the allocation unit through its own API, which a Linux run cannot call.
+    monkeypatch.setattr(media_capacity, "_allocation_unit", lambda _vault: 4096)
 
     done = _journey_to_done(agent, pack({f"doc{n}.pdf": PDF + bytes([n]) for n in range(3)}))[-1]
 
@@ -498,7 +501,7 @@ def test_the_import_runs_on_a_platform_without_statvfs_or_sync(agent, duplicate_
 def test_a_stop_for_space_says_the_archive_was_not_kept_when_its_hold_ran_out(agent, monkeypatch):
     """Catches a reply that tells the agent to repeat a call whose archive is gone."""
     archive = _tar({"a.pdf": PDF})
-    monkeypatch.setenv("EXOMEM_IMPORT_RESERVE_BYTES", str(1 << 60))
+    monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", str(1 << 60))
     skew = {"seconds": 0}
     now = held_uploads._now
     monkeypatch.setattr(held_uploads, "_now", lambda: now() + skew["seconds"])

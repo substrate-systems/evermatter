@@ -3903,3 +3903,12 @@ On Linux, terminal release SHALL use held referrer evidence with live proof of i
 - **OR** release runs on native Windows
 - **OR** a required proof is unavailable, including a part or frame whose parent belongs to the store or inherits its own scopes
 - **THEN** release proves that row through the full path and refuses the page if its value changes
+
+### Requirement: A kind-changing move records its prior fields
+
+The lineage entry of a move with `fields` SHALL record, beside the old path, each key the move set or removed with its prior value, and SHALL mark a key that was absent before the move as absent.
+A move back that sets those prior values and removes the keys the move added SHALL restore the page's kind, fields and path.
+
+#### Scenario: A move back restores the page
+- **WHEN** a profile note moved to the people folder as a person is moved back with the prior values its lineage entry records, and `entity_type` set to null
+- **THEN** the page is again a profile note at its prior path with its identity, and links follow it

@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parents[1]
-MODEL = ROOT / "src/exomem/studio/model.v2.js"
-STATE = ROOT / "src/exomem/studio/state.v2.js"
+MODEL = ROOT / "src/evermatter/studio/model.v2.js"
+STATE = ROOT / "src/evermatter/studio/state.v2.js"
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
 

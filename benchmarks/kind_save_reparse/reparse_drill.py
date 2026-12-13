@@ -46,20 +46,20 @@ from test_vault_store_migration import vault  # noqa: E402, F401
 from test_vault_store_read_write import stored  # noqa: E402, F401
 from test_vault_store_served import call, store_thread  # noqa: E402
 
-from exomem import (  # noqa: E402
+from evermatter import (  # noqa: E402
     index_sync,
     request_latency_contract,
     semantic_contract,
     semantic_language_registry,
     semantic_units,
 )
-from exomem.collection_store import connection  # noqa: E402
-from exomem.collection_store import runtime as store_runtime  # noqa: E402
-from exomem.collection_store.writer import CollectionWriter  # noqa: E402
-from exomem.vault_store import derive, projector, rederive, write  # noqa: E402
-from exomem.vault_store import mode as store_mode  # noqa: E402
+from evermatter.collection_store import connection  # noqa: E402
+from evermatter.collection_store import runtime as store_runtime  # noqa: E402
+from evermatter.collection_store.writer import CollectionWriter  # noqa: E402
+from evermatter.vault_store import derive, projector, rederive, write  # noqa: E402
+from evermatter.vault_store import mode as store_mode  # noqa: E402
 
-ENABLE = "EXOMEM_REPARSE_DRILL"
+ENABLE = "EVERMATTER_REPARSE_DRILL"
 
 
 def say(line: str) -> None:
@@ -513,7 +513,7 @@ def test_reads_and_saves_during_a_registry_reparse(stored, monkeypatch):  # noqa
     say(f"REPARSE_DRILL setup pages={PAGES} seconds={time.monotonic() - began:.0f}")
     # The service keeps the corpus between builds; the suite's default of rebuilding it on every
     # read would hide the re-parse that a kind save leaves to the next build.
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.reset_corpus_context_cache()
     reparses = Reparses()
     reparses.install(monkeypatch)

@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from exomem import context_refs, mutation_terminal, review_state, vocabulary_state
-from exomem.vocabulary_workflow import Evidence, make_item
+from evermatter import context_refs, mutation_terminal, review_state, vocabulary_state
+from evermatter.vocabulary_workflow import Evidence, make_item
 
 
 def item(version="v1", registry="r1", target="entity:a", question=None):
@@ -569,7 +569,7 @@ def test_cold_review_page_is_authoritatively_empty_without_a_projection(tmp_path
 def test_review_page_reports_warming_when_existing_json_has_no_projection(tmp_path):
     store = vocabulary_state.VocabularyState(tmp_path)
     store.observe(item())
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     deferred_index.store_path(tmp_path).unlink()
     page = vocabulary_state.VocabularyState(tmp_path).page()
@@ -596,7 +596,7 @@ def test_review_page_reports_warming_when_existing_json_has_no_projection(tmp_pa
 def test_rebuild_review_projection_recovers_existing_canonical_items(tmp_path):
     store = vocabulary_state.VocabularyState(tmp_path)
     store.observe(item())
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     deferred_index.store_path(tmp_path).unlink()
     assert vocabulary_state.VocabularyState(tmp_path).page()["state"] == "warming"
@@ -635,7 +635,7 @@ def test_review_history_projects_canonical_applied_application(tmp_path):
 
 
 def test_review_continuation_is_bound_to_the_request_principal(tmp_path):
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     store = vocabulary_state.VocabularyState(tmp_path)
     for index in range(3):
@@ -651,7 +651,7 @@ def test_review_continuation_is_bound_to_the_request_principal(tmp_path):
 def test_corrupt_derived_review_row_is_typed_unavailable(tmp_path):
     store = vocabulary_state.VocabularyState(tmp_path)
     store.observe(item())
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     conn = deferred_index._connect(tmp_path, create=True)
     try:
@@ -673,7 +673,7 @@ def test_corrupt_derived_review_row_is_typed_unavailable(tmp_path):
 def test_corrupt_projection_values_are_typed_unavailable(tmp_path, table, column, value):
     store = vocabulary_state.VocabularyState(tmp_path)
     store.observe(item())
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     conn = deferred_index._connect(tmp_path, create=True)
     try:
@@ -694,7 +694,7 @@ def test_corrupt_stored_continuation_is_typed_unavailable(tmp_path, column, valu
     for index in range(3):
         store.observe(item(target=f"entity:corrupt-cursor-{index}"))
     continuation = store.page(limit=1)["continuation"]
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     conn = deferred_index._connect(tmp_path, create=True)
     try:
@@ -707,7 +707,7 @@ def test_corrupt_stored_continuation_is_typed_unavailable(tmp_path, column, valu
 
 
 def test_first_meaning_question_initializes_then_review_is_current(tmp_path):
-    from exomem import commands
+    from evermatter import commands
 
     path = tmp_path / "Knowledge Base/Notes/first-question.md"
     path.parent.mkdir(parents=True)

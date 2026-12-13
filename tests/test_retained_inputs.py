@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import memory_refs, retained_inputs
-from exomem.episode_recovery import EpisodeInputOwner
-from exomem.governance import egress
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter import memory_refs, retained_inputs
+from evermatter.episode_recovery import EpisodeInputOwner
+from evermatter.governance import egress
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 IDENTITY = "12345678-1234-5678-1234-567812345678"
 
@@ -91,7 +91,7 @@ def test_final_input_checkpoint_refreshes_verified_session_status(
     """The final checkpoint must not accept a dispatcher context after its session closes."""
     from test_authorization_session_lifecycle import NOW, _custody, _file_connection
 
-    from exomem.governance import authorization_session_lifecycle, store
+    from evermatter.governance import authorization_session_lifecycle, store
 
     database = store.sidecar_path(vault)
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -130,8 +130,8 @@ def test_final_input_checkpoint_refreshes_verified_session_status(
 def test_private_status_blocks_new_binding_but_not_retained_unit_disclosure(vault: Path) -> None:
     from test_governance_egress import _external, _reset_caches, write_rule, write_scope
 
-    from exomem import commands
-    from exomem.governance.principal import library_scope
+    from evermatter import commands
+    from evermatter.governance.principal import library_scope
 
     path = "Knowledge Base/Notes/Insights/retained-harbour.md"
     reference = "exomem://memory/12345678-1234-5678-1234-567812345678#exact"

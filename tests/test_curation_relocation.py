@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, curation, move_file, writer_lease
-from exomem.vault import content_hash, parse_frontmatter
+from evermatter import commands, curation, move_file, writer_lease
+from evermatter.vault import content_hash, parse_frontmatter
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
 NOTES = (
@@ -158,12 +158,62 @@ def test_a_rehome_through_the_dispatcher_moves_each_note_once_and_repoints_its_s
     )
 
 
-def test_a_move_fields_patch_sets_only_pointer_fields(vault: Path) -> None:
-    """A rehome that slips a title or body change past the page's review as a pointer patch."""
-    with pytest.raises(curation.CurationError, match="CURATION_STEP_INVALID"):
-        _propose(vault, _move_step(NOTES[0], title="Another title"))
+def test_a_move_step_that_changes_a_pages_kind_commits_and_its_undo_restores_the_page(
+    vault: Path,
+) -> None:
+    """A plan's move step that drops the kind fields it carries, or whose undo leaves the page as the
+    new kind or at its new path."""
+    profile = "Knowledge Base/Notes/Profiles/Cy Dock.md"
+    person = "Knowledge Base/Entities/People/Cy Dock.md"
+    (vault / profile).parent.mkdir(parents=True, exist_ok=True)
+    (vault / profile).write_text(
+        f"---\nexomem_id: {uuid.uuid4()}\ntype: profile\ntitle: Cy Dock\nstatus: active\n"
+        "created: 2026-12-01\nupdated: 2026-12-01\n---\n\n# Cy Dock\n\n- [rule] Cy Dock takes tea black.\n\n"
+        f"Cy Dock tunes {_link(NOTES[0])}.\n",
+        encoding="utf-8",
+    )
+    before = _hash(vault, profile)
+    step = {
+        "step_id": "file-as-person",
+        "kind": "move",
+        "args": {"old_path": profile, "new_path": person, "fields": {"type": "entity", "entity_type": "person"}},
+    }
+    proposed = _propose(vault, step, REPOINT)
+    assert _run(vault, proposed)["phase"] == "completed"
+    fields, _body, _raw = parse_frontmatter((vault / person).read_text(encoding="utf-8"))
+    assert (fields["type"], fields["entity_type"]) == ("entity", "person")
 
-    assert (vault / NOTES[0]).is_file()
+    assert _compensate(vault, proposed["run_id"])["phase"] == "compensated"
+
+    assert not (vault / person).exists()
+    assert _hash(vault, profile) == before
+
+
+def test_a_move_step_whose_type_names_an_entity_type_is_refused_with_the_move_that_files_it_as_one(
+    vault: Path,
+) -> None:
+    """A plan that files a profile as a person with `type: person`, then plans a duplicate entity."""
+    profile = "Knowledge Base/Notes/Profiles/Cy Dock.md"
+    person = "Knowledge Base/Entities/People/Cy Dock.md"
+    (vault / profile).parent.mkdir(parents=True, exist_ok=True)
+    (vault / profile).write_text(
+        f"---\nexomem_id: {uuid.uuid4()}\ntype: profile\ntitle: Cy Dock\nstatus: active\n"
+        "created: 2026-12-01\nupdated: 2026-12-01\n---\n\n# Cy Dock\n\n- [rule] Cy Dock takes tea black.\n",
+        encoding="utf-8",
+    )
+    step = {
+        "step_id": "file-as-person",
+        "kind": "move",
+        "args": {"old_path": profile, "new_path": "Knowledge Base/Notes/People/Cy Dock.md", "fields": {"type": "person"}},
+    }
+
+    with pytest.raises(curation.CurationError) as refused:
+        _propose(vault, step)
+
+    assert "KIND_UNKNOWN" in str(refused.value)
+    assert f"'{person}'" in str(refused.value)
+    assert "{'type': 'entity', 'entity_type': 'person'}" in str(refused.value)
+    assert (vault / profile).is_file()
 
 
 def test_a_move_fields_patch_cannot_set_the_class_of_a_page(vault: Path) -> None:
@@ -215,7 +265,7 @@ def test_a_referrer_changed_after_approval_stops_the_rewrite_and_writes_nothing(
     other = _append(vault, NOTES[2], f"Fused with {_link(NOTES[0])}.")
     proposed = _propose(vault, _move_step(NOTES[0]), REPOINT)
     # A budget too short for a second step, so the referrer changes between the move and the rewrite.
-    monkeypatch.setenv("EXOMEM_MCP_REQUEST_BUDGET_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_MCP_REQUEST_BUDGET_SECONDS", "1")
     curation.apply(
         vault,
         run_id=proposed["run_id"],
@@ -238,7 +288,7 @@ def test_a_source_repoint_the_approved_preview_did_not_list_refuses_and_changes_
 ) -> None:
     """A plan approval taken as covering a Source repoint that its preview never showed, so a
     captured page the plan did not name changes without anyone having seen the change."""
-    from exomem import pointer_write
+    from evermatter import pointer_write
 
     _with_identity(vault, NOTES[0])
     source = _append(vault, SOURCE, f"See {_link(NOTES[0])} for tuning.")
@@ -246,7 +296,7 @@ def test_a_source_repoint_the_approved_preview_did_not_list_refuses_and_changes_
     listed = pointer_write.preview_digest
     with monkeypatch.context() as preview:
         # The approved preview lists no repoint, as a preview taken before the link existed did.
-        preview.setattr(pointer_write, "preview_digest", lambda moves, _writes: listed(moves, []))
+        preview.setattr(pointer_write, "preview_digest", lambda moves, _writes, **_: listed(moves, []))
         proposed = _propose(vault, _move_step(NOTES[0]), REPOINT)
 
     stopped = _run(vault, proposed)
@@ -274,7 +324,7 @@ def test_an_outside_rename_back_after_the_intent_blocks_without_a_second_rename(
 ) -> None:
     """A resume that renames again after someone put the page back, losing whatever happened in
     between, or that guesses the rename never ran."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     proposed = _propose(vault, _move_step(NOTES[0]))
     original = (vault / NOTES[0]).read_bytes()
@@ -321,7 +371,7 @@ def test_a_move_cut_at_any_barrier_resumes_to_one_rename_and_one_lineage_entry(
 ) -> None:
     """A cut that a resume answers with a second rename, a second lineage entry, a lost entry,
     or a page that the reference index or the graph still places at its old path."""
-    from exomem import epistemic_graph, index_sync, memory_refs, reserved_paths
+    from evermatter import epistemic_graph, index_sync, memory_refs, reserved_paths
 
     linker = f"{INSIGHTS}/harbour-log.md"
     _with_identity(vault, NOTES[0])
@@ -382,7 +432,7 @@ def test_a_move_cut_at_any_barrier_resumes_to_one_rename_and_one_lineage_entry(
 
 
 def _prior_rows(vault: Path) -> list[tuple[str, str]]:
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     with closing(sqlite3.connect(memory_refs.ReferenceIndex(vault).path)) as conn:
         return sorted(conn.execute("SELECT prior_path, path FROM prior_paths").fetchall())
@@ -462,7 +512,7 @@ def test_a_plan_whose_mention_lookup_could_not_answer_warns_at_its_top_level(
 ) -> None:
     """A preview that buries the unchecked-mentions notice in one step's binding, so the owner
     approves a rehome without knowing that prose mentions of the old paths will stay."""
-    from exomem import path_mentions
+    from evermatter import path_mentions
 
     monkeypatch.setattr(
         path_mentions, "find_pages", lambda _root, _paths: path_mentions.Lookup((), complete)
@@ -482,7 +532,7 @@ def test_a_rename_that_raised_in_this_process_is_retried_by_the_resume(
 ) -> None:
     """A rename that failed before it moved the page and leaves its intent record behind, so the
     resume blocks the run as an unprovable history instead of moving the page."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     _with_identity(vault, NOTES[0])
     proposed = _propose(vault, _move_step(NOTES[0]))

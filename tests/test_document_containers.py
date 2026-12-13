@@ -14,7 +14,7 @@ import pytest
 from _identity_pdf import make_pdf
 from test_media_store import selected_store as selected_store
 
-from exomem import document_containers, preserve
+from evermatter import document_containers, preserve
 
 
 def container_bytes(entries: list[tuple[str | zipfile.ZipInfo, bytes]]) -> bytes:
@@ -37,7 +37,7 @@ def test_capture_preserves_container_and_exact_document_payload(vault: Path) -> 
 
 
 def test_safe_inspection_keeps_exact_member_bytes_and_unverified_signatures() -> None:
-    from exomem import document_containers
+    from evermatter import document_containers
 
     data = container_bytes([("folder/contract.docx", b"docx"), ("report.pdf", b"pdf"),
                             ("META-INF/signatures.xml", b"<broken")])
@@ -81,7 +81,7 @@ def _hostile_cases():
     "fifo", "encrypted", "crc", "truncated", "unsupported-payload",
 ])
 def test_failed_inspection_never_returns_partial_payloads(data: bytes, state: str) -> None:
-    from exomem import document_containers
+    from evermatter import document_containers
 
     with document_containers.inspect(io.BytesIO(data)) as inspected:
         assert inspected.state == state
@@ -91,7 +91,7 @@ def test_failed_inspection_never_returns_partial_payloads(data: bytes, state: st
 
 @pytest.mark.parametrize("limit", ["entries", "directory", "member", "aggregate"])
 def test_declared_limits_bound_inspection(monkeypatch, limit: str) -> None:
-    from exomem import archive_members, document_containers
+    from evermatter import archive_members, document_containers
 
     data = container_bytes([("a.pdf", b"1234"), ("b.docx", b"1234")])
     if limit == "entries":
@@ -109,7 +109,7 @@ def test_declared_limits_bound_inspection(monkeypatch, limit: str) -> None:
 
 
 def test_streaming_limit_rejects_bytes_beyond_the_declared_budget(monkeypatch) -> None:
-    from exomem import archive_members, document_containers
+    from evermatter import archive_members, document_containers
 
     real_chunks = archive_members.member_chunks
     def oversized(archive, entry, **kwargs):
@@ -140,7 +140,7 @@ def _capture(vault: Path, data: bytes, *, protected=False):
 
 
 def _run_documents(vault: Path) -> None:
-    from exomem import media_jobs, media_worker
+    from evermatter import media_jobs, media_worker
 
     store = media_jobs.MediaJobStore(vault)
     worker = media_worker.MediaWorker(vault, execution_mode="inline")
@@ -153,16 +153,16 @@ def _run_documents(vault: Path) -> None:
 def test_public_upload_processes_complete_docx_and_pdf_and_downloads_exact_bytes(vault, monkeypatch):
     from test_upload_endpoint import _client
 
-    from exomem import commands, extraction_parts
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.vault import parse_frontmatter
+    from evermatter import commands, extraction_parts
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.vault import parse_frontmatter
 
     pytest.importorskip("pypdfium2")  # the media worker reads the PDF back
     pdf = make_pdf(vault.parent / "appendix.pdf", ["Quartz appendix confirms the harbour inspection."]).read_bytes()
     words = "\n\n".join(f"Paragraph {n}: the dock inspection records durable neutral findings." for n in range(9000))
     docx = _docx(words + "\n\nZirconiumtail confirms the final appendix survived.")
     data = container_bytes([("contract.docx", docx), ("appendix.pdf", pdf), ("META-INF/signatures.xml", b"malformed")])
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="transport-secret", EXOMEM_JWT_SIGNING_KEY="authority", EXOMEM_BASE_URL="https://archive.example")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="transport-secret", EVERMATTER_JWT_SIGNING_KEY="authority", EVERMATTER_BASE_URL="https://archive.example")
     response = client.post("/upload", files={"file": ("bundle.asice", data, "application/vnd.etsi.asic-e+zip")},
                            data={"scope": "Examples", "category": "Documents"}, headers={"authorization": "Bearer transport-secret"})
     assert response.status_code == 201, response.text
@@ -201,8 +201,8 @@ def test_public_upload_processes_complete_docx_and_pdf_and_downloads_exact_bytes
 
 
 def test_source_capture_publishes_bound_document_children(vault, source_schema, tmp_path):
-    from exomem import add
-    from exomem.vault import parse_frontmatter
+    from evermatter import add
+    from evermatter.vault import parse_frontmatter
 
     data = container_bytes([("original.docx", b"unchanged DOCX bytes")])
     stage = tmp_path / "source.asice"
@@ -219,7 +219,7 @@ def test_source_capture_publishes_bound_document_children(vault, source_schema, 
 
 
 def test_failed_inspection_keeps_opaque_original_and_actionable_state(vault):
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     data = container_bytes([("good.pdf", b"pdf"), ("../unsafe.docx", b"bad")])
     result = _capture(vault, data)
@@ -232,8 +232,8 @@ def test_failed_inspection_keeps_opaque_original_and_actionable_state(vault):
 
 
 def test_explicit_process_recovers_opaque_container_idempotently_and_retry_keeps_originals(vault, monkeypatch):
-    from exomem import commands, document_containers, extract, media_jobs, media_worker
-    from exomem.vault import parse_frontmatter
+    from evermatter import commands, document_containers, extract, media_jobs, media_worker
+    from evermatter.vault import parse_frontmatter
 
     data = container_bytes([("original.docx", _docx("Complete recovered contract."))])
     # A previous installation stored the original without container inspection.
@@ -264,8 +264,8 @@ def test_explicit_process_recovers_opaque_container_idempotently_and_retry_keeps
 
 
 def test_missing_original_has_actionable_explicit_processing_error(vault):
-    from exomem import commands
-    from exomem.cli_ops import OpError
+    from evermatter import commands
+    from evermatter.cli_ops import OpError
 
     stored = _capture(vault, container_bytes([("a.pdf", b"pdf")]))
     (vault / stored.path).unlink()
@@ -276,7 +276,7 @@ def test_missing_original_has_actionable_explicit_processing_error(vault):
 
 
 def test_payload_count_bounds_open_spools_and_storage_failure_keeps_opaque_custody(monkeypatch):
-    from exomem import document_containers
+    from evermatter import document_containers
 
     monkeypatch.setattr(document_containers, "MAX_PAYLOADS", 2)
     data = container_bytes([(f"member-{n}.pdf", b"") for n in range(3)])
@@ -292,10 +292,10 @@ def test_payload_count_bounds_open_spools_and_storage_failure_keeps_opaque_custo
 
 
 def test_parent_restrictions_revoke_child_search_reads_parts_and_binary_downloads(vault, monkeypatch):
-    from exomem import commands, extraction_parts, find_corpus, media_processing
-    from exomem.governance import egress, membership, policy
-    from exomem.governance.decisions import Decision
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import commands, extraction_parts, find_corpus, media_processing
+    from evermatter.governance import egress, membership, policy
+    from evermatter.governance.decisions import Decision
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     monkeypatch.setattr(preserve, "_MAX_EXTRACT_BYTES", 32 * 1024)
     stored = _capture(vault, container_bytes([("contract.docx", _docx("A neutral clause."))]))
@@ -344,8 +344,8 @@ def test_parent_restrictions_revoke_child_search_reads_parts_and_binary_download
 
 
 def test_forged_missing_or_changed_parent_binding_never_grants_access(vault):
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal
 
     stored = _capture(vault, container_bytes([("one.pdf", b"pdf")]))
     child = stored.document_container["payloads"][0]
@@ -366,9 +366,9 @@ def test_forged_missing_or_changed_parent_binding_never_grants_access(vault):
 
 def test_a_content_filter_kept_past_its_request_reads_a_changed_binding_again(vault):
     """A content filter kept past its request reads a member's container binding again."""
-    from exomem import state_paths
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal
+    from evermatter import state_paths
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal
 
     stored = _capture(vault, container_bytes([("one.pdf", b"pdf")]))
     child = stored.document_container["payloads"][0]
@@ -383,8 +383,8 @@ def test_a_content_filter_kept_past_its_request_reads_a_changed_binding_again(va
 
 
 def test_owner_bridge_review_cannot_release_payload_from_changed_parent(vault):
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal, request_scope
 
     stored = _capture(vault, container_bytes([("one.pdf", b"pdf")]))
     child = stored.document_container["payloads"][0] + ".md"
@@ -400,8 +400,8 @@ def test_owner_bridge_review_cannot_release_payload_from_changed_parent(vault):
 
 
 def test_raw_protection_covers_the_entire_document_subtree(vault):
-    from exomem.governance import egress, raw_protection
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter.governance import egress, raw_protection
+    from evermatter.governance.principal import RequestPrincipal
 
     stored = _capture(vault, container_bytes([("one.pdf", b"pdf")]), protected=True)
     child = stored.document_container["payloads"][0]
@@ -410,7 +410,7 @@ def test_raw_protection_covers_the_entire_document_subtree(vault):
 
 
 def test_metadata_only_membership_keeps_payload_parent_unknown(vault):
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     stored = _capture(vault, container_bytes([("one.pdf", b"pdf")]))
     child = stored.document_container["payloads"][0]
@@ -427,9 +427,9 @@ def test_evicted_parent_keeps_verified_session_access_and_current_policy(vault, 
 
     from test_governance_egress import _verified_external_session
 
-    from exomem import media_store, originals
-    from exomem.governance import authorization_session_authority, egress
-    from exomem.governance.principal import owner_principal
+    from evermatter import media_store, originals
+    from evermatter.governance import authorization_session_authority, egress
+    from evermatter.governance.principal import owner_principal
 
     stored = _capture(vault, container_bytes([("one.pdf", b"pdf")]))
     child = stored.document_container["payloads"][0]
@@ -487,9 +487,9 @@ def test_evicted_parent_keeps_verified_session_access_and_current_policy(vault, 
 
 
 def test_catalog_preflight_classifies_staged_parent_and_payload_bytes(vault):
-    from exomem import document_containers, find_corpus
-    from exomem.governance import membership, policy
-    from exomem.vault import PlannedWrite, PreparedBinaryContent
+    from evermatter import document_containers, find_corpus
+    from evermatter.governance import membership, policy
+    from evermatter.vault import PlannedWrite, PreparedBinaryContent
 
     parent = "Knowledge Base/Evidence/Examples/Documents/new.asice"
     data = container_bytes([("one.pdf", b"pdf")])
@@ -513,7 +513,7 @@ def test_catalog_preflight_classifies_staged_parent_and_payload_bytes(vault):
 def test_duplicate_preservation_writes_nothing_and_does_not_repair_children(vault, tmp_path, monkeypatch):
     from test_client_artifacts import _staged
 
-    from exomem import client_artifacts, commands
+    from evermatter import client_artifacts, commands
 
     data = container_bytes([("one.pdf", b"pdf")])
     monkeypatch.setattr(client_artifacts, "stage_artifact", lambda file, budget, **kwargs: _staged(tmp_path, file["file_id"], "bundle.asice", data))
@@ -522,7 +522,7 @@ def test_duplicate_preservation_writes_nothing_and_does_not_repair_children(vaul
     row = first["files"][0]
     assert row["state"] == "stored", first
     assert row["document_container"]["signature_verification"] == "not_verified"
-    from exomem.mutation_terminal import committed_terminal, project_terminal
+    from evermatter.mutation_terminal import committed_terminal, project_terminal
     terminal = committed_terminal(first, request_id="11111111-1111-4111-8111-111111111111", receipt_id="example", idempotency_key=None)
     compact = project_terminal(terminal, "compact")
     assert compact["files"][0]["document_container"]["inspection_state"] == "inspected"
@@ -536,7 +536,7 @@ def test_duplicate_preservation_writes_nothing_and_does_not_repair_children(vaul
 
 
 def test_failed_atomic_capture_leaves_neither_container_nor_children(vault, monkeypatch):
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     actual = vault_module._after_batch_destination_published
     def interrupted(path):
@@ -552,9 +552,9 @@ def test_failed_atomic_capture_leaves_neither_container_nor_children(vault, monk
 
 @pytest.mark.parametrize("damage", ["missing-pair", "missing-provenance", "wrong-bytes", "wrong-binding"])
 def test_explicit_recovery_repairs_only_missing_exact_custody(vault, damage):
-    from exomem import commands
-    from exomem.cli_ops import OpError
-    from exomem.vault import parse_frontmatter
+    from evermatter import commands
+    from evermatter.cli_ops import OpError
+    from evermatter.vault import parse_frontmatter
 
     stored = _capture(vault, container_bytes([("one.pdf", b"pdf")]))
     child = stored.document_container["payloads"][0]
@@ -581,8 +581,8 @@ def test_explicit_recovery_repairs_only_missing_exact_custody(vault, damage):
 
 
 def test_reconciliation_fallback_keeps_container_provenance(vault):
-    from exomem import media_processing
-    from exomem.vault import parse_frontmatter
+    from evermatter import media_processing
+    from evermatter.vault import parse_frontmatter
 
     stored = _capture(vault, container_bytes([("one.pdf", b"pdf")]))
     child = stored.document_container["payloads"][0]
@@ -599,11 +599,11 @@ def test_reconciliation_fallback_keeps_container_provenance(vault):
 def test_projected_child_admission_checks_current_parent_before_release(vault, monkeypatch, surface):
     from types import SimpleNamespace
 
-    from exomem import commands, find_corpus
-    from exomem.find_types import Hit
-    from exomem.governance import egress, policy, projection_runtime
-    from exomem.governance.decisions import Decision
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import commands, find_corpus
+    from evermatter.find_types import Hit
+    from evermatter.governance import egress, policy, projection_runtime
+    from evermatter.governance.decisions import Decision
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     stored = _capture(vault, container_bytes([("one.pdf", b"pdf")]))
     child = stored.document_container["payloads"][0] + ".md"
@@ -638,9 +638,9 @@ def test_projected_graph_and_reranker_receive_only_currently_admitted_payloads(v
 
     from test_governance_projected_runtime_lanes import _graph, _item, _runtime, _variant
 
-    from exomem import embeddings, readiness
-    from exomem.governance import policy, projection_runtime
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter import embeddings, readiness
+    from evermatter.governance import policy, projection_runtime
+    from evermatter.governance.principal import RequestPrincipal
 
     stored = _capture(vault, container_bytes([("direct.pdf", b"direct"), ("neighbor.pdf", b"neighbor")]))
     first, second = [path + ".md" for path in stored.document_container["payloads"]]
@@ -658,7 +658,7 @@ def test_projected_graph_and_reranker_receive_only_currently_admitted_payloads(v
     ))
     compiled = replace(policy.load(vault), fingerprint=runtime.snapshot.policy.fingerprint)
     runtime = replace(runtime, snapshot=replace(runtime.snapshot, policy=compiled))
-    monkeypatch.delenv("EXOMEM_DISABLE_RANKING", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_RANKING", raising=False)
     monkeypatch.setattr(embeddings, "ranking_enabled", lambda: True)
     monkeypatch.setattr(readiness, "should_defer", lambda component: False)
     observed = []
@@ -699,8 +699,8 @@ def test_descriptor_exhaustion_keeps_exact_opaque_original(vault, tmp_path, requ
 
 
 def test_request_owned_byte_proofs_avoid_rehashing_unchanged_originals(vault, monkeypatch):
-    from exomem import document_containers, reserved_paths
-    from exomem.governance import companions
+    from evermatter import document_containers, reserved_paths
+    from evermatter.governance import companions
 
     stored = _capture(vault, container_bytes([("one.pdf", b"pdf")]))
     child = stored.document_container["payloads"][0]
@@ -721,8 +721,8 @@ def test_request_owned_byte_proofs_avoid_rehashing_unchanged_originals(vault, mo
 def test_changed_same_size_original_cannot_reuse_request_owned_byte_proof(vault, allow_capture):
     import os
 
-    from exomem import document_containers, reserved_paths
-    from exomem.governance import companions
+    from evermatter import document_containers, reserved_paths
+    from evermatter.governance import companions
 
     stored = _capture(vault, container_bytes([("one.pdf", b"pdf")]))
     child = stored.document_container["payloads"][0]
@@ -740,8 +740,8 @@ def test_changed_same_size_original_cannot_reuse_request_owned_byte_proof(vault,
 
 
 def test_nested_read_scope_cannot_reenable_recovery_byte_capture(vault):
-    from exomem import document_containers, reserved_paths
-    from exomem.governance import companions
+    from evermatter import document_containers, reserved_paths
+    from evermatter.governance import companions
 
     stored = _capture(vault, container_bytes([("one.pdf", b"pdf")]))
     child = stored.document_container["payloads"][0]
@@ -751,8 +751,8 @@ def test_nested_read_scope_cannot_reenable_recovery_byte_capture(vault):
 
 
 def test_reused_original_bytes_do_not_cache_parent_authority(vault):
-    from exomem.governance import companions, egress
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance import companions, egress
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     stored = _capture(vault, container_bytes([("one.pdf", b"pdf")]))
     child = stored.document_container["payloads"][0]
@@ -774,11 +774,11 @@ def test_reused_original_bytes_do_not_cache_parent_authority(vault):
 def test_relocated_payload_original_keeps_parent_restriction(vault, monkeypatch):
     from types import SimpleNamespace
 
-    from exomem import commands
-    from exomem.find_types import Hit
-    from exomem.governance import egress, policy, projection_runtime
-    from exomem.governance.decisions import Decision
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import commands
+    from evermatter.find_types import Hit
+    from evermatter.governance import egress, policy, projection_runtime
+    from evermatter.governance.decisions import Decision
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     stored = _capture(vault, container_bytes([('one.pdf', b'pdf')]))
     child = stored.document_container['payloads'][0]
@@ -820,10 +820,10 @@ def test_relocated_payload_original_keeps_parent_restriction(vault, monkeypatch)
 
 
 def test_supplied_provenance_is_checked_before_invalid_path_is_ignored(vault):
-    from exomem import document_containers
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal
-    from exomem.vault import PlannedWrite
+    from evermatter import document_containers
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal
+    from evermatter.vault import PlannedWrite
 
     raw = b"---\ncontainer_member: forged\n---\n"
     who = owner_principal()
@@ -833,16 +833,16 @@ def test_supplied_provenance_is_checked_before_invalid_path_is_ignored(vault):
 
 
 def test_normalized_payload_subtree_cannot_become_an_absent_candidate(vault):
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal
 
     path = "Knowledge Base/bundle.ａｓｉｃｅ．ｄｏｃｕｍｅｎｔｓ/../outside.md"
     assert not egress.content_permits(vault, path, owner_principal())
 
 
 def test_undecodable_body_cannot_erase_a_parsed_provenance_header(vault):
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal
 
     path = "Knowledge Base/ordinary.md"
     (vault / path).write_bytes(b"---\ncontainer_member: forged\n---\n\nBody\xff")
@@ -850,8 +850,8 @@ def test_undecodable_body_cannot_erase_a_parsed_provenance_header(vault):
 
 
 def test_payload_download_accepts_the_configured_vault_root_alias(vault):
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal
 
     stored = _capture(vault, container_bytes([("one.pdf", b"pdf")]))
     alias = vault.parent / "vault-alias"
@@ -865,8 +865,8 @@ def test_payload_download_accepts_the_configured_vault_root_alias(vault):
 
 
 def test_unrelated_malformed_frontmatter_keeps_path_only_reading(vault):
-    from exomem import commands, find_corpus
-    from exomem.governance import membership, policy
+    from evermatter import commands, find_corpus
+    from evermatter.governance import membership, policy
 
     path = 'Knowledge Base/ordinary-malformed.md'
     target = vault / path
@@ -883,9 +883,9 @@ def _warm_unclaimed_note(vault, monkeypatch):
     The window stays longer than a filesystem timestamp tick: a rewrite inside the same tick as the remembered
     version keeps its (size, mtime, ctime), which is the case the real window exists to exclude.
     """
-    from exomem import vault as vault_module
-    from exomem.governance import policy
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter import vault as vault_module
+    from evermatter.governance import policy
+    from evermatter.governance.principal import RequestPrincipal
 
     monkeypatch.setattr(vault_module, "GENERATION_RACY_WINDOW_NS", 50_000_000)
     stored = _capture(vault, container_bytes([('one.pdf', b'pdf')]))
@@ -908,7 +908,7 @@ def _warm_unclaimed_note(vault, monkeypatch):
 
 
 def _refused_everywhere(vault, note, who, compiled):
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     spellings = (note, note.replace("plain", "ｐlain"), note.replace("/", "\\"), note.replace("/", "//", 1))
     return all(
@@ -939,7 +939,7 @@ def test_remembered_unclaimed_note_is_rechecked_after_a_same_size_claim_rewrite(
 
 
 def test_a_claim_written_during_a_slow_read_is_never_remembered_as_unclaimed(vault, monkeypatch):
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     child, note, who, compiled = _warm_unclaimed_note(vault, monkeypatch)
     document_containers.clear_unclaimed_notes()
@@ -969,8 +969,8 @@ def test_a_claim_written_during_a_slow_read_is_never_remembered_as_unclaimed(vau
 
 
 def test_bytes_remembered_as_unclaimed_are_not_reused_for_a_rewritten_claim(vault, monkeypatch):
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal
 
     _, note, _, compiled = _warm_unclaimed_note(vault, monkeypatch)
     page = vault / note

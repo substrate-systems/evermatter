@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from canonical_snapshot import canonical_bytes
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     commands,
     index_sync,
@@ -23,37 +23,37 @@ from exomem import (
     temporal,
     vault,
 )
-from exomem import (
+from evermatter import (
     append_to_file as append_module,
 )
-from exomem import (
+from evermatter import (
     create_file as create_file_module,
 )
-from exomem import (
+from evermatter import (
     delete_directory as delete_directory_module,
 )
-from exomem import (
+from evermatter import (
     delete_file as delete_file_module,
 )
-from exomem import (
+from evermatter import (
     edit as edit_module,
 )
-from exomem import (
+from evermatter import (
     move_file as move_module,
 )
-from exomem import (
+from evermatter import (
     multi_edit as multi_edit_module,
 )
-from exomem import (
+from evermatter import (
     note as note_module,
 )
-from exomem import (
+from evermatter import (
     recover_from_trash as recover_module,
 )
-from exomem import (
+from evermatter import (
     set_frontmatter_field as set_frontmatter_module,
 )
-from exomem import (
+from evermatter import (
     set_take as set_take_module,
 )
 
@@ -956,7 +956,7 @@ def test_recursive_trash_registers_sorted_markdown_once_and_returns_cleanup(
     watcher_calls: list[list[str]] = []
     cleanup_calls: list[list[str]] = []
 
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     monkeypatch.setattr(
         file_watcher,
@@ -987,7 +987,7 @@ def test_recursive_trash_registers_sorted_markdown_once_and_returns_cleanup(
 def test_non_markdown_trash_does_not_register_markdown_self_delete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     path = "Knowledge Base/Notes/Insights/raw.txt"
     _write(tmp_path, path, "raw")
@@ -1734,7 +1734,9 @@ def test_directory_review_validation_does_not_truncate_actionable_pages(
     assert validation.semantic is not None
     assert len(validation.semantic["relation_review_requests"]) == 33
     assert validation.semantic["truncation"]["byte_budget"] == 120 * 1024
-    assert validation.semantic["omitted_counts"]["contract_results"] == 1
+    # The budget drops contract results, never the review requests. How many it drops follows the size of each
+    # result, which grows when a remediation names the relations that settle it, so the count is not pinned.
+    assert validation.semantic["omitted_counts"]["contract_results"] >= 1
     assert len(json.dumps(validation.semantic).encode("utf-8")) < 120 * 1024
     assert (tmp_path / trashed.trash_path).is_dir()
 
@@ -1785,7 +1787,7 @@ def test_recovery_review_token_cannot_replay_at_another_destination(
 def test_recovery_attempts_index_when_watcher_suppression_degrades(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     anchor = "Knowledge Base/Notes/Insights/fanout-anchor.md"
     source = _source("Recover me").replace(
@@ -4887,7 +4889,7 @@ def test_restricted_writes_use_stored_manifest_without_hidden_lifecycle_cache_fa
     from granted_writer import grant_writer
     from test_governance_egress import SCOPE_ID, _reset_caches, write_rule, write_scope
 
-    from exomem.governance.principal import library_scope, request_scope
+    from evermatter.governance.principal import library_scope, request_scope
 
     initialize_vault_state_offline(tmp_path, source="semantic lifecycle writers")  # arming needs ready state
     before = _source(_semantic_body("Keep retries bounded."))
@@ -4956,9 +4958,9 @@ def test_a_denied_writer_cannot_tell_how_the_owner_classed_a_recorded_label(
 ) -> None:
     from test_governance_egress import _external, _reset_caches, write_rule, write_scope
 
-    from exomem import find as find_module
-    from exomem import lifecycle_statuses
-    from exomem.governance.principal import library_scope, request_scope
+    from evermatter import find as find_module
+    from evermatter import lifecycle_statuses
+    from evermatter.governance.principal import library_scope, request_scope
 
     # Spec: denied absent and denied present overlays are indistinguishable. The
     # page carries `in-review` when the owner prepares the manifest, the owner then

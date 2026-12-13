@@ -7,7 +7,7 @@ uploaded skill; ``plugin-skills`` installs every skill the arm's Claude Code plu
 marketplace install provides them. In both modes the server serves the claude.ai surface over
 either transport.
 
-The instructionless launcher starts the arm's own ``python -m exomem`` entry point with the
+The instructionless launcher starts the arm's own ``python -m evermatter`` entry point with the
 initialize instructions removed. claude.ai shows a third-party server's instructions to the
 model only after a tool loads (operator check, 2026-11-24), so a skills-only client must not
 send them. It relies on ``build_server`` reading the module global at call time, which holds
@@ -20,7 +20,7 @@ import json
 import shutil
 from pathlib import Path
 
-from exomem import workflow_skills
+from evermatter import workflow_skills
 
 SKILL_CLIENT_MODES = ("deferred-skill", "plugin-skills")
 SKILL_CLIENT_TOOLS = "ToolSearch,Skill"
@@ -29,8 +29,8 @@ CLIENT_TOOLS = {mode: SKILL_CLIENT_TOOLS for mode in SKILL_CLIENT_MODES}
 #: The surface the arm's server serves a skills-only client: these clients stand in for claude.ai.
 SURFACE = "claude-ai"
 INSTRUCTIONLESS_SERVER = (
-    "import runpy, sys; import exomem.server as server; server.SERVER_INSTRUCTIONS = None; "
-    "sys.argv = ['exomem', *sys.argv[1:]]; runpy.run_module('exomem', run_name='__main__', alter_sys=True)"
+    "import runpy, sys; import evermatter.server as server; server.SERVER_INSTRUCTIONS = None; "
+    "sys.argv = ['exomem', *sys.argv[1:]]; runpy.run_module('evermatter', run_name='__main__', alter_sys=True)"
 )
 
 
@@ -48,7 +48,7 @@ def stage_skills(mode: str, arm_root: Path, cwd: Path) -> Path:
     """
     skills = cwd / ".claude" / "skills"
     if mode == "deferred-skill":
-        schema = arm_root / "src" / "exomem" / "_scaffold" / "_Schema"
+        schema = arm_root / "src" / "evermatter" / "_scaffold" / "_Schema"
         target = skills / workflow_skills.CORE_SKILL_NAME
         shutil.rmtree(target, ignore_errors=True)
         shutil.copytree(schema, target, ignore=shutil.ignore_patterns("project-keys.yaml"))

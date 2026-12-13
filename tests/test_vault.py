@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import access, held_fs, vault
+from evermatter import access, held_fs, vault
 
 
 def test_wikilink_resolver_from_entries_matches_disk_resolution(tmp_path: Path) -> None:
@@ -931,7 +931,7 @@ def test_a_refused_guarded_read_names_the_condition_and_logs_the_file(
     target = tmp_path / "Episodes" / "linked.md"
     target.write_bytes(b"episode bytes")
     os.link(target, tmp_path / "outside-copy.md")
-    with caplog.at_level(logging.WARNING, logger="exomem.vault"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.vault"):
         with pytest.raises(vault.PathGuardError) as linked:
             vault.read_bounded_guarded_bytes(tmp_path, "Episodes/linked.md", limit=64)
     assert linked.value.code == "PATH_GUARD_UNSAFE"
@@ -1312,7 +1312,7 @@ def test_vault_creation_lock_timeout_names_the_process_holding_the_file_lock(tmp
     holder_script = (
         "import sys\n"
         "from pathlib import Path\n"
-        "from exomem import vault\n"
+        "from evermatter import vault\n"
         "with vault.vault_creation_lock(Path(sys.argv[1]), 'semantic-creation'):\n"
         "    print('locked', flush=True)\n"
         "    sys.stdin.readline()\n"
@@ -1361,7 +1361,7 @@ def _setgid_tempdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_private_lock_directory_clears_setgid_inherited_on_creation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import init as init_module
+    from evermatter import init as init_module
 
     parent = _setgid_tempdir(tmp_path, monkeypatch)
     directory = parent.resolve() / f"exomem-locks-{os.getuid()}"

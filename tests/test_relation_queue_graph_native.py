@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from exomem import (
+from evermatter import (
     activation,
     corpus_aware,
     epistemic_graph,
@@ -50,7 +50,7 @@ def _build_current(root: Path) -> epistemic_graph.EpistemicGraphIndex:
 def _warm_reference_authority(root: Path) -> None:
     """Publish cached resolver maps for the graph's current identity snapshot."""
     with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+        monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
         semantic_contract.build_corpus_context(root)
     assert semantic_contract.current_reference_identity_snapshot(root) is not None
 
@@ -366,7 +366,7 @@ def test_hinted_decisions_do_not_rebuild_cold_reference_index(
         "---\n# Target\n\nA target.\n",
         encoding="utf-8",
     )
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     _build_current(root)
     semantic_contract.build_corpus_context(root)
     assert semantic_contract.current_reference_identity_snapshot(root) is not None
@@ -424,7 +424,7 @@ def test_no_id_fallback_refreshes_if_identity_authority_appears_during_query(
     target = f"{KB}/target.md"
     _write(root, source, f"See [[{target.removesuffix('.md')}]].")
     target_file = _write(root, target, "A target without identity.")
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     _build_current(root)
     item = next(
         queued
@@ -516,7 +516,7 @@ def test_no_id_fallback_refreshes_if_cached_identity_context_is_replaced(
     target = f"{KB}/target.md"
     _write(root, source, f"See [[{target.removesuffix('.md')}]].")
     _write(root, target, "A target without identity.")
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     _build_current(root)
     item = next(
         queued

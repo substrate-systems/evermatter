@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem.public_artifact_privacy import assert_public_artifacts_clean
+from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
 
 def _artifact_files(root: Path) -> list[Path]:

@@ -39,7 +39,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import commands, find, request_budget, server
+from evermatter import commands, find, request_budget, server
 
 pytestmark = pytest.mark.skipif(
     not hasattr(commands, "op_adoption_studio"),
@@ -50,9 +50,9 @@ pytestmark = pytest.mark.skipif(
 
 def _client(vault: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "adoption-studio-key")
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_TEAM_DOMAIN", raising=False)
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_AUD", raising=False)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "adoption-studio-key")
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_AUD", raising=False)
     return TestClient(server.build_server(require_auth=False).http_app())
 
 
@@ -372,9 +372,9 @@ def test_retry_with_retry_failed_true_only_retries_failures(
 
 
 @pytest.mark.skipif(
-    importlib.util.find_spec("exomem.adoption_proposals") is None,
+    importlib.util.find_spec("evermatter.adoption_proposals") is None,
     reason="adoption_proposals lands via Lane B; this test auto-activates once "
-    "exomem.adoption_proposals exists (work-item/propose/apply-proposal + the "
+    "evermatter.adoption_proposals exists (work-item/propose/apply-proposal + the "
     "review_memory(mode='adoption') / triage_memory adoption-ref dispatch it needs).",
 )
 def test_proposals_arrive_reject_removes_approve_writes_log_and_drift_leaves_file_untouched(
@@ -466,7 +466,7 @@ def test_proposals_arrive_reject_removes_approve_writes_log_and_drift_leaves_fil
     assert _snapshot(vault) == before
 
 
-_STUDIO_ASSETS = Path(__file__).resolve().parents[1] / "src" / "exomem" / "studio"
+_STUDIO_ASSETS = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "studio"
 
 # Runs the Studio client's own helpers (`runOfTerminal`, `driveContinuations`) against the
 # real REST endpoint. The Python side answers each request line the client writes.

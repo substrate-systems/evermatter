@@ -2,7 +2,7 @@
 
 # Observability
 
-Structured logs, metrics, and correlation across exomem's MCP, REST, hosted,
+Structured logs, metrics, and correlation across Evermatter's MCP, REST, hosted,
 and CLI surfaces. Everything here is stdlib-only, default-on, and soft-fails
 independently — a bug in logging or metrics can never break a tool call, an
 HTTP request, or a mutation.
@@ -13,10 +13,14 @@ All under the resolved log directory (`logging_config.resolve_log_dir()`):
 `$EVERMATTER_LOG_DIR` when set (the Docker image sets it to `/data/logs`), else
 `<checkout>/logs` when running from a genuine source checkout, else a
 per-platform location for a packaged (wheel) install with no override:
-`%ProgramData%\exomem\logs` on Windows (machine-wide, since the service
-commonly runs as `LocalSystem` while the `exomem` CLI runs as the logged-in
-user), `~/Library/Logs/Exomem` on macOS, `$XDG_STATE_HOME/exomem/logs`
-(falling back to `~/.local/state/exomem/logs`) on Linux. `evermatter doctor`
+`%ProgramData%\evermatter\logs` on Windows (`%ProgramData%\exomem\logs` on an
+install that has not moved; machine-wide, since the service commonly runs as
+`LocalSystem` while the `evermatter` CLI runs as the logged-in user),
+`~/Library/Logs/Exomem` on macOS, `$XDG_STATE_HOME/evermatter/logs`
+(falling back to `~/.local/state/evermatter/logs`) on Linux, or the same path under
+`exomem` on a machine set up before the rename, until `evermatter move-state` renames
+it (the move runs on Linux, macOS and Windows and re-pins every service that uses
+the state). `evermatter doctor`
 reports the resolved path under the `observability` check's `log_dir` detail
 (`--json`), so a misresolved directory is never silent. Every file below
 resolves through this SAME function — none of them may compute their own
@@ -156,7 +160,7 @@ identify which branch a historical attempt took.
 
 ## Event schema
 
-A structured log record (`src/exomem/log_events.py`) carries:
+A structured log record (`src/evermatter/log_events.py`) carries:
 
 - `event` — a machine-readable name from a fixed catalog (`tool_start`,
   `tool_success`, `tool_failure`, `rest_failure`, `hosted_call`,
@@ -221,7 +225,7 @@ it with `evermatter logs verify`.
 `protocol_version` and `client_extensions`.
 
 - **Latency, on every call — read, write, success, refusal.** `duration_ms` is
-  the tool leaf, the number the prose trace and `exomem_tool_duration_ms` have
+  the tool leaf, the number the prose trace and `evermatter_tool_duration_ms` have
   always reported. `total_ms` is server-wrapper wall time, including the content
   guard and argument normalization, which run *before* the leaf clock starts.
   It excludes connector transit and model planning; those require a client
@@ -337,6 +341,7 @@ The names are stable and are the vocabulary a latency diagnosis uses:
 | `advisory.best_cosine` | The advisory's cosine sweep. On the encoding surface `texts`/`chars` say what was encoded. A note write's post-commit sweep adds `reused`: how many draft chunks took the vector its own commit had just published instead of being encoded again, so `texts=0 reused=N` is a sweep that encoded nothing. On every span `reused` counts only chunks whose vector came from the page's own published rows. `recalled`, disjoint from `reused`, counts draft chunks that took a vector a sweep had encoded moments before for text no row holds: an edit's sweep of the page's previous paragraphs. A sweep that recalled everything it did not reuse reads `texts=0` with `reused` plus `recalled` equal to its chunk count. `texts=0` with a `vectors` count and no `chars` is a surface that reuses published vectors and encodes nothing: the deferred write advisory, and the recall pack's proximity pass, which adds `pages` for how many packed pages had exact stored rows. |
 | `advisory.overlap_groups` | Grouping and emitting that sweep's candidates — a ref batch and a review-state read per candidate. |
 | `preflight.contract_eval`, `preflight.corpus_context`, `preflight.page_states`, `preflight.read_guarded`, `preflight.registries`, `preflight.relation_review`, `preflight.validity_token` | The write's preflight stages, from the per-stage collector (`MutationTimings`). |
+| `preflight.entry_identity`, `preflight.resolver_freshness`, `preflight.unit_facts`, `preflight.unit_references`, `preflight.contracts`, `preflight.lifecycle_admission`, `preflight.lifecycle_prepared`, `preflight.relation_barrier`, `preflight.activation` | The rest of an existing page's preflight, from the same collector: the commit generation and store identity read at entry, the resolver freshness read before the corpus context, the stored unit facts and unit-reference checks (both inside `preflight.page_states`), the contract resolution, the lifecycle admission and prepared-decision reads, the relation barrier and the activation boundary. A stage that the write did not take is absent. |
 | `commit.boundary_acquire`, `commit.creation_lock`, `commit.embedding_prewarm`, `commit.locked_commit`, `commit.manifest`, `commit.resolver_prime`, `commit.revalidate`, `commit.stamp_check` | Its commit stages, from the same collector. These are emitted into every row regardless of `EVERMATTER_WRITE_TIMINGS`; that flag governs only whether the *caller* is handed a timing envelope on its response. |
 | `writer.resolver_snapshot` | The wikilink resolver a writer prepares its draft with. One field names the route: `forked` from the warm resolver cache, `corpus_entries` from the current corpus context, or `disk`, a full read of the vault's titles. A caller that must not walk the vault, such as the due-state write delta, gets no resolver when both cheap routes decline and records `disk_declined` instead. A `changed_during_proof` decline means a write or an external edit landed during the proof; the writer then tries the corpus route once more, so one span can carry that decline together with `corpus_entries`, or with a second `declined_<reason>` and `disk` or `disk_declined`. When the corpus route declines, a `declined_<reason>` field says why: `external_pending`, `events_not_live`, `checkpoint_absent`, `freshness_differs`, `corpus_absent`, `checkpoint_differs`, `proof_failed`, `identity_changed`, `changed_during_proof` or `unkeyable`. |
 | `preflight.creation` | A page creation's preflight, before the commit. `structural_ms` is its structural evaluation and `relation_review_ms` its relation review when the page needs one, both in whole milliseconds; the commit reuses that relation review while its validity stamp stays current. |
@@ -355,6 +360,7 @@ The names are stable and are the vocabulary a latency diagnosis uses:
 | `lexical.readiness`, `lexical.proof`, `lexical.query` | A catalogue read's readiness verdict, its re-proof inside the pinned read transaction (schema, checkpoint, policy and catalogue identity), and the query itself. `lexical.proof` also covers capturing a selection's read view and the resolver-entries proof. |
 | `lexical.resolver_entries` | Reading a scope's resolver entries from the catalogue; `rows` counts the entries returned. |
 | `lexical.catalogue_rows` | Bringing the kept page rows, page identities and unit revisions to a new catalogue snapshot. `patched` is 1 when the change journal named the paths written since the kept snapshot, and 0 when every row was read. `paths_read` counts the paths whose rows were read. |
+| `lexical.query.admission`, `lexical.query.catalogue_rows`, `lexical.query.match`, `lexical.query.statistics`, `lexical.query.postings`, `lexical.query.scoring` | The stages of one ranked lexical query, each inside `lexical.query` and none inside another, so together they take at most the query's time. The remaining time includes unit selection and SQL construction. A live call sums all catalogue queries in `lexical.query`. The carry term query and its admission check have no stage spans, so they also contribute to the remaining time. A query records only the stages that it ran. `admission` decides which pages the caller may rank on, and `admitted` counts them; a caller whose admission can withhold nothing ranks on the catalogue and records none. `catalogue_rows` brings the kept page rows to the snapshot and builds the candidate pool from them. The rows that `admission` or `statistics` read for themselves belong to those two. `match` is the FTS5 MATCH, timed through the read of its rows, and the admitted ranking path records its candidate count in `candidates`. The catalogue ranking path records only time. On the catalogue's own statement it also holds the bm25 rank and the corroboration test. `statistics` is the figures that the query ranks on: the admitted pages' corpus statistics or, for a query that ranks on the catalogue, the catalogue's term frequencies. `postings` counts the query's words over the admitted corpus, for the words not yet kept. `scoring` is the Okapi score of each candidate, with its word counts, and the top-k selection. |
 | `recall.projection.checkpoint`, `recall.projection.snapshot`, `recall.projection.scope_snapshot`, `recall.projection.relativize` | The recall projection when no admitted catalogue view answers it: choosing the checkpoint, copying the live registry's projection (`snapshot`) or the offline scope snapshot (`scope_snapshot`), each with `rows`, and turning the entries into vault-relative paths. |
 | `embeddings.model_load` | Lazy load of the embedding model weights. |
 | `embeddings.encode` | Encoding text to vectors. |
@@ -386,6 +392,7 @@ The names are stable and are the vocabulary a latency diagnosis uses:
 | `recall.due_state.promotions` | Proving and serving the open promotion notices inside the due-state block. Each open edge notice is re-proved on every serve, against the process-shared link index. |
 | `recall.due_state.emit` | Deciding whether that block is new to the session and recording its delivery. |
 | `recall.working_set.carry.phrase`, `recall.working_set.carry.title` | An activation's retrieval carry, one span per rung inside `recall.working_set.carry`: the phrase rung, which names pages by a phrase of distinctive words, and the title rung, which lists pages whose title the turn says. Fields: `admitted` (the request's admitted pages), `stem_rows` (admitted catalogue rows its per-word rarity counts examined, summed over the words), `candidates` (rows its corroboration test examined), `stats_rebuilt` (1 when the rung rebuilt ranking statistics over the admitted pages instead of reusing them; summed over calls) and `pages_tokenized` (pages that rebuild tokenized: a full rebuild tokenizes every admitted page, an incremental one only the pages that changed). An owner whose configuration can withhold no page (no governance policy, collection-store marker or lifecycle marker) ranks on the catalogue's own statistics, so its `stats_rebuilt` stays 0. A restricted reader, and the owner under a governance policy, ranks on its admitted pages and rebuilds once per catalogue revision, whether or not any page is withheld. |
+| `activation.request_snapshot`, `activation.subject_records_reserve`, `activation.subject_records`, `activation.sensed_model`, `activation.cite_leads`, `activation.owner_page`, `activation.vocabulary_delta`, `activation.registry_notice` | The activation carriers that run after the map is compiled, one span each, so a slow one is named instead of hiding in the call's remainder. Each span counts against the per-call name bound. |
 | `recall.working_set.lanes.<position>` | One activation role lane, named by its position, never by its role. Fields: `rows_read` (rows the lane's maintained-catalogue reads returned), `pages_parsed` (unit-parent pages it read from Markdown and parsed), `catalogue_ms` and `hydration_ms` (whole milliseconds inside those two reads, rounded down). The rest of the lane's duration is its own selection work. |
 | `runtime.gc` | Garbage-collection pauses inside one `recall_context` call: the duration is the pause time and `collections` the number of collections. A collection stops every thread, so the pauses counted are those inside the call's interval, whichever thread triggered them. Absent when no collection ran. |
 | `command.leaf`, `command.postfilter` | The dispatcher envelope, then the MCP surface's own work after the dispatcher returns (an issuance projection, the activation capture). The dispatcher envelope includes its command body, its terminal filter and disclosure receipt. |
@@ -393,7 +400,7 @@ The names are stable and are the vocabulary a latency diagnosis uses:
 | `mutation.idempotency_claim` | Keyed claim attempts in the command body, including SQLite commit and close. Excludes capture queue waits, pending-replay polling, and the mutation operation. Wall and thread CPU totals aggregate repeated attempts. |
 | `command.refusal_floor` | A restricted caller's direct-read refusal, held to the fixed disclosure floor. `work_ms` is the refusal's work, from dispatch to the refusal, rounded up to whole milliseconds. `overrun` is 1 when that work alone ran past the floor, so the refusal completed late, and 0 otherwise. `deferred` is 1 when the MCP or REST surface waits out the floor after its own handling of the refusal; the span's duration is then near 0. Otherwise the dispatcher's thread waits, and the duration is that wait. Absent on successes and on owner refusals. |
 | `egress.cross_check`, `egress.scrub` | The terminal filter's withheld cross-check and credential scrub, beside `egress.artifact_gate`. The filter runs once per result, under `command.terminal_filter`. A raised error has no cross-check; its filter runs the gate and the scrub once per text value. |
-| `spans.overflow` | Every span recorded under a name past the per-call name bound, summed: how many and how long. Present only when a call ran out of names. |
+| `spans.overflow` | Every span recorded under a name past the per-call name bound, summed: how many and how long. Present only when a call ran out of names. `command.leaf` and `command.postfilter` keep two slots of the bound and are never summed here. |
 | `egress.artifact_gate` | Artifact-gate construction and payload filtering, including failures. Fields report observed `thread_cpu_us`, measured `thread_cpu_calls`, and vault census `index_calls`. |
 | `egress.artifact_gate.tombstones` | Capture the lifecycle tombstone set once for this gate pass. Each later pass captures a fresh set. |
 | `egress.artifact_gate.index` | Build the artifact census and tombstone aliases when this pass needs to resolve free-text references. |
@@ -401,6 +408,11 @@ The names are stable and are the vocabulary a latency diagnosis uses:
 | `recall.pack.parents`, `recall.pack.units`, `recall.pack.neighborhood`, `recall.pack.tension` | The deep pack's phases: reading the packed parents, extracting claims and packing semantic units, the one-hop wikilink neighbourhood, and supersession plus proximity tension (the sidecar reads). `recall.graph_enrich` remains the fifth. |
 | `store.call@<site>` | One request to the collection-store thread, covering the wait for store admission, the queue wait and the serve; `<site>` is the first caller outside the store plumbing, as `module:function:line` (`egress:annotate_hits:2879`). The name is the attribution because span fields are integers. Fields: `pages` (pages the request decides; a request that decides one page, or says nothing, counts 1), `refused` (1 when the request raised, a missed deadline or a closed store included) and `wake` (1 when it asked to wake maintenance; verdict reads never do). A command makes at most one request per decision shape per pass (its body and the dispatcher's terminal filter), so a `count` above 2 at one site, with `pages` near `count`, means that site is deciding pages one by one. The name is cut to 64 characters. |
 | `store.read_beside@<site>` | One read-only request served beside the collection-store thread, over a reader of the store's last commit, so it never waits in the thread's queue. Release decisions for store-owned pages take this door. `<site>` and the fields `pages`, `refused` and `wake` (always 0) mean what they mean on `store.call@<site>`. Where the process holds no admitted writer, the request falls back onto the queue and also records a `store.call` span. |
+| `store.behind@<site>` | The part of one store-thread maintenance turn that a queued request waited behind. The thread records it on each request that was queued when the turn ended. `<site>` names the turn: `derive` for derived-row derivation, `checkpoint` for the WAL copy, or the name of the tick that ran (`views`, for example). A request that waits behind several turns sums them per site. |
+| `episode.revise`, `source.custody`, `source.commit`, `source.fanout`, `source.due_state` | The steps of a Source save inside `episode.write`: an episode revision as a whole, the full-refresh custody recorded before the commit, the atomic batch commit, the derived fan-out deferred until the terminal is durable, and the due-state delta. |
+| `collection_create.guard`, `collection_create.prepare`, `collection_create.resume`, `collection_create.recover`, `collection_create.fence`, `collection_create.acquisition`, `collection_create.marker`, `collection_create.views` | The steps of a collection create: the entry of its consistency guard, the prepared intent, the resumed cutover as a whole and, inside it, the intent recovery checks, the store fence, the acquisition check, the marker install and the first view reconcile. |
+| `collection_store.publish_epoch`, `collection_store.replica_recover`, `collection_store.replica_publish`, `collection_store.chain_verify` | The collection store's epoch publication, its replica recovery and copy, and each verification of the store's transaction chain. |
+| `coordinator.request` | One request to the lease coordinator. `count` is the number of requests that the call made. |
 | `encode.by.<module>` | Beside every `embeddings.encode`: the Evermatter module that asked for the encode (`context_pack`, `semantic_segments`, `index_sync`, ...). The name is the attribution because span fields are integers. |
 | `index.embeddings.reuse` | Inside `index.embeddings`, once for the page's chunks and once for its semantic units: `texts` the write needed vectors for and `reused` how many came from the page's published rows instead of the encoder. `reused` near `texts` is an append; `reused` 0 on a long page is a first index or a rewrite. `reused` counts only texts whose vector came from the page's own published rows, the same meaning as on `advisory.best_cosine`. `recalled`, when present and disjoint from `reused`, counts texts that took an advisory sweep's just-encoded vector instead: an `add` commit taking the vectors its pre-commit sweep encoded. The encoder was handed `texts` minus both. |
 | `read.page`, `read.history`, `read.links` | Decode the prepared page, read the edit log (`entries`), and build the wikilink summary (`inbound`, `outbound`). Page preparation precedes `read.page`. |
@@ -476,8 +488,9 @@ Matrix-load child spans break down the outer load. They do not include the calle
 lock wait or vector scoring. Snapshot and release each aggregate two intervals.
 The ledger retains the 32 slowest spans. A row that dropped any carries
 `spans_truncated`, the number it dropped; a complete row has no such key. An
-omitted phase has no retained duration. A call that records more distinct names
-than that bound sums the rest under `spans.overflow`, its count and time.
+omitted phase has no retained duration. Before the ledger selects spans, the
+collector bounds distinct names separately with `MAX_NAMES_PER_CALL`. It sums
+the count and time of excess names under `spans.overflow`.
 The row fields sum across loads, so `width_sum` equals the vector width only for one load.
 A slow row phase alone does not distinguish storage, row conversion, copying or
 memory pressure.
@@ -517,7 +530,7 @@ write's. Two knobs, neither changed by default:
 - `EVERMATTER_LOG_MAX_MB` (default `5`) and `EVERMATTER_LOG_BACKUPS` (default `5`) size
   the rotation. Raising `EVERMATTER_LOG_MAX_MB` to `50` before reproducing a latency
   incident keeps the whole window in one file.
-- Setting the `exomem.mutation_lock` logger to `WARNING` drops the routine
+- Setting the `evermatter.mutation_lock` logger to `WARNING` drops the routine
   acquisitions while keeping the long-holder warnings, which is the right trade
   when the boundary is not what you are investigating.
 
@@ -593,48 +606,47 @@ the call path and never changes a call's result.
 
 ## Metrics
 
-`src/exomem/metrics.py` is one process-wide registry (counters + fixed-bucket
+`src/evermatter/metrics.py` is one process-wide registry (counters + fixed-bucket
 histograms) exposed at `GET /metrics.json` (beside `/health/ready`,
 unauthenticated, `Cache-Control: no-store`). It persists to the writer-lease
 state directory every `EVERMATTER_METRICS_SNAPSHOT_SECONDS` (default 60; `0`
 disables the snapshotter thread) so counts survive a restart. Key metrics:
 
-- `exomem_tool_calls_total{tool,outcome}`, `exomem_tool_failures_total{tool,code}`,
-  `exomem_tool_duration_ms{tool}` — per-tool call outcomes and latency.
-- `exomem_brief_reads_total{outcome}`, `exomem_brief_failures_total{code}`,
-  `exomem_brief_read_duration_ms` — topic-brief reads (`read_page` with
+- `evermatter_tool_calls_total{tool,outcome}`, `evermatter_tool_failures_total{tool,code}`,
+  `evermatter_tool_duration_ms{tool}` — per-tool call outcomes and latency.
+- `evermatter_brief_reads_total{outcome}`, `evermatter_brief_failures_total{code}`,
+  `evermatter_brief_read_duration_ms` — topic-brief reads (`read_page` with
   `part="brief"`, and `exomem://brief/...` refs). Each brief read is also one
-  `read_page` call in the `exomem_tool_*` series, so a sum over `tool` counts it
+  `read_page` call in the `evermatter_tool_*` series, so a sum over `tool` counts it
   once. The brief series hold the brief reads alone, for their own latency
   budget. The duration covers the walk, the compile and the response, not the
   terminal guard that runs after it.
-- `exomem_mutation_busy_total{code}`, `exomem_boundary_wait_ms`,
-  `exomem_boundary_hold_ms`, `exomem_boundary_overdue_total` — mutation
+- `evermatter_mutation_busy_total{code}`, `evermatter_boundary_wait_ms`,
+  `evermatter_boundary_hold_ms`, `evermatter_boundary_overdue_total` — mutation
   contention: busy refusals by code, acquire-wait and hold histograms, and
-  holds that exceeded the long-holder threshold. `exomem_mutation_busy_total`
+  holds that exceeded the long-holder threshold. `evermatter_mutation_busy_total`
   counts a busy refusal once, when it reaches a caller. A background holder
   (a graph or derived drain) that is refused and retries does not count.
-- `exomem_boundary_borrowed_total`, `exomem_boundary_borrowed_hold_ms` — holds
+- `evermatter_boundary_borrowed_total`, `evermatter_boundary_borrowed_hold_ms` — holds
   that ran on a loan: a long mutation, such as an import, lends its boundary
   between two committed units to a waiting derived proof. A lender's
-  `exomem_boundary_hold_ms` includes the time on loan; its
+  `evermatter_boundary_hold_ms` includes the time on loan; its
   `mutation_lock_released` and `mutation_lock_long_hold` events give that part
   as `lent_ms`.
-- `exomem_lease_ops_total{op,outcome}`, `exomem_coordinator_errors_total{code}` —
+- `evermatter_lease_ops_total{op,outcome}`, `evermatter_coordinator_errors_total{code}` —
   writer-lease coordination. An `acquire` with outcome `reused` is a collection-store
   write nested in an operation that kept the operation's grant instead of
-  asking the coordinator again. A non-preferred replica also voluntarily releases
-  an idle lease after `EVERMATTER_WRITER_LEASE_IDLE_SECONDS` (default tracks the
-  TTL: `max(60, TTL)`; `0` disables; preferred replicas never idle-release). Under
-  the single-host topology the default is `0`, because no other replica can take
-  the lease; an explicit value still applies.
-- `exomem_idempotency_replays_total` — identical retries served from the
+  asking the coordinator again. A non-preferred holder releases an idle lease
+  after `EVERMATTER_WRITER_LEASE_IDLE_SECONDS` (default `0`, off: another service
+  that shares the coordinator, such as one on a second state root, takes the
+  lease when this one stops; preferred holders never idle-release).
+- `evermatter_idempotency_replays_total` — identical retries served from the
   receipt store instead of re-executing.
-- `exomem_http_requests_total{status}`, `exomem_edge_ingress_total{outcome}`,
-  `exomem_stale_session_serves_total` — HTTP/edge traffic.
-- `exomem_log_write_errors_total{where}` — a logging/journal write that failed
+- `evermatter_http_requests_total{status}`, `evermatter_stale_session_serves_total` —
+  HTTP traffic.
+- `evermatter_log_write_errors_total{where}` — a logging/journal write that failed
   (itself never fatal).
-- `exomem_kept_write_misses_total{cause}`, `exomem_kept_write_last_miss_unixtime` —
+- `evermatter_kept_write_misses_total{cause}`, `evermatter_kept_write_last_miss_unixtime` —
   refused saves whose input was not kept, by cause (`unavailable`, `too_large` or the
   kept cap that was full), and the time of the last one.
 
@@ -688,7 +700,7 @@ hourly breach interval remain unchanged.
 A store-mode vault's governed writes have their own bar, `governed-write-hold`: the
 99th-percentile hold of the vault mutation boundary is at most 100 ms over a day, with
 at least 100 holds. The mutation lock gives each released `command` hold to a separate
-ring of 2,048 holds, beside the `exomem_boundary_hold_ms` observation and with the same
+ring of 2,048 holds, beside the `evermatter_boundary_hold_ms` observation and with the same
 value, so the lent time of a long mutation counts. Background, graph, derived-worker and
 reserved-state holds, and holds in a file-mode vault, are not in it. `doctor` reports the ring as
 `hold-ring`; a breach names the operations that held longest. `read_instructions` never

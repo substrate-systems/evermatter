@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     access,
     epistemic_graph,
     get_page,
@@ -26,7 +26,7 @@ from exomem import (
     semantic_units,
     video_frames,
 )
-from exomem import overview as overview_module
+from evermatter import overview as overview_module
 
 
 def _write_cfg(vault: Path, text: str) -> Path:
@@ -199,7 +199,7 @@ def test_overview_scoped_excluded_file_never_not_a_dir(tmp_path: Path) -> None:
 
 
 def test_overview_scoped_excluded_via_browse_memory_command(vault: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     excluded_rel = "Knowledge Base/Private/secret.md"
     _write(vault, excluded_rel, "---\ntype: note\n---\nsecret\n")
@@ -370,7 +370,7 @@ def test_command_layer_sweep_refuses_excluded_path(vault: Path) -> None:
     subtree; the graph_context lane behind connect_memory(graph-context)
     never seeds from it — each matching that surface's own contract for
     absence (raise vs. hide vs. empty-seed), never leaking existence."""
-    from exomem import commands
+    from evermatter import commands
 
     note_rel = "Knowledge Base/Private/secret.md"
     csv_rel = "Knowledge Base/Private/data.csv"

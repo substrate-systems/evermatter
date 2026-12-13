@@ -2,7 +2,7 @@
 
 import pytest
 
-from exomem.collection_store import types
+from evermatter.collection_store import types
 
 
 def declaration(fields, indexes=None):

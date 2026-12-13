@@ -13,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph
-from exomem import find as find_module
-from exomem.governance.principal import library_scope
+from evermatter import epistemic_graph
+from evermatter import find as find_module
+from evermatter.governance.principal import library_scope
 
 
 @pytest.fixture(autouse=True)
@@ -85,7 +85,7 @@ def test_availability_flip_separates_cache_entries(vault: Path, monkeypatch) -> 
 
     # Sidecar becomes unavailable between two identical calls: the typed-mode
     # cache entry must not be reused for the fallback-mode answer.
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     find_module.find(vault, query="metabolism")
     assert calls["n"] == 2
 

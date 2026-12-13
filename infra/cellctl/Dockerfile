@@ -29,6 +29,9 @@ RUN UV_PROJECT_ENVIRONMENT=/opt/cellctl UV_PYTHON=/usr/local/bin/python3 \
         --no-install-package evermatter-key-custodian
 COPY src/cellctl /opt/cellctl/lib/python3.12/site-packages/cellctl
 COPY --from=repository infra/key-custodian/src/keycustodian /opt/cellctl/lib/python3.12/site-packages/keycustodian
+# The controller reads this pack's deployment-column metadata at start; the image copies the one source verbatim.
+COPY --from=repository src/evermatter/vocabulary/packs/core/link-providers.yaml \
+    /opt/cellctl/lib/python3.12/site-packages/cellctl/link-providers.yaml
 RUN /opt/cellctl/bin/python3 -m compileall -q /opt/cellctl/lib/python3.12/site-packages/cellctl \
         /opt/cellctl/lib/python3.12/site-packages/keycustodian
 

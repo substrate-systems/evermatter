@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import foreground_activity
+from evermatter import foreground_activity
 
 _FORK_OBSERVE_SECONDS = 5.0
 

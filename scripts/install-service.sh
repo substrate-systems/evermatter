@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Install or update exomem as a per-user service on macOS (launchd) or Linux
+# Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename (--package-version can install one); the D5 removal review flips it.
+# Install or update Evermatter as a per-user service on macOS (launchd) or Linux
 # (systemd --user). Release mode is the product path; repo-dev keeps the checkout
 # .venv path available for contributors.
 #
@@ -13,8 +14,6 @@
 
 set -euo pipefail
 
-LABEL="com.exomem"
-SERVICE_NAME="exomem"
 MODE="repo-dev"
 PROFILE="standard"
 BIND_HOST=""
@@ -28,6 +27,8 @@ SEAMLESS=0
 ENV_FILE_EXPLICIT=0
 BIND_HOST_EXPLICIT=0
 PORT_EXPLICIT=0
+MOVE_TO_NEW_NAMES=0
+UNDO_MOVE_TO_NEW_NAMES=0
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -35,9 +36,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "$SCRIPT_DIR/_service-common.sh"
 
 # The bind host and port may be named under any of their names in the process environment.
-BIND_HOST="$(exomem_process_setting EXOMEM_BIND_HOST)"
+BIND_HOST="$(evermatter_process_setting EVERMATTER_BIND_HOST)"
 BIND_HOST="${BIND_HOST:-127.0.0.1}"
-PORT="$(exomem_process_setting EXOMEM_PORT)"
+PORT="$(evermatter_process_setting EVERMATTER_PORT)"
 PORT="${PORT:-8765}"
 
 usage() {
@@ -55,6 +56,8 @@ Options:
   --service-root PATH       Override release state/venv location
   --package-version VERSION Pin the PyPI release version
   --seamless                Enable the managed Linux/WSL release service
+  --move-to-new-names       Move this install to the evermatter names, then exit
+  --undo-move-to-new-names  Move this install back to the exomem names, then exit
   --env-file PATH           Dotenv file (default: <repo>/.env)
   --bind-host HOST          Service bind host (default: 127.0.0.1)
   --port PORT               Service port (default: 8765)
@@ -81,8 +84,30 @@ require_command() {
     command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 }
 
+MOVE_FLAG_COUNT=0
+OTHER_INSTALL_OPTION=0
+for argument in "$@"; do
+    case "$argument" in
+        --move-to-new-names|--undo-move-to-new-names) MOVE_FLAG_COUNT=$((MOVE_FLAG_COUNT + 1)) ;;
+        -h|--help) ;;
+        --*) OTHER_INSTALL_OPTION=1 ;;
+    esac
+done
+if (( MOVE_FLAG_COUNT > 0 )); then
+    (( MOVE_FLAG_COUNT == 1 )) || die "--move-to-new-names and --undo-move-to-new-names are mutually exclusive"
+    (( OTHER_INSTALL_OPTION == 0 )) || die "--move-to-new-names and --undo-move-to-new-names cannot be combined with install options"
+fi
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --move-to-new-names)
+            MOVE_TO_NEW_NAMES=1
+            shift
+            ;;
+        --undo-move-to-new-names)
+            UNDO_MOVE_TO_NEW_NAMES=1
+            shift
+            ;;
         --release)
             MODE="release"
             shift
@@ -153,7 +178,7 @@ esac
 
 # `onnx` is an install lane, not a doctor profile. It expects exactly the vector
 # lane `hybrid` expects — same model, same sidecar — and only the serving runtime
-# differs, which doctor already resolves from EXOMEM_EMBED_BACKEND.
+# differs, which doctor already resolves from EVERMATTER_EMBED_BACKEND.
 DOCTOR_PROFILE="$PROFILE"
 EMBED_BACKEND=""
 if [[ "$PROFILE" == "onnx" ]]; then
@@ -169,16 +194,22 @@ ARCH="$(uname -m)"
 CURRENT_USER="${USER:-$(id -un)}"
 case "$OS" in
     Darwin)
-        CONFIG_ROOT="$HOME/Library/Application Support/Exomem"
-        DEFAULT_SERVICE_ROOT="$CONFIG_ROOT/service"
+        INSTALLER_NAME="$(evermatter_installer_name)" || die "could not decide the installer's service name"
+        SERVICE_NAME="$INSTALLER_NAME"
+        LABEL="com.$INSTALLER_NAME"
+        CONFIG_ROOT="$(_evermatter_config_root_for_name "$INSTALLER_NAME")"
+        DEFAULT_SERVICE_ROOT="$(_evermatter_default_service_root_for_name "$INSTALLER_NAME")"
         PLIST_SRC="$SCRIPT_DIR/com.exomem.plist"
         PLIST_DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
         EXPECTED_SERVICE_ID="$LABEL"
         require_command launchctl
         ;;
     Linux)
-        CONFIG_ROOT="${XDG_CONFIG_HOME:-$HOME/.config}/exomem"
-        DEFAULT_SERVICE_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/exomem/service"
+        INSTALLER_NAME="$(evermatter_installer_name)" || die "could not decide the installer's service name"
+        SERVICE_NAME="$INSTALLER_NAME"
+        LABEL="com.$INSTALLER_NAME"
+        CONFIG_ROOT="$(_evermatter_config_root_for_name "$INSTALLER_NAME")"
+        DEFAULT_SERVICE_ROOT="$(_evermatter_default_service_root_for_name "$INSTALLER_NAME")"
         UNIT_SRC="$SCRIPT_DIR/exomem.service"
         UNIT_DEST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$SERVICE_NAME.service"
         EXPECTED_SERVICE_ID="$SERVICE_NAME"
@@ -188,6 +219,26 @@ case "$OS" in
         die "unsupported platform $OS; on Windows use scripts/install-service.ps1"
         ;;
 esac
+if [[ "$MOVE_TO_NEW_NAMES" == 1 || "$UNDO_MOVE_TO_NEW_NAMES" == 1 ]]; then
+    if [[ "$MOVE_TO_NEW_NAMES" == 1 ]]; then
+        MOVE_DIRECTION="move"
+        MOVE_SOURCE_NAME="exomem"
+    else
+        MOVE_DIRECTION="undo"
+        MOVE_SOURCE_NAME="evermatter"
+    fi
+    MOVE_UNIT="$(_evermatter_unit_file_for_name "$MOVE_SOURCE_NAME")"
+    MOVE_SERVICE_ID="$MOVE_SOURCE_NAME"
+    [[ "$OS" == "Darwin" ]] && MOVE_SERVICE_ID="com.$MOVE_SOURCE_NAME"
+    MOVE_PYTHON="$(evermatter_service_python "$MOVE_UNIT" 2>/dev/null || true)"
+    [[ -n "$MOVE_PYTHON" && -x "$MOVE_PYTHON" ]] || MOVE_PYTHON="python3"
+    MOVE_RECEIPT="$(evermatter_transition_receipt_path "$MOVE_SERVICE_ID" 2>/dev/null || true)"
+    MOVE_ARGS=(move "--platform" "$OS")
+    [[ "$MOVE_DIRECTION" == "undo" ]] && MOVE_ARGS=(undo "--platform" "$OS")
+    [[ -n "$MOVE_RECEIPT" ]] && MOVE_ARGS+=(--transition-receipt "$MOVE_RECEIPT")
+    "$MOVE_PYTHON" "$REPO_ROOT/src/evermatter/install_names.py" "${MOVE_ARGS[@]}"
+    exit $?
+fi
 if [[ "$SEAMLESS" == 1 ]]; then
     [[ "$OS" == "Linux" && "$MODE" == "release" ]] \
         || die "--seamless is supported only for Linux/WSL --release installs"
@@ -198,13 +249,13 @@ SERVICE_DEFINITION="${PLIST_DEST:-${UNIT_DEST:-}}"
 if [[ "$OS" == Linux ]]; then
     mkdir -p -- "${UNIT_DEST%/*}"
     # Distinct service roots still share this unit and its configuration.
-    exomem_lock_file "$UNIT_DEST.install.lock" UNIT_INSTALL_FD \
-        || die "another installer holds $UNIT_DEST"
+    evermatter_lock_file "$UNIT_DEST.install.lock" UNIT_INSTALL_FD \
+        || die "another installer, upgrade or name move holds $UNIT_DEST; let it finish, then run the install again"
 fi
 EXISTING_SERVICE=0
 [[ -f "$SERVICE_DEFINITION" ]] && EXISTING_SERVICE=1
 if [[ "$EXISTING_SERVICE" == 1 ]]; then
-    SERVICE_ID="$(exomem_service_id "$SERVICE_DEFINITION")" \
+    SERVICE_ID="$(evermatter_service_id "$SERVICE_DEFINITION")" \
         || die "could not resolve the service-manager identity from $SERVICE_DEFINITION"
     [[ "$SERVICE_ID" == "$EXPECTED_SERVICE_ID" ]] \
         || die "rendered service identity '$SERVICE_ID' does not match supported installer identity '$EXPECTED_SERVICE_ID'"
@@ -212,7 +263,7 @@ else
     SERVICE_ID="$EXPECTED_SERVICE_ID"
 fi
 MANAGED_BOOTSTRAP_RESUME=0
-if [[ "$EXISTING_SERVICE" == 1 ]] && exomem_service_is_managed "$SERVICE_DEFINITION"; then
+if [[ "$EXISTING_SERVICE" == 1 ]] && evermatter_service_is_managed "$SERVICE_DEFINITION"; then
     if [[ "$SEAMLESS" == 1 && "$RESUME_STOPPED_TRANSITION" == 1 ]]; then
         MANAGED_BOOTSTRAP_RESUME=1
     else
@@ -220,7 +271,7 @@ if [[ "$EXISTING_SERVICE" == 1 ]] && exomem_service_is_managed "$SERVICE_DEFINIT
     fi
 fi
 if [[ "$MODE" == "release" && -z "$SERVICE_ROOT" && "$EXISTING_SERVICE" == 1 ]]; then
-    EXISTING_PYTHON="$(exomem_service_python "$SERVICE_DEFINITION" || true)"
+    EXISTING_PYTHON="$(evermatter_service_python "$SERVICE_DEFINITION" || true)"
     if [[ "$EXISTING_PYTHON" == */.venv/bin/python ]]; then
         SERVICE_ROOT="$(dirname "$(dirname "$(dirname "$EXISTING_PYTHON")")")"
     fi
@@ -250,27 +301,27 @@ if [[ "$MODE" == "release" ]]; then
     LOG_DIR="$SERVICE_ROOT/logs"
     WORKING_DIRECTORY="$SERVICE_ROOT"
     if [[ "$MANAGED_BOOTSTRAP_RESUME" == 1 ]]; then
-        [[ -x "$VENV_PYTHON" && "$(exomem_service_python "$SERVICE_DEFINITION")" == "$VENV_PYTHON" ]] \
+        [[ -x "$VENV_PYTHON" && "$(evermatter_service_python "$SERVICE_DEFINITION")" == "$VENV_PYTHON" ]] \
             || die "failed-bootstrap resume requires the installed launcher interpreter"
     fi
     if [[ "$SEAMLESS" == 1 ]]; then
         MANAGED_INSTALL_RUNTIME="$(realpath -m "$SERVICE_ROOT/managed")"
         if [[ "$MANAGED_BOOTSTRAP_RESUME" == 1 ]]; then
-            INSTALLED_RUNTIME="$(exomem_managed_runtime_dir "$SERVICE_DEFINITION" "$VENV_PYTHON")" \
+            INSTALLED_RUNTIME="$(evermatter_managed_runtime_dir "$SERVICE_DEFINITION" "$VENV_PYTHON")" \
                 || die "could not read the installed managed runtime"
             [[ "$INSTALLED_RUNTIME" == /* && "$(realpath -m "$INSTALLED_RUNTIME")" == "$MANAGED_INSTALL_RUNTIME" ]] \
                 || die "failed-bootstrap resume requires the installed managed runtime"
         fi
         (umask 077; mkdir -p "$MANAGED_INSTALL_RUNTIME")
-        exomem_lock_managed_operator "$MANAGED_INSTALL_RUNTIME" MANAGED_INSTALL_LOCK \
+        evermatter_lock_managed_operator "$MANAGED_INSTALL_RUNTIME" MANAGED_INSTALL_LOCK \
             || die "another managed operator holds the unit binding"
         if [[ "$MANAGED_BOOTSTRAP_RESUME" == 1 ]]; then
-            [[ "$(exomem_service_python "$SERVICE_DEFINITION")" == "$VENV_PYTHON" &&
-               "$(exomem_managed_runtime_dir "$SERVICE_DEFINITION" "$VENV_PYTHON")" == "$INSTALLED_RUNTIME" ]] &&
+            [[ "$(evermatter_service_python "$SERVICE_DEFINITION")" == "$VENV_PYTHON" &&
+               "$(evermatter_managed_runtime_dir "$SERVICE_DEFINITION" "$VENV_PYTHON")" == "$INSTALLED_RUNTIME" ]] &&
                 "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" verify-unit-runtime \
                     "$MANAGED_INSTALL_RUNTIME" "$SERVICE_ID" "$SERVICE_DEFINITION" "$VENV_PYTHON" \
                 || die "could not confirm the loaded bootstrap unit and runtime"
-            exomem_assert_no_launcher_recovery "$VENV_PYTHON" "$MANAGED_INSTALL_RUNTIME" \
+            evermatter_assert_no_launcher_recovery "$VENV_PYTHON" "$MANAGED_INSTALL_RUNTIME" \
                 || die "finish the launcher refresh with scripts/upgrade.sh --refresh-launcher --resume-stopped-transition"
         fi
         [[ ! -e "$MANAGED_INSTALL_RUNTIME/stop-intent.json" ]] \
@@ -328,9 +379,9 @@ fi
 [[ -x "$VENV_PYTHON" ]] || die "service python is not executable: $VENV_PYTHON"
 if [[ "$SEAMLESS" == 1 ]]; then
     if [[ "$EXISTING_SERVICE" == 1 ]]; then
-        [[ "$(exomem_service_python "$SERVICE_DEFINITION")" == "$VENV_PYTHON" ]] \
+        [[ "$(evermatter_service_python "$SERVICE_DEFINITION")" == "$VENV_PYTHON" ]] \
             || die "--seamless bootstrap must use the installed service interpreter"
-        INSTALLED_ENV_BINDING="$(exomem_service_binding_path "$SERVICE_DEFINITION" "$VENV_PYTHON")" \
+        INSTALLED_ENV_BINDING="$(evermatter_service_binding_path "$SERVICE_DEFINITION" "$VENV_PYTHON")" \
             || die "could not resolve the installed service environment binding"
         [[ "$INSTALLED_ENV_BINDING" == "$(realpath -m "$SERVICE_ENV_FILE")" ]] \
             || die "--seamless bootstrap requires the installed service.env authority"
@@ -347,7 +398,7 @@ if any(len(os.fsencode(runtime / name)) >= 108 for name in ("control.sock", "wor
 PY
 fi
 
-OLD_PORT="$(exomem_service_port "$SERVICE_DEFINITION")"
+OLD_PORT="$(evermatter_service_port "$SERVICE_DEFINITION")"
 if [[ "$SEAMLESS" == 1 && "$EXISTING_SERVICE" == 1 ]]; then
     if [[ "$PORT_EXPLICIT" == 1 && "$PORT" != "$OLD_PORT" ]]; then
         die "--seamless bootstrap cannot change the service port"
@@ -360,7 +411,7 @@ if [[ "$SEAMLESS" == 1 && "$EXISTING_SERVICE" == 1 ]]; then
     fi
     BIND_HOST="$EXISTING_HOST"
 fi
-VAULT="$(exomem_dotenv_file_value "$ENV_FILE" EXOMEM_VAULT_PATH)"
+VAULT="$(evermatter_dotenv_file_value "$ENV_FILE" EVERMATTER_VAULT_PATH)"
 [[ -n "$VAULT" ]] || die "EVERMATTER_VAULT_PATH is required in $ENV_FILE"
 
 # The vault path is the cell's identity: its state root, index and graph are
@@ -368,7 +419,7 @@ VAULT="$(exomem_dotenv_file_value "$ENV_FILE" EXOMEM_VAULT_PATH)"
 # different knowledge base, which is never what an upgrade means. A drifted
 # live config against a stale `--env-file` is exactly how that happens, so
 # require the move to be asked for rather than inferred.
-PERSISTED_VAULT="$(exomem_dotenv_file_value "$SERVICE_ENV_FILE" EXOMEM_VAULT_PATH)"
+PERSISTED_VAULT="$(evermatter_dotenv_file_value "$SERVICE_ENV_FILE" EVERMATTER_VAULT_PATH)"
 if [[ "$EXISTING_SERVICE" == 1 && -n "$PERSISTED_VAULT" && "$PERSISTED_VAULT" != "$VAULT" ]]; then
     if [[ "$REBIND_VAULT" != 1 ]]; then
         die "refusing to rebind the existing service's vault:
@@ -378,13 +429,13 @@ pass --rebind-vault to move it deliberately, or correct $ENV_FILE"
     fi
     echo "Rebinding the service vault from $PERSISTED_VAULT to $VAULT as requested."
 fi
-DOTENV_STATE_ROOT="$(exomem_dotenv_file_value "$ENV_FILE" EXOMEM_STATE_ROOT)"
-PROCESS_STATE_ROOT="$(exomem_process_setting EXOMEM_STATE_ROOT)"
-PREFERRED_STATE_ROOT="${PROCESS_STATE_ROOT:-${DOTENV_STATE_ROOT:-$(exomem_platform_state_root)}}"
+DOTENV_STATE_ROOT="$(evermatter_dotenv_file_value "$ENV_FILE" EVERMATTER_STATE_ROOT)"
+PROCESS_STATE_ROOT="$(evermatter_process_setting EVERMATTER_STATE_ROOT)"
+PREFERRED_STATE_ROOT="${PROCESS_STATE_ROOT:-${DOTENV_STATE_ROOT:-$(evermatter_platform_state_root)}}"
 [[ "$PREFERRED_STATE_ROOT" == /* ]] \
     || die "managed EVERMATTER_STATE_ROOT must be absolute"
-PERSISTED_STATE_ROOT="$(exomem_dotenv_file_value "$SERVICE_ENV_FILE" EXOMEM_STATE_ROOT)"
-exomem_refuse_hosted_state_root_conflicts "$ENV_FILE" "$SERVICE_ENV_FILE"
+PERSISTED_STATE_ROOT="$(evermatter_dotenv_file_value "$SERVICE_ENV_FILE" EVERMATTER_STATE_ROOT)"
+evermatter_refuse_hosted_state_root_conflicts "$ENV_FILE" "$SERVICE_ENV_FILE"
 if [[ "$SEAMLESS" == 1 && "$EXISTING_SERVICE" == 1 && -z "$PERSISTED_STATE_ROOT" ]]; then
     die "--seamless bootstrap requires the installed service.env state-root binding"
 fi
@@ -396,26 +447,26 @@ WORKER_BEFORE=0
 WORKER_AFTER=0
 RESUMING=0
 if [[ "$EXISTING_SERVICE" == 1 ]]; then
-    MANAGED_STATE_ROOT="$(exomem_select_service_state_root \
+    MANAGED_STATE_ROOT="$(evermatter_select_service_state_root \
         "$SERVICE_DEFINITION" "$VENV_PYTHON" "$PREFERRED_STATE_ROOT")" \
         || die "could not select the existing service state-root binding"
-    BINDING_PATH="$(exomem_service_binding_path "$SERVICE_DEFINITION" "$VENV_PYTHON")" \
+    BINDING_PATH="$(evermatter_service_binding_path "$SERVICE_DEFINITION" "$VENV_PYTHON")" \
         || die "could not resolve the selected service binding path"
-    TRANSITION_RECEIPT="$(exomem_transition_receipt_path "$SERVICE_ID")" \
+    TRANSITION_RECEIPT="$(evermatter_transition_receipt_path "$SERVICE_ID")" \
         || die "could not resolve an outside-vault transition receipt path"
-    WORKER_BEFORE="$(exomem_service_worker_pid "$SERVICE_ID")"
+    WORKER_BEFORE="$(evermatter_service_worker_pid "$SERVICE_ID")"
     if [[ "$MANAGED_BOOTSTRAP_RESUME" == 1 && "$WORKER_BEFORE" =~ ^[1-9][0-9]*$ ]]; then
         die "failed-bootstrap resume requires a stopped managed unit; refusing installer rewrite"
     fi
     if [[ "$WORKER_BEFORE" =~ ^[1-9][0-9]*$ ]]; then
-        LISTENER_PIDS_BEFORE="$(exomem_listener_pids "$OLD_PORT")" \
+        LISTENER_PIDS_BEFORE="$(evermatter_listener_pids "$OLD_PORT")" \
             || die "could not capture the full configured listener pid set"
     elif [[ "$RESUME_STOPPED_TRANSITION" == 1 ]]; then
-        exomem_assert_stopped_resume_authority \
+        evermatter_assert_stopped_resume_authority \
             "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
             "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" \
             || die "could not prove the stopped transition safe to resume"
-        WORKER_BEFORE="$(exomem_transition_receipt_field \
+        WORKER_BEFORE="$(evermatter_transition_receipt_field \
             "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
             "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" worker_pid)"
         RESUMING=1
@@ -464,7 +515,7 @@ PY
             if [[ -n "$ACTIVE_VERSION" ]]; then
                 [[ -z "$PACKAGE_VERSION" || "$PACKAGE_VERSION" == "$ACTIVE_VERSION" ]] \
                     || die "bootstrap resume must keep the manager-recorded active version $ACTIVE_VERSION"
-                INSTALLED_VERSION_BEFORE="$(exomem_installed_version "$VENV_PYTHON" || true)"
+                INSTALLED_VERSION_BEFORE="$(evermatter_installed_version "$VENV_PYTHON" || true)"
                 [[ "$INSTALLED_VERSION_BEFORE" == "$ACTIVE_VERSION" ]] \
                     || die "launcher version differs from the manager-recorded active release"
                 if [[ -z "$PACKAGE_VERSION" ]]; then
@@ -478,7 +529,7 @@ PY
     fi
 else
     MANAGED_STATE_ROOT="${PERSISTED_STATE_ROOT:-$PREFERRED_STATE_ROOT}"
-    exomem_assert_listener_unbound "$PORT" \
+    evermatter_assert_listener_unbound "$PORT" \
         || die "fresh install cannot prove its listener is unbound"
 fi
 
@@ -572,29 +623,29 @@ cleanup() {
     [[ -z "$SERVICE_ENV_STAGING_FILE" ]] || rm -f "$SERVICE_ENV_STAGING_FILE"
     if [[ "$TRANSITION_BEGAN" == 1 && "$TRANSITION_SUCCEEDED" == 0 ]]; then
         local observed proof_ok=1
-        observed="$(exomem_service_worker_pid "$SERVICE_ID")"
+        observed="$(evermatter_service_worker_pid "$SERVICE_ID")"
         if [[ "$observed" =~ ^[1-9][0-9]*$ && "$observed" != "$WORKER_BEFORE" ]]; then
             WORKER_AFTER="$observed"
         fi
         if [[ "$EXISTING_SERVICE" == 1 ]]; then
-            exomem_publish_failed_transition_receipt \
+            evermatter_publish_failed_transition_receipt \
                 "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
                 "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" "$WORKER_AFTER" \
                 >/dev/null 2>&1 || proof_ok=0
         fi
-        exomem_stop_service "$SERVICE_ID" >/dev/null 2>&1 || proof_ok=0
+        evermatter_stop_service "$SERVICE_ID" >/dev/null 2>&1 || proof_ok=0
         if [[ "$EXISTING_SERVICE" == 1 ]]; then
-            exomem_assert_stopped_resume_authority \
+            evermatter_assert_stopped_resume_authority \
                 "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
                 "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" || proof_ok=0
         else
-            if [[ "$WORKER_AFTER" =~ ^[1-9][0-9]*$ ]] && exomem_pid_alive "$WORKER_AFTER"; then
+            if [[ "$WORKER_AFTER" =~ ^[1-9][0-9]*$ ]] && evermatter_pid_alive "$WORKER_AFTER"; then
                 echo "captured target worker pid $WORKER_AFTER survived the failed stop." >&2
                 proof_ok=0
             fi
-            exomem_assert_listener_unbound "$PORT" || proof_ok=0
+            evermatter_assert_listener_unbound "$PORT" || proof_ok=0
         fi
-        [[ "$PORT" == "$OLD_PORT" ]] || exomem_assert_listener_unbound "$PORT" || proof_ok=0
+        [[ "$PORT" == "$OLD_PORT" ]] || evermatter_assert_listener_unbound "$PORT" || proof_ok=0
         if [[ "$proof_ok" == 1 ]]; then
             echo "error: state-root transition failed; service remains stopped." >&2
         else
@@ -607,7 +658,7 @@ trap cleanup EXIT
 
 # --- STATE-ROOT MAIN TRANSITION: stop/prove/install/migrate/doctor/start -------
 if [[ "$EXISTING_SERVICE" == 1 && "$RESUMING" == 0 ]]; then
-    exomem_create_transition_receipt \
+    evermatter_create_transition_receipt \
         "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$OLD_PORT" "$PORT" "$WORKER_BEFORE" \
         "$LISTENER_PIDS_BEFORE"
@@ -615,20 +666,20 @@ fi
 TRANSITION_BEGAN=1
 if [[ "$EXISTING_SERVICE" == 1 && "$RESUMING" == 0 ]]; then
     echo "Stopping $SERVICE_ID and proving worker $WORKER_BEFORE is gone..."
-    exomem_stop_service "$SERVICE_ID"
-    CAPTURED_PIDS="$(exomem_transition_receipt_field \
+    evermatter_stop_service "$SERVICE_ID"
+    CAPTURED_PIDS="$(evermatter_transition_receipt_field \
         "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" proof_pids)"
-    exomem_assert_service_stopped \
+    evermatter_assert_service_stopped \
         "$CAPTURED_PIDS" "$(printf '%s\n%s\n' "$OLD_PORT" "$PORT" | awk '!seen[$0]++')" "$SERVICE_ID"
 elif [[ "$EXISTING_SERVICE" == 1 ]]; then
-    exomem_assert_stopped_resume_authority \
+    evermatter_assert_stopped_resume_authority \
         "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT"
 fi
-[[ "$PORT" == "$OLD_PORT" ]] || exomem_assert_listener_unbound "$PORT"
+[[ "$PORT" == "$OLD_PORT" ]] || evermatter_assert_listener_unbound "$PORT"
 if [[ "$EXISTING_SERVICE" == 1 ]]; then
-    exomem_update_transition_receipt \
+    evermatter_update_transition_receipt \
         "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" stopped
 fi
@@ -638,9 +689,9 @@ fi
 # sticky; changing roots is a separate offline relocation, not an install
 # side effect.
 if [[ "$EXISTING_SERVICE" == 1 ]]; then
-    MANAGED_STATE_ROOT="$(exomem_bind_service_state_root \
+    MANAGED_STATE_ROOT="$(evermatter_bind_service_state_root \
         "$SERVICE_DEFINITION" "$VENV_PYTHON" "$MANAGED_STATE_ROOT")"
-    exomem_update_transition_receipt \
+    evermatter_update_transition_receipt \
         "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" bound
 elif [[ -z "$PERSISTED_STATE_ROOT" ]]; then
@@ -649,7 +700,7 @@ elif [[ -z "$PERSISTED_STATE_ROOT" ]]; then
     # root while adding the rest of the parsed dotenv environment.
     persist_fresh_state_root_binding
 fi
-exomem_export_setting EXOMEM_STATE_ROOT "$MANAGED_STATE_ROOT"
+evermatter_export_setting EVERMATTER_STATE_ROOT "$MANAGED_STATE_ROOT"
 
 if [[ "$MODE" == "release" ]]; then
     echo "Installing $PACKAGE_REQUIREMENT into the release service venv..."
@@ -660,7 +711,7 @@ if [[ "$MODE" == "release" ]]; then
     fi
 fi
 if [[ "$EXISTING_SERVICE" == 1 ]]; then
-    exomem_update_transition_receipt \
+    evermatter_update_transition_receipt \
         "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" installed
 fi
@@ -670,7 +721,7 @@ SERVICE_ENV_STAGING_FILE="$(mktemp "$CONFIG_ROOT/service.env-rendered.XXXXXX")"
 
 # Parse dotenv with the package's own dependency, render systemd/launchd-safe
 # forms, and create a shell-quoted temporary export file for doctor.
-EXOMEM_MANAGED_STATE_ROOT_DEFAULT="${EXOMEM_STATE_ROOT:-$(exomem_platform_state_root)}" \
+EXOMEM_MANAGED_STATE_ROOT_DEFAULT="${EVERMATTER_STATE_ROOT:-$(evermatter_platform_state_root)}" \
 EXOMEM_PROFILE_EMBED_BACKEND="$EMBED_BACKEND" \
     "$VENV_PYTHON" - \
     "$ENV_FILE" \
@@ -707,10 +758,10 @@ for key, value in values.items():
         raise SystemExit(f"multiline service environment values are not supported: {key}")
 
 # A setting may carry any of its three names in the dotenv. The shell has already refused an
-# EXOMEM_/EVERMATTER_ vault, state-root or hosted-state-root conflict. The published files below
-# name every setting EVERMATTER_X, with the value that the package would read (EXOMEM_X, else
-# EVERMATTER_X, else KB_MCP_X), so the unit never holds two names for one setting.
-NAME_PREFIXES = ("EXOMEM_", "EVERMATTER_", "KB_MCP_")
+# EVERMATTER_/EXOMEM_ vault, state-root or hosted-state-root conflict. The published files below
+# name every setting EVERMATTER_X, with the value that the package would read (EVERMATTER_X, else
+# EXOMEM_X, else KB_MCP_X), so the unit never holds two names for one setting.
+NAME_PREFIXES = ("EVERMATTER_", "EXOMEM_", "KB_MCP_")
 PUBLISHED_PREFIX = "EVERMATTER_"
 
 def names(suffix: str) -> list[str]:
@@ -760,8 +811,8 @@ Path(systemd_path).write_bytes(
 )
 # The process file is sourced by the installer's own shell, which then runs `exomem` commands.
 # It is deleted after that and is never published, so it follows the rule for a script that
-# forces a value on the commands it starts: each setting lands as EXOMEM_X with its other
-# spellings removed (exomem_export_setting). A value the dotenv names then replaces what the
+# forces a value on the commands it starts: each setting lands as EVERMATTER_X with its other
+# spellings removed (evermatter_export_setting). A value the dotenv names then replaces what the
 # shell inherited, and a command started from that shell never sees two names for it.
 process_lines = []
 for key, value in values.items():
@@ -769,7 +820,7 @@ for key, value in values.items():
     if prefix is None:
         process_lines.append(f"export {key}={shlex.quote(value)}\n")
 for suffix, value in chosen.items():
-    process_lines.append(f"exomem_export_setting {NAME_PREFIXES[0]}{suffix} {shlex.quote(value)}\n")
+    process_lines.append(f"evermatter_export_setting {NAME_PREFIXES[0]}{suffix} {shlex.quote(value)}\n")
 Path(process_path).write_text("".join(process_lines), encoding="utf-8")
 xml_lines = ["    <key>EnvironmentVariables</key>", "    <dict>"]
 for key, value in published.items():
@@ -789,19 +840,19 @@ rm -f "$SERVICE_ENV_STAGING_FILE"
 SERVICE_ENV_STAGING_FILE=""
 
 # This file is generated from parsed values with shlex quoting; it contains no
-# caller-provided shell syntax. It sets each setting through exomem_export_setting.
+# caller-provided shell syntax. It sets each setting through evermatter_export_setting.
 # shellcheck disable=SC1090
 source "$PROCESS_ENV_FILE"
 rm -f "$PROCESS_ENV_FILE"
 PROCESS_ENV_FILE=""
 # The dotenv may name the vault under any of its names; the commands below take it as a flag.
-RENDERED_VAULT="$(exomem_process_setting EXOMEM_VAULT_PATH)"
+RENDERED_VAULT="$(evermatter_process_setting EVERMATTER_VAULT_PATH)"
 
 echo "Offline state migration..."
 "$VENV_PYTHON" -m exomem maintain --vault "$RENDERED_VAULT" \
     --migrate-state --offline --json
 if [[ "$EXISTING_SERVICE" == 1 ]]; then
-    exomem_update_transition_receipt \
+    evermatter_update_transition_receipt \
         "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" migrated
 fi
@@ -815,12 +866,12 @@ echo "Preflight: evermatter doctor --profile remote..."
     --profile remote \
     --vault "$RENDERED_VAULT"
 if [[ "$EXISTING_SERVICE" == 1 ]]; then
-    exomem_update_transition_receipt \
+    evermatter_update_transition_receipt \
         "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" doctor-passed
 fi
 
-INSTALLED_VERSION="$(exomem_installed_version "$VENV_PYTHON" || true)"
+INSTALLED_VERSION="$(evermatter_installed_version "$VENV_PYTHON" || true)"
 [[ -n "$INSTALLED_VERSION" ]] \
     || die "target interpreter has no installed evermatter or exomem distribution; service remains stopped"
 
@@ -835,12 +886,13 @@ render_launchd_plist() {
         "$WORKING_DIRECTORY" \
         "$BIND_HOST" \
         "$PORT" \
-        "$LOG_DIR" <<'PY'
+        "$LOG_DIR" \
+        "$LABEL" <<'PY'
 from pathlib import Path
 from sys import argv
 from xml.sax.saxutils import escape
 
-src, dest, env_xml, python, working_dir, host, port, log_dir = argv[1:]
+src, dest, env_xml, python, working_dir, host, port, log_dir, label = argv[1:]
 text = Path(src).read_text(encoding="utf-8")
 replacements = {
     "__VENV_PYTHON__": python,
@@ -848,6 +900,7 @@ replacements = {
     "__BIND_HOST__": host,
     "__PORT__": port,
     "__LOG_DIR__": log_dir,
+    "__LABEL__": label,
 }
 for marker, value in replacements.items():
     text = text.replace(marker, escape(value))
@@ -867,12 +920,13 @@ render_systemd_unit() {
         "$WORKING_DIRECTORY" \
         "$SERVICE_ENV_FILE" \
         "$BIND_HOST" \
-        "$PORT" <<'PY'
+        "$PORT" \
+        "$SERVICE_NAME.service" <<'PY'
 import os
 from pathlib import Path
 from sys import argv
 
-src, dest, python, working_dir, env_file, host, port = argv[1:]
+src, dest, python, working_dir, env_file, host, port, unit_name = argv[1:]
 
 def scalar_path(value: str) -> str:
     escaped = {" ": "\\x20", "\t": "\\x09", "\n": "\\x0a", "\r": "\\x0d", "\\": "\\x5c"}
@@ -896,6 +950,7 @@ replacements = {
     "__BIND_HOST__": host,
     "__PORT__": port,
     "__CPU_QUOTA__": quota,
+    "__UNIT_NAME__": unit_name,
 }
 for marker, value in replacements.items():
     text = text.replace(marker, value)
@@ -907,7 +962,7 @@ case "$OS" in
     Darwin)
         render_launchd_plist
         SERVICE_DEFINITION="$PLIST_DEST"
-        RENDERED_SERVICE_ID="$(exomem_service_id "$SERVICE_DEFINITION")" \
+        RENDERED_SERVICE_ID="$(evermatter_service_id "$SERVICE_DEFINITION")" \
             || die "could not resolve identity from rendered service $SERVICE_DEFINITION"
         [[ "$RENDERED_SERVICE_ID" == "$SERVICE_ID" ]] \
             || die "rendered service identity changed from '$SERVICE_ID' to '$RENDERED_SERVICE_ID'"
@@ -931,7 +986,7 @@ case "$OS" in
         fi
         render_systemd_unit || die "could not publish the unit at $UNIT_DEST"
         SERVICE_DEFINITION="$UNIT_DEST"
-        RENDERED_SERVICE_ID="$(exomem_service_id "$SERVICE_DEFINITION")" \
+        RENDERED_SERVICE_ID="$(evermatter_service_id "$SERVICE_DEFINITION")" \
             || die "could not resolve identity from rendered service $SERVICE_DEFINITION"
         [[ "$RENDERED_SERVICE_ID" == "$SERVICE_ID" ]] \
             || die "rendered service identity changed from '$SERVICE_ID' to '$RENDERED_SERVICE_ID'"
@@ -941,7 +996,7 @@ case "$OS" in
                 "$SERVICE_ROOT/managed" "$SERVICE_ID" "$UNIT_DEST" "$VENV_PYTHON"; then
             if [[ "$EXISTING_SERVICE" == 0 ]]; then
                 TRANSITION_BEGAN=0
-                exomem_service_is_stopped "$SERVICE_ID" \
+                evermatter_service_is_stopped "$SERVICE_ID" \
                     || die "could not verify the managed stop helper or prove the new unit is stopped. Inspect $UNIT_DEST."
                 rm -f -- "$UNIT_DEST" && systemctl --user daemon-reload \
                     || die "could not restore the systemd configuration after the managed stop helper failed. Inspect $UNIT_DEST."
@@ -963,20 +1018,20 @@ case "$OS" in
 esac
 
 if [[ "$EXISTING_SERVICE" == 1 ]]; then
-    exomem_update_transition_receipt \
+    evermatter_update_transition_receipt \
         "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" starting
 fi
-exomem_start_service "$SERVICE_DEFINITION" "$SERVICE_ID"
-WORKER_AFTER="$(exomem_wait_worker_pid 60 "$SERVICE_ID")" \
+evermatter_start_service "$SERVICE_DEFINITION" "$SERVICE_ID"
+WORKER_AFTER="$(evermatter_wait_worker_pid 60 "$SERVICE_ID")" \
     || die "service started without an observable worker pid"
 if [[ "$EXISTING_SERVICE" == 1 ]]; then
-    exomem_update_transition_receipt \
+    evermatter_update_transition_receipt \
         "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" starting "$WORKER_AFTER"
 fi
-exomem_assert_service_restarted "$WORKER_BEFORE" "$WORKER_AFTER"
-exomem_assert_listener_owned_by_worker "$PORT" "$WORKER_AFTER"
+evermatter_assert_service_restarted "$WORKER_BEFORE" "$WORKER_AFTER"
+evermatter_assert_listener_owned_by_worker "$PORT" "$WORKER_AFTER"
 
 VERIFY_HOST="$BIND_HOST"
 case "$VERIFY_HOST" in
@@ -1020,13 +1075,13 @@ done
     || die "live service version '$SERVED_VERSION' differs from target interpreter '$INSTALLED_VERSION'; service stopped"
 
 if [[ "$EXISTING_SERVICE" == 1 ]]; then
-    exomem_update_transition_receipt \
+    evermatter_update_transition_receipt \
         "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" started
-    exomem_update_transition_receipt \
+    evermatter_update_transition_receipt \
         "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" accepted
-    exomem_clear_transition_receipt \
+    evermatter_clear_transition_receipt \
         "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT"
 fi

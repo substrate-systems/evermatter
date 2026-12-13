@@ -4,7 +4,7 @@ import test_write_intake
 from test_client_artifacts import _Connection, _Response
 from test_write_intake import _command, _hold_and_queue, _send, _wait_for_state
 
-from exomem import client_artifacts
+from evermatter import client_artifacts
 
 drainer = test_write_intake.drainer
 managers = test_write_intake.managers
@@ -12,8 +12,8 @@ managers = test_write_intake.managers
 
 def test_old_source_receipt_fails_when_its_only_handle_expires(vault, source_schema, managers, drainer, monkeypatch):
     _, holder = managers
-    monkeypatch.setenv("EXOMEM_WIDE_MUTATION_BOUNDARY", "1")
-    monkeypatch.setenv("EXOMEM_BUSY_INTAKE_AFTER_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_WIDE_MUTATION_BOUNDARY", "1")
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "0.1")
     fetches = []
 
     def expired(*_args, **_kwargs):
@@ -47,8 +47,8 @@ def test_old_source_receipt_with_one_expired_handle_fails_naming_it_and_keeps_it
     """Defect: the batch stored its fresh file and settled as applied with its arguments dropped, so the file whose
     link had expired was gone from the receipt and nothing named it to send again."""
     _, holder = managers
-    monkeypatch.setenv("EXOMEM_WIDE_MUTATION_BOUNDARY", "1")
-    monkeypatch.setenv("EXOMEM_BUSY_INTAKE_AFTER_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_WIDE_MUTATION_BOUNDARY", "1")
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "0.1")
     expired = _Response(content_length="0", blocks=[b""], content_type="text/plain")
     expired.status = 403
     responses = iter([_Response(content_length="8", blocks=[b"figures\n", b""], content_type="text/plain"), expired])

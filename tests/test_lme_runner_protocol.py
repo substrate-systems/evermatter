@@ -26,7 +26,7 @@ def _rows(path: Path) -> list[dict]:
 
 
 def _fixture_env() -> dict[str, str]:
-    return {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EXOMEM_DISABLE_EMBEDDINGS": "1"}
+    return {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EVERMATTER_DISABLE_EMBEDDINGS": "1"}
 
 
 def _execute(out: Path, run_id: str, *, provider: str = "hybrid-rag-control", **kwargs):

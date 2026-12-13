@@ -231,7 +231,7 @@ def _originals(
     if proof.origin_path is not None:
         page = after.pages.get(proof.origin_path)
         coverage = proof.origin_coverage or {}
-        from exomem import context_refs, memory_refs
+        from evermatter import context_refs, memory_refs
 
         identity = memory_refs.read_identity(page.frontmatter).id if page else None
         bound_ref = context_refs.stored(memory_refs.memory_ref(identity)) if identity else None

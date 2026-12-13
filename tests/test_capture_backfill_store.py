@@ -9,9 +9,9 @@ import pytest
 import test_vault_store_importer as importer_suite
 from test_vault_store_media import PICTURE, store_thread, stored_sidecar  # noqa: F401 - store_thread is a fixture
 
-from exomem import capture_backfill, capture_metadata
-from exomem.governance.principal import library_scope
-from exomem.vault_store import importer
+from evermatter import capture_backfill, capture_metadata
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import importer
 
 pytestmark = pytest.mark.frame_codecs
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from exomem import entity_types, relation_registry, vocabulary_evidence
+from evermatter import entity_types, relation_registry, vocabulary_evidence
 
 
 def _entity_registry() -> entity_types.EntityTypeRegistry:

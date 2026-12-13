@@ -31,10 +31,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph, freshness, lexstore
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.vault import WikilinkResolver, normalize_wikilink, walk_vault_md
+from evermatter import epistemic_graph, freshness, lexstore
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.vault import WikilinkResolver, normalize_wikilink, walk_vault_md
 
 # The densely-wikilinked corpus generator lives in scripts/synth_vault.py so this
 # regression test, the latency-ceiling gate, and the latency-curve harness all
@@ -187,7 +187,7 @@ def test_graph_stage_exposes_sub_spans(dense_vault, monkeypatch) -> None:
     FindTimings — the profiling surface the scaling work reads — without
     changing results. Cache disabled so both runs compute fresh."""
     vault, _rels = dense_vault
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
 
     bare = find_module.find(vault, query="topic", limit=10, graph=True)
     timings = find_module.FindTimings()
@@ -233,7 +233,7 @@ def test_typed_graph_stage_stays_under_budget(typed_dense_vault, monkeypatch) ->
     find_module.find(vault, query="topic", limit=10, graph=True)
 
     # Disable the hot cache so the timed call recomputes the graph lane.
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     timings = find_module.FindTimings()
     hits = find_module.find(vault, query="topic", limit=10, graph=True, timings=timings)
 
@@ -256,7 +256,7 @@ def test_kill_switch_falls_back_to_rebuild(dense_vault, monkeypatch) -> None:
     snap = find_module.FreshnessSnapshot(vault)
     r_before = find_module._get_query_resolver(vault, freshness=snap.vault())
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EVENT_INDEXES", "1")
     (vault / rels[1]).write_text("---\ntitle: kill switch edit\n---\n\n# k\n", encoding="utf-8")
     # Patch is a no-op under the kill switch...
     find_module.on_resolver_files_changed(vault, [rels[1]], [])

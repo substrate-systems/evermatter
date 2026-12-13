@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, obsidian_links
-from exomem.governance.principal import library_scope
+from evermatter import commands, obsidian_links
+from evermatter.governance.principal import library_scope
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"

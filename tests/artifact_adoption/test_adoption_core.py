@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem.vault import parse_frontmatter
+from evermatter.vault import parse_frontmatter
 
 _ARTIFACTS = (
     ("image.png", "image/png", b"\x89PNG\r\n\x1a\nsynthetic-image\x00"),
@@ -41,7 +41,7 @@ def _stage_factory(
     payloads: dict[str, tuple[str, str, bytes]],
     calls: list[str],
 ):
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     attempt = 0
 
@@ -96,7 +96,7 @@ def test_evidence_adoption_round_trips_exact_cross_media_bytes_and_receipt(
     content_type: str,
     data: bytes,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     calls: list[str] = []
     payloads = {
@@ -160,7 +160,7 @@ def test_source_and_evidence_use_one_receipt_vocabulary_with_lane_specific_paths
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"same offered bytes\x00in both semantic lanes"
     payloads = {
@@ -207,7 +207,7 @@ def test_durable_replay_restages_exact_bytes_and_never_rewrites(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing, preserve
+    from evermatter import client_artifacts, media_processing, preserve
 
     data = b"the selected original bytes"
     payloads = {"file-b": ("selected.bin", "application/octet-stream", data)}
@@ -249,7 +249,7 @@ def test_durable_replay_rechecks_the_original_receipt_page_snapshot_after_restag
     lane: str,
     mutation: str,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"receipt page remains the replay authority"
     payloads = {"file-b": ("selected.bin", "application/octet-stream", data)}
@@ -311,7 +311,7 @@ def test_changed_request_semantics_beat_missing_canonical_bytes(
     monkeypatch: pytest.MonkeyPatch,
     changed_semantic: str,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"the original committed variant"
     payloads = {"file-b": ("selected.bin", "application/octet-stream", data)}
@@ -383,7 +383,7 @@ def test_oversized_receipt_is_rejected_before_canonical_artifact_read(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"small canonical bytes"
     payloads = {"file-b": ("selected.bin", "application/octet-stream", data)}
@@ -417,7 +417,7 @@ def test_non_utf8_adoption_key_is_a_bounded_validation_failure(
     monkeypatch: pytest.MonkeyPatch,
     key: str,
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     monkeypatch.setattr(
         client_artifacts,
@@ -443,7 +443,7 @@ def test_source_durable_replay_restages_and_returns_its_original_page_receipt(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import add, client_artifacts
+    from evermatter import add, client_artifacts
 
     data = b"durable source bytes"
     payloads = {"file-b": ("reasoning.bin", "application/octet-stream", data)}
@@ -480,7 +480,7 @@ def test_durable_replay_fails_closed_for_changed_bytes_and_expired_handles(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     payloads = {"file-b": ("selected.txt", "text/plain", "Résumé\n".encode())}
     calls: list[str] = []
@@ -517,7 +517,7 @@ def test_durable_replay_compares_content_type_even_when_bytes_and_id_match(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"same bytes and selected identifier"
     payloads = {"file-b": ("selected.bin", "application/octet-stream", data)}
@@ -544,7 +544,7 @@ def test_invalid_stored_media_identity_is_never_accepted_as_durable_replay(
     monkeypatch: pytest.MonkeyPatch,
     mutation: str,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"receipt completeness matters"
     payloads = {"file-b": ("selected.bin", "application/octet-stream", data)}
@@ -587,7 +587,7 @@ def test_reused_key_with_changed_request_identity_fails_before_retrieval(
     changed: dict[str, str],
     files: list[dict[str, str]],
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     payloads = {
         "file-b": ("b.bin", "application/octet-stream", b"selected"),
@@ -625,7 +625,7 @@ def test_reused_key_cannot_change_destination_or_lane_before_retrieval(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     payloads = {"file-b": ("b.bin", "application/octet-stream", b"selected")}
     calls: list[str] = []
@@ -668,7 +668,7 @@ def test_source_destination_change_is_bound_to_the_resolved_source_folder(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     payloads = {"file-b": ("b.bin", "application/octet-stream", b"selected")}
     calls: list[str] = []
@@ -723,7 +723,7 @@ def test_a_capture_under_a_deprecated_kind_lands_where_its_receipt_says(
 ) -> None:
     """Catches a reverted kind losing its stored folder, and a receipt that resolves the kind
     differently from the writer, so it names a folder the capture never reached."""
-    from exomem import client_artifacts, source_taxonomy
+    from evermatter import client_artifacts, source_taxonomy
 
     overlay = source_taxonomy.registry_path(vault)
     overlay.parent.mkdir(parents=True, exist_ok=True)
@@ -755,7 +755,7 @@ def test_source_taxonomy_change_during_staging_fails_closed_then_retries_and_rep
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, source_taxonomy
+    from evermatter import client_artifacts, source_taxonomy
 
     old_taxonomy = source_taxonomy.taxonomy_from_data(
         {
@@ -821,7 +821,7 @@ def test_source_replay_refuses_a_later_taxonomy_projection_change_before_fetch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, source_taxonomy
+    from evermatter import client_artifacts, source_taxonomy
 
     old_taxonomy = source_taxonomy.taxonomy_from_data(
         {
@@ -871,7 +871,7 @@ def test_first_time_fetch_failure_keeps_safe_fetch_code_and_siblings_stay_unsele
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     calls: list[str] = []
 
@@ -911,7 +911,7 @@ def test_artifact_and_adoption_receipt_are_one_atomic_write_set(
     monkeypatch: pytest.MonkeyPatch,
     lane: str,
 ) -> None:
-    from exomem import add, client_artifacts, media_processing, preserve
+    from evermatter import add, client_artifacts, media_processing, preserve
 
     data = b"must not become visible"
     payloads = {"file-b": ("atomic.bin", "application/octet-stream", data)}
@@ -969,7 +969,7 @@ def test_media_warning_cannot_erase_committed_adoption_receipt(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"\x89PNG\r\n\x1a\ncommitted"
     payloads = {"file-b": ("warning.png", "image/png", data)}
@@ -1006,7 +1006,7 @@ def test_media_pending_rerender_preserves_the_committed_adoption_block(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"\x89PNG\r\n\x1a\nrerender"
     payloads = {"file-b": ("rerender.png", "image/png", data)}
@@ -1055,7 +1055,7 @@ def test_ordinary_calls_render_no_adoption_block_and_keep_existing_response_shap
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"ordinary"
     payloads = {"file-one": ("ordinary.bin", "application/octet-stream", data)}
@@ -1088,7 +1088,7 @@ def test_invalid_adoption_envelope_never_fetches(
     monkeypatch: pytest.MonkeyPatch,
     adoption: dict,
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     monkeypatch.setattr(
         client_artifacts,
@@ -1110,7 +1110,7 @@ def test_oversized_adoption_is_bounded_and_only_the_selected_handle_fails(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     total = client_artifacts.MAX_FILES * 1024 + 1
     selected = f"file-{total - 1}"
@@ -1160,7 +1160,7 @@ def test_huge_invalid_adoption_error_projection_is_also_bounded(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     total = client_artifacts.MAX_FILES * 1024 + 1
     files = [
@@ -1194,7 +1194,7 @@ def test_selected_identifier_must_match_exactly_one_handle_without_fetching(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     monkeypatch.setattr(
         client_artifacts,
@@ -1218,7 +1218,7 @@ def test_staged_result_cannot_swap_the_selected_identifier(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     staged = tmp_path / "wrong-variant.bin"
     staged.write_bytes(b"variant-c")
@@ -1258,7 +1258,7 @@ def test_durable_replay_requires_the_canonical_stored_bytes_no_follow(
     monkeypatch: pytest.MonkeyPatch,
     mutation: str,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"canonical custody bytes"
     payloads = {"file-b": ("selected.bin", "application/octet-stream", data)}
@@ -1305,7 +1305,7 @@ def test_receipt_path_must_be_the_lane_specific_canonical_companion_pair(
     monkeypatch: pytest.MonkeyPatch,
     lane: str,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"canonical pairing matters"
     payloads = {"file-b": ("selected.bin", "application/octet-stream", data)}
@@ -1348,7 +1348,7 @@ def test_windows_style_receipt_traversal_is_rejected_before_retrieval(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"portable path custody"
     payloads = {"file-b": ("selected.bin", "application/octet-stream", data)}
@@ -1379,7 +1379,7 @@ def test_noncanonical_matching_markdown_cannot_claim_an_adoption_key(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing, preserve
+    from evermatter import client_artifacts, media_processing, preserve
 
     key = "noncanonical-key"
     data = b"selected canonical bytes"
@@ -1429,7 +1429,7 @@ def test_legacy_body_prose_cannot_poison_frontmatter_receipt_discovery(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     key = "legacy-body-key"
     data = b"selected bytes"
@@ -1466,7 +1466,7 @@ def test_receipt_string_identities_round_trip_yaml_line_characters_losslessly(
     monkeypatch: pytest.MonkeyPatch,
     field: str,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     selected = "file-b" if field != "selected_file_id" else "file\u2028b"
     trigger = "selected" if field != "trigger" else "sel\u0085ected"
@@ -1508,8 +1508,8 @@ def test_invalid_evidence_destination_refuses_the_whole_call(
     the call as three per-file verdicts and tells the caller two of its handles
     were merely not chosen.
     """
-    from exomem import client_artifacts
-    from exomem.cli_ops import OpError
+    from evermatter import client_artifacts
+    from evermatter.cli_ops import OpError
 
     monkeypatch.setattr(
         client_artifacts,
@@ -1541,7 +1541,7 @@ def test_adoption_key_surrounding_whitespace_is_not_an_identity_alias(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"opaque key bytes"
     payloads = {"file-b": ("selected.bin", "application/octet-stream", data)}
@@ -1567,7 +1567,7 @@ def test_durable_receipt_page_is_not_read_through_path_read_text(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"guarded companion bytes"
     payloads = {"file-b": ("selected.bin", "application/octet-stream", data)}
@@ -1610,7 +1610,7 @@ def test_handing_over_a_revision_then_the_first_file_again_keeps_each_version_on
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     payloads = {"offer": ("preset.zip", "application/zip", _PRESET_V1)}
     monkeypatch.setattr(client_artifacts, "stage_artifact", _stage_factory(tmp_path, payloads, []))
@@ -1654,7 +1654,7 @@ def test_identical_bytes_under_another_file_name_and_key_are_already_stored(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing, preserve
+    from evermatter import client_artifacts, media_processing, preserve
 
     payloads = {
         "offer-a": ("preset.zip", "application/zip", _PRESET_V1),
@@ -1704,7 +1704,7 @@ def test_bytes_preserved_without_adoption_are_already_stored_when_handed_over(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     payloads = {"offer": ("preset.zip", "application/zip", _PRESET_V1)}
     monkeypatch.setattr(client_artifacts, "stage_artifact", _stage_factory(tmp_path, payloads, []))
@@ -1737,7 +1737,7 @@ def test_a_source_hand_over_of_identical_bytes_under_a_new_key_is_already_stored
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import add, client_artifacts, media_processing
+    from evermatter import add, client_artifacts, media_processing
 
     payloads = {"offer": ("brief.bin", "application/octet-stream", _PRESET_V1)}
     monkeypatch.setattr(client_artifacts, "stage_artifact", _stage_factory(tmp_path, payloads, []))
@@ -1780,7 +1780,7 @@ def test_a_source_hand_over_of_a_revision_is_stored_beside_the_first(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     payloads = {"offer": ("brief.bin", "application/octet-stream", _PRESET_V1)}
     monkeypatch.setattr(client_artifacts, "stage_artifact", _stage_factory(tmp_path, payloads, []))

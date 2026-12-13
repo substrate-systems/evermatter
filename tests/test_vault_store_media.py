@@ -29,7 +29,7 @@ from test_vault_store_importer import StoreThread, rows, sha, wait_for
 from test_vault_store_migration import build_indexes, migrate_apply
 from test_vault_store_projector import NOTES
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     delete_directory,
     delete_file,
@@ -48,12 +48,12 @@ from exomem import (
     recover_from_trash,
     reserved_paths,
 )
-from exomem.collection_store import preview, runtime
-from exomem.collection_store.source_dependencies import StoreUnitOutcome
-from exomem.governance.principal import library_scope
-from exomem.init import init_vault
-from exomem.vault_store import batch, derivation, importer, projector, read, write
-from exomem.vault_store import media as store_media
+from evermatter.collection_store import preview, runtime
+from evermatter.collection_store.source_dependencies import StoreUnitOutcome
+from evermatter.governance.principal import library_scope
+from evermatter.init import init_vault
+from evermatter.vault_store import batch, derivation, importer, projector, read, write
+from evermatter.vault_store import media as store_media
 
 # The generated vault is the importer suite's fixture; the media store's key is the sibling's.
 coordinator_url = importer_suite.coordinator_url
@@ -254,7 +254,7 @@ def original_thread(vault, stored_original, monkeypatch):
 def test_an_offloaded_original_gains_its_reader_under_the_sweeps_guard(vault, selected_store, monkeypatch):
     """A reader declared while the caller holds the boundary, which a store-mode commit refuses:
     the page then stays undeclared and the original is never read."""
-    from exomem import media_types
+    from evermatter import media_types
 
     with monkeypatch.context() as earlier, library_scope():
         earlier.delitem(media_types._KIND_BY_EXT, ".srt")
@@ -588,8 +588,8 @@ def test_trash_retirement_tracks_the_authoritative_companion_before_markdown_pro
     """Disk-only retirement validation loses a stored companion or rejects a legitimate stored edit."""
     import json
 
-    from exomem import delete_file, originals, trash_metadata
-    from exomem.vault import PlannedWrite
+    from evermatter import delete_file, originals, trash_metadata
+    from evermatter.vault import PlannedWrite
 
     settling = importer.Importer(stored, run=store_thread.run)
     (stored / PICTURE).write_bytes(PICTURE_BYTES)
@@ -675,7 +675,7 @@ def test_a_running_watcher_derives_the_rows_of_a_media_file_that_a_person_adds(
 ):
     """A watcher that calls media processing from its own thread, which the store refuses: the log
     shows a traceback for every binary a person adds and the file never gets its sidecar page."""
-    caplog.set_level(logging.INFO, logger="exomem.file_watcher")
+    caplog.set_level(logging.INFO, logger="evermatter.file_watcher")
     watching = file_watcher.FileWatcher(
         stored, debounce_seconds=0.2, importer=importer.Importer(stored, run=store_thread.run)
     )
@@ -857,7 +857,7 @@ def test_a_recording_and_its_subtitles_link_in_store_mode_and_the_link_comes_und
         pytest.importorskip("av")  # subtitles supply the text only after PyAV decodes the recording's samples
     import test_transcript_links as matching
 
-    from exomem import set_frontmatter_field, transcript_links
+    from evermatter import set_frontmatter_field, transcript_links
 
     talk = matching.invented_talk(1)
     transcribed: list[str] = []

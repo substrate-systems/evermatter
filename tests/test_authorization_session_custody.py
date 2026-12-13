@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem.governance import (
+from evermatter.governance import (
     authorization_custody,
     authorization_serving_membership,
     schema_v4,
@@ -29,7 +29,7 @@ def _protected_file(path: Path, data: bytes) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
     if os.name == "nt":
-        from exomem import mutation_lock
+        from evermatter import mutation_lock
 
         mutation_lock._windows_apply_private_dacl(
             path, mutation_lock._windows_current_user_sid()
@@ -626,7 +626,7 @@ def test_control_record_requires_the_active_issuance_key_to_be_current() -> None
 
 
 def test_windows_custody_requires_a_protected_private_file_dacl() -> None:
-    from exomem import mutation_lock
+    from evermatter import mutation_lock
 
     sid = "S-1-5-21-9-9-9-1001"
     protected = mutation_lock._windows_private_dacl_sddl(sid)
@@ -857,7 +857,7 @@ def test_hard_linked_custody_file_refuses(
 def test_windows_custody_refuses_a_file_admitting_authenticated_users(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import mutation_lock
+    from evermatter import mutation_lock
 
     keyring_path, _control_path = _configure(monkeypatch, tmp_path / "external")
     sid = mutation_lock._windows_current_user_sid()

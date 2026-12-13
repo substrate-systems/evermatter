@@ -14,7 +14,7 @@ import pytest
 from _public_call import public_call
 from test_mcp_schema_fidelity import _build_server
 
-from exomem import cli_ops
+from evermatter import cli_ops
 
 ASK_MEMORY_CASES = {
     "compact_hits": {"query": "the"},

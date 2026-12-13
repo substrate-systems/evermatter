@@ -14,7 +14,7 @@ from pathlib import Path
 import dreamer_fixture as fx
 import pytest
 
-from exomem import (
+from evermatter import (
     corpus_aware,
     dreamer,
     dreamer_families,
@@ -154,7 +154,7 @@ def test_embedding_proximity_is_unreachable(tmp_path: Path, monkeypatch) -> None
 
     monkeypatch.setattr(epistemic_graph, "_embedding_proximity_candidates", forbidden)
     monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", forbidden)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     _quiet(vault)
     assert all(row["measures"]["method"] != "embedding_proximity" for row in _rows(vault))
 

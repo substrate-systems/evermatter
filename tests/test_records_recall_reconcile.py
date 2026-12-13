@@ -13,9 +13,9 @@ import benchmark_capabilities
 import numpy as np
 import pytest
 
-from exomem import audit as audit_module
-from exomem import file_watcher, mode
-from exomem import reconcile as reconcile_module
+from evermatter import audit as audit_module
+from evermatter import file_watcher, mode
+from evermatter import reconcile as reconcile_module
 
 
 @contextmanager
@@ -48,7 +48,7 @@ def _raw_record(vault: Path) -> tuple[Path, str]:
 
 
 def _seed_suppressed_sidecars(vault: Path, rel: str) -> None:
-    from exomem import (
+    from evermatter import (
         claims,
         clip_index,
         deferred_index,
@@ -133,7 +133,7 @@ def test_audit_and_reconcile_purge_live_suppressed_records_semantically_only(
 ) -> None:
     _raw, rel = _raw_record(tmp_path)
     _seed_suppressed_sidecars(tmp_path, rel)
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     with deferred_index._connect(tmp_path, create=True) as conn:
         conn.execute(
@@ -157,7 +157,7 @@ def test_audit_and_reconcile_purge_live_suppressed_records_semantically_only(
     }
 
     deleted: list[list[str]] = []
-    from exomem import index_sync
+    from evermatter import index_sync
 
     real_delete = index_sync.delete_after_remove
     monkeypatch.setattr(
@@ -165,7 +165,7 @@ def test_audit_and_reconcile_purge_live_suppressed_records_semantically_only(
         "delete_after_remove",
         lambda _root, rels: deleted.append(list(rels)) or real_delete(_root, rels),
     )
-    monkeypatch.setattr("exomem.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr("evermatter.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
     applied = reconcile_module.reconcile(tmp_path).as_dict()
 
     assert applied["semantic_suppressed_purged"] == [rel]
@@ -221,7 +221,7 @@ def test_watcher_raw_record_burst_does_not_consume_semantic_cap(
 def test_access_policy_transition_purges_stale_vector_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import embedding_index, recall_policy
+    from evermatter import embedding_index, recall_policy
 
     page = tmp_path / "Knowledge Base" / "Notes" / "Private" / "row.md"
     page.parent.mkdir(parents=True)
@@ -240,7 +240,7 @@ def test_access_policy_transition_purges_stale_vector_row(
         "excluded:\n  - Notes/Private\n", encoding="utf-8"
     )
     assert not recall_policy.is_recall_candidate(tmp_path, page)
-    monkeypatch.setattr("exomem.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr("evermatter.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
 
     assert reconcile_module.reconcile(tmp_path, dry_run=True).semantic_suppressed_drift == [
         {"component": "vector", "path": rel}
@@ -252,7 +252,7 @@ def test_access_policy_transition_purges_stale_vector_row(
 def test_disabled_features_purge_unit_only_vector_without_creating_absent_sidecars(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import claims, embedding_index, epistemic_graph, index_paths, lexstore
+    from evermatter import claims, embedding_index, epistemic_graph, index_paths, lexstore
 
     _raw, rel = _raw_record(tmp_path)
     index = embedding_index.EmbeddingIndex(tmp_path)
@@ -265,9 +265,9 @@ def test_disabled_features_purge_unit_only_vector_without_creating_absent_sideca
             "'fact', 'private', 'unit-hash', 0, X'00', 0)",
             (rel,),
         )
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
-    monkeypatch.setattr("exomem.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setattr("evermatter.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
 
     report = reconcile_module.reconcile(tmp_path)
 
@@ -280,7 +280,7 @@ def test_disabled_features_purge_unit_only_vector_without_creating_absent_sideca
 
 
 def test_census_ignores_symlinked_record_path_without_following_it(tmp_path: Path) -> None:
-    from exomem import embedding_index
+    from evermatter import embedding_index
 
     raw, rel = _raw_record(tmp_path)
     outside = tmp_path / "outside.md"
@@ -305,7 +305,7 @@ def test_census_ignores_symlinked_record_path_without_following_it(tmp_path: Pat
 def test_census_rejects_symlinked_sidecar_without_mutating_external_database(
     tmp_path: Path,
 ) -> None:
-    from exomem import embedding_index, index_paths
+    from evermatter import embedding_index, index_paths
 
     sidecar = index_paths.sidecar_path(tmp_path)
     index = embedding_index.EmbeddingIndex(tmp_path)
@@ -340,7 +340,7 @@ def test_census_rejects_symlinked_sidecar_without_mutating_external_database(
 def test_census_rejects_symlinked_state_parent_without_mutating_external_database(
     tmp_path: Path,
 ) -> None:
-    from exomem import claims
+    from evermatter import claims
 
     external_root = tmp_path / "external-root"
     external = claims.ClaimIndex(external_root)
@@ -377,7 +377,7 @@ def test_census_rejects_symlinked_state_parent_without_mutating_external_databas
 
 
 def test_census_rejects_symlinked_sidecar_companion(tmp_path: Path) -> None:
-    from exomem import claims
+    from evermatter import claims
 
     index = claims.ClaimIndex(tmp_path)
     with _committed(index._connect()) as conn:
@@ -405,7 +405,7 @@ def test_census_rejects_symlinked_sidecar_companion(tmp_path: Path) -> None:
 def test_census_rejects_windows_reparse_state_parent_seam(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import claims
+    from evermatter import claims
 
     index = claims.ClaimIndex(tmp_path)
     with _committed(index._connect()) as conn:
@@ -466,7 +466,7 @@ def _refuse_reparse_at_the_binder_seam(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(audit_module, "_is_reparse_point", lambda _info: True)
     if os.name != "nt":
         return
-    from exomem import mutation_lock
+    from evermatter import mutation_lock
 
     def refuse(*_args: object, **_kwargs: object) -> int:
         raise OSError("reparse points are not allowed")
@@ -477,7 +477,7 @@ def _refuse_reparse_at_the_binder_seam(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_census_rejects_reparse_point_sidecar_seam(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import embedding_index, index_paths
+    from evermatter import embedding_index, index_paths
 
     index = embedding_index.EmbeddingIndex(tmp_path)
     with _committed(index._connect()) as conn:
@@ -497,7 +497,7 @@ def test_census_rejects_reparse_point_sidecar_seam(
 def test_census_reports_unsupported_sidecar_platform_without_claiming_corruption(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import embedding_index, index_paths
+    from evermatter import embedding_index, index_paths
 
     index = embedding_index.EmbeddingIndex(tmp_path)
     with _committed(index._connect()) as conn:
@@ -518,7 +518,7 @@ def test_census_reports_unsupported_sidecar_platform_without_claiming_corruption
 def test_sidecar_rows_maps_actual_safe_open_failure_to_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import index_paths
+    from evermatter import index_paths
 
     monkeypatch.setattr(
         audit_module, "_bind_sidecar", lambda *_args, **_kwargs: ("unreadable", None)
@@ -534,7 +534,7 @@ def test_sidecar_rows_maps_actual_safe_open_failure_to_unreadable(
 
 
 def test_sidecar_rows_keeps_sqlite_schema_failure_distinct(tmp_path: Path) -> None:
-    from exomem import index_paths
+    from evermatter import index_paths
 
     sidecar = index_paths.sidecar_path(tmp_path)
     sidecar.parent.mkdir(parents=True)
@@ -552,7 +552,7 @@ def test_sidecar_rows_keeps_sqlite_schema_failure_distinct(tmp_path: Path) -> No
 
 @pytest.mark.skipif(os.name != "nt", reason="requires native Windows retained handles")
 def test_windows_census_reads_healthy_regular_sidecar(tmp_path: Path) -> None:
-    from exomem import embedding_index
+    from evermatter import embedding_index
 
     index = embedding_index.EmbeddingIndex(tmp_path)
     with _committed(index._connect()) as conn:
@@ -569,7 +569,7 @@ def test_windows_census_reads_healthy_regular_sidecar(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(os.name != "nt", reason="requires native Windows retained handles")
 def test_windows_sidecar_signature_changes_after_in_place_sqlite_write(tmp_path: Path) -> None:
-    from exomem import embedding_index, index_paths
+    from evermatter import embedding_index, index_paths
 
     index = embedding_index.EmbeddingIndex(tmp_path)
     conn = index._connect()
@@ -603,7 +603,7 @@ def test_windows_sidecar_signature_changes_after_in_place_sqlite_write(tmp_path:
 def test_windows_census_rejects_reparse_before_sqlite_connect(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reparse_target: str
 ) -> None:
-    from exomem import embedding_index, index_paths
+    from evermatter import embedding_index, index_paths
 
     index = embedding_index.EmbeddingIndex(tmp_path)
     conn = index._connect()
@@ -652,7 +652,7 @@ def test_windows_census_rejects_reparse_before_sqlite_connect(
 def test_windows_sidecar_binding_allows_sqlite_reads_and_releases_replacement(
     tmp_path: Path,
 ) -> None:
-    from exomem import embedding_index, index_paths
+    from evermatter import embedding_index, index_paths
 
     index = embedding_index.EmbeddingIndex(tmp_path)
     conn = index._connect()
@@ -691,7 +691,7 @@ def test_windows_sidecar_binding_allows_sqlite_reads_and_releases_replacement(
 def test_corrupt_purge_suppresses_credit_after_final_identity_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import embedding_index
+    from evermatter import embedding_index
 
     index = embedding_index.EmbeddingIndex(tmp_path)
     with _committed(index._connect()) as conn:
@@ -726,7 +726,7 @@ def test_corrupt_purge_suppresses_credit_after_final_identity_mismatch(
 def test_windows_binder_closes_partial_open_handles_in_reverse_order(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import index_paths, mutation_lock
+    from evermatter import index_paths, mutation_lock
 
     sidecar = index_paths.sidecar_path(tmp_path)
     opened: list[int] = []
@@ -836,7 +836,7 @@ def _writable_sidecar_binding_available(sidecar: Path) -> bool:
 def test_corrupt_purge_binds_repair_to_sidecar_inode_across_path_swap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import embedding_index, index_paths
+    from evermatter import embedding_index, index_paths
 
     sidecar = index_paths.sidecar_path(tmp_path)
     index = embedding_index.EmbeddingIndex(tmp_path)
@@ -937,7 +937,7 @@ def test_a_host_without_procfs_refuses_the_writable_sidecar_binding(
     cannot vouch for. Removing procfs is the one way to state that on every
     POSIX host, including the Linux runners where the real branch is taken.
     """
-    from exomem import embedding_index, index_paths
+    from evermatter import embedding_index, index_paths
 
     index = embedding_index.EmbeddingIndex(tmp_path)
     with _committed(index._connect()) as conn:
@@ -966,7 +966,7 @@ def test_a_host_without_procfs_refuses_the_writable_sidecar_binding(
 def test_corrupt_purge_refuses_without_a_bound_sidecar_descriptor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import embedding_index
+    from evermatter import embedding_index
 
     index = embedding_index.EmbeddingIndex(tmp_path)
     with _committed(index._connect()) as conn:
@@ -990,7 +990,7 @@ def test_corrupt_purge_refuses_without_a_bound_sidecar_descriptor(
 def test_corrupt_purge_binds_claim_repair_to_sidecar_inode_across_path_swap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import claims
+    from evermatter import claims
 
     sidecar = claims.sidecar_path(tmp_path)
     index = claims.ClaimIndex(tmp_path)
@@ -1086,7 +1086,7 @@ def test_a_refused_binding_leaves_the_swap_unstaged_and_the_sidecar_whole(
     Without this, the refusal path is exercised only on macOS, which is
     precisely where it was last found broken.
     """
-    from exomem import embedding_index, index_paths
+    from evermatter import embedding_index, index_paths
 
     sidecar = index_paths.sidecar_path(tmp_path)
     index = embedding_index.EmbeddingIndex(tmp_path)
@@ -1142,8 +1142,8 @@ def test_a_refused_binding_leaves_the_swap_unstaged_and_the_sidecar_whole(
     ["lexical", "vector", "claims", "deferred_semantic", "clip", "graph"],
 )
 def test_corrupt_purge_model_seams_accept_bound_connection_paths(component: str) -> None:
-    from exomem import claims, deferred_index, embedding_index, epistemic_graph, lexstore
-    from exomem.clip_index import ClipIndex
+    from evermatter import claims, deferred_index, embedding_index, epistemic_graph, lexstore
+    from evermatter.clip_index import ClipIndex
 
     seams = {
         "lexical": lexstore.purge_exact_persisted_rows,
@@ -1160,7 +1160,7 @@ def test_corrupt_purge_model_seams_accept_bound_connection_paths(component: str)
 def test_census_purges_graph_edge_placeholders_and_corrupt_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import deferred_index, epistemic_graph
+    from evermatter import deferred_index, epistemic_graph
 
     _raw, rel = _raw_record(tmp_path)
     graph = epistemic_graph.EpistemicGraphIndex(tmp_path)
@@ -1204,7 +1204,7 @@ def test_census_purges_graph_edge_placeholders_and_corrupt_rows(
                 "VALUES (?, 0, 0, 1)",
                 (f"../../corrupt-{index}.md",),
             )
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     census = audit_module.semantic_recall_isolation_census(tmp_path)
     assert {item["component"] for item in census.safe_dicts()} == {"graph_edges"}
     assert len(census.safe_dicts()) == 3
@@ -1212,7 +1212,7 @@ def test_census_purges_graph_edge_placeholders_and_corrupt_rows(
     assert limited.truncation["deferred_semantic"] > 0
     assert limited.corrupt_dicts()
 
-    from exomem import deferred_index as _deferred_index
+    from evermatter import deferred_index as _deferred_index
 
     purged = audit_module.purge_corrupt_semantic_recall_isolation_rows(
         tmp_path, limited.corrupt_rows
@@ -1232,7 +1232,7 @@ def test_census_purges_graph_edge_placeholders_and_corrupt_rows(
 def test_corrupt_purge_uses_sidecar_model_cleanup_and_invalidates_warm_state(
     tmp_path: Path,
 ) -> None:
-    from exomem import claims, embeddings, epistemic_graph, lexstore
+    from evermatter import claims, embeddings, epistemic_graph, lexstore
 
     bad_markdown = "../../corrupt.md"
     bad_clip = "../../corrupt-image"
@@ -1324,7 +1324,7 @@ def test_reconcile_routes_safe_missing_rows_through_generic_cleanup(
     raw, rel = _raw_record(tmp_path)
     _seed_suppressed_sidecars(tmp_path, rel)
     raw.unlink()
-    monkeypatch.setattr("exomem.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr("evermatter.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
 
     findings = audit_module.audit(
         tmp_path, categories=["semantic_recall_isolation"]
@@ -1338,7 +1338,7 @@ def test_reconcile_routes_safe_missing_rows_through_generic_cleanup(
     report = reconcile_module.reconcile(tmp_path).as_dict()
 
     assert report["semantic_missing_purged"] == [rel]
-    from exomem import claims, deferred_index
+    from evermatter import claims, deferred_index
 
     with _sqlite(claims.sidecar_path(tmp_path)) as conn:
         assert conn.execute("SELECT file_path FROM claims").fetchall() == []
@@ -1355,13 +1355,13 @@ def test_a_record_restored_after_the_plan_is_reported_and_keeps_its_rows(
     the record between the plan and the purge; a purge from the plan's read would wipe the rows
     of a live record.
     """
-    from exomem import claims, maintenance_jobs
+    from evermatter import claims, maintenance_jobs
 
     raw, rel = _raw_record(tmp_path)
     _seed_suppressed_sidecars(tmp_path, rel)
     content = raw.read_bytes()
     raw.unlink()
-    monkeypatch.setattr("exomem.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr("evermatter.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
     preview = reconcile_module.reconcile(tmp_path, dry_run=True)
     assert preview.semantic_missing_drift == [rel]
     real_checkpoint = maintenance_jobs.checkpoint
@@ -1370,7 +1370,7 @@ def test_a_record_restored_after_the_plan_is_reported_and_keeps_its_rows(
     def restore_before_the_purge(phase, *args, **kwargs):
         if phase == "purging":
             raw.write_bytes(content)
-        if phase == "units":
+        if phase == "units" and not claims_after_the_purge:
             # The purge has ended. The units phase after it removes the rows of a raw record outside
             # the corpus, as it did before the per-phase holds, so the purge's effect is read here.
             with _sqlite(claims.sidecar_path(tmp_path)) as conn:
@@ -1393,7 +1393,7 @@ def test_a_record_restored_after_the_plan_is_reported_and_keeps_its_rows(
 def test_reconcile_resumes_census_past_admitted_prefix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     for index in range(256):
         page = tmp_path / "Knowledge Base" / "Notes" / f"admitted-{index:03d}.md"
@@ -1412,7 +1412,7 @@ def test_reconcile_resumes_census_past_admitted_prefix(
             "VALUES (?, 0, 0, 1)",
             (rel,),
         )
-    monkeypatch.setattr("exomem.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr("evermatter.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
 
     assert reconcile_module.reconcile(tmp_path).semantic_suppressed_drift == []
     # A separate CLI invocation imports fresh module state. The continuation
@@ -1422,7 +1422,7 @@ def test_reconcile_resumes_census_past_admitted_prefix(
 
 
 def test_isolation_dry_run_does_not_persist_census_cursor(tmp_path: Path) -> None:
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     for index in range(257):
         page = tmp_path / "Knowledge Base" / "Notes" / f"admitted-{index:03d}.md"
@@ -1444,7 +1444,7 @@ def test_isolation_dry_run_does_not_persist_census_cursor(tmp_path: Path) -> Non
 def test_isolation_dry_run_does_not_mutate_a_legacy_deferred_sidecar(
     tmp_path: Path,
 ) -> None:
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     path = deferred_index.store_path(tmp_path)
     path.parent.mkdir(parents=True)
@@ -1469,7 +1469,7 @@ def test_isolation_dry_run_does_not_mutate_a_legacy_deferred_sidecar(
 def test_clearing_absent_isolation_cursor_does_not_create_deferred_sidecar(
     tmp_path: Path,
 ) -> None:
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     assert deferred_index.set_semantic_isolation_cursors(tmp_path, {})
     assert not deferred_index.store_path(tmp_path).exists()
@@ -1478,12 +1478,12 @@ def test_clearing_absent_isolation_cursor_does_not_create_deferred_sidecar(
 def test_unreadable_isolation_sidecar_is_reported_in_audit_and_reconcile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     path = deferred_index.store_path(tmp_path)
     path.parent.mkdir(parents=True)
     path.write_bytes(b"not sqlite")
-    monkeypatch.setattr("exomem.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr("evermatter.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
 
     findings = audit_module.audit(
         tmp_path, categories=["semantic_recall_isolation"]

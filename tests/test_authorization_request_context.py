@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands
-from exomem.governance import authorization_session_lifecycle
-from exomem.governance.principal import RequestPrincipal
+from evermatter import commands
+from evermatter.governance import authorization_session_lifecycle
+from evermatter.governance.principal import RequestPrincipal
 
 NOW = 1_800_000_000
 BEARER = "as1." + "A" * 22 + "." + "B" * 43
@@ -77,7 +77,7 @@ def _context() -> authorization_session_lifecycle.AuthorizationSessionContext:
 def test_governance_variants_have_one_closed_credential_rule(
     arguments: dict[str, object], expected: str
 ) -> None:
-    from exomem.governance.authorization_request import credential_rule
+    from evermatter.governance.authorization_request import credential_rule
 
     assert credential_rule("govern_memory", arguments).value == expected
 
@@ -88,7 +88,7 @@ def _expected_rule(command_name: str) -> str:
 
 
 def test_every_non_governance_product_command_has_its_declared_credential_rule() -> None:
-    from exomem.governance.authorization_request import credential_rule
+    from evermatter.governance.authorization_request import credential_rule
 
     for command in commands.PRODUCT_COMMANDS:
         if command.name != "govern_memory":
@@ -96,7 +96,7 @@ def test_every_non_governance_product_command_has_its_declared_credential_rule()
 
 
 def test_every_legacy_leaf_is_classified_and_registry_validation_is_total() -> None:
-    from exomem.governance.authorization_request import (
+    from evermatter.governance.authorization_request import (
         AuthorizationRouteUnclassified,
         credential_rule,
         validate_credential_registry,
@@ -127,7 +127,7 @@ def test_every_legacy_leaf_is_classified_and_registry_validation_is_total() -> N
     ],
 )
 def test_unknown_governance_variant_has_no_fallback(arguments: dict[str, object]) -> None:
-    from exomem.governance.authorization_request import (
+    from evermatter.governance.authorization_request import (
         AuthorizationRouteUnclassified,
         credential_rule,
     )
@@ -139,7 +139,7 @@ def test_unknown_governance_variant_has_no_fallback(arguments: dict[str, object]
 def test_absent_optional_credential_binds_no_session_without_loading_custody(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import authorization_request
+    from evermatter.governance import authorization_request
 
     monkeypatch.setattr(
         authorization_request.authorization_custody,
@@ -165,7 +165,7 @@ def test_missing_required_or_present_forbidden_refuses_before_store(
     monkeypatch: pytest.MonkeyPatch,
     rule: str,
 ) -> None:
-    from exomem.governance import authorization_request
+    from evermatter.governance import authorization_request
 
     monkeypatch.setattr(
         authorization_request.authorization_custody,
@@ -190,7 +190,7 @@ def test_valid_bearer_becomes_internal_context_and_server_derived_legacy_echo(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import authorization_request
+    from evermatter.governance import authorization_request
 
     context = _context()
     custody = object()
@@ -247,7 +247,7 @@ def test_invalid_present_credential_has_one_content_free_refusal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import authorization_request
+    from evermatter.governance import authorization_request
 
     connection = _Connection()
     monkeypatch.setattr(

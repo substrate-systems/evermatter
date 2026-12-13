@@ -55,7 +55,7 @@ import pytest
 from test_graph_replay_currency import _assert_matches_a_fresh_rebuild
 from test_records_recall_graph import _manifest as _records_manifest
 
-from exomem import (
+from evermatter import (
     deferred_index,
     epistemic_graph,
     file_watcher,
@@ -66,11 +66,11 @@ from exomem import (
     index_sync,
     writer_lease,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.epistemic_graph import EpistemicGraphIndex
-from exomem.vault_store import name_mention_pass
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.epistemic_graph import EpistemicGraphIndex
+from evermatter.vault_store import name_mention_pass
 
 PAGE_A = "Knowledge Base/Notes/Insights/queue-a.md"
 PAGE_B = "Knowledge Base/Notes/Insights/queue-b.md"
@@ -441,8 +441,8 @@ def test_same_stat_observed_retitle_refreshes_warm_search_and_graph(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A preserved stat signature must not keep an old title in any projection."""
-    from exomem import lexstore, semantic_contract
-    from exomem.find_corpus import CACHE
+    from evermatter import lexstore, semantic_contract
+    from evermatter.find_corpus import CACHE
 
     page = vault / PAGE_B
     page.write_text(_page("Blue", "A plain claim."), encoding="utf-8")
@@ -1029,7 +1029,7 @@ def test_a_stale_receipt_does_not_bless_a_fresh_batch(vault: Path, monkeypatch) 
     assert index_sync.deferral_telemetry()["covered_deferral_accepted"] == 1
 
 
-#: Every call in `src/exomem/` that records a graph receipt UNDER A GENERATION,
+#: Every call in `src/evermatter/` that records a graph receipt UNDER A GENERATION,
 #: keyed by module and enclosing function, and what path set it claims for that
 #: generation. The predecessor probe reads these rows as proof that a skipped
 #: generation's repair is already queued (`seamless-managed-worker-handoff`
@@ -1096,7 +1096,7 @@ _GENERATION_RECORDING_CALLEES = frozenset(
 
 
 def _generation_recording_sites() -> dict[str, str]:
-    """Every generation-recording call in `src/exomem/`, keyed by site.
+    """Every generation-recording call in `src/evermatter/`, keyed by site.
 
     Read out of the source rather than from a hand list, and attributed to the
     enclosing function, so the declaration above is a claim about code that
@@ -1410,7 +1410,7 @@ def test_a_drain_records_the_topology_it_derived_under(
     assert deferred_index.list_graph_paths(vault) == []
     assert EpistemicGraphIndex(vault).available()
 
-    caplog.set_level(logging.INFO, logger="exomem.epistemic_graph")
+    caplog.set_level(logging.INFO, logger="evermatter.epistemic_graph")
     vault_module.batch_atomic_write(
         [
             vault_module.PlannedWrite(
@@ -2440,7 +2440,7 @@ def test_a_background_dispatch_that_meets_a_busy_boundary_stops_at_queued(
     boundary, and the dispatch's failure branch registered a whole-vault
     rebuild for a write whose own paths were the whole repair.
     """
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     _acknowledged_behind_withdrawn_reads(vault)
     whole_vault_passes.clear()
@@ -2839,7 +2839,7 @@ def test_a_busy_boundary_never_counts_against_a_page(
     unreadable until a whole-vault rebuild. Whatever raises out of the drain
     rotates, as it always did, however long it lasts.
     """
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     committed = _write_without_graph_repair(
         vault, monkeypatch, {PAGE_A: _page("A", "A is revised against [[queue-b]].")}
@@ -2923,7 +2923,7 @@ def test_a_busy_boundary_refuses_the_whole_batch_and_replays_no_receipt(
     behind. The refusal is about the boundary, not the pages, so every receipt
     stays exactly where it was and the next pass retries the whole batch.
     """
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", "0.3")
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "0.3")
     writer_lease.reset_managers_for_tests()
     committed = _write_without_graph_repair(
         vault,
@@ -2937,7 +2937,7 @@ def test_a_busy_boundary_refuses_the_whole_batch_and_replays_no_receipt(
     assert sorted(queued) == [PAGE_A, PAGE_B]
     drains = _counting(monkeypatch, EpistemicGraphIndex, "drain_paths")
     rotations = _counting(monkeypatch, deferred_index, "rotate_graph_receipts")
-    caplog.set_level(logging.INFO, logger="exomem.index_sync")
+    caplog.set_level(logging.INFO, logger="evermatter.index_sync")
 
     with _writer_holding_the_boundary(vault):
         assert index_sync.drain_graph_work(vault) == 0
@@ -3097,7 +3097,7 @@ def test_an_unreadable_page_is_quarantined_rather_than_rotated_forever(
     the hot retries: the page still exists, so the rows of its last readable
     version stay.
     """
-    from exomem import doctor
+    from evermatter import doctor
 
     rows_before = _node_rows(vault, PAGE_A)
     assert rows_before
@@ -3428,7 +3428,7 @@ def test_a_full_rebuild_that_derives_a_quarantined_page_clears_its_record(
     The record outliving it left the doctor warning about a page that the
     published graph had just derived.
     """
-    from exomem import doctor
+    from evermatter import doctor
 
     with monkeypatch.context() as locked:
         _quarantine_unreadable_page_a(vault, monkeypatch, locked)
@@ -3449,7 +3449,7 @@ def test_observer_loss_at_governed_publication_queues_the_write(vault, monkeypat
 
     from test_graph_post_handoff_writes import _governed_write
 
-    from exomem import epistemic_graph, file_watcher
+    from evermatter import epistemic_graph, file_watcher
 
     graph = epistemic_graph.EpistemicGraphIndex(vault)
     watcher = file_watcher.FileWatcher(vault)
@@ -3624,7 +3624,7 @@ def test_fatal_graph_rows_hold_recovery_until_the_sidecar_changes(vault, monkeyp
     watcher._suspend_reads_for_acknowledgement(graph)
     graph.withdraw_availability()
     with monkeypatch.context() as disabled:
-        disabled.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+        disabled.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
         assert epistemic_graph.upsert_after_write(vault, [vault / PAGE_A]).code == "graph_index_disabled"
     observed = freshness.mark_external_pending(vault, paths=[PAGE_A])
     watcher._recover_external_pending(observed)

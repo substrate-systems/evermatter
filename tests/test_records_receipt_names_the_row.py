@@ -23,11 +23,11 @@ from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401
 
-from exomem import command_surface, writer_lease
-from exomem import server as server_module
-from exomem.collection_store.preview import preview_store
-from exomem.governance import egress
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import command_surface, writer_lease
+from evermatter import server as server_module
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance import egress
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 async def _tool(client: Client, name: str, arguments: dict) -> dict:
@@ -42,7 +42,7 @@ def served(service, monkeypatch):  # noqa: F811
     shutil.copytree(FIXTURE_VAULT / "Knowledge Base/_Schema", service.root / "Knowledge Base/_Schema",
                     dirs_exist_ok=True)
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     yield
     writer_lease.reset_managers_for_tests()
 
@@ -93,7 +93,7 @@ def test_a_replay_names_the_row_only_at_its_committed_version(served) -> None:
 
 def test_a_queued_add_record_names_its_row_when_the_applied_save_is_read_back(served, service, monkeypatch) -> None:
     """A save queued behind a busy store replays through the same release step, so its stored outcome names the row."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     async def run() -> dict:
         async with Client(server_module.build_server(require_auth=False)) as client:
@@ -126,7 +126,7 @@ def test_a_queued_edit_record_leads_with_its_row_and_collection_when_the_applied
     served, service, monkeypatch,
 ) -> None:
     """Defect: an applied queued save led with a generic sentence, not its row."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     async def run() -> dict:
         async with Client(server_module.build_server(require_auth=False)) as client:
@@ -166,7 +166,7 @@ def test_a_queued_save_whose_link_did_not_resolve_says_so_first_when_it_is_read_
     """Defect: a queued save read back as plainly saved when its commit warned that a link field named no page. The
     value is stored as text, not as a link, and the warning sat below the outcome, so the agent told the user the row
     read as sent."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     async def run() -> dict:
         async with Client(server_module.build_server(require_auth=False)) as client:
@@ -225,6 +225,6 @@ def _manifest(*, natural_key: list[str], title_field: str | None = None, fields:
     (_manifest(natural_key=["name"]), {"name": "a  long\nname " + "x" * 200}, "a long name " + "x" * 67 + "…"),
 ])
 def test_row_label_comes_from_what_the_collection_declares(manifest, values, label) -> None:
-    from exomem.collection_store import receipt_names
+    from evermatter.collection_store import receipt_names
 
     assert receipt_names.row_label(manifest, values) == label

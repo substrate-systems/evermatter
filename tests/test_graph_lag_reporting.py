@@ -20,10 +20,10 @@ from typing import Any
 
 import pytest
 
-from exomem import deferred_index, doctor, epistemic_graph, freshness, graph_sync
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.epistemic_graph import EpistemicGraphIndex
+from evermatter import deferred_index, doctor, epistemic_graph, freshness, graph_sync
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.epistemic_graph import EpistemicGraphIndex
 
 PAGE_A = "Knowledge Base/Notes/Insights/lag-a.md"
 PAGE_B = "Knowledge Base/Notes/Insights/lag-b.md"

@@ -12,7 +12,7 @@ import pytest
 import yaml
 from _identity_pdf import make_pdf, nested_forms_pdf, raw_info_pdf, text_bomb_pdf, xmp_with_doi
 
-from exomem import (
+from evermatter import (
     client_artifacts,
     commands,
     document_forms,
@@ -21,7 +21,7 @@ from exomem import (
     source_capture,
     source_corrections,
 )
-from exomem import schema as schema_module
+from evermatter import schema as schema_module
 
 CLAIM = "https://doi.org/10.5555/bbb"
 PRINTED_PAGE = "A study of harbour lanterns. Published at https://doi.org/10.5555/aaa by the invented Lantern Press."
@@ -68,7 +68,7 @@ def test_only_a_caller_who_can_write_the_receipt_is_offered_a_correction(vault, 
     from conftest import initialize_vault_state_offline
     from granted_writer import grant_writer
 
-    from exomem.governance import principal
+    from evermatter.governance import principal
 
     assert source_corrections.can_record(vault, saved["ref"])
     initialize_vault_state_offline(vault, source="restricted correction")
@@ -88,7 +88,7 @@ def test_a_caller_who_cannot_record_the_receipt_is_not_offered_the_correction_ca
     from conftest import initialize_vault_state_offline
     from granted_writer import grant_writer
 
-    from exomem.governance import principal
+    from evermatter.governance import principal
 
     initialize_vault_state_offline(vault, source="restricted correction")
     writer = grant_writer(vault, tmp_path, monkeypatch, writable_paths=["Sources/Inbox/writer/**"],
@@ -138,7 +138,7 @@ def test_a_source_in_shared_original_storage_is_corrected_without_re_upload(vaul
     # A new archive keeps originals in the content-addressed pool, where no file holds the logical path.
     from conftest import initialize_vault_state_offline
 
-    from exomem import artifact_lifecycle, original_pool
+    from evermatter import artifact_lifecycle, original_pool
 
     initialize_vault_state_offline(vault, source="shared storage correction")
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
@@ -267,7 +267,7 @@ def test_a_correction_that_names_only_the_url_keeps_every_other_field_of_the_sou
 @pytest.mark.parametrize("name", ["id", "title"])
 def test_a_correction_names_the_source_by_any_name_read_page_takes(vault, source_schema, saved, name) -> None:
     # Agents passed the short id or the title that search and read_page showed, and were refused.
-    from exomem import page_names
+    from evermatter import page_names
 
     identity = page_names.read_identity(vault, saved["page"])
     successor = _save_pdf(
@@ -280,8 +280,8 @@ def test_a_correction_names_the_source_by_any_name_read_page_takes(vault, source
 
 def _edit_in_place(vault: Path, page: str, door: str) -> str:
     """The refusal an in-place edit of a Source gets, through the frontmatter door or the body door."""
-    from exomem import edit as edit_module
-    from exomem import set_frontmatter_field
+    from evermatter import edit as edit_module
+    from evermatter import set_frontmatter_field
 
     if door == "frontmatter":
         with pytest.raises(set_frontmatter_field.SetFrontmatterError) as caught:
@@ -307,7 +307,7 @@ def test_a_writer_who_cannot_record_a_correction_is_not_sent_to_one(vault, sourc
     from conftest import initialize_vault_state_offline
     from granted_writer import grant_writer
 
-    from exomem.governance import principal
+    from evermatter.governance import principal
 
     initialize_vault_state_offline(vault, source="restricted correction route")
     writer = grant_writer(vault, tmp_path, monkeypatch, writable_paths=["Sources/Inbox/writer/**"],
@@ -368,7 +368,7 @@ def test_a_metadata_only_correction_scans_the_canonical_sources_once(vault, sour
 def test_a_corrected_source_is_queued_for_processing_when_it_is_saved(vault, source_schema, saved) -> None:
     # Live, two corrected Sources were never processed: their pages kept no text, and reading the old ref
     # redirected to them. Processing must not wait on a file-watcher event that can be missed.
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     successor = _save_pdf(vault, source_schema, upload=False, url="https://doi.org/10.5555/aaa",
                           correction=_correction(vault, saved))["files"][0]
@@ -435,7 +435,7 @@ def test_a_correction_carries_the_predecessors_ingested_into(vault, source_schem
 
 
 def mutation_hash(page: Path) -> str:
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     return vault_module.content_hash(page.read_text(encoding="utf-8"))
 
@@ -449,7 +449,7 @@ def test_a_plain_second_capture_of_the_same_pdf_is_still_already_stored(vault, s
 
 
 def test_a_text_source_cannot_be_corrected_without_content(vault, source_schema, owner_scope) -> None:
-    from exomem import add
+    from evermatter import add
 
     old = add.add(vault, source_schema, source_type="session", title="Notes", content="Original body")
     correction = {"supersedes": old.path, "expected_hash": mutation_hash(vault / old.path), "reason": "Fix the kind."}
@@ -480,7 +480,7 @@ def test_a_text_correction_that_names_only_its_title_and_text_keeps_every_other_
 
 
 def test_a_text_correction_of_an_owner_only_source_stays_owner_only(vault, source_schema, owner_scope) -> None:
-    from exomem.governance import raw_protection as raw_guard
+    from evermatter.governance import raw_protection as raw_guard
 
     old = commands.op_capture_source(
         vault, source_schema, title="Ledger", source_kind="session", content="Private ledger lines.", raw_protection=True,
@@ -598,7 +598,7 @@ def test_a_new_document_form_key_registers_in_the_capture_and_a_malformed_one_is
 
 def _extracted(vault: Path, page: str, text: str) -> str:
     """The Source page as media completion renders it, using the function the extraction worker commits."""
-    from exomem import preserve
+    from evermatter import preserve
 
     path = vault / page
     before, guard = preserve.read_guarded_text(vault, path)
@@ -644,7 +644,7 @@ def test_ocr_text_does_not_touch_a_check_that_already_read_the_document(vault, s
 
 
 def _findings(vault: Path) -> list:
-    from exomem import audit
+    from evermatter import audit
 
     return audit.audit(vault, categories=["source_identity_conflict"]).findings
 
@@ -683,7 +683,7 @@ def test_a_withheld_successor_adds_no_corrected_by_to_the_predecessor_hit(vault,
 
 
 def test_a_corrected_source_never_counts_as_unprocessed_while_a_live_note_cites_the_predecessor(vault, source_schema, saved) -> None:
-    from exomem import audit, note
+    from evermatter import audit, note
 
     note.note(vault, content="## Claim\n\nLanterns exist.\n", note_type="insight", title="Lantern claim", status="active",
               sources=[saved["page"].removesuffix(".md")], relation_disposition="reviewed_none", relation_review_reason="A standalone claim for the test.")

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import sidecar_repair
+from evermatter import sidecar_repair
 
 FRONTMATTER = """---
 type: source

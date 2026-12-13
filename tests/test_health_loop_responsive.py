@@ -18,9 +18,9 @@ import httpx
 import pytest
 from fastmcp import FastMCP
 
-from exomem import deploy_provenance, server_assets, state_migration
-from exomem import runtime_readiness as runtime_readiness_module
-from exomem import vault as vault_module
+from evermatter import deploy_provenance, server_assets, state_migration
+from evermatter import runtime_readiness as runtime_readiness_module
+from evermatter import vault as vault_module
 
 # The kubelet gives a probe 2 s; a healthy answer is milliseconds. 0.5 s leaves
 # room for a loaded CI runner while still failing on any blocked loop.

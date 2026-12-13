@@ -12,12 +12,12 @@ import pytest
 import yaml
 from test_episode_memory_command import _record
 
-from exomem import commands
-from exomem import edit as edit_module
-from exomem import note as note_module
-from exomem import replace as replace_module
-from exomem import vault as vault_module
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import commands
+from evermatter import edit as edit_module
+from evermatter import note as note_module
+from evermatter import replace as replace_module
+from evermatter import vault as vault_module
+from evermatter.governance.principal import owner_principal, request_scope
 
 TODAY = dt.date(2026, 5, 25)
 

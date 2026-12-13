@@ -54,6 +54,7 @@
 #     profile_semantic_floor: 0.5                  # a profile page's best chunk score that selects it, 0..1
 #     profile_lexical_floor: 8.5                   # a profile page's keyword score that selects it, 0..100
 #     profile_domains_max: 2                       # domains whose profile one turn selects, 1..8
+#     profile_subject_domains_max: 2               # a bound project's domains whose profile is also served, 0..8 (0 = off)
 #     positions_max_chars: 4000                    # recorded positions per turn, 0..8000
 #     records_max_collections: 2                   # Records collections a turn reads rows for, 0..6 (0 = off)
 #   referential:
@@ -149,6 +150,8 @@ resolution:
 # A turn selects a domain's profile page when its best chunk scores at least `profile_semantic_floor`
 # against the turn (0..1) or its keyword score reaches `profile_lexical_floor` (0..100). At most
 # `profile_domains_max` domains (1..8) are selected, and each is followed by its parent domains.
+# The domains of the project that a request works on (its bound repository, or the project that its workspace
+# names) are served in addition, up to `profile_subject_domains_max` (0..8; 0 turns them off).
 # `positions_max_chars` caps the person's recorded positions that a turn's leads reach
 # (0..8000). A position is served whole when it fits, so the default leaves room for one
 # long position and a short one; the rest are listed as references within the same
@@ -172,6 +175,7 @@ budgets:
   profile_semantic_floor: 0.5
   profile_lexical_floor: 8.5
   profile_domains_max: 2
+  profile_subject_domains_max: 2
   positions_max_chars: 3000
   records_max_chars: 2000
   records_max_collections: 3

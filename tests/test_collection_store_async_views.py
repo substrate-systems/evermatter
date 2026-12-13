@@ -8,12 +8,12 @@ from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
-from exomem import get_page, held_fs, vault
-from exomem.collection_store import capability, connection
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import request_scope
-from exomem.record_memory import record_memory
+from evermatter import get_page, held_fs, vault
+from evermatter.collection_store import capability, connection
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import request_scope
+from evermatter.record_memory import record_memory
 
 
 def test_sqlite_save_precedes_item_and_manifest_publication(store):
@@ -135,7 +135,7 @@ def test_edited_unpromoted_input_keeps_old_policy_despite_a_forged_current_stamp
 @pytest.mark.parametrize("failure", ["commit", "install"])
 def test_installation_readiness_is_committed_before_install_and_rolls_back_with_stage(store, monkeypatch, failure):
     """Publication must not use uncommitted readiness or retain readiness from a refused projector commit."""
-    from exomem.collection_store import views
+    from evermatter.collection_store import views
 
     store.create_collection(manifest_path(), manifest_text(), why="create", scaffold=False)
     receipt = store.append_record(CID, item={"title": "Committed"}, item_key=KEY, why="capture")
@@ -180,7 +180,7 @@ def test_installation_readiness_is_committed_before_install_and_rolls_back_with_
 @pytest.mark.parametrize("source", ["aside", "ambiguous_target"])
 def test_recovery_keeps_aside_authority_separate_from_a_ready_public_render(store, monkeypatch, source):
     """A public installation cannot release a private aside or an input with ambiguous physical ancestry."""
-    from exomem.collection_store import views
+    from evermatter.collection_store import views
 
     text = manifest_text().replace("    count:", "    tags: {type: array, items: {type: string}}\n    count:")
     store.create_collection(manifest_path(), text, why="create", scaffold=False)

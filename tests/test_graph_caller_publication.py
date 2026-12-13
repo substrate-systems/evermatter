@@ -9,9 +9,9 @@ from test_relation_fragment_targets import SOURCE, TARGET, _built, _write
 from test_unit_correction_context import _publish
 from test_working_set_currency_security import _govern
 
-from exomem import deferred_index, file_watcher, semantic_index, unit_corrections, vault
-from exomem.governance import policy
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter import deferred_index, file_watcher, semantic_index, unit_corrections, vault
+from evermatter.governance import policy
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 
 @pytest.fixture
@@ -75,7 +75,7 @@ def test_deleted_withheld_source_keeps_corrections_without_its_text_or_edges(
     from test_activate_context_request_path import _seed_live_recall
     from test_coverage_flags_caller_view import _hold_verdicts
 
-    from exomem import graph_sync, index_sync, lexstore
+    from evermatter import graph_sync, index_sync, lexstore
 
     state = published_graph
     hidden = "Knowledge Base/Notes/Patterns/frag-target.md"
@@ -110,7 +110,7 @@ def test_a_withheld_verdict_for_changed_source_bytes_cannot_hide_graph_deletion(
     from test_activate_context_request_path import _seed_live_recall
     from test_coverage_flags_caller_view import _hold_verdicts, _withhold_from_external
 
-    from exomem import freshness, graph_read_publication, graph_sync, index_sync, lexstore
+    from evermatter import freshness, graph_read_publication, graph_sync, index_sync, lexstore
 
     state = published_graph
     _withhold_from_external(state.root, 'tags: ["private-proof"]')
@@ -146,7 +146,7 @@ def test_a_withheld_verdict_for_changed_source_bytes_cannot_hide_graph_deletion(
 def test_idle_release_retains_context_until_an_explicit_resolver_reset(
     published_graph: SimpleNamespace, reset_all: bool,
 ) -> None:
-    from exomem import find
+    from evermatter import find
 
     state = published_graph
     before = _discover(state)
@@ -288,7 +288,7 @@ def test_foreign_integrity_purge_discards_retained_corrections(
     import subprocess
     import sys
 
-    from exomem import graph_read_publication
+    from evermatter import graph_read_publication
 
     state = published_graph
     if not retained:
@@ -306,7 +306,7 @@ def test_foreign_integrity_purge_discards_retained_corrections(
             [sys.executable, "-c", """
 import sys
 from pathlib import Path
-from exomem import epistemic_graph, freshness, graph_publication, mutation_lock, vault
+from evermatter import epistemic_graph, freshness, graph_publication, mutation_lock, vault
 root = Path(sys.argv[1])
 coordinator = mutation_lock.VaultMutationCoordinator(Path(sys.argv[2]), root)
 index = epistemic_graph.EpistemicGraphIndex(root, mutation_coordinator=coordinator)
@@ -343,7 +343,7 @@ def test_one_readers_sql_deadline_does_not_cancel_an_independent_reader(
     import time
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     state = published_graph
     _hidden_write(state)
@@ -396,7 +396,7 @@ def test_simultaneous_reader_admission_keeps_both_correction_contexts_available(
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import contextmanager
 
-    from exomem import epistemic_graph, mutation_lock
+    from evermatter import epistemic_graph, mutation_lock
 
     state = published_graph
     _hidden_write(state)
@@ -448,7 +448,7 @@ def test_expiring_behind_another_readers_proof_reports_the_spent_budget(
     import time
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import graph_read_publication
+    from evermatter import graph_read_publication
 
     state = published_graph
     _hidden_write(state)

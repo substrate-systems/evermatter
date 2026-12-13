@@ -7,10 +7,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import semantic_labels
-from exomem import semantic_language_registry as language_registry
-from exomem import vault as vault_module
-from exomem.semantic_units import parse_semantic_units
+from evermatter import semantic_labels
+from evermatter import semantic_language_registry as language_registry
+from evermatter import vault as vault_module
+from evermatter.semantic_units import parse_semantic_units
 
 
 def _proposal(*, categories=None, kinds=None, verdicts=None):
@@ -648,7 +648,7 @@ def test_a_deprecated_dimension_still_reads_without_appearing_in_new_filters() -
 
 def test_a_status_written_as_a_list_is_a_finding_not_a_crash(tmp_path: Path) -> None:
     """Catches a status check that hashes the written value: a list must report, not raise."""
-    from exomem.vocabulary import registry as vocabulary_registry
+    from evermatter.vocabulary import registry as vocabulary_registry
 
     overlay = language_registry.registry_path(tmp_path)
     overlay.parent.mkdir(parents=True)
@@ -835,7 +835,7 @@ def _regulation(**fields):
 
 def test_every_shipped_dimension_member_names_an_existing_family_kind_or_key() -> None:
     """Catches a renamed relation family or kind that silently empties a shipped dimension."""
-    from exomem import relation_registry, semantic_blocks
+    from evermatter import relation_registry, semantic_blocks
 
     exists = {
         "families": relation_registry.core_registry().core_families,
@@ -901,7 +901,7 @@ def test_a_member_that_names_nothing_that_exists_is_refused(members, named: str)
 def test_an_unknown_family_member_is_answered_with_the_families_that_exist() -> None:
     """Catches a remedy that offers two examples, so an agent guesses a third name that is not
     a family either."""
-    from exomem import relation_registry
+    from evermatter import relation_registry
 
     registry = language_registry.load_registry(
         proposal=_regulation(members={"families": ["overruling"]})
@@ -1000,7 +1000,7 @@ def test_a_saved_vault_dimension_keeps_its_members_and_display(tmp_path: Path) -
 def test_saved_kind_and_label_sections_load_through_the_registry_contract(tmp_path: Path) -> None:
     """Catches a reader that rejects a section a later release saves: a vault with a promoted
     kind, a German label on a shipped kind and a new verdict must load without an error."""
-    from exomem.vocabulary import registry as vocabulary_registry
+    from evermatter.vocabulary import registry as vocabulary_registry
 
     overlay = language_registry.registry_path(tmp_path)
     overlay.parent.mkdir(parents=True)

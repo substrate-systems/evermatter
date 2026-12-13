@@ -185,6 +185,10 @@
   - Built: `request_budget.commit_may_start` and `note_commit_started`, `write_intake.queues_busy_refusal`, `writer_lease.rerun_safe`, the check in `writer_lease.mutation_guard`, and `mutation_lock.preparation_spent_busy` and `waits_out`.
   - Verify: `tests/test_write_intake.py` covers the queued save that lands once, the write the intake cannot queue and the file capture that still land, and the second guard that runs.
   - Open: after installation, count mutation journal rows with outcome `queued` and code `request_budget`, and compare write durations past 55 s on the installed request ledger (task 3.16's method).
+- [ ] 3.35 Keep the collection view decisions of a read beside the store thread for every later reader of the same writer tenure, served only at the store state they were decided at (design decision 16).
+  - Built: `governance.KeptProjections` and `KeptView`, held by `connection.WriterConnection` and read by `SnapshotHandle`; `ReleaseCache.finish` and `clear` drop the shared entries by the rule that drops its own, and `ReleaseCache.committing` marks a commit that will drop one as in flight. The `working_set.skills` span records `views_decided` and `views_kept`.
+  - Verify: `tests/test_vault_store_kept_admission.py` covers a second reader at the same commit that decides no view, and a new reader after a store-thread commit, another process's recorded commit, another connection's DDL, a policy edit and a discarded hold that decides the moved views again and admits what a fresh decision admits. It also covers a read between a COMMIT and its drop, and two reads through `StoreServer.read_beside` where the second decides no view.
+- [ ] 3.36 After installation, read on the installed request ledger, for `activate_context` calls with no write since the previous call, the share of views that the `working_set.skills` span served kept (`views_kept` against `views_decided`), and compare that span's time before and after the shared view decisions (task 3.16's method, design decision 16). Releases before this change record no view counts, so only the span time has a before arm.
 
 ## 4. Verify installed behavior and deliver
 

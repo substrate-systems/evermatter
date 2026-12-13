@@ -194,7 +194,7 @@ def test_a_point_reads_memory_before_it_snapshots_tracemalloc(
 
 
 def test_stage_env_bounds_glibc_arenas_like_the_image(tmp_path: Path) -> None:
-    base = {"PATH": "/bin", "MALLOC_ARENA_MAX": "8", "EXOMEM_MODE": "performance"}
+    base = {"PATH": "/bin", "MALLOC_ARENA_MAX": "8", "EVERMATTER_MODE": "performance"}
 
     bounded = profile.cell_environment(tmp_path, encoder="stub", base=base, malloc_arena_max=2)
     unset = profile.cell_environment(tmp_path, encoder="stub", base=base, malloc_arena_max=0)
@@ -202,26 +202,26 @@ def test_stage_env_bounds_glibc_arenas_like_the_image(tmp_path: Path) -> None:
     assert bounded["MALLOC_ARENA_MAX"] == "2"
     # 0 is glibc's own default: nothing set, not even what the caller had.
     assert "MALLOC_ARENA_MAX" not in unset
-    assert "EXOMEM_MODE" not in bounded
+    assert "EVERMATTER_MODE" not in bounded
 
 
 def test_stage_env_uses_the_image_policy_without_inheriting_its_credentials(tmp_path: Path) -> None:
-    from exomem.cloud_cell import RESOURCE_POLICY_ENV, resource_policy
+    from evermatter.cloud_cell import RESOURCE_POLICY_ENV, resource_policy
 
     inherited_token = "unrelated-service-token"
     base = {
         RESOURCE_POLICY_ENV: "service-v1",
-        "EXOMEM_CLOUD_CELL_TOKEN": inherited_token,
-        "EXOMEM_VAULT_PATH": str(tmp_path / "unrelated-vault"),
-        "EXOMEM_PRELOAD_MODELS": "1",
+        "EVERMATTER_CLOUD_CELL_TOKEN": inherited_token,
+        "EVERMATTER_VAULT_PATH": str(tmp_path / "unrelated-vault"),
+        "EVERMATTER_PRELOAD_MODELS": "1",
     }
 
     env = profile.cell_environment(tmp_path / "measurement", encoder="stub", base=base)
 
     assert resource_policy(env) == "service-v1"
-    assert env["EXOMEM_CLOUD_CELL_TOKEN"] != inherited_token
-    assert env["EXOMEM_VAULT_PATH"] == str(tmp_path / "measurement" / "vault")
-    assert "EXOMEM_PRELOAD_MODELS" not in env
+    assert env["EVERMATTER_CLOUD_CELL_TOKEN"] != inherited_token
+    assert env["EVERMATTER_VAULT_PATH"] == str(tmp_path / "measurement" / "vault")
+    assert "EVERMATTER_PRELOAD_MODELS" not in env
 
 
 def _stage_args(tmp_path: Path) -> argparse.Namespace:
@@ -292,7 +292,7 @@ def test_a_passing_stage_prints_nothing(
     [
         ("/venv/lib/python3.13/site-packages/numpy/linalg.py", "numpy/linalg.py:7"),
         ("/usr/lib/python3.13/json/decoder.py", "json/decoder.py:7"),
-        ("/checkout/src/exomem/find.py", "exomem/find.py:7"),
+        ("/checkout/src/evermatter/find.py", "evermatter/find.py:7"),
         ("/checkout/scripts/cell_memory_profile.py", "cell_memory_profile.py:7"),
         ("<frozen importlib._bootstrap>", "<frozen importlib._bootstrap>:7"),
         (r"venv\Lib\site-packages\numpy\linalg.py", "numpy/linalg.py:7"),
@@ -318,7 +318,7 @@ def test_cache_counters_drop_the_per_vault_breakdown() -> None:
 
 def test_a_vault_string_in_a_key_or_a_value_is_a_leak() -> None:
     report = {
-        "cell": {"points": [{"top": [{"site": "exomem/find.py:10"}]}]},
+        "cell": {"points": [{"top": [{"site": "evermatter/find.py:10"}]}]},
         "by_path": {"/scratch/vault/Knowledge Base": 1},
         "facts": ["Note 3 about topic note-00003-topic-1"],
     }
@@ -345,7 +345,7 @@ def test_the_scan_covers_note_stems_titles_roots_and_probe_text(tmp_path: Path) 
 
 
 def _run_harness(tmp_path: Path, *args: str) -> tuple[subprocess.CompletedProcess, dict]:
-    from exomem.cloud_cell import RESOURCE_POLICY_ENV
+    from evermatter.cloud_cell import RESOURCE_POLICY_ENV
 
     out = tmp_path / "report.json"
     scratch_parent = tmp_path / "scratch"
@@ -422,7 +422,7 @@ def test_real_model_run_attributes_native_memory_to_the_model(tmp_path: Path) ->
     pytest.importorskip("tokenizers")
     pytest.importorskip("huggingface_hub")
 
-    from exomem import embedding_backend
+    from evermatter import embedding_backend
 
     # The child intentionally runs offline like the image. Prepare its pinned
     # files here, before it starts, including on a cold CI model cache.
@@ -442,7 +442,7 @@ def test_real_model_run_attributes_native_memory_to_the_model(tmp_path: Path) ->
 def test_real_model_harness_prepares_its_cache_before_starting_offline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import embedding_backend
+    from evermatter import embedding_backend
 
     cached = tmp_path / "model-ready"
 

@@ -37,7 +37,7 @@ from test_governance_egress import (
 from test_private_vocabulary_instances import private_instances as private_instances  # noqa: F401
 from test_working_set_carry import _write, seed_ordinary_notes
 
-from exomem import (
+from evermatter import (
     commands,
     lexstore,
     lifecycle_statuses,
@@ -45,15 +45,15 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem.governance import egress, lifecycle
-from exomem.governance.principal import (
+from evermatter.governance import egress, lifecycle
+from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
     RequestPrincipal,
     owner_principal,
     request_scope,
 )
-from exomem.published_admission import Admission, AdmittedPredicate, deciding
+from evermatter.published_admission import Admission, AdmittedPredicate, deciding
 
 SHARED = "Knowledge Base/Notes/Shared/quorvel-tansid-survey.md"
 TURN = "What did the quorvel tansid survey conclude?"
@@ -256,7 +256,7 @@ def _write_boundary(config: Path, *, denied: list[str], open_client: bool = Fals
 @pytest.fixture
 def boundary(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, warm_managed_cell):
     """Forty open insight pages, one private page, and a client denied the private project."""
-    from exomem.activation_manifest import ensure_manifest
+    from evermatter.activation_manifest import ensure_manifest
 
     scopes = vault / "Knowledge Base/_Governance/scopes"
     scopes.mkdir(parents=True, exist_ok=True)
@@ -271,7 +271,7 @@ def boundary(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, warm_
         ensure_manifest(vault)
     config = tmp_path / "host-boundary.json"
     _write_boundary(config, denied=[DENIED_SCOPE])
-    monkeypatch.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
     _reset_caches()
     warm_managed_cell(vault)
     return config
@@ -308,7 +308,7 @@ def floors(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def _insights(vault: Path, who: RequestPrincipal) -> set[str]:
     """The pages a structured `types` filter returns to this caller."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     # Not `clear_cache`: it hands the published verdicts back with the rest of the idle RAM.
     find_module.unload_ram_caches()
@@ -421,9 +421,9 @@ def test_registry_reassignment_retires_verdicts_without_a_page_or_host_config_ed
 
     from test_connector_boundary import PUBLIC, SCOPE
 
-    from exomem.governance import connector_boundary, policy
-    from exomem.published_admission import admission_of
-    from exomem.vocabulary import instances
+    from evermatter.governance import connector_boundary, policy
+    from evermatter.published_admission import admission_of
+    from evermatter.vocabulary import instances
 
     who = private_instances("limited")
     config, _authenticate = configured_boundary
@@ -501,7 +501,7 @@ def _carried_pages(root: Path, who: RequestPrincipal | None = None) -> tuple[str
 def test_a_page_withheld_while_the_collection_store_was_down_returns_when_it_is_back(
     service, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     root = service.root
     write_scope(root, paths="Unrelated/**")
@@ -543,7 +543,7 @@ def store_requests(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     """
     import threading
 
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     requests: list[dict] = []
     real_call, real_beside = runtime.StoreServer.call, runtime.StoreServer.read_beside
@@ -625,8 +625,8 @@ def test_a_caller_that_expects_other_bytes_than_the_page_has_is_refused_as_on_it
 def test_a_page_the_store_refuses_stays_withheld_while_the_others_are_answered(
     service, store_requests: list[dict], monkeypatch: pytest.MonkeyPatch, refusal: str  # noqa: F811
 ) -> None:
-    from exomem.cli_ops import OpError
-    from exomem.structured_collections import CollectionError
+    from evermatter.cli_ops import OpError
+    from evermatter.structured_collections import CollectionError
 
     root = service.root
     pages = _enrol_store_collections(root, 2)
@@ -684,8 +684,8 @@ def test_a_batched_answer_is_never_given_to_another_caller(service) -> None:  # 
 def test_a_page_the_store_refuses_stays_withheld_from_the_owner_while_the_others_are_answered(
     service, store_requests: list[dict], monkeypatch: pytest.MonkeyPatch, refusal: str  # noqa: F811
 ) -> None:
-    from exomem.cli_ops import OpError
-    from exomem.structured_collections import CollectionError
+    from evermatter.cli_ops import OpError
+    from evermatter.structured_collections import CollectionError
 
     root = service.root
     pages = _enrol_store_collections(root, 2)

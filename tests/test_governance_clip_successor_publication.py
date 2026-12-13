@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 from governance_projection_support import verified_namespace
 
-from exomem import embeddings, find_corpus
-from exomem.governance import (
+from evermatter import embeddings, find_corpus
+from evermatter.governance import (
     catalog_publication,
     projected_graph,
     projected_retrieval,
@@ -19,8 +19,8 @@ from exomem.governance import (
     projections,
     schema_v4,
 )
-from exomem.governance.decisions import Decision
-from exomem.governance.policy import Policy, Scope
+from evermatter.governance.decisions import Decision
+from evermatter.governance.policy import Policy, Scope
 
 
 def _key(generation: int) -> projections.ProjectionNamespaceKey:
@@ -317,7 +317,7 @@ def test_policy_refresh_derives_all_canonical_fields_and_reuses_staged_proofs(
         calls.extend(texts)
         return [(0.0, 1.0) for _text in texts]
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "embed_texts", embed)
     prepared = catalog_publication.prepare_policy_projection(
         tmp_path, active_snapshot=snapshot, target_policy=snapshot.policy, ready_at=19
@@ -366,7 +366,7 @@ def test_policy_refresh_derives_all_canonical_fields_and_reuses_staged_proofs(
     assert {edge.target_item_identity for row in graph_rows for edge in row.edges} == {
         "Knowledge Base/Notes/Insights/Low.md"
     }
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(
         embeddings, "embed_texts", lambda *_args, **_kwargs: pytest.fail("refresh reran the model")
     )
@@ -403,7 +403,7 @@ def test_policy_refresh_advances_catalog_only_for_changed_membership(
     snapshot = _canonical_refresh_snapshot(tmp_path)
     scope = Scope(id="classified", source="scope.yaml", paths=("Knowledge Base/**",))
     target = replace(snapshot.policy, fingerprint="b" * 64, scopes={scope.id: scope})
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings, "embed_texts", lambda texts, **_kwargs: [(0.0, 1.0) for _text in texts]
     )
@@ -422,7 +422,7 @@ def test_policy_refresh_commit_refuses_a_missing_staged_vector_without_a_model(
     tmp_path: Path,
 ) -> None:
     snapshot = _canonical_refresh_snapshot(tmp_path)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings, "embed_texts", lambda texts, **_kwargs: [(0.0, 1.0) for _text in texts]
     )
@@ -663,7 +663,7 @@ def test_vector_and_clip_successors_share_one_target_namespace(
         _key(2),
         (*active_items, _item(frame)),
     )
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings,
         "embed_texts",

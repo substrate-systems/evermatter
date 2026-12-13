@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import durable_write, mode, writer_lease
-from exomem.governance import transaction
+from evermatter import durable_write, mode, writer_lease
+from evermatter.governance import transaction
 
 
 def test_new_content_is_synced_before_it_replaces_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -60,16 +60,16 @@ def test_a_reader_holding_the_file_open_on_windows_delays_the_write_instead_of_l
     [
         # mode, prominence, dreamer and envelope all write the config through this one writer.
         lambda: mode.write_mode("quiet"),
-        lambda: writer_lease._bump_commit_generation(Path(os.environ["EXOMEM_TEST_STATE_DIR"]), "/vault"),
-        lambda: transaction.durable_json(Path(os.environ["EXOMEM_TEST_STATE_DIR"]) / "marker.json", {}),
+        lambda: writer_lease._bump_commit_generation(Path(os.environ["EVERMATTER_TEST_STATE_DIR"]), "/vault"),
+        lambda: transaction.durable_json(Path(os.environ["EVERMATTER_TEST_STATE_DIR"]) / "marker.json", {}),
     ],
     ids=["config", "commit-counter", "governance"],
 )
 def test_every_json_state_writer_goes_through_the_durable_path(
     write, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
-    monkeypatch.setenv("EXOMEM_TEST_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setenv("EVERMATTER_TEST_STATE_DIR", str(tmp_path / "state"))
     written: list[Path] = []
     real = durable_write.replace_text
     monkeypatch.setattr(durable_write, "replace_text", lambda path, text, **kw: (written.append(path), real(path, text, **kw)))

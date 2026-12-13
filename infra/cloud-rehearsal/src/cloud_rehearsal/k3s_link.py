@@ -1,5 +1,6 @@
 """`exomem-cloud-rehearsal k3s-link`: the private-link rehearsal of
-move-cloud-cells-to-local-storage tasks 6.5, 5.7 and 5.8, and the flannel
+move-cloud-cells-to-local-storage tasks 6.5, 5.7 and 5.8, the server-token
+rotation checks of harden-k3s-credential-custody task 4.1, and the flannel
 backend switch of encrypt-cloud-pod-traffic task 1.2, on a K3s server and one
 agent with no cell images. It needs no sudo.
 
@@ -10,7 +11,9 @@ What runs:
 - the k3s role's flannel configuration for each backend on both nodes,
   rendered by the pinned ansible-core from the role's own template and defaults;
 - the k3s role's bootstrap re-save helper on the server;
-- the k3s role's client-CA rotation helper, against the server.
+- the k3s role's client-CA rotation helper, against the server;
+- the hardened role's token-file configuration and the operator-only server-token
+  rotation script, through the same disposable server.
 
 The checks are listed in infra/cloud-rehearsal/README.md. Each names the
 failure it exists to catch, and every value in the report says where it was
@@ -33,6 +36,7 @@ import shutil
 import ssl
 import statistics
 import subprocess
+import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -70,6 +74,8 @@ SUBNET = "172.29.84.0/24"
 DYNAMIC_RANGE = "172.29.84.128/25"
 SERVER_IP, AGENT_IP = "172.29.84.10", "172.29.84.11"
 SERVER_NAME, AGENT_NAME = "link-server", "link-agent"
+# Format-only public key for the rehearsal; a public recipient is not secret.
+REHEARSAL_AGE_RECIPIENT = "age1" + "q" * 58
 # Design D8: the Hetzner Cloud network carries 1450-byte packets and a vSwitch
 # 1400. The Docker network models the first; the agent's interface the second.
 CLOUD_MTU, VSWITCH_MTU = 1450, 1400
@@ -113,6 +119,7 @@ UNDERLAY_TABLE, UNDERLAY_MARK, UNDERLAY_PRIORITY = 51820, "0xca6c", 100
 TOOLS_DOCKERFILE = (
     "FROM {alpine}\n"
     "RUN apk add --no-cache iputils-ping openssl busybox-extras curl tcpdump iproute2 wireguard-tools-wg\n"
+    "RUN mkdir -p /opt/k3s\n"
 )
 # Restarts K3s in place (encrypt-cloud-pod-traffic D5): stopped from outside
 # while HELD exists, K3s starts again once it is gone.
@@ -123,8 +130,8 @@ ADAPTATIONS = [
     "a 5.7 or 5.8 K3s restart is a container restart, which also recreates the node's network namespace and "
     "pods; a 1.2 restart stops and starts K3s under a shell that stays the container's first process, which "
     "keeps both, as systemd's KillMode=process does on a host",
-    "the server takes its token, agent token and flannel backend from a bind-mounted config.yaml, which the "
-    "checks rewrite",
+    "the server and agent take their tokens from bind-mounted token files named by config.yaml, which the "
+    "checks rewrite in place as the role's root-only files",
     "the K3s image has no openssl, so the client-CA helper runs in the tools image, in the server's network "
     "namespace, on the server's data volume and with the server's own k3s binary",
     "the lost disk is a copy of the agent's kubelet client certificate, key and node password, taken while it runs",
@@ -133,6 +140,10 @@ ADAPTATIONS = [
     "cover its rules",
     "the WireGuard underlay of a host outside the provider's network is a WireGuard interface in each node's "
     "namespace over a second Docker network, with all traffic between the node addresses routed into it",
+    "the server-token rotation runs against the same server after the other checks, through the tools image in the "
+    "server's network namespace rather than through ssh and systemd",
+    "the rehearsal image's inner k3s binary dispatches kubectl only under that name, so the rotation transport "
+    "binds it as both k3s and kubectl behind a /usr/local/bin/k3s shim that behaves like a host's release binary",
 ]
 
 
@@ -184,6 +195,9 @@ class Node:
     # The node's own flannel configuration file, bind-mounted, and the backend it names.
     flannel_conf: Path
     backend: str = VXLAN
+    server_token_file: Path | None = None
+    agent_token_file: Path | None = None
+    join_token_file: Path | None = None
 
     @property
     def k3s(self) -> infra.K3s:
@@ -214,6 +228,10 @@ class Link:
     lost_disk: Path | None = None
     # The Docker network of the WireGuard underlay while it exists.
     underlay: str = ""
+    rotation_workdir: Path | None = None
+    rotation_since: str = ""
+    initial_server_token: str = ""
+    rotated_server_token: str = ""
 
     def flannel(self, backend: str) -> dict[str, Any]:
         """What the role derives for `backend`: its Type, device, port, the
@@ -266,6 +284,8 @@ def render_role(workdir: Path) -> tuple[dict[str, Any], dict[str, Path]]:
                 "{{ {'k3s_version': k3s_version, 'cluster_cidr': k3s_cluster_cidr,"
                 " 'role_default_flannel_mtu': k3s_role_default_flannel_mtu,"
                 " 'flannel_mtu': k3s_flannel_mtu | int, 'conf_path': k3s_flannel_conf_path,"
+                " 'server_token_file': k3s_server_token_file, 'agent_token_file': k3s_agent_token_file,"
+                " 'join_token_file': k3s_join_token_file,"
                 " 'wireguard_interface': k3s_wireguard_interface, 'wireguard_port': k3s_wireguard_port | int,"
                 " 'wireguard_mtu': k3s_wireguard_mtu | int, 'backends': k3s_rehearsal_backends} | to_json }}")}},
         ],
@@ -326,9 +346,18 @@ def node_mounts(link: Link, node: Node) -> list[str]:
     mounts = ["--mount", infra.containerd_mount(link.stack)]
     for name, path in node.volumes.items():
         mounts += ["--mount", f"type=volume,src={name},dst={path}"]
+    token_mounts: list[str] = []
+    for source, key in (
+        (node.server_token_file, "server_token_file"),
+        (node.agent_token_file, "agent_token_file"),
+        (node.join_token_file, "join_token_file"),
+    ):
+        if source is not None:
+            token_mounts += ["--mount", f"type=bind,source={source},target={link.role[key]}"]
     return mounts + [
         "--mount", f"type=bind,source={node.config},target=/etc/rancher/k3s/config.yaml,readonly",
         "--mount", f"type=bind,source={node.flannel_conf},target={link.role['conf_path']},readonly",
+        *token_mounts,
     ]
 
 
@@ -356,21 +385,40 @@ def write_config(path: Path, settings: dict[str, str]) -> None:
     path.chmod(0o600)
 
 
+def write_token_file(path: Path, token: str) -> None:
+    # In place: a running container holds this inode through its bind mount.
+    path.write_text(token + "\n", encoding="utf-8")
+    path.chmod(0o600)
+
+
+def write_server_token(link: Link, token: str) -> None:
+    assert link.server is not None and link.server.server_token_file is not None
+    write_token_file(link.server.server_token_file, token)
+    link.server_token = token
+
+
 def write_server_config(link: Link, agent_token: str) -> None:
     assert link.server is not None
-    settings = {"token": link.server_token, "agent-token": link.agent_tokens[agent_token]}
+    assert link.server.server_token_file is not None and link.server.agent_token_file is not None
+    settings = {
+        "token-file": link.role["server_token_file"],
+        "agent-token-file": link.role["agent_token_file"],
+    }
     # As the role's config.yaml.j2: the backend only when it is not K3s's default.
     if link.server.backend != VXLAN:
         settings["flannel-backend"] = link.server.backend
     write_config(link.server.config, settings)
+    write_token_file(link.server.server_token_file, link.server_token)
+    write_token_file(link.server.agent_token_file, link.agent_tokens[agent_token])
     link.agent_token = agent_token
 
 
 def write_agent_config(link: Link, agent_token: str) -> None:
-    assert link.agent is not None
+    assert link.agent is not None and link.agent.join_token_file is not None
     # The CA-pinned secure format the k3s role composes (tasks/agent.yml).
     token = f"K10{link.ca_hash}::node:{link.agent_tokens[agent_token]}"
-    write_config(link.agent.config, {"server": f"https://{SERVER_IP}:6443", "token": token})
+    write_config(link.agent.config, {"server": f"https://{SERVER_IP}:6443", "token-file": link.role["join_token_file"]})
+    write_token_file(link.agent.join_token_file, token)
 
 
 def start_server(link: Link) -> None:
@@ -378,6 +426,8 @@ def start_server(link: Link) -> None:
     container = f"exo-link-server-{stack.run_id}"
     link.server = Node(SERVER_NAME, SERVER_IP, container, stack.workdir / "server-config.yaml",
                        node_volumes(link, "server"), stack.workdir / "server-flannel-net-conf.json")
+    link.server.server_token_file = stack.workdir / "server-token"
+    link.server.agent_token_file = stack.workdir / "agent-token"
     write_flannel_conf(link, link.server, VXLAN)
     link.server_token = secrets.token_hex(24)
     link.agent_tokens = {"A": secrets.token_hex(24), "B": secrets.token_hex(24)}
@@ -407,6 +457,7 @@ def start_agent(link: Link) -> None:
     container = f"exo-link-agent-{stack.run_id}"
     link.agent = Node(AGENT_NAME, AGENT_IP, container, stack.workdir / "agent-config.yaml",
                       node_volumes(link, "agent"), stack.workdir / "agent-flannel-net-conf.json")
+    link.agent.join_token_file = stack.workdir / "join-token"
     write_flannel_conf(link, link.agent, VXLAN)
     write_agent_config(link, "A")
     run([
@@ -1408,6 +1459,259 @@ async def check_rollback(link: Link, record: StepRecord) -> None:
     require_pod_traffic(link, record, link.flannel(VXLAN)["pod_mtu"])
 
 
+
+# --- 4.1 ------------------------------------------------------------------
+
+
+def copy_server_token_state(link: Link, target: Path) -> Path:
+    """The server-token state K3s writes, copied for the role's guard."""
+
+    assert link.server is not None
+    target.touch(mode=0o600)
+    target.write_text(run(["docker", "exec", link.server.container, "cat", f"{K3S_DATA}/server/token"]).stdout,
+                      encoding="utf-8")
+    target.chmod(0o600)
+    return target
+
+
+def run_server_token_guard(link: Link, state_file: Path, selected_token: str, workdir: Path,
+                           reset_flag_file: Path | None = None, restore: bool = False) -> subprocess.CompletedProcess[str]:
+    """The validate.yml guard's tasks, taken by name and run by the pinned ansible-core."""
+
+    validate = yaml.safe_load((ROLE / "tasks/validate.yml").read_text(encoding="utf-8"))
+    names = {
+        "Read the digest of the server token K3s runs on",
+        "Check for a pending cluster-reset restore",
+        "Hash the selected server token",
+        "Refuse a server token change outside a rotation",
+    }
+    tasks = [task for task in validate if task.get("name") in names]
+    if len(tasks) != 4:
+        raise RuntimeError("validate.yml no longer carries the four server-token guard tasks")
+    # The role defaults arrive through vars_files, which outrank play vars, so
+    # the guard inputs travel as extra vars from a root-only file in the tmpfs.
+    inputs = {
+        "k3s_node_role": "server",
+        "k3s_server_token": selected_token,
+        "k3s_server_token_state_file": str(state_file),
+        "k3s_etcd_reset_flag_file": str(reset_flag_file or workdir / "reset-flag"),
+        "k3s_etcd_restore": restore,
+    }
+    extra_vars = workdir / "server-token-guard-vars.json"
+    extra_vars.touch(mode=0o600)
+    extra_vars.write_text(json.dumps(inputs), encoding="utf-8")
+    play = workdir / "server-token-guard.yml"
+    play.write_text(yaml.safe_dump([{
+        "hosts": "localhost", "gather_facts": False,
+        "vars": {"ansible_python_interpreter": "{{ ansible_playbook_python }}"},
+        "vars_files": [str(ROLE / "defaults/main.yml")],
+        "tasks": tasks,
+    }]), encoding="utf-8")
+    return run(["uvx", "--from", f"ansible-core=={tool_version('ANSIBLE_CORE_VERSION')}", "ansible-playbook",
+                "-i", "localhost,", "-c", "local", str(play), "-e", f"@{extra_vars}"],
+               cwd=workdir, check=False, timeout=600)
+
+
+def rotation_workdir(link: Link) -> Path:
+    if link.rotation_workdir is None:
+        root = Path("/dev/shm")
+        if not root.is_dir():
+            raise StepFailure("/dev/shm is unavailable; the rotation script requires a tmpfs workdir")
+        path = root / f"exomem-k3s-link-rotation-{link.stack.run_id}"
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        link.rotation_workdir = path
+    return link.rotation_workdir
+
+
+def rotation_transport(link: Link) -> list[str]:
+    """The tools image in the server's network namespace, with the server's own
+    data, binary, admin kubeconfig and re-save helper, ending in `sh -c`."""
+
+    assert link.server is not None
+    workdir = rotation_workdir(link)
+    k3s = link.stack.workdir / "k3s"
+    if not k3s.exists():
+        run(["docker", "cp", "--follow-link", f"{link.server.container}:/bin/k3s", str(k3s)])
+    kubeconfig = workdir / "k3s.yaml"
+    if not kubeconfig.exists():
+        run(["docker", "cp", "--follow-link", f"{link.server.container}:/etc/rancher/k3s/k3s.yaml", str(kubeconfig)])
+        kubeconfig.chmod(0o600)
+    shim = workdir / "k3s-shim"
+    shim.write_text(
+        """#!/bin/sh
+# The rehearsal image's k3s runs kubectl only under that name; a host's release binary takes `k3s kubectl`.
+if [ "${1:-}" = kubectl ]; then shift; exec /opt/k3s/kubectl "$@"; fi
+exec /opt/k3s/k3s "$@"
+""",
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    return [
+        "docker", "run", "--rm", "-i", *link.labels,
+        "--network", f"container:{link.server.container}",
+        "--mount", f"type=volume,src={link.server.volume_at(K3S_DATA)},dst={K3S_DATA}",
+        "--mount", f"type=bind,source={k3s},target=/opt/k3s/k3s,readonly",
+        "--mount", f"type=bind,source={k3s},target=/opt/k3s/kubectl,readonly",
+        "--mount", f"type=bind,source={shim},target=/usr/local/bin/k3s,readonly",
+        "--mount", f"type=bind,source={kubeconfig},target=/etc/rancher/k3s/k3s.yaml,readonly",
+        "--mount", f"type=bind,source={RESAVE_SOURCE},target={RESAVE},readonly",
+        link.tools_image, "sh", "-c",
+    ]
+
+
+def rotation_escrow(link: Link) -> Path:
+    escrow = rotation_workdir(link) / "escrow"
+    escrow.mkdir(mode=0o700, exist_ok=True)
+    if not link.initial_server_token:
+        link.initial_server_token = link.server_token
+    if not link.rotated_server_token:
+        link.rotated_server_token = secrets.token_hex(24)
+    for version, token in (("v1", link.initial_server_token), ("v2", link.rotated_server_token)):
+        path = escrow / f"k3s-server-token.{version}"
+        path.write_text(token + "\n", encoding="utf-8")
+        path.chmod(0o600)
+    return escrow
+
+
+def run_rotation_step(link: Link, step: str) -> subprocess.CompletedProcess[str]:
+    """One operator-script step through the rehearsal transport. Its stdout is
+    contractually content-free and is the only output recorded."""
+
+    workdir = rotation_workdir(link)
+    if not link.rotation_since:
+        link.rotation_since = _now().isoformat()
+    command = [
+        sys.executable, str(images.REPO_ROOT / "infra/scripts/rotate_k3s_credentials.py"),
+        "step", step,
+        "--version", "v2", "--previous-version", "v1", "--server", SERVER_IP,
+        "--since", link.rotation_since, "--work-dir", str(workdir),
+        "--state-dir", str(workdir / "rotation-state"),
+        "--repo-root", str(images.REPO_ROOT),
+        "--node-command", json.dumps(rotation_transport(link)),
+        "--escrow-source", f"plain-dir:{rotation_escrow(link)}",
+        "--group-vars", str(images.REPO_ROOT / "infra/ansible/group_vars/hosted_nodes.example.yml"),
+        "--age-recipient", REHEARSAL_AGE_RECIPIENT,
+    ]
+    return run(command, check=False, timeout=600)
+
+
+def require_rotation_step(link: Link, step: str, record: StepRecord, expected: str) -> str:
+    result = run_rotation_step(link, step)
+    lines = result.stdout.splitlines()
+    record.evidence[f"rotation_{step}"] = {"exit": result.returncode, "stdout": lines}
+    if result.returncode != 0 or not any(expected in line for line in lines):
+        raise StepFailure(f"rotation step {step} did not complete as expected: exit {result.returncode}, {lines}")
+    return result.stdout
+
+
+async def check_guard_accepts_running_server_token(link: Link, record: StepRecord) -> None:
+    """The role's guard accepts the token the server runs. Catches a guard
+    whose full-token or bare-token handling refuses every healthy converge."""
+
+    workdir = rotation_workdir(link)
+    state = copy_server_token_state(link, workdir / "server-token-state.v1")
+    result = run_server_token_guard(link, state, link.server_token, workdir)
+    record.evidence["guard"] = {"exit": result.returncode, "state_read_from": f"{K3S_DATA}/server/token"}
+    if result.returncode != 0:
+        raise StepFailure("the guard refused the token the server runs")
+
+
+async def check_rotation_rotates_server_token(link: Link, record: StepRecord) -> None:
+    """The rotation script rotates the server token; the token file then holds
+    it and the server starts on it. Catches a token-file server that never uses
+    the rotated token, or a rotation transport that cannot reach K3s."""
+
+    assert link.server is not None
+    require_rotation_step(link, "14-rotate-server-token", record, "step 14-rotate-server-token: done")
+    write_server_token(link, link.rotated_server_token)
+    since = restart(link.server)
+    outcome = server_outcome(link)
+    record.evidence["first_restart_after_rotation"] = outcome
+    if outcome != "ready":
+        raise StepFailure(f"the server did not start on the rotated token: {fatal_line(link.server, since)}")
+
+
+async def check_resave_after_server_token_rotation(link: Link, record: StepRecord) -> None:
+    """After the script's re-save, a second restart is ready and logs no
+    newer-than-datastore fatal. Catches bootstrap data still encrypted or
+    formatted for the old server token."""
+
+    assert link.server is not None
+    require_rotation_step(link, "16a-resave", record, "step 16a-resave: done")
+    since = restart(link.server)
+    outcome = server_outcome(link)
+    fatal = fatal_line(link.server, since)
+    record.evidence["second_restart_after_resave"] = outcome
+    record.evidence["newer_than_datastore_since_restart"] = fatal is not None
+    if outcome != "ready" or fatal is not None:
+        raise StepFailure(f"the second restart did not prove the re-save: {outcome}, {fatal}")
+
+
+async def check_server_token_probe(link: Link, record: StepRecord) -> None:
+    """The rotation script and an independent server-role probe both see the
+    old server token refused and the new one admitted. Catches a rotation that
+    leaves the old server token valid."""
+
+    stdout = require_rotation_step(link, "17-probe-tokens", record, "old 401, new 200")
+    context = server_tls(link)
+
+    def probe() -> dict[str, int] | None:
+        with httpx.Client(verify=context, trust_env=False, timeout=15) as client:
+            codes = {
+                version: client.get(f"https://{SERVER_IP}:6443/v1-k3s/encrypt/status", auth=("server", token)).status_code
+                for version, token in (("v1", rotation_escrow(link).joinpath("k3s-server-token.v1").read_text(encoding="utf-8").strip()),
+                                       ("v2", link.rotated_server_token))
+            }
+        return None if {500, 503}.intersection(codes.values()) else codes
+
+    codes = wait_for(probe, timeout=180, interval=3, description="the supervisor to answer past 500 or 503")
+    record.evidence["script_stdout"] = stdout.splitlines()
+    record.evidence["runner_encrypt_status"] = codes
+    if codes != {"v1": 401, "v2": 200}:
+        raise StepFailure(f"the runner probe did not prove old refusal and new admission: {codes}")
+
+
+async def check_guard_refuses_stale_server_token(link: Link, record: StepRecord) -> None:
+    """After rotation, the guard refuses the stale v1 selection without printing
+    either token, and accepts v2. Catches a guard that compares the wrong value
+    or leaks the tokens it is given."""
+
+    workdir = rotation_workdir(link)
+    state = copy_server_token_state(link, workdir / "server-token-state.rotated")
+    old = rotation_escrow(link).joinpath("k3s-server-token.v1").read_text(encoding="utf-8").strip()
+    stale = run_server_token_guard(link, state, old, workdir)
+    current = run_server_token_guard(link, state, link.rotated_server_token, workdir)
+    output = stale.stdout + stale.stderr + current.stdout + current.stderr
+    record.evidence["stale_selection_exit"] = stale.returncode
+    record.evidence["current_selection_exit"] = current.returncode
+    record.evidence["refusal_names_correction"] = "rotate first with infra/scripts/rotate_k3s_credentials.py" in output
+    record.evidence["tokens_in_guard_output"] = old in output or link.rotated_server_token in output
+    if stale.returncode == 0 or current.returncode != 0 or not record.evidence["refusal_names_correction"]:
+        raise StepFailure("the guard did not refuse the stale selection and accept the running one")
+    if record.evidence["tokens_in_guard_output"]:
+        raise StepFailure("the guard printed a token")
+
+async def check_guard_accepts_restore_only_with_pending_reset(link: Link, record: StepRecord) -> None:
+    """The restore input accepts a snapshot token only while the reset flag exists."""
+
+    workdir = rotation_workdir(link)
+    state = copy_server_token_state(link, workdir / "server-token-state.restore-guard")
+    old = rotation_escrow(link).joinpath("k3s-server-token.v1").read_text(encoding="utf-8").strip()
+    flag = workdir / "reset-flag"
+    flag.write_text("pending\n", encoding="utf-8")
+    pending = run_server_token_guard(link, state, old, workdir, reset_flag_file=flag, restore=True)
+    flag.unlink()
+    without_flag = run_server_token_guard(link, state, old, workdir, reset_flag_file=flag, restore=True)
+    output = pending.stdout + pending.stderr + without_flag.stdout + without_flag.stderr
+    record.evidence["restore_pending_exit"] = pending.returncode
+    record.evidence["restore_without_flag_exit"] = without_flag.returncode
+    record.evidence["tokens_in_restore_guard_output"] = old in output or link.rotated_server_token in output
+    if pending.returncode != 0 or without_flag.returncode == 0:
+        raise StepFailure("the restore input did not require the pending reset flag")
+    if record.evidence["tokens_in_restore_guard_output"]:
+        raise StepFailure("the restore guard printed a token")
+
+
 CHECKS: list[tuple[str, str, Callable[[Link, StepRecord], Awaitable[None]]]] = [
     ("6.5", "the agent's link carries 1400 bytes and drops 1450", check_link),
     ("6.5", "flannel.1 and FLANNEL_MTU at the role's pod MTU on both nodes", check_flannel_devices),
@@ -1430,6 +1734,12 @@ CHECKS: list[tuple[str, str, Callable[[Link, StepRecord], Awaitable[None]]]] = [
     ("1.2", "inside a WireGuard link, pod-MTU probes cross, one byte more refused",
      check_wireguard_underlay),
     ("1.2", "the rollback to VXLAN, and full-MTU pod traffic crosses again", check_rollback),
+    ("4.1", "the role's guard accepts the token the server runs", check_guard_accepts_running_server_token),
+    ("4.1", "the rotation script rotates the server token and the server starts on it", check_rotation_rotates_server_token),
+    ("4.1", "a second start after the re-save works", check_resave_after_server_token_rotation),
+    ("4.1", "the old server token is refused, the new one admitted", check_server_token_probe),
+    ("4.1", "the role's guard refuses the stale selection", check_guard_refuses_stale_server_token),
+    ("4.1", "the restore input applies only with a pending reset", check_guard_accepts_restore_only_with_pending_reset),
 ]
 
 
@@ -1520,6 +1830,8 @@ async def run_link(args: argparse.Namespace) -> int:
 
 
 def teardown(link: Link) -> None:
+    if link.rotation_workdir is not None:
+        shutil.rmtree(link.rotation_workdir, ignore_errors=True)
     if link.underlay:
         underlay_down(link)
     infra.teardown(link.stack if link.stack.network else None, keep=False)

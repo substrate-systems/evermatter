@@ -13,7 +13,7 @@ from test_activate_context_maps import _activate
 from test_context_catalogue import _built
 from test_remote_owner_consumers import _resolve
 
-from exomem import (
+from evermatter import (
     activation_conventions,
     lexstore,
     relationship_roles,
@@ -23,7 +23,7 @@ from exomem import (
     working_set_resolve,
     working_set_runtime,
 )
-from exomem.governance import principal
+from evermatter.governance import principal
 
 KB = "Knowledge Base"
 OWNER = principal.owner_principal(surface="library")

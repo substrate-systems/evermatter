@@ -30,9 +30,9 @@ from typing import Any
 import pytest
 from test_graph_class_c_evidence import EVERY_PASS, _governed_write, _seed_live_freshness
 
-from exomem import deferred_index, epistemic_graph, freshness, graph_drain, graph_sync
-from exomem import find as find_module
-from exomem.epistemic_graph import EpistemicGraphIndex
+from evermatter import deferred_index, epistemic_graph, freshness, graph_drain, graph_sync
+from evermatter import find as find_module
+from evermatter.epistemic_graph import EpistemicGraphIndex
 
 NOTES = "Knowledge Base/Notes/Insights"
 PAGE_A = f"{NOTES}/behind-a.md"

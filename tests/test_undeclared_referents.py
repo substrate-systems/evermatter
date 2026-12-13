@@ -19,21 +19,24 @@ from test_recent_promotions import _as, _log_entry
 from test_relation_endpoints import _page_path
 from test_vocabulary_registries import _served
 
-from exomem import (
+from evermatter import (
+    audit,
     capture_sweep,
     due_state,
     envelope,
     episode_workflow,
     epistemic_graph,
     graph_sync,
+    init,
+    kbdir,
     prominence,
     review_state,
 )
-from exomem import vault as vault_module
-from exomem.governance import egress, membership, policy
-from exomem.governance import principal as principal_module
-from exomem.governance.principal import OriginSessionBinding, RequestPrincipal
-from exomem.vocabulary.registry import PUBLIC_INSTANCE
+from evermatter import vault as vault_module
+from evermatter.governance import egress, membership, policy
+from evermatter.governance import principal as principal_module
+from evermatter.governance.principal import OriginSessionBinding, RequestPrincipal
+from evermatter.vocabulary.registry import PUBLIC_INSTANCE
 
 FAMILY = "undeclared_referents"
 FAMILY_REF = f"exomem://review/family/{FAMILY}"
@@ -43,8 +46,8 @@ EXTERNAL = RequestPrincipal(audience_id="external", surface="mcp", issuer_family
 
 @pytest.fixture(autouse=True)
 def _isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
-    for name in ("EXOMEM_PROMINENCE", "EXOMEM_SURFACE", "EXOMEM_HOSTED_CELL"):
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
+    for name in ("EVERMATTER_PROMINENCE", "EVERMATTER_SURFACE", "EVERMATTER_HOSTED_CELL"):
         monkeypatch.delenv(name, raising=False)
     due_state.reset_emission_state()
     yield
@@ -142,6 +145,22 @@ def test_a_write_lists_up_to_three_names_it_newly_links_that_name_no_page_and_no
         }
         assert item["review"].startswith(f"{review_state.REVIEW_PREFIX}write-advisory/")
         assert re.fullmatch(r"[0-9a-f]{24}", item["fingerprint"])
+
+
+def test_an_advisory_capture_setting_offers_the_save_in_the_compact_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    prominence.write_prominence("maximal")
+    envelope.set_disposition("proactive_capture", "advisory")
+
+    written = _note(call, "Harbour review", "Kestrel")
+
+    assert _listed(written) == ["Kestrel"]
+    guidance = written["undeclared_referents"]["guidance"]
+    assert "offer the save in one line and stop" in guidance
+    assert "create" not in guidance
 
 
 def test_an_edit_lists_only_the_name_it_adds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -302,8 +321,8 @@ def _withhold_from_external(vault: Path, glob: str) -> None:
 
 def _restricted_writer(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, inbox: str) -> RequestPrincipal:
     """Bind host write authority and a live origin to the existing restricted audience."""
-    from exomem import auth_sessions, registry_history, server_auth, state_migration
-    from exomem.vocabulary import registry_specs
+    from evermatter import auth_sessions, registry_history, server_auth, state_migration
+    from evermatter.vocabulary import registry_specs
 
     granted = grant_writer(vault, tmp_path, monkeypatch, writable_paths=[f"{inbox}/**", "log.md"],
                            capture_paths=[f"Knowledge Base/{inbox}"], protected=[SCOPE_ID])(EXTERNAL.audience_id)
@@ -335,7 +354,7 @@ def _restricted_writer(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPa
         client_id=CLIENT, scopes=["exomem:read", "exomem:write"],
         identity=auth_sessions.SessionIdentity(github_user_id=42, github_login="referent-reader"),
     ))
-    monkeypatch.setenv("EXOMEM_BASE_URL", ISSUER)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", ISSUER)
     monkeypatch.setattr(server_auth, "build_session_authority", lambda **kwargs: authority)
     return replace(EXTERNAL, client_binding=granted.client_binding,
                    origin_session=OriginSessionBinding(origin.session_id, origin.generation, origin.audience))
@@ -446,3 +465,72 @@ def test_a_withheld_origin_and_a_missing_one_give_a_restricted_caller_the_same_r
 
     assert answers["Alpha Ledger"] == answers["Beta Ledger"]
     assert withheld not in answers["Alpha Ledger"]
+
+
+@pytest.mark.parametrize("layout", [kbdir.Layout.NESTED, kbdir.Layout.ROOT])
+def test_a_slashed_title_connection_is_offered_whole_and_written_as_linked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: kbdir.Layout,
+) -> None:
+    """`Tidal / Ledger Works` names no folder: the referent keeps the whole name — no split
+    at the slash and no leading space — and the page links the title as written, so the
+    organisation's own page resolves it the moment it exists. In `root` every path is under the
+    managed root, so only a folder that holds a page makes a slashed name a path there too."""
+    monkeypatch.setattr(init, "NEW_VAULT_LAYOUT", layout)
+    vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    made = call("connect_memory", {
+        "operation": "create-entity", "entity_type": "person", "name": "Ines Roth",
+        "summary": "A synthetic person.", "connections": ["Tidal / Ledger Works"],
+        "response_detail": "full",
+    })
+    assert "error" not in made, made
+
+    assert _listed(made) == ["Tidal / Ledger Works"]
+    body = (vault / _page_path(made)).read_text(encoding="utf-8")
+    assert "- [[Tidal / Ledger Works]]" in body
+
+    org = call("connect_memory", {
+        "operation": "create-entity", "entity_type": "organization",
+        "name": "Tidal / Ledger Works", "summary": "A synthetic organisation.",
+    })
+    assert "error" not in org, org
+    report = audit.audit(vault, categories=["forward_reference"])
+    assert not [f for f in report.findings if "Ledger Works" in f.detail]
+
+
+@pytest.mark.timeout(300)  # two served vaults in one comparison; the default 60 s covers one
+def test_a_restricted_writer_reads_a_folder_of_withheld_pages_like_a_folder_that_is_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`Harbourworks/roadmap` holds a page the writer may not see; `Saltmarsh/` does not exist.
+
+    Both links read as titles for this writer, so the written link and the offered referent
+    give no sign that the withheld folder is there.
+    """
+    seen: dict[str, tuple[str, list[str]]] = {}
+    for folder, holds_withheld_page in (("Harbourworks", True), ("Saltmarsh", False)):
+        vault, call = _served(tmp_path / folder, monkeypatch)
+        _as(monkeypatch, "owner-session")
+        if holds_withheld_page:
+            page = vault / "Knowledge Base" / folder / "plan.md"
+            page.parent.mkdir(parents=True)
+            page.write_text("---\ntitle: Plan\ntype: note\n---\n# Plan\n", encoding="utf-8")
+        _withhold_from_external(vault, f"{folder}/**")  # the same policy either way; only the folder differs
+        with monkeypatch.context() as restricted:
+            _as(restricted, "restricted-session")
+            writer = _restricted_writer(vault, tmp_path / folder, restricted, inbox="Entities/Concepts")
+            restricted.setattr(principal_module, "resolve_mcp_principal", lambda writer=writer: writer)
+            if holds_withheld_page:
+                assert "error" in call("read_memory", {"path": f"Knowledge Base/{folder}/plan.md"})
+            made = call("change_connections", {"operation": {
+                "kind": "create-entity", "name": "Alpha Ledger", "entity_type": "concept",
+                "registry_scope": PUBLIC_INSTANCE, "summary": "A synthetic concept.",
+                "connections": [f"{folder}/roadmap"],
+            }, "response_detail": "full"})
+        assert "error" not in made, made
+        body = (vault / _page_path(made)).read_text(encoding="utf-8")
+        link = re.search(r"^- \[\[([^\]]+)\]\]$", body, re.MULTILINE).group(1)
+        seen[folder] = (link.replace(folder, "<folder>"), [n.replace(folder, "<folder>") for n in _listed(made)])
+
+    assert seen["Saltmarsh"] == ("<folder>/roadmap", ["<folder>/roadmap"])
+    assert seen["Harbourworks"] == seen["Saltmarsh"]

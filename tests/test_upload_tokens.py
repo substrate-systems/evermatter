@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from exomem import upload_tokens
+from evermatter import upload_tokens
 
 SECRET = "s3cret-long-lived"
 

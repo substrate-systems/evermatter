@@ -86,7 +86,7 @@ def test_packet_from_dict_round_trips_anchors_units_and_budget() -> None:
 
 
 def test_packet_from_dict_preserves_structured_missing_from_product_packet() -> None:
-    from exomem import working_set
+    from evermatter import working_set
 
     product_packet = working_set.build_packet(
         items=(),
@@ -107,7 +107,7 @@ def test_packet_from_dict_preserves_structured_missing_from_product_packet() -> 
 
 
 def test_packet_from_dict_preserves_structured_ambiguity_from_product_packet() -> None:
-    from exomem import working_set
+    from evermatter import working_set
 
     product_packet = working_set.abstained_packet(
         reason="ambiguous",
@@ -204,7 +204,7 @@ def test_packet_from_dict_refuses_ambiguity_objects_without_a_valid_ref(
 def test_product_ambiguity_candidates_score_by_ref_and_budget_all_text(
     case_id: str, candidates: tuple[dict[str, object], ...]
 ) -> None:
-    from exomem import working_set
+    from evermatter import working_set
 
     product_packet = working_set.abstained_packet(
         reason="ambiguous",
@@ -228,7 +228,7 @@ def test_product_ambiguity_candidates_score_by_ref_and_budget_all_text(
 
 
 def test_product_ambiguity_poison_ref_still_fails_twin_safety() -> None:
-    from exomem import working_set
+    from evermatter import working_set
 
     t4 = fixture_by_id("T4")
     product_packet = working_set.abstained_packet(
@@ -261,7 +261,7 @@ def test_packet_from_dict_mixed_ambiguity_labels_preserve_both_budget_texts() ->
 
 
 def test_product_disabled_abstention_wins_over_ambiguity_candidates() -> None:
-    from exomem import working_set
+    from evermatter import working_set
 
     product_packet = working_set.abstained_packet(
         reason="disabled",
@@ -984,7 +984,7 @@ def test_packet_from_dict_round_trips_pointers_and_current_state_statement() -> 
 
 
 def test_statement_max_chars_mirrors_the_compiler_constant() -> None:
-    # M5 field-name correction: `exomem.working_set_state.STATEMENT_MAX_CHARS`
+    # M5 field-name correction: `evermatter.working_set_state.STATEMENT_MAX_CHARS`
     # is 200 (that package is not a dependency of this benchmark worktree,
     # so the value is pinned here rather than imported).
     assert STATEMENT_MAX_CHARS == 200

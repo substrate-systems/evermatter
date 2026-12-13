@@ -28,9 +28,9 @@ from test_collection_store_service import (
 )
 from test_write_no_loss import _kept_rows
 
-from exomem import commands, page_ids, save_answer, write_intake, writer_lease
-from exomem.cli_ops import OpError
-from exomem.governance.principal import request_scope
+from evermatter import commands, page_ids, save_answer, write_intake, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import request_scope
 
 service = test_collection_store_service.service
 
@@ -91,6 +91,29 @@ def test_an_unknown_field_beside_a_save_in_flight_is_refused_at_once_and_kept(
     kept_items = [row["arguments"]["item"] for row in _kept_rows(root)]
     assert kept_items == [{"title": "Mood", "colour": "red"}]
     assert titles(root, CID) == ["Canonical"]
+
+
+def test_a_missing_required_field_beside_a_save_in_flight_gets_the_commit_refusal_at_once(
+        service, monkeypatch):
+    """The busy check and the commit build the refusal from one declaration, so both say what to ask for."""
+    root = service.root
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID, item={"title": "Another row"},
+                why="record another row"):
+            with pytest.raises(OpError) as busy:
+                _busy_save(root, "record_memory", action="append", collection=CID,
+                           item={"count": 3}, why="count it")
+            assert _queued(root) == []
+    finally:
+        write_intake.stop(root)
+    with pytest.raises(OpError) as committed:
+        _busy_save(root, "record_memory", action="append", collection=CID, item={"count": 4}, why="count again")
+
+    assert busy.value.kept is not None
+    assert (busy.value.code, busy.value.message, busy.value.remediation) == (
+        committed.value.code, committed.value.message, committed.value.remediation)
+    assert busy.value.message == "required field is missing: title (type string)"
 
 
 def test_a_save_in_flight_that_adds_the_field_lets_a_save_that_uses_it_queue(
@@ -195,7 +218,7 @@ def test_with_the_synchronous_answer_on_a_save_beside_one_in_flight_gets_its_ref
     """Under the answer budget a save never queues: without the check it waited out the budget and
     answered busy, so the agent resent a call that could never commit."""
     root = service.root
-    monkeypatch.setenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER", "1")
+    monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
     try:
         with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
                 "record_memory", action="append", collection=CID, item={"title": "Another row"},
@@ -213,7 +236,7 @@ def test_with_the_synchronous_answer_on_a_save_beside_one_in_flight_gets_its_ref
 def test_a_busy_cloud_save_defers_snapshot_checks_to_the_writer(service, monkeypatch):
     """With Cloud snapshot checks off, an undeclared field does not cause a preflight refusal."""
     root = service.root
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     try:
         with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
                 "record_memory", action="append", collection=CID, item={"title": "Another row"},

@@ -9,12 +9,12 @@ import pytest
 from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 
-from exomem import mutation_terminal, records
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection
-from exomem.plan_memory import plan_memory
-from exomem.record_memory import record_memory
+from evermatter import mutation_terminal, records
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection
+from evermatter.plan_memory import plan_memory
+from evermatter.record_memory import record_memory
 
 
 def normalized(value):
@@ -70,13 +70,13 @@ def same_pending_wire(left, right):
 
 @pytest.fixture
 def paired(tmp_path, monkeypatch):
-    from exomem.collection_store.preview import preview_store
-    from exomem.governance.principal import library_scope
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance.principal import library_scope
 
-    monkeypatch.setattr("exomem.records._capture_sweep_carrier", lambda *a, **kw: None)
-    monkeypatch.setattr("exomem.records._due_state_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
     # A replay answers from the ledger and looks up no pages, so the wire pairs compare without the lookup.
-    monkeypatch.setattr("exomem.collection_store.related_pages.for_write", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.collection_store.related_pages.for_write", lambda *a, **kw: None)
     roots = [tmp_path / "files", tmp_path / "store"]
     for root in roots:
         (root / "Knowledge Base").mkdir(parents=True)
@@ -107,8 +107,8 @@ def test_dispatcher_reports_committed_collection_and_held_lifecycle(store):
     """Canonical lifecycle writes must report their durable result, not mid-flight."""
     from test_due_state_bulk_carriers import _command
 
-    from exomem import writer_lease
-    from exomem.collection_store.preview import preview_store
+    from evermatter import writer_lease
+    from evermatter.collection_store.preview import preview_store
 
     def invoke(action, **kwargs):
         with preview_store(store.root, store.handle):
@@ -143,8 +143,8 @@ def test_dispatched_store_append_parses_no_unchanged_manifest_and_fans_out_nothi
     and must acknowledge without index fan-out, because its item views are recall-excluded."""
     from test_due_state_bulk_carriers import _command
 
-    from exomem import index_sync, vault, writer_lease
-    from exomem.collection_store.preview import preview_store
+    from evermatter import index_sync, vault, writer_lease
+    from evermatter.collection_store.preview import preview_store
 
     def invoke(action, **kwargs):
         with preview_store(store.root, store.handle):
@@ -193,7 +193,7 @@ def test_dispatched_store_append_parses_no_unchanged_manifest_and_fans_out_nothi
 
 @pytest.mark.parametrize("profile", ["records", "planning"])
 def test_public_query_reads_committed_store_rows_without_rendered_files(paired, profile):
-    from exomem.collection_store.preview import preview_store
+    from evermatter.collection_store.preview import preview_store
 
     invoke, roots, handle = paired
     paired_create(paired, profile, scaffold=False)
@@ -218,8 +218,8 @@ def test_public_query_reads_committed_store_rows_without_rendered_files(paired, 
 
 
 def test_bound_direct_record_query_uses_the_store_without_file_authority(paired):
-    from exomem import record_governance
-    from exomem.collection_store.preview import preview_store
+    from evermatter import record_governance
+    from evermatter.collection_store.preview import preview_store
 
     invoke, roots, handle = paired
     paired_create(paired, "records", scaffold=False)
@@ -309,7 +309,7 @@ def test_file_and_store_queries_share_operator_and_aggregate_results(paired, pro
 def test_records_query_lists_only_the_sources_it_returns(paired, monkeypatch):
     """A one-row query must not carry every item's source version: above a few hundred
     items that list alone exceeded the response cap, and both modes refused the query."""
-    from exomem import query_data, vault
+    from evermatter import query_data, vault
 
     invoke, roots, _ = paired
     paired_create(paired, "records", scaffold=False)
@@ -384,8 +384,8 @@ def test_records_child_expansion_matches_file_query(paired):
 @pytest.mark.parametrize("insertion", ["newest-first", "oldest-first"])
 def test_markdown_log_query_preserves_declared_order_and_notes(paired, insertion):
     """Bounded pages preserve log order and notes declared outside item_schema."""
-    from exomem import record_governance
-    from exomem.collection_store.preview import preview_store
+    from evermatter import record_governance
+    from evermatter.collection_store.preview import preview_store
 
     invoke, roots, handle = paired
     text = (manifest_text()
@@ -591,8 +591,8 @@ def test_validate_refuses_an_identity_change_in_both_storage_modes(paired, profi
 
 @pytest.mark.parametrize("profile", ["records", "planning"])
 def test_revision_hash_parity_obeys_the_ruled_normalization(paired, profile):
-    from exomem import record_governance
-    from exomem.collection_store.preview import preview_store
+    from evermatter import record_governance
+    from evermatter.collection_store.preview import preview_store
 
     invoke, roots, handle = paired
     made = paired_create(paired, profile)

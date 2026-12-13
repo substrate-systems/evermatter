@@ -5,8 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
-from exomem import state_paths
-from exomem import voice_profiles as vp
+from evermatter import state_paths
+from evermatter import voice_profiles as vp
 
 
 def test_store_path_is_operational_infra_not_a_note_tree():

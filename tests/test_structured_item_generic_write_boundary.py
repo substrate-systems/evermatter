@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import create_file as create_file_module
-from exomem import edit as edit_module
+from evermatter import create_file as create_file_module
+from evermatter import edit as edit_module
 
 
 @pytest.mark.parametrize(

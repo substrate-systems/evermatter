@@ -28,13 +28,15 @@ The upload handoff uses the current MCP authorization. It needs no separate loca
 The CLI reads the original under the selected root. The service receives bytes and cannot select a client filesystem path.
 An upload only holds bytes temporarily. The later capture receipt proves that the Source was stored.
 
-Handoffs expire within fifteen minutes and permit one upload. The byte limit is at most 100 MiB, or a smaller deployment limit.
+Handoffs expire within fifteen minutes and permit one upload. One request carries at most the smaller of `EVERMATTER_UPLOAD_MAX_BYTES` and `EVERMATTER_UPLOAD_EDGE_MAX_BYTES` (both default 100 MB).
+A larger file, declared with `size_bytes`, is sent in parts up to `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` (default 10 GiB) on a personal server.
+The reply's `open`, `send` and `check` lines need a POSIX shell. A client with only a native Windows shell runs `evermatter attach` with the reply as its handoff file.
 The issuing authorization must remain active. Another session cannot redeem its held file.
 After an upload loses its reply, obtain a fresh handoff; the unused hold expires.
 
 ## Sandbox clients
 
-A chat client with a code sandbox and no local `exomem` install can use the same handoff on a personal server or on Evermatter Cloud.
+A chat client with a code sandbox and no local `evermatter` install can use the same handoff on a personal server or on Evermatter Cloud.
 This covers claude.ai, Claude desktop chat and Cowork. It needs the user's opt-in: code execution on, and the Evermatter host allowed for network access.
 It needs no user token.
 

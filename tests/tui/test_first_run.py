@@ -10,7 +10,7 @@ pytest.importorskip("textual")
 
 from _fake import FakeBackend  # noqa: E402
 
-from exomem import note_types  # noqa: E402
+from evermatter import note_types  # noqa: E402
 
 pytestmark = pytest.mark.anyio
 

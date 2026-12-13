@@ -15,7 +15,7 @@ from _public_call import public_call
 from fastmcp import Client
 from test_adoption_paging import PDF, _stage
 
-from exomem import (
+from evermatter import (
     adoption_run,
     client_artifacts,
     command_surface,
@@ -338,7 +338,7 @@ def test_a_call_with_only_the_path_after_done_answers_done_again_and_starts_no_r
 
 def test_a_file_that_a_rerun_of_a_local_import_copies_after_done_is_filed_by_the_next_call(vault, tmp_path, monkeypatch):
     """Catches a finished import that answers `done` from its old scan, so the file that a rerun copied is never filed."""
-    monkeypatch.setattr(local_import, "user_state_dir", lambda name: str(tmp_path / "user-state"))
+    monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda name: tmp_path / "user-state")
     folder = tmp_path / "elsewhere" / "Field Notes"
     folder.mkdir(parents=True)
     (folder / "a.txt").write_text("The first field note.\n", encoding="utf-8")

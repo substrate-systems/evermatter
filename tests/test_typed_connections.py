@@ -19,7 +19,7 @@ from test_context_catalogue import INSIGHTS, _built, _page
 from test_governance_egress import _external, write_rule, write_scope
 from test_task_context_links import _discover, _discover_packet, _lead, _linked
 
-from exomem import (
+from evermatter import (
     context_roles,
     context_views,
     epistemic_graph,
@@ -29,9 +29,9 @@ from exomem import (
     working_set,
     working_set_runtime,
 )
-from exomem import vault as vault_module
-from exomem.governance import egress
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import vault as vault_module
+from evermatter.governance import egress
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 def _warm_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -233,7 +233,7 @@ def test_the_served_record_keeps_relation_ref_and_tier_only(vault: Path, monkeyp
 
 def test_every_tier_behaviour_is_one_the_registry_declares() -> None:
     """A misspelt behaviour would silently never match and drop its relations to the last tier."""
-    from exomem import relation_registry
+    from evermatter import relation_registry
 
     tiers = (
         working_set._CONNECTION_TIER_ZERO_BEHAVIOURS | working_set._CONNECTION_LAST_TIER_BEHAVIOURS
@@ -469,8 +469,8 @@ def test_a_leads_own_method_is_never_cut_while_its_link_is_served(vault: Path, m
 def test_the_default_recall_budget_is_six_thousand_with_a_half_turn_slice(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A default request reports a 6,000-char limit; with map and task context populated the slice holds back half."""
     _page(vault, "alignment-visit", body=LEAD_BODY)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "on")
     _built(vault).close()
     lexstore.ensure_fresh(vault)
     packet = _activate(vault, turn=TURN)
@@ -560,7 +560,7 @@ def test_a_connection_to_an_ended_relation_is_a_pointer_marked_as_history(
         + f"\n## Claim\n\n- id: current\n- relations: kin_of: [[{current.removesuffix('.md')}]]\n\n"
         "The coordinator is a relative of the current contact.\n",
     )
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "anchors")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "anchors")
     _built(vault).close()
     lexstore.ensure_fresh(vault)
     _warm_resolver(monkeypatch)
@@ -585,7 +585,7 @@ def graph_reason_pages(vault: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[st
     report = _page(vault, "visit-report", body=(
         f"The revised visit report.\n\n- supersedes [[{seed.removesuffix('.md')}]] after review\n"
     ))
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "anchors")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "anchors")
     _built(vault).close()
     lexstore.ensure_fresh(vault)
     _warm_resolver(monkeypatch)

@@ -12,14 +12,14 @@ def test_embeddings_profile_flips_only_the_embedding_knob() -> None:
     emb = embeddings_profile()
     # Empty string, not "0": exomem's flag checks are string-truthiness, so
     # any non-empty value (including "0") would keep embeddings DISABLED.
-    assert emb.settings["EXOMEM_DISABLE_EMBEDDINGS"] == ""
-    assert lex.settings["EXOMEM_DISABLE_EMBEDDINGS"] == "1"
+    assert emb.settings["EVERMATTER_DISABLE_EMBEDDINGS"] == ""
+    assert lex.settings["EVERMATTER_DISABLE_EMBEDDINGS"] == "1"
     differing = {
         key
         for key in set(lex.settings) | set(emb.settings)
         if lex.settings.get(key) != emb.settings.get(key)
     }
-    assert differing == {"EXOMEM_DISABLE_EMBEDDINGS"}
+    assert differing == {"EVERMATTER_DISABLE_EMBEDDINGS"}
     assert emb.name != lex.name
 
 

@@ -12,13 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, freshness, set_frontmatter_field
-from exomem import delete_file as delete_file_module
-from exomem import due_state as due_state_module
-from exomem import find as find_module
-from exomem import note as note_module
-from exomem.capabilities import ActiveSurfaceDescriptor, active_surface
-from exomem.vault import WikilinkResolver
+from evermatter import commands, freshness, set_frontmatter_field
+from evermatter import delete_file as delete_file_module
+from evermatter import due_state as due_state_module
+from evermatter import find as find_module
+from evermatter import note as note_module
+from evermatter.capabilities import ActiveSurfaceDescriptor, active_surface
+from evermatter.vault import WikilinkResolver
 
 pytestmark = pytest.mark.usefixtures("obligations_only")
 
@@ -313,7 +313,7 @@ def test_a_write_delta_never_builds_the_vault_resolver_from_disk_on_the_calling_
     monkeypatch: pytest.MonkeyPatch,
     resolver_builds: list[int],
 ) -> None:
-    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
     vault, sources = imported
     page = _write_prediction(vault, sources[0])
     # Neither cheap route can answer: no resolver is cached, and an out-of-band
@@ -338,7 +338,7 @@ def test_a_write_delta_with_a_warm_resolver_applies_inline(
     monkeypatch: pytest.MonkeyPatch,
     resolver_builds: list[int],
 ) -> None:
-    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
     vault, sources = imported
     page = _write_prediction(vault, sources[0])
     find_module.shared_resolver(vault)
@@ -356,7 +356,7 @@ def test_a_deferred_source_half_does_not_overwrite_a_later_write_of_the_same_pag
     imported: tuple[Path, list[str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
     vault, sources = imported
     walking, resume = threading.Event(), threading.Event()
     build = WikilinkResolver._build

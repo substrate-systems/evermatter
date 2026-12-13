@@ -18,7 +18,7 @@ from _public_call import public_call
 from conversation_vault import seed
 from test_governance_egress import _external, write_rule, write_scope
 
-from exomem import (
+from evermatter import (
     call_ledger,
     commands,
     lexstore,
@@ -28,7 +28,7 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem.governance.principal import request_scope
+from evermatter.governance.principal import request_scope
 
 # This module tests the `anchors` packet, the rollback mode; `maps` is the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")
@@ -45,7 +45,7 @@ def cvault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     lexstore.ensure_fresh(vault)
     working_set_runtime.reset_caches_for_tests()
     working_set_index.WorkingSetIndex(vault).rebuild()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     return vault
 
 
@@ -56,13 +56,13 @@ def _all_files(*roots: Path) -> list[Path]:
 def _call_through_the_server(vault: Path, monkeypatch: pytest.MonkeyPatch, arguments: dict) -> dict:
     """One `activate_context` call through the built MCP server WITH its
     middleware, so the call ledger records it exactly as in production."""
-    from exomem import recall_summary, server as server_module
+    from evermatter import recall_summary, server as server_module
 
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    for name in ("EXOMEM_DISABLE_EMBEDDINGS", "EXOMEM_DISABLE_RELEVANCE_CHECK", "EXOMEM_DISABLE_FILE_WATCHER"):
+    for name in ("EVERMATTER_DISABLE_EMBEDDINGS", "EVERMATTER_DISABLE_RELEVANCE_CHECK", "EVERMATTER_DISABLE_FILE_WATCHER"):
         monkeypatch.setenv(name, "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_CALL_LEDGER", raising=False)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     mcp = server_module.build_server(require_auth=False)
     result = asyncio.run(mcp.call_tool(
         *public_call("activate_context", {**arguments, "response_detail": "full"})
@@ -79,8 +79,8 @@ def test_no_state_file_holds_the_conversation_or_its_hash(
 ) -> None:
     logs = tmp_path / "logs"
     ledger = tmp_path / "ledger"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(logs))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(ledger))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(logs))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(ledger))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
     monkeypatch.setattr(query_log, "_disabled", lambda: False)
     call_ledger.reset_chain_cache()
@@ -122,7 +122,7 @@ def test_the_activation_log_holds_only_presence_counts_and_the_state(
     cvault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     logs = tmp_path / "logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(logs))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(logs))
     monkeypatch.setattr(query_log, "_disabled", lambda: False)
     commands.op_activate_context(cvault, turn=TURN)
     commands.op_activate_context(

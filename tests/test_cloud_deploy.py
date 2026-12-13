@@ -33,26 +33,27 @@ spec.loader.exec_module(cloud_deploy)
 
 ANSWERS = json.loads((ROOT / "tests/fixtures/cloud-deploy/answers.json").read_text(encoding="utf-8"))
 DEPLOY_TOKEN = "deploy-token-value-that-must-never-be-printed"  # noqa: S105 - a test value
-ALERT_URL = "https://app.example.test/api/exomem/alerts/alert-capability-that-must-never-be-printed"
+ALERT_URL = "https://app.example.test/api/evermatter/alerts/alert-capability-that-must-never-be-printed"
 DIGEST = "sha256:" + "2" * 64
 IMAGE = f"ghcr.io/substrate-systems/evermatter@{DIGEST}"
 ENV = {
     "GITHUB_REPOSITORY": "example-owner/example-repo",
     "GITHUB_API_URL": "https://api.github.test",
     "GH_TOKEN": "github-token-that-must-never-be-printed",
-    "EXOMEM_SUBSTRATE_URL": "https://app.example.test",
-    "EXOMEM_DEPLOY_TOKEN": DEPLOY_TOKEN,
-    "EXOMEM_CLOUD_DEPLOY_ALERT_URL": ALERT_URL,
+    "EVERMATTER_SUBSTRATE_URL": "https://app.example.test",
+    "EVERMATTER_DEPLOY_TOKEN": DEPLOY_TOKEN,
+    "EVERMATTER_CLOUD_DEPLOY_ALERT_URL": ALERT_URL,
     "CLOUD_DEPLOY_POLL_INTERVAL_SECONDS": "15",
     "CLOUD_DEPLOY_POLL_TIMEOUT_SECONDS": "600",
 }
+ENV_WITHOUT_SETTINGS = {name: value for name, value in ENV.items() if "DEPLOY" not in name and "SUBSTRATE" not in name}
 # The run's clock: two hours after the newest recorded release's publish time (2026-11-10T09:00:00Z).
 NOW = datetime(2026, 11, 10, 11, 0, tzinfo=UTC)
 # What a run that finds no lag sends once it has read the view: `cloud-release-behind` and `cloud-cell-pinned`, both resolved.
 LAG_RESOLVED = [(cloud_deploy.RELEASE_BEHIND_ALERT, False), (cloud_deploy.CELL_PINNED_ALERT, False)]
 FAILING_RESOLVED = (cloud_deploy.FAILING_ALERT, False)
 # Only the chart and controller's test and Markdown files changed since the platform's release.
-TESTS_AND_DOCS = ["infra/cellctl/tests/test_reconcile.py", "infra/helm/platform/OWNERSHIP.md", "src/exomem/server.py"]
+TESTS_AND_DOCS = ["infra/cellctl/tests/test_reconcile.py", "infra/helm/platform/OWNERSHIP.md", "src/evermatter/server.py"]
 CHART_CHANGE = ["infra/helm/platform/templates/cellctl.yaml"]
 
 
@@ -247,7 +248,8 @@ def test_the_deploy_chart_and_release_name_the_same_cell_image_repositories() ->
         if str(step.get("with", {}).get("subject-name", "")).startswith("ghcr.io/")
     }
     newest = next(iter(cloud_deploy.CELL_IMAGE_BUILDERS))
-    assert published == {newest, f"{newest}-cellctl", f"{newest}-key-custodian", f"{newest}-protected-executor"}
+    assert published == {newest, f"{newest}-cellctl", f"{newest}-key-custodian", f"{newest}-protected-executor",
+                         f"{newest}-release-verifier"}
 
 
 @pytest.mark.parametrize("answer", ["substrate_error_image_seen", "substrate_error_release_older"])
@@ -519,10 +521,32 @@ def test_a_pin_count_that_substrate_does_not_report_sends_nothing_and_says_so(ca
 def test_without_its_deploy_token_the_workflow_does_nothing(capsys) -> None:
     recorded = Recorded(["substrate_rollout_behind"])
 
-    code, log, _ = _run(recorded, capsys, env={**ENV, "EXOMEM_DEPLOY_TOKEN": ""})
+    code, log, _ = _run(recorded, capsys, env={**ENV, "EVERMATTER_DEPLOY_TOKEN": ""})
 
     assert (code, recorded.calls) == (0, [])
     assert "CLOUD_DEPLOY_NOT_CONFIGURED" in log
+
+
+def test_an_environment_that_still_sets_the_earlier_names_configures_the_run() -> None:
+    """Defect: the rename drops the earlier names, so a shell or job that sets them runs unconfigured and succeeds."""
+    earlier = {"EXOMEM_SUBSTRATE_URL": "https://app.example.test/", "EXOMEM_DEPLOY_TOKEN": DEPLOY_TOKEN,
+               "EXOMEM_CLOUD_DEPLOY_ALERT_URL": ALERT_URL}
+
+    settings = cloud_deploy.Settings.from_env({**ENV_WITHOUT_SETTINGS, **earlier})
+
+    assert (settings.substrate_url, settings.deploy_token, settings.alert_url) == (
+        "https://app.example.test", DEPLOY_TOKEN, ALERT_URL)
+
+
+def test_two_different_values_for_the_deploy_token_stop_the_run_without_printing_either(capsys) -> None:
+    """Defect: one name silently wins, so the run sends the release to the wrong Substrate or with the wrong token."""
+    recorded = Recorded(["substrate_rollout_behind"])
+
+    code, log, _ = _run(recorded, capsys, env={**ENV, "EXOMEM_DEPLOY_TOKEN": "another-token-value"})
+
+    assert (code, recorded.calls) == (1, [])
+    assert "cloud-deploy: SETTING_CONFLICT EVERMATTER_DEPLOY_TOKEN and EXOMEM_DEPLOY_TOKEN" in log
+    assert DEPLOY_TOKEN not in log and "another-token-value" not in log
 
 
 def test_the_gate_globs_select_the_chart_and_controller_build_inputs() -> None:
@@ -530,7 +554,7 @@ def test_the_gate_globs_select_the_chart_and_controller_build_inputs() -> None:
 
     assert cloud_deploy.platform_inputs([
         "infra/helm/platform/templates/cloud-gateway.yaml", "infra/cellctl/src/cellctl/reconcile.py",
-        "infra/cellctl/tests/test_rollout.py", "infra/helm/platform/OWNERSHIP.md", "src/exomem/server.py",
+        "infra/cellctl/tests/test_rollout.py", "infra/helm/platform/OWNERSHIP.md", "src/evermatter/server.py",
         "infra/helm/platform/files/upgrade-barriers-v1.json",
     ], include, exclude) == [
         "infra/helm/platform/templates/cloud-gateway.yaml", "infra/cellctl/src/cellctl/reconcile.py",

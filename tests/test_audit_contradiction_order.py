@@ -8,7 +8,7 @@ ordering layer on top of it:
 - priority sorts by cosine (closer first) and by ACT-R dormancy (a forgotten note
   in a close pair lifts the pair),
 - same-family pairs are demoted below cross-family pairs,
-- the surfaced set is capped at EXOMEM_CONTRADICTION_TOP_N with an explicit
+- the surfaced set is capped at EVERMATTER_CONTRADICTION_TOP_N with an explicit
   omitted-count summary finding (no silent truncation),
 - nothing is mutated.
 
@@ -27,9 +27,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import audit as audit_module
-from exomem import embeddings
-from exomem import find as find_module
+from evermatter import audit as audit_module
+from evermatter import embeddings
+from evermatter import find as find_module
 
 _TODAY = dt.date(2026, 6, 27)
 _BODY = "Zylo narwhal quokka substrate measure-not-judge corpus contradiction body."
@@ -61,9 +61,9 @@ def _install(
     """Seed each pair's two notes and patch `all_vectors` so the planted pair has
     exactly the given cosine (orthonormal per-pair 2-D blocks → zero cross-pair
     cosine). Returns {(rel_a, rel_b): (key_a, key_b)} sorted-key form."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_CONTRADICTION_FLOOR", str(floor))
-    monkeypatch.setenv("EXOMEM_DUP_THRESHOLD", str(ceiling))
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_FLOOR", str(floor))
+    monkeypatch.setenv("EVERMATTER_DUP_THRESHOLD", str(ceiling))
 
     dim = 2 * len(pairs)
     vecs: dict[str, np.ndarray] = {}
@@ -162,7 +162,7 @@ def test_dormant_note_lifts_equally_close_pair(
                 "top_k": [{"path": f"Knowledge Base/Notes/Insights/{note}"}],
             }))
     (logs / "queries.jsonl").write_text("\n".join(surfacings) + "\n", encoding="utf-8")
-    monkeypatch.delenv("EXOMEM_DISABLE_RELEVANCE_CHECK", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", raising=False)
     monkeypatch.setattr(audit_module, "_RELEVANCE_LOGS_DIR", logs)
 
     pf = _pair_findings(_run(vault))
@@ -247,7 +247,7 @@ def test_cap_surfaces_top_n_and_reports_omitted(
         for i in range(5)
     ]
     _install(vault, monkeypatch, pairs, ceiling=0.95)
-    monkeypatch.setenv("EXOMEM_CONTRADICTION_TOP_N", "3")
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_TOP_N", "3")
 
     findings = _run(vault)
     pf = _pair_findings(findings)
@@ -272,7 +272,7 @@ def test_top_n_zero_disables_cap(
         for i in range(5)
     ]
     _install(vault, monkeypatch, pairs, ceiling=0.95)
-    monkeypatch.setenv("EXOMEM_CONTRADICTION_TOP_N", "0")
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_TOP_N", "0")
 
     findings = _run(vault)
     assert len(_pair_findings(findings)) == 5
@@ -317,7 +317,7 @@ def test_audit_does_not_mutate_vault(
 def test_noop_when_embeddings_disabled(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Suite default EXOMEM_DISABLE_EMBEDDINGS=1 → short-circuit even with vectors
+    # Suite default EVERMATTER_DISABLE_EMBEDDINGS=1 → short-circuit even with vectors
     # patched in. The ordering layer never runs.
     _seed(vault, "Notes/Insights/d-a.md")
     _seed(vault, "Notes/Insights/d-b.md")
@@ -370,10 +370,10 @@ def _chunked_pages(vault: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list[s
     - Page 6 holds the same two chunks toward page 1, so that pair counts only from page 1.
     - The first chunk of page 2 and the first chunk of page 3 are at 0.6 and 0.65 to page 7.
     """
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_CONTRADICTION_FLOOR", "0.55")
-    monkeypatch.setenv("EXOMEM_DUP_THRESHOLD", "0.7")
-    monkeypatch.setenv("EXOMEM_CONTRADICTION_TOP_N", "0")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_FLOOR", "0.55")
+    monkeypatch.setenv("EVERMATTER_DUP_THRESHOLD", "0.7")
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_TOP_N", "0")
     keys = [_seed(vault, f"Notes/Insights/chunked-{page}.md") for page in range(8)]
     chunks = [
         [np.eye(16, dtype=np.float32)[page]] * count
@@ -434,7 +434,7 @@ def test_audit_queues_snapshot_claims_and_drops_a_label_after_claim_edit(
 ) -> None:
     import sensing_fixture as sf
 
-    from exomem import claims, sensed_model, sensor_worker
+    from evermatter import claims, sensed_model, sensor_worker
 
     sf.enable(monkeypatch)
     _install(vault, monkeypatch, [("Notes/Insights/claim-a.md", "Notes/Insights/claim-b.md", 0.8)])
@@ -477,7 +477,7 @@ def test_audit_consumes_current_ledger_evidence_while_projection_is_unavailable(
 ) -> None:
     import sensing_fixture as sf
 
-    from exomem import sensed_model, sensor_worker
+    from evermatter import sensed_model, sensor_worker
 
     sf.enable(monkeypatch)
     _install(
@@ -502,8 +502,8 @@ def test_audit_captures_the_actual_published_release_scope_before_parsing(
 ) -> None:
     import sensing_fixture as sf
 
-    from exomem import published_admission, sensed_model
-    from exomem.governance import egress
+    from evermatter import published_admission, sensed_model
+    from evermatter.governance import egress
 
     sf.enable(monkeypatch)
     store = sensed_model.ProjectionStore(vault)
@@ -539,7 +539,7 @@ def test_audit_captures_the_actual_published_release_scope_before_parsing(
 def test_completed_empty_audit_scope_retires_obsolete_candidates(vault: Path, monkeypatch) -> None:
     import sensing_fixture as sf
 
-    from exomem import sensed_model
+    from evermatter import sensed_model
 
     sf.enable(monkeypatch)
     _install(

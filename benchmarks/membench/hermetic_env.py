@@ -16,7 +16,7 @@ import os
 def apply_os_requirements(env: dict[str, str], home: os.PathLike[str] | str) -> dict[str, str]:
     """Add what Windows needs to run a Python child, in place; return *env*.
 
-    `SystemRoot`: Windows resolves Winsock through it, and `exomem.__main__`
+    `SystemRoot`: Windows resolves Winsock through it, and `evermatter.__main__`
     imports `asyncio`, whose Windows event loop pulls that in at import time.
     Omitting it does not merely lose a convenience -- the interpreter exits with
     `OSError [WinError 10106] The requested service provider could not be loaded

@@ -11,20 +11,20 @@ from pathlib import Path
 
 import pytest
 
-from exomem import attention as attention_module
-from exomem import audit as audit_module
-from exomem import capabilities, commands, index_paths
-from exomem import entity_types as entity_types_module
-from exomem import review_state as review_state_module
-from exomem.governance.principal import library_scope
+from evermatter import attention as attention_module
+from evermatter import audit as audit_module
+from evermatter import capabilities, commands, index_paths
+from evermatter import entity_types as entity_types_module
+from evermatter import review_state as review_state_module
+from evermatter.governance.principal import library_scope
 
 
 def test_a_guest_is_refused_the_audit_before_and_after_a_raw_source_lands(vault: Path) -> None:
     """The audit's link-existence walks and index checks read every file, so a
     guest is refused it on a vault with no policy too; the owner's audit
     counts a protected source."""
-    from exomem import commands
-    from exomem.governance import principal
+    from evermatter import commands
+    from evermatter.governance import principal
 
     guest = principal.RequestPrincipal(
         "principal:" + "ab" * 32, surface="mcp", issuer_family="mcp-oauth:synthetic",
@@ -46,7 +46,7 @@ def test_a_guest_is_refused_the_audit_before_and_after_a_raw_source_lands(vault:
 
 def test_audit_and_reconcile_import_in_fresh_process() -> None:
     imported = subprocess.run(
-        [sys.executable, "-c", "import exomem.audit; import exomem.reconcile"],
+        [sys.executable, "-c", "import evermatter.audit; import evermatter.reconcile"],
         text=True,
         capture_output=True,
         check=False,
@@ -573,6 +573,30 @@ def test_forward_reference_clears_when_target_is_created(vault: Path) -> None:
     assert not any("future-pattern" in f.detail for f in after.findings)
 
 
+def test_a_link_to_a_title_with_a_slash_is_not_a_forward_reference(vault: Path) -> None:
+    """The reader resolves `[[Garden / greenhouse plan]]` to its page, so the audit never tells
+    anyone to create a second page for it."""
+    plan = vault / "Knowledge Base" / "Notes" / "Ideas" / "garden-greenhouse-plan.md"
+    plan.parent.mkdir(parents=True, exist_ok=True)
+    plan.write_text(
+        '---\ntype: idea\ntitle: "Garden / greenhouse plan"\n---\n# Plan\n', encoding="utf-8"
+    )
+    insight = (
+        vault / "Knowledge Base" / "Notes" / "Insights"
+        / "progressive-disclosure-without-mode-fragmentation.md"
+    )
+    insight.write_text(
+        insight.read_text(encoding="utf-8")
+        + "\n\nSee [[Garden / greenhouse plan]] and [[Garden / orchard plan]].\n",
+        encoding="utf-8",
+    )
+
+    report = audit_module.audit(vault, categories=["broken_wikilink", "forward_reference"])
+
+    named = [f for f in report.findings if "Garden /" in f.detail]
+    assert [(f.category, "orchard" in f.detail) for f in named] == [("forward_reference", True)]
+
+
 def test_audit_does_not_flag_parent_vault_wikilinks(vault: Path, tmp_path: Path) -> None:
     """Wikilinks to curated sibling folders outside Knowledge Base/ (read-only
     material, e.g. a `Reference/` tree) are legitimate per SKILL.md rule 1 and
@@ -865,7 +889,7 @@ def test_fold_steps_from_two_groups_go_into_one_proposal(vault: Path) -> None:
     """A batch folds several groups in one run, so the steps the audit suggests must not share an id across groups."""
     from duplicate_fixtures import evidence_filing
 
-    from exomem import curation
+    from evermatter import curation
 
     _three_photos(vault)
     scan = b"%PDF a scanned letter"
@@ -897,7 +921,7 @@ def test_a_copy_cited_by_a_source_becomes_the_suggested_canonical_page_and_its_s
     """A Source cannot be repointed, so the page it cites must stay. Suggesting the oldest filing would send the reader into a refusal."""
     from duplicate_fixtures import evidence_filing, source_filing
 
-    from exomem import curation
+    from evermatter import curation
 
     data = b"\x89PNG photo of the notice"
     oldest = evidence_filing(vault, "Case", "letters", "notice.png", data, filed=dt.date(2026, 1, 1))
@@ -970,8 +994,8 @@ def _external_caller_who_cannot_read_sources(vault: Path):
     """A new request scope for an external caller who may read every page of a governed vault except the Sources lane."""
     from test_governance_egress import EXTERNAL, write_rule, write_scope
 
-    from exomem.governance import egress, membership, policy
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance import egress, membership, policy
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     write_scope(vault, paths="Sources/**", name="Sources")
     write_rule(vault, ceiling=egress.LEVEL_NONE)
@@ -982,7 +1006,7 @@ def _external_caller_who_cannot_read_sources(vault: Path):
 
 
 def _restricted_duplicate_answer(vault: Path) -> tuple[list[dict], dict]:
-    from exomem import duplicate_audit
+    from evermatter import duplicate_audit
 
     findings, report, _ = duplicate_audit.check(vault, {"duplicate_content"})
     return [finding.as_dict() for finding in findings], report
@@ -1041,7 +1065,7 @@ def test_a_text_source_and_a_source_with_an_original_hold_identical_bytes_but_ne
 
 def test_an_evidence_page_outside_the_family_folders_gives_a_finding_with_no_step_and_a_reason(vault: Path) -> None:
     """A fold of two Evidence pages needs both in a family folder: the audit must not offer a step that proposal refuses."""
-    from exomem import lexstore
+    from evermatter import lexstore
 
     pages = _three_photos(vault)
     family, loose = pages[2].rpartition("/")[0], "Knowledge Base/Evidence/Case"
@@ -1062,7 +1086,7 @@ def test_a_row_lost_from_the_index_is_reconciled_before_the_audit_counts(vault: 
     import sqlite3
     from contextlib import closing
 
-    from exomem import lexstore
+    from evermatter import lexstore
 
     pages = _three_photos(vault)
     with closing(sqlite3.connect(lexstore.lexical_path(vault))) as conn:
@@ -1096,7 +1120,7 @@ def test_a_protected_group_without_a_matching_binding_is_unverifiable_not_stale(
 
 
 def test_an_index_that_cannot_answer_reads_as_unchecked_never_as_zero(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     _three_photos(vault)
     monkeypatch.setattr(lexstore, "duplicate_groups", lambda _root: None)
@@ -1253,7 +1277,7 @@ def test_a_custody_only_audit_reports_a_hidden_derivative_missing_without_naming
 
     # Governance refuses the derivative to this caller, so it reports as missing
     # and lends the finding nothing of itself.
-    from exomem.governance import egress as egress_module
+    from evermatter.governance import egress as egress_module
 
     permits = egress_module.content_permits
 
@@ -1314,7 +1338,7 @@ def test_a_custody_only_audit_never_admits_or_parses_an_unmarked_page(
         encoding="utf-8",
     )
 
-    from exomem.governance import egress as egress_module
+    from evermatter.governance import egress as egress_module
 
     permitted: list[str] = []
     permits = egress_module.content_permits
@@ -1482,7 +1506,7 @@ def test_a_refused_page_with_a_malformed_scalar_does_not_crash_a_custody_only_au
 
     # Governance refuses the malformed page; its frontmatter still passes through
     # the selector first, and a refused page must never reach a decision or a crash.
-    from exomem.governance import egress as egress_module
+    from evermatter.governance import egress as egress_module
 
     permits = egress_module.content_permits
 
@@ -1525,7 +1549,7 @@ def test_a_symlinked_custody_page_lists_nothing_the_full_audit_does_not(
 def test_a_budget_that_expires_inside_the_lookup_reports_unknown(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import request_budget
+    from evermatter import request_budget
 
     rel = _custody_source(vault, "2026-11-01-kept-file.md", "2026-11-01")
     _cite_source(vault, rel)

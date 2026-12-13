@@ -6,8 +6,8 @@ covered separately via the injected embed_fn seam.
 
 from __future__ import annotations
 
-from exomem import find as find_mod
-from exomem import semantic_segments as ss
+from evermatter import find as find_mod
+from evermatter import semantic_segments as ss
 
 # --- format_ts ----------------------------------------------------------------
 
@@ -189,7 +189,7 @@ def test_max_words_force_splits() -> None:
     )  # ~610 words per line-pairing, far over the chunk cap
     segs = ss.segment_transcript(block, embed_fn=_topic_embed)
     assert segs is not None and len(segs) >= 2
-    from exomem.embeddings import MAX_WORDS_PER_CHUNK
+    from evermatter.embeddings import MAX_WORDS_PER_CHUNK
 
     assert all(len(s.split()) <= MAX_WORDS_PER_CHUNK for s in segs)
 
@@ -221,8 +221,8 @@ class _FakeImg:
 
 def test_gather_events_from_frames(vault) -> None:
 
-    from exomem import preserve, scene_frames
-    from exomem.embeddings import Scene
+    from evermatter import preserve, scene_frames
+    from evermatter.embeddings import Scene
 
     rel = "Knowledge Base/Evidence/Test/clips/demo.mp4"
     video = vault / rel
@@ -255,7 +255,7 @@ def test_gather_events_missing_frames_dir_is_empty(vault) -> None:
 
 from types import SimpleNamespace  # noqa: E402
 
-from exomem import embeddings  # noqa: E402
+from evermatter import embeddings  # noqa: E402
 
 
 def _page(title: str, body: str, media_type=None, media_file=None) -> SimpleNamespace:
@@ -266,7 +266,7 @@ def _page(title: str, body: str, media_type=None, media_file=None) -> SimpleName
 
 
 def test_seam_non_media_page_identical_to_chunk_text(vault, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
     page = _page("A note", "First paragraph.\n\nSecond paragraph.")
     assert embeddings._chunks_for_page(vault, page) == embeddings.chunk_text(
         page.title, page.body
@@ -274,7 +274,7 @@ def test_seam_non_media_page_identical_to_chunk_text(vault, monkeypatch) -> None
 
 
 def test_seam_gate_off_identical_for_timed_media(vault, monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
     body = "## Extracted text\n\n" + _timed_block(["alpha"] * 10)
     page = _page("A video", body, media_type="video")
     assert embeddings._chunks_for_page(vault, page) == embeddings.chunk_text(
@@ -283,7 +283,7 @@ def test_seam_gate_off_identical_for_timed_media(vault, monkeypatch) -> None:
 
 
 def test_seam_flat_transcript_falls_back(vault, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
     body = "## Extracted text\n\njust flat prose with no markers at all"
     page = _page("A video", body, media_type="video")
     assert embeddings._chunks_for_page(vault, page) == embeddings.chunk_text(
@@ -292,7 +292,7 @@ def test_seam_flat_transcript_falls_back(vault, monkeypatch) -> None:
 
 
 def test_seam_timed_video_gets_segment_chunks(vault, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
     monkeypatch.setattr(
         embeddings, "embed_texts", lambda texts, is_query=False: _topic_embed(texts)
     )
@@ -316,7 +316,7 @@ def test_seam_declines_a_timed_video_rather_than_encode_when_asked(vault, monkey
     chunking for everything else -- never a silent fallback to a different
     chunking that would no longer match the rows the embedding pass published.
     """
-    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
 
     def refuse(*args, **kwargs):
         raise AssertionError("the seam encoded")
@@ -334,7 +334,7 @@ def test_seam_declines_a_timed_video_rather_than_encode_when_asked(vault, monkey
     assert embeddings._chunks_for_page(vault, flat, allow_encode=False) == embeddings.chunk_text(
         flat.title, flat.body
     )
-    monkeypatch.delenv("EXOMEM_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
     assert embeddings._chunks_for_page(vault, timed, allow_encode=False) == embeddings.chunk_text(
         timed.title, timed.body
     )

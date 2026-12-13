@@ -27,7 +27,7 @@ from test_vault_store_migration import build_indexes, migrate_apply
 from test_vault_store_migration import vault as migration_vault  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 
-from exomem import (
+from evermatter import (
     append_to_file,
     commands,
     compiled_history,
@@ -41,9 +41,9 @@ from exomem import (
     vocabulary_auxiliaries,
     working_set_runtime,
 )
-from exomem.governance import trusted_views
-from exomem.governance.principal import library_scope, owner_principal, request_scope
-from exomem.vault_store import read as store_read
+from evermatter.governance import trusted_views
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
+from evermatter.vault_store import read as store_read
 
 
 @pytest.fixture
@@ -156,7 +156,7 @@ def test_a_revision_names_the_release_that_planned_it_even_if_committed_on_anoth
     # A reader tracing a bad interpretation needs the release behind it. The release
     # rides in the transition token: a retry after an upgrade must re-plan the same
     # history bytes, or the pending transition can never complete.
-    import exomem
+    import evermatter
 
     _write_page(tmp_path, source=_page_source("- [rule] First wording. ^stable"))
     unit = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0]
@@ -166,7 +166,7 @@ def test_a_revision_names_the_release_that_planned_it_even_if_committed_on_anoth
         expected_hash=_page_hash(tmp_path / PAGE), reason="The first correction.",
     )
     with monkeypatch.context() as planning:
-        planning.setattr(exomem, "__version__", "9999.0.0")
+        planning.setattr(evermatter, "__version__", "9999.0.0")
         validated = commands.op_observe_memory(tmp_path, operation="validate", **request)["semantic"]
 
     commands.op_observe_memory(
@@ -224,7 +224,7 @@ def test_each_prior_snapshot_needs_admission_before_counts_or_reason(
 ) -> None:
     _write_page(tmp_path, source=_page_source("- [rule] First wording. ^stable"))
     _correct(tmp_path, "Second wording.", "A private rationale.")
-    from exomem import registry_history
+    from evermatter import registry_history
 
     original = registry_history._require_snapshot_admission
 
@@ -472,9 +472,9 @@ def test_a_sparse_unit_read_is_capped_and_pages_on_to_its_old_revision(
 def test_export_and_restore_keep_prior_compiled_interpretations(tmp_path: Path, owner) -> None:
     from dataclasses import replace
 
-    from exomem import graph_sync
-    from exomem import init as init_module
-    from exomem import vault_portability as portability
+    from evermatter import graph_sync
+    from evermatter import init as init_module
+    from evermatter import vault_portability as portability
 
     source = tmp_path / "source"
     init_module.init_vault(source)
@@ -534,7 +534,7 @@ def test_retained_source_bindings_need_current_authority_before_history_disclosu
 ) -> None:
     from test_observe_memory import _origin_block
 
-    from exomem import origin_bindings, provenance
+    from evermatter import origin_bindings, provenance
 
     _write_page(tmp_path)
     clean = commands.op_observe_memory(
@@ -694,7 +694,7 @@ def test_limited_legacy_path_ref_edit_keeps_public_prior_under_project_scope(
     public_matter_writer, vault: Path,
 ) -> None:
     """Legacy history uses the producer's path identity without granting UUID authority."""
-    from exomem import context_refs
+    from evermatter import context_refs
 
     _, authenticate = public_matter_writer
     source = "---\nproject: public-project\n---\nThe window is 30 minutes.\n"
@@ -807,7 +807,7 @@ def test_retained_bridge_cannot_borrow_the_current_bridge_approval(vault: Path) 
     """An approved current bridge must not authorize different retained bridge bytes."""
     from test_governance_bridges import BRIDGE_PATH, _external, _write_bridge_fixture
 
-    from exomem import registry_history
+    from evermatter import registry_history
 
     bridge, _ = _write_bridge_fixture(vault, approval=False)
     snapshot = bridge.read_bytes()
@@ -828,7 +828,7 @@ def test_terminal_history_binding_cannot_outlive_its_exact_current_parent(
     public_matter_writer, vault: Path, change: str,
 ) -> None:
     """Terminal shaping must not bind stale parent evidence or another memory URI."""
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     _, authenticate = public_matter_writer
     source = _untyped_page_source("An earlier interpretation.").replace(
@@ -858,8 +858,8 @@ def test_terminal_history_binding_cannot_outlive_its_exact_current_parent(
 def test_a_registered_dynamic_entity_keeps_both_prior_meanings_on_one_node(
     vault: Path, owner
 ) -> None:
-    from exomem import entity_types, memory_refs
-    from exomem.governance.principal import library_scope
+    from evermatter import entity_types, memory_refs
+    from evermatter.governance.principal import library_scope
 
     proposal = {
         "schema_version": 1,
@@ -931,7 +931,7 @@ def test_a_registered_dynamic_entity_keeps_both_prior_meanings_on_one_node(
 def test_prior_revision_stays_readable_when_page_definitions_become_unreadable(
     tmp_path: Path, owner, monkeypatch
 ) -> None:
-    from exomem.vocabulary import instances
+    from evermatter.vocabulary import instances
 
     _write_page(tmp_path, source=_page_source("- [rule] First wording. ^stable"))
     unit = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0]

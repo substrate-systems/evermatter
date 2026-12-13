@@ -7,9 +7,9 @@ import httpx
 import pytest
 from key_value.aio.stores.memory import MemoryStore
 
-from exomem.auth_sessions import SessionAuthority, SessionIdentity
-from exomem.lease_coordinator import SQLiteStateStore, create_app
-from exomem.remote_oauth_storage import ReadThroughMirrorStorage, RemoteOAuthStorage
+from evermatter.auth_sessions import SessionAuthority, SessionIdentity
+from evermatter.lease_coordinator import SQLiteStateStore, create_app
+from evermatter.remote_oauth_storage import ReadThroughMirrorStorage, RemoteOAuthStorage
 
 
 @pytest.mark.anyio
@@ -212,20 +212,20 @@ def test_remote_session_authority_requires_storage_bearer() -> None:
 
 
 def test_shared_storage_requires_stable_key_and_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem.server_auth import build_oauth
+    from evermatter.server_auth import build_oauth
 
     base = {
         "GITHUB_CLIENT_ID": "client",
         "GITHUB_CLIENT_SECRET": "secret",
-        "EXOMEM_GITHUB_USERNAME": "person",
-        "EXOMEM_OAUTH_STORAGE_URL": "https://coordinator.example",
+        "EVERMATTER_GITHUB_USERNAME": "person",
+        "EVERMATTER_OAUTH_STORAGE_URL": "https://coordinator.example",
     }
     for key, value in base.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.delenv("EXOMEM_JWT_SIGNING_KEY", raising=False)
-    with pytest.raises(RuntimeError, match="EXOMEM_JWT_SIGNING_KEY"):
+    monkeypatch.delenv("EVERMATTER_JWT_SIGNING_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="EVERMATTER_JWT_SIGNING_KEY"):
         build_oauth(require_auth=True, base_url="https://memory.example")
 
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "stable-signing-key")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "stable-signing-key")
     with pytest.raises(RuntimeError, match="NAMESPACE"):
         build_oauth(require_auth=True, base_url="https://memory.example")

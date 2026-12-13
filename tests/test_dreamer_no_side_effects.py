@@ -21,7 +21,7 @@ from pathlib import Path
 import dreamer_fixture as fx
 import pytest
 
-from exomem import (
+from evermatter import (
     claims,
     commands,
     corpus_aware,
@@ -199,7 +199,7 @@ def test_no_writer_lease_or_mutation_guard(tmp_path: Path, monkeypatch) -> None:
 def test_no_model_is_loaded_or_run(tmp_path: Path, monkeypatch) -> None:
     vault = fx.build(tmp_path)
     spies = _install_all(monkeypatch)
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
     results = _run_to_quiet(vault)
     assert all(result.stop_reason != "error" for result in results), results
     assert spies.calls.get("model") is None
@@ -246,7 +246,7 @@ def test_structural_families_have_no_side_effects(
     state = review_state.state_path(vault)
     existed = state.exists()
     spies = _install_all(monkeypatch)
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
     results = _run_to_quiet(vault)
     assert all(result.stop_reason != "error" for result in results), results
     assert spies.calls == {}
@@ -278,7 +278,7 @@ def _dump(value: object) -> str:
 
 def test_off_is_byte_identical(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Off: the ordinary surfaces never consult the dreamer and change nothing."""
-    from exomem import due_state
+    from evermatter import due_state
 
     scratch = vault / "Knowledge Base/Notes/Research/Infrastructure/dreamer-off-scratch.md"
     scratch.parent.mkdir(parents=True, exist_ok=True)

@@ -16,16 +16,16 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     create_file as create_file_module,
 )
-from exomem import (
+from evermatter import (
     delete_directory as delete_directory_module,
 )
-from exomem import (
+from evermatter import (
     delete_file as delete_file_module,
 )
-from exomem import (
+from evermatter import (
     embeddings,
     find_corpus,
     graph_sync,
@@ -41,16 +41,16 @@ from exomem import (
     state_paths,
     writer_lease,
 )
-from exomem import (
+from evermatter import (
     move_file as move_file_module,
 )
-from exomem import (
+from evermatter import (
     recover_from_trash as recover_module,
 )
-from exomem import (
+from evermatter import (
     vault as vault_module,
 )
-from exomem.governance import (
+from evermatter.governance import (
     authorization_custody,
     catalog_publication,
     companions,
@@ -65,7 +65,7 @@ from exomem.governance import (
     schema_v4,
     store,
 )
-from exomem.governance.principal import library_scope, owner_principal
+from evermatter.governance.principal import library_scope, owner_principal
 
 SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
@@ -237,7 +237,7 @@ def _protected_file(path: Path, value: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(value)
     if os.name == "nt":
-        from exomem import mutation_lock
+        from evermatter import mutation_lock
 
         mutation_lock._windows_apply_private_dacl(
             path, mutation_lock._windows_current_user_sid()
@@ -899,7 +899,7 @@ def _preview_companion_backfill(
     *,
     now: int,
 ) -> dict[str, object]:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     with reserved_paths._owner_authority_scope("govern_memory"):
         return op_govern_memory(
@@ -920,7 +920,7 @@ def _commit_companion_backfill(
     now: int,
     crash_at: str | None = None,
 ) -> dict[str, object]:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     with reserved_paths._owner_authority_scope("govern_memory"):
         return op_govern_memory(
@@ -1027,8 +1027,8 @@ def test_v4_companion_backfill_recovers_after_catalog_publication(
     monkeypatch: pytest.MonkeyPatch,
     crash_at: str,
 ) -> None:
-    from exomem.governance.recovery import reconcile_governance_operations
-    from exomem.governance.tool import GovernanceCrash
+    from evermatter.governance.recovery import reconcile_governance_operations
+    from evermatter.governance.tool import GovernanceCrash
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -1079,8 +1079,8 @@ def test_v4_companion_backfill_recovers_catalog_after_companion_publication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.recovery import reconcile_governance_operations
-    from exomem.governance.tool import GovernanceCrash
+    from evermatter.governance.recovery import reconcile_governance_operations
+    from evermatter.governance.tool import GovernanceCrash
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -1153,8 +1153,8 @@ def test_v4_companion_backfill_publication_uncertainty_keeps_pending_journal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.recovery import reconcile_governance_operations
-    from exomem.governance.tool import GovernanceError
+    from evermatter.governance.recovery import reconcile_governance_operations
+    from evermatter.governance.tool import GovernanceError
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -1205,7 +1205,7 @@ def test_govern_memory_v4_proposal_persists_exact_authority_binding(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -1318,7 +1318,7 @@ def test_owner_refresh_rebuilds_canonical_catalog_without_changing_authority(
     monkeypatch: pytest.MonkeyPatch,
     retained_levels: frozenset[int],
 ) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -1444,8 +1444,8 @@ def test_owner_runtime_refreshes_an_obsolete_projector_with_no_manual_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An upgrade that bumps the projector must not strand content writes on a manual step."""
-    from exomem import server_runtime
-    from exomem.governance import tool
+    from evermatter import server_runtime
+    from evermatter.governance import tool
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -1496,7 +1496,7 @@ def test_owner_refresh_recovers_enrolled_empty_policy_without_republishing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import GovernanceCrash, GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceCrash, GovernanceError, op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -1635,8 +1635,8 @@ def test_v4_snapshot_decoder_refuses_impossible_directory_topology(
     documents: tuple[str, ...],
     directories: tuple[str, ...],
 ) -> None:
-    from exomem.governance import tool as governance_tool
-    from exomem.governance.tool import GovernanceError
+    from evermatter.governance import tool as governance_tool
+    from evermatter.governance.tool import GovernanceError
 
     with pytest.raises(GovernanceError, match="directories"):
         governance_tool._decoded_v4_authoring_snapshot(  # noqa: SLF001 - decoder fence
@@ -1648,7 +1648,7 @@ def test_govern_memory_v4_proposal_replays_an_unchanged_authoring_companion(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import GovernanceCrash, op_govern_memory
+    from evermatter.governance.tool import GovernanceCrash, op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -1704,7 +1704,7 @@ def test_govern_memory_v4_proposal_refuses_unprepared_model_measurements(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -1759,7 +1759,7 @@ def test_govern_memory_v4_commit_publishes_the_exact_reviewed_authority(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -1863,7 +1863,7 @@ def test_govern_memory_v4_suspend_and_resume_publish_complete_grant_tuple(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -1973,7 +1973,7 @@ def test_govern_memory_v4_suspend_expires_changed_grant_member_with_valid_manife
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -2056,7 +2056,7 @@ def test_govern_memory_v4_widening_suspend_keeps_predecessor_on_tuple_crash(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -2143,7 +2143,7 @@ def test_govern_memory_v4_undo_restores_exact_generation_without_reactivating_gr
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -2234,7 +2234,7 @@ def test_v4_semantic_history_survives_sweep_and_keeps_undo_idempotent(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -2280,8 +2280,8 @@ def test_completed_semantic_history_does_not_reopen_collected_projection_store(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import tool as governance_tool
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance import tool as governance_tool
+    from evermatter.governance.tool import op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -2323,7 +2323,7 @@ def test_committed_semantic_tuple_and_grant_survive_sweep_before_recovery(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import GovernanceCrash, op_govern_memory
+    from evermatter.governance.tool import GovernanceCrash, op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -2395,7 +2395,7 @@ def test_govern_memory_v4_suspend_does_not_activate_or_overwrite_pending_yaml(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -2454,7 +2454,7 @@ def test_govern_memory_v4_undo_removes_policy_file_added_by_last_generation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -2524,11 +2524,11 @@ def test_govern_memory_v4_undo_rebuilds_catalog_membership_for_restored_selector
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR",
         str(tmp_path / "writer-state"),
     )
     writer_lease.reset_managers_for_tests()
@@ -2629,7 +2629,7 @@ def test_govern_memory_v4_suspend_recovers_exact_tuple_after_registry_gap(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -2695,7 +2695,7 @@ def test_govern_memory_v4_suspend_recovers_exact_receipt_intent(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import (
+    from evermatter.governance.tool import (
         DEFAULT_PROPOSAL_TTL_SECONDS,
         GovernanceCrash,
         op_govern_memory,
@@ -2789,8 +2789,8 @@ def test_govern_memory_v4_suspend_crash_retries_exact_semantic_publication(
     monkeypatch: pytest.MonkeyPatch,
     crash_at: str,
 ) -> None:
-    from exomem import writer_lease
-    from exomem.governance.tool import GovernanceCrash, op_govern_memory
+    from evermatter import writer_lease
+    from evermatter.governance.tool import GovernanceCrash, op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -2849,8 +2849,8 @@ def test_v4_delayed_exact_retry_replays_after_later_tuple_and_projection_gc(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import writer_lease
-    from exomem.governance.tool import op_govern_memory
+    from evermatter import writer_lease
+    from evermatter.governance.tool import op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -2908,8 +2908,8 @@ def test_v4_incomplete_historical_mirror_recovers_after_content_tuple_and_gc(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import writer_lease
-    from exomem.governance.tool import GovernanceCrash, op_govern_memory
+    from evermatter import writer_lease
+    from evermatter.governance.tool import GovernanceCrash, op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -2984,7 +2984,7 @@ def test_govern_memory_v4_new_semantic_action_finishes_prior_recovery_first(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import GovernanceCrash, op_govern_memory
+    from evermatter.governance.tool import GovernanceCrash, op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -3044,7 +3044,7 @@ def test_govern_memory_v4_commit_recovers_mirror_after_lost_terminal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import GovernanceCrash, op_govern_memory
+    from evermatter.governance.tool import GovernanceCrash, op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -3135,8 +3135,8 @@ def test_v4_mirror_recovers_old_directory_link_count_receipt_preimage(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import tool as governance_tool
-    from exomem.governance.tool import GovernanceCrash, op_govern_memory
+    from evermatter.governance import tool as governance_tool
+    from evermatter.governance.tool import GovernanceCrash, op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -3232,8 +3232,8 @@ def test_govern_memory_v4_commit_retries_transient_mirror_refusal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import held_fs
-    from exomem.governance import tool
+    from evermatter import held_fs
+    from evermatter.governance import tool
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -3318,7 +3318,7 @@ def test_govern_memory_v4_commit_replays_after_mirror_terminal_crash(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import GovernanceCrash, op_govern_memory
+    from evermatter.governance.tool import GovernanceCrash, op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -3383,7 +3383,7 @@ def test_govern_memory_v4_commit_preserves_observed_workspace_drift(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import tool
+    from evermatter.governance import tool
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -3450,7 +3450,7 @@ def test_govern_memory_v4_commit_refuses_swapped_reviewed_parent(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import tool
+    from evermatter.governance import tool
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -3514,7 +3514,7 @@ def test_govern_memory_v4_commit_refuses_symlinked_mirror_leaf(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import tool
+    from evermatter.governance import tool
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -3568,7 +3568,7 @@ def test_govern_memory_v4_commit_recovers_lost_registry_ack_exactly_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import GovernanceCrash, op_govern_memory
+    from evermatter.governance.tool import GovernanceCrash, op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -3649,7 +3649,7 @@ def test_govern_memory_v4_commit_recovers_after_registry_ack_before_response(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import GovernanceCrash, op_govern_memory
+    from evermatter.governance.tool import GovernanceCrash, op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -3717,7 +3717,7 @@ def test_govern_memory_v4_commit_adopts_its_exact_concurrent_cas_winner(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -3777,7 +3777,7 @@ def test_govern_memory_v4_commit_refuses_reviewed_tuple_mismatch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     now = int(time.time())
     vault = tmp_path / "vault"
@@ -4728,11 +4728,11 @@ def test_content_publication_wins_a_race_with_a_reviewed_policy_commit(
     monkeypatch: pytest.MonkeyPatch,
     mutation: str,
 ) -> None:
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -5333,7 +5333,7 @@ def test_semantic_edit_publishes_the_next_v4_catalog_before_returning(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -5408,7 +5408,7 @@ def test_semantic_creation_publishes_the_next_v4_catalog_before_returning(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -5464,7 +5464,7 @@ def test_semantic_creation_publishes_index_and_log_auxiliaries_in_one_generation
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -5538,7 +5538,7 @@ def test_markdown_removal_and_log_write_publish_one_v4_catalog_generation(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -5619,7 +5619,7 @@ def test_v4_file_trash_removes_inbound_graph_edge_in_one_generation(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -5718,7 +5718,7 @@ def test_v4_trash_refuses_unsupported_non_markdown_before_moving_bytes(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -5760,7 +5760,7 @@ def test_v4_directory_trash_retires_all_rows_and_publishes_log_once(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -5844,7 +5844,7 @@ def test_v4_directory_trash_removes_inbound_graph_edge_in_one_generation(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -5945,7 +5945,7 @@ def test_v4_directory_trash_refuses_non_markdown_child_before_moving_tree(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -5989,7 +5989,7 @@ def test_v4_directory_trash_does_not_restore_tree_after_publication_uncertainty(
     now = int(time.time())
     today = dt.datetime.fromtimestamp(now).date()
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -6046,7 +6046,7 @@ def test_v4_directory_trash_refuses_tree_drift_before_catalog_preparation(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -6103,7 +6103,7 @@ def test_v4_file_recovery_inserts_row_and_publishes_log_once(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -6168,7 +6168,7 @@ def test_v4_file_recovery_publishes_resolved_graph_successors(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -6269,7 +6269,7 @@ def test_v4_directory_recovery_inserts_every_row_in_one_generation(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -6347,7 +6347,7 @@ def test_v4_recovery_refuses_non_markdown_before_moving_bytes(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -6401,7 +6401,7 @@ def test_v4_recovery_does_not_inverse_rename_after_publication_uncertainty(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -6463,7 +6463,7 @@ def test_v4_directory_recovery_refuses_tree_drift_before_rename(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -6529,7 +6529,7 @@ def test_v4_move_replaces_membership_and_publishes_auxiliaries_once(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -6672,7 +6672,7 @@ def test_v4_move_refuses_unsupported_non_markdown_before_moving_bytes(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -6723,7 +6723,7 @@ def test_v4_move_refuses_markdown_to_non_markdown_before_moving_bytes(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -6771,7 +6771,7 @@ def test_v4_move_refuses_paired_artifact_until_companion_publication_exists(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -6827,7 +6827,7 @@ def test_v4_move_does_not_undo_bytes_after_catalog_outcome_becomes_uncertain(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -6882,7 +6882,7 @@ def test_open_vault_skips_v4_only_auxiliary_predecessor_validation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -6905,7 +6905,7 @@ def test_v4_batch_refuses_existing_markdown_without_exact_predecessor_binding(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -7119,7 +7119,7 @@ def test_scene_frame_batch_replaces_parent_clip_samples_in_same_v4_successor(
         activation_state_digest=migration.activation_state_digest,
         now=now,
     )
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings,
         "embed_texts",
@@ -7552,7 +7552,7 @@ def test_preserve_binary_rebuilds_vector_measurements_before_v4_activation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = int(time.time())
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     vault = tmp_path / "vault"
     _write_workspace(vault, _documents(ceiling=2))
     migration, _prior = _migrate_with_vector_projection_items(
@@ -7723,7 +7723,7 @@ def test_semantic_edit_publishes_auxiliary_markdown_in_the_same_v4_generation(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -7821,10 +7821,10 @@ def test_semantic_edit_rebuilds_only_changed_vectors_before_v4_activation(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     vault = tmp_path / "vault"
     changed_path = "Knowledge Base/Notes/changed.md"
     stable_path = "Knowledge Base/Notes/stable.md"
@@ -7936,10 +7936,10 @@ def test_semantic_edit_carries_complete_clip_family_into_the_same_v4_successor(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     vault = tmp_path / "vault"
     note_path = "Knowledge Base/Notes/changed.md"
     video_path = "Knowledge Base/Evidence/Video/demo.mp4.md"
@@ -8063,7 +8063,7 @@ def test_video_edit_replaces_clip_samples_in_the_published_v4_successor(
         activation_state_digest=migration.activation_state_digest,
         now=now,
     )
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         embeddings,
         "embed_texts",
@@ -8219,7 +8219,7 @@ def test_vector_rebuild_failure_refuses_catalog_mutation_before_bytes(
         raise RuntimeError("model unavailable")
 
     if failure_mode == "model-error":
-        monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+        monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
         monkeypatch.setattr(embeddings, "embed_texts", fail_rebuild)
     else:
         monkeypatch.setattr(
@@ -8255,7 +8255,7 @@ def test_vector_catalog_preparation_does_not_publish_an_abandoned_family(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = int(time.time())
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     vault = tmp_path / "vault"
     relative = "Knowledge Base/Notes/private.md"
     before = "---\ntitle: Private\nstatus: draft\n---\n\nbefore\n"
@@ -8308,7 +8308,7 @@ def test_semantic_edit_refuses_auxiliary_catalog_drift_before_changing_bytes(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -8383,7 +8383,7 @@ def test_semantic_edit_refuses_catalog_drift_before_changing_bytes(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -8433,7 +8433,7 @@ def test_semantic_edit_recovers_lost_catalog_registry_acknowledgement(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -8492,7 +8492,7 @@ def test_semantic_edit_refuses_model_namespace_before_changing_bytes(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -8554,7 +8554,7 @@ def test_abandoned_content_preparation_does_not_poison_next_catalog_generation(
 ) -> None:
     now = int(time.time())
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
@@ -8907,7 +8907,7 @@ def _legacy_navigation_capture_vault(tmp_path, monkeypatch, *, lane=None):
         migration, _ = _migrate_with_vector_projection_items(
             vault, items=((relative, source),), now=now
         )
-        monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+        monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
         monkeypatch.setattr(
             embeddings, "embed_texts", lambda texts, *, is_query: [(9.0, 1.0) for _ in texts]
         )
@@ -9010,7 +9010,7 @@ def test_legacy_navigation_capture_refuses_postprepare_file_drift(tmp_path, monk
         draft = create_file_module.create_file(vault, validate_only=True, **kwargs)
     monkeypatch.setattr(catalog_publication, "prepare_planned_markdown_batch", change_after_prepare)
     # Only a server-planned auxiliary moved, so the refusal is a retryable busy that re-plans it.
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     with library_scope():
         with pytest.raises(OpError) as refused:

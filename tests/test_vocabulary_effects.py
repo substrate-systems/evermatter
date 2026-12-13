@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import semantic_contract
-from exomem.vocabulary_effects import CanonicalWriteImage, Effect, classify_additive_effects
+from evermatter import semantic_contract
+from evermatter.vocabulary_effects import CanonicalWriteImage, Effect, classify_additive_effects
 
 
 def test_effect_details_are_immutable_snapshots_with_an_empty_default() -> None:
@@ -22,9 +22,9 @@ def test_effect_details_are_immutable_snapshots_with_an_empty_default() -> None:
 
 
 def test_registry_publication_checks_raw_after_bytes_even_when_registry_hash_matches(tmp_path: Path) -> None:
-    from exomem import entity_types, vault
-    from exomem.vocabulary import registry
-    from exomem.vocabulary_effects import capture_transition
+    from evermatter import entity_types, vault
+    from evermatter.vocabulary import registry
+    from evermatter.vocabulary_effects import capture_transition
 
     path = entity_types.SPEC.overlay(tmp_path)
     path.parent.mkdir(parents=True)
@@ -45,8 +45,8 @@ def test_registry_publication_checks_raw_after_bytes_even_when_registry_hash_mat
 
 
 def test_registry_publication_cannot_capture_a_staged_preimage_that_is_not_current(tmp_path: Path) -> None:
-    from exomem import entity_types, vault
-    from exomem.vocabulary_effects import capture_transition
+    from evermatter import entity_types, vault
+    from evermatter.vocabulary_effects import capture_transition
 
     path = entity_types.SPEC.overlay(tmp_path)
     path.parent.mkdir(parents=True)

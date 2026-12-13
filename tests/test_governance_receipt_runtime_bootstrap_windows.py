@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import mutation_lock
-from exomem.governance import receipts
-from exomem.mutation_lock import VaultMutationCoordinator
-from exomem.writer_lease import IdempotencyStore
+from evermatter import mutation_lock
+from evermatter.governance import receipts
+from evermatter.mutation_lock import VaultMutationCoordinator
+from evermatter.writer_lease import IdempotencyStore
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="native Windows receipt runtime bootstrap")
 
@@ -43,8 +43,8 @@ def _record_root_dacl_before_lock_artifact(
 def _first_use_process(
     vault_root: str, state_root: str, mode: str, start, results  # noqa: ANN001
 ) -> None:
-    os.environ["EXOMEM_WRITER_LEASE_STATE_DIR"] = state_root
-    from exomem.governance import receipts as child_receipts
+    os.environ["EVERMATTER_WRITER_LEASE_STATE_DIR"] = state_root
+    from evermatter.governance import receipts as child_receipts
 
     root = Path(state_root)
     lock_root = root / "mutation-locks"
@@ -168,7 +168,7 @@ def test_windows_receipt_first_secures_absent_runtime_before_lock_and_idempotenc
 ) -> None:
     """Receipt-first startup must install the exact root DACL before its lock child."""
     state_root = tmp_path / "receipt-first-state"
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(state_root))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(state_root))
     applied = _record_root_dacl_before_lock_artifact(monkeypatch, state_root)
 
     receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
@@ -223,7 +223,7 @@ def test_windows_receipt_first_refuses_existing_unsafe_runtime_without_lock_chil
         check=False,
     )
     assert grant.returncode == 0, grant.stdout + grant.stderr
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(state_root))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(state_root))
     before_dacl = mutation_lock._windows_dacl_sddl(state_root)
     assert (
         mutation_lock._windows_private_dacl_verdict(
@@ -289,7 +289,7 @@ def test_windows_concurrent_receipt_first_bootstrap_converges_on_one_private_roo
 ) -> None:
     """Eight simultaneous first receipts must all serialize through one valid root."""
     state_root = tmp_path / "concurrent-receipt-first-state"
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(state_root))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(state_root))
     _run_concurrent_first_use(vault, state_root, ("receipt",) * 8)
 
     _assert_private_directory_dacl(state_root)
@@ -300,7 +300,7 @@ def test_windows_mixed_concurrent_first_use_converges_on_one_private_root(
 ) -> None:
     """Receipt and coordinator first users share one same-principal bootstrap race."""
     state_root = tmp_path / "mixed-concurrent-first-state"
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(state_root))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(state_root))
     _run_concurrent_first_use(
         vault, state_root, ("receipt", "coordinator") * 4
     )

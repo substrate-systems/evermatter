@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, file_watcher, freshness, writer_lease
-from exomem import vault as vault_module
-from exomem.governance.principal import library_scope
+from evermatter import commands, file_watcher, freshness, writer_lease
+from evermatter import vault as vault_module
+from evermatter.governance.principal import library_scope
 
 
 def _register_active_intent(vault: Path, path: Path, content: bytes):
@@ -47,7 +47,7 @@ def test_published_event_is_held_until_postcommit_registration(
     monkeypatch.setattr(vault_module, "_after_batch_destination_published", observe_published)
     monkeypatch.setattr(file_watcher, "_publish_registry_change", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(
-        "exomem.index_sync.upsert_after_write",
+        "evermatter.index_sync.upsert_after_write",
         lambda _root, paths, **_kwargs: fanout.append(list(paths)),
     )
 
@@ -76,7 +76,7 @@ def test_snapshot_timestamp_echo_holds_before_image_but_not_later_restoration(
     monkeypatch.setattr(
         vault_module, "_restore_bound_source_timestamps", restore_and_observe
     )
-    monkeypatch.setattr("exomem.index_sync.upsert_after_write", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("evermatter.index_sync.upsert_after_write", lambda *_args, **_kwargs: None)
 
     vault_module.batch_atomic_write(
         [vault_module.PlannedWrite(target, "new")], vault_root=vault
@@ -278,10 +278,10 @@ def test_registry_publication_restoration_falls_back_and_aborts_batch(
 
     monkeypatch.setattr(file_watcher, "_publish_registry_change", publish_then_restore)
     monkeypatch.setattr(
-        "exomem.index_sync.upsert_after_write",
+        "evermatter.index_sync.upsert_after_write",
         lambda _root, _paths, **kwargs: fanout.setdefault("kwargs", kwargs),
     )
-    monkeypatch.setattr("exomem.index_sync.full_upsert_succeeded", lambda *_args: True)
+    monkeypatch.setattr("evermatter.index_sync.full_upsert_succeeded", lambda *_args: True)
 
     assert vault_module.post_commit_batch_fanout(
         vault,
@@ -357,7 +357,7 @@ def test_foreign_bytes_after_publish_are_replayed_as_external(
 
     monkeypatch.setattr(vault_module, "_after_batch_destination_published", observe_then_replace)
     monkeypatch.setattr(file_watcher, "_publish_registry_change", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("exomem.index_sync.upsert_after_write", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("evermatter.index_sync.upsert_after_write", lambda *_args, **_kwargs: None)
 
     with pytest.raises(vault_module.BatchWriteError, match="BATCH_ROLLBACK_INCOMPLETE"):
         vault_module.batch_atomic_write(
@@ -411,7 +411,7 @@ def test_registration_failure_replays_held_event_before_writer_returns(
         "_publish_registry_change",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("publish failed")),
     )
-    monkeypatch.setattr("exomem.index_sync.upsert_after_write", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("evermatter.index_sync.upsert_after_write", lambda *_args, **_kwargs: None)
 
     vault_module.batch_atomic_write([vault_module.PlannedWrite(target, "new")], vault_root=vault)
 
@@ -709,10 +709,10 @@ def test_failed_corpus_publication_keeps_intent_aborted_and_fallback_enabled(
 
     monkeypatch.setattr(file_watcher, "_publish_registry_change", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(
-        "exomem.index_sync.upsert_after_write",
+        "evermatter.index_sync.upsert_after_write",
         lambda _root, _paths, **kwargs: fanout.setdefault("kwargs", kwargs),
     )
-    monkeypatch.setattr("exomem.index_sync.full_upsert_succeeded", lambda *_args: True)
+    monkeypatch.setattr("evermatter.index_sync.full_upsert_succeeded", lambda *_args: True)
 
     assert vault_module.post_commit_batch_fanout(
         vault, [target], None, None, publication_intents=[intent]
@@ -747,7 +747,7 @@ def test_an_unchanged_rewrite_echo_is_held_as_the_writers_own(
     monkeypatch.setattr(
         vault_module, "_restore_bound_source_timestamps", restore_and_observe
     )
-    monkeypatch.setattr("exomem.index_sync.upsert_after_write", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("evermatter.index_sync.upsert_after_write", lambda *_args, **_kwargs: None)
 
     vault_module.batch_atomic_write(
         [vault_module.PlannedWrite(target, "same")], vault_root=vault
@@ -781,7 +781,7 @@ def test_a_snapshot_echo_read_as_installation_begins_is_held(
             watcher._record(target, deleted=False)
 
     monkeypatch.setattr(file_watcher, "begin_publication_installation", begin_then_observe)
-    monkeypatch.setattr("exomem.index_sync.upsert_after_write", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("evermatter.index_sync.upsert_after_write", lambda *_args, **_kwargs: None)
 
     vault_module.batch_atomic_write(
         [vault_module.PlannedWrite(target, "new")], vault_root=vault

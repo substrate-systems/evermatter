@@ -9,10 +9,11 @@ import time
 from pathlib import Path
 
 import pytest
+from test_context_task_context import _clock_at
 
-from exomem import commands, dataset_values, find, preserve
-from exomem.governance import egress, membership, policy
-from exomem.governance.principal import RequestPrincipal, local_owner_principal, request_scope
+from evermatter import commands, dataset_values, find, freshness, lexstore, preserve, request_budget
+from evermatter.governance import egress, membership, policy
+from evermatter.governance.principal import RequestPrincipal, local_owner_principal, request_scope
 
 ACCOUNT = "EE81 7700 1234 5678 9012"
 PROFILE = json.dumps(
@@ -110,7 +111,7 @@ def test_governed_reader_at_full_level_finds_the_value(vault):
 @pytest.mark.parametrize("pooled", [False, True])
 def test_raw_protected_dataset_stays_private_after_owner_warms_value_search(vault, monkeypatch, pooled):
     """An owner's warmed shared object must not grant metadata, query or stream access to another reader."""
-    from exomem import (
+    from evermatter import (
         artifact_lifecycle,
         artifact_recovery,
         held_fs,
@@ -301,7 +302,7 @@ def test_a_card_unreadable_while_the_service_starts_is_found_once_it_reads(vault
     # A starting file-mode service reads cards through the private-identity inventory, and a
     # read that waits out its budget on the inventory build gives no page. That dataset must be
     # found once reads work, not hidden for the life of the process.
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     result = _preserve(vault, "supplier-profile.json", PROFILE)
     original_read = reserved_paths.read_generic_bytes
@@ -328,7 +329,7 @@ def test_a_card_unreadable_while_the_service_starts_is_found_once_it_reads(vault
 def test_a_card_unreadable_once_the_service_has_started_is_not_read_on_every_search(vault, monkeypatch):
     # With the private-identity inventory built, no start-up wait explains a card that reads
     # nothing (a linked or refused file). Reading it again on every search would be cost without end.
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     result = _preserve(vault, "supplier-profile.json", PROFILE)
     original_read = reserved_paths.read_generic_bytes
@@ -364,7 +365,7 @@ def test_a_card_unreadable_once_the_service_has_started_is_not_read_on_every_sea
 def test_a_reply_that_could_not_read_an_original_while_the_service_starts_says_so(vault, monkeypatch):
     # The original's read also waits on the private-identity inventory. A search that misses
     # the dataset for that reason says that its results may be incomplete.
-    from exomem import media_store, reserved_paths
+    from evermatter import media_store, reserved_paths
 
     result = _preserve(vault, "supplier-profile.json", PROFILE)
     original_read = media_store.read_original_bytes
@@ -621,8 +622,8 @@ def test_a_stale_value_terms_index_is_dropped_on_rebuild(vault, tmp_path):
 def test_a_write_to_another_page_makes_the_next_search_read_no_dataset_card(vault, monkeypatch):
     # Every write moves the projection key. Reading all of a vault's cards again after each one
     # cost the first search after a write more than a second on an installed service.
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     first = _preserve(vault, "supplier-profile.json", PROFILE)
     _preserve(vault, "carrier-profile.json", PROFILE.replace(b"Brightwater", b"Northgate"))  # a card no write touches
@@ -664,8 +665,8 @@ def test_a_card_that_failed_to_read_once_is_found_after_the_next_write(vault, mo
     # A started service can still fail one card read (a sharing violation, a full descriptor
     # table). The registry never names that card again, because it did not change, so the next
     # write must still read it, or its dataset stays hidden until the process restarts.
-    from exomem import freshness, reserved_paths
-    from exomem import vault as vault_module
+    from evermatter import freshness, reserved_paths
+    from evermatter import vault as vault_module
 
     result = _preserve(vault, "supplier-profile.json", PROFILE)
     for scope, paths in (
@@ -689,3 +690,89 @@ def test_a_card_that_failed_to_read_once_is_found_after_the_next_write(vault, mo
     _note(vault, "Notes/Insights/unrelated.md", "An unrelated insight.", updated="2026-11-23", number=8)
     freshness.on_files_changed(vault, changed=[vault / "Knowledge Base" / "Notes/Insights/unrelated.md"])
     assert result.path in _paths(_find(vault, ACCOUNT))
+
+
+LANE_QUERY = "Brightwater Haulage IBAN"
+
+
+def _bound(budget: request_budget.RequestBudget | None):
+    token = request_budget.set_current(budget)
+    return lambda: request_budget.reset_current(token)
+
+
+def test_a_value_search_stops_inside_its_match_when_the_deadline_arrives(vault, monkeypatch):
+    """Matching ran every query and every candidate whole once started, so a loaded host spent seconds past the
+    deadline here. The lane keeps what it matched, the budget names it, and nothing raises."""
+    _preserve(vault, "supplier-profile.json", NATURAL_PROFILE)
+    assert _find(vault, LANE_QUERY)  # builds the rows the next searches read
+    queries: list[tuple] = []
+    real = dataset_values._group_expression
+
+    def counting(*args, **kwargs):
+        queries.append(args)
+        return real(*args, **kwargs)
+
+    def search() -> dataset_values.Lane:
+        return dataset_values.search(vault, query=LANE_QUERY, scope="kb", admit_path=None, limit=3)
+
+    monkeypatch.setattr(dataset_values, "_group_expression", counting)
+    search()
+    assert len(queries) > 2, "with time left the lane runs several queries, so the cut below is measured against them"
+
+    queries.clear()
+    clock = _clock_at(monkeypatch)
+    budget = request_budget.RequestBudget(seconds=50)
+
+    def deadline_during_the_first_query(*args, **kwargs):
+        clock[0] = budget.deadline + 1.0
+        return counting(*args, **kwargs)
+
+    monkeypatch.setattr(dataset_values, "_group_expression", deadline_during_the_first_query)
+    unbind = _bound(budget)
+    try:
+        lane = search()
+    finally:
+        unbind()
+
+    assert len(queries) == 1
+    assert dataset_values.LANE in budget.truncated
+    assert lane.failed == ()
+
+
+def test_a_catalogue_read_the_deadline_stops_cuts_the_value_lane_and_raises_nothing(vault, monkeypatch):
+    """The lane reads inside the search's budget scope, where a stopped catalogue read arrives as the
+    search's deadline refusal — the handler `_load_recall_projection` converts `CatalogUnavailable` in.
+    The lane is cut there, so the call keeps its page hits and the budget names the lane."""
+    result = _preserve(vault, "supplier-profile.json", NATURAL_PROFILE)
+    _note(vault, "Notes/shared/ledger.md", f"Shared ledger {ACCOUNT}", updated="2026-11-01", number=2)
+    assert "Knowledge Base/Notes/shared/ledger.md" in _paths(_find(vault, ACCOUNT))
+    budget = request_budget.RequestBudget(seconds=50)
+    armed = []
+    real_find = find.find
+
+    def arm_after_find(*args, **kwargs):
+        found = real_find(*args, **kwargs)
+        if request_budget.current() is not None:
+            armed.append(True)  # only inside the budgeted call's value lane, so the warm find works
+        return found
+
+    monkeypatch.setattr(find, "find", arm_after_find)
+    real_live = freshness.recall_is_live
+
+    def deadline_stopped_read(root, scope):
+        if armed:
+            raise lexstore.CatalogUnavailable(lexstore.CatalogReadiness(lexstore.DEADLINE_STATUS, False, "sqlite"))
+        return real_live(root, scope)
+
+    monkeypatch.setattr(freshness, "recall_is_live", deadline_stopped_read)
+    unbind = _bound(budget)
+    try:
+        response = commands.op_find(vault, query=ACCOUNT, mode="keyword", graph=False, limit=15)
+    finally:
+        unbind()
+
+    assert dataset_values.LANE in budget.truncated
+    assert "recall_projection" not in budget.truncated
+    hits = _paths(response["hits"])
+    assert "Knowledge Base/Notes/shared/ledger.md" in hits, "the lane's stop cost the page hits the call held"
+    assert result.path not in hits, "only the value lane finds this dataset"

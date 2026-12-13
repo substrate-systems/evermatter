@@ -15,15 +15,15 @@ from pathlib import Path
 import pytest
 from test_vocabulary_registries import _served
 
-from exomem import command_surface, commands, find, promotions, request_budget
-from exomem import due_state as due_state_module
+from evermatter import command_surface, commands, find, promotions, request_budget
+from evermatter import due_state as due_state_module
 
 CATEGORY = promotions.FAMILY
 
 
 @pytest.fixture(autouse=True)
 def _clean_emission_state():
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     due_state_module.reset_emission_state()
     with library_scope():
@@ -160,7 +160,7 @@ NOTE = "Knowledge Base/Notes/Insights/progressive-disclosure-without-mode-fragme
 
 def _add_relation(vault: Path, path: str, bullet: str) -> None:
     """Author one `## Relations` bullet on an existing page through the ordinary editor."""
-    from exomem.vault import content_hash, parse_frontmatter
+    from evermatter.vault import content_hash, parse_frontmatter
 
     _frontmatter, body, _text = parse_frontmatter((vault / path).read_text(encoding="utf-8"))
     section = "" if "## Relations" in body else "\n## Relations\n"
@@ -177,7 +177,7 @@ def _add_relation(vault: Path, path: str, bullet: str) -> None:
 
 
 def _save_relation(vault: Path, key: str, *, parent: str) -> dict:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     with library_scope():
         inspected = commands.op_schema_memory(vault, subject="relations", operation="inspect")
@@ -192,13 +192,13 @@ def _save_relation(vault: Path, key: str, *, parent: str) -> dict:
 
 
 def _ledger(vault: Path) -> list[dict]:
-    from exomem import review_state
+    from evermatter import review_state
 
     return list(review_state.ReviewStateStore(vault).load()["promotions"].values())
 
 
 def _ledger_ids(vault: Path) -> list[str]:
-    from exomem import review_state
+    from evermatter import review_state
 
     return list(review_state.ReviewStateStore(vault).load()["promotions"])
 
@@ -221,7 +221,7 @@ def test_an_edge_between_two_entities_is_an_entry_and_one_from_a_note_is_not(
     assert {key: subject[key] for key in ("subject", "predicate", "target")} == {
         "subject": second, "predicate": "supports", "target": first,
     }
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     assert subject["source_ref"] == memory_refs.ref_from_markdown((vault / second).read_text())
     assert subject["target_ref"] == memory_refs.ref_from_markdown((vault / first).read_text())
@@ -267,7 +267,7 @@ def test_serving_open_edge_notices_builds_the_vault_link_index_once(
 ) -> None:
     """Every open edge notice re-proves its edge on each recall. Each proof built its own link index, a walk
     of every page, so a few open edges made one recall take minutes on a large vault."""
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     _as(monkeypatch, "session-a")
     target = _create_entity(vault, "Tidal Ledger")
@@ -321,7 +321,7 @@ def test_a_parentless_type_leads_the_served_notice_and_carries_new_family(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A new family root outranks an older ordinary entry in the notice a reader sees."""
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     _as(monkeypatch, "session-a")
     _create_entity(vault)
@@ -367,7 +367,7 @@ def test_a_dismissed_entry_stays_dismissed_when_its_page_is_edited_and_linked_ag
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The review fingerprint is the promotion's identity, not a hash of the page or its dependants."""
-    from exomem.vault import content_hash, parse_frontmatter
+    from evermatter.vault import content_hash, parse_frontmatter
 
     _as(monkeypatch, "session-a")
     entity = _create_entity(vault, "Tidal Ledger")
@@ -397,8 +397,8 @@ def test_a_dismissed_entry_stays_dismissed_when_its_page_is_edited_and_linked_ag
 
 
 def _record_after_loading(vault: Path, loaded, finish, ready, proceed) -> None:
-    from exomem import review_state
-    from exomem.governance.principal import library_scope
+    from evermatter import review_state
+    from evermatter.governance.principal import library_scope
 
     original = review_state.ReviewStateStore.load
 
@@ -418,7 +418,7 @@ def _record_after_loading(vault: Path, loaded, finish, ready, proceed) -> None:
 def _settle_from_another_process(
     vault: Path, promotion_id: str, started, finished, ready, proceed,
 ) -> None:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     with library_scope():
         ready.set()
@@ -432,7 +432,7 @@ def test_another_process_record_cannot_erase_a_persisted_settlement(vault: Path)
     """Concurrent source recording must preserve the user's existing dismissal."""
     import multiprocessing
 
-    from exomem import review_state
+    from evermatter import review_state
 
     first = promotions.record(vault, "entity", [{"path": "first.md"}], write="first")
     assert first is not None
@@ -481,9 +481,9 @@ def test_another_process_record_cannot_erase_a_persisted_settlement(vault: Path)
 def test_a_vault_that_withholds_the_pages_counts_nothing_for_a_restricted_audience(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import egress as egress_module
-    from exomem.governance import membership, policy
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance import egress as egress_module
+    from evermatter.governance import membership, policy
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     _as(monkeypatch, "session-a")
     _create_entity(vault, "Tidal Ledger")
@@ -569,9 +569,9 @@ def test_an_origin_the_caller_cannot_read_is_unknown_and_never_refuses(
 ) -> None:
     from granted_writer import grant_writer
 
-    from exomem.governance import egress as egress_module
-    from exomem.governance import membership, policy
-    from exomem.governance.principal import library_scope, request_scope
+    from evermatter.governance import egress as egress_module
+    from evermatter.governance import membership, policy
+    from evermatter.governance.principal import library_scope, request_scope
 
     gov = vault / "Knowledge Base" / "_Governance"
     (gov / "scopes").mkdir(parents=True)
@@ -630,7 +630,7 @@ def test_an_origin_the_caller_cannot_read_is_unknown_and_never_refuses(
 def test_one_bulk_call_adds_one_entry_per_kind_and_the_next_call_its_own(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     _as(monkeypatch, "session-a")
     request = {"id": "request-one"}
@@ -649,7 +649,7 @@ def test_one_bulk_call_adds_one_entry_per_kind_and_the_next_call_its_own(
 def test_a_family_the_owner_has_quieted_is_not_counted(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import review_state
+    from evermatter import review_state
 
     _as(monkeypatch, "session-a")
     _create_entity(vault)

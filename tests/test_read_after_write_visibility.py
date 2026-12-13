@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import find as find_module
-from exomem import graph_sync, lexstore, semantic_writes
+from evermatter import find as find_module
+from evermatter import graph_sync, lexstore, semantic_writes
 
 
 pytestmark = pytest.mark.skipif(
@@ -114,8 +114,8 @@ def _publication_barrier_held_elsewhere(store):
 
 @pytest.fixture(autouse=True)
 def _fts5_state(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     find_module.clear_cache()
     find_module.reset_degradation_counts()
     lexstore.reset_memo()

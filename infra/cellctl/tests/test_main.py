@@ -194,6 +194,7 @@ def test_the_cell_alert_thresholds_load_from_the_environment_the_chart_renders(m
     monkeypatch.setenv("CELLCTL_ROLLOUT_HELD_WARN_SECONDS", "700")
     monkeypatch.setenv("CELLCTL_ROLLOUT_STALLED_WARN_SECONDS", "800")
     monkeypatch.setenv("CELLCTL_CANARY_WAIT_WARN_SECONDS", "900")
+    monkeypatch.setenv("CELLCTL_ETCD_SNAPSHOT_WARN_AGE_SECONDS", "5400")
 
     assert main.build_cluster_config().alert_thresholds == AlertThresholds(
         unavailable_after=timedelta(seconds=1234),
@@ -202,6 +203,7 @@ def test_the_cell_alert_thresholds_load_from_the_environment_the_chart_renders(m
         rollout_held_after=timedelta(seconds=700),
         rollout_stalled_after=timedelta(seconds=800),
         canary_wait_after=timedelta(seconds=900),
+        etcd_snapshot_stale_after=timedelta(seconds=5400),
     )
 
 
@@ -241,6 +243,15 @@ def test_cellctl_refuses_to_start_without_a_valid_upgrade_readiness_deadline(mon
         main.build_reconcile_config()
 
 
+def test_cellctl_refuses_a_rebuild_deadline_below_the_readiness_deadline(monkeypatch) -> None:
+    # automate-cloud-releases D10: such a cap ends every attempt at the cap and never extends one.
+    monkeypatch.setenv("CELLCTL_UPGRADE_READY_DEADLINE_MINUTES", "60")
+    monkeypatch.setenv("CELLCTL_UPGRADE_REBUILD_DEADLINE_MINUTES", "45")
+
+    with pytest.raises(SystemExit, match="CELLCTL_UPGRADE_REBUILD_DEADLINE_MINUTES"):
+        main.build_reconcile_config()
+
+
 @pytest.mark.parametrize("raw", ["broken-json", "null", '{"source":"partial"}'])
 def test_unusable_retention_configuration_stays_evidence_without_blocking_startup(monkeypatch, raw):
     """A policy typo must not take the controller's unrelated cell workflows down."""
@@ -273,6 +284,7 @@ def test_cellctl_refuses_to_start_without_an_upgrade_window_value(monkeypatch, n
     # automate-cloud-releases D4/D3: catches a deploy that silently runs without
     # windows, or without the barriers that hold a one-way attempt.
     monkeypatch.setenv("CELLCTL_UPGRADE_READY_DEADLINE_MINUTES", "30")
+    monkeypatch.setenv("CELLCTL_UPGRADE_REBUILD_DEADLINE_MINUTES", "240")
     monkeypatch.setenv("CELLCTL_UPGRADE_CONCURRENCY_PER_NODE", "1")
     monkeypatch.setenv("CELLCTL_UPGRADE_PREPARE_ENABLED", "true")
     main.build_reconcile_config()
@@ -284,6 +296,7 @@ def test_cellctl_refuses_to_start_without_an_upgrade_window_value(monkeypatch, n
 
 def _reconcile_env(monkeypatch) -> None:
     monkeypatch.setenv("CELLCTL_UPGRADE_READY_DEADLINE_MINUTES", "30")
+    monkeypatch.setenv("CELLCTL_UPGRADE_REBUILD_DEADLINE_MINUTES", "240")
     monkeypatch.setenv("CELLCTL_UPGRADE_CONCURRENCY_PER_NODE", "1")
     monkeypatch.setenv("CELLCTL_UPGRADE_PREPARE_ENABLED", "true")
 
@@ -305,9 +318,22 @@ def test_the_export_ttl_keeps_its_exomem_value_when_both_names_differ(monkeypatc
     assert main.build_reconcile_config().export_ttl == timedelta(hours=12)
 
 
+@pytest.mark.parametrize("bad", ["0", "-2", "1.073741824e+09", "8.5"],
+                         ids=["zero", "negative", "helm-float-form", "fraction"])
+def test_cellctl_refuses_an_export_readback_floor_below_one_or_not_whole(monkeypatch, bad: str) -> None:
+    """Defect: a zero or malformed floor divides the archive bound by nothing, or guesses a bound the chart
+    never rendered; cellctl must say which value failed."""
+    _reconcile_env(monkeypatch)
+    monkeypatch.setenv("CELLCTL_EXPORT_READBACK_FLOOR_MIB", bad)
+
+    with pytest.raises(ValueError, match="CELLCTL_EXPORT_READBACK_FLOOR_MIB must be a positive whole number"):
+        main.build_reconcile_config()
+
+
 def test_cellctl_refuses_a_default_range_that_overlaps_the_backup_window(monkeypatch) -> None:
     # Catches a configuration that rolls unmeasured cells during the stopped nightly backups.
     monkeypatch.setenv("CELLCTL_UPGRADE_READY_DEADLINE_MINUTES", "30")
+    monkeypatch.setenv("CELLCTL_UPGRADE_REBUILD_DEADLINE_MINUTES", "240")
     monkeypatch.setenv("CELLCTL_UPGRADE_CONCURRENCY_PER_NODE", "1")
     monkeypatch.setenv("CELLCTL_UPGRADE_PREPARE_ENABLED", "true")
     monkeypatch.setenv("CELLCTL_BACKUP_WINDOW", "2-5")
@@ -319,9 +345,10 @@ def test_cellctl_refuses_a_default_range_that_overlaps_the_backup_window(monkeyp
 
 @pytest.mark.parametrize("name", [
     "CELLCTL_ROLLOUT_HELD_WARN_SECONDS", "CELLCTL_ROLLOUT_STALLED_WARN_SECONDS", "CELLCTL_CANARY_WAIT_WARN_SECONDS",
+    "CELLCTL_ETCD_SNAPSHOT_WARN_AGE_SECONDS",
 ])
-def test_cellctl_refuses_to_start_without_a_rollout_alert_threshold(monkeypatch, name: str) -> None:
-    # automate-cloud-releases D8: catches a deploy whose rollout alerts are silently off.
+def test_cellctl_refuses_to_start_without_a_rollout_or_snapshot_alert_threshold(monkeypatch, name: str) -> None:
+    # automate-cloud-releases D8: catches a deploy whose rollout and etcd snapshot alerts are silently off.
     monkeypatch.delenv(name)
 
     with pytest.raises(ValueError, match=name):

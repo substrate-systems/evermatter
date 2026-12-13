@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import embedding_index, embeddings, index_sync, sidecar_store
+from evermatter import embedding_index, embeddings, index_sync, sidecar_store
 
 
 @pytest.fixture(autouse=True)
@@ -89,7 +89,7 @@ def test_no_direct_embedding_index_construction_outside_the_shared_accessor() ->
     RED on the unfixed tree: index_sync.py:471 constructs a throwaway
     `embedding_index.EmbeddingIndex(vault_root)` directly.
     """
-    src = pathlib.Path(__file__).resolve().parent.parent / "src" / "exomem"
+    src = pathlib.Path(__file__).resolve().parent.parent / "src" / "evermatter"
     offenders: list[str] = []
     for path in sorted(src.rglob("*.py")):
         if path.name == "embedding_index.py":
@@ -209,7 +209,7 @@ def test_patch_refusal_on_non_contiguous_write_is_logged(
     finally:
         conn.close()
 
-    caplog.set_level(logging.INFO, logger="exomem.embedding_index")
+    caplog.set_level(logging.INFO, logger="evermatter.embedding_index")
     # A patch arrives claiming generation 3 -- not contiguous with the cache's
     # still-resident generation 1 (contiguity needs own_gen == cached.gen + 1).
     idx._patch_cache("z.md", [("z.md", 0)], _mat([9, 0]), own_epoch, 3, own_instance)
@@ -253,7 +253,7 @@ def test_purge_refusal_on_non_contiguous_write_is_logged(
     finally:
         conn.close()
 
-    caplog.set_level(logging.INFO, logger="exomem.embedding_index")
+    caplog.set_level(logging.INFO, logger="evermatter.embedding_index")
     idx._purge_cache_paths({"a.md"}, own_epoch, 3, own_instance)
 
     assert idx._cache is None  # non-contiguous purge invalidates rather than splicing
@@ -291,7 +291,7 @@ def test_full_load_log_names_the_stale_cache_generation(
     idx.all_vectors()  # warm at generation 1
     assert idx._cache.generation == 1
 
-    caplog.set_level(logging.INFO, logger="exomem.embedding_index")
+    caplog.set_level(logging.INFO, logger="evermatter.embedding_index")
     with idx._lock:
         idx._cache = None  # a genuinely cold cache -> no prior generation to name
     idx.all_vectors()

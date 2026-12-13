@@ -16,11 +16,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from exomem import add as add_module
-from exomem import corpus_aware, embeddings
-from exomem import edit as edit_module
-from exomem import find as find_module
-from exomem import note as note_module
+from evermatter import add as add_module
+from evermatter import corpus_aware, embeddings
+from evermatter import edit as edit_module
+from evermatter import find as find_module
+from evermatter import note as note_module
 
 # ---------------- pure / torch-free logic ----------------
 
@@ -102,7 +102,7 @@ def test_suggest_related_why_mentions_signals(vault: Path, monkeypatch) -> None:
 
 
 def test_detect_duplicates_noop_when_embeddings_disabled(vault: Path) -> None:
-    # Runs under the suite-wide EXOMEM_DISABLE_EMBEDDINGS — must short-circuit to
+    # Runs under the suite-wide EVERMATTER_DISABLE_EMBEDDINGS — must short-circuit to
     # [] without loading torch or touching a sidecar.
     assert corpus_aware.detect_duplicates(
         vault, title="anything", body="some body", types_filter=["insight"]
@@ -110,17 +110,17 @@ def test_detect_duplicates_noop_when_embeddings_disabled(vault: Path) -> None:
 
 
 def test_dup_threshold_defaults_when_env_unset(monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_DUP_THRESHOLD", raising=False)
+    monkeypatch.delenv("EVERMATTER_DUP_THRESHOLD", raising=False)
     assert corpus_aware._dup_threshold() == corpus_aware.DUP_THRESHOLD
 
 
 def test_dup_threshold_honors_env_override(monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_DUP_THRESHOLD", "0.93")
+    monkeypatch.setenv("EVERMATTER_DUP_THRESHOLD", "0.93")
     assert corpus_aware._dup_threshold() == 0.93
 
 
 def test_dup_threshold_falls_back_on_garbage(monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_DUP_THRESHOLD", "loose")
+    monkeypatch.setenv("EVERMATTER_DUP_THRESHOLD", "loose")
     assert corpus_aware._dup_threshold() == corpus_aware.DUP_THRESHOLD
 
 
@@ -150,29 +150,29 @@ def _seed_md(
 def _no_embed_writes(monkeypatch):
     """Run a write's corpus block torch-free: stub the embedding machinery so
     note/add/edit exercise the contradiction WIRING without loading a model."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *a, **k: {})
     monkeypatch.setattr(corpus_aware, "suggest_related", lambda *a, **k: [])
     monkeypatch.setattr(embeddings, "upsert_after_write", lambda *a, **k: None)
 
 
 def test_detect_contradictions_noop_when_embeddings_disabled(vault: Path) -> None:
-    # Suite-wide EXOMEM_DISABLE_EMBEDDINGS — must short-circuit to [].
+    # Suite-wide EVERMATTER_DISABLE_EMBEDDINGS — must short-circuit to [].
     assert corpus_aware.detect_contradictions(vault, title="x", body="y") == []
 
 
 def test_contradiction_floor_defaults_when_env_unset(monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_CONTRADICTION_FLOOR", raising=False)
+    monkeypatch.delenv("EVERMATTER_CONTRADICTION_FLOOR", raising=False)
     assert corpus_aware._contradiction_floor() == corpus_aware.CONTRADICTION_FLOOR
 
 
 def test_contradiction_floor_honors_env_override(monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_CONTRADICTION_FLOOR", "0.80")
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_FLOOR", "0.80")
     assert corpus_aware._contradiction_floor() == 0.80
 
 
 def test_contradiction_floor_falls_back_on_garbage(monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_CONTRADICTION_FLOOR", "close")
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_FLOOR", "close")
     assert corpus_aware._contradiction_floor() == corpus_aware.CONTRADICTION_FLOOR
 
 
@@ -188,7 +188,7 @@ def test_overlap_warning_is_honest() -> None:
 
 
 def test_detect_contradictions_band_and_candidate_restriction(vault, monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     active = _seed_md(vault, "Notes/Insights/active-twin.md", type_="insight")
     superseded = _seed_md(
         vault, "Notes/Insights/old-twin.md", type_="insight", status="superseded"
@@ -219,7 +219,7 @@ def test_detect_contradictions_band_and_candidate_restriction(vault, monkeypatch
 
 
 def test_detect_contradictions_excludes_self(vault, monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     p = _seed_md(vault, "Notes/Insights/selfie.md", type_="insight")
     find_module.clear_cache()
     out = corpus_aware.detect_contradictions(
@@ -231,8 +231,8 @@ def test_detect_contradictions_excludes_self(vault, monkeypatch) -> None:
 
 
 def test_detect_contradictions_inverted_band_disabled(vault, monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_CONTRADICTION_FLOOR", "0.95")  # >= dup ceiling 0.90
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_FLOOR", "0.95")  # >= dup ceiling 0.90
     p = _seed_md(vault, "Notes/Insights/twin.md", type_="insight")
     find_module.clear_cache()
     out = corpus_aware.detect_contradictions(
@@ -284,7 +284,7 @@ def test_add_path_composes_declared_rival_filter(
     monkeypatch.setattr(corpus_aware, "detect_duplicates", lambda *a, **k: [candidate])
     monkeypatch.setattr(corpus_aware, "detect_contradictions", lambda *a, **k: [])
     monkeypatch.setattr(
-        "exomem.contradiction_stance.DeclaredPairFilter",
+        "evermatter.contradiction_stance.DeclaredPairFilter",
         lambda *args, **kwargs: lambda _path: True,
     )
 
@@ -349,7 +349,7 @@ def test_edit_tags_only_skips_contradiction(vault, _no_embed_writes, monkeypatch
 
 
 def test_note_shares_one_embedding_pass(vault, monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(corpus_aware, "suggest_related", lambda *a, **k: [])
     monkeypatch.setattr(embeddings, "upsert_after_write", lambda *a, **k: None)
     calls = {"n": 0}
@@ -380,7 +380,7 @@ _INSIGHT = "Knowledge Base/Notes/Insights/progressive-disclosure-without-mode-fr
 def embeddings_enabled(monkeypatch):
     pytest.importorskip("sentence_transformers")
     pytest.importorskip("torch")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     embeddings._IMPORT_FAILED = False
 
 
@@ -458,7 +458,7 @@ def counting_encoder(monkeypatch):
     repeats an existing page's paragraphs scores cosine 1.0 against that page,
     which is what a real near-duplicate looks like to the sweep.
     """
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     encoded: list[str] = []
 
@@ -595,7 +595,7 @@ def test_sweep_does_not_walk_the_corpus(
     write (~0.5 s at ~3,000 pages, growing with the vault) and then consulted it
     for a few dozen candidates.
     """
-    from exomem import index_paths
+    from evermatter import index_paths
 
     embeddings.get_embedding_index(vault).rebuild_all()
 
@@ -641,7 +641,7 @@ def test_sweep_span_counts_the_unique_texts_it_actually_encoded(
     On partial reuse only the unique missing texts are encoded, so a repeated
     new paragraph is one text, not two.
     """
-    from exomem import call_spans
+    from evermatter import call_spans
 
     embeddings.get_embedding_index(vault).rebuild_all()
     body = "\n\n".join(_REUSE_PARAGRAPHS)
@@ -677,7 +677,7 @@ def test_sweep_span_counts_the_unique_texts_it_actually_encoded(
 def test_suggest_relations_reads_a_stored_page_s_vectors_back(
     vault: Path, counting_encoder: list[str]
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     body = "\n\n".join(_REUSE_PARAGRAPHS)
     page = _seed_md(vault, "Notes/Insights/relations-reuse.md", type_="insight", body=body)
@@ -757,7 +757,7 @@ def test_sweep_reused_counts_only_published_rows_and_recalled_the_hand_off(
     vault: Path, counting_encoder: list[str]
 ) -> None:
     """The advisory span means by `reused` what the embedding span means: page rows."""
-    from exomem import call_spans
+    from evermatter import call_spans
 
     embeddings.get_embedding_index(vault).rebuild_all()
     body = "\n\n".join(_REUSE_PARAGRAPHS)
@@ -791,7 +791,7 @@ def test_sweep_reused_counts_only_published_rows_and_recalled_the_hand_off(
 
 def test_service_pack_pairwise_uses_exact_selected_rows_without_corpus_matrix(vault, monkeypatch):
     """Large selected pages must not restore the matrix; stale text is uncovered."""
-    monkeypatch.delenv('EXOMEM_DISABLE_EMBEDDINGS', raising=False)
+    monkeypatch.delenv('EVERMATTER_DISABLE_EMBEDDINGS', raising=False)
     idx = embeddings.get_embedding_index(vault)
     dim = embeddings.VECTOR_DIM
     a = np.zeros((3, dim), np.float32)
@@ -804,8 +804,8 @@ def test_service_pack_pairwise_uses_exact_selected_rows_without_corpus_matrix(va
     idx.upsert_file('stale.md', ['stored'], a[:1], 1)
     expected = corpus_aware.pairwise_best_cosine_from_sidecar(vault, [('a.md', ['a0', 'a1', 'a2']), ('b.md', ['b0', 'b1', 'b2']), ('stale.md', ['different'])])
     idx.unload_cache()
-    monkeypatch.setenv('EXOMEM_CLOUD_CELL', '1')
-    monkeypatch.setenv('EXOMEM_CLOUD_RESOURCE_POLICY', 'service-v1')
+    monkeypatch.setenv('EVERMATTER_CLOUD_CELL', '1')
+    monkeypatch.setenv('EVERMATTER_CLOUD_RESOURCE_POLICY', 'service-v1')
     monkeypatch.setattr(embeddings.EmbeddingIndex, 'PAIRWISE_BLOCK_ROWS', 2)
     actual = corpus_aware.pairwise_best_cosine_from_sidecar(vault, [('a.md', ['a0', 'a1', 'a2']), ('b.md', ['b0', 'b1', 'b2']), ('stale.md', ['different'])])
     assert actual[1] == expected[1] == {'a.md', 'b.md'}

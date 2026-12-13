@@ -20,7 +20,7 @@ def test_the_server_child_runs_in_the_unit_root_with_uploads_on_and_no_token_in_
     # a checkout that holds one, an "isolated" unit served whatever vault that file names.
     caller = tmp_path / "caller"
     caller.mkdir()
-    (caller / ".env").write_text("EXOMEM_VAULT_PATH=/somewhere/else\n")
+    (caller / ".env").write_text("EVERMATTER_VAULT_PATH=/somewhere/else\n")
     monkeypatch.chdir(caller)
     root = tmp_path / "unit"
     root.mkdir()
@@ -48,7 +48,7 @@ def test_the_server_child_runs_in_the_unit_root_with_uploads_on_and_no_token_in_
 
     assert not (Path(captured["cwd"]) / ".env").exists()
     env = captured["env"]
-    token = env["EXOMEM_UPLOAD_TOKEN"]
+    token = env["EVERMATTER_UPLOAD_TOKEN"]
     assert len(token) >= 32
     assert token not in json.dumps(entry)
     assert entry["headers"]["Authorization"] == "Bearer minted"

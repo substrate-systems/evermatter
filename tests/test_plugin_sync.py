@@ -18,9 +18,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import client_config
-from exomem import package_skills as package_module
-from exomem._hooks import evermatter_sign_in_notice as sign_in_notice
+from evermatter import client_config
+from evermatter import package_skills as package_module
+from evermatter._hooks import evermatter_sign_in_notice as sign_in_notice
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = REPO_ROOT / "plugins" / "claude-code"
@@ -106,7 +106,7 @@ def test_plugin_http_placeholder_passes_claude_validation() -> None:
 
 
 def test_plugin_ships_every_skill() -> None:
-    from exomem import workflow_skills
+    from evermatter import workflow_skills
 
     expected = {"evermatter"} | {str(s["name"]) for s in workflow_skills.list_skills()}
     shipped = {p.name for p in (PLUGIN_ROOT / "skills").iterdir() if p.is_dir()}
@@ -227,7 +227,9 @@ def test_marketplace_moves_an_installed_exomem_plugin_to_the_evermatter_name() -
     marketplace = json.loads(MARKETPLACE.read_text(encoding="utf-8"))
 
     assert marketplace["renames"]["exomem"] == "evermatter"
-    assert marketplace["name"] == "exomem"  # the marketplace id stays: users added it by this name
+    # The name new users add it under; a registration made before keeps `exomem`, and
+    # client_config.MARKETPLACE_NAMES accepts both.
+    assert marketplace["name"] == "evermatter"
     assert manifest["name"] == "evermatter"
     assert set(manifest["mcpServers"]) == {"evermatter"}
 

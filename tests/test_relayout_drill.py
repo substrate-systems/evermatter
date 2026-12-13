@@ -1,10 +1,10 @@
 """The relayout plan at the size of a large vault, timed against a cold lexical build of the same vault.
 
 This is a drill, not a regression test: it generates a nested vault with a given page count,
-so it runs only when `EXOMEM_RELAYOUT_DRILL_PAGES` names that count, and it needs a longer
+so it runs only when `EVERMATTER_RELAYOUT_DRILL_PAGES` names that count, and it needs a longer
 timeout than the suite's default:
 
-    EXOMEM_RELAYOUT_DRILL_PAGES=20000 uv run pytest -o timeout=3000 -s tests/test_relayout_drill.py
+    EVERMATTER_RELAYOUT_DRILL_PAGES=20000 uv run pytest -o timeout=3000 -s tests/test_relayout_drill.py
 
 The plan reads every page twice, so its budget is the cost of the other full read of a vault,
 the cold lexical build: at most twice that time. It keeps facts, never bodies. A plan that
@@ -24,12 +24,12 @@ from pathlib import Path
 import pytest
 from relayout_fixture import KB
 
-from exomem import lexstore
-from exomem.relayout.plan import plan
-from exomem.relayout.render import render
+from evermatter import lexstore
+from evermatter.relayout.plan import plan
+from evermatter.relayout.render import render
 
-PAGES = int(os.environ.get("EXOMEM_RELAYOUT_DRILL_PAGES", "0"))
-REPORT = os.environ.get("EXOMEM_RELAYOUT_DRILL_REPORT")
+PAGES = int(os.environ.get("EVERMATTER_RELAYOUT_DRILL_PAGES", "0"))
+REPORT = os.environ.get("EVERMATTER_RELAYOUT_DRILL_REPORT")
 TIME_BUDGET_FACTOR = 2
 HOMONYM_GROUP = 25  # pages that share a title, the usual size of a recurring-note family
 BIG_GROUP_SHARE = (
@@ -80,8 +80,8 @@ def generate(root: Path, pages: int) -> tuple[int, int, int]:
 
 def test_the_plan_of_a_large_vault_costs_at_most_twice_a_cold_lexical_build(tmp_path, monkeypatch):
     if not PAGES:
-        pytest.skip("Explicit drill: set EXOMEM_RELAYOUT_DRILL_PAGES to the page count")
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+        pytest.skip("Explicit drill: set EVERMATTER_RELAYOUT_DRILL_PAGES to the page count")
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     vault_root = tmp_path / "vault"
     generated_files, generated_links, body_bytes = generate(vault_root, PAGES)
 

@@ -21,13 +21,13 @@ from record_fixtures import (
 )
 from test_planning_profile import _manifest as planning_manifest_text
 
-from exomem import commands, record_formats, records, state_paths, writer_lease
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import authority, connection, legacy_import
-from exomem.collection_store.connection import CollectionStoreError
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-from exomem.init import init_vault
+from evermatter import commands, record_formats, records, state_paths, writer_lease
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import authority, connection, legacy_import
+from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.init import init_vault
 
 OWNER = owner_principal(surface="mcp")
 GUEST = RequestPrincipal("principal:" + "ab" * 32, surface="mcp", issuer_family="mcp-oauth:fixture")
@@ -161,14 +161,14 @@ def test_an_agent_runs_the_preflight_through_check_memory(tmp_path, monkeypatch)
 
     from fastmcp import Client
 
-    from exomem import server as server_module
+    from evermatter import server as server_module
 
     root = vault(tmp_path)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
     server = server_module.build_server(require_auth=False)
 
     async def run():

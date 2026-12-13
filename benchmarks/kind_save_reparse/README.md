@@ -46,7 +46,7 @@ those calls to check the budgets. Each window lists the calls that returned an e
 The first notice of each series is printed too. An arm that hits the cap prints `capped_at_seconds`
 and a null re-parse time, never a partial figure. Its load then stops, the re-parse runs on alone, and
 `finished_after_load_stopped_seconds` gives that remaining time. The last line uses two bars from
-`src/exomem/request_latency_contract.json`:
+`src/evermatter/request_latency_contract.json`:
 
 - `ordinary-write-warm` covers the save.
 - `store-load-caller-later-read` covers the read, including the registry-pass state.

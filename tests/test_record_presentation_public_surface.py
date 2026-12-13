@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, record_memory
-from exomem.cli_ops import OpError
+from evermatter import commands, record_memory
+from evermatter.cli_ops import OpError
 
 
 def _record_command():  # noqa: ANN202

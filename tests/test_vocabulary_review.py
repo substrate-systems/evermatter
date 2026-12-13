@@ -3,16 +3,16 @@ import json
 
 import pytest
 
-from exomem import vocabulary_review as review
-from exomem.governance.principal import library_scope
-from exomem.vocabulary_state import VocabularyState
-from exomem.vocabulary_workflow import Evidence, make_item
+from evermatter import vocabulary_review as review
+from evermatter.governance.principal import library_scope
+from evermatter.vocabulary_state import VocabularyState
+from evermatter.vocabulary_workflow import Evidence, make_item
 
 
 @pytest.mark.parametrize("disposition, expected", [("quiet", 1), ("off", 0), ("normal", 1)])
 def test_explicit_review_honors_off_without_hiding_quiet_work(tmp_path, disposition, expected):
-    from exomem import review_state
-    from exomem.vocabulary_notifications import REVIEW_FAMILIES
+    from evermatter import review_state
+    from evermatter.vocabulary_notifications import REVIEW_FAMILIES
 
     item, _ = setup_item(tmp_path)
     review_state.ReviewStateStore(tmp_path).set_disposition(
@@ -28,7 +28,7 @@ def test_explicit_review_honors_off_without_hiding_quiet_work(tmp_path, disposit
 def test_family_dispositions_compose_for_fresh_and_continued_pages(
     tmp_path, monkeypatch, family, disposition
 ):
-    from exomem import review_state
+    from evermatter import review_state
 
     template, _ = setup_item(tmp_path, observe=False)
     store = VocabularyState(tmp_path)
@@ -69,7 +69,7 @@ def test_family_dispositions_compose_for_fresh_and_continued_pages(
 
 
 def test_empty_projection_initialization_copies_preexisting_origin_disposition(tmp_path):
-    from exomem import deferred_index, review_state
+    from evermatter import deferred_index, review_state
 
     owner = review_state.ReviewStateStore(tmp_path)
     owner.set_disposition("entity_recurrence", "off", why="intentional: stop suggestions")
@@ -91,7 +91,7 @@ def test_empty_projection_initialization_copies_preexisting_origin_disposition(t
 
 
 def test_legacy_projection_requires_rebuild_before_serving_origin_dispositions(tmp_path, monkeypatch):
-    from exomem import deferred_index, review_state
+    from evermatter import deferred_index, review_state
 
     current = make_item(
         family="entity-instance/v1", signal="entity-lifecycle",
@@ -130,7 +130,7 @@ def test_legacy_projection_requires_rebuild_before_serving_origin_dispositions(t
 
 
 def test_origin_suppression_keeps_finite_window_and_fairness(tmp_path, monkeypatch):
-    from exomem import review_state, vocabulary_review_index
+    from evermatter import review_state, vocabulary_review_index
 
     store = VocabularyState(tmp_path)
     for index in range(40):
@@ -180,7 +180,7 @@ def origin_item(index=0, fingerprint="f" * 24):
 def test_origin_item_decision_filters_fresh_and_continued_pages(tmp_path, monkeypatch, action):
     import datetime as dt
 
-    from exomem import review_state
+    from evermatter import review_state
 
     store = VocabularyState(tmp_path)
     for index in range(4):
@@ -212,7 +212,7 @@ def test_origin_item_decision_filters_fresh_and_continued_pages(tmp_path, monkey
 def test_origin_snooze_expiry_uses_owner_inclusive_day_semantics(tmp_path, monkeypatch):
     import datetime as dt
 
-    from exomem import review_state
+    from evermatter import review_state
 
     store = VocabularyState(tmp_path)
     store.observe(origin_item())
@@ -232,7 +232,7 @@ def test_origin_snooze_expiry_uses_owner_inclusive_day_semantics(tmp_path, monke
 
 
 def test_origin_changed_fingerprint_reopens_without_rewriting_either_decision(tmp_path):
-    from exomem import review_state
+    from evermatter import review_state
 
     store = VocabularyState(tmp_path)
     original = origin_item()
@@ -252,7 +252,7 @@ def test_origin_changed_fingerprint_reopens_without_rewriting_either_decision(tm
 
 
 def test_origin_decision_point_update_is_indexed_and_overflow_requires_rebuild(tmp_path):
-    from exomem import deferred_index, review_state
+    from evermatter import deferred_index, review_state
 
     store = VocabularyState(tmp_path)
     # Separate adapted rows can bind one originating review identity.
@@ -394,7 +394,7 @@ def test_live_entity_type_proposal_uses_the_existing_registry_validator(tmp_path
 @pytest.mark.parametrize("family", ["relation-type/v1", "entity-type/v1"])
 @pytest.mark.parametrize("registered", [True, False])
 def test_proposal_references_use_the_complete_live_registry(tmp_path, family, registered):
-    from exomem import entity_types, relation_registry
+    from evermatter import entity_types, relation_registry
 
     if family == "relation-type/v1":
         existing = {
@@ -457,7 +457,7 @@ def test_proposal_references_use_the_complete_live_registry(tmp_path, family, re
 
 
 def test_relation_context_publishes_a_proposal_that_the_canonical_route_accepts(tmp_path):
-    from exomem import commands
+    from evermatter import commands
 
     current, _ = setup_item(tmp_path)
     guidance = review.context(tmp_path, ref=current.ref)["definitions"]["registration"]
@@ -535,7 +535,7 @@ def test_context_keeps_a_provenance_page_cursor_while_paging_within_that_page(
     tmp_path, monkeypatch
 ):
     """A one-item display page must not return to the item's anchor evidence."""
-    from exomem import vocabulary_projection
+    from evermatter import vocabulary_projection
 
     original, paths = setup_item(tmp_path)
     checkpoint = '{"kind":"vocabulary-provenance-context/v1"}'

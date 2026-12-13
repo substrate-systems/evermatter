@@ -33,14 +33,14 @@ from _public_call import public_call
 from conftest import initialize_vault_state_offline
 from starlette.testclient import TestClient
 
-from exomem import project_keys as project_keys_module
-from exomem import public_surface
-from exomem import server as server_module
+from evermatter import project_keys as project_keys_module
+from evermatter import public_surface
+from evermatter import server as server_module
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "mcp_tool_schemas.json"
 CLOUD_ONLY_FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "mcp_cloud_only_tool_schemas.json"
-TOOL_SURFACE_CONTRACT_PATH = REPO_ROOT / "src" / "exomem" / "tool_surface_contract.json"
+TOOL_SURFACE_CONTRACT_PATH = REPO_ROOT / "src" / "evermatter" / "tool_surface_contract.json"
 FIXTURE_VAULT = REPO_ROOT / "tests" / "fixtures"
 DISCOVERY_FIELDS = (
     "name",
@@ -61,23 +61,23 @@ def _build_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, cloud: boo
     shutil.copytree(FIXTURE_VAULT, vault_root)
     initialize_vault_state_offline(vault_root, source="MCP schema fixture")
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease")
     )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault_root))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault_root))
     if cloud:
-        monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-        monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "schema-fixture")
-        monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", "x" * 40)
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "schema-fixture")
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "x" * 40)
     else:
-        monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+        monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
     return server_module.build_server(require_auth=False)
 
 
@@ -159,7 +159,7 @@ def test_cloud_only_tools_match_committed_baseline(
     """The Cloud gateway lane syncs its tool names and action enums from this file, so a
     description, schema or annotation edit that skips `scripts/dump-tool-schemas.py`
     would leave the gateway serving a contract the cell no longer lists."""
-    from exomem import commands as commands_module
+    from evermatter import commands as commands_module
 
     names = {c.public_name for c in commands_module.PRODUCT_COMMANDS if c.cloud_only}
     mcp = _build_server(monkeypatch, tmp_path, cloud=True)
@@ -274,7 +274,7 @@ def test_hand_registered_exceptions_are_explicit(
     exception — no silent gaps, no overlap. Skips cleanly until the registry exists
     (pre-refactor), so this stays green at every step of the migration."""
     try:
-        from exomem import commands as commands_module
+        from evermatter import commands as commands_module
     except ImportError:
         pytest.skip("registry (commands.py) not introduced yet")
 
@@ -304,7 +304,7 @@ def test_hand_registered_exceptions_are_explicit(
 def test_process_media_mcp_schema_annotations_and_leaf_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     mcp = _build_server(monkeypatch, tmp_path)
     vault = tmp_path / "schema_vault"
@@ -345,7 +345,7 @@ def test_process_media_mcp_schema_annotations_and_leaf_result(
 def test_public_file_capture_accepts_only_boolean_speaker_choices() -> None:
     from pydantic import ValidationError
 
-    from exomem.public_tools import SaveEvidence, SaveSource
+    from evermatter.public_tools import SaveEvidence, SaveSource
 
     file = {"download_url": "https://example.com/a.wav", "file_id": "audio"}
     for model, fields in (

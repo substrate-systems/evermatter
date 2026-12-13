@@ -270,7 +270,7 @@ def test_round7_discloses_the_bare_temporal_head_recall_loss() -> None:
 
 @pytest.mark.parametrize("word", STEM_COLLISION_WORDS)
 def test_round7_a_function_word_stem_cannot_hide_new_content(word: str) -> None:
-    from exomem import working_set_anaphora
+    from evermatter import working_set_anaphora
 
     assert working_set_anaphora.forms(word) & working_set_anaphora._FUNCTION_WORDS
     turn = f"i got a new {word}; can you review it"
@@ -281,7 +281,7 @@ def test_round7_a_function_word_stem_cannot_hide_new_content(word: str) -> None:
 
 @pytest.mark.parametrize("word", ["offer", "often", "butter", "inner"])
 def test_round7_surface_words_remain_content(word: str) -> None:
-    from exomem.working_set_anaphora import content_words
+    from evermatter.working_set_anaphora import content_words
 
     assert content_words((word,)) == (word,)
 
@@ -305,7 +305,7 @@ def test_round7_frozen_content_free_variants_carry(turn: str) -> None:
 
 
 def test_round7_a_function_word_in_vault_vocabulary_cannot_license_its_stem() -> None:
-    from exomem.working_set_anaphora import content_words
+    from evermatter.working_set_anaphora import content_words
 
     assert content_words(("offer",), vocabulary=frozenset({"off"})) == ("offer",)
     assert content_words(("off",), vocabulary=frozenset({"off"})) == ()

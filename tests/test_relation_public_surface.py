@@ -10,10 +10,10 @@ import pytest
 from _public_call import public_call
 from starlette.testclient import TestClient
 
-from exomem import commands, relation_queue, relation_registry, server, writer_lease
-from exomem.__main__ import main
-from exomem.governance import egress
-from exomem.governance.principal import library_scope
+from evermatter import commands, relation_queue, relation_registry, server, writer_lease
+from evermatter.__main__ import main
+from evermatter.governance import egress
+from evermatter.governance.principal import library_scope
 
 
 def _product_command(name: str):
@@ -199,9 +199,9 @@ def test_real_mcp_rest_cli_resolver_rejects_unbounded_and_cross_mode_inputs(
     code: str,
 ) -> None:
     monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     mcp = server.build_server(require_auth=False)
     request = {"operation": "resolve-relation", **arguments}
 
@@ -388,9 +388,9 @@ def test_real_mcp_rest_cli_facades_reach_the_same_relation_leaf(
     cli_arguments: list[str],
 ) -> None:
     monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     mcp = server.build_server(require_auth=False)
     expected = _product_command(name).leaf(vault, **arguments)
 
@@ -428,9 +428,9 @@ def test_mcp_and_openapi_contracts_share_relation_parameter_schemas(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     mcp = server.build_server(require_auth=False)
     openapi = TestClient(mcp.http_app()).get("/api/openapi.json").json()
     selected = {

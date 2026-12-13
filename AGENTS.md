@@ -20,10 +20,10 @@ When using `scripts/codex_task.sh`, or receiving a `.task/TASK.md` worker brief,
 
 ## Vocabulary lives in registries
 
-- Every category set (entity types, relations, source kinds, domains, semantic categories, and later statuses and note types) lives in one vocabulary registry: a shipped pack under `src/exomem/vocabulary/packs/` plus the vault overlay in `_Schema/`. Never add a vocabulary list, set or keyed dict to code.
+- Every category set (entity types, relations, source kinds, domains, semantic categories, and later statuses and note types) lives in one vocabulary registry: a shipped pack under `src/evermatter/vocabulary/packs/` plus the vault overlay in `_Schema/`. Never add a vocabulary list, set or keyed dict to code.
 - Code branches only on closed attribute values that a registry schema declares and code implements (`behaviours`, `traits`, `role`, status `class`). It never branches on an entry key or a `family` value.
 - Every review verdict names C4 (vocabulary fixed in code): absent, found in the change, or reported as old debt.
-- The semgrep C6 gate in `.github/quality.yml` flags word lists and word regexes on added lines in `src/exomem`.
+- The semgrep C6 gate in `.github/quality.yml` flags word lists and word regexes on added lines in `src/evermatter`.
 
 ## Make correct agent behaviour the default
 
@@ -37,7 +37,7 @@ When an agent misuses Evermatter output or tells the user too much, fix Evermatt
 
 ## Editing the skill scaffold (hand-authored — keep it generic)
 
-The skill shipped to new users lives at `src/exomem/_scaffold/_Schema/`
+The skill shipped to new users lives at `src/evermatter/_scaffold/_Schema/`
 (SKILL.md + `references/*.md` + `project-keys.yaml`). It is a **hand-authored,
 deliberately-generic starter** and the **single source of the skill** — edit it
 directly. It is NOT generated from a private vault, and there is no marker canonical
@@ -45,7 +45,7 @@ to keep in sync.
 
 The hard rule: **keep it generic.** `tests/test_scaffold_no_leak.py` fails if any
 personal name, product, or vault-structure label appears in the scaffold — or
-anywhere under `src/exomem/`. If a test flags a token, genericize it; don't add it
+anywhere under `src/evermatter/`. If a test flags a token, genericize it; don't add it
 to an allowlist.
 
 **Pin every install line.** Public-skill reviewers reject instructions that

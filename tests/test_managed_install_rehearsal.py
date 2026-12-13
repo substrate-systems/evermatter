@@ -6,6 +6,7 @@ interpreters are shims on PATH, and `systemctl start` launches a small stand-in 
 and no test runs the real upgrade script or a real release.
 """
 
+# Release boundary: every module string here stays `exomem`; its stubs and assertions name the modules that the operator scripts keep as `exomem`; the D5 removal review flips it.
 from __future__ import annotations
 
 import hashlib

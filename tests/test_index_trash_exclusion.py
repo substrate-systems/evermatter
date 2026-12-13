@@ -21,8 +21,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import deferred_index, find_corpus, index_sync
-from exomem.vault import in_excluded_scan_dir, walk_vault_md
+from evermatter import deferred_index, find_corpus, index_sync
+from evermatter.vault import in_excluded_scan_dir, walk_vault_md
 
 
 def _completed_full_upsert_report(
@@ -107,7 +107,7 @@ def test_index_sync_upsert_drops_excluded_paths(
             seen[name] = list(paths)
         return hook
 
-    from exomem import embeddings, find, lexstore
+    from evermatter import embeddings, find, lexstore
 
     monkeypatch.setattr(lexstore, "upsert_after_write", _rec("lexstore"))
     monkeypatch.setattr(
@@ -141,7 +141,7 @@ def test_index_sync_upsert_drops_excluded_paths(
 def test_index_sync_upsert_noop_when_all_excluded(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import embeddings, lexstore
+    from evermatter import embeddings, lexstore
 
     called: list[str] = []
     monkeypatch.setattr(
@@ -162,9 +162,9 @@ def test_index_sync_upsert_noop_when_all_excluded(
 def test_index_sync_quiet_defers_semantic_upserts(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     index_sync.clear_deferred_work(vault)
-    from exomem import embeddings, find, lexstore
+    from evermatter import embeddings, find, lexstore
 
     seen: dict[str, list] = {"lexstore": [], "embeddings": [], "resolver": []}
     monkeypatch.setattr(
@@ -221,9 +221,9 @@ def test_index_sync_quiet_defers_semantic_upserts(
 def test_index_sync_explicit_defer_semantic_upserts(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
     index_sync.clear_deferred_work(vault)
-    from exomem import embeddings, find, lexstore
+    from evermatter import embeddings, find, lexstore
 
     seen: dict[str, list] = {"lexstore": [], "embeddings": [], "resolver": []}
     monkeypatch.setattr(
@@ -264,8 +264,8 @@ def test_index_sync_explicit_defer_semantic_upserts(
 def test_bulk_defer_skips_only_proven_current_without_clearing_existing_receipt(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
-    from exomem import epistemic_graph, find, lexstore, memory_refs
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
+    from evermatter import epistemic_graph, find, lexstore, memory_refs
 
     for module in (lexstore, memory_refs, epistemic_graph):
         monkeypatch.setattr(module, "upsert_after_write", lambda *_a, **_kw: None)
@@ -281,7 +281,7 @@ def test_bulk_defer_skips_only_proven_current_without_clearing_existing_receipt(
     # occurrence coverage record, written by their real owners.
     import numpy as np
 
-    from exomem import embedding_index, semantic_index
+    from evermatter import embedding_index, semantic_index
 
     index = embedding_index.EmbeddingIndex(vault)
     for path in (current, current_with_receipt):
@@ -329,7 +329,7 @@ def test_replay_clears_only_completed_receipt(
     code: str,
     cleared: bool,
 ) -> None:
-    from exomem import embeddings
+    from evermatter import embeddings
 
     path = vault / "Knowledge Base" / "Notes" / "replay.md"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -355,7 +355,7 @@ def test_replay_clears_only_completed_receipt(
 def test_old_replay_cannot_clear_newer_same_path_receipt(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import embeddings
+    from evermatter import embeddings
 
     path = vault / "Knowledge Base" / "Notes" / "race.md"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -381,7 +381,7 @@ def test_old_replay_cannot_clear_newer_same_path_receipt(
 def test_replay_exception_preserves_receipt(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import embeddings
+    from evermatter import embeddings
 
     path = vault / "Knowledge Base" / "Notes" / "exception.md"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -404,9 +404,9 @@ def test_replay_exception_preserves_receipt(
 def test_index_sync_nonquiet_keeps_immediate_embedding_upsert(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
     index_sync.clear_deferred_work(vault)
-    from exomem import embeddings, find, lexstore
+    from evermatter import embeddings, find, lexstore
 
     seen: dict[str, list] = {"lexstore": [], "embeddings": [], "resolver": []}
     monkeypatch.setattr(
@@ -445,9 +445,9 @@ def test_index_sync_nonquiet_keeps_immediate_embedding_upsert(
 def test_drain_deferred_work_processes_and_clears_semantic_upserts(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     index_sync.clear_deferred_work(vault)
-    from exomem import embeddings, find, lexstore
+    from evermatter import embeddings, find, lexstore
 
     monkeypatch.setattr(lexstore, "upsert_after_write", lambda root, paths: None)
     monkeypatch.setattr(
@@ -484,7 +484,7 @@ def test_drain_deferred_work_processes_and_clears_semantic_upserts(
 def test_drain_legacy_receipt_registry_before_any_writable_migration(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import embeddings
+    from evermatter import embeddings
 
     rel = "Knowledge Base/Notes/Insights/legacy-drain.md"
     target = vault / rel
@@ -526,9 +526,9 @@ def test_drain_legacy_receipt_registry_before_any_writable_migration(
 def test_drain_deferred_work_preserves_failed_semantic_upserts(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     index_sync.clear_deferred_work(vault)
-    from exomem import embeddings, find, lexstore
+    from evermatter import embeddings, find, lexstore
 
     monkeypatch.setattr(lexstore, "upsert_after_write", lambda root, paths: None)
     monkeypatch.setattr(find, "on_resolver_files_changed", lambda root, changed, deleted: None)
@@ -555,8 +555,8 @@ def test_embedding_only_clear_preserves_full_index_retry(vault: Path) -> None:
 def test_full_index_drain_keeps_work_when_embeddings_report_incomplete(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
-    from exomem import embeddings, epistemic_graph, find, lexstore, memory_refs
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
+    from evermatter import embeddings, epistemic_graph, find, lexstore, memory_refs
 
     target = vault / "Knowledge Base" / "Notes" / "Insights" / "full-retry.md"
     target.parent.mkdir(parents=True, exist_ok=True)

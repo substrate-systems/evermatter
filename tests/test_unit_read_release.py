@@ -17,9 +17,9 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import semantic_index, server
-from exomem.governance import egress, membership, policy
-from exomem.governance import principal as principal_module
+from evermatter import semantic_index, server
+from evermatter.governance import egress, membership, policy
+from evermatter.governance import principal as principal_module
 
 SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
@@ -54,8 +54,8 @@ CF_AUDIENCE = principal_module.normalize_audience(subject=CF_SUBJECT, issuer=CF_
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    for leaky in ("EXOMEM_UPLOAD_TOKEN", "EXOMEM_BASE_URL"):
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    for leaky in ("EVERMATTER_UPLOAD_TOKEN", "EVERMATTER_BASE_URL"):
         monkeypatch.delenv(leaky, raising=False)
     _reset_caches()
     yield
@@ -95,12 +95,12 @@ def _unit_refs(vault: Path) -> tuple[str, str, str]:
 
 
 def _rest_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", REST_KEY)
-    monkeypatch.setenv("EXOMEM_CF_ACCESS_TEAM_DOMAIN", "team.cloudflareaccess.example")
-    monkeypatch.setenv("EXOMEM_CF_ACCESS_AUD", "synthetic-aud")
-    monkeypatch.setattr("exomem.cf_access.make_jwks_client", lambda _team: object())
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", REST_KEY)
+    monkeypatch.setenv("EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "team.cloudflareaccess.example")
+    monkeypatch.setenv("EVERMATTER_CF_ACCESS_AUD", "synthetic-aud")
+    monkeypatch.setattr("evermatter.cf_access.make_jwks_client", lambda _team: object())
     monkeypatch.setattr(
-        "exomem.cf_access.verified_claims",
+        "evermatter.cf_access.verified_claims",
         lambda token, **_kw: {"iss": CF_ISSUER, "sub": CF_SUBJECT} if token == "cf-jwt" else None,
     )
     return TestClient(server.build_server(require_auth=False).http_app())

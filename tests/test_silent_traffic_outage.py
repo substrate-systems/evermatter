@@ -9,8 +9,8 @@ from types import SimpleNamespace
 from fastmcp import FastMCP
 from starlette.testclient import TestClient
 
-from exomem import doctor as doctor_module
-from exomem import runtime_readiness, server, server_assets
+from evermatter import doctor as doctor_module
+from evermatter import runtime_readiness, server, server_assets
 
 
 class Clock:
@@ -81,7 +81,7 @@ def test_successful_tool_traffic_clears_signal_and_logs_once(
     async def call_next(_context):
         return {"ok": True}
 
-    caplog.set_level(logging.INFO, logger="exomem.runtime_readiness")
+    caplog.set_level(logging.INFO, logger="evermatter.runtime_readiness")
     asyncio.run(middleware.on_call_tool(context, call_next))
     asyncio.run(middleware.on_call_tool(context, call_next))
 
@@ -124,7 +124,7 @@ def test_signal_is_reported_but_readiness_stays_ready() -> None:
 def test_warning_does_not_repeat_per_probe(caplog) -> None:
     clock = Clock()
     monitor = _monitor(clock)
-    caplog.set_level(logging.WARNING, logger="exomem.runtime_readiness")
+    caplog.set_level(logging.WARNING, logger="evermatter.runtime_readiness")
 
     _raise_signal(monitor, clock)
     for _ in range(20):

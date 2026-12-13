@@ -16,7 +16,7 @@ use besides the converted documents:
   the task session gets Exomem's read tools and a sentence that its memory holds notes from
   this matter. No plugin, no instruction block, no Skill tool.
 - ``WG``: ablation. The WP task session again on a copy of WP's vault and state taken right
-  after the compile, with ``EXOMEM_DISABLE_GRAPH_INDEX=1``. A diagnostic of one product
+  after the compile, with ``EVERMATTER_DISABLE_GRAPH_INDEX=1``. A diagnostic of one product
   component, not a product configuration.
 
 ``judge`` scores the deliverables. ``membench outcome run lab`` drives this module.
@@ -305,7 +305,7 @@ def run_arm(lab: Lab, case: dict, prepared_task: Path, arm: str, snapshot_to: st
     else:
         server = mcp_server(arm_dir)
         if spec.graph_off:
-            server["env"]["EXOMEM_DISABLE_GRAPH_INDEX"] = "1"
+            server["env"]["EVERMATTER_DISABLE_GRAPH_INDEX"] = "1"
         mcp_config.write_text(json.dumps({"mcpServers": {"exomem": server}}, indent=2))
         if spec.shipped:
             allowed = compile_allowed = [*FILE_ALLOWS, *SHIPPED_ALLOWS]
@@ -319,7 +319,7 @@ def run_arm(lab: Lab, case: dict, prepared_task: Path, arm: str, snapshot_to: st
         checkpoint = arm_dir / "checkpoint"
         if spec.exomem:
             copy_state(arm_dir, checkpoint)
-        hook_home = hook_env(arm_dir, name)["EXOMEM_HOOK_HOME"]
+        hook_home = hook_env(arm_dir, name)["EVERMATTER_HOOK_HOME"]
 
         def reset(number: int) -> None:
             shutil.rmtree(work, ignore_errors=True)
@@ -500,7 +500,7 @@ def run_lab(
         "instruction_block": lay_instruction_block(lab.block) if shipped_arms else None,
         # Isolation pins disable embeddings: the Exomem arms retrieve lexically.
         "exomem_retrieval": "lexical",
-        "wg_ablation": "EXOMEM_DISABLE_GRAPH_INDEX=1",
+        "wg_ablation": "EVERMATTER_DISABLE_GRAPH_INDEX=1",
         "wg_copy_of": COPIES["WG"],
     }
     manifest_file = run_dir / "manifest.json"

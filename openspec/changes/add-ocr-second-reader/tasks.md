@@ -82,8 +82,10 @@ The pull request merges only after tasks 3, 4 and 5 are done.
 
 ## 6. Installed acceptance
 
-- [ ] 6.1 After the release, on a personal install that uses the always-read list, install the extra, set `EXOMEM_OCR_SECOND_READER=on` and restart. Confirm that `evermatter doctor` passes `ocr.second_reader` and names the shipped scripts.
-- [ ] 6.2 In a disposable vault, process at least three public pictures for each shipped script whose text the second reader replaces. For each picture, choose a word that the stored text holds and the always-read pass's kept text lacks. Verify that `search_memory` finds the picture by that word, and that its label names the second reader.
+- [x] 6.1 After the release, on a personal install that uses the always-read list, install the extra, set `EXOMEM_OCR_SECOND_READER=on` and restart. Confirm that `evermatter doctor` passes `ocr.second_reader` and names the shipped scripts.
+  Outcome: on the installed release with the `media` profile, `ocr.second_reader` passes and names japanese and cyrillic. `docs/deployment.md` now gives the launcher refresh that installs the extra after an upgrade from an older launcher, and `evermatter warm` fetches the served artifact that the check otherwise reports missing.
+- [x] 6.2 In a disposable vault, process at least three public pictures for each shipped script whose text the second reader replaces. For each picture, choose a word that the stored text holds and the always-read pass's kept text lacks. Verify that `search_memory` finds the picture by that word, and that its label names the second reader.
+  Outcome: on the installed release, the pictures for each shipped script were replaced, each labelled `tesseract+rapidocr-<token>`, and `search_memory` found each by a word that Tesseract's whole text lacks.
 
 ## 7. Existing pictures
 

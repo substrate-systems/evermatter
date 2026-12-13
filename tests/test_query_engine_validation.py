@@ -4,7 +4,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from exomem.query_engine.validation import normalize_query
+from evermatter.query_engine.validation import normalize_query
 
 
 @pytest.fixture
@@ -339,7 +339,7 @@ def test_open_grammar_is_explicitly_unsupported(declarations):
 
 def test_traversal_payload_binds_declared_relations_and_defaults(declarations):
     # Catches an unbound relation label reaching future backend compilation.
-    from exomem.query_engine import validation
+    from evermatter.query_engine import validation
 
     normalizer = getattr(validation, "normalize_traversal", lambda *args, **kwargs: None)
     result = normalizer(
@@ -384,7 +384,7 @@ def test_traversal_payload_binds_declared_relations_and_defaults(declarations):
     ],
 )
 def test_traversal_payload_refuses_unbounded_or_unbound_steps(declarations, payload, code, at):
-    from exomem.query_engine import validation
+    from evermatter.query_engine import validation
 
     normalizer = getattr(validation, "normalize_traversal", lambda *args, **kwargs: None)
     result = normalizer(
@@ -398,7 +398,7 @@ def test_traversal_payload_refuses_unbounded_or_unbound_steps(declarations, payl
 
 
 def test_path_payload_is_bounded_and_does_not_grant_adapter_support():
-    from exomem.query_engine import validation
+    from evermatter.query_engine import validation
 
     normalizer = getattr(validation, "normalize_path", lambda *args, **kwargs: None)
     payload = {"kind": "shortest", "from": "page:a", "to": "page:b", "max_hops": 5}
@@ -476,7 +476,7 @@ def test_boolean_minimum_is_not_an_ordered_aggregate(declarations):
 
 
 def test_internal_graph_payload_is_also_byte_bounded(declarations):
-    from exomem.query_engine.validation import normalize_traversal
+    from evermatter.query_engine.validation import normalize_traversal
 
     result = normalize_traversal(
         {"anchors": ["a" * 17000]}, relation_types={}, capabilities=frozenset({"graph"})

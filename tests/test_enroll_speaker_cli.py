@@ -1,7 +1,7 @@
 """CLI speaker enrollment (embedder patched) — enroll writes a profile, --self, list/remove.
 
 The ECAPA embedder is stubbed so no model loads; we drive the public functions and the
-`python -m exomem` subcommand dispatch against a tmp profile store.
+`python -m evermatter` subcommand dispatch against a tmp profile store.
 """
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 from conftest import initialize_vault_state_offline
 
-from exomem import __main__ as cli
-from exomem import enroll_speaker, voice_embed, voice_profiles
+from evermatter import __main__ as cli
+from evermatter import enroll_speaker, voice_embed, voice_profiles
 
 
 @pytest.fixture

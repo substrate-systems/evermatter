@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import deferred_index, embedding_index, index_paths, semantic_index
+from evermatter import deferred_index, embedding_index, index_paths, semantic_index
 
 
 def _embedding_sidecar(vault: Path) -> Path:
@@ -106,8 +106,8 @@ def test_embedding_freshness_is_exact_and_tri_state(vault: Path) -> None:
 
 def test_freshness_inspection_imports_no_embedding_or_model_stack() -> None:
     code = (
-        "import sys; import exomem.deferred_index; "
-        "print(any(name == 'exomem.embeddings' or name == 'torch' "
+        "import sys; import evermatter.deferred_index; "
+        "print(any(name == 'evermatter.embeddings' or name == 'torch' "
         "or name.startswith('sentence_transformers') for name in sys.modules))"
     )
 

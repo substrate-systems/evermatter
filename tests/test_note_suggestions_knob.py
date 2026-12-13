@@ -27,8 +27,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, context_refs, corpus_aware
-from exomem import note as note_module
+from evermatter import commands, context_refs, corpus_aware
+from evermatter import note as note_module
 
 _TOOL_SCHEMAS = Path(__file__).resolve().parent / "fixtures" / "mcp_tool_schemas.json"
 
@@ -36,7 +36,7 @@ _TOOL_SCHEMAS = Path(__file__).resolve().parent / "fixtures" / "mcp_tool_schemas
 @pytest.fixture
 def corpus_spies(vault: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     """Enable the corpus block, spy on both passes, stub the heavy paths."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     calls = {"suggest": 0, "cosine": 0}
 
     def fake_suggest(*a, **k):
@@ -50,7 +50,7 @@ def corpus_spies(vault: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, int]
     monkeypatch.setattr(corpus_aware, "suggest_related", fake_suggest)
     monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", fake_cosines)
     # Keep the post-write sidecar sync from touching the embedding model.
-    from exomem import embeddings
+    from evermatter import embeddings
 
     monkeypatch.setattr(embeddings, "upsert_after_write", lambda *a, **k: None)
     return calls
@@ -148,7 +148,7 @@ def test_the_advertised_route_actually_surfaces_the_block(
     read as complete, cost the caller a full retrieval pass on replay, and
     hand back nothing — so pin the projection, not just the dict's shape.
     """
-    from exomem import mutation_terminal
+    from evermatter import mutation_terminal
 
     denied = note_module.note(
         vault,
@@ -221,7 +221,7 @@ def _leased_note(tmp_path: Path, vault: Path, **kwargs) -> dict:
     import uuid
     from types import SimpleNamespace
 
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     def leaf(root: Path, **_surface_kwargs):
         result = note_module.note(root, **kwargs)
@@ -253,7 +253,7 @@ def test_fast_ack_delivers_the_dedupe_sweep_through_its_deferred_result(
     the terminal carries its exact result reference instead, so an inline
     sweep would only double the work and delay the acknowledgement.
     """
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     terminal = _leased_note(
         tmp_path,
         vault,
@@ -278,7 +278,7 @@ def test_fast_ack_keeps_explicit_suggestions_synchronous(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`suggestions=true` stays the explicit synchronous opt-in, sweep included."""
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     _leased_note(
         tmp_path,
         vault,
@@ -299,7 +299,7 @@ def test_fast_ack_off_keeps_the_inline_sweep(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With the flag off, a leased write sweeps inline exactly as before."""
-    monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+    monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
     terminal = _leased_note(
         tmp_path,
         vault,

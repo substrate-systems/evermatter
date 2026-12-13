@@ -19,12 +19,12 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, curation, episode_workflow
-from exomem import episode_model as model
-from exomem import schema as schema_module
-from exomem.episode_store import EpisodeStore
-from exomem.governance import egress
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter import commands, curation, episode_workflow
+from evermatter import episode_model as model
+from evermatter import schema as schema_module
+from evermatter.episode_store import EpisodeStore
+from evermatter.governance import egress
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 KEY = "ep-" + "c0" * 16
 INSIGHTS = "Knowledge Base/Notes/Insights"
@@ -427,7 +427,7 @@ def _withhold_notes_from(vault: Path, audience: str) -> None:
         encoding="utf-8",
     )
     egress.clear_decision_memo()
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     membership.clear_memo()
     policy._CACHE.clear()  # noqa: SLF001
@@ -478,7 +478,7 @@ THESIS = f"{INSIGHTS}/indigo-vat-thesis.md"
 
 
 def _seed_entity(vault: Path) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     proposed = curation.propose(
         vault,
@@ -539,7 +539,7 @@ def _create_thesis(vault: Path, source_ref: str) -> dict:
 
 def _accept_link(vault: Path) -> dict:
     """A later leaf accepts a relation on the note the earlier leaf created."""
-    from exomem import deferred_index, epistemic_graph, find, index_sync, semantic_contract
+    from evermatter import deferred_index, epistemic_graph, find, index_sync, semantic_contract
 
     find.clear_cache()
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
@@ -548,7 +548,7 @@ def _accept_link(vault: Path) -> dict:
             break
         index_sync.drain_graph_work(vault, limit=64)
     with pytest.MonkeyPatch.context() as patch:
-        patch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+        patch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
         semantic_contract.build_corpus_context(vault)
         review = commands.op_review_memory(vault, mode="relation-queue")
     item = next(
@@ -608,7 +608,7 @@ def test_a_relation_accepted_on_an_earlier_leafs_note_still_attests(
 
 
 def test_a_missing_receipt_breaks_the_chain(vault: Path, owner, enabled) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     executed = _chained(vault)
     thesis_run = next(
@@ -774,7 +774,7 @@ def _linked_insight(vault: Path, slug: str, memory_id: str) -> str:
 
 
 def _relation_leaf(vault: Path, page: str) -> dict:
-    from exomem import deferred_index, epistemic_graph, find, index_sync, semantic_contract
+    from evermatter import deferred_index, epistemic_graph, find, index_sync, semantic_contract
 
     find.clear_cache()
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
@@ -783,7 +783,7 @@ def _relation_leaf(vault: Path, page: str) -> dict:
             break
         index_sync.drain_graph_work(vault, limit=64)
     with pytest.MonkeyPatch.context() as patch:
-        patch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+        patch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
         semantic_contract.build_corpus_context(vault)
         with request_scope(owner_principal(surface="library")):
             review = commands.op_review_memory(vault, mode="relation-queue")

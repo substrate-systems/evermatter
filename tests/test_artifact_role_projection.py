@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from test_artifact_role_review import ORIGIN, method, pending
 
-from exomem import audit, due_state, find, semantic_contract
+from evermatter import audit, due_state, find, semantic_contract
 
 FAMILIES = ["artifact_role_promotion", "transient_state_review"]
 DEST = "Knowledge Base/Notes/Custom/method.md"
@@ -110,7 +110,7 @@ def test_current_state_uses_actual_projection_and_local_correction(tmp_path):
 
 
 def test_private_destination_cannot_settle_public_candidate(tmp_path, monkeypatch):
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     write(tmp_path, method())
     write(tmp_path, extracted(), DEST, "pattern")
@@ -120,7 +120,7 @@ def test_private_destination_cannot_settle_public_candidate(tmp_path, monkeypatc
 
 
 def test_ninth_visible_support_survives_eight_private_supports(tmp_path, monkeypatch):
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     write(tmp_path, method())
     for i in range(9):
@@ -135,7 +135,7 @@ def test_ninth_visible_support_survives_eight_private_supports(tmp_path, monkeyp
 
 
 def test_synthesis_visibility_and_aliases(tmp_path, monkeypatch):
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     source_a = "Knowledge Base/Sources/a.md"
     source_b = "Knowledge Base/Sources/b.md"
@@ -177,7 +177,7 @@ def test_stale_source_generation_omits_advice_until_reconcile(tmp_path):
 
 
 def test_epoch_overflow_never_enumerates_dependent_tail(tmp_path):
-    from exomem import artifact_role_state as state
+    from evermatter import artifact_role_state as state
 
     write(tmp_path, method())
     index = report(tmp_path).role_state
@@ -198,7 +198,7 @@ def test_epoch_overflow_never_enumerates_dependent_tail(tmp_path):
 
 
 def test_detector_exception_retains_commit_and_exposes_unknown(tmp_path, monkeypatch):
-    from exomem import artifact_role_review as sensor
+    from evermatter import artifact_role_review as sensor
 
     write(tmp_path, pending())
     due_state.reconcile(tmp_path)
@@ -303,7 +303,7 @@ def test_exact_current_supersession_settles_without_deleting_history(tmp_path):
 
 
 def test_attention_uses_exact_triage_fingerprint_after_unrelated_edit(tmp_path):
-    from exomem import attention, review_state
+    from evermatter import attention, review_state
 
     write(tmp_path, method())
     item = attention.attention(tmp_path, categories=FAMILIES).items[0]
@@ -318,7 +318,7 @@ def test_attention_uses_exact_triage_fingerprint_after_unrelated_edit(tmp_path):
 
 
 def test_actual_observe_mutation_opens_state_review_and_correction_settles(vault):
-    from exomem import commands, writer_lease
+    from evermatter import commands, writer_lease
 
     write(
         vault,
@@ -344,7 +344,7 @@ def test_actual_observe_mutation_opens_state_review_and_correction_settles(vault
     assert result["user_summary"].startswith("Saved"), result
     assert "due_state" not in result
     assert len([f for f in report(vault).findings if f.category == "transient_state_review"]) == 1
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     source = (vault / ORIGIN).read_text()
     state = semantic_contract.build_page_state(vault, ORIGIN, source)
@@ -367,7 +367,7 @@ def test_actual_observe_mutation_opens_state_review_and_correction_settles(vault
 
 
 def test_visible_synthesis_support_need_not_copy_withheld_provenance(tmp_path, monkeypatch):
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     for name in ("a", "b", "private"):
         write(tmp_path, name, f"Knowledge Base/Sources/{name}.md", "source")
@@ -392,7 +392,7 @@ def test_visible_synthesis_support_need_not_copy_withheld_provenance(tmp_path, m
 
 
 def test_private_candidates_do_not_consume_public_candidate_cap(tmp_path, monkeypatch):
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     for name in ("a", "private"):
         write(tmp_path, name, f"Knowledge Base/Sources/{name}.md", "source")
@@ -425,7 +425,7 @@ def test_large_support_state_is_not_serialized_into_write_carrier_projection(tmp
 
 
 def test_private_alias_does_not_make_public_source_ambiguous(tmp_path, monkeypatch):
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     source_a, source_b = "Knowledge Base/Sources/a.md", "Knowledge Base/Sources/b.md"
     write(tmp_path, "Document A.", source_a, "source")
@@ -448,7 +448,7 @@ def test_private_alias_does_not_make_public_source_ambiguous(tmp_path, monkeypat
 
 
 def test_compact_serving_does_not_enumerate_unbounded_origins(tmp_path, monkeypatch):
-    from exomem import artifact_role_state as state
+    from evermatter import artifact_role_state as state
 
     write(tmp_path, method())
     index = report(tmp_path).role_state
@@ -465,7 +465,7 @@ def test_compact_serving_does_not_enumerate_unbounded_origins(tmp_path, monkeypa
 def test_actual_persisted_delta_updates_only_bounded_origin_keys(tmp_path, monkeypatch):
     import sqlite3
 
-    from exomem import artifact_role_state as state
+    from evermatter import artifact_role_state as state
 
     write(tmp_path, method())
     due_state.reconcile(tmp_path)
@@ -496,7 +496,7 @@ def test_actual_persisted_delta_updates_only_bounded_origin_keys(tmp_path, monke
 
 
 def test_private_origins_do_not_consume_visible_origin_limit(tmp_path):
-    from exomem import artifact_role_state as state
+    from evermatter import artifact_role_state as state
 
     write(tmp_path, method())
     index = report(tmp_path).role_state
@@ -509,7 +509,7 @@ def test_private_origins_do_not_consume_visible_origin_limit(tmp_path):
 
 def test_a_relevant_origin_is_served_beyond_the_global_origin_cap(tmp_path):
     """Unrelated stored origins must not cap advice on the material a caller just received."""
-    from exomem import artifact_role_state as state
+    from evermatter import artifact_role_state as state
 
     write(tmp_path, method())
     index = report(tmp_path).role_state
@@ -521,7 +521,7 @@ def test_a_relevant_origin_is_served_beyond_the_global_origin_cap(tmp_path):
 
 
 def test_persisted_alias_fanout_is_not_materialized_as_json(tmp_path, monkeypatch):
-    from exomem import artifact_role_state as state
+    from evermatter import artifact_role_state as state
 
     write(tmp_path, method())
     due_state.reconcile(tmp_path)
@@ -565,7 +565,7 @@ def test_maximum_ambiguous_page_completes_with_available_budget(tmp_path, monkey
 
     from test_artifact_role_review import crowded_methods
 
-    from exomem import artifact_role_state as state
+    from evermatter import artifact_role_state as state
 
     # Completeness is independent of host scheduling. Separate tests exercise
     # detector work bounds and the production deadline's unknown fallback.
@@ -601,7 +601,7 @@ def test_cross_page_supersession_settles_and_deletion_reopens(tmp_path):
 
 
 def test_private_supersession_does_not_settle_public_pending(tmp_path, monkeypatch):
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     write(tmp_path, pending())
     write(tmp_path, correction(), DEST, "pattern")
@@ -624,8 +624,8 @@ def test_changed_superseder_is_unknown_until_delta_reopens(tmp_path):
 
 
 def test_detector_overrun_invalidates_actual_delta_and_served_coverage(tmp_path, monkeypatch):
-    from exomem import artifact_role_review as sensor
-    from exomem import artifact_role_state as state
+    from evermatter import artifact_role_review as sensor
+    from evermatter import artifact_role_state as state
 
     write(tmp_path, method())
     due_state.reconcile(tmp_path)
@@ -668,9 +668,9 @@ def test_authored_reverse_chronology_is_quiet_through_actual_delta(tmp_path):
 def test_stored_role_support_rechecks_status_definitions_without_reconcile(tmp_path):
     from test_governance_egress import _external, _reset_caches, write_rule, write_scope
 
-    from exomem import artifact_role_state, commands
-    from exomem.governance import egress
-    from exomem.governance.principal import library_scope, request_scope
+    from evermatter import artifact_role_state, commands
+    from evermatter.governance import egress
+    from evermatter.governance.principal import library_scope, request_scope
 
     write(tmp_path, method(), status="awaiting-review")
     original = (tmp_path / ORIGIN).read_bytes()

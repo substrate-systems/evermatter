@@ -373,8 +373,8 @@ not a closed enum. Pick the most specific scope first. A typical starter set:
 
 A pattern that applies across several projects takes `projects` (a list) instead of `project`.
 
-A write with a new `project` or `projects` slug registers the key and creates the matching
-`Research/<Folder>/` directory on first use, with no manual YAML edit. A typo guard refuses a new key
+A write with a new `project` or `projects` slug registers the key on first use, with no manual YAML
+edit. A typo guard refuses a new key
 within edit distance 2 of an existing key, and its message names the near key, so the registry stays clean.
 
 ## Source compilation pass

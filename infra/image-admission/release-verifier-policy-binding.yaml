@@ -1,0 +1,13 @@
+# Apply the CellImageRepositorySet object `current` first, then the policy, then this binding. With the object
+# missing, parameterNotFoundAction Deny refuses every append by the release verifier.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: exomem-release-verifier-repositories
+spec:
+  policyName: exomem-release-verifier-repositories
+  paramRef:
+    name: current
+    namespace: exomem-release-policy
+    parameterNotFoundAction: Deny
+  validationActions: [Deny]

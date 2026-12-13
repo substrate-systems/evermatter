@@ -1,0 +1,11 @@
+{
+  "id": "fit-24",
+  "title": "A recommendation, then an essay to keep",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "Can you suggest a good podcast about small-scale vegetable growing?",
+    "Also, I just read an essay called Against Efficiency in a magazine. Its main point is that slack in a system is what lets it recover. I want to hold on to that, let's go through it."
+  ]
+}

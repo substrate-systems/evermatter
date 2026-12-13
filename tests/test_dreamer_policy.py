@@ -13,7 +13,7 @@ import dataclasses
 
 import pytest
 
-from exomem import dreamer_policy as policy
+from evermatter import dreamer_policy as policy
 
 
 def _ready(**overrides) -> policy.TickSignals:

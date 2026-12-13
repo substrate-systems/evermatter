@@ -2,7 +2,8 @@
 
 OpenSpec serve-records-reads-from-the-last-commit, design Proof. One service holds a Records collection at each
 size while a synthetic maintenance job runs units back to back, some longer than the mutation timeout. The
-saver targets the vault's rate in each collection and the report measures the rate it commits. Several
+saver targets the vault's rate in the linked collection, which the inspection and the title lookup read again,
+and the report measures the rate it commits; the page's collection keeps its stated size. Several
 clients read without pause, one of them restricted. The owners rotate a filtered page, a title lookup and an
 inspection of link counts: a page
 read joins the outer snapshot and never compares commits, so the other two are the reads that read again.
@@ -33,19 +34,19 @@ from test_collection_store_service import service as service  # noqa: F401  (the
 from test_records_read_routes_agree import LINKED, a_collection_with_a_link
 from test_records_reads_last_commit import a_collection_with_title_lookup
 
-from exomem import access, call_spans
-from exomem.cli_ops import OpError
-from exomem.collection_store.connection import CollectionStoreError
-from exomem.governance.principal import ClientBinding, RequestPrincipal, request_scope
+from evermatter import access, call_spans
+from evermatter.cli_ops import OpError
+from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.governance.principal import ClientBinding, RequestPrincipal, request_scope
 
-pytestmark = pytest.mark.skipif(not os.environ.get("EXOMEM_RECORDS_DRILL_REPORT"), reason="Explicit load drill")
+pytestmark = pytest.mark.skipif(not os.environ.get("EVERMATTER_RECORDS_DRILL_REPORT"), reason="Explicit load drill")
 
 RESTRICTED = RequestPrincipal(audience_id="drill-restricted-caller", surface="mcp")
 NOT_MEASURED = {"status": "not_measured"}
 
 
 def setting(name, default):
-    return type(default)(os.environ.get(f"EXOMEM_RECORDS_DRILL_{name}", default))
+    return type(default)(os.environ.get(f"EVERMATTER_RECORDS_DRILL_{name}", default))
 
 
 def load_rows(root, have, want):
@@ -176,21 +177,20 @@ class Cell:
         interval, next_at, number = 1 / self.rate, time.monotonic(), 0
         while not self.stop.is_set():
             number += 1
-            # Each collection that the reads query takes a save per tick, the case that moves a commit on a read's
-            # collection most often.
-            for collection, extra in ((CID, {"count": self.rows + number}), (LINKED, {})):
-                started = time.monotonic()
-                try:
-                    reply = call(self.root, "record_memory", action="append", collection=collection, why="drill save",
-                                 item={"title": f"Drill save {id(self)}-{number}", **extra})
-                    code = reply["outcome"]
-                except Exception as error:  # noqa: BLE001 - every outcome is a measurement
-                    code = outcome(error)
-                finished = time.monotonic()
-                with self.lock:
-                    self.saves.append({"ms": (finished - started) * 1000, "outcome": code, "finished_at": finished,
-                                       "collection": collection})
-                    self.wal_frames_held = max(self.wal_frames_held, self.server._wal_pending)
+            # A save into the page's collection would grow it past its stated size, and past the Records row
+            # allowance at the largest size. The linked collection moves a commit under both reads that read again.
+            started = time.monotonic()
+            try:
+                reply = call(self.root, "record_memory", action="append", collection=LINKED, why="drill save",
+                             item={"title": f"Drill save {id(self)}-{number}"})
+                code = reply["outcome"]
+            except Exception as error:  # noqa: BLE001 - every outcome is a measurement
+                code = outcome(error)
+            finished = time.monotonic()
+            with self.lock:
+                self.saves.append({"ms": (finished - started) * 1000, "outcome": code, "finished_at": finished,
+                                   "collection": LINKED})
+                self.wal_frames_held = max(self.wal_frames_held, self.server._wal_pending)
             next_at += interval
             self.stop.wait(max(0.0, next_at - time.monotonic()))
 
@@ -212,7 +212,7 @@ class Cell:
 
     def timed_coordinator_reads(self):
         """Time each passive GET to the coordinator: it holds the sole slot that every read's samples share."""
-        from exomem import writer_lease
+        from evermatter import writer_lease
 
         read_json = writer_lease.LeaseCoordinatorClient._read_json
         cell = self
@@ -270,7 +270,9 @@ class Cell:
                     "max": max(times, default=None), "samples": len(times)}
 
         def save_rate(start, end):
-            """Count saves acknowledged as committed during this window."""
+            """Count saves acknowledged as committed during this window, in all and per collection. The paged
+            collection takes no saves, so its rate is zero by construction; it stays in the report beside the
+            linked collection's, so each read kind's refusals read against the rate on its own collection."""
             seconds = end - start
             committed = Counter(save["collection"] for save in self.saves
                                 if save["outcome"] == "committed" and start <= save["finished_at"] < end)
@@ -334,7 +336,7 @@ class Cell:
             "filtered_page_ms": latency("page"),
             "read_ms_by_kind": {kind: latency(kind) for kind in sorted({read["kind"] for read in self.reads})},
             "saves": len(self.saves), "saves_by_outcome": dict(Counter(save["outcome"] for save in self.saves)),
-            "target_saves_per_second_per_collection": self.rate if self.contended else 0,
+            "target_saves_per_second": self.rate if self.contended else 0,
             "acknowledged_commit_rates": save_rates,
             "save_ms": {"p50": percentile([s["ms"] for s in self.saves], 0.5),
                         "p95": percentile([s["ms"] for s in self.saves], 0.95)},
@@ -354,7 +356,7 @@ class Cell:
 
 
 def call_as(root, principal, arguments):
-    from exomem import commands, writer_lease
+    from evermatter import commands, writer_lease
 
     command = next(command for command in commands.product_commands_for("mcp") if command.name == "record_memory")
     with request_scope(principal):
@@ -379,8 +381,8 @@ def serialised_coordinator(monkeypatch):
 
 def test_records_contention_drill(service, monkeypatch):  # noqa: F811
     serialised_coordinator(monkeypatch)
-    report_path = Path(os.environ["EXOMEM_RECORDS_DRILL_REPORT"])
-    sizes = [int(size) for size in os.environ.get("EXOMEM_RECORDS_DRILL_ROWS", "5000,100000").split(",")]
+    report_path = Path(os.environ["EVERMATTER_RECORDS_DRILL_REPORT"])
+    sizes = [int(size) for size in os.environ.get("EVERMATTER_RECORDS_DRILL_ROWS", "5000,100000").split(",")]
     options = dict(seconds=setting("SECONDS", 60.0), clients=setting("CLIENTS", 8),
                    saves_per_second=setting("SAVES_PER_SECOND", 2.4))
     repeats = setting("REPEATS", 3)
@@ -401,7 +403,6 @@ def test_records_contention_drill(service, monkeypatch):  # noqa: F811
                 cell.run()
                 report["cells"].append(cell.summary())
                 arms.append([save["ms"] for save in cell.saves])
-                have += sum(save["collection"] == CID and save["outcome"] == "committed" for save in cell.saves)
             paired.append(tuple(arms))
         report["paired_save_latency"][str(rows)] = paired_interval(paired)
         for _ in range(repeats):

@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, link, mutation_terminal, vocabulary_resolution
-from exomem.entity_types import load_entity_types
+from evermatter import commands, link, mutation_terminal, vocabulary_resolution
+from evermatter.entity_types import load_entity_types
 
 
 def _record(**overrides: str) -> dict[str, str]:

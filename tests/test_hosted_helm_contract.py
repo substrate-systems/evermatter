@@ -565,7 +565,7 @@ def test_cloud_cell_default_resources_agree_with_cellctls_own_defaults() -> None
 def test_cellctl_renders_the_media_engine_switch_under_the_name_the_runtime_reads() -> None:
     """cellctl names the per-cell engine switch itself; renaming it on one side only
     would leave every engine off in every selected cell, with no error anywhere."""
-    from exomem import media_engines
+    from evermatter import env_compat, media_engines
 
     manifests = ast.parse((ROOT / "infra/cellctl/src/cellctl/manifests.py").read_text(encoding="utf-8"))
     [rendered] = [
@@ -574,13 +574,13 @@ def test_cellctl_renders_the_media_engine_switch_under_the_name_the_runtime_read
         if isinstance(node, ast.Assign)
         and any(isinstance(target, ast.Name) and target.id == "MEDIA_ENGINES_ENV" for target in node.targets)
     ]
-    assert rendered == media_engines.ENGINES_ENV
+    assert env_compat.emitted_name(rendered) == media_engines.ENGINES_ENV
 
 
 def test_cellctl_renders_the_face_switch_under_the_name_the_runtime_reads() -> None:
     """cellctl names the per-cell face switch itself; renaming it on one side only would leave faces
     unavailable in every listed cell, with no error anywhere."""
-    from exomem import face_store
+    from evermatter import env_compat, face_store
 
     manifests = ast.parse((ROOT / "infra/cellctl/src/cellctl/manifests.py").read_text(encoding="utf-8"))
     [rendered] = [
@@ -589,13 +589,13 @@ def test_cellctl_renders_the_face_switch_under_the_name_the_runtime_reads() -> N
         if isinstance(node, ast.Assign)
         and any(isinstance(target, ast.Name) and target.id == "FACES_HOSTED_ENV" for target in node.targets)
     ]
-    assert rendered == face_store.HOSTED_SETTING
+    assert env_compat.emitted_name(rendered) == face_store.HOSTED_SETTING
 
 
 def test_cellctl_mounts_the_spool_where_the_cell_writes_it() -> None:
     """The upload mounts only the export's spool directory by its path on the staging claim. Renaming
     it on one side only would give the upload an empty directory, and every export would fail at its deadline."""
-    from exomem import cloud_export_steps
+    from evermatter import cloud_export_steps
 
     layout = ast.parse((ROOT / "infra/cellctl/src/cellctl/export_layout.py").read_text(encoding="utf-8"))
     [mounted] = [
@@ -610,7 +610,7 @@ def test_cellctl_mounts_the_spool_where_the_cell_writes_it() -> None:
 def test_chart_schema_names_exactly_the_engines_the_runtime_knows() -> None:
     """The schema's engine list is a copy of `media_engines.ENGINES`. A name the runtime does
     not know, in a fleet default, renders into every cell's environment and restarts them all."""
-    from exomem import media_engines
+    from evermatter import media_engines
 
     schema = json.loads((PLATFORM / "values.schema.json").read_text(encoding="utf-8"))
     cellctl = schema["properties"]["cellctl"]["properties"]
@@ -725,22 +725,22 @@ def test_memory_health_runner_has_only_synthetic_cell_and_database_authority() -
     env = {entry["name"]: entry for entry in container["env"]}
     assert set(env) == {
         "DATABASE_URL",
-        "EXOMEM_HEALTH_MEMORY_BEARER",
-        "EXOMEM_HEALTH_MEMORY_PAGE",
-        "EXOMEM_HEALTH_MEMORY_BODY_TEMPLATE",
-        "EXOMEM_HEALTH_MEMORY_TIMEOUT_MS",
-        "EXOMEM_HEALTH_MEMORY_MCP_URL",
+        "EVERMATTER_HEALTH_MEMORY_BEARER",
+        "EVERMATTER_HEALTH_MEMORY_PAGE",
+        "EVERMATTER_HEALTH_MEMORY_BODY_TEMPLATE",
+        "EVERMATTER_HEALTH_MEMORY_TIMEOUT_MS",
+        "EVERMATTER_HEALTH_MEMORY_MCP_URL",
     }
     assert env["DATABASE_URL"]["valueFrom"]["secretKeyRef"] == {
         "name": "synthetic-health-database",
         "key": "url",
     }
-    assert env["EXOMEM_HEALTH_MEMORY_BEARER"]["valueFrom"]["secretKeyRef"] == {
+    assert env["EVERMATTER_HEALTH_MEMORY_BEARER"]["valueFrom"]["secretKeyRef"] == {
         "name": "synthetic-cell-bearer",
         "key": "bearer",
     }
     assert (
-        env["EXOMEM_HEALTH_MEMORY_MCP_URL"]["value"]
+        env["EVERMATTER_HEALTH_MEMORY_MCP_URL"]["value"]
         == f"http://cell.exo-cell-{cell_id}.svc.cluster.local:8765/mcp"
     )
     runner = _find(documents, "NetworkPolicy", "exomem-memory-health-runner")

@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit, epistemic_graph, reconcile
-from exomem.epistemic_graph import EpistemicGraphIndex
+from evermatter import audit, epistemic_graph, reconcile
+from evermatter.epistemic_graph import EpistemicGraphIndex
 
 SOURCE = "Knowledge Base/Notes/Insights/source.md"
 OTHER = "Knowledge Base/Notes/Insights/unrelated.md"

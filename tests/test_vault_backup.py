@@ -1,7 +1,7 @@
 """The personal vault backup, driven end to end against a real restic and a disposable repository.
 
 Each test builds a throwaway vault, points the backup config at a repository under the test's temporary folder,
-and injects damage on disk. The data is invented. A test that needs restic fails where `EXOMEM_REQUIRE_RESTIC`
+and injects damage on disk. The data is invented. A test that needs restic fails where `EVERMATTER_REQUIRE_RESTIC`
 is set (the CI job that installs it) and skips elsewhere with the install hint, so a green run in the job that
 installs restic never means the restic tests were quietly absent.
 """
@@ -23,7 +23,7 @@ from urllib.parse import quote
 import pytest
 from filelock import FileLock
 
-from exomem import (
+from evermatter import (
     backup_repository,
     preserve,
     private_state,
@@ -32,23 +32,13 @@ from exomem import (
     vault_backup,
     vault_backup_cli,
 )
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
 #: Keep rules combine as a union in restic, so "keep only the newest snapshot" must zero the other three.
 ONLY_THE_LAST = {"keep_last": 1, "keep_daily": 0, "keep_weekly": 0, "keep_monthly": 0}
 RECORDING = "Field recording, side A: the river gauge read 2.4 m at dawn.\n"
 NOTE = "---\ntitle: Tidal gauge\n---\nThe gauge at the east pier read 3.1 m.\n"
 NOTE_PATH = "Knowledge Base/Notes/tidal-gauge.md"
-
-
-@pytest.fixture
-def restic_binary() -> str:
-    found = shutil.which("restic")
-    if found is None:
-        if os.environ.get("EXOMEM_REQUIRE_RESTIC"):
-            pytest.fail("restic is not on PATH: the core-tests job installs the pinned release with scripts/ci-install-restic.sh")
-        pytest.skip("restic is not on PATH; run scripts/ci-install-restic.sh or install restic >= 0.17.1")
-    return found
 
 
 @pytest.fixture
@@ -136,7 +126,7 @@ def test_the_whole_workflow_backs_up_verifies_and_recovers_a_deleted_note(
 def test_the_owner_cli_backs_up_reports_and_restores_into_a_separate_directory(
     restic_binary: str, vault: Path, tmp_path: Path, configured, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
     configured()
     note = _write_note(vault)

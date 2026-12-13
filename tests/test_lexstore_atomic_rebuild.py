@@ -55,9 +55,9 @@ from typing import Any
 
 import pytest
 
-from exomem import file_watcher, find_types, freshness, lexstore, reserved_paths, writer_lease
-from exomem import find as find_module
-from exomem.vault import VaultLockError
+from evermatter import file_watcher, find_types, freshness, lexstore, reserved_paths, writer_lease
+from evermatter import find as find_module
+from evermatter.vault import VaultLockError
 
 #: The wall-clock shape of every contention test in this file.
 #:
@@ -686,7 +686,7 @@ def test_a_page_rewritten_after_every_replay_is_deferred_not_chased(
 
     monkeypatch.setattr(store, "_materialize_catalog", materialize_then_rewrite_p)
     monkeypatch.setattr(store, "_apply_delta_rows", apply_rows_then_rewrite_p)
-    caplog.set_level("INFO", logger="exomem.lexstore")
+    caplog.set_level("INFO", logger="evermatter.lexstore")
     lexstore._schedule_repair(tmp_path)
     assert lexstore.await_repairs_idle(tmp_path, timeout=_OBSERVE_SECONDS)
 
@@ -1559,7 +1559,7 @@ def test_a_source_erasure_during_the_build_declines_the_publication(
     The erasure advances the retirement generation while the build runs, so the
     rebuild declines and the live catalogue stays the one the eraser cleaned.
     """
-    from exomem import source_custody
+    from evermatter import source_custody
 
     kept = _kb_file(tmp_path, "kept.md", "- [config] keptcontent ^u1")
     erased = _kb_file(tmp_path, "erased.md", "- [config] erasedcontent ^u2")
@@ -1900,7 +1900,7 @@ def test_stable_no_live_mode_converges_without_rebuild_storm(
     binds the exact WALK checkpoint to the built rows, so background repair
     converges: the next request is `available`, never permanent warming, and
     nothing schedules a repair storm."""
-    monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EVENT_INDEXES", "1")
     _kb_file(tmp_path, "a.md", "- [config] stablecontent ^u1")
     # Deliberately unseeded and non-live.
     store = lexstore.get_store(tmp_path)
@@ -2105,7 +2105,7 @@ def test_a_rebuild_that_a_filling_volume_stopped_waits_for_the_room_it_had_befor
     store = _a_catalogue_of_several_megabytes(tmp_path, pages=60)
     _seed(tmp_path, [_a_page(tmp_path, n) for n in range(250)])
     reserve = 200_000
-    monkeypatch.setenv("EXOMEM_IMPORT_RESERVE_BYTES", str(reserve))
+    monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", str(reserve))
     live = _bytes_beside(store.path)
     # Room for the start check's one extra copy, but not for the temp to reach the grown catalogue's size.
     capacity = [reserve + 3 * live]
@@ -2146,7 +2146,7 @@ def test_a_rebuild_that_an_import_stopped_waits_for_its_own_footprint_not_for_th
     many times the catalogue publishes it; counting the import's bytes would keep search stale there."""
     store = _a_catalogue_of_several_megabytes(tmp_path)
     reserve = 200_000
-    monkeypatch.setenv("EXOMEM_IMPORT_RESERVE_BYTES", str(reserve))
+    monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", str(reserve))
     live = _bytes_beside(store.path)
     real_usage = shutil.disk_usage
     reads: list[Any] = []
@@ -2196,9 +2196,9 @@ def test_a_full_rebuild_waits_for_space_instead_of_starving_writes_and_runs_once
     The byte figures reach the log, not the unauthenticated readiness route."""
     store = _a_catalogue_of_several_megabytes(tmp_path)
     live = store.path.read_bytes()
-    monkeypatch.setenv("EXOMEM_IMPORT_RESERVE_BYTES", str(1 << 50))  # more than any volume holds
+    monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", str(1 << 50))  # more than any volume holds
 
-    with caplog.at_level("INFO", logger="exomem.lexstore"):
+    with caplog.at_level("INFO", logger="evermatter.lexstore"):
         lexstore._schedule_repair(tmp_path)
         assert lexstore.await_repairs_idle(tmp_path, timeout=_OBSERVE_SECONDS)
 
@@ -2212,7 +2212,7 @@ def test_a_full_rebuild_waits_for_space_instead_of_starving_writes_and_runs_once
     assert store.path.read_bytes() == live
     assert not list(store.path.parent.glob("*rebuild*")), "the pass wrote a temp before it waited"
 
-    monkeypatch.delenv("EXOMEM_IMPORT_RESERVE_BYTES")
+    monkeypatch.delenv("EVERMATTER_IMPORT_RESERVE_BYTES")
     lexstore._schedule_repair(tmp_path)
     assert lexstore.await_repairs_idle(tmp_path, timeout=_OBSERVE_SECONDS)
 
@@ -2416,7 +2416,7 @@ def test_upsert_declines_fast_on_publication_contention_then_retries(
     """Inline writer/request repair never waits behind a background publication.
     It declines within the foreground bound, schedules repair, and a later retry
     applies after the barrier is free."""
-    from exomem.vault import vault_creation_lock
+    from evermatter.vault import vault_creation_lock
 
     a = _kb_file(tmp_path, "a.md", "- [config] original ^u1")
     _seed(tmp_path, [a])
@@ -2495,7 +2495,7 @@ def test_inline_upsert_on_old_schema_never_walks_and_schedules_atomic_repair(
 def test_exact_stale_parent_under_publication_contention_returns_incomplete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.vault import vault_creation_lock
+    from evermatter.vault import vault_creation_lock
 
     a = _kb_file(tmp_path, "a.md", "- [config] stale_index_row ^u1")
     _seed(tmp_path, [a])
@@ -2692,7 +2692,7 @@ def test_repair_heal_reconcile_serializes_behind_publication_barrier(
     sidecar, so it must serialize behind the publication barrier too. With the
     barrier held from another thread the heal blocks until release, then applies —
     it can never interleave with a publish's replace."""
-    from exomem.vault import vault_creation_lock
+    from evermatter.vault import vault_creation_lock
 
     a = _kb_file(tmp_path, "a.md", "- [config] original ^u1")
     _seed(tmp_path, [a])
@@ -2736,7 +2736,7 @@ def test_foreground_delta_declines_fast_on_contention_and_schedules_repair(
     bound: on contention it declines almost immediately and lets readiness
     schedule a single-flight repair — it must NOT block on the 30s background
     wait, false-empty, or scan."""
-    from exomem.vault import vault_creation_lock
+    from evermatter.vault import vault_creation_lock
 
     a = _kb_file(tmp_path, "a.md", "- [config] original ^u1")
     _seed(tmp_path, [a])

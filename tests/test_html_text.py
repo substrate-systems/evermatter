@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 
-from exomem import html_text
+from evermatter import html_text
 
 
 def text(markup: str, **kwargs) -> str:

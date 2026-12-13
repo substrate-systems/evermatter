@@ -16,7 +16,7 @@ from pathlib import Path
 import dreamer_fixture as fx
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     dreamer,
     dreamer_families,
@@ -25,7 +25,7 @@ from exomem import (
     semantic_contract,
     upkeep,
 )
-from exomem import vault as vault_module
+from evermatter import vault as vault_module
 
 LATER = time.time() + 3 * 3600
 
@@ -202,7 +202,7 @@ def _pending(vault: Path) -> list[str]:
 def test_a_widely_cited_source_edit_requeues_its_subjects_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph, relation_queue
+    from evermatter import epistemic_graph, relation_queue
 
     vault = _cluster_vault(tmp_path, monkeypatch)
     _quiet(vault)
@@ -279,7 +279,7 @@ def test_a_cold_identity_cache_holds_its_pages_and_lets_the_rest_through(
 ) -> None:
     # Id-bearing pages and a cold identity cache, as after a restart with no
     # write since: the suites disable the corpus-context cache.
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     vault = fx.build_realistic(tmp_path)
     results = [dreamer.run_once(vault, budget=dreamer.Budget(pages=1)) for _ in range(10)]
     assert all(result.stop_reason != "error" for result in results), results
@@ -305,7 +305,7 @@ def test_a_cold_identity_cache_holds_its_pages_and_lets_the_rest_through(
 def test_a_held_pass_ticks_at_most_once_per_poll(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import dreamer_policy
+    from evermatter import dreamer_policy
 
     poll = 1.0
     monkeypatch.setattr(dreamer_policy, "IDLE_SECONDS", 0.5)
@@ -313,7 +313,7 @@ def test_a_held_pass_ticks_at_most_once_per_poll(
     monkeypatch.setattr(dreamer_policy, "settle_seconds", lambda _last: 0.5)
     monkeypatch.setattr(dreamer_policy, "POLL_SECONDS", poll)
     monkeypatch.setattr(dreamer_policy, "MIN_SLEEP_SECONDS", 0.1)
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     vault = fx.build_realistic(tmp_path)
     ticks: list[tuple[float, object]] = []
     real = dreamer.run_once
@@ -350,9 +350,9 @@ def test_an_unreadable_graph_stops_the_tick_at_the_first_page(
 ) -> None:
     """The graph is vault-wide: once it cannot be read, no later page can run
     either, so the tick stops rather than holding every page it was given."""
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     vault = fx.build_realistic(tmp_path)
     fx.warm_identity(vault, monkeypatch)
     monkeypatch.setattr(

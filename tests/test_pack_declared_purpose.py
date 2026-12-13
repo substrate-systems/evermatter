@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 from test_find_relation_filter import _MARKETING_ONLY, OLD_ROADMAP, _release_twin
 
-from exomem import commands
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.governance import principal
+from evermatter import commands
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.governance import principal
 
 # One word that matches a page that links to the withheld page, and one that matches a page the
 # withheld page links to, so the neighbourhood reads a link in each direction. Neither word matches

@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from test_working_set_index import _seed_structure, _write
 
-from exomem import (
+from evermatter import (
     embeddings,
     ranking_config,
     readiness,
@@ -58,7 +58,7 @@ class _Encoder:
 def encoder(vault: Path, monkeypatch: pytest.MonkeyPatch):
     _seed_structure(vault)
     fake = _Encoder()
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "embed_activation_passages", fake.passages)
     monkeypatch.setattr(
         embeddings, "embed_activation_passages_if_loaded", lambda texts: fake.passages(texts) if fake.resident else None
@@ -440,7 +440,7 @@ def test_a_managed_runtime_re_embeds_once_after_the_encoder_changes(encoder, mon
     resident encoder changes: the managed runtime schedules one background
     build, and after it every row is under the new fingerprint. No request
     thread ever encoded a signature."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     vault, fake = encoder
     index = working_set_index.WorkingSetIndex(vault)
@@ -478,10 +478,10 @@ def test_an_inline_update_never_loads_a_model_when_the_reaper_wins_the_race(
     """The reaper may unload the model between the pass's residency check and
     its encode. The inline pass then encodes nothing: it only ever uses a model
     already resident, and never loads one on the request thread."""
-    from exomem import embedding_backend
+    from evermatter import embedding_backend
 
     _seed_structure(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.delenv(embeddings.ACTIVATION_MODEL_ENV, raising=False)
 
     class Resident:

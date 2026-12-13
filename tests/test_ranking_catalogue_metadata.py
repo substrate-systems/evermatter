@@ -12,11 +12,11 @@ import pytest
 from recall_structural_counts import RequestCounts
 from test_recall_integration import _PageReadSentinel
 
-from exomem import find as find_module
-from exomem import find_candidates, find_policy, find_results, lexstore
-from exomem.governance.principal import library_scope
-from exomem.kbdir import kb_dirname
-from exomem.ranking_config import DEFAULT_RANKING
+from evermatter import find as find_module
+from evermatter import find_candidates, find_policy, find_results, lexstore
+from evermatter.governance.principal import library_scope
+from evermatter.kbdir import kb_dirname
+from evermatter.ranking_config import DEFAULT_RANKING
 
 
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
@@ -29,7 +29,7 @@ def test_public_recall_work_does_not_scale_with_unrelated_pages(
     from conftest import initialize_vault_state_offline
     from test_governance_egress import write_rule, write_scope
 
-    from exomem import (
+    from evermatter import (
         bm25,
         commands,
         epistemic_graph,
@@ -41,9 +41,9 @@ def test_public_recall_work_does_not_scale_with_unrelated_pages(
         working_set_index,
         working_set_runtime,
     )
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-    from exomem.vault import walk_vault_md
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter.vault import walk_vault_md
 
     # This test owns managed readiness; restore the offline default for later tests.
     request.addfinalizer(readiness.reset)
@@ -54,11 +54,11 @@ def test_public_recall_work_does_not_scale_with_unrelated_pages(
     root = tmp_path / "generated"
     root.mkdir()
     initialize_vault_state_offline(root, source="structural recall fixture")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
-    monkeypatch.setenv("EXOMEM_EAGER_BOOT", "1")
-    monkeypatch.setenv("EXOMEM_MODEL_OFFLINE", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_EAGER_BOOT", "1")
+    monkeypatch.setenv("EVERMATTER_MODEL_OFFLINE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
     # Policy also restricts the owner; keep the unrestricted and admitted paths separate.
     if principal == "admitted":
         write_scope(root, paths="**")
@@ -375,7 +375,7 @@ def test_warm_page_recall_hydrates_only_output_after_corpus_growth(
     for index in range(60):
         _write(vault, f"match-{index:03d}", f"type: insight\nupdated: 2026-10-{1 + index % 20:02d}\n")
     warm_managed_cell(vault)
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     reads = _PageReadSentinel(vault)
     reads.install(monkeypatch)
     walks = walk_sentinel(vault, current_thread_only=True)
@@ -467,7 +467,7 @@ def test_missing_ranking_on_a_parsed_row_declines_instead_of_hydrating(
 def test_pending_ranking_replaces_tombstones_and_discovers_a_new_parent(
     vault: Path, warm_managed_cell
 ) -> None:
-    from exomem import find_corpus, pending_recall
+    from evermatter import find_corpus, pending_recall
 
     child = _write(vault, "frame", "updated: 2026-10-01\n")
     removed = _write(vault, "removed", "updated: 2026-10-01\n")
@@ -533,7 +533,7 @@ def test_managed_graph_and_fusion_equal_the_same_generation_parsed_oracle(
     vault: Path, warm_managed_cell, monkeypatch
 ) -> None:
     """An out-of-scope seed keeps legacy expansion without hydrating its Markdown."""
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     target = _write(vault, "graph-target", "type: insight\n", "Connected evidence.")
     code_only = _write(vault, "code-target", "type: insight\n", "Literal code example.")
@@ -548,7 +548,7 @@ def test_managed_graph_and_fusion_equal_the_same_generation_parsed_oracle(
     _write(vault, "partial-seed", body="rankcatalogue only")
     warm_managed_cell(vault)
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     original_collect = find_candidates.collect_candidates
     original_indexed = epistemic_graph.EpistemicGraphIndex.indexed_paths
     seeds = []
@@ -619,7 +619,7 @@ def test_many_matching_frames_hydrate_only_the_selected_parent_and_frame(
 def test_keyword_group_sources_keep_exhaustive_frame_precedence(
     vault: Path, warm_managed_cell, monkeypatch, parent_first: bool,
 ) -> None:
-    from exomem import readiness, scene_frames
+    from evermatter import readiness, scene_frames
 
     video = f"{kb_dirname()}/Evidence/group.mp4"
     frame_dir = vault / (video + ".frames")
@@ -641,7 +641,7 @@ def test_keyword_group_sources_keep_exhaustive_frame_precedence(
         "frame_ts: 75.0\nupdated: 2026-09-30\n", "groupneedle later child annotation.",
     )
     warm_managed_cell(vault)
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     kwargs = dict(query="groupneedle", mode="keyword", scope="kb-only", graph=False, limit=1)
     with monkeypatch.context() as oracle:
         oracle.setattr(readiness, "runtime_managed", lambda: False)
@@ -684,7 +684,7 @@ def test_keyword_child_can_emit_an_authorized_parent_outside_the_raw_scope(
 def test_keyword_parent_deletion_keeps_the_admitted_groups_without_refill(
     vault: Path, warm_managed_cell, monkeypatch, selected_parent: bool,
 ) -> None:
-    from exomem import find_types
+    from evermatter import find_types
 
     parent = _write(
         vault, "drift-parent", f"updated: {'2026-12-01' if selected_parent else '2026-01-01'}\n",
@@ -697,7 +697,7 @@ def test_keyword_parent_deletion_keeps_the_admitted_groups_without_refill(
     ordinary = _write(vault, "drift-ordinary", "updated: 2026-10-01\n", "groupdriftmarker ordinary evidence.")
     before = (vault / parent).read_bytes()
     warm_managed_cell(vault)
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "16")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "16")
     store = lexstore.get_store(vault)
     select = store._keyword_groups_query
     changed = False
@@ -733,7 +733,7 @@ def test_keyword_parent_deletion_keeps_the_admitted_groups_without_refill(
 def test_cached_keyword_hit_checks_both_disclosed_child_sources(
     vault: Path, warm_managed_cell, monkeypatch, changed_source: str,
 ) -> None:
-    from exomem import find_types
+    from evermatter import find_types
 
     parent = _write(vault, "cached-parent", "updated: 2026-10-03\n", "Parent transcript.")
     excerpt = _write(
@@ -745,7 +745,7 @@ def test_cached_keyword_hit_checks_both_disclosed_child_sources(
         "evidence_file: Evidence/frame.jpg\nframe_ts: 75.0\n", "cachechildmarker annotation evidence.",
     )
     warm_managed_cell(vault)
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "16")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "16")
     kwargs = dict(query="cachechildmarker", mode="keyword", scope="kb-only", graph=False, limit=1)
     first = find_module.find(vault, **kwargs)
     assert [hit.path for hit in first] == [parent]

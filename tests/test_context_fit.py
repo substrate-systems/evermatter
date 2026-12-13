@@ -11,8 +11,8 @@ from test_context_catalogue import _page
 from test_context_views import OWNER
 from test_governance_egress import _external, write_rule, write_scope
 
-from exomem import context_fit, context_task, context_views, find_corpus, working_set_conversation
-from exomem.governance import principal
+from evermatter import context_fit, context_task, context_views, find_corpus, working_set_conversation
+from evermatter.governance import principal
 
 
 def test_structured_http_fit_stably_orders_only_the_supplied_pool(vault: Path) -> None:
@@ -47,7 +47,7 @@ def test_structured_http_fit_stably_orders_only_the_supplied_pool(vault: Path) -
     assert ordered == [candidates[2], candidates[1], candidates[0]]
     assert metadata["state"] == "ready"
     assert calls == ["/api/version", "/api/tags", "/api/chat"]
-    from exomem.state_paths import vault_state_dir
+    from evermatter.state_paths import vault_state_dir
 
     for path in vault_state_dir(vault).rglob("*"):
         if path.is_file():
@@ -225,7 +225,7 @@ def test_preparation_cannot_extend_the_inference_deadline(vault: Path, monkeypat
     """Source preparation must preserve the delivery reserve and reduce the eventual HTTP allowance."""
     from types import SimpleNamespace
 
-    from exomem import request_budget
+    from evermatter import request_budget
 
     path = _page(vault, "public-comparison", body="Optical alignment comparison data.\n")
     page = find_corpus.CACHE.get(vault / path, vault)
@@ -264,7 +264,7 @@ def test_preparation_cannot_extend_the_inference_deadline(vault: Path, monkeypat
 @pytest.mark.parametrize("failure", ["PreparationBudgetExceeded", "PreparationCapacityBusy"])
 def test_optional_preparation_capacity_preserves_the_complete_baseline(vault: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
     """An optional source preparation lease cannot remove already-admitted caller routes."""
-    from exomem import runtime_resources
+    from evermatter import runtime_resources
 
     path = _page(vault, "public-comparison", body="Optical alignment comparison data.\n")
     page = find_corpus.CACHE.get(vault / path, vault)
@@ -332,7 +332,7 @@ def test_method_fit_reading_and_model_call_share_one_deadline_of_half_the_reques
     """The half-budget cap once covered only the model call, so slow carrier reading pushed the hook door past its client."""
     import time
 
-    from exomem import request_budget
+    from evermatter import request_budget
 
     skill = _page(vault, "kiln-firing", body="Fire the kiln.\n")
     config = context_fit.Placement(

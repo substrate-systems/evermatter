@@ -29,7 +29,7 @@ from test_vault_store_migration import vault  # noqa: F401  (the fixture that `s
 from test_vault_store_served import worker_writes
 from test_vault_store_write_cost import create, edit, grow
 
-from exomem import (
+from evermatter import (
     commands,
     find,
     foreground_priority,
@@ -41,11 +41,11 @@ from exomem import (
     semantic_language_registry,
     writer_lease,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.vault_store import (
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault_store import (
     derivation,
     held,
     importer,
@@ -78,7 +78,7 @@ def audit_point(root):
 def full_build(root, monkeypatch):
     """The corpus built from nothing, as an installation with the cache off builds it."""
     with monkeypatch.context() as scoped:
-        scoped.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+        scoped.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
         return semantic_contract.build_corpus_context(root)
 
 
@@ -297,7 +297,7 @@ def test_the_corpus_a_commit_advances_equals_a_build_from_nothing(
     # `as_dict` leaves out the titles that the writer's resolver adds for paths with no page state here, and the
     # context that a reader gets carries none: the resident structural context holds them.
     with monkeypatch.context() as scoped:
-        scoped.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+        scoped.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
         cold = semantic_contract._build_corpus_context_with_census(warm)[0]
     assert dict(structural.unparsed_titles) == dict(cold.unparsed_titles)
 
@@ -731,7 +731,7 @@ def test_the_catalogue_resolver_a_commit_leaves_equals_one_built_from_the_catalo
         held = resident_catalogue.held(warm, read.vault_triple(view.connection, view.revision))
     assert held is not None, "the last commit left no catalogue resolver at the store's triple"
     rows, resolver = held
-    with closing(connection.open_reader(connection.store_path(warm))) as reader:
+    with closing(connection.open_reader(connection.store_path(warm), governed=False)) as reader:
         assert rows == dict(reader.execute("SELECT path, title FROM pages WHERE in_vault = 1").fetchall())
     assert maps(resolver) == maps(vault_module.WikilinkResolver.from_entries(warm, rows.items()))
 

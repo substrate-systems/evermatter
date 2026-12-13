@@ -13,10 +13,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, lexstore, request_budget
-from exomem import context_pack as context_pack_module
-from exomem import find as find_module
-from exomem.governance.principal import library_scope
+from evermatter import commands, lexstore, request_budget
+from evermatter import context_pack as context_pack_module
+from evermatter import find as find_module
+from evermatter.governance.principal import library_scope
 
 
 @pytest.fixture
@@ -53,7 +53,7 @@ def reversing_reranker(monkeypatch: pytest.MonkeyPatch):
     into the fused order, and a test asserting "the order is the unreranked
     order" would pass even if the budget check never ran.
     """
-    from exomem import embeddings
+    from evermatter import embeddings
 
     def _scores(_query: str, passages: list[str]) -> list[float]:
         return [float(index) * 1000.0 for index in range(len(passages))]
@@ -106,7 +106,7 @@ def test_a_cold_reranker_needs_the_larger_reserve(
     vault: Path, bind_budget, reversing_reranker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The cold load runs inside the request, so residency changes the reserve."""
-    from exomem import embeddings
+    from evermatter import embeddings
 
     monkeypatch.setattr(embeddings, "_RERANKER", None, raising=False)
     # Comfortably above the warm reserve, comfortably below the cold one.
@@ -129,7 +129,7 @@ def test_a_cold_reranker_needs_the_larger_reserve(
 def test_skipped_rerank_does_not_cache_an_incomplete_result(
     vault: Path, bind_budget, reversing_reranker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import embeddings
+    from evermatter import embeddings
 
     calls = []
     score = embeddings.rerank_pairs
@@ -340,7 +340,7 @@ def test_a_mixed_search_whose_unit_window_proof_is_cut_names_that_proof(
 def test_a_warm_reranker_runs_inside_the_same_budget(
     vault: Path, bind_budget, reversing_reranker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import embeddings
+    from evermatter import embeddings
 
     monkeypatch.setattr(embeddings, "_RERANKER", object(), raising=False)
     unreranked = _paths(commands.op_find(vault, query=QUERY, rerank=False, limit=5))

@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import sync_providers
-from exomem.collection_store import custody
-from exomem.vocabulary import registry
+from evermatter import sync_providers
+from evermatter.collection_store import custody
+from evermatter.vocabulary import registry
 
 
 def _vault(base: Path, folder: str, monkeypatch) -> Path:

@@ -636,12 +636,12 @@ def test_exomem_stage_environment_carries_the_canonical_cpu_profile(tmp_path, mo
     from memorybench.export import _stage_environment
     from protocol.models import MemoryBenchRunPlan
 
-    for key in ("EXOMEM_DEVICE", "EXOMEM_EMBED_DEVICE", "EXOMEM_CLIP_DEVICE"):
+    for key in ("EVERMATTER_DEVICE", "EVERMATTER_EMBED_DEVICE", "EVERMATTER_CLIP_DEVICE"):
         monkeypatch.setenv(key, "cuda")
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     profile = lme_profile()
-    assert profile.settings.get("EXOMEM_DEVICE") == "cpu"
+    assert profile.settings.get("EVERMATTER_DEVICE") == "cpu"
     environment = _stage_environment(MemoryBenchRunPlan.model_validate(_plan_payload(tmp_path)))
     assert {key: environment.get(key) for key in profile.settings} == profile.settings
     assert environment["CUDA_VISIBLE_DEVICES"] == ""

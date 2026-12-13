@@ -40,12 +40,12 @@ from test_collection_store_writer import manifest_path
 from test_collection_store_writer import store as store
 from test_governance_egress import _external
 
-from exomem import __version__, archive_members, commands, held_uploads, records
-from exomem import structured_collections as collections
-from exomem.collection_store import capability, connection, importer, tokens, typed_storage
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import __version__, archive_members, commands, held_uploads, records
+from evermatter import structured_collections as collections
+from evermatter.collection_store import capability, connection, importer, tokens, typed_storage
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import owner_principal, request_scope
 
 OWNER = owner_principal(surface="mcp")
 ZONE = "Europe/Tallinn"
@@ -535,7 +535,7 @@ class _Crash(BaseException):
 def test_a_crash_at_a_members_end_logs_it_exactly_once_on_resume(store, monkeypatch):
     """A log row committed apart from its checkpoint is lost or doubled when the process dies
     after the member's last rows and before its completion."""
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store.writer import CollectionWriter
 
     monkeypatch.setattr(importer, "MAX_BATCH_ROWS", 2)
     collection(store)

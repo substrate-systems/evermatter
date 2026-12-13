@@ -20,9 +20,9 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from exomem import call_spans, commands, embeddings, recall_policy
-from exomem import find as find_module
-from exomem.find_types import FindTimings
+from evermatter import call_spans, commands, embeddings, recall_policy
+from evermatter import find as find_module
+from evermatter.find_types import FindTimings
 
 
 def test_unattributed_time_counts_work_no_span_claimed() -> None:
@@ -262,7 +262,7 @@ def test_dropping_rebuildable_caches_drops_the_root_memo_too(tmp_path: Path, mon
     rows per receipt, and a caller that wants it back says `pages=True`. The
     root memo has no such custody, so it still goes with every unload.
     """
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     monkeypatch.setattr(recall_policy, "_needs_canonical_alias_check", lambda parts: True)
     page = _kb_page(tmp_path, "page.md")

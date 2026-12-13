@@ -34,10 +34,19 @@ from test_vault_store_migration import (  # noqa: F401
     vault,
 )
 
-from exomem import held_fs, lexstore, reserved_paths, server_runtime
-from exomem.collection_store import connection
-from exomem.collection_store.writer import CollectionWriter
-from exomem.vault_store import mode, projector, read, write
+from evermatter import held_fs, lexstore, reserved_paths, server_runtime
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.vault_store import (
+    importer,
+    mode,
+    projector,
+    read,
+    relationship_files,
+    relationships,
+    rollback,
+    write,
+)
 
 #: The folder-flush trials name each folder through /proc/self/fd, which only Linux has.
 posix_only_spy = pytest.mark.skipif(
@@ -50,6 +59,19 @@ MOVE_FROM = f"{NOTES}/Drifter.md"
 MOVE_TO = f"{NOTES}/Archive/Drifter.md"
 EDITED = b"---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\nAn edit that only the store holds.\n"
 PERSON = b"A person edited this page in an outside editor.\n"
+TIDE = b"# Alpha\n\n- [rule] Check the tide. ^tide\n"
+LAMP = b"# Beta\n\n- [rule] Light the lamp. ^lamp\n"
+GROWN = TIDE + b"\n- [finding] The tide turned early. ^early\n"
+WATCH = GROWN + b"\n- [decision] Keep the evening watch. ^watch\n"
+#: Alpha's tide rule supports Beta's lamp rule: each page's projection then carries a relations block.
+TIDE_SUPPORTS_LAMP = relationships.Change(
+    actor="owner",
+    identities=(
+        relationships.UnitIdentity("tide-id", ALPHA, "tide"),
+        relationships.UnitIdentity("lamp-id", BETA, "lamp"),
+    ),
+    added=(relationships.Relationship("tide-link", "tide-id", "supports", "lamp-id"),),
+)
 
 
 @pytest.fixture
@@ -91,6 +113,19 @@ def temporaries(root):
     return sorted(
         str(found) for found in root.rglob("*") if held_fs.is_publish_temporary(found.name)
     )
+
+
+def test_an_idle_projector_opens_no_held_filesystem(stored, writer, projecting, monkeypatch):
+    def unexpected_acquire(*args, **kwargs):
+        pytest.fail("an empty projection queue needed a held filesystem")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(held_fs, "acquire", unexpected_acquire)
+        assert not projecting.run_pass().settled
+
+    commit(writer, **put(ALPHA, EDITED))
+    assert projecting.run_pass().projected == 1
+    assert (stored / ALPHA).read_bytes() == EDITED
 
 
 def test_committed_pages_a_delete_and_a_move_reach_the_disk_byte_exact(stored, writer, projecting):
@@ -226,7 +261,7 @@ def test_a_moved_pages_parts_follow_it_after_the_pass_that_moved_it_met_a_busy_b
     """A projector that completes a move before it moves the page's parts: a busy boundary at the
     parts then leaves them at the old path with nothing queued to move them, and the moved page
     loses its extracted content for good."""
-    from exomem.extraction_parts import folder_for
+    from evermatter.extraction_parts import folder_for
 
     commit(writer, **put(MOVE_FROM, b"# Drifter\n"))
     projecting.run_pass()
@@ -488,7 +523,7 @@ def test_the_service_starts_the_projector_only_for_a_store_mode_vault(vault, mon
         commit(CollectionWriter(vault, handle), **put(NEW, b"# Gamma\n"))
     # An advance that the change log does not explain, as a scope that failed leaves, makes the
     # inventory stale.
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     writer_lease._bump_reserved_identity_generation(
         writer_lease.active_manager().config.state_dir, vault
@@ -662,6 +697,207 @@ def test_a_file_that_exomem_removed_before_a_kill_is_written_again_not_held(
     assert (stored / NEW).read_bytes() == second
 
 
+def busy_once(monkeypatch, step):
+    """Make the projector's ``step`` meet a busy store thread on its first call, as a contended boundary does."""
+    original = getattr(projector.Projector, step)
+    calls = []
+
+    def contended(self, *args, **kwargs):
+        calls.append(step)
+        if len(calls) == 1:
+            raise projector.BoundaryBusy("another holder has the vault's mutation boundary")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(projector.Projector, step, contended)
+
+
+@pytest.mark.parametrize("busy_step", ["_project_relation_file", "_record_projected"])
+def test_a_projection_with_a_relations_block_that_a_busy_step_left_unrecorded_takes_the_next_revision(
+    stored, writer, projecting, monkeypatch, busy_step
+):
+    """A projector that holds its own projection as a person's edit when a busy store thread kept a
+    pass from recording a page that it had published with a relations block, and a newer revision
+    committed before the retry: no later revision of the page reaches its file again."""
+    commit(writer, puts=(write.PagePut(ALPHA, TIDE), write.PagePut(BETA, LAMP)))
+    assert not projecting.run_pass().deferred
+    commit(writer, **put(ALPHA, GROWN), relationship_change=TIDE_SUPPORTS_LAMP)
+    busy_once(monkeypatch, busy_step)
+    assert projecting.run_pass().busy
+    published = (stored / ALPHA).read_bytes()
+    assert published != GROWN and relationship_files.strip_block(published) == GROWN
+    commit(writer, **put(ALPHA, WATCH))
+
+    projecting.run_pass()
+
+    # The page only: the relations file that the busy step left unrecorded keeps its own judgement.
+    assert rows(stored, "SELECT path FROM store_held WHERE path = ?", ALPHA) == []
+    projected = (stored / ALPHA).read_bytes()
+    assert projected != WATCH and relationship_files.strip_block(projected) == WATCH
+    assert rows(stored, "SELECT sha256 FROM store_manifest WHERE path = ?", ALPHA) == [
+        (hashlib.sha256(projected).hexdigest(),)
+    ]
+
+
+def test_the_watcher_and_rollback_recognise_a_flushed_block_before_its_manifest_commit(
+    stored, writer, projecting, monkeypatch
+):
+    """The first watcher event after a crash must not lock the projector out of its own queued file."""
+    commit(writer, puts=(write.PagePut(ALPHA, TIDE), write.PagePut(BETA, LAMP)))
+    projecting.run_pass()
+    commit(writer, **put(ALPHA, GROWN), relationship_change=TIDE_SUPPORTS_LAMP)
+    record = write.record_manifest
+
+    def stop_after_flush(tx, rel, *args, **kwargs):
+        if rel == ALPHA:
+            raise projector.BoundaryBusy("interrupted after the directory flush")
+        record(tx, rel, *args, **kwargs)
+
+    with monkeypatch.context() as crash:
+        crash.setattr(write, "record_manifest", stop_after_flush)
+        assert projecting.run_pass().busy
+    published = (stored / ALPHA).read_bytes()
+    assert published != GROWN and relationship_files.strip_block(published) == GROWN
+    # A copy on a different queued page carries a real block but does not belong to that page.
+    (stored / BETA).write_bytes(published)
+    with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
+        edited = rollback.inspect(stored, reader).edited
+        assert ALPHA not in edited and BETA in edited
+
+    watcher = importer.Importer(stored, run=lambda work: work(writer))
+    assert watcher.import_paths([ALPHA]).unchanged == 1
+    projecting.run_pass()
+    assert rows(stored, "SELECT path FROM store_held WHERE path = ?", ALPHA) == []
+    assert rows(stored, "SELECT path FROM store_projection_queue WHERE path = ?", ALPHA) == []
+    assert (stored / ALPHA).read_bytes() == published
+
+
+def test_restoring_an_earlier_relations_block_on_the_same_body_holds_the_file(stored, writer, projecting):
+    commit(writer, puts=(write.PagePut(ALPHA, TIDE), write.PagePut(BETA, LAMP)), relationship_change=TIDE_SUPPORTS_LAMP)
+    projecting.run_pass()
+    earlier = (stored / ALPHA).read_bytes()
+    commit(writer, relationship_change=relationships.Change(
+        actor="owner", added=(relationships.Relationship("lamp-link", "lamp-id", "supports", "tide-id"),),
+    ))
+    projecting.run_pass()
+    current = (stored / ALPHA).read_bytes()
+    assert earlier != current and relationship_files.strip_block(current) == relationship_files.strip_block(earlier)
+    (stored / ALPHA).write_bytes(earlier)
+    commit(writer, **put(ALPHA, WATCH))
+
+    assert projecting.run_pass().held == 1
+    assert (stored / ALPHA).read_bytes() == earlier
+    assert rows(stored, "SELECT path, kind FROM store_held") == [(ALPHA, "edit")]
+
+
+def test_a_relationship_change_whose_projection_went_unrecorded_takes_the_next_page_write(
+    stored, writer, projecting, monkeypatch
+):
+    """A projector that knows only the page revisions after the manifest's, so that a block that a
+    relationship change put on the recorded revision's bytes, left unrecorded by a busy store
+    thread, is held as a person's edit once the page is written again."""
+    commit(
+        writer,
+        puts=(write.PagePut(ALPHA, TIDE), write.PagePut(BETA, LAMP)),
+        relationship_change=TIDE_SUPPORTS_LAMP,
+    )
+    assert not projecting.run_pass().deferred
+    recorded = (stored / ALPHA).read_bytes()
+    commit(writer, relationship_change=relationships.Change(
+        actor="owner",
+        added=(relationships.Relationship("lamp-link", "lamp-id", "supports", "tide-id"),),
+    ))
+    busy_once(monkeypatch, "_project_relation_file")
+    assert projecting.run_pass().busy
+    published = (stored / ALPHA).read_bytes()
+    assert published != recorded and relationship_files.strip_block(published) == TIDE
+    commit(writer, **put(ALPHA, GROWN))
+
+    report = projecting.run_pass()
+
+    assert (report.held, rows(stored, "SELECT path FROM store_held")) == (0, [])
+    assert relationship_files.strip_block((stored / ALPHA).read_bytes()) == GROWN
+
+
+@pytest.mark.parametrize("edit", ["a person's body", "an earlier revision", "an edited block"])
+def test_a_persons_file_that_carries_a_verifying_relations_block_is_still_held(
+    stored, writer, projecting, edit
+):
+    """A projector that takes any file with a relations block for its own, so that the store's next
+    revision replaces a person's edit or restore of the page, or a hand edit of its block."""
+    commit(
+        writer,
+        puts=(write.PagePut(ALPHA, TIDE), write.PagePut(BETA, LAMP)),
+        relationship_change=TIDE_SUPPORTS_LAMP,
+    )
+    assert not projecting.run_pass().deferred
+    first = (stored / ALPHA).read_bytes()
+    commit(writer, **put(ALPHA, GROWN))
+    assert not projecting.run_pass().deferred
+    block = (stored / ALPHA).read_bytes()[len(GROWN):]
+    edited = {
+        "a person's body": PERSON + block,
+        # The page's first revision, restored from a backup: before the manifest's, so a person's.
+        "an earlier revision": first,
+        "an edited block": GROWN + block.replace(b"Outgoing", b"Hand-written"),
+    }[edit]
+    assert edited != GROWN + block
+    (stored / ALPHA).write_bytes(edited)
+    commit(writer, **put(ALPHA, WATCH))
+
+    assert projecting.run_pass().held == 1
+
+    assert (stored / ALPHA).read_bytes() == edited
+    assert rows(stored, "SELECT path, kind, sha256 FROM store_held") == [
+        (ALPHA, "edit", hashlib.sha256(edited).hexdigest())
+    ]
+
+
+def left_unrecorded(stored, writer, projecting, monkeypatch):
+    """Publish Alpha's next revision with a relations block that a busy store thread keeps the pass from recording."""
+    commit(writer, puts=(write.PagePut(ALPHA, TIDE), write.PagePut(BETA, LAMP)))
+    assert not projecting.run_pass().deferred
+    commit(writer, **put(ALPHA, GROWN), relationship_change=TIDE_SUPPORTS_LAMP)
+    busy_once(monkeypatch, "_project_relation_file")
+    assert projecting.run_pass().busy
+    assert relationship_files.strip_block((stored / ALPHA).read_bytes()) == GROWN
+
+
+@pytest.mark.parametrize("change", ["delete", "move"])
+def test_a_removal_takes_away_a_projection_that_a_busy_step_left_unrecorded(
+    stored, writer, projecting, monkeypatch, change
+):
+    """A removal that judges a file by its hash alone: a delete or a move of a page whose projection with
+    a relations block went unrecorded holds Evermatter's own file as a person's edit, and the delete or
+    the move never completes."""
+    left_unrecorded(stored, writer, projecting, monkeypatch)
+    moved = f"{NOTES}/Moved/Alpha.md"
+    if change == "delete":
+        commit(writer, deletes=(write.PageDelete(ALPHA),))
+    else:
+        commit(writer, moves=(write.PageMove(ALPHA, moved),))
+
+    projecting.run_pass()
+
+    assert rows(stored, "SELECT path, kind FROM store_held") == []
+    assert not (stored / ALPHA).exists()
+    if change == "move":
+        assert relationship_files.strip_block((stored / moved).read_bytes()) == GROWN
+
+
+def test_the_rollback_dry_run_names_no_edit_that_the_pass_would_publish(stored, writer, projecting, monkeypatch):
+    """A hold preview that judges by hash a file that the pass judges by its bytes: the store-mode rollback's
+    dry run then names Evermatter's own projection as an edit on disk, which its apply publishes."""
+    left_unrecorded(stored, writer, projecting, monkeypatch)
+    commit(writer, **put(ALPHA, WATCH))
+    with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
+        found = rollback.inspect(stored, reader)
+
+    report = projecting.run_pass()
+
+    assert (found.edited, report.held) == ([], 0)
+    assert relationship_files.strip_block((stored / ALPHA).read_bytes()) == WATCH
+
+
 def test_a_file_above_the_hold_limit_is_held_by_its_hash_without_a_copy_of_its_bytes(
     stored, writer, projecting, monkeypatch
 ):
@@ -732,7 +968,7 @@ def test_a_projection_flushes_every_folder_it_changes_before_the_manifest_record
     unlink, or of a folder that the projection made is still only in the page cache."""
     deep = f"{NOTES}/Fresh/Deeper/Page.md"
     flushed = []
-    from exomem import _held_fs_posix
+    from evermatter import _held_fs_posix
 
     flush_directory = _held_fs_posix.PosixHeldFilesystem.flush_directory
 
@@ -773,7 +1009,7 @@ def test_a_retry_that_finds_the_file_in_place_flushes_its_folder_and_every_folde
     (stored / deep).parent.mkdir(parents=True)
     (stored / deep).write_bytes(body)  # the first attempt installed it and died before a flush
     flushed = []
-    from exomem import _held_fs_posix
+    from evermatter import _held_fs_posix
 
     flush_directory = _held_fs_posix.PosixHeldFilesystem.flush_directory
 
@@ -867,12 +1103,12 @@ def test_a_store_that_the_released_code_created_takes_a_commit_a_pass_and_a_stat
         tar.extractall(released_source, filter="data")
     root = tmp_path / "vault"
     root.mkdir()
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     source = (released_source / "src").resolve()
     subprocess.run(
         [sys.executable, "-c", CREATE_A_STORE_AS_RELEASED, str(source), str(root)],
         cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(source)},
+        env={**os.environ, "PYTHONPATH": str(source), "EXOMEM_STATE_ROOT": str(tmp_path / "state")},  # the released build reads the old name
         check=True,
     )
 
@@ -1044,7 +1280,7 @@ def test_a_killed_projector_drains_on_restart_to_identical_files_and_no_held_row
     assert (stored / replaced).read_bytes() == body_of(replaced, version=2)
     assert not (stored / deleted).exists() and not (stored / BETA).exists()
     assert (stored / ALPHA).read_bytes() == EDITED
-    destination = os.environ.get("EXOMEM_PROJECTOR_TIMINGS")
+    destination = os.environ.get("EVERMATTER_PROJECTOR_TIMINGS")
     if destination:
         with open(destination, "w") as record:
             json.dump(timings, record, indent=2, sort_keys=True)

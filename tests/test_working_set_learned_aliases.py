@@ -19,7 +19,7 @@ import pytest
 from test_governance_egress import _external, _reset_caches, write_rule, write_scope
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import (
+from evermatter import (
     activation_conventions,
     commands,
     lexstore,
@@ -27,8 +27,8 @@ from exomem import (
     working_set_runtime,
     writer_lease,
 )
-from exomem.governance.principal import library_scope, request_scope
-from exomem.vault import content_hash, parse_frontmatter, render_frontmatter_document
+from evermatter.governance.principal import library_scope, request_scope
+from evermatter.vault import content_hash, parse_frontmatter, render_frontmatter_document
 
 # This module tests the `anchors` packet, the rollback mode; `maps` is the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")

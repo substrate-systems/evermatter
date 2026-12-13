@@ -35,11 +35,11 @@ def test_ingestion_payloads_carry_no_harness_gold_labels() -> None:
 def test_real_adapter_ingest_keeps_gold_in_content_but_no_identity_or_label_leaks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.init import init_vault
-    from exomem.schema import load_source_schema
+    from evermatter.init import init_vault
+    from evermatter.schema import load_source_schema
     from lme.adapter import LmeExomemAdapter
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     dataset = load_dataset(FIXTURE)
     vault = tmp_path / "vault"
     init_vault(vault)

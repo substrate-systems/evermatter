@@ -29,14 +29,14 @@ from test_collection_store_writer import CID as GATE_CID
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
-from exomem import commands, mutation_terminal, records
-from exomem.cli_ops import OpError
-from exomem.collection_store import capability, chain, connection, schema, typed_storage
-from exomem.collection_store.preview import preview_store
-from exomem.governance import authorization_custody, authorization_session_lifecycle
-from exomem.governance import store as authority_store
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-from exomem.record_memory import record_memory
+from evermatter import commands, mutation_terminal, records
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import capability, chain, connection, schema, typed_storage
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance import authorization_custody, authorization_session_lifecycle
+from evermatter.governance import store as authority_store
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.record_memory import record_memory
 
 CID = "6f1c0d1e-1f5a-4c43-9a43-0b6d3a6e8f21"
 DAILY = "8a4b2c1d-3e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -81,7 +81,7 @@ DAILY_MAPPING = {
 
 
 def importer():
-    from exomem.collection_store import importer as module
+    from evermatter.collection_store import importer as module
 
     return module
 
@@ -189,8 +189,8 @@ def release(store):
 RSS_SCRIPT = r"""
 import json, sys, tracemalloc
 from pathlib import Path
-from exomem import structured_collections as collections
-from exomem.collection_store import importer
+from evermatter import structured_collections as collections
+from evermatter.collection_store import importer
 root, manifest, fmt, mapping, small, large = sys.argv[1:7]
 parsed = collections.parse_manifest_bytes(Path(root), Path(root) / "Knowledge Base/Records/Workouts/_collection.md",
                                           manifest.encode())
@@ -380,7 +380,7 @@ def test_nesting_deeper_than_32_refuses_before_decoding(store, fmt):
 
 def test_batches_close_at_500_rows_or_4_mebibytes(tmp_path):
     """A batcher that only counts rows commits an unbounded transaction of wide rows."""
-    from exomem import structured_collections as collections
+    from evermatter import structured_collections as collections
 
     (tmp_path / "Knowledge Base").mkdir()
     manifest = collections.parse_manifest_bytes(
@@ -413,7 +413,7 @@ def _shared_export(store, monkeypatch):
 
     from conftest import initialize_vault_state_offline
 
-    from exomem import artifact_lifecycle, original_pool, preserve
+    from evermatter import artifact_lifecycle, original_pool, preserve
 
     data = ndjson(iter_exercises())
     if not original_pool.enabled(store.root):
@@ -475,7 +475,7 @@ def test_source_release_revoked_between_batches_pauses_with_exact_counts(
     store, monkeypatch, caplog
 ):
     """A job that proves source release only at start keeps importing after revocation."""
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store.writer import CollectionWriter
 
     setup(store)
     small(monkeypatch)
@@ -522,7 +522,7 @@ def test_a_pause_deferred_by_an_unclassified_error_logs_its_traceback_once(
 ):
     """A defect that keeps a pause from being recorded must be diagnosable from the log, and must
     not repeat its traceback on every tick of the writer."""
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store.writer import CollectionWriter
 
     setup(store)
     small(monkeypatch)
@@ -550,8 +550,8 @@ def test_a_pause_deferred_by_an_unclassified_error_logs_its_traceback_once(
 @pytest.mark.parametrize("summary", [False, True])
 def test_source_release_revoked_during_commit_rolls_back_the_batch(store, monkeypatch, summary):
     """Checking release only before a batch commits rows read after revocation."""
-    from exomem.collection_store import tables
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store import tables
+    from evermatter.collection_store.writer import CollectionWriter
 
     setup(store, text=summarized(manifest_text()) if summary else None)
     small(monkeypatch)
@@ -617,8 +617,8 @@ def _granted_import_client(store, tmp_path, monkeypatch, *, audience="principal:
 
     from granted_writer import CLIENT, ISSUER
 
-    from exomem import auth_sessions, server_auth
-    from exomem.governance.principal import OriginSessionBinding
+    from evermatter import auth_sessions, server_auth
+    from evermatter.governance.principal import OriginSessionBinding
 
     bound = _granted_client(store, tmp_path, monkeypatch, audience=audience, protected=protected)
     authority = auth_sessions.SessionAuthority.local(
@@ -629,7 +629,7 @@ def _granted_import_client(store, tmp_path, monkeypatch, *, audience="principal:
         client_id=CLIENT, scopes=["exomem:read", "exomem:write"],
         identity=auth_sessions.SessionIdentity(github_user_id=42, github_login="import-reader"),
     ))
-    monkeypatch.setenv("EXOMEM_BASE_URL", ISSUER)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", ISSUER)
     monkeypatch.setattr(server_auth, "build_session_authority", lambda **kwargs: authority)
     return (replace(bound, issuer_family="mcp-oauth", origin_session=OriginSessionBinding(
                 origin.session_id, origin.generation, origin.audience)), authority, bearer, origin)
@@ -762,8 +762,8 @@ def test_status_after_a_restart_reports_what_a_fresh_check_finds(store, tmp_path
     import asyncio
     from dataclasses import replace
 
-    from exomem import auth_sessions
-    from exomem.governance.principal import OriginSessionBinding
+    from evermatter import auth_sessions
+    from evermatter.governance.principal import OriginSessionBinding
 
     setup(store)
     small(monkeypatch)
@@ -986,9 +986,9 @@ def test_preview_recommends_only_what_the_manifest_does_not_already_declare(stor
 
 def test_preview_splits_numeric_fields_across_rollups_of_at_most_eight_values(tmp_path):
     """One rollup holding nine values is refused by the agent's revise with ROLLUP_LIMIT."""
-    from exomem import structured_collections as collections
-    from exomem import vault
-    from exomem.collection_store import import_recommendations, rollups
+    from evermatter import structured_collections as collections
+    from evermatter import vault
+    from evermatter.collection_store import import_recommendations, rollups
 
     numeric = [f"m{n}" for n in range(9)]
     # m9 is numeric and part of the natural key: an identifier, not a measure, so it is never totalled.
@@ -1223,7 +1223,7 @@ def test_continuation_resumes_from_the_bound_hash_and_exact_parser_position(
 
 def test_uncertain_commit_is_settled_once_without_duplicate_effects(store, monkeypatch):
     """A runner that retries a batch whose commit outcome it lost duplicates rows and audit."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     setup(store)
     small(monkeypatch)
@@ -1255,8 +1255,8 @@ class _Crash(BaseException):
 @pytest.mark.parametrize("summary", [False, True])
 def test_crash_inside_a_batch_leaves_it_absent_and_resumes_once(store, monkeypatch, summary):
     """A checkpoint advanced outside the batch transaction skips or repeats rows after a crash."""
-    from exomem.collection_store import tables
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store import tables
+    from evermatter.collection_store.writer import CollectionWriter
 
     setup(store, text=summarized(manifest_text()) if summary else None)
     small(monkeypatch)
@@ -1284,7 +1284,7 @@ def test_crash_inside_a_batch_leaves_it_absent_and_resumes_once(store, monkeypat
 
 def test_an_unexpected_batch_error_fails_the_job_with_a_typed_code(store, monkeypatch):
     """A runner that swallows a batch error retries it every tick while reporting running."""
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store.writer import CollectionWriter
 
     setup(store)
     small(monkeypatch)
@@ -1332,8 +1332,8 @@ def test_a_store_refusal_pauses_the_job_until_the_store_accepts_writes(store, mo
 
 def test_a_writer_coordinator_timeout_pauses_the_job_instead_of_failing_it(store, monkeypatch):
     """A coordinator that times out once for a few seconds ends an hour-long import that cannot continue."""
-    from exomem.cli_ops import OpError
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.cli_ops import OpError
+    from evermatter.collection_store.writer import CollectionWriter
 
     setup(store)
     small(monkeypatch)
@@ -1517,7 +1517,7 @@ def test_activity_of_a_job_this_process_did_not_run_is_unknown_never_zero(store,
 
 def test_a_batch_whose_boundary_hold_is_unknown_makes_the_summed_wait_and_hold_unknown(store, monkeypatch):
     """A sum that counts an unknown hold as zero reports less boundary time than the job spent."""
-    from exomem import mutation_lock
+    from evermatter import mutation_lock
 
     setup(store)
     small(monkeypatch)
@@ -1645,7 +1645,7 @@ def test_changed_mapped_content_uses_the_ordinary_validator_at_handoff(store, mo
 
 def test_same_schema_version_manifest_change_uses_the_ordinary_validator_at_handoff(store, monkeypatch):
     """A changed declaration must invalidate preparation even when its schema version stays the same."""
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store.writer import CollectionWriter
 
     setup(store, ndjson([{"id": "row", "distance_m": 1}]))
     validate, bulk, checked = records._bulk_row_values, CollectionWriter.bulk_upsert_records, []
@@ -1877,24 +1877,24 @@ def test_cloud_import_grant_does_not_survive_copy_to_another_cell(store, monkeyp
     """A persisted Cloud owner job must not gain authority in a different cell or desktop."""
     setup(store)
     small(monkeypatch)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "abcdefghijklmnop")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", "example-credential-" * 3)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "abcdefghijklmnop")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "example-credential-" * 3)
     who = RequestPrincipal(audience_id="owner", surface="mcp", issuer_family="cloud-cell:abcdefghijklmnop")
     job = start(store, who)
     run(store, max_batches=1)
     before = count(store.connection)
     assert before > 0
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "ponmlkjihgfedcba")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "ponmlkjihgfedcba")
     run(store)
     assert count(store.connection) == before
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "abcdefghijklmnop")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", "rotated-credential-" * 3)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "abcdefghijklmnop")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "rotated-credential-" * 3)
     assert call(store, who, mode="start", continuation=job["continuation"])["state"] == "running"
     run(store, max_batches=1)
     assert count(store.connection) > before
     before = count(store.connection)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "0")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "0")
     run(store)
     assert count(store.connection) == before
 
@@ -1903,7 +1903,7 @@ def test_a_granted_import_keeps_its_client_across_restart_and_an_active_loop(sto
     """A durable import must retain its client without retaining the bearer or borrowing ambient authority."""
     import asyncio
 
-    from exomem import local_ingress
+    from evermatter import local_ingress
 
     setup(store)
     small(monkeypatch, rows=2)
@@ -1917,7 +1917,7 @@ def test_a_granted_import_keeps_its_client_across_restart_and_an_active_loop(sto
     async def first_batch():
         # Without copied request context, the active-loop bridge has no configured verifier here.
         with monkeypatch.context() as request_environment:
-            request_environment.delenv("EXOMEM_BASE_URL")
+            request_environment.delenv("EVERMATTER_BASE_URL")
             token = local_ingress._GRANT.set(grant)
             try:
                 job = start(store, who)
@@ -1947,8 +1947,8 @@ def test_a_revoked_import_origin_keeps_rows_and_checkpoint_until_valid_continuat
     import asyncio
     from dataclasses import replace
 
-    from exomem import auth_sessions
-    from exomem.governance.principal import OriginSessionBinding
+    from evermatter import auth_sessions
+    from evermatter.governance.principal import OriginSessionBinding
 
     setup(store)
     small(monkeypatch, rows=2)
@@ -2006,7 +2006,7 @@ class _Login:
         from granted_writer import CLIENT, ISSUER
         from test_auth_sessions import AtomicMemoryStore
 
-        from exomem import auth_sessions, server_auth
+        from evermatter import auth_sessions, server_auth
 
         self.expiring, self.client_id = expiring, client_id or CLIENT
         self.base = _granted_client(store, tmp_path, monkeypatch)
@@ -2017,7 +2017,7 @@ class _Login:
             storage=self.raw, signing_root="temporary-import-signing-root", issuer=ISSUER,
             audience=f"{ISSUER}/mcp", clock=self.clock,
         )
-        monkeypatch.setenv("EXOMEM_BASE_URL", ISSUER)
+        monkeypatch.setenv("EVERMATTER_BASE_URL", ISSUER)
         monkeypatch.setattr(server_auth, "build_session_authority", lambda **kwargs: self.authority)
         self.sign_in()
 
@@ -2026,8 +2026,8 @@ class _Login:
         import asyncio
         from dataclasses import replace
 
-        from exomem import auth_sessions
-        from exomem.governance.principal import OriginSessionBinding
+        from evermatter import auth_sessions
+        from evermatter.governance.principal import OriginSessionBinding
 
         identity = auth_sessions.SessionIdentity(github_user_id=42, github_login="import-reader")
         scopes = ["exomem:read", "exomem:write"]
@@ -2063,7 +2063,7 @@ def test_an_import_outlives_the_access_token_that_started_it(store, tmp_path, mo
     """A job that rechecks its origin as a request does pauses an hour in, though nothing was revoked."""
     import asyncio
 
-    from exomem import auth_sessions
+    from evermatter import auth_sessions
 
     setup(store)
     small(monkeypatch, rows=2)
@@ -2101,7 +2101,7 @@ def test_ending_the_login_pauses_the_next_batch_without_advancing_the_checkpoint
     """A job that vouches for a login by its access token alone keeps importing after its owner ended it."""
     import asyncio
 
-    from exomem import auth_sessions
+    from evermatter import auth_sessions
 
     setup(store)
     small(monkeypatch, rows=2)
@@ -2208,14 +2208,14 @@ def test_a_job_without_a_login_the_service_can_recheck_keeps_the_one_hour_window
 
 def test_a_cloud_cells_login_keeps_the_one_hour_window(store, monkeypatch):
     """A job keyed on having an origin session drops the window for a login only the gateway can vouch for."""
-    from exomem import cloud_cell, cloud_origin
+    from evermatter import cloud_cell, cloud_origin
 
     setup(store)
     small(monkeypatch, rows=2)
     cell = "abcdefghijklmnop"
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", cell)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", "example-credential-" * 3)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", cell)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "example-credential-" * 3)
     request = cloud_origin.RequestOrigin(cloud_origin.Origin(
         tenant_id="tenant-1", cell_id=cell, client_id="gateway-client", grant_id="grant-1",
         family_id="family-1", resource="https://cloud.example.test"), None)
@@ -2233,15 +2233,15 @@ def test_a_cloud_cells_login_keeps_the_one_hour_window(store, monkeypatch):
 
 def test_a_batch_that_loses_authority_as_its_window_closes_stays_authority_lost(store, monkeypatch):
     """A run window names the pause only when the clock itself ended the job, not a real loss."""
-    from exomem import cloud_cell, cloud_origin
-    from exomem.governance import principal as principal_module
+    from evermatter import cloud_cell, cloud_origin
+    from evermatter.governance import principal as principal_module
 
     setup(store)
     small(monkeypatch, rows=2)
     cell = "abcdefghijklmnop"
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", cell)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", "example-credential-" * 3)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", cell)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "example-credential-" * 3)
     request = cloud_origin.RequestOrigin(cloud_origin.Origin(
         tenant_id="tenant-1", cell_id=cell, client_id="gateway-client", grant_id="grant-1",
         family_id="family-1", resource="https://cloud.example.test"), None)

@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 
 # The single definition of the setting prefixes; importing the package renames inherited aliases, which this then removes.
-from exomem.env_compat import SETTING_PREFIXES as INHERITED_PREFIXES
+from evermatter.env_compat import SETTING_PREFIXES as INHERITED_PREFIXES
 
 
 def clear_inherited() -> None:
@@ -27,18 +27,18 @@ def isolate(tmp: Path, vault: Path) -> None:
     os.environ.update(
         {
             "XDG_STATE_HOME": str(tmp / "xdg"),
-            "EXOMEM_STATE_ROOT": str(tmp / "state"),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp / "state" / "writer-lease"),
-            "EXOMEM_CONFIG_PATH": str(tmp / "no-such-config.json"),
-            "EXOMEM_DISABLE_EMBEDDINGS": "1",
-            "EXOMEM_DISABLE_RELEVANCE_CHECK": "1",
-            "EXOMEM_DISABLE_WARMUP": "1",
-            "EXOMEM_DISABLE_FILE_WATCHER": "1",
-            "EXOMEM_DISABLE_MODE_WATCH": "1",
-            "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-            "EXOMEM_DISABLE_CLIP": "1",
-            "EXOMEM_DISABLE_RANKING_CONFIG": "1",
+            "EVERMATTER_STATE_ROOT": str(tmp / "state"),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp / "state" / "writer-lease"),
+            "EVERMATTER_CONFIG_PATH": str(tmp / "no-such-config.json"),
+            "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+            "EVERMATTER_DISABLE_RELEVANCE_CHECK": "1",
+            "EVERMATTER_DISABLE_WARMUP": "1",
+            "EVERMATTER_DISABLE_FILE_WATCHER": "1",
+            "EVERMATTER_DISABLE_MODE_WATCH": "1",
+            "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+            "EVERMATTER_DISABLE_CLIP": "1",
+            "EVERMATTER_DISABLE_RANKING_CONFIG": "1",
             "CUDA_VISIBLE_DEVICES": "",
-            "EXOMEM_VAULT_PATH": str(vault),
+            "EVERMATTER_VAULT_PATH": str(vault),
         }
     )

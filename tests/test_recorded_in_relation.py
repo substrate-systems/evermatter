@@ -18,7 +18,7 @@ from test_generic_relation_barrier import _source as _captured_source
 from test_relation_endpoints import _entity, _page_path
 from test_semantic_connectivity_lane import _OBS, _contracts, _source
 
-from exomem import (
+from evermatter import (
     relation_barrier,
     relation_registry,
     semantic_contract,
@@ -215,20 +215,20 @@ def test_a_generic_edge_from_a_note_to_a_collection_is_refused_with_recorded_in_
     assert refused["diagnostics"]["error"]["options"][0]["key"] == "recorded_in"
 
 
-def test_a_generic_edge_from_an_entity_to_a_collection_is_refused_with_recorded_in_first(
+def test_a_generic_edge_from_a_new_entity_to_a_collection_is_left_out_with_recorded_in_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _vault, call = _served_with_collection(tmp_path, monkeypatch)
 
-    refused = _entity(
+    saved = _entity(
         call,
         "concept",
         "Ledger",
         relations=[{"kind": "relates_to", "target": LEDGER_COLLECTION_PATH.removesuffix(".md")}],
     )
 
-    assert refused["error"]["code"] == "GENERIC_RELATION_REFUSED"
-    assert refused["diagnostics"]["error"]["options"][0]["key"] == "recorded_in"
+    [edge] = saved["diagnostics"]["relations_left_out"]
+    assert edge["options"][0] == "recorded_in"
 
 
 def test_recorded_in_stays_off_the_menu_for_two_notes(

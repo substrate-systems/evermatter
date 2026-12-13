@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import embeddings, extract
-from exomem.ocr_models import OcrReading
+from evermatter import embeddings, extract
+from evermatter.ocr_models import OcrReading
 
 SAMPLES = Path(__file__).parent / "fixtures" / "media-samples"
 
@@ -17,7 +17,7 @@ def test_real_heic_decodes_at_ocr_and_image_embedding_boundaries(monkeypatch):
     pytest.importorskip("pi_heif")
     from PIL import Image
 
-    from exomem import image_codecs
+    from evermatter import image_codecs
 
     source = SAMPLES / "ocr-eng.heic"
     with image_codecs.open_image(source) as image:

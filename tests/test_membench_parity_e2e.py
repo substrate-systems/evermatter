@@ -21,8 +21,8 @@ from conftest import FIXTURE_VAULT, initialize_vault_state_offline
 from recall_parity import capture, cli, packet, private
 from starlette.middleware import Middleware
 
-from exomem import find as find_module
-from exomem import query_log, server
+from evermatter import find as find_module
+from evermatter import query_log, server
 
 LOCAL_TOKEN = "local-arm-bearer-0f3a9c"
 CLOUD_TOKEN = "cloud-arm-bearer-71be42"
@@ -103,7 +103,7 @@ def arms(tmp_path, monkeypatch):
             for stem in MISSING_FROM_CLOUD:
                 next(vault.rglob(f"{stem}.md")).unlink()
         # The vault is read when the server is built, so each build sees its own.
-        monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+        monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
         find_module.clear_cache()
         built.append((name, server.build_server(require_auth=False)))
     seen = {name: set() for name, _ in built}
@@ -141,9 +141,9 @@ def _write_queries_log(directory: Path, monkeypatch) -> Path:
 
     queries = [*JUDGED, "retry  backoff with JITTER", "x", "?????????"]
     with monkeypatch.context() as patch:
-        patch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-        patch.delenv("EXOMEM_DISABLE_QUERY_LOG", raising=False)
-        patch.setenv("EXOMEM_LOG_DIR", str(directory))
+        patch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+        patch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
+        patch.setenv("EVERMATTER_LOG_DIR", str(directory))
         for query in queries:
             query_log.log_find_call(
                 query=query,

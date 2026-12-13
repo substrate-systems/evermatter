@@ -41,7 +41,7 @@ from epistemic.corpora.context_activation import (  # noqa: E402
     build_soundness_probe_corpus,
 )
 
-from exomem import working_set_heat, working_set_index, working_set_resolve  # noqa: E402
+from evermatter import working_set_heat, working_set_index, working_set_resolve  # noqa: E402
 
 
 def _resolve_turn(vault: Path, turn: str, retrieval_paths: frozenset[str]):
@@ -167,7 +167,7 @@ def test_a_tag_every_hub_carries_is_not_a_name_for_the_others(tmp_path: Path) ->
     a new hat: `rare_term` must be granted only from the anchor's OWN
     authored title/alias terms, never a term it carries only through a tag.
     """
-    from exomem import working_set, working_set_index
+    from evermatter import working_set, working_set_index
 
     vault = tmp_path / "vault"
     _hub_page(vault, "Knowledge Base/Notes/Insights/h1.md", "Hub overview")
@@ -205,7 +205,7 @@ def test_a_retrieval_only_candidate_beside_a_resolved_anchor_is_neither_listed_n
     """
     from test_working_set_index import _write
 
-    from exomem import working_set, working_set_index
+    from evermatter import working_set, working_set_index
 
     vault = tmp_path / "vault"
     _write(
@@ -256,8 +256,8 @@ def test_a_graph_hop_only_hit_does_not_grant_the_linked_hub_retrieval(
     """
     from test_working_set_index import _write
 
-    from exomem import bm25, commands, working_set_index, working_set_runtime
-    from exomem import find as find_module
+    from evermatter import bm25, commands, working_set_index, working_set_runtime
+    from evermatter import find as find_module
 
     # Raw writes, not `create_file`: the tier-2 authoring contract (a
     # qualifying relation, a non-empty `## Observations`/`## Decision` unit)
@@ -275,7 +275,7 @@ def test_a_graph_hop_only_hit_does_not_grant_the_linked_hub_retrieval(
         "# Major4 linker\n\nDistinctive probe phrase used only here for the query. "
         "See also [[Knowledge Base/Notes/Insights/major4-hub]].\n",
     )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     working_set_runtime.reset_caches_for_tests()
     working_set_index.WorkingSetIndex(vault).rebuild()
     bm25.clear_cache()
@@ -334,7 +334,7 @@ def test_r3_a_named_project_carries_the_packet_past_two_weak_unrelated_entities(
     """
     from test_working_set_index import _write
 
-    from exomem import lexstore, working_set, working_set_index, working_set_runtime
+    from evermatter import lexstore, working_set, working_set_index, working_set_runtime
 
     vault = tmp_path / "vault"
     _write(
@@ -416,7 +416,7 @@ def _live_hot_profile(vault: Path, *, freshest: str) -> None:
     import os
     import time
 
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     now = time.time()
     for index, page in enumerate(sorted((vault / "Knowledge Base").rglob("*.md"))):
@@ -441,7 +441,7 @@ def hot_probe(probe):
 def test_the_negative_twins_stay_unresolved_with_a_live_hot_profile(hot_probe) -> None:
     """T10 and T11 name nothing and say nothing about pointing back. The
     hottest hub is right there, and neither turn is answered with it."""
-    from exomem import working_set
+    from evermatter import working_set
 
     vault, manifest = hot_probe
     control = working_set.compile_packet(vault, turn="continue", max_chars=4000, attribution=LOCAL)
@@ -463,7 +463,7 @@ def test_the_negative_twins_stay_unresolved_with_a_live_hot_profile(hot_probe) -
 
 def test_the_one_word_reference_is_unchanged_by_a_live_hot_profile(hot_probe) -> None:
     """C10 reaches its page on its own words; the prior adds nothing to it."""
-    from exomem import working_set
+    from evermatter import working_set
 
     vault, manifest = hot_probe
 
@@ -487,7 +487,7 @@ def test_a_retired_hot_hub_is_never_offered(probe, retire: tuple[str, str]) -> N
     """The freshest page in the vault is a retired hub. A prior never
     resurrects superseded state: "continue" is answered from the next
     current page instead, and the retired hub appears nowhere in the packet."""
-    from exomem import working_set
+    from evermatter import working_set
 
     vault, manifest = probe
     hub = vault / manifest.hub_paths[0]
@@ -532,7 +532,7 @@ def test_no_corpus_turn_consults_the_prior_under_a_live_hot_profile(
     T1 — C1's negative twin — would show."""
     from epistemic.corpora.context_activation import FIXTURES
 
-    from exomem import lexstore, working_set, working_set_runtime
+    from evermatter import lexstore, working_set, working_set_runtime
 
     vault, manifest = hot_product_corpus
     freshest = manifest.key_to_path["c1_subscriptions_collection"]

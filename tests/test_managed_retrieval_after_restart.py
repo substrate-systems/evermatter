@@ -26,10 +26,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import file_watcher, freshness, lexstore, readiness, warmup
-from exomem import find as find_module
-from exomem import reconcile as reconcile_module
-from exomem import vault as vault_module
+from evermatter import file_watcher, freshness, lexstore, readiness, warmup
+from evermatter import find as find_module
+from evermatter import reconcile as reconcile_module
+from evermatter import vault as vault_module
 
 NOTE = "Knowledge Base/Notes/Insights/after-restart-probe.md"
 NOTE_TEXT = (
@@ -94,8 +94,8 @@ def _scopes_published_by(root: Path, instance_id: str) -> set[str]:
 @pytest.fixture
 def inherited_catalog(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """A vault whose lexical catalog an earlier process published."""
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     freshness.clear()
     _seed_live_scopes(vault)
     lexstore.ensure_fresh(vault)

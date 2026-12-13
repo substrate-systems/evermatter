@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, source_capture
+from evermatter import commands, source_capture
 
 
 def test_retyped_timestamp_is_refused_before_source_capture(vault, source_schema):
@@ -24,6 +24,23 @@ def test_retyped_timestamp_is_refused_before_source_capture(vault, source_schema
     assert sorted(vault.rglob("*.md")) == before
 
 
+def test_content_with_files_is_refused_with_the_fields_that_fix_it(vault, source_schema):
+    """Defect (2026-12-05): an agent sent a file with the text of that file, and the refusal gave it no way on.
+    One Source keeps one original, so the call stays refused and names where a file's text goes."""
+    before = sorted(vault.rglob("*.md"))
+
+    with pytest.raises(ValueError, match="INVALID_SOURCE") as refused:
+        commands.op_capture_source(
+            vault, source_schema, title="Contract", source_kind="contract", content="The contract text.",
+            files=[{"download_url": "https://example.invalid/contract", "file_id": "contract"}],
+        )
+
+    assert "remove files" in str(refused.value)
+    assert "remove content" in str(refused.value)
+    assert "transcriptions" in str(refused.value)
+    assert sorted(vault.rglob("*.md")) == before
+
+
 def test_text_integrity_assertion_describes_supplied_utf8_bytes(vault, source_schema):
     original = "  Notes: café\r\nA second line.\r\n"
 
@@ -36,7 +53,7 @@ def test_text_integrity_assertion_describes_supplied_utf8_bytes(vault, source_sc
 
 
 def test_file_hash_mismatch_does_not_publish_original(vault, source_schema, tmp_path, monkeypatch):
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     original = b"00:12:04 Shipping call\r\n\x00exact bytes\xff"
     staged = tmp_path / "original.bin"
@@ -61,7 +78,7 @@ def test_file_hash_mismatch_does_not_publish_original(vault, source_schema, tmp_
 
 
 def test_exact_original_file_is_preserved_with_its_hash(vault, source_schema, tmp_path, monkeypatch):
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     original = b"\xef\xbb\xbfFirst line\r\n\r\nLast line\x00\xff"
     staged = tmp_path / "original.bin"
@@ -86,7 +103,7 @@ def test_exact_original_file_is_preserved_with_its_hash(vault, source_schema, tm
     assert stored["hash"] == digest
 
 def test_a_committed_save_reply_asks_the_agent_to_update_a_presented_current_state(vault, source_schema):
-    from exomem import mutation_terminal
+    from evermatter import mutation_terminal
 
     leaf = commands.op_capture_source(
         vault, source_schema, title="Applied export", source_kind="session",
@@ -98,7 +115,7 @@ def test_a_committed_save_reply_asks_the_agent_to_update_a_presented_current_sta
 
 
 def test_a_custody_only_save_reply_carries_no_current_state_instruction(vault, source_schema):
-    from exomem import mutation_terminal
+    from evermatter import mutation_terminal
 
     leaf = commands.op_capture_source(
         vault, source_schema, title="Kept export", source_kind="session",

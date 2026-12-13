@@ -170,7 +170,7 @@ def test_two_native_cuts_keep_intervening_source_dependencies_and_generated_inst
     pyproject.write_text(pyproject.read_text().replace('"httpx>=0.27"', '"httpx>=0.28"'))
     env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(tmp_path / "runtime")}
     refresh_lock(root, env, "--upgrade-package", "httpx2")
-    generator = root / "src/exomem/_scaffold/_Schema/references/recall.md"
+    generator = root / "src/evermatter/_scaffold/_Schema/references/recall.md"
     generator.write_text(generator.read_text() + "\nUse the selected evidence boundary.\n")
     subprocess.run(
         ("uv", "run", "--frozen", "python", "scripts/refresh-skill-contract.py"),
@@ -486,7 +486,7 @@ def test_two_native_cuts_keep_intervening_source_dependencies_and_generated_inst
         pr = next(pr for pr in reconciliation_prs if str(pr["number"]) == args[3])
         if not raced["value"]:
             # This source arrives after prospective validation, inside the merge transport.
-            page = root / "src/exomem/_scaffold/_Schema/references/late-release/usage.md"
+            page = root / "src/evermatter/_scaffold/_Schema/references/late-release/usage.md"
             page.parent.mkdir(parents=True)
             page.write_text("Use evermatter@<exomem-release> with the selected source.\n")
             pyproject.write_text(pyproject.read_text().replace('"httpx>=0.28"', '"httpx>=0.28.1"'))
@@ -1465,7 +1465,7 @@ def notes_release(tmp_path, monkeypatch, *, new_note=True):
     for name in (
         "scripts/release_notes_asset.py",
         "scripts/user_notes.py",
-        "src/exomem/release_notes_format.py",
+        "src/evermatter/release_notes_format.py",
     ):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_bytes((ROOT / name).read_bytes())

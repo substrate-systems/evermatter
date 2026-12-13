@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import embeddings, file_watcher, freshness
-from exomem import find as find_module
-from exomem.vault import walk_vault_md
+from evermatter import embeddings, file_watcher, freshness
+from evermatter import find as find_module
+from evermatter.vault import walk_vault_md
 
 
 @pytest.fixture(autouse=True)
@@ -77,7 +77,7 @@ def test_watcher_flush_publishes_freshness_and_embeds_only_kb(vault, monkeypatch
     _seed(vault)
     embed_calls: list[list[Path]] = []
     monkeypatch.setattr(
-        "exomem.embeddings.upsert_after_write_status",
+        "evermatter.embeddings.upsert_after_write_status",
         lambda root, paths: embed_calls.append(list(paths))
         or embeddings.EmbeddingSyncStatus(
             "completed", "embedding_upsert_completed", len(paths)
@@ -138,9 +138,9 @@ def test_self_delete_updates_freshness_immediately(vault):
 
 def test_watcher_gate_decoupled_from_embeddings(vault, monkeypatch):
     """The deferred watcher remains independent from the embeddings gate."""
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
     started: list[str] = []
 
@@ -152,18 +152,18 @@ def test_watcher_gate_decoupled_from_embeddings(vault, monkeypatch):
             started.append(str(self._root))
             return True
 
-    monkeypatch.setattr("exomem.file_watcher.FileWatcher", _FakeWatcher)
+    monkeypatch.setattr("evermatter.file_watcher.FileWatcher", _FakeWatcher)
 
     # Transport composition owns timing; this helper owns only watcher gating.
-    monkeypatch.delenv("EXOMEM_DISABLE_FILE_WATCHER", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_FILE_WATCHER", raising=False)
     server_runtime._start_file_watcher(vault)
     assert started, "watcher must start with embeddings disabled once decoupled"
 
     # Watcher explicitly disabled → must not start.
     started.clear()
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     server_runtime._start_file_watcher(vault)
-    assert not started, "EXOMEM_DISABLE_FILE_WATCHER must still suppress the watcher"
+    assert not started, "EVERMATTER_DISABLE_FILE_WATCHER must still suppress the watcher"
 
 
 # ---- clear_cache clears the new registries -----------------------------------

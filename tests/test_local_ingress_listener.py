@@ -18,7 +18,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from exomem.service_ingress import (
+from evermatter.service_ingress import (
     INGRESS_KEY_ENV,
     INGRESS_PROOF_HEADER,
     INGRESS_STAMP_HEADER,
@@ -81,7 +81,7 @@ def _internal(request: httpx.Request) -> dict[str, str]:
     return {
         name: value
         for name, value in request.headers.items()
-        if name.lower().startswith("x-exomem-internal-")
+        if name.lower().startswith(("x-exomem-internal-", "x-evermatter-internal-"))
     }
 
 
@@ -102,6 +102,33 @@ def test_public_listener_strips_every_inbound_internal_header() -> None:
                         (b"x-exomem-internal-ingress", b"local"),
                         (b"X-Exomem-Internal-Ingress-Proof", KEY.encode()),
                         (b"x-exomem-internal-anything", b"1"),
+                        (b"authorization", b"Bearer token"),
+                    ]
+                ),
+            )
+            await ingress.aclose()
+        assert len(seen) == 1
+        assert _internal(seen[0]) == {}
+        assert seen[0].headers["authorization"] == "Bearer token"
+
+    asyncio.run(scenario())
+
+
+def test_public_listener_strips_the_renamed_internal_spelling() -> None:
+    """`x-evermatter-internal-*` is as caller-unforgeable as `x-exomem-internal-*`."""
+    async def scenario() -> None:
+        seen: list[httpx.Request] = []
+        async with _recording_client(seen) as client:
+            ingress = ServiceIngress(ingress_key=KEY)
+            ingress.resume(client)
+            await _call(
+                ingress,
+                _scope(
+                    headers=[
+                        (b"host", b"memory.example"),
+                        (b"x-evermatter-internal-ingress", b"local"),
+                        (b"X-Evermatter-Internal-Ingress-Proof", KEY.encode()),
+                        (b"x-evermatter-internal-anything", b"1"),
                         (b"authorization", b"Bearer token"),
                     ]
                 ),
@@ -326,7 +353,7 @@ def test_the_drain_waits_for_a_forwarded_local_request() -> None:
 def manager():
     if sys.platform != "linux":
         pytest.skip("Managed lifecycle is Linux-only")
-    from exomem import service_manager
+    from evermatter import service_manager
 
     return service_manager
 
@@ -348,7 +375,7 @@ def manager():
     ],
 )
 def test_the_local_port_setting_is_optional_and_never_fatal(manager, value, expected) -> None:
-    environ = {} if value is None else {"EXOMEM_LOCAL_PORT": value}
+    environ = {} if value is None else {"EVERMATTER_LOCAL_PORT": value}
     assert manager.local_port_setting(8765, environ) == expected
 
 
@@ -370,7 +397,7 @@ def test_every_spawned_worker_receives_the_managers_proof_over_the_file(
     manager, tmp_path, monkeypatch
 ) -> None:
     env_file = tmp_path / "service.env"
-    env_file.write_text(f"{INGRESS_KEY_ENV}=operator-value\nEXOMEM_OTHER=1\n")
+    env_file.write_text(f"{INGRESS_KEY_ENV}=operator-value\nEVERMATTER_OTHER=1\n")
     runtime = manager.WorkerRuntime(
         tmp_path / "worker.sock",
         host="127.0.0.1",
@@ -380,7 +407,7 @@ def test_every_spawned_worker_receives_the_managers_proof_over_the_file(
     )
     environment = runtime._spawn_environment()
     assert environment[INGRESS_KEY_ENV] == KEY
-    assert environment["EXOMEM_OTHER"] == "1"
+    assert environment["EVERMATTER_OTHER"] == "1"
     assert INGRESS_KEY_ENV not in os.environ
 
 
