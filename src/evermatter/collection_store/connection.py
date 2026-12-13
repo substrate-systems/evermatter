@@ -379,6 +379,8 @@ class WriterConnection:
         self._closed = False
         self._release_cache = None
         self._inspection_identity = self.writer_identity = object()
+        # A checkout wraps this handle anew on each access, so a cache keyed by the wrapper loses every sample.
+        self.derivation_page_seconds: float | None = None
         self._write_scope, self._owns_transaction = None, False
         # Host-local import job facts (``importer``), keyed by job id: this handle's
         # proofs of bound source bytes, the store refusal blocking a running job, and

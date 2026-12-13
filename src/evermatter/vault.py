@@ -1325,10 +1325,10 @@ def _clear_inherited_setgid(directory: Path, info: os.stat_result) -> os.stat_re
         raise VaultLockError("VAULT_LOCK_DIRECTORY", "lock directory is unreadable") from error
 
 
-def _private_lock_directory() -> Path:
+def _private_lock_directory(*, parent: Path | None = None) -> Path:
     owner = os.getuid() if hasattr(os, "getuid") else None
     suffix = str(owner) if owner is not None else os.environ.get("USERNAME", "user")
-    directory = Path(tempfile.gettempdir()).resolve() / f"exomem-locks-{suffix}"
+    directory = (parent or Path(tempfile.gettempdir())).resolve() / f"exomem-locks-{suffix}"
     try:
         info = directory.lstat()
     except FileNotFoundError:
@@ -9207,7 +9207,9 @@ def yaml_flow_list(values: Iterable[Any]) -> str:
     return "[" + ", ".join(yaml_scalar(value) for value in values) + "]"
 
 
-def _walk_vault_md_entry(vault_root: Path, child: Path) -> str | None:
+def _walk_vault_md_entry(
+    vault_root: Path, child: Path, *, on_unreadable: Callable[[Path], None] | None = None,
+) -> str | None:
     """Return the scanner protocol's "dir", "md", or None for one entry."""
     try:
         relative = relative_posix(child, vault_root)
@@ -9218,6 +9220,8 @@ def _walk_vault_md_entry(vault_root: Path, child: Path) -> str | None:
     try:
         info = child.lstat()
     except OSError:
+        if on_unreadable is not None:
+            on_unreadable(child)
         return None
     if stat.S_ISLNK(info.st_mode) or _is_reparse(info):
         return None
@@ -9257,13 +9261,16 @@ def relative_posix(path: Path, anchor: Path) -> str:
     return path.relative_to(anchor).as_posix()
 
 
-def walk_vault_md(vault_root: Path, *, skip: Callable[[Path], bool] | None = None):
+def walk_vault_md(
+    vault_root: Path, *, skip: Callable[[Path], bool] | None = None,
+    on_unreadable: Callable[[Path], None] | None = None,
+):
     """Yield every .md path under vault_root, skipping config/cruft dirs.
 
     Walks the FULL vault, not just <managed root>/. Used by Tier 2 inbound-
     wikilink scans and move/delete safety checks. ``skip`` is asked about each
     Markdown-named entry before the walk stats it, and an entry that it takes is
-    dropped unstatted.
+    dropped unstatted. The optional error callback receives unreadable entries and directories.
     """
 
     from . import foreground_priority
@@ -9273,12 +9280,14 @@ def walk_vault_md(vault_root: Path, *, skip: Callable[[Path], bool] | None = Non
         try:
             children = list(d.iterdir())
         except OSError:
+            if on_unreadable is not None:
+                on_unreadable(d)
             return
         for child in children:
             foreground_priority.check_cancelled()
             if skip is not None and child.suffix.lower() == ".md" and skip(child):
                 continue
-            kind = _walk_vault_md_entry(vault_root, child)
+            kind = _walk_vault_md_entry(vault_root, child, on_unreadable=on_unreadable)
             if kind == "dir":
                 yield from walk(child)
             elif kind == "md":

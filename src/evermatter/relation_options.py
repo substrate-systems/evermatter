@@ -87,6 +87,59 @@ def ranked_options(
     return options
 
 
+def named_relations(registry: relation_registry.RelationRegistry) -> tuple[str, ...]:
+    """The specific relations any page may author to any other page, best first, spelled as a page writes them.
+
+    A refusal names these in its own words, so an agent that reads only the message still learns what to write.
+    They come from the registry alone, so the refusal that a save gets at the call, where no corpus is read,
+    names the same ones as the commit. Each is admissible with neither page known (`ranked_options`), so it
+    declares no endpoints. Each has no scope of projects, page types or unit kinds, and is written as a
+    `## Relations` bullet. Neither the `associative` nor the `fallback` behaviour applies to it. So it qualifies as
+    a typed relation (`semantic_contract.qualify_relation`) and passes the relation barrier without a review.
+    These are examples, not the whole set: the refusal's ranked menu (`ranked_options`) lists every admissible one.
+    It names as many as an agent reply lists as candidates (`agent_refusal.MAX_CANDIDATES`).
+    """
+    # Imported here: `agent_refusal` imports this module at its top.
+    from .agent_refusal import MAX_CANDIDATES
+
+    named: list[str] = []
+    for option in ranked_options(registry, None, None, None, limit=None):
+        definition = registry.definition(option["key"])
+        if (
+            definition is None
+            or definition.projects
+            or definition.page_types
+            or definition.source_kinds
+            or definition.target_kinds
+            or definition.origins.isdisjoint(relation_registry.AUTHORED_ORIGINS)
+            or registry.has(definition.key, "associative")
+            or registry.has(definition.key, "fallback")
+            # A relation that replaces its target, or that a page states in a frontmatter field, changes another
+            # page too, so a refusal never suggests it in passing; the ranked menu still offers it.
+            or registry.has(definition.key, "replaces")
+            or definition.frontmatter_fields
+        ):
+            continue
+        named.append(str(option.get("write") or option["key"]))
+        if len(named) == MAX_CANDIDATES:
+            break
+    return tuple(named)
+
+
+def such_as(keys: Collection[str]) -> str:
+    """`, such as a, b or c` for the relations a refusal names; empty when it names none.
+
+    Each caller writes it after "a specific relation that the evidence states": the names are examples, never a
+    default, so the evidence still picks the relation.
+    """
+    listed = list(keys)
+    if not listed:
+        return ""
+    if len(listed) == 1:
+        return f", such as {listed[0]}"
+    return f", such as {', '.join(listed[:-1])} or {listed[-1]}"
+
+
 def plain_link_allowed(subject: object | None, target: object | None) -> bool:
     """Whether the plain link is an answer for an edge between these two pages.
 

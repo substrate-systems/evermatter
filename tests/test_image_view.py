@@ -589,3 +589,102 @@ def test_a_cloud_cell_move_names_only_the_calls_it_serves(monkeypatch):
     )
     with capabilities.active_surface(default_cell):
         assert read_next_action.move({"hits": [photo, clip]}, search=True) is None
+
+
+def test_a_region_of_an_original_the_whole_view_refuses_shows_at_the_original_resolution(served, monkeypatch):
+    """Defect: a region of a 50 MP original at the original size was refused on the whole image's pixel count."""
+    from evermatter import image_view
+
+    mcp, client = served
+    # A 6 MP photo stands for the 50 MP original: past the whole-image ceiling, inside the region budget.
+    monkeypatch.setattr(image_view, "MAX_DECODE_PIXELS", 5_000_000)
+    path = _upload(client, "IMG_0030.jpg", _photo(3000, 2000), "image/jpeg")
+
+    whole = _call(mcp, {"kind": "image", "path": path, "max_side": "original"})
+    region = _call(mcp, {"kind": "image", "path": path, "region": [0.5, 0.5, 0.5, 0.5], "max_side": "original"})
+
+    assert "IMAGE_TOO_LARGE" in json.dumps(whole.structured_content)
+    [shown] = region.structured_content["images"]
+    assert shown["original_pixels"] == [3000, 2000]
+    assert shown["shown_pixels"] == [1500, 1000]
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_a_region_is_the_same_pixels_whichever_way_the_photo_is_stored(orientation):
+    """Defect risk: cutting the region out before turning the photo must still pick the region the person sees."""
+    from PIL import Image, ImageOps
+
+    from evermatter import image_view
+
+    # Every pixel's colour says where it is, so a region cut from the wrong place differs.
+    source = Image.new("RGB", (60, 40))
+    source.putdata([(x * 4, y * 6, (x + y) * 2) for y in range(40) for x in range(60)])
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    stored = io.BytesIO()
+    source.save(stored, format="PNG", exif=exif)
+    region = image_view.Region(x=0.1, y=0.2, width=0.5, height=0.3)
+
+    _, _, _, jpeg, _ = image_view._render(io.BytesIO(stored.getvalue()), ".png", None, region, 10**9, 8000)
+
+    upright = ImageOps.exif_transpose(Image.open(io.BytesIO(stored.getvalue())))
+    width, height = upright.size
+    left, top = round(region.x * width), round(region.y * height)
+    expected = upright.crop((
+        left, top, round((region.x + region.width) * width), round((region.y + region.height) * height),
+    ))
+    assert jpeg == image_view._jpeg(expected)
+
+
+def test_a_region_too_large_for_the_memory_budget_is_refused_with_the_smaller_read_that_works(monkeypatch):
+    """Defect: a region near the decode ceiling ran the decode child out of memory and was told to download."""
+    from PIL import Image
+
+    from evermatter import image_view
+
+    stored = io.BytesIO(_photo(600, 400))
+    # A budget of 2 MB cannot hold the cut of the whole image, but it can hold a quarter of it.
+    monkeypatch.setattr(image_view, "_BUDGET_BYTES", 2_000_000)
+    whole = image_view.Region(x=0, y=0, width=1, height=1)
+    quarter = image_view.Region(x=0, y=0, width=0.5, height=0.5)
+
+    with pytest.raises(image_view._TooLarge) as refused:
+        image_view._render(io.BytesIO(stored.getvalue()), ".jpg", None, whole, 10**9, 8000)
+    shown = image_view._render(io.BytesIO(stored.getvalue()), ".jpg", None, quarter, 10**9, 8000)
+
+    assert refused.value.smaller_helps
+    assert shown[1] == (300, 200)
+    assert Image.open(io.BytesIO(shown[3])).size == (300, 200)
+
+
+@pytest.mark.parametrize("orientation", range(2, 9))
+def test_a_tiff_that_the_decoder_turns_upright_is_not_turned_again_for_a_region(orientation):
+    """Defect: Pillow turns a TIFF upright as it loads it, so a region cut that turned it again showed another area."""
+    from PIL import Image, ImageOps
+
+    from evermatter import image_view
+
+    source = Image.new("RGB", (60, 40))
+    source.putdata([(x * 4, y * 6, (x + y) * 2) for y in range(40) for x in range(60)])
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    stored = io.BytesIO()
+    source.save(stored, format="TIFF", exif=exif)
+    region = image_view.Region(x=0.1, y=0.2, width=0.5, height=0.3)
+
+    _, _, _, jpeg, _ = image_view._render(io.BytesIO(stored.getvalue()), ".tif", None, region, 10**9, 8000)
+
+    upright = ImageOps.exif_transpose(Image.open(io.BytesIO(stored.getvalue())))
+    width, height = upright.size
+    left, top = round(region.x * width), round(region.y * height)
+    expected = upright.crop((
+        left, top, round((region.x + region.width) * width), round((region.y + region.height) * height),
+    ))
+    assert jpeg == image_view._jpeg(expected)
+
+
+def test_the_view_memory_budget_is_the_decode_childs():
+    """The budget copies a constant that the Cloud cell sizes its pod from; a drift would let a view outgrow its child."""
+    from evermatter import image_view, media_brakes
+
+    assert image_view._BUDGET_MIB == media_brakes.IMAGES_VMDATA_MIB

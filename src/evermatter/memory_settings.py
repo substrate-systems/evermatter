@@ -323,8 +323,11 @@ def _state_sentences(vault_root: Path) -> list[str]:
 
     try:
         from . import due_state
+        from .vault_store import read as store_read
 
-        served = due_state.served(vault_root)
+        # A settings write still holds the writer. Keep the batched page metadata for the whole count.
+        with store_read.request_snapshot(vault_root, holder="memory_settings"):
+            served = due_state.served(vault_root)
         call = capabilities.active_call_text("review_memory", {"mode": "attention"})
         # `total` is the visible subset the named route lists; `outstanding_total`
         # counts dismissed and snoozed rows that list_review_items does not show.

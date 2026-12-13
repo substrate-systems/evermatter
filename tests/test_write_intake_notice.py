@@ -137,7 +137,7 @@ def test_a_kept_row_joins_the_notice_when_its_grace_ends_with_no_store_change(
     notice = _search(mcp)["save_notice"]
 
     assert _counts(notice) == "1 save failed; see review."
-    assert 'Not saved: "Roadmap".' in notice
+    assert 'Earlier, "Roadmap" was not saved.' in notice
 
 
 def test_a_full_kept_cap_shows_its_line_alone(vault: Path, managers, drainer, monkeypatch) -> None:
@@ -421,7 +421,7 @@ def test_a_failed_save_is_named_with_its_reason_on_every_reply_until_it_is_dismi
 
     assert first == second
     named = first.splitlines()[1]
-    assert named.startswith('Not saved: "Roadmap".')
+    assert named.startswith('Earlier, "Roadmap" was not saved.')
     # The line is plain words; the tool's name and the refusal's own words are in the diagnostics.
     assert "add_plan_item" not in named and "plan_memory" not in named and "`item`" not in named
     assert first.splitlines()[-1].startswith(f"Diagnostics: {ref} INVALID_ARGUMENT")
@@ -440,7 +440,7 @@ def test_a_later_sign_in_of_the_same_client_is_told_which_save_failed(
     notice = _notice_for(vault, _login("login-b"))
 
     assert _counts(notice) == "1 save failed; see review."
-    assert notice.splitlines()[1].startswith('Not saved: "Field notes". Use a declared status.')
+    assert notice.splitlines()[1].startswith('Earlier, "Field notes" was not saved. Use a declared status.')
     assert notice.splitlines()[-1].startswith(f"Diagnostics: {ref} SCHEMA_ENUM remember: status:")
 
 
@@ -493,6 +493,20 @@ def test_a_registration_with_a_connector_restriction_sees_only_the_count(
     notice = _notice_for(vault, _login("login-b"))
 
     assert notice == "1 save failed; see review."
+
+
+def test_the_senders_next_read_names_its_failed_save(vault: Path, managers, drainer, monkeypatch) -> None:
+    """The count-only line belongs to a registration with a connector restriction (the test above); a sender with
+    none is told on its next read which save failed (`keep-every-write-attempt` task 8.27, `name-every-failed-save`)."""
+    mcp = _mcp(monkeypatch)
+    ref = _refuse_plan_item(mcp, "Ship the beta")["error"]["kept"]["ref"]
+    _end_every_grace(vault)
+
+    notice = _search(mcp)["save_notice"]
+
+    assert _counts(notice) == "1 save failed; see review."
+    assert notice.splitlines()[1].startswith('Earlier, "Roadmap" was not saved.')
+    assert ref in notice.splitlines()[-1]
 
 
 def test_a_save_that_was_not_confirmed_is_named_apart_and_leaves_once_settled_as_committed(
@@ -802,7 +816,7 @@ def test_an_unrelated_observation_on_the_same_note_does_not_clear_a_failed_obser
     notice = _notice_for(vault, sender)
     assert failed["error"]["code"] == "STALE_PAGE_REVISION"
     assert _counts(notice) == "1 save failed; see review."
-    named = next(line for line in notice.splitlines() if line.startswith("Not saved"))
+    named = next(line for line in notice.splitlines() if line.startswith("Earlier, "))
     assert write_intake_settle.DISMISSAL_OFFER in named
 
 
@@ -844,9 +858,9 @@ def test_a_save_with_no_title_is_named_by_its_notes_file_name(
     _queue_a_save_that_fails_because_its_page_went_missing(
         vault, holder, monkeypatch, test_write_intake._command("edit_memory"), _EDIT_THE_OTHER_PAGE, sender)
 
-    named = next(line for line in _notice_for(vault, sender).splitlines() if line.startswith("Not saved"))
+    named = next(line for line in _notice_for(vault, sender).splitlines() if line.startswith("Earlier, "))
 
-    assert named.startswith('Not saved: "autovacuum-thresholds-prevent-table-bloat.md".')
+    assert named.startswith('Earlier, "autovacuum-thresholds-prevent-table-bloat.md" was not saved.')
     assert "Knowledge Base" not in named
 
 
@@ -912,7 +926,7 @@ def test_a_queued_add_that_the_collection_held_for_a_value_type_names_its_releas
     failed = _queue_a_save_that_fails_in_the_replay(
         vault, holder, monkeypatch, test_write_intake._command("record_memory"), call, sender)
     held_id = failed["error"]["held"]["held_id"]
-    named = next(line for line in _notice_for(vault, sender).splitlines() if line.startswith("Not saved"))
+    named = next(line for line in _notice_for(vault, sender).splitlines() if line.startswith("Earlier, "))
 
     assert failed["error"]["code"] == "SCHEMA_FIELD_TYPE"
     assert "kept as a held candidate" in named and f"held={held_id}" in named
@@ -930,7 +944,7 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
 
     notice = _notice_for(vault, sender).splitlines()
 
-    said = {line.split('"')[1]: line for line in notice if line.startswith(("Not saved", "Not confirmed"))}
+    said = {line.split('"')[1]: line for line in notice if line.startswith(("Earlier, ", "Not confirmed"))}
     assert "Correct it and send it again" in said["Refused note"]
     assert write_intake_settle.DISMISSAL_OFFER in said["Refused note"]
     # An unmarked unknown row reads as read-first: the agent sends nothing until the person has heard what it holds.
@@ -1085,8 +1099,8 @@ def test_the_newest_failure_is_named_though_older_ones_stand_in_scopes_that_sort
     lines = _notice_for(vault, _login("login-m")).splitlines()
 
     assert lines[0].startswith("9 saves failed")
-    assert lines[1].startswith('Not saved: "Newest".')
-    named = [line.split('"')[1] for line in lines if line.startswith("Not saved:")]
+    assert lines[1].startswith('Earlier, "Newest" was not saved.')
+    named = [line.split('"')[1] for line in lines if line.startswith("Earlier, ")]
     assert named == ["Newest", "Older h", "Older g", "Older f", "Older e"]
 
 

@@ -138,6 +138,13 @@ def _names_a_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -
     return False
 
 
+def names_file(root: Path, value: str) -> bool:
+    """Whether `value` names a file the caller may see by its path, which `resolve_page` answers before any id or
+    title lookup, so a save that adds a page cannot make `value` name another page."""
+    raw = str(value or "").strip()
+    return bool(raw) and _names_a_file(root, raw, egress.visible_page_filter(root))
+
+
 def _identity_owners(root: Path, serve_stale: bool) -> Iterable[str]:
     """Every well-formed `exomem_id` the vault holds, from the identity projection or one scan."""
     snapshot = semantic_contract.current_reference_identity_snapshot(

@@ -66,14 +66,16 @@ PREVIOUS = os.environ.get("EVERMATTER_TEST_PREVIOUS_SCHEMA_PYTHON", "")
 
 
 @contextmanager
-def coordinator(database):
+def coordinator(database=None, *, app=None):
+    """Serve every writer-lease request from an in-process coordinator, `app` or a new one on `database`."""
     from starlette.testclient import TestClient
 
     from evermatter.lease_coordinator import create_app
+    from evermatter.writer_lease import LeaseCoordinatorClient
 
-    app = create_app(database=database, bearer_token="lease", operator_token="operator")
+    app = app or create_app(database=database, bearer_token="lease", operator_token="operator")
     with closing(TestClient(app)) as transport, pytest.MonkeyPatch.context() as patch:
-        def urlopen(request, timeout):
+        def exchange(request):
             response = transport.request(request.method, request.full_url, content=request.data,
                                          headers=dict(request.header_items()))
             if response.status_code != 200:
@@ -81,7 +83,12 @@ def coordinator(database):
                 raise urllib.error.HTTPError(request.full_url, response.status_code, response.text,
                                              response.headers, BytesIO(response.content))
             return BytesIO(response.content)
-        patch.setattr("urllib.request.urlopen", urlopen)
+        patch.setattr("urllib.request.urlopen", lambda request, timeout: exchange(request))
+        # A lease configured through the environment names a loopback origin, which the client
+        # reaches through its own proxy-free transports rather than urlopen.
+        patch.setattr(LeaseCoordinatorClient, "_open_request", lambda _client, request: exchange(request))
+        patch.setattr(LeaseCoordinatorClient, "_get_kept_alive",
+                      lambda _client, request: json.loads(exchange(request).read()))
         yield
 
 
@@ -1249,7 +1256,7 @@ def test_adopt_local_previews_the_fork_point_before_continuing(abc):
 
 def _lease_environment(found, monkeypatch):
     """The configured lease the owner route reads, naming the gate coordinator and this host."""
-    lease = {"URL": "http://localhost", "VAULT_ID": "gate", "REPLICA_ID": "host-a", "TOKEN": "lease",
+    lease = {"TOPOLOGY": "single-host", "URL": "http://127.0.0.1", "VAULT_ID": "gate", "REPLICA_ID": "host-a", "TOKEN": "lease",
              "STATE_DIR": str(found.manager.config.state_dir)}
     for name, value in lease.items():
         monkeypatch.setenv(f"EVERMATTER_WRITER_LEASE_{name}", value)

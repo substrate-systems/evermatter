@@ -28,7 +28,11 @@ from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 from . import env_compat
 from .auth_sessions import SessionAuthority
 from .governance.principal import remote_owner_binding_state
-from .remote_oauth_storage import ReadThroughMirrorStorage, RemoteOAuthStorage
+from .remote_oauth_storage import (
+    ReadThroughMirrorStorage,
+    RemoteOAuthStorage,
+    configured_storage_url,
+)
 from .session_oauth import OAUTH_AUTHORIZATION_SCOPES, EvermatterSessionOAuthProxy
 from .session_validation_cache import SessionValidationCache
 from .writer_lease import LeaseConfig
@@ -182,16 +186,11 @@ def _required_signing_root() -> str:
 
 def _shared_storage_settings() -> tuple[str, str, str, float] | None:
     try:
-        lease = LeaseConfig.from_env()
+        LeaseConfig.from_env()  # A lease setting the service would refuse stops auth from choosing its storage.
     except ValueError as error:
         raise RuntimeError(str(error)) from None
-    storage_url = os.environ.get("EVERMATTER_OAUTH_STORAGE_URL", "").strip()
+    storage_url = configured_storage_url()
     if not storage_url:
-        if lease.enabled and lease.topology == "multi-host":
-            raise RuntimeError(
-                "EVERMATTER_OAUTH_STORAGE_URL is required when "
-                "EVERMATTER_WRITER_LEASE_URL enables HA coordination"
-            )
         return None
     namespace = (
         os.environ.get("EVERMATTER_OAUTH_STORAGE_NAMESPACE", "").strip()
@@ -387,7 +386,7 @@ def build_oauth(
     # reports the broken coordinator boundary directly.
     if not signing_root:
         _required_signing_root()
-    if os.environ.get("EVERMATTER_OAUTH_STORAGE_URL", "").strip():
+    if configured_storage_url():
         _shared_storage_settings()
     missing = [
         key

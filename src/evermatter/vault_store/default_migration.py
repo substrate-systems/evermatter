@@ -14,7 +14,7 @@ from pathlib import Path
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
-from .. import cloud_cell, state_paths, vault_backup, writer_lease
+from .. import cloud_cell, state_paths, vault_backup
 from ..cli_ops import OpError
 from ..collection_store import admission as collection_admission
 from ..collection_store import capability, connection, preflight
@@ -86,7 +86,7 @@ def new_vault_admitted() -> bool:
     ):
         return False
     try:
-        availability.require_supported_lease(writer_lease.LeaseConfig.from_env())
+        availability.require_supported_lease()
     except connection.CollectionStoreError:
         return False
     return True

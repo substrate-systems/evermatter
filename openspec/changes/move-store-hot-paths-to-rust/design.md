@@ -51,6 +51,8 @@ Alternatives considered:
 2. It adds a store-mode arm with a restricted caller to the harness, so that ranking runs on admission.
 3. It reads the sub-spans on both harness arms. After the sub-spans ship in a release, it also reads them on the personal service's live spans.
 
+Only the restricted store arm decides whether to build a native candidate. File mode times a different ranking path. Its match span includes catalogue scoring and corroboration. Compare corresponding spans only when the trace covers them and the catalogue queries are identifiable. A live trace can omit shorter spans and include a carry query in the lexical total. Mark attribution incomplete when a span or its query population cannot be established. Never infer zero time or a reason to stop from that gap.
+
 The native call covers only the sub-spans that hold the time. Admission is governance and stays in Python. The FTS5 match is a loop of short SQLite steps, which a native postings store does not remove. When admission or the match holds the time, the spike stops before any native build. It then reports that part as the target of a Python fix outside this change.
 
 **Native scope.** When statistics, postings or scoring hold the time, one PyO3 call takes their work. It takes the query's stems, the term budget, the filters, the candidates' page ids and an admitted-set handle. It returns ranked paths and scores, and it releases the GIL for its whole length. The native engine serves the admitted ranking only. Activation's restricted callers and find's restricted lexical lane share that ranking in `LexicalStore._bm25_query`. Catalogue ranking for unrestricted callers stays on its current rung. Candidate selection by the FTS5 match and the row exclusions stay in Python's SQLite.
@@ -73,9 +75,9 @@ The design keeps these rules:
 
 The spike builds the native postings store first as an in-memory index: term to sorted page ids with term frequencies, and per-page lengths. The alternative is tantivy's postings, when the native index fails criterion 6. The spike code lives on a diagnostic branch and is never merged as it is. A passing spike becomes the production tasks of group 2.
 
-**Workload.** The corpora come from the harness only: the Zipf corpus at 4,000 and 20,000 pages, and the unspaced-script variant (`--script japanese`). Each corpus runs in the file-mode unrestricted arm and in the store-mode restricted arm. Each arm runs alone, beside 1, 2 and 4 busy pure-Python threads at the service's switch interval, and beside two upload threads. The upload threads send generated files through the same process's upload door. Each comparison runs as five repeated A/B pairs in the order A1, B1, B2, A2, on a runner with no other declared load. The run builds its vaults in scratch and reads no real vault. The numbers stay in the owner's private evidence, and each task records its verdict per criterion.
+**Workload.** The corpora come from the harness only: the Zipf corpus at 4,000 and 20,000 pages, and the unspaced-script variant (`--script japanese`). Each corpus runs in the file-mode unrestricted arm and in the store-mode restricted arm. Each arm runs alone, beside 1, 2 and 4 busy pure-Python threads at the service's switch interval, and beside two upload threads. Each shape of each pair starts a fresh process with a new vault built from the same seed. It warms both shapes in the same order. Only the last condition writes. At the start of each query pass, both upload threads and the reader leave a barrier together. Each thread sends one file through the process's upload door. The file names and bytes depend on the seed, pass and thread index, never on elapsed time. The next pass waits for both results. The extra cold-cache pass runs only without uploads. Each comparison runs as five repeated A/B pairs in the order A1, B1, B2, A2, on a runner with no other declared load. The run builds its vaults in scratch and reads no real vault. The numbers stay in the owner's private evidence, and each task records its verdict per criterion.
 
-**Metrics, before and after.** Each metric reports its spread across the repeats.
+**Metrics, before and after.** Each metric reports its spread across the repeats. Include every timed outcome in latency and every named turn in first-place accuracy. Report unavailable results separately. An interrupted or incomplete replay cannot qualify a candidate, even if its reported p95 improves. Require all scheduled turns to return available results in each compared condition. Require both uploads to succeed and run together during at least one timed query in each pass. Record those query indices per pass. Count a fallback as a served result for timing but never as a query the candidate served. Compare equivalent workloads and retain the same corpus, query sequence, ordering and load schedule across engines.
 - The p50 and p95 of the stage and of each sub-span.
 - The stage thread's CPU time and voluntary context switches.
 - The share of queries that each candidate served.
@@ -85,11 +87,11 @@ The spike builds the native postings store first as an in-memory index: term to 
 **The bar.** Beside two busy threads, a candidate's p95 is at most a quarter of the `activation-live-warm` threshold in `src/evermatter/request_latency_contract.json`. Each figure is the median of five repeats.
 
 **Criteria.** These hold for each candidate on the store-mode restricted arm:
-1. **Contended time.** The candidate meets the bar. The native stage's contended p95 is also at most 0.7 times the lower p95 of today's Python admitted ranking and the numpy arm.
+1. **Contended time.** The candidate meets the bar. The numpy arm must also beat today's ranking beyond the spread. Its slowest repeated p95 must beat today's fastest on the same arm. The native stage's contended p95 is also at most 0.7 times the lower p95 of today's Python admitted ranking and the numpy arm.
 2. The candidate's unloaded p50 is no worse than today's on the same arm, within the spread of the repeats.
 3. The exact-ranking and withheld-page assertions of `tests/test_admitted_ranking_equivalence.py` pass against the candidate. A control that the candidate served replaces the two assertions that Python postings ran. The named-page-first rate is no worse than today's, within the spread.
 4. The candidate's index update per page write is no slower than today's write of the same page's lexical rows.
-5. Beside two upload threads, the candidate serves at least 95% of the queries.
+5. The candidate serves at least 95% of the queries whose timing interval intersects the interval when both uploads are active. Count each such query once, including fallbacks in the denominator. A pass without a qualifying query invalidates that comparison.
 6. **Memory and build time.** For each corpus, the candidate's index holds no more resident memory per vault than the Python kept postings at their slot bound, `bm25.POSTINGS_SLOTS_MAX`. A Cloud deployment serves many owners, so this cost repeats for every vault. The first build runs as a `foreground_priority.bulk()` pass and finishes within its progress floor. The Python admitted ranking serves every query until the build completes.
 
 **Outcome.**
@@ -97,7 +99,7 @@ The spike builds the native postings store first as an in-memory index: term to 
 - Otherwise the native stage goes on to group 2 only when it meets all six criteria.
 - Otherwise neither candidate ships.
 
-**Stop rule.** Group 2 does not start when attribution stops the spike, when the numpy arm ships, or when the native stage fails any criterion. The native lexical requirements then leave the `context-activation` delta before archive. Every requirement of the `software-release` delta leaves too: the companion wheels, the optional extra, the images' companion and the SQLite-link build check. When criterion 1's native ratio is above 0.7, other in-process native stages stop too. Spike 1's verdict does not gate `move-store-writer-out-of-process` (D6).
+**Stop rule.** Group 2 does not start when attribution stops the spike, when the numpy arm ships, or when the native stage fails any criterion. Before archive, remove the native-only requirements from the `context-activation` delta. If the numpy arm ships, keep the shared ranking, index and fallback requirements as task 1.8 specifies. Otherwise remove the candidate requirements. Every requirement of the `software-release` delta leaves too: the companion wheels, the optional extra, the images' companion and the SQLite-link build check. When criterion 1's native ratio is above 0.7, other in-process native stages stop too. Spike 1's verdict does not gate `move-store-writer-out-of-process` (D6).
 
 Alternatives considered:
 - **Write acknowledgement first.** Rejected as the first spike. A save waits mostly in the store queue and then on disk. Neither changes with the language, and bounded derivation slices target the queue wait directly.
@@ -137,7 +139,7 @@ The child adds one Python process to each service, Cloud cells included, so its 
 
 The nightly latency measurements run one repeat of the drill as a trend. Five-repeat runs happen only for a verdict (tasks 1.5 and 3.6), on manual dispatch, to spare the shared runner pool. After release, the owner's private evidence checks the live service's slow calls against the background threads that overlapped them.
 
-Bounded derivation slices and inventory memoisation ship first, as separate work: the records inventory cost fix. Today the slice checks its deadline between batches, so one slow batch can overrun its slice.
+Bounded derivation slices and inventory memoisation ship first, as separate work: the records inventory cost fix (#4043). Today the slice checks its deadline between batches, so one slow batch can overrun its slice.
 
 Alternatives considered:
 - **Wait for Rust.** Rejected: the store thread is one thread among many, and this is the only lever that reaches the others within weeks. Spike 1's contended run then shows what a native stage adds on top.

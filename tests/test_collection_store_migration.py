@@ -208,7 +208,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
     monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
     for name, value in {
-        "EVERMATTER_VAULT_PATH": str(root), "EVERMATTER_WRITER_LEASE_URL": "http://localhost",
+        "EVERMATTER_VAULT_PATH": str(root), "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1",
         "EVERMATTER_WRITER_LEASE_VAULT_ID": "migrate", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
         "EVERMATTER_WRITER_LEASE_TOKEN": "lease", "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-service"),
         "EVERMATTER_WRITER_LEASE_PREFERRED": "1",
@@ -1757,17 +1758,14 @@ def test_a_summary_create_on_a_cloud_cell_names_no_remedy_its_tenant_cannot_appl
 def test_a_coordinator_without_the_store_fence_names_the_release_to_upgrade_to(tmp_path, monkeypatch):
     """A preflight that takes an older coordinator's silence for collections-store-v1 support,
     or refuses without naming the release that serves it (ruled N3)."""
-    from io import BytesIO
-
-    from starlette.testclient import TestClient
-
     from evermatter.lease_coordinator import create_app
 
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
     monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
     root = legacy_vault(tmp_path / "vault")
-    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://localhost")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "single-host")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "migrate")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "service")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOKEN", "lease")
@@ -1775,19 +1773,8 @@ def test_a_coordinator_without_the_store_fence_names_the_release_to_upgrade_to(t
     # An older coordinator: the same app before it served the store-fence route.
     app.router.routes = [route for route in app.router.routes
                          if "collection-store-fence" not in getattr(route, "path", "")]
-    with closing(TestClient(app)) as transport:
-        def urlopen(request, timeout):
-            response = transport.request(request.method, request.full_url, content=request.data,
-                                         headers=dict(request.header_items()))
-            if response.status_code != 200:
-                import urllib.error
-
-                raise urllib.error.HTTPError(request.full_url, response.status_code, "absent", {}, BytesIO())
-            return BytesIO(response.content)
-
-        monkeypatch.setattr("urllib.request.urlopen", urlopen)
-        with library_scope(), pytest.raises(CollectionStoreError) as refused:
-            preflight.preflight(root)
+    with coordinator(app=app), library_scope(), pytest.raises(CollectionStoreError) as refused:
+        preflight.preflight(root)
     from evermatter.install_info import installed_version
 
     assert refused.value.code == preflight.UPGRADE_REQUIRED

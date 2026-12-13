@@ -1703,7 +1703,10 @@ class GovernedPage(NamedTuple):
 
 
 def governed_pages(
-    vault_root: Path, skipped: list[dict[str, str]]
+    vault_root: Path,
+    skipped: list[dict[str, str]],
+    *,
+    on_unreadable: Callable[[str], None] | None = None,
 ) -> Iterator[GovernedPage]:
     """Yield each governed Markdown page in path order; an unreadable page goes to `skipped`.
 
@@ -1718,6 +1721,8 @@ def governed_pages(
                 raw, guard = vault_module.read_guarded_text(vault_root, path)
             except (OSError, UnicodeDecodeError, vault_module.PathGuardError) as exc:
                 skipped.append({"path": rel, "reason": str(exc)})
+                if on_unreadable is not None:
+                    on_unreadable(rel)
                 continue
             fm, body, fm_text = vault_module.parse_frontmatter(raw)
             yield GovernedPage(rel, path, raw, guard, fm if fm_text is not None else None, body)

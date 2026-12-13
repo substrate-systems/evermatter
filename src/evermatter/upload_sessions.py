@@ -92,6 +92,9 @@ DEFAULT_SINGLE_REQUEST_BYTES = DEFAULT_EDGE_REQUEST_BYTES
 SINGLE_REQUEST_ENV = "EVERMATTER_UPLOAD_MAX_BYTES"
 #: The creation fields of a session that an upload ticket opens; the ticket fixes the rest.
 TICKET_METADATA = ("filename", "sha256")
+#: A save-bound ticket also fixes the file's name at issue, so its session names only the digest.
+# nosemgrep: ep-word-set -- the creation route fixes this metadata key.
+BOUND_TICKET_METADATA = ("sha256",)
 #: Sessions one credential binding may keep open at once.
 MAX_LIVE_PER_BINDING = 4
 #: The route a session is created at; a session lives at `<SESSIONS_PATH>/<id>`.
@@ -100,6 +103,17 @@ SESSIONS_PATH = "/upload/sessions"
 TUS_VERSION = "1.0.0"
 #: The session secret travels only in this header, never in a URL.
 SECRET_HEADER = "Exomem-Upload-Secret"
+#: The response header that carries a session's state, so a reader needs no body (HEAD has none).
+STATE_HEADER = "Exomem-Upload-State"
+#: STATE_HEADER's verdicts for a save bound to the upload, the states its upload's status reads once the
+#: arrival save answered: `saved` when the save kept the file, `held` when it refused and the bytes are still
+#: held, `kept` when the save's input was kept to save later, `unknown` when its outcome is not known. None of
+#: them is `failed`, which the session's own failure keeps. An unbound session reports its record's states.
+STATE_SAVED = "saved"
+STATE_ALREADY_SAVED = "already_stored"
+STATE_HELD = "held"
+STATE_KEPT = "kept"
+STATE_UNKNOWN = "unknown"
 #: The default lane of sessions created before lane selection was recorded.
 LANE = "evidence"
 #: `Upload-Metadata` keys that creation requires; `description`, `raw_protection` and
@@ -137,7 +151,8 @@ REATTEMPT_MAX_SECONDS = 60.0
 # These parks can resolve without another request. Other codes wait for the client, or for expiry.
 # nosemgrep: ep-word-set -- these are the vault's documented transient error codes.
 _REATTEMPT_CODES = frozenset({
-    "MUTATION_BUSY", "COLLECTION_STORE_BUSY", "MUTATION_WARMING", "UPLOAD_ORIGIN_BUSY", media_capacity.UPLOAD_SPACE_BUSY,
+    "EVIDENCE_OUTCOME_UNKNOWN", "MUTATION_BUSY", "COLLECTION_STORE_BUSY", "MUTATION_WARMING",
+    "UPLOAD_ORIGIN_BUSY", media_capacity.UPLOAD_SPACE_BUSY,
 })
 _now = time.time
 
@@ -480,6 +495,9 @@ def sweep(vault_root: Path) -> None:
 
 
 def _sweep_entries(vault_root: Path) -> Generator[tuple[Path, Path], None, None]:
+    from . import upload_handoff
+    from .state_paths import vault_state_dir
+
     for store in _existing_stores(vault_root):
         for directory in (store, store / _RECEIPTS_DIRNAME):
             try:
@@ -488,6 +506,16 @@ def _sweep_entries(vault_root: Path) -> Generator[tuple[Path, Path], None, None]
                         yield store, Path(entry.path)
             except FileNotFoundError:
                 continue
+    # Status expiry shares this bounded serving-runtime pass. Issuing a ticket reads none of these records.
+    status = vault_state_dir(vault_root) / upload_handoff.STATUS_STORE_DIRNAME
+    if status.exists():
+        try:
+            status = private_state.store(vault_root, upload_handoff.STATUS_STORE_DIRNAME)
+            with os.scandir(status) as entries:
+                for entry in entries:
+                    yield status, Path(entry.path)
+        except FileNotFoundError:
+            pass
 
 
 def _absent(*paths: Path | str, dir_fd: int | None = None) -> bool:
@@ -548,8 +576,12 @@ def _reap_orphan_lock(store: Path, path: Path) -> None:
 
 
 def _sweep_entry(vault_root: Path, store: Path, path: Path, now: float) -> None:
+    from . import upload_handoff
     from .cli_ops import OpError
 
+    if store.name == upload_handoff.STATUS_STORE_DIRNAME:
+        upload_handoff.sweep_status_entry(path, now)
+        return
     if path.suffix == _SESSION_LOCK_SUFFIX:
         _reap_orphan_lock(store, path)
         return
@@ -637,16 +669,21 @@ class Session:
 
     def view(self) -> dict[str, Any]:
         """What `GET` answers: the state, and the receipt once committed."""
-        out: dict[str, Any] = {
+        out: dict[str, Any] = {}
+        receipt = self.record.get("receipt")
+        if isinstance(receipt, dict) and isinstance(receipt.get("outcome"), str):
+            # A receipt that leads with the plain sentence keeps that lead in the read.
+            out["outcome"] = receipt["outcome"]
+        out.update({
             "state": self.record["state"],
             "offset": self.offset(),
             "length": self.length,
-        }
+        })
         if self.record.get("code"):
             out["code"] = self.record["code"]
             out["reason"] = self.record.get("reason")
-        if self.record.get("receipt") is not None:
-            out["receipt"] = self.record["receipt"]
+        if receipt is not None:
+            out["receipt"] = receipt
         return out
 
 
@@ -671,8 +708,9 @@ def create(
     target: dict[str, Any],
     max_bytes: int,
     source_handoff: dict[str, Any] | None = None,
+    recover_open: bool = False,
 ) -> tuple[Session, str]:
-    """Open a session for `length` bytes; return it with the secret only the client keeps.
+    """Open a session for `length` bytes and return it with its secret.
 
     `target` is what the commit needs (destination, filename, flags); the route
     has validated it.
@@ -691,7 +729,7 @@ def create(
             if source_handoff is not None:
                 store = _store(vault_root, delegated=True)
                 private_state.sync_directory(store.parent)
-            return _create_locked(vault_root, store, binding, length, sha256, target, source_handoff)
+            return _create_locked(vault_root, store, binding, length, sha256, target, source_handoff, recover_open)
     except Timeout as exc:
         raise SessionError("UPLOAD_SESSION_BUSY", "another upload session is being opened", 409) from exc
 
@@ -718,9 +756,13 @@ def _open_sessions(vault_root: Path, now: float, *, binding: str | None = None) 
     return live, unsent
 
 
+def _bound_session_id(ticket_sha256: str) -> str:
+    return SOURCE_ID_PREFIX + ticket_sha256[:32]
+
+
 def _create_locked(
     vault_root: Path, store: Path, binding: str, length: int, sha256: str, target: dict[str, Any],
-    source_handoff: dict[str, Any] | None,
+    source_handoff: dict[str, Any] | None, recover_open: bool,
 ) -> tuple[Session, str]:
     now = _now()
     live, reserved = _open_sessions(vault_root, now, binding=binding)
@@ -738,9 +780,10 @@ def _create_locked(
             room.require(length + (reserved if same_volume else 0), upload_size=length)
     if reserved + length > shutil.disk_usage(store).free:
         raise SessionError("UPLOAD_SESSION_NO_SPACE", "not enough free disk space for this upload", 507)
-    secret = secrets.token_urlsafe(32)
     prefix = SOURCE_ID_PREFIX if source_handoff is not None else ""
-    session_id = prefix + secrets.token_hex(16)
+    ticket_sha256 = source_handoff["ticket_sha256"] if recover_open and source_handoff is not None else None
+    session_id = _bound_session_id(ticket_sha256) if ticket_sha256 is not None else prefix + secrets.token_hex(16)
+    secret = secrets.token_urlsafe(32)
     record = {
         "id": session_id,
         "binding": binding,
@@ -754,18 +797,38 @@ def _create_locked(
         "expires": now + TTL_SECONDS,
         **({"source_handoff": source_handoff, "durable_offset": 0} if source_handoff is not None else {}),
     }
+    if ticket_sha256 is not None:
+        # A spent ticket can locate the record but must go through the checked open route to read its secret.
+        record["open_secret"] = secret
     part = store / f"{session_id}.part"
     # A startup sweep uses the same lock when it finds a part before its record.
     with _session_lock(store, session_id, timeout=_LOCK_WAIT_SECONDS):
         descriptor = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0), 0o600)
         os.close(descriptor)
         try:
+            # A session can wait for its first part past the original ticket's expiry.
+            keep_status(vault_root, record)
             _write_record(store, record)
         except BaseException:
             _remove(part)
             raise
         running = _running(session_id)
         running.size, running.digest = 0, hashlib.sha256()
+    return Session(store, record, vault_root), secret
+
+
+def find_bound_session(
+    vault_root: Path, *, ticket_sha256: str, length: int, sha256: str,
+) -> tuple[Session, str] | None:
+    """Read an existing matching opening record. The caller must recheck the issuing login before returning it."""
+    store = _store(vault_root, delegated=True)
+    record = _read_record(store, _bound_session_id(ticket_sha256))
+    if (record is None or _expired(record, _now()) or record["source_handoff"].get("ticket_sha256") != ticket_sha256
+            or record.get("length") != length or record.get("sha256") != sha256):
+        return None
+    secret = record.get("open_secret")
+    if not isinstance(secret, str) or not valid_session_secret(secret):
+        return None
     return Session(store, record, vault_root), secret
 
 
@@ -1051,15 +1114,31 @@ def _ticket_key(record: dict) -> str | None:
     return key if isinstance(key, str) else None
 
 
+def _ticket_status_name(record: dict) -> str | None:
+    """The status record's name, derived from the digest of the ticket that opened the session."""
+    from . import upload_handoff
+
+    return upload_handoff.status_name_of(_ticket_key(record))
+
+
+def keep_status(vault_root: Path, record: dict) -> None:
+    """Keep a bound ticket's status through an open session and the hold its commit makes."""
+    from . import held_uploads, upload_handoff
+
+    if record.get("state") in _LIVE and upload_handoff.bound_to_save(record["target"]):
+        if (name := _ticket_status_name(record)) is not None:
+            upload_handoff.extend_status(vault_root, name, float(record["expires"]) + held_uploads.HOLD_TTL_SECONDS)
+
+
 def _end_ticket_arrival(record: dict, vault_root: Path | None, **outcome: str) -> None:
     """Settle the status of the ticket that opened a session which ends with nothing kept."""
-    key = _ticket_key(record)
-    if vault_root is None or key is None:
+    name = _ticket_status_name(record)
+    if vault_root is None or name is None:
         return
     # The ticket's status store belongs to the handoff module, which builds on this one.
     from . import upload_handoff
 
-    upload_handoff.end_arrival(vault_root, key, **outcome)
+    upload_handoff.end_arrival(vault_root, name, **outcome)
 
 
 def _release_credit(vault_root: Path | None, session_id: str) -> None:
@@ -1197,10 +1276,10 @@ def _commit_locked(store: Path, session_id: str, committer: Committer, running: 
         record_caller_refusal(refusal, tool="upload_session", code=code)
         running.parked = code
     _write_record(store, {**record, "state": RETRYABLE, "code": code, "reason": reason})
-    if vault_root is not None and (key := _ticket_key(record)) is not None:
+    if vault_root is not None and (name := _ticket_status_name(record)) is not None:
         from . import upload_handoff
 
-        upload_handoff.wait_for_save(vault_root, key, code=code, reason=reason)
+        upload_handoff.wait_for_save(vault_root, name, code=code, reason=reason)
 
 
 def _can_start(store: Path, record: dict) -> bool:

@@ -59,6 +59,8 @@ class _PendingSettlement:
     incomplete: Mapping[str, Any] | None = None
     #: The identity of the caller's fresh call of the merged save, which an applied row answers.
     origin: ReplayOrigin | None = None
+    # Retain only the refusal code. A validator can echo a discarded override in its message.
+    override_refusal: str | None = None
 
 
 # A redeem that finished its work but could not update the receipt leaves a retry of that update,
@@ -200,8 +202,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         raise
     except Exception as error:  # noqa: BLE001 - re-raised; nothing was dispatched
         # The row is kept as it was, with this refusal.
-        _finish(vault_root, intake_id, claim, _returned(error), restore=taken.state, committed=False)
-        raise _kept(error, intake_id, taken) from None
+        _finish(vault_root, intake_id, claim, _returned(error, overrides), restore=taken.state, committed=False)
+        raise _kept(error, intake_id, taken, overrides) from None
     same_row = held is None or held.same_row
     running = Running(Path(vault_root).resolve(), intake_id, claim, get_ident(), claim)
     if not same_row:
@@ -242,8 +244,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 if changed is not None:
                     _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
                     raise changed from None
-            _finish(vault_root, intake_id, claim, _returned(error), restore=taken.state, committed=False)
-            raise _kept(error, intake_id, taken) from None
+            _finish(vault_root, intake_id, claim, _returned(error, overrides), restore=taken.state, committed=False)
+            raise _kept(error, intake_id, taken, overrides) from None
         if write_intake_kept.commit_answer(error) is True:
             # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
             reply = {**write_intake.saved_without_reply(), "redeemed": {"ref": ref, "state": write_intake.APPLIED},
@@ -252,7 +254,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                     origin=_resend_origin(command, injected, resend_leaf))
             return reply
         # An unknown outcome, or a fault past the dispatch: only the owner settles it (decision 12).
-        _finish(vault_root, intake_id, claim, _unknown(error))
+        _finish(vault_root, intake_id, claim, _unknown(error, overrides))
         raise
     finally:
         write_intake._REDEEM.reset(token)  # noqa: SLF001
@@ -571,16 +573,31 @@ def _uncommitted(error: Exception) -> bool:
     return write_intake_kept.commit_answer(error) is False
 
 
-def _returned(error: Exception) -> _Ending:
-    """A refusal returns the row to `kept` with that refusal: nothing was written."""
+def _override_refusal(code: str) -> _Ending:
+    from . import write_intake_kept
+
+    return write_intake_kept.KEPT, code, {
+        "code": code,
+        "message": "The save was refused. Correct the input and send your overrides again.",
+        write_intake_kept.OVERRIDES_NOT_KEPT: True,
+    }, None
+
+
+def _returned(error: Exception, overrides: Any = None) -> _Ending:
+    """A refusal returns the row to `kept` with that refusal: nothing was written.
+
+    The refusal keeps no `overrides` of the redeem, only the mark that it sent some (`OVERRIDES_NOT_KEPT`).
+    """
     from . import cli_ops, write_intake_kept
 
     refusal = cli_ops.public_refusal(error) or {"code": "OP_ERROR"}
-    stored = {
+    stored: dict[str, Any] = {
         name: refusal[name]
         for name in ("code", "message", "remediation")
         if refusal.get(name) is not None
     }
+    if overrides:
+        return _override_refusal(str(refusal.get("code") or "OP_ERROR"))
     return write_intake_kept.KEPT, str(refusal.get("code") or "OP_ERROR"), stored, None
 
 
@@ -593,12 +610,13 @@ def _wrote_nothing() -> _Ending:
     return write_intake_kept.KEPT, write_intake_settle.NOT_LANDED_CODE, reason, None
 
 
-def _unknown(error: Exception) -> _Ending:
+def _unknown(error: Exception, overrides: Any = None) -> _Ending:
     """An outcome nobody can tell: the row fails as outcome unknown and keeps its input."""
     from . import cli_ops, write_intake, write_intake_access
 
     refusal = cli_ops.public_refusal(error) or {}
-    stored = {name: refusal[name] for name in ("code", "message") if refusal.get(name) is not None}
+    fields = ("code",) if overrides else ("code", "message")
+    stored = {name: refusal[name] for name in fields if refusal.get(name) is not None}
     return (
         write_intake.FAILED,
         write_intake_access.UNKNOWN_EFFECT,
@@ -619,7 +637,7 @@ def _finish(
     origin: ReplayOrigin | None = None,
 ) -> None:
     """Retry a failed final transition with the same claim and no prior reply content."""
-    from . import write_intake
+    from . import write_intake, write_intake_kept
 
     try:
         if ending is None:
@@ -631,9 +649,13 @@ def _finish(
             identity = (Path(vault_root).resolve(), intake_id, claim)
             applied = ending is not None and ending[0] == write_intake.APPLIED
             incomplete = ending[2] if ending is not None and ending[1] == write_intake.INCOMPLETE_SAVE else None
+            refused = None
+            if (ending is not None and ending[0] == write_intake_kept.KEPT and ending[2]
+                    and ending[2].get(write_intake_kept.OVERRIDES_NOT_KEPT)):
+                refused = ending[1]
             with _PENDING_SETTLEMENTS_LOCK:
                 _PENDING_SETTLEMENTS[identity] = _PendingSettlement(
-                    claim, request_claim or claim, restore, applied, committed, incomplete, origin,
+                    claim, request_claim or claim, restore, applied, committed, incomplete, origin, refused,
                 )
         raise _settlement_pending(committed) from error
 
@@ -663,16 +685,19 @@ def _retry_settlement(vault_root: Path, intake_id: str, pending: _PendingSettlem
         del _PENDING_SETTLEMENTS[identity]
     ref = write_intake.ref_for(intake_id)
     if pending.restore is not None:
-        _finish(vault_root, intake_id, pending.claim, restore=pending.restore,
+        refusal = _override_refusal(pending.override_refusal) if pending.override_refusal else None
+        _finish(vault_root, intake_id, pending.claim, refusal, restore=pending.restore,
                 committed=pending.committed, request_claim=pending.request_claim)
         summary = "The original save is still kept."
+        if refusal:
+            summary += " Send your overrides again."
         if pending.committed is None:
             # A different target's edit ran under its own key, so sending the same redeem again reads its outcome.
             summary += " The other change may have been saved; send the same redeem again to read what happened to it."
         return {
             "user_summary": summary,
             **({"mutated": False} if pending.committed is False else {"committed": None}),
-            "redeemed": {"ref": ref, "state": pending.restore},
+            "redeemed": {"ref": ref, "state": refusal[0] if refusal else pending.restore},
         }
     if pending.incomplete is not None:
         ending = (write_intake.FAILED, write_intake.INCOMPLETE_SAVE, pending.incomplete, None)
@@ -744,13 +769,14 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
         )
 
 
-def _kept(error: Exception, intake_id: str, row: _Taken) -> Exception:
-    """The refusal, marked as kept on the same row, with the redeem that sends it again."""
+def _kept(error: Exception, intake_id: str, row: _Taken, overrides: Any) -> Exception:
+    """The refusal, marked as kept on the same row, with the redeem that sends it again, its overrides included."""
     from . import write_intake, write_intake_kept
 
     if not write_intake.refuses_login(error):
         write_intake_kept.mark(
-            error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1), fill=row.fill
+            error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1), fill=row.fill,
+            overrides=overrides,
         )
     return error
 

@@ -517,11 +517,6 @@ def _item(row: tuple, file: PersonFile, store: StoreFacts | None, shared_twin: s
         blocked = LARGE_BLOCK
     else:
         blocked = None
-    # Keep-mine commits only against the revision that the edit was held on, or against no page.
-    if held_revision is None:
-        unchanged = store is None
-    else:
-        unchanged = store is not None and store.revision == held_revision
     return HeldItem(
         rel,
         kind,
@@ -532,8 +527,31 @@ def _item(row: tuple, file: PersonFile, store: StoreFacts | None, shared_twin: s
         store,
         version,
         blocked,
-        blocked is None and unchanged and (not relations_file or bool(file.exists)),
+        blocked is None and _unchanged(held_revision, store) and (not relations_file or bool(file.exists)),
     )
+
+
+def _unchanged(held_revision: int | None, store: StoreFacts | None) -> bool:
+    """Whether the store is as it was when the edit was held: keep-mine commits only against that revision,
+    or against no page."""
+    if held_revision is None:
+        return store is None
+    return store is not None and store.revision == held_revision
+
+
+def offered(view: read.StoreSnapshot, rel: str, kind: str, held_revision: int | None) -> tuple[str, ...]:
+    """The choices that the hold at ``rel`` offers as the store shows it, for a save reply that reads no file.
+
+    A held binary offers none (``BINARY_BLOCK``). A block that only the file shows, a shared case twin or a file
+    above the body limit, is left to the resolve call and the list, which read the file and say why.
+    """
+    relations_file = ownership.relation_source(rel) is not None
+    if ownership.classify(rel) is not ownership.Ownership.PAGE and not relations_file:
+        return ()
+    # A held delete is a file the person removed, and keep-mine needs a relationship file to be there.
+    mine = _unchanged(held_revision, _store_facts(view, rel)) and not (
+        relations_file and kind == projector.HELD_DELETE)
+    return CHOICES if mine else (KEEP_STORE,)
 
 
 def _observe(root: Path, rels: Sequence[str], *, keep_body: bool) -> dict[str, _Disk]:

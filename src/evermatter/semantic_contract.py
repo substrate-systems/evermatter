@@ -44,6 +44,7 @@ from . import (
     obsidian_links,
     page_fields,
     relation_endpoints,
+    relation_options,
     relation_registry,
     request_budget,
     semantic_authoring,
@@ -94,7 +95,6 @@ _CONNECTIVITY_ORIGINS = frozenset(
     }
 )
 _MAX_WIKILINK_FACTS_PER_PAGE = 32
-_AUTHORED_SCHEMA_ORIGINS = frozenset({"markdown_relation", "semantic_relation"})
 _CREATE_LIKE = frozenset({"create", "replacement", "adoption_compile", "tier2_create"})
 # Bulk operations the generic-relation barrier skips: a batch import authors edges in numbers
 # that no caller can answer one by one, and its reviewer already decides each page as a whole.
@@ -756,6 +756,8 @@ class ContractFinding:
     resolved_rule: tuple[str, str, str]
     contracts: tuple[str, ...] = ()
     provenance: tuple[tuple[str, str, str, str], ...] = ()
+    #: The relation keys that settle the finding, best first, for an agent reply to list; most findings have none.
+    options: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -795,6 +797,8 @@ class ContractFinding:
                 }
                 for contract, path, raw_element, scope in self.provenance
             ],
+            # Only a finding that has options carries the key, so every other finding keeps its shape.
+            **({"options": list(self.options)} if self.options else {}),
         }
 
 
@@ -8190,7 +8194,7 @@ def _observed_namespaces(
     required_relations: set[str] = set()
     allowed_relations: set[str] = set()
     for fact in writer_authored_facts(page, corpus):
-        if fact.origin not in _AUTHORED_SCHEMA_ORIGINS:
+        if fact.origin not in relation_registry.AUTHORED_ORIGINS:
             continue
         if fact.canonical_relation is not None:
             required_relations.add(fact.canonical_relation)
@@ -8353,14 +8357,22 @@ def spells_unlinked_reason() -> bool:
     return tool is not None and "unlinked_reason" in tool.model.model_fields
 
 
+#: The relations that a disposition remediation names in its own text. Findings share a bounded response budget, so
+#: the text names the best three; `options`, which the agent reply lists as its candidates, carries every named one.
+_REMEDIATION_RELATIONS = 3
+
+
 def _disposition_finding(
     page: SemanticPageState,
     disposition: RelationDisposition,
+    corpus: SemanticCorpusContext,
     *,
     existing: bool = True,
 ) -> ContractFinding | None:
     if disposition.satisfied or not page.eligible_compiled:
         return None
+    # The relations that settle the finding when they name a page that exists, so one corrected retry lands.
+    named = relation_options.named_relations(corpus.registry_for(page.path))
     decision_arguments = (
         "unlinked_reason explaining your bounded review decision"
         if spells_unlinked_reason()
@@ -8386,14 +8398,15 @@ def _disposition_finding(
             ("Add a qualifying typed relation. " + relation_review_stable_id_remediation())
             if existing and page.identity_kind == "path"
             else (
-                "Link a related page with a typed relation or a prose link in the body, or "
-                "re-issue the same "
+                "Link a related page by a prose link or a specific relation that the evidence states"
+                f"{relation_options.such_as(named[:_REMEDIATION_RELATIONS])}, or re-issue the same "
                 f"{'edit' if existing else 'creation'} with "
                 f"{decision_arguments}."
             )
         ),
         governed_element_identity=("relations", "disposition"),
         resolved_rule=RELATION_DISPOSITION_RULE,
+        options=named,
     )
 
 
@@ -8692,6 +8705,7 @@ def _raw_findings(
         disposition_finding = _disposition_finding(
             page,
             disposition,
+            corpus,
             existing=before is not None or mode == "posthoc",
         )
         if disposition_finding is not None:

@@ -702,17 +702,25 @@ def test_a_write_that_fails_inside_a_batch_leaves_that_batch_outcome_unknown_in_
     assert {entry["path"] for entry in entries} <= set(preview["would_update"])
 
 
-def test_a_job_whose_write_may_still_commit_reads_interrupted_and_never_failed(server, vault, monkeypatch) -> None:
-    """A write that was accepted and not acknowledged in time may still commit, so the job did not fail."""
+@pytest.mark.parametrize(
+    ("status", "committed", "code"),
+    [
+        ("uncertain", None, "MUTATION_ACKNOWLEDGEMENT_PENDING"),
+        ("committed", True, "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN"),
+    ],
+)
+def test_a_job_without_a_write_acknowledgement_is_interrupted(server, vault, monkeypatch, status, committed, code):
+    write = vault_module.batch_atomic_write
 
-    def still_executing(*_args, **_kwargs):
+    def lose_acknowledgement(*args, **kwargs):
+        if committed:
+            write(*args, **kwargs)
         raise OpError(
-            "MUTATION_ACKNOWLEDGEMENT_PENDING",
-            "the accepted operation is still executing and may still commit",
-            details={"status": "uncertain", "committed": None},
+            code, "the writer could not acknowledge the result",
+            details={"status": status, "committed": committed},
         )
 
-    monkeypatch.setattr(vault_module, "batch_atomic_write", still_executing)
+    monkeypatch.setattr(vault_module, "batch_atomic_write", lose_acknowledgement)
 
     async def scenario(client):
         preview = await _preview(client)
@@ -721,7 +729,8 @@ def test_a_job_whose_write_may_still_commit_reads_interrupted_and_never_failed(s
 
     final = _session(server, scenario)
 
-    assert (final["state"], final["error_code"]) == ("interrupted", "MUTATION_ACKNOWLEDGEMENT_PENDING")
+    assert (final["state"], final["error_code"]) == ("interrupted", code)
+    assert final["receipt"]["outcome_unknown"] > 0
 
 
 def _plain_pages(vault: Path, count: int) -> list[tuple[str, Path, str]]:

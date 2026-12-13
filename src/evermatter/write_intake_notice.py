@@ -145,19 +145,22 @@ def _named_line(save: Named) -> str:
     reason = " ".join((save.remediation or "").split())
     if not reason or len(reason) > _REMEDIATION_CHARS:
         reason = "Evermatter refused it; the diagnostics line below has its words."
+    # A registration's every conversation reads this line, so its first sentence tells the person a fact
+    # about an earlier save, which may not be this conversation's.
+    failed = f"Earlier, {what} was not saved."
     if save.later:
         # A later save of the same target already answered this failure, so correcting and sending it
         # again writes twice: the line carries the unsettled block's own next step instead.
         from . import write_intake
 
-        return (f"Not saved: {what}. {reason} A later save wrote the same target. "
+        return (f"{failed} {reason} A later save wrote the same target. "
                 f"{write_intake._later_save_next_step(1)} {DISMISSAL_OFFER}")  # noqa: SLF001
     if save.held:
         # Sending the same value again is refused again: the held candidate is the way to correct and keep it.
         fix = _HELD.format(held=_clip(save.held))
     else:
         fix = "Correct it and send it again."
-    return f"Not saved: {what}. {reason} {fix} {DISMISSAL_OFFER}"
+    return f"{failed} {reason} {fix} {DISMISSAL_OFFER}"
 
 
 #: What a line says of a refused Records save whose candidate the collection kept: the value to correct is named by

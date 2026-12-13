@@ -30,7 +30,7 @@ import math
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from . import capabilities, mutation_lock
+from . import capabilities, mutation_lock, relation_options
 
 _log = logging.getLogger(__name__)
 
@@ -81,6 +81,18 @@ _RELATION_DECISION_MESSAGES = {
     ),
 }
 _UNLINKED_REASON = "<why this page stands alone>"
+
+
+def _relation_routes(relations: Collection[str]) -> str:
+    """What settles a relation decision besides its retry, naming the relations the finding lists.
+
+    The retry carries only the reviewed-none decision, so without this sentence an agent whose page has a
+    relation would never learn which ones qualify, nor that a prose link counts too.
+    """
+    return (
+        "Link a related page with a prose link or a specific relation that the evidence states"
+        f"{relation_options.such_as(relations)}, or send the retry with the reason."
+    )
 
 
 def _sentence(text: object) -> str:
@@ -329,6 +341,7 @@ def reply(
     """
     called = _plain(called)
     code = str(refusal.get("code") or "OP_ERROR")
+    relations: tuple[str, ...] = ()
     message = _located(_sentence(refusal.get("message")), refusal)
     patch, call = _mapping(refusal.get("retry_with")), _mapping(refusal.get("retry_call"))
     fix = _sentence(refusal.get("remediation"))
@@ -340,6 +353,10 @@ def reply(
         if code in _RELATION_DECISION_MESSAGES:
             message = _RELATION_DECISION_MESSAGES[code]
             patch = _relation_decision(parameters, called)
+            relations = tuple(getattr(finding, "options", ()))
+            if patch is not None:
+                # A retry drops the remediation below, so the message keeps the other ways to settle the finding.
+                message = f"{message} {_relation_routes(relations)}"
     fate = _sentence(refusal.get("fate")) or _fate(refusal, write=write)
     kept_diagnostics = _mapping(refusal.get("kept_diagnostics")) or {}
     partly_saved = "files_saved" in kept_diagnostics
@@ -433,7 +450,7 @@ def reply(
         body["diagnostics"] = diagnostics
     if retry is not None:
         body["retry"] = retry
-    if candidates := _candidates(refusal):
+    if candidates := _candidates(refusal) or list(relations):
         body["candidates"] = candidates[:MAX_CANDIDATES]
     result: dict[str, Any] = {"error": body}
     if full:

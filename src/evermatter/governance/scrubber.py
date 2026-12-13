@@ -459,7 +459,9 @@ _CREDENTIAL_PATTERN = re.compile(
 #: this residual heuristic does not narrow real credential coverage.
 _ENTROPY_MIN_LEN = 32
 _ENTROPY_MIN_BITS = 3.6
-_TOKEN_PATTERN = re.compile(rf"\b[A-Za-z0-9+]{{{_ENTROPY_MIN_LEN},}}={{0,2}}\b")
+#: The characters of a token run; `upload_handoff._shell_path` splits a path's runs by this same class.
+TOKEN_CHARACTER = "[A-Za-z0-9+]"
+_TOKEN_PATTERN = re.compile(rf"\b{TOKEN_CHARACTER}{{{_ENTROPY_MIN_LEN},}}={{0,2}}\b")
 _MIXED_CASE = re.compile(r"(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])")
 
 

@@ -103,7 +103,7 @@ class RequestDecisions:
     Answers are returned, never kept: this object ends with the command that opened it.
     """
 
-    __slots__ = ("_known", "_lock", "paths", "refusals", "shapes")
+    __slots__ = ("_known", "_lock", "_refusals", "_withheld", "paths", "shapes")
 
     def __init__(self, paths: Iterable[str] = ()) -> None:
         self._lock = threading.Lock()
@@ -111,7 +111,8 @@ class RequestDecisions:
         #: (shape, answers by path): a shape is the decision function and everything its answer reads.
         self.shapes: list[tuple[object, dict[str, object]]] = []
         #: The refusal of each store request that failed whole, by the store it was made to.
-        self.refusals: dict[object, BaseException] = {}
+        self._refusals: dict[object, BaseException] = {}
+        self._withheld: set[str] = set()
         self._known: dict[object, object] = {}
 
     def announce(self, paths: Iterable[str]) -> None:
@@ -142,9 +143,23 @@ class RequestDecisions:
         with self._lock:
             return self._known.setdefault(key, value)
 
-    def refused(self) -> bool:
-        """Whether a store request of this command was refused whole."""
-        return bool(self.refusals)
+    def refuse(self, server: object, error: BaseException, paths: Iterable[str]) -> None:
+        """Only pages denied by this request can justify a notice. Announced paths can include ordinary files."""
+        with self._lock:
+            self._refusals.setdefault(server, error)
+            self._withheld.update(paths)
+
+    def refusal(self, server: object, path: str) -> BaseException | None:
+        """Apply an earlier refusal to another page that needs this store."""
+        with self._lock:
+            error = self._refusals.get(server)
+            if error is not None:
+                self._withheld.add(path)
+            return error
+
+    def withheld(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(self._withheld)
 
 
 _REQUEST: ContextVar[RequestDecisions | None] = ContextVar("published_admission_request", default=None)

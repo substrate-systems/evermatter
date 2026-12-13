@@ -84,6 +84,7 @@ def test_preserve_artifacts_has_openai_file_parameter_contract(
         "scope",
         "category",
         "files",
+        "upload",
         "adoption",
         "transcriptions",
         "response_detail",

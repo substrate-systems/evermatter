@@ -709,8 +709,8 @@ def test_the_save_notice_carries_the_later_save_step_for_a_marked_failure(
     read_notice = _notice_for(vault, sender)
 
     for notice in (reply_notice, read_notice):
-        (named,) = [line for line in notice.splitlines() if line.startswith("Not saved")]
-        assert named.startswith('Not saved: "Queued save 91".')
+        (named,) = [line for line in notice.splitlines() if line.startswith("Earlier, ")]
+        assert named.startswith('Earlier, "Queued save 91" was not saved.')
         assert "later save wrote the same target" in named
         assert "send only what is missing" in named
         assert "send it again" not in named

@@ -13,8 +13,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import jsonschema
+import yaml
 
 from . import package_skills, workflow_skills
+from .vault_skills import DESCRIPTION_MAX_CHARS
 
 _SCHEMA_BASE = "https://agent-plugins.org/schemas/1.0.0/"
 
@@ -197,6 +199,23 @@ def _validate_claude_manifest(manifest: dict) -> None:
         )
 
 
+def _validate_skill_descriptions(skills: Path) -> None:
+    """Refuse a skill whose parsed description claude.ai's upload would reject.
+
+    The Agent Skills format caps a description at `DESCRIPTION_MAX_CHARS`, and claude.ai refuses an
+    upload past it; the core skill's description carries the recall triggers.
+    """
+    for path in sorted(skills.glob("*/SKILL.md")):
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        _, front, _ = workflow_skills._frontmatter_parts(text, path)  # noqa: SLF001 - the one front-matter splitter
+        description = yaml.safe_load(front)["description"]
+        if len(description) > DESCRIPTION_MAX_CHARS:
+            raise ValueError(
+                f"Skill {path.parent.name} description has {len(description)} "
+                f"characters; claude.ai admits at most {DESCRIPTION_MAX_CHARS}"
+            )
+
+
 def _validate_claude_directory(package: Path, max_text_bytes: int | None = None) -> None:
     text_bytes = 0
     for path in sorted(package.rglob("*")):
@@ -332,6 +351,7 @@ def build_packages(
         _write_skills(
             target / "skills", release, shared_references=bool(identity_override.get("shared_references"))
         )
+        _validate_skill_descriptions(target / "skills")
         assets = target / "assets"
         assets.mkdir()
         shutil.copyfile(root / "plugins/cloud/assets/icon.png", assets / "icon.png")

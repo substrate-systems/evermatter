@@ -113,6 +113,36 @@ def planned(root, rel, text, **keywords):
     return vault_module.PlannedWrite(root / rel, text, **keywords)
 
 
+def test_settings_count_only_present_pages_without_opening_a_database_per_review_item(served, monkeypatch):
+    from evermatter import due_state, memory_settings
+
+    # A settings change returns this count while other saves wait for the writer.
+    missing = [f"Knowledge Base/Notes/Removed-{i}.md" for i in range(32)]
+    pages = {
+        path: {"open": [{"path": path, "item_id": f"item-{i}", "due_since": "2025-01-01",
+                         "ref": f"item-{i}", "fingerprint": f"version-{i}"}]}
+        for i, path in enumerate([ALPHA, BETA, *missing])
+    }
+    assert due_state.save(served, {
+        "version": due_state.SCHEMA_VERSION, "categories": {"prediction_window": pages},
+    })
+    opens = 0
+    database = connection.store_path(served).name
+    connect = sqlite3.connect
+
+    def counted(path, *args, **kwargs):
+        nonlocal opens
+        if database in str(path):
+            opens += 1
+        return connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", counted)
+    reply = memory_settings.op_memory_settings(served)
+
+    assert any("2 items" in sentence and "review" in sentence for sentence in reply["state"])
+    assert opens < len(missing)
+
+
 def test_source_metadata_between_request_checkouts_uses_canonical_store_without_a_projection(served, writer):  # noqa: F811
     from evermatter import memory_refs, source_custody, writer_lease
 

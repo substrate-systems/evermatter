@@ -324,7 +324,8 @@ def _enrol_store(
     manifest.write_text(sqlite_text(), encoding="utf-8")
     for name, value in {
         "EVERMATTER_STATE_ROOT": str(state_dir / "product"),
-        "EVERMATTER_WRITER_LEASE_URL": "http://localhost",
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1",
         "EVERMATTER_WRITER_LEASE_VAULT_ID": module.LEASE_VAULT_ID,
         "EVERMATTER_WRITER_LEASE_REPLICA_ID": module.LEASE_REPLICA_ID,
         "EVERMATTER_WRITER_LEASE_TOKEN": "lease",
@@ -362,7 +363,7 @@ def test_direct_mode_serves_a_collection_store_before_it_prepares_collections(
 
     assert [case["terminal_outcome"] for case in report["cases"]] == ["ok"] * 8
     assert "EVERMATTER_WRITER_LEASE_URL" in module.os.environ  # the caller's own value, put back
-    assert module.os.environ["EVERMATTER_WRITER_LEASE_URL"] == "http://localhost"
+    assert module.os.environ["EVERMATTER_WRITER_LEASE_URL"] == "http://127.0.0.1"
 
 
 def test_direct_mode_refuses_a_copied_store_with_the_products_adoption_instruction(

@@ -75,12 +75,12 @@ A governed write in store mode SHALL commit every file it changes, one audit row
 - **AND** reconcile settles a kill on either side of the transaction from the store, never from the Markdown projection
 
 ### Requirement: Derived rows follow their page's derivation intent
-In store mode, the store thread SHALL derive the rows of each path that a derivation intent names, from its stored bytes or its unowned file, with the code that file mode uses. Each transaction SHALL take whole revisions in order, up to 32 pages unless one revision holds more, delete their intents, re-derive the graph rows of pages whose links they re-resolve, and advance the store revision. The store thread SHALL derive due intents before other work, without the vault mutation boundary.
+In store mode, the store thread SHALL derive the rows of each path that an intent names, from its stored bytes or unowned file, with file mode's code. Each transaction SHALL take up to 32 pages in revision order, whole revisions where they fit and larger ones only as the next requirement allows, delete their intents, re-derive the graph rows of pages whose links they re-resolve, and advance the store revision. Due intents SHALL derive before other work, outside the vault mutation boundary.
 
 #### Scenario: An intent that failed before runs apart from a later write
 - **WHEN** an intent whose derivation failed before falls due beside the intents of a later write
 - **THEN** it derives in a transaction of its own
-- **AND** the later write's pages derive together in one transaction
+- **AND** the later write's pages derive without it, together in one transaction when they fit in one
 
 #### Scenario: A write can cite the page that the write before it created
 - **WHEN** a governed write creates a Source and the next governed write cites it by its reference
@@ -94,6 +94,41 @@ In store mode, the store thread SHALL derive the rows of each path that a deriva
 - **WHEN** the store's write-ahead log passes the size at which SQLite would copy it into the store
 - **THEN** the store thread copies it between its work
 - **AND** no governed write's commit runs that copy
+
+### Requirement: A drain splits only a revision larger than a slice
+A drain SHALL keep one or two fresh pending paths of a revision together. Failed intents and resumable dependency work SHALL run individually. It MAY split larger revisions only above one full slice's estimated capacity. Otherwise it SHALL start a fresh stretch if needed and take the revision whole. It SHALL keep an upload’s or governed transition’s own revision whole, all revisions through an offline commit’s own, and every revision without a deadline.
+
+#### Scenario: A two-path move is first after a restart or an expensive page
+- **WHEN** the next revision contains only the two fresh paths of one move and the estimate allows only one page
+- **THEN** the store thread derives both paths in one transaction on a fresh turn
+
+#### Scenario: A move also updates a log and links
+- **WHEN** a background drain meets a move whose revision includes other paths and exceeds a full slice's capacity
+- **THEN** it may derive the source and destination on separate turns
+- **AND** readers see the committed bytes and apply the pending-page rules to paths that still await derivation
+
+#### Scenario: A save that fits a slice but not the time left waits for the next turn
+- **WHEN** a turn has derived one save and the next save fits in one slice but not in the time left
+- **THEN** the turn stops before that save
+- **AND** the next turn derives that save in one transaction
+
+#### Scenario: A request queued behind a large revision is served before the revision is derived
+- **WHEN** the store thread derives one revision with more pages than one slice derives
+- **THEN** it derives that revision over several turns
+- **AND** a request queued meanwhile is served while pages of that revision are still due
+
+#### Scenario: A stop meets a partly derived revision
+- **WHEN** the service stops while the store thread has derived part of a revision
+- **THEN** the stop applies the same sizing rules to the remaining paths and finishes the transaction in progress
+- **AND** it starts no further batch past its deadline and leaves pending paths due for the next start
+
+### Requirement: A stretch of derivation fits its slice
+A timed drain SHALL size each batch from the last batch's selection and derivation time per page. A new writer SHALL estimate one page. The whole-revision rules take precedence. An ordinary turn starting with time left SHALL take at least one due page. After selection, a stop SHALL defer even its first batch if time expired. Individual retries SHALL wait if the failed batch exhausted the deadline.
+
+#### Scenario: A turn after a start derives one slice of a large backlog
+- **WHEN** the store thread starts with due intents that take many slices to derive, one of them failed before
+- **THEN** each turn sizes its transactions to the remaining time, except for work it must keep whole
+- **AND** later turns derive the rest, and the failed intent runs alone
 
 ### Requirement: Link and identity reads do not trust rows that lag their page
 While a page's derivation intent is pending or failed, every store-mode read of inbound-link or identity rows SHALL take that page's rows from its stored bytes by the rule that its derivation applies, in place of the rows that the store holds for it. No link check, link rewrite or reference resolution then trusts a row that the page no longer gives.
@@ -203,6 +238,12 @@ In store mode, Exomem SHALL write each committed file to the vault as a byte-exa
 - **AND** every projected file's bytes equal the store's bytes for that file, apart from one managed relations block
 - **AND** no temporary projection file remains
 
+#### Scenario: A watcher sees a projected block before its manifest commit
+- **WHEN** a queued write installs a page with a managed relations block and stops before recording its hash
+- **AND** the file matches the complete rendering of the still queued write
+- **THEN** the watcher, rollback preview and projector recognise that file without holding it
+- **AND** a self-consistent block alone never proves that Evermatter wrote the file
+
 #### Scenario: Exomem's own projection is not an outside edit
 - **WHEN** the watcher or reconcile sees a file whose hash equals the manifest hash
 - **THEN** Exomem treats the file as unchanged and imports nothing
@@ -229,7 +270,8 @@ In store mode, Exomem SHALL write each committed file to the vault as a byte-exa
 - **AND** a folder that holds something no queued intent moved stays
 
 ### Requirement: Outside edits return through a base-revision check
-In store mode, a file the store owns whose hash differs from the projection manifest, or a new text file of a kind the store owns, SHALL be treated as an outside edit. When the store revision of that file equals the manifest revision and no projection intent is queued for it, Exomem SHALL import the file as a governed write with outside-editor provenance. Otherwise Exomem SHALL keep the outside bytes as a held correction for review and SHALL NOT overwrite either version. An outside delete of a page SHALL become a held deletion, never a silent delete of canonical content. A binary file is canonical on disk and the store records only its hash and size, so an outside change, delete or rename of a binary SHALL import as an audited record change; Exomem SHALL hold a binary only when an Exomem delete of it is queued and the file differs.
+In store mode, Evermatter SHALL recognise the exact complete rendering of a queued page write even before the manifest records its hash.
+For other files, Evermatter SHALL treat a manifest mismatch or a new managed text file as an outside edit. When the store revision of that file equals the manifest revision and no projection intent is queued for it, Exomem SHALL import the file as a governed write with outside-editor provenance. Otherwise Exomem SHALL keep the outside bytes as a held correction for review and SHALL NOT overwrite either version. An outside delete of a page SHALL become a held deletion, never a silent delete of canonical content. A binary file is canonical on disk and the store records only its hash and size, so an outside change, delete or rename of a binary SHALL import as an audited record change; Exomem SHALL hold a binary only when an Exomem delete of it is queued and the file differs.
 
 #### Scenario: A clean outside edit imports
 - **WHEN** a person edits a projected page in Obsidian and no Exomem write to that page is pending

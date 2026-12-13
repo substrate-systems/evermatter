@@ -295,6 +295,18 @@ def test_span_measures_real_elapsed_time(token) -> None:
     assert recorded["ms"] >= 15.0, recorded
 
 
+def test_a_direct_bm25_search_includes_its_match_in_the_query(tmp_path, token) -> None:
+    from evermatter import lexstore
+
+    page = tmp_path / "Knowledge Base/Notes/Inventory.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("---\ntitle: Inventory\n---\nThe regulator files reports.\n", encoding="utf-8")
+    assert lexstore.search_bm25(tmp_path, "regulator", k=1)
+
+    spans = {row["name"]: row["ms"] for row in call_spans.pop_call_spans(token)}
+    assert spans["lexical.query.match"] <= spans["lexical.query"]
+
+
 def test_a_call_generating_names_is_truncated_not_unbounded(token) -> None:
     """Exceeding the name budget is a caller bug; it must not grow the row,
     and the spans it could not name are summed rather than dropped unseen."""
@@ -511,6 +523,12 @@ _DOCUMENTED_SPAN_NAMES = frozenset(
         "lexical.query",
         "lexical.resolver_entries",
         "lexical.catalogue_rows",
+        "lexical.query.admission",
+        "lexical.query.catalogue_rows",
+        "lexical.query.match",
+        "lexical.query.statistics",
+        "lexical.query.postings",
+        "lexical.query.scoring",
         "recall.projection.checkpoint",
         "recall.projection.snapshot",
         "recall.projection.scope_snapshot",

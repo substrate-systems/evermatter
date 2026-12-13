@@ -72,11 +72,16 @@ def test_activation_anchors_the_exact_reference_it_served(stored, monkeypatch): 
                 assert answer["unit"]["content"] == item["text"]
 
 
-def test_the_saved_context_hands_off_only_its_unit_references(stored, writer, monkeypatch):  # noqa: F811
+def inbox_without_store_thread(stored, monkeypatch):  # noqa: F811
     inbox = unit_anchors.AnchorInbox()
     monkeypatch.setitem(runtime._SERVERS, stored, SimpleNamespace(
-        _anchor_inbox=inbox, _anchor_wake=threading.Event(), _condition=threading.Condition(),
+        thread=threading.Thread(), _anchor_inbox=inbox, _anchor_wake=threading.Event(), _condition=threading.Condition(),
     ))
+    return inbox
+
+
+def test_the_saved_context_hands_off_only_its_unit_references(stored, writer, monkeypatch):  # noqa: F811
+    inbox = inbox_without_store_thread(stored, monkeypatch)
     parent = "exomem://memory/e3d623a8-3adb-4d12-a634-dd20aa171a01"
     saved_ref = f"{parent}#unit-{'1' * 64}"
     prose = f"{parent}#unit-{'2' * 64}"
@@ -249,10 +254,7 @@ def test_a_queued_reference_cannot_pin_a_later_page_version(stored, writer, monk
 
 
 def test_governed_markdown_hands_off_durable_references_outside_literal_examples(stored, writer, monkeypatch):  # noqa: F811
-    inbox = unit_anchors.AnchorInbox()
-    monkeypatch.setitem(runtime._SERVERS, stored, SimpleNamespace(
-        _anchor_inbox=inbox, _anchor_wake=threading.Event(), _condition=threading.Condition(),
-    ))
+    inbox = inbox_without_store_thread(stored, monkeypatch)
     parent = "exomem://memory/e3d623a8-3adb-4d12-a634-dd20aa171a01"
     reference = f"{parent}#unit-{'4' * 64}"
     example = f"{parent}#unit-{'5' * 64}"

@@ -14,6 +14,8 @@ reference to the note, keeps the bytes it had.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,19 @@ from .page_journal import PageJournal
 REWRITE_MODE = "rewrite-identity"
 ROLLBACK_MODE = "rollback-identity"
 RECORD_FILE = "identity-rewrite.jsonl"
+
+_CLOUD_OPERATOR_WRITE: ContextVar[bool] = ContextVar("cloud_operator_identity_rewrite", default=False)
+CLOUD_OPERATOR_SURFACE = "cloud-identity-operator"
+
+
+@contextmanager
+def cloud_operator_write() -> Iterator[None]:
+    """Admit the leaf of the cell-local operator job for this invocation."""
+    scope = _CLOUD_OPERATOR_WRITE.set(True)
+    try:
+        yield
+    finally:
+        _CLOUD_OPERATOR_WRITE.reset(scope)
 
 #: What the job does to one page: rename its key, or drop the old key beside an equal new one.
 RENAME, DROP = "rename", "drop"
@@ -137,8 +152,8 @@ class _Plan:
     #: their text alone.
     naming: list[str] = field(default_factory=list)
     skipped: list[dict[str, str]] = field(default_factory=list)
-    #: Files outside the managed root that the search for notes naming the key could not read.
-    body_scan_unreadable: list[str] = field(default_factory=list)
+    #: Files or directories the key-reference scan could not read.
+    body_scan_unreadable: set[str] = field(default_factory=set)
     #: Recorded pages that still have the text they had before the rewrite reached them.
     not_rewritten: list[str] = field(default_factory=list)
     #: A rollback's pages that hold only `evermatter_id` while no record line names their note.
@@ -219,7 +234,7 @@ def _renamed(raw: str, source: str, destination: str) -> str | None:
     return raw[:at] + destination + raw[at + len(source) :]
 
 
-def _outside_notes_naming(root: Path, key: str, unreadable: list[str]) -> Iterator[str]:
+def _outside_notes_naming(root: Path, key: str, unreadable: set[str]) -> Iterator[str]:
     """The notes outside the managed root whose body names `key`, such as a Dataview dashboard.
 
     The job leaves them alone, but a query in one stops matching once the key is renamed. This is
@@ -227,18 +242,31 @@ def _outside_notes_naming(root: Path, key: str, unreadable: list[str]) -> Iterat
     file that cannot be read is counted in `unreadable`, not listed as a skipped page: the job
     never writes outside the managed root.
     """
+    from .vault_store import mode, ownership
 
-    def in_managed_root(child: Path) -> bool:
-        return memory_refs.managed_split(vault_module.relative_posix(child, root)) is not None
+    skip = None
+    if mode.store_mode_for_reads(root):
+        owns_page = ownership.page_classifier()
+
+        # The store supplied the governed bytes. Its projections can be absent or stale.
+        def skip_projection(path: Path) -> bool:
+            return owns_page(vault_module.relative_posix(path, root))
+
+        skip = skip_projection
+
+    def report_unreadable(path: Path) -> None:
+        unreadable.add(vault_module.relative_posix(path, root))
 
     for path in foreground_priority.yielding_in_bulk(
-        vault_module.walk_vault_md(root, skip=in_managed_root)
+        vault_module.walk_vault_md(root, skip=skip, on_unreadable=report_unreadable)
     ):
         rel = vault_module.relative_posix(path, root)
+        if memory_refs.managed_split(rel) is not None:
+            continue
         try:
             raw, _guard = vault_module.read_guarded_text(root, path)
         except (OSError, UnicodeDecodeError, vault_module.PathGuardError):
-            unreadable.append(rel)
+            report_unreadable(path)
             continue
         # A literal search for the closed key name this job changes, not a reading of meaning.
         if key in vault_module.parse_frontmatter(raw)[1]:
@@ -281,7 +309,7 @@ def _plan(root: Path, direction: _Direction, held: dict[str, _Held]) -> _Plan:
     plan = _Plan()
     seen: set[str] = set()
     holders: dict[str, list[str]] = {}
-    for page in memory_refs.governed_pages(root, plan.skipped):
+    for page in memory_refs.governed_pages(root, plan.skipped, on_unreadable=plan.body_scan_unreadable.add):
         rel, frontmatter = page.rel, page.frontmatter
         # A literal search for the closed key name this job changes, not a reading of meaning.
         if direction.source in page.body:
@@ -391,14 +419,10 @@ def _on_cloud() -> bool:
     return cloud_cell.cloud_mode_enabled() or cloud_cell.hosted_mode_enabled()
 
 
-def _require_operator_start() -> None:
+def require_operator_start() -> None:
     # Design D3 and task 3.4: on Cloud the operator runs the rewrite, one cell at a time after a
-    # notice to its users, so the vault's own tools never start it there. A wrong refusal costs the
-    # operator, who has no way to start inside a cell until task 3.4 adds one, because the cell's
-    # own settings select this refusal too. A missing refusal costs a Cloud user a vault that
-    # renames before the notice, and a computer on an older release then sees each renamed note
-    # as having no identity.
-    if _on_cloud():
+    # notice to its users. Only the serving process's break-glass control wraps the job leaf.
+    if _on_cloud() and not _CLOUD_OPERATOR_WRITE.get():
         raise OpError(
             "IDENTITY_REWRITE_OPERATOR_ONLY",
             "rewrite-identity does not start from a Cloud vault's own tools",
@@ -416,7 +440,7 @@ def run(vault_root: Path, mode: str, *, dry_run: bool = True, plan_id: str | Non
     """
     direction = _ROLLBACK if mode == ROLLBACK_MODE else _REWRITE
     if direction is _REWRITE and not dry_run:
-        _require_operator_start()
+        require_operator_start()
     root = Path(vault_root).resolve()
     maintenance_jobs.checkpoint("planning")
     record = _Record(root)
@@ -430,7 +454,7 @@ def run(vault_root: Path, mode: str, *, dry_run: bool = True, plan_id: str | Non
         "body_names_key": plan.naming,
         "body_scan_unreadable": len(plan.body_scan_unreadable),
         # The paths, so the owner can find the files the query scan could not read.
-        "body_scan_unreadable_paths": plan.body_scan_unreadable,
+        "body_scan_unreadable_paths": sorted(plan.body_scan_unreadable),
         "skipped": plan.skipped,
     }
     if direction.recorded:

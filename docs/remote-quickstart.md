@@ -369,4 +369,4 @@ already frozen into that thread.
 | ChatGPT discovers tools but invocation says `Resource not found` | Its registered tool snapshot is older than the deployed MCP surface | Refresh or recreate the Personal Plugin, verify the tool-surface fingerprint, then test from a fresh conversation. |
 
 For everything else — service management, GPU/CUDA, revoking access,
-restarting, logs, multi-host setups — see [deployment.md](deployment.md).
+restarting, logs, a second machine — see [deployment.md](deployment.md).

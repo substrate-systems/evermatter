@@ -288,7 +288,7 @@ def import_finishing(vault_root, path):
     from ..cli_ops import OpError
     from . import authority, ownership, served_import
 
-    if not store_notice(vault_root, lambda _path: False)(None):
+    if not store_notice(vault_root, lambda _path: False)(path):
         return None
     writer = bound_writer(vault_root)
     try:
@@ -315,30 +315,47 @@ MARKER_UNREADABLE = ("the collection store's authority marker is unreadable, so 
 
 
 def store_notice(vault_root, authorize_path):
-    """Who may learn that the store owns a collection this call cannot reach: a test over manifest paths.
-
-    The vault's owner may, so an unavailable C stays in its inventory, and so may a caller
-    whose release covers the path. Anyone else hears that the collection is absent, so a
-    withheld collection's existence never leaks. A None path (a selector by identity
-    under an unreadable marker) is visible to the owner alone.
-    """
-    from ..governance import raw_protection
+    """Bind the caller and the path authorizer once for this notice pass."""
+    from ..governance import egress
     from ..governance.principal import effective_principal
 
-    who = effective_principal()
-    # An unavailable C must remain visible in its owner's inventory; this grants a notice, never view bytes.
-    owner = raw_protection.is_owner(who) and raw_protection.has_unrestricted_access(vault_root, who)
-    return lambda path: owner or (path is not None and authorize_path(path))
+    return egress.store_notice_filter(vault_root, effective_principal(), authorize_path)
+
+
+def unserved_notice_path(entry) -> str | None:
+    """Only the fixed notice can name a manifest without releasing the manifest's contents."""
+    path = entry.get("path") if isinstance(entry, Mapping) else None
+    if isinstance(path, str) and entry == {"path": path, "error_code": collections.STORE_UNAVAILABLE, "message": UNSERVED}:
+        return path
+    return None
+
+
+def owner_notice_paths(vault_root, hears) -> frozenset[str]:
+    """Bind notices to the current unserved store and the owner's connector boundary once per release."""
+    from ..cli_ops import OpError
+    from . import ownership, runtime
+
+    if runtime.served(vault_root):
+        return frozenset()
+    try:
+        entries = ownership.current(vault_root).entries
+    except (CollectionStoreError, RuntimeError, OpError):
+        return frozenset()
+    return frozenset(path for entry in entries if hears(path := entry["manifest_path"]))
 
 
 def pages_unavailable(vault_root):
     """Whether the store refused a request of this command and this caller may be told its pages were withheld.
 
     The refusal withholds the store's pages together; the owner is told rather than left to find them
-    missing. Anyone else hears nothing, so a withheld store's existence never leaks (`store_notice`).
+    missing, and an owner whose connector boundary is restricted only when the command named a page inside it.
+    Anyone else hears nothing, so a withheld store's existence never leaks (`store_notice`).
     """
     decisions = published_admission.request_decisions()
-    return decisions is not None and decisions.refused() and store_notice(vault_root, lambda _path: False)(None)
+    if decisions is None or not (paths := decisions.withheld()):
+        return False
+    hears = store_notice(vault_root, None)
+    return any(hears(path) for path in paths)
 
 
 def note_withheld_pages(command_name, result, vault_root, *, empty_turn=False):
@@ -535,11 +552,11 @@ def _request(server, decisions, work):
             # read, and the command asks this store no more.
             missed = server.missed_read()
             if decisions is not None:
-                decisions.refusals.setdefault(server, missed)
+                decisions.refuse(server, missed, work.calls.keys() - stop.answers.keys())
             return {**dict.fromkeys(work.calls, ("refused", missed, None)), **stop.answers}
     except (CollectionStoreError, OpError) as error:
         if decisions is not None:
-            decisions.refusals.setdefault(server, error)
+            decisions.refuse(server, error, work.calls)
         raise
 
 
@@ -568,11 +585,10 @@ def _decide_through_store(server, read, batch, vault_root, path, args, kwargs):
     from .runtime import projection_route
 
     decisions = published_admission.request_decisions()
-    refused = None if decisions is None else decisions.refusals.get(server)
 
     def alone():
         # Read now: a batch this call just made may have been refused at its deadline.
-        if decisions is not None and (current := decisions.refusals.get(server)) is not None:
+        if decisions is not None and (current := decisions.refusal(server, path)) is not None:
             # One refusal object raised for every page: clear its traceback so it does not grow per page.
             raise current.with_traceback(None)
         return _replay(_request(server, decisions, _Decide(read, vault_root, {path: (args, kwargs)}))[path])
@@ -588,7 +604,7 @@ def _decide_through_store(server, read, batch, vault_root, path, args, kwargs):
     effects = {keyword: shared.pop(keyword) for keyword in batch.effects if keyword in shared}
     # The ambient principal is an input of the answer wherever a call leaves its own out.
     answers = decisions.answers((read, vault_root, effective_principal(), shared))
-    if path not in answers and refused is not None:
+    if path not in answers and (refused := decisions.refusal(server, path)) is not None:
         # A page decided before the store was refused keeps its answer; any other asks this store no more.
         raise refused.with_traceback(None)
     if path not in answers:

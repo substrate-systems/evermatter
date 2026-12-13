@@ -1081,7 +1081,7 @@ def unenrolled(fence):
 
 COORDINATION_REQUIRED = "COLLECTION_STORE_COORDINATION_REQUIRED"
 COORDINATION_SETUP = ("configure the single-host writer-lease coordinator, as docs/deployment.md describes under "
-                      "\"Automatic single-writer lease and laptop takeover\"")
+                      "\"Single-host writer lease\"")
 
 
 def coordination_required(operation):

@@ -54,6 +54,19 @@ def lay_exomem_command(root: Path, arm: Path, arm_env: Mapping[str, str] | None 
     return directory
 
 
+def cut_the_network(directory: Path) -> None:
+    """Make the sandbox reach nothing: ``curl`` and the arm's two CLI names cannot connect, as curl exits 7.
+
+    ``directory`` is the one ``lay_exomem_command`` filled, which sits first on the actor's PATH, so each
+    script replaces the command of its name. The CLI is cut too: it would otherwise keep the file over the
+    loopback server and answer a question the case means to put to a sandbox with no network.
+    """
+    for name in ("curl", "evermatter", "exomem"):
+        command = directory / name
+        command.write_text('#!/bin/sh\necho "Failed to connect to the server: connection refused" >&2\nexit 7\n')
+        command.chmod(0o755)
+
+
 def _await_ready(base_url: str, server: subprocess.Popen, log: Path) -> None:
     deadline = time.monotonic() + READY_SECONDS
     while time.monotonic() < deadline:

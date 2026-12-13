@@ -103,7 +103,8 @@ def service(tmp_path, monkeypatch, coordinator_url):
     monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
     monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
     for name, value in {
-        "EVERMATTER_VAULT_PATH": str(tmp_path / "vault"), "EVERMATTER_WRITER_LEASE_URL": coordinator_url,
+        "EVERMATTER_VAULT_PATH": str(tmp_path / "vault"), "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": coordinator_url,
         "EVERMATTER_WRITER_LEASE_VAULT_ID": "managed", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
         "EVERMATTER_WRITER_LEASE_TOKEN": "lease", "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-service"),
         "EVERMATTER_WRITER_LEASE_PREFERRED": "1",

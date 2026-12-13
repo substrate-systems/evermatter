@@ -68,6 +68,9 @@ STORE_DIRNAME = "held-uploads"
 HOLD_MAX_COUNT = 16
 #: The files one `upload_files` call takes tickets for.
 UPLOAD_BATCH_MAX = 8
+#: The one list of the fields a save's `upload` call refuses as sent, beside the file inputs it replaces. The public
+#: tools refuse them in `options` and the save commands as their own arguments.
+UPLOAD_EXCLUDED_FIELDS = ("passages", "adoption", "archive", "transcriptions", "capture_reservation")  # nosemgrep: ep-word-set -- closed save argument names.
 
 _SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
 _CHUNK = 1024 * 1024
@@ -575,6 +578,28 @@ def existing(vault_root: Path, secret: str) -> dict | None:
             return _handle(record, secret, key)
         except (OSError, ValueError, KeyError, TypeError):
             return None
+
+
+def live(vault_root: Path, reference: object) -> dict | None:
+    """The handle of the calling session's hold that `reference` names, while it lasts; it writes nothing.
+
+    A status read checks the hold this way, so a read never sweeps, claims or extends a hold.
+    """
+    secret = reference[len(HELD_SCHEME):] if is_held_reference(reference) else ""
+    bindings = _bindings()
+    if not bindings or _SECRET.fullmatch(secret) is None:
+        return None
+    store = _store(vault_root)
+    key = _key(secret)
+    try:
+        record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
+        owned = any(hmac.compare_digest(str(record["binding"]).encode("utf-8"), binding.encode("utf-8"))
+                    for binding in bindings)
+        if not owned or float(record["expires"]) <= _now() or not (store / f"{key}.bin").is_file():
+            return None
+        return _handle(record, secret, key)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def is_cancellable_reference(value: object) -> bool:

@@ -47,7 +47,6 @@ from . import (
 from . import commands as commands_module
 from .access_log import AccessLogMiddleware, WorkerRequestTimingMiddleware
 from .command_surface import DEFAULT_TOOL_SHAPE
-from .edge_ingress import EdgeIngressMiddleware
 from .env_compat import load_dotenv
 from .server_assets import (
     register_asset_routes,
@@ -1198,6 +1197,8 @@ def build_server(
     from . import runtime_resources, service_standby
 
     standby = service_standby.in_standby()
+    # `initialize_runtime` refuses lease settings for several machines before any vault work, so a standby
+    # refuses here and not at promotion, which runs after the previous worker has exited.
     runtime = initialize_runtime(
         load_dotenv_func=load_dotenv, managed_socket=worker_socket if register_managed_worker else None,
     )
@@ -1249,10 +1250,13 @@ def build_server(
         # under its custody home (/data/host) and outside the vault, so no vault
         # listing or export holds them.
         from . import cell_traffic, state_paths
+        from .cloud_identity_operator import identity_rewrite_listener
         from .cloud_import_reply import ServingImportRegistration
 
         traffic = cell_traffic.CellTraffic(state_paths.state_store_root() / cell_traffic.FILE_NAME)
         lifespan = cell_traffic.shutdown_lifespan(lifespan, traffic)
+        if http_host is not None:
+            lifespan = identity_rewrite_listener(lifespan, runtime.vault_root, credentials.cell_id)
         if cloud_origin.verification_enabled():
             import_registration = ServingImportRegistration.from_env()
             if import_registration is not None:
@@ -1704,15 +1708,11 @@ def local_http_allowed(bind_host: str) -> bool:
 def http_middleware(mcp: FastMCP, *, worker_socket: Path | None = None) -> list:
     """The HTTP transport's own middleware, outermost first.
 
-    Edge-ingress enforcement runs first so a Cloudflare-transited bypass is
-    refused before SSE priming or MCP/REST routing ever see the request
-    (design.md Decision 1). A supervisor-owned worker with no auth provider
-    also gets the local-ingress gate here; with the OAuth proxy the gate is
-    already in the proxy's own middleware, ahead of authentication, and a
-    cell's verifier never arms it.
+    A supervisor-owned worker with no auth provider also gets the local-ingress
+    gate here; with the OAuth proxy the gate is already in the proxy's own
+    middleware, ahead of authentication, and a cell's verifier never arms it.
     """
     middleware = [
-        ASGIMiddleware(EdgeIngressMiddleware),
         ASGIMiddleware(AccessLogMiddleware),
         ASGIMiddleware(PrimeMcpSSEMiddleware),
     ]
