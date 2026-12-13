@@ -11,6 +11,7 @@ import json
 import multiprocessing
 import os
 import sqlite3
+import time
 from contextlib import closing, contextmanager
 
 import pytest
@@ -28,7 +29,7 @@ from test_vault_store_write_path import served  # noqa: F401
 from evermatter import call_spans, context_refs, semantic_contract, writer_lease
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import connection, export, preview, runtime
+from evermatter.collection_store import connection, export, preview, replica, runtime, schema
 from evermatter.collection_store import governance as store_governance
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import egress, lifecycle
@@ -385,7 +386,8 @@ def test_a_record_write_to_one_collection_decides_no_view_of_another_again(serve
 @pytest.mark.timeout(300)
 def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_again(served, writer, monkeypatch):  # noqa: F811
     """Defect: the store thread's own bookkeeping of the vault store (the importer's sweep record, the projector's
-    record of a held edit, a move or a removal, the scope pass) wrote the writer connection with no accounting.
+    record of a held edit, a move or a removal, the scope pass, the replica publisher's record of a step) wrote the
+    writer connection with no accounting.
     The release cache read each as an unrecorded write and dropped every kept view decision, so the next save
     decided every collection view again while other work waited for the store.
 
@@ -433,6 +435,12 @@ def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_ag
         projecting.run_pass()
         assert not (served / archived).exists()
 
+    def record_replica_bookkeeping():
+        # The replica publisher's own record of a publication step, which writes only `store_meta`.
+        publisher = replica._Publisher(served, writer.handle, lambda: True, time.monotonic() + 600, None)
+        publisher.bookkeeping({schema.META_ADOPTED_FOREIGN_REPLICA: "0" * 64})
+        publisher.bookkeeping({schema.META_ADOPTED_FOREIGN_REPLICA: None})
+
     def write_a_row_in_a_free_transaction():
         with writer.handle.transaction(collection_free=True):
             writer._execute("UPDATE item_rows SET body = body WHERE item_key = ?", (row_key(101),))
@@ -443,6 +451,7 @@ def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_ag
         "the projector moves a file": move_a_page,
         "the projector removes a file": remove_a_page,
         "the scope pass": scope_pass_to_the_end,
+        "the replica publisher's bookkeeping": record_replica_bookkeeping,
     }
 
     def publish_views_of_one_collection():
