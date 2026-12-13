@@ -9114,6 +9114,7 @@ class LeaseManager:
                 scope=implicit_idempotency_scope or idempotency_principal_scope,
                 targets=[str(mutation_subject)],
                 wide_hold=wide_hold,
+                refusal=error,
             )
             if handed_off:
                 store_attempt.deferred_refusal = journal_refusal
@@ -9243,12 +9244,14 @@ class LeaseManager:
         targets: list[str],
         wide_hold: Mapping[str, Any] | None = None,
         boundary_timing: tuple[float | None, float | None] | None = None,
+        refusal: BaseException | None = None,
     ) -> None:
         """Best-effort mutation-journal write. Never raises.
 
         `boundary_timing` is the `(wait_ms, hold_ms)` the row reports. A refusal that
         never held the boundary passes its own, so the row cannot borrow an earlier
         hold from this context; `None` reads the hold this context just finished.
+        `refusal` is the error of a failed row, from which a busy one adds what held the store.
         """
         # A retry of a parked upload session that refuses for the park's own reason adds no row.
         if outcome == "failed" and mutation_journal.repeats_parked_refusal(error_code):
@@ -9286,6 +9289,7 @@ class LeaseManager:
                 replica_id=self.config.replica_id,
                 scope=scope_kind,
                 targets=targets,
+                refusal_holder=None if refusal is None else mutation_journal.refusal_holder(refusal),
             )
         except Exception:  # noqa: BLE001 - the journal must never break a mutation
             pass
@@ -10713,6 +10717,7 @@ def record_caller_refusal(
             scope=None,
             targets=list(targets),
             boundary_timing=(mutation_journal.boundary_wait_ms(error), None),
+            refusal=error,
         )
         if code == "MUTATION_BUSY" and not mutation_journal.repeats_parked_refusal(code):
             mutation_lock.record_client_visible_busy()

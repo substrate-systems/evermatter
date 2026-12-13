@@ -5288,6 +5288,52 @@ def test_queued_mutation_timeout_never_executes(service, monkeypatch, tmp_path):
     assert titles(service.root, CID) == ["Canonical"]
 
 
+def test_a_busy_refusal_names_what_held_the_store_thread(service, monkeypatch, tmp_path):
+    """A refused write says which turn held the store thread and for how long, by labels and numbers only."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from evermatter import request_budget
+    from evermatter.collection_store.source_dependencies import store_unit
+
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
+    server = runtime._SERVERS[service.root]
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        entered.set()
+        assert release.wait(10)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        # A unit sent from an evermatter module, so that its call site is a real label, not "unknown".
+        occupied = executor.submit(store_unit, server, occupy)
+        try:
+            assert entered.wait(5)
+            token = request_budget.set_current(request_budget.RequestBudget(
+                seconds=request_budget.DELIVERY_RESERVE_SECONDS + 0.5))
+            try:
+                with monkeypatch.context() as queue_timeout, pytest.raises(OpError) as busy:
+                    queue_timeout.setattr(service.manager, "_mutation_timeout_seconds", 0.1)
+                    call(service.root, "record_memory", action="append", collection=CID,
+                         item={"title": "Never accepted"}, item_key=LATER, why="queue timeout")
+            finally:
+                request_budget.reset_current(token)
+        finally:
+            release.set()
+            occupied.result(timeout=5)
+    assert busy.value.code == "COLLECTION_STORE_BUSY"
+    occupant = busy.value.details["store_thread"]["occupant"]
+    assert (occupant["execution"], occupant["held_ms"] > 0) == ("unit", True)
+    assert occupant["site"].startswith("collection_store.source_dependencies:store_unit:")
+    (refusal,) = journal_rows(tmp_path)
+    holder = refusal["refusal_holder"]
+    assert holder == {"source": "store_thread", "holder_kind": "unit", "operation": occupant["site"],
+                      "held_ms": holder["held_ms"], "queued_requests": 0}
+    assert holder["held_ms"] >= occupant["held_ms"]
+    # The journal row keeps the labels, never the stack frames, a path or the refused item's text.
+    assert "Never accepted" not in str(holder) and str(service.root) not in str(holder)
+
+
 INCIDENT_LOG = "Incident Log"
 INCIDENT_TEXT = sqlite_text(manifest_text().replace("title: Work", f"title: {INCIDENT_LOG}").replace(
     "    count: {type: integer}\n", "    count: {type: integer}\n    status: {type: enum, enum: [open, closed]}\n"))

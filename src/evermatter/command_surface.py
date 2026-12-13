@@ -28,6 +28,7 @@ from . import (
     call_spans,
     capabilities,
     fastmcp_types,
+    mutation_journal,
     operation_entries,
     request_budget,
     reserved_paths,
@@ -100,7 +101,7 @@ def _evict_oldest_entry_locked() -> None:
             _TOOL_FAILURES.pop(oldest_key, None)
 
 
-def _record_tool_failure(request_id: str, code: str) -> None:
+def _record_tool_failure(request_id: str, code: str, refusal_holder: dict[str, object] | None = None) -> None:
     try:
         now = time.monotonic()
         with _TOOL_FAILURES_LOCK:
@@ -108,7 +109,11 @@ def _record_tool_failure(request_id: str, code: str) -> None:
             total = sum(len(entries) for entries in _TOOL_FAILURES.values())
             if total >= _TOOL_FAILURES_MAX_TOTAL:
                 _evict_oldest_entry_locked()
-            _TOOL_FAILURES.setdefault(request_id, []).append({"code": code, "at": now})
+            entry: dict[str, object] = {"code": code, "at": now}
+            if refusal_holder:
+                # What held the store, for the ledger row of this refused call (`mutation_journal.refusal_holder`).
+                entry["refusal_holder"] = refusal_holder
+            _TOOL_FAILURES.setdefault(request_id, []).append(entry)
     except Exception:  # noqa: BLE001 - the signal channel must never break a tool call
         pass
 
@@ -205,6 +210,7 @@ def _log_tool_failure(
     message: str,
     retry_scope: str | None = None,
     record_breadcrumb: bool = True,
+    refusal_holder: dict[str, object] | None = None,
 ) -> None:
     from .write_intake import preparing_reference
 
@@ -239,7 +245,7 @@ def _log_tool_failure(
 
     _emit_tool_diagnostics(record)
     if record_breadcrumb:
-        _record_tool_failure(_MCP_CALL_TOKEN.get() or request_id, code)
+        _record_tool_failure(_MCP_CALL_TOKEN.get() or request_id, code, refusal_holder)
 
 
 def _log_tool_success(
@@ -1350,6 +1356,7 @@ def bind_vault(
                     duration_ms=duration_ms,
                     message=str(refusal.get("message") or ""),
                     retry_scope=retry_scope,
+                    refusal_holder=mutation_journal.refusal_holder(error),
                 )
                 return agent_refusal_result(
                     refusal,

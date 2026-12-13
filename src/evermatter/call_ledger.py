@@ -468,6 +468,7 @@ def build_row(
     client_capabilities: Sequence[str] | None = None,
     client_extensions: Sequence[str] | None = None,
     cpu_sample: Mapping[str, Any] | None = None,
+    refusal_holder: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble one complete, self-hashing ledger row."""
     from .cloud_cell import canonical_app_id
@@ -590,6 +591,10 @@ def build_row(
     if sample is not None and not content_private_logging_enabled():
         # Thread names are runtime text, so a hosted or cloud row never carries them.
         row["cpu_sample"] = sample
+    if (holder := _clip_refusal_holder(refusal_holder)) is not None:
+        # What held the store when a busy refusal fired. Absent on every other row, so a row from before
+        # this field keeps the shape it was hashed with.
+        row["refusal_holder"] = holder
     from .activation_result import project_block
 
     observation = project_block(activation_result)
@@ -763,6 +768,32 @@ def _clip_budget(budget: Mapping[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+def _clip_refusal_holder(holder: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The holder of a busy refusal as a bounded, canonical shape: labels and numbers, rebuilt key by key.
+
+    Like `_clip_budget`, a row is hashed, so an unexpected key from a caller cannot reach it. A label is
+    a name of a store turn, a call site or a lock operation, never a path or an argument.
+    """
+    if not holder:
+        return None
+
+    def label(key: str) -> str | None:
+        value = holder.get(key)
+        return _clip(value) if isinstance(value, str) and value else None
+
+    def number(key: str) -> float | int | None:
+        value = holder.get(key)
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    return {
+        "source": label("source"),
+        "holder_kind": label("holder_kind"),
+        "operation": label("operation"),
+        "held_ms": number("held_ms"),
+        **({"queued_requests": number("queued_requests")} if "queued_requests" in holder else {}),
+    }
+
+
 def _read_chain_head(path: Path) -> tuple[int, str]:
     """Resume the chain from the live file's last row.
 
@@ -875,6 +906,7 @@ def record_call(
     protocol_version: str | None = None,
     client_capabilities: Sequence[str] | None = None,
     client_extensions: Sequence[str] | None = None,
+    refusal_holder: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Append exactly one ledger row. Never raises into the call path.
 
@@ -925,6 +957,7 @@ def record_call(
                 client_capabilities=client_capabilities,
                 client_extensions=client_extensions,
                 cpu_sample=facts["cpu_sample"],
+                refusal_holder=refusal_holder,
             )
             append_row(row, path=path)
             _state.update(sequence=row["sequence"], prev_hash=row["row_hash"])

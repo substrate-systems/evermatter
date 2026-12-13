@@ -187,11 +187,21 @@ def _after_seconds(refusal: Mapping[str, Any]) -> int | None:
 
 def _busy_diagnostics(refusal: Mapping[str, Any]) -> dict[str, Any]:
     holder = _mapping(refusal.get("holder")) or {}
+    # The store thread's occupant, which a refusal of the store's own queue carries in place of a lock holder.
+    thread = _mapping(refusal.get("store_thread")) or {}
+    occupant = _mapping(thread.get("occupant")) or {}
     diagnostics = {}
-    if (operation := holder.get("operation")) and operation != mutation_lock.UNKNOWN_LABEL:
+    if (operation := holder.get("operation") or occupant.get("site")) and operation != mutation_lock.UNKNOWN_LABEL:
         diagnostics["holder_operation"] = operation
+    if (kind := holder.get("holder_kind") or occupant.get("execution")) and kind != mutation_lock.UNKNOWN_LABEL:
+        diagnostics["holder_kind"] = kind
+    if isinstance(queued := thread.get("queued_requests"), int) and not isinstance(queued, bool):
+        diagnostics["queued_requests"] = queued
+    held_ms = occupant.get("held_ms")
     # An unverified holder is the lock's placeholder for another process's hold: its age is not measured.
     age = holder.get("age_seconds") if holder.get("verified", True) is not False else None
+    if age is None and isinstance(held_ms, (int, float)) and not isinstance(held_ms, bool):
+        age = held_ms / 1000
     # These fields and units belong to the mutation-lock diagnostics contract.
     for name, value, scale in (
         ("holder_age_seconds", age, 1),

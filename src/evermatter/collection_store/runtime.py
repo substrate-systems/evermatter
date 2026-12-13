@@ -2005,15 +2005,19 @@ def _call_site(frame):
 
 
 @contextmanager
-def _store_thread_occupancy(execution, site, request_id=None):
+def _store_thread_occupancy(server, execution, site, request_id=None):
     from .. import metrics
     from ..log_events import log_event
 
     started = time.perf_counter()
     cpu_started = time.thread_time()
+    # The occupant is what a refusal names as the holder (`StoreServer._queue_refusal_state`). One tuple of
+    # fixed labels and a start, read once by any thread; a nested occupancy restores the outer one.
+    outer, server._occupant = server._occupant, (execution, site, started)
     try:
         yield
     finally:
+        server._occupant = outer
         elapsed_ms = (time.perf_counter() - started) * 1000
         cpu_ms = (time.thread_time() - cpu_started) * 1000
         labels = {"execution": execution, "site": site}
@@ -2129,16 +2133,16 @@ class _Call:
         from ..writer_lease import active_store_attempt
 
         self.context = contextvars.copy_context()
-        #: The caller's store attempt, which a caller that leaves on `MUTATION_ACKNOWLEDGEMENT_PENDING` marks
-        #: abandoned, so a later refusal of this request keeps its input.
-        self.attempt = active_store_attempt()
-        self.work = work
         if not read_only:
             # A write never joins the caller's pinned snapshot on this thread: the pin refuses it once
             # anything has committed past it, its own commit included. Cleared at the leak, not per command.
             from ..vault_store import read as vault_store_read
 
             self.context.run(vault_store_read.leave_request_scope)
+        #: The caller's store attempt, which a caller that leaves on `MUTATION_ACKNOWLEDGEMENT_PENDING` marks
+        #: abandoned, so a later refusal of this request keeps its input.
+        self.attempt = active_store_attempt()
+        self.work = work
         self.wake_maintenance = wake_maintenance
         self.read_only = read_only
         self.checkpoint = request_budget.current_checkpoint() if read_only else None
@@ -2257,6 +2261,8 @@ class StoreServer:
         self._requests = deque()
         self._record_requests = set()
         self._record_workers = set()
+        #: What the store thread is doing now, `(execution, site, started)`, or None between turns.
+        self._occupant = None
         self._closed = False
         self._condition = threading.Condition()
         self.thread = threading.Thread(target=self._run, name="exomem-collection-store", daemon=True)
@@ -3668,7 +3674,12 @@ class StoreServer:
         """Observe the worker at refusal, without paths, source text or frame locals."""
         from ..stack_sites import package_frames
 
-        state = {"alive": self.thread.is_alive(), "queued_requests": len(self._requests),
+        # The holder, by its fixed labels: which kind of turn and which call site, and for how long.
+        occupant = self._occupant
+        held = None if occupant is None else {
+            "execution": occupant[0], "site": occupant[1],
+            "held_ms": round((time.perf_counter() - occupant[2]) * 1000, 1)}
+        state = {"alive": self.thread.is_alive(), "queued_requests": len(self._requests), "occupant": held,
                  "stack_status": "unavailable", "frames": [], "frames_truncated": None}
         frame = sys._current_frames().get(self.thread.ident)
         if frame is None or not self.thread.is_alive():
@@ -3712,7 +3723,7 @@ class StoreServer:
                     request_id = canonical_request_id(request.context.run(active_mutation_request_id))
                     if request_id is None:
                         request_id = canonical_request_id(request.context.run(peek_request_id))
-                    with _store_thread_occupancy(request.execution, request.site, request_id):
+                    with _store_thread_occupancy(self, request.execution, request.site, request_id):
                         if request.execution == "record":
                             self._start_record_request(request)
                             continue
@@ -3984,7 +3995,7 @@ class StoreServer:
         self._deriving = deriving
         started = time.monotonic()
         try:
-            with _store_thread_occupancy("tick", site):
+            with _store_thread_occupancy(self, "tick", site):
                 yield
         finally:
             self._maintenance_running = self._deriving = False

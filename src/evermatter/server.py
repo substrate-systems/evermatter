@@ -927,6 +927,7 @@ class CallTraceMiddleware(Middleware):
                     error_code=failure.get("code") if failure is not None else None,
                     arguments=ledger_args,
                     spans=pop_call_spans(call_token),
+                    refusal_holder=failure.get("refusal_holder") if failure is not None else None,
                 )
                 return result
             except Exception as exc:
@@ -978,6 +979,7 @@ def _record_ledger_row(
     arguments: dict,
     spans: list[dict] | None = None,
     activation_result: dict[str, object] | None = None,
+    refusal_holder: dict[str, object] | None = None,
     background: bool = False,
 ) -> None:
     """Append one call-ledger row. Never raises into the call path."""
@@ -1034,6 +1036,7 @@ def _record_ledger_row(
             client_extensions=features["client_extensions"],
             spans=spans,
             activation_result=activation_result,
+            refusal_holder=refusal_holder,
             budget=(
                 active_budget.as_ledger_block() if active_budget is not None else None
             ),

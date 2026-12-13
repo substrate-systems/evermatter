@@ -15,8 +15,9 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import math
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -131,6 +132,57 @@ def _rotate_if_needed(path: Path) -> None:
     _size_cache[key] = 0
 
 
+#: Characters kept of each holder label. The labels are fixed names (a lock operation, a store call site),
+#: so the bound only cuts a label that something other than a name reached.
+_HOLDER_LABEL_CHARS = 96
+
+
+def _holder_label(value: object) -> str | None:
+    return value[:_HOLDER_LABEL_CHARS] if isinstance(value, str) and value else None
+
+
+def _holder_number(value: object, *, scale: float = 1.0) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return None
+    return round(value * scale, 1)
+
+
+def refusal_holder(error: BaseException) -> dict[str, Any] | None:
+    """What held the store when a busy refusal fired, as closed labels and numbers, or None for another refusal.
+
+    The store thread's occupant (`source: store_thread`: its kind of turn and call site) or the mutation
+    lock's current holder (`source: mutation_lock`). `holder_kind` is None when nothing held it at the probe,
+    so a refusal that saw an idle holder says so instead of leaving the reader to guess. Nothing here reads a
+    stack frame, a path, a page title or an argument: the row is persisted, and its fields are the ones that
+    a refusal's public details already carry.
+    """
+    for cause in _causes(error):
+        details = getattr(cause, "details", None)
+        if not isinstance(details, dict):
+            continue
+        thread = details.get("store_thread")
+        if isinstance(thread, Mapping):
+            occupant = thread.get("occupant")
+            occupant = occupant if isinstance(occupant, Mapping) else {}
+            return {
+                "source": "store_thread",
+                "holder_kind": _holder_label(occupant.get("execution")),
+                "operation": _holder_label(occupant.get("site")),
+                "held_ms": _holder_number(occupant.get("held_ms")),
+                "queued_requests": _holder_number(thread.get("queued_requests")),
+            }
+        if getattr(cause, "code", None) == "MUTATION_BUSY":
+            holder = details.get("holder")
+            holder = holder if isinstance(holder, Mapping) else {}
+            return {
+                "source": "mutation_lock",
+                "holder_kind": _holder_label(holder.get("holder_kind")),
+                "operation": _holder_label(holder.get("operation")),
+                "held_ms": _holder_number(holder.get("age_seconds"), scale=1000.0),
+            }
+    return None
+
+
 def record_mutation(
     *,
     request_id: str,
@@ -147,6 +199,7 @@ def record_mutation(
     replica_id: str | None = None,
     scope: str | None = None,
     targets: list[str] | None = None,
+    refusal_holder: Mapping[str, Any] | None = None,
 ) -> None:
     """Append one mutation-journal record. Never raises, never blocks the
     mutation it describes on a slow or failing disk."""
@@ -175,6 +228,8 @@ def record_mutation(
             "scope": scope,
             "target_count": len(target_list),
         }
+        if refusal_holder:
+            record["refusal_holder"] = dict(refusal_holder)
         if not hosted:
             record["targets"] = target_list
         line = json.dumps(record, ensure_ascii=False) + "\n"

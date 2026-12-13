@@ -224,6 +224,27 @@ def test_busy_refusal_omits_unknown_holder_diagnostics() -> None:
     assert reply["error"]["diagnostics"] == {"caller_wait_seconds": 0.0}
 
 
+def test_a_busy_store_refusal_names_its_holder_in_diagnostics_and_not_in_the_message() -> None:
+    refusal = {
+        "code": "COLLECTION_STORE_BUSY", "status": "retryable", "committed": False,
+        "store_thread": {
+            "alive": True, "queued_requests": 2, "stack_status": "captured", "frames": [],
+            "occupant": {"execution": "unit", "site": "maintenance_jobs:store_unit:1684", "held_ms": 41234.56},
+        },
+    }
+    reply = agent_refusal.reply(
+        refusal, None, command="triage_memory", called={}, parameters=(),
+        write=True, full=False, envelope=refusal,
+    )
+    assert reply["error"]["message"] == (
+        "Records are busy with other work right now. Try again in about 5 seconds. Nothing was saved."
+    )
+    assert reply["error"]["diagnostics"] == {
+        "holder_operation": "maintenance_jobs:store_unit:1684", "holder_kind": "unit",
+        "queued_requests": 2, "holder_age_seconds": 41.2,
+    }
+
+
 def test_busy_refusal_omits_the_placeholder_for_another_process_holder() -> None:
     # Another process's hold that left no record reads as the lock's placeholder: no operation, no measured age.
     refusal = {

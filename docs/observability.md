@@ -317,6 +317,16 @@ it with `evermatter logs verify`.
   unknown, never zero. Both fields carry no content, so a cloud cell keeps
   them. A version 1 row lacks both; readers treat them as unknown, and
   `evermatter logs verify` accepts a chain that runs from version 1 into version 2.
+- **`refusal_holder`** is on a call that a busy refusal turned away, and on the
+  matching `mutations.jsonl` row: what held the store at that moment, as fixed
+  labels and numbers. `source` is `store_thread` (the store thread's current turn:
+  `holder_kind` is its kind of turn, `operation` its call site, and
+  `queued_requests` the requests waiting behind it) or `mutation_lock` (the
+  vault boundary's current holder: its `holder_kind` and `operation`). `held_ms`
+  is how long that holder had held it. A null `holder_kind` means nothing held it
+  when the refusal looked. The field holds no stack frame, path, page title or
+  argument text. An agent sees the same facts only in a busy reply's `diagnostics`.
+  Rows that no busy refusal turned away have no such field.
 
 ### Where a write's time went (`spans`)
 
