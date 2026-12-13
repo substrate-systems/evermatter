@@ -202,8 +202,8 @@ def test_a_link_relation_that_nothing_adds_is_refused(service, tmp_path):  # noq
 
 def test_a_pack_with_references_reports_the_stores_own_refusal_in_a_file_vault(vault, tmp_path, monkeypatch):
     source = write_folder(tmp_path, files_of("v1"))
-    for name, value in {"EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:1", "EVERMATTER_WRITER_LEASE_VAULT_ID": "v",
-                        "EVERMATTER_WRITER_LEASE_REPLICA_ID": "r"}.items():
+    for name, value in {"EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host", "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:1",
+                        "EVERMATTER_WRITER_LEASE_VAULT_ID": "v", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "r"}.items():
         monkeypatch.setenv(name, value)
 
     result = pack_plan.preview(vault, source, None, surface="local")
