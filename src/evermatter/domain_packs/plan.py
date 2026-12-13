@@ -731,9 +731,16 @@ def describe(plan: Plan, source: object = None) -> dict[str, Any]:
 
         outcome = upgrade.preview_outcome(plan)
     elif plan.mode == "resolve":
-        held = sum(1 for item in plan.parts if item.action == RESOLVE)
-        outcome = (f"{pack.title} {pack.version} is installed; this call would resolve {held} held part(s)." if held
-                   else f"{pack.title} {pack.version} is already installed with nothing held; there is nothing to install.")
+        resolving = sum(1 for item in plan.parts if item.action == RESOLVE)
+        # A part the record still holds and this call leaves alone: its plan entry carries the held difference.
+        waiting = [item.id for item in plan.parts if item.action == PRESENT and "held" in item.detail]
+        if resolving:
+            outcome = f"{pack.title} {pack.version} is installed; this call would resolve {resolving} held part(s)."
+        elif waiting:
+            outcome = (f"{pack.title} {pack.version} is installed, and {len(waiting)} part(s) are still held: {', '.join(waiting)}. "
+                       "Preview again with take_pack, keep_mine or accept_differences for each held part to resolve it.")
+        else:
+            outcome = f"{pack.title} {pack.version} is already installed with nothing held; there is nothing to install."
     elif plan.mode == RESUME_MODE:
         outcome = f"{pack.title} {pack.version} has an unfinished install. Its original plan can resume.{WAY_OUT}"
     else:
