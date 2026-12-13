@@ -166,7 +166,7 @@ def test_a_tar_cannot_be_a_readme(compression):
     assert error.code == "PACK_SOURCE_INVALID" and "nested archives" in error.fix
 
 
-@pytest.mark.parametrize("path", ["../Escape", "/abs/Place", "Sources/Books", "Evidence/Books", "_Packs/Books", "a//b"])
+@pytest.mark.parametrize("path", ["../Escape", "/abs/Place", "Sources/Books", "Evidence/Books", "_Packs/Books", "a//b", "_Schema/Books", "Records/_trash/Books"])
 def test_a_path_must_stay_inside_the_managed_root_and_outside_protected_places(path):
     error = refused(edited(files_of(), "pack.yaml", "path: Records/Reading/Books", f"path: {path}"))
 

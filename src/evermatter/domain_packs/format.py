@@ -367,10 +367,12 @@ def _managed_path(part_id: str, value: object) -> str:
     if (path.startswith("/") or "\\" in path or ":" in path or any(piece in {"", ".", ".."} for piece in pieces)
             or not all(archive_members.valid_component(piece) for piece in pieces)):
         raise PackError("PACK_PART_INVALID", f"part {part_id!r} has the path {path!r}, which leaves the managed root.", fix, part=part_id, path=path)
-    from .. import kbdir
+    from .. import find_corpus, kbdir
 
-    # The pack folder holds the record and the kept sources, so no part may live there.
+    # The pack folder holds the record and the kept sources, so no part may live there. A folder that the content walk
+    # never enters (the schema overlay, trash, operational state) would hold a part that nothing reads.
     if (vault.in_append_only_tree(path) is not None or pieces[0].casefold() == knowledge_packs.PACK_SELECTION_DIR.casefold()
+            or not all(find_corpus.walk_name_admits(piece, directory=True) for piece in pieces)
             or reserved_paths.classify_logical(kbdir.managed_join(path)).blocked):
         raise PackError("PACK_PART_INVALID", f"part {part_id!r} has the path {path!r}, which is a protected place.", fix, part=part_id, path=path)
     return path

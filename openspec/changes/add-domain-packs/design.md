@@ -382,16 +382,15 @@ The change is additive. `_Packs/installed/` and `_Packs/sources/` are new, and t
 
 ## Delivery scope
 
-This batch ships the reviewed content: the pack machinery above, with the correction that makes a held `take_pack` on a mapped collection write the resolved field definitions that preview showed. A later correction folded non-blocking findings from an approving review into the batch and introduced a new defect, so those changes are withdrawn from this batch.
+This batch ships the reviewed content: the pack machinery above, with two corrections. A held `take_pack` on a mapped collection writes the resolved field definitions that preview showed. A part path in a folder that the content walk never enters, such as the schema overlay or trash, is refused with the other protected places (D2, rule 4). A later correction folded non-blocking findings from an approving review into the batch and introduced a new defect, so those changes are withdrawn from this batch.
 
-The next batch of this programme takes these follow-ups. Each one shows no wrong result in an owner-approved install:
+These follow-ups leave this change's requirements as they are. They are routine fixes under its contract, so the programme's next batch carries them, not a task of this change:
 
-- Export's name check stops at a fixed number of name prefixes, so a long skill lists `names_unchecked` and asks the owner to read the text. Size the bound to a pack of full-length skills.
+- Export's name check stops at a fixed number of name prefixes, so a long skill lists `names_unchecked` and the owner reads the text before accepting. The gap is visible, not silent. Size the bound to a pack of full-length skills.
 - A preview of the installed version with nothing to resolve asks for approval of a plan that changes nothing. Say that nothing changes, and name any part that is still held.
-- The user note invites a pack from any source while hostile-author hardening is deferred. Word it for a pack the owner trusts.
 - The tools reference row for `pack.list` has two cells in a three-column table.
 - `_parsed` in `plan.py` takes an unused `relations` parameter.
-- Reserved paths (`_Schema/`, `.evermatter/`, `_Trash/`) are accepted as part paths.
+- `vocab.py` reads a registry refusal's code from its message text. `RegistryError` documents that its message starts with the code, so the reading is correct; a code attribute would make it explicit.
 - `SYSTEM_KEYS` and `ROW_KEYS`, and the collection revise checks beside `require_valid_manifest`, are copies with nothing that keeps them in step.
 
-Until this batch merges, a correction fixes only a blocking finding, with a test that fails first. A non-blocking finding joins the next batch.
+Decision: until this batch merges, a correction fixes only a blocking finding, with a test that fails first. Every non-blocking finding joins the next batch, also from a review that asks for changes. This narrows the usual rule, which puts a requesting review's non-blocking fixes into its correction round, so that review rounds on this batch converge. The checks against a hostile pack author that the batch already carries (D2, D14) stay; no further hardening joins it.
