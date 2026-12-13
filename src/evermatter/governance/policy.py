@@ -1597,6 +1597,33 @@ def load(vault_root: Path) -> Policy:
     return policy
 
 
+#: The session part of a release stamp for a session that has expired, was revoked or was rotated. Such a session
+#: never becomes active again, so a release decided under its fallback stays decided while the part holds.
+SESSION_UNAVAILABLE_STAMP = "authorization-session-unavailable"
+
+
+def _session_release_authority(conn: sqlite3.Connection, session, audience: str, now: int):
+    """The session part of a release stamp, read on the stamp's own transaction.
+
+    Only the session's own state gives the fixed part. A read failure (`AuthorizationSessionUnreadable`) is transient,
+    and more active grants than the stamp holds raise the same unavailable error from the grant read: a fixed part there
+    would hide a grant revocation, so both stay unproven.
+    """
+    from . import authorization_session_authority
+    from .authorization_session_lifecycle import (
+        AuthorizationSessionUnavailable,
+        AuthorizationSessionUnreadable,
+    )
+
+    try:
+        authorization_session_authority.active_session_purpose(conn, context=session, audience=audience, now=now)
+    except AuthorizationSessionUnreadable:
+        raise
+    except AuthorizationSessionUnavailable:
+        return SESSION_UNAVAILABLE_STAMP
+    return authorization_session_authority.session_release_stamp(conn, context=session, audience=audience, now=now)
+
+
 def disclosure_authority_stamp(
     vault_root: Path, who, *, connection: sqlite3.Connection | None = None, title_release: bool = False,
     walk: bool = True,
@@ -1609,7 +1636,7 @@ def disclosure_authority_stamp(
     ``walk=False`` leaves out that walk over the legacy policy files, for a recheck in the same
     receipt transaction after a walk: it keeps the pending marker, the guard and session reads.
     """
-    from . import authorization_custody, authorization_session_authority, schema_v4
+    from . import authorization_custody, schema_v4
 
     root = Path(vault_root)
     custody_configured = (os.environ.get(authorization_custody.KEYRING_FILE_ENV)
@@ -1645,8 +1672,8 @@ def disclosure_authority_stamp(
                             pointer.activation_state_digest)):
                     return None
                 session = who.verified_authorization_session
-                authority = authorization_session_authority.session_release_stamp(
-                    conn, context=session, audience=who.audience_id, now=now,
+                authority = _session_release_authority(
+                    conn, session, who.audience_id, now,
                 ) if session is not None else None
                 return control, pointer, authority
             if control is not None and control.governance_enrolled:

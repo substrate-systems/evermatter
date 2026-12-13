@@ -1751,8 +1751,12 @@ class OperationAuthorization:
         )
         if isinstance(self.context, authorization_session_lifecycle.AuthorizationSessionContext):
             try:
-                self.authority = store.open_authorization_session_connection(root)
-                self.authority.execute("BEGIN")
+                # A read waits for the store's lock only within its deadline, never past it as the write opener's
+                # busy timeout would. With a deadline, that opener has begun the read transaction itself.
+                self.authority = (store.open_authorization_session_connection(root) if mutation
+                                  else store.open_authorization_session_read_connection(root))
+                if not self.authority.in_transaction:
+                    self.authority.execute("BEGIN")
                 if self.purpose is None:
                     self.purpose = authority.active_session_purpose(
                         self.authority, context=self.context, audience=self.who.audience_id, now=self.now,

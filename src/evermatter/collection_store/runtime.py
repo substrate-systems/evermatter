@@ -2948,16 +2948,16 @@ class StoreServer:
                     return ordinary(scope, "access_policy_unproven",
                                     rules_changed="the Access rules changed while this read ran")
                 who = effective_principal()
-                if (queued := self.queued_reason(who)) is not None:
-                    return ordinary(scope, queued,
-                                    rules_changed="the release rules for this caller changed while this read ran")
                 wire = current_records_release() if records_query else None
                 # A release that can differ by row, by path or by connector reads by the ordinary release path,
                 # on the read's own snapshot (design D5): the Records snapshot proof covers only the owner's
-                # uniform release. The read first takes the owner's admission and collection check below.
+                # uniform release. A delegated session and a lifecycle marker read there too. The read first takes
+                # the owner's admission and collection check below.
                 restricted = records_query and (empty_policy is False or access_state[1]["excluded"]
-                                                or not self.permits_records_snapshot(unqueued=True)
-                                                or wire is not None and not wire.before[1])
+                                                or not self.permits_records_snapshot()
+                                                or wire is not None and not wire.before[1]
+                                                or not lifecycle.receipt_markers_absent(self.root,
+                                                                                        request_budget.checkpoint))
                 scope.enter_context(access.bind_bounded_policy(self.root, access_state))
                 if snapshot_release:
                     connector_stamp = connector_boundary.release_stamp(self.root)
@@ -3224,7 +3224,7 @@ class StoreServer:
                         else None
                     if (current_access is None or current_access.fingerprint != access_state[0]
                             or connector_boundary.release_stamp(self.root) != connector_stamp
-                            or not lifecycle.receipt_markers_absent(self.root, request_budget.checkpoint)):
+                            or not lifecycle.pinned_tombstones_current(self.root, tombstones)):
                         raise _StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
                     with connection.store_reader(runtime.path) as fresh:
                         fresh.execute("BEGIN")
@@ -3283,6 +3283,10 @@ class StoreServer:
                         raise
                     refreshed.append(True)
                     return _StaleSnapshot(True)
+            if snapshot_release:
+                # Every read of the vault's tombstones in the body answers from this one snapshot, which the release
+                # compares again under the receipt (design D4).
+                tombstones = scope.enter_context(lifecycle.pinned_tombstones(self.root))
             # One read transaction, so the job row and every check of it read the same commit.
             reader.execute("BEGIN")
             if not borrow:
@@ -3521,32 +3525,15 @@ class StoreServer:
         with self._condition:
             return bool(self._requests)
 
-    def permits_records_snapshot(self, *, unqueued=False):
-        """Whether this caller's release is the owner's whole release, which the Records snapshot proof covers.
-
-        A read that has already found no ``queued_reason`` for this caller passes ``unqueued``, so it checks that once.
-        """
+    def permits_records_snapshot(self):
+        """Whether this caller's release is the owner's whole release, which the Records snapshot proof covers."""
         from ..governance.authorization_request import records_snapshot_principal
         from ..governance.egress import unrestricted_source_access
         from ..governance.principal import effective_principal
 
         principal = effective_principal()
-        return (records_snapshot_principal(principal) and (unqueued or self.queued_reason(principal) is None)
+        return (records_snapshot_principal(principal)
                 and unrestricted_source_access(self.root, purpose=principal.purpose, principal=principal))
-
-    def queued_reason(self, principal):
-        """The fixed label of what still keeps this caller's read on the store thread's queue, else None.
-
-        A delegated session can need import history during field resolution, and lifecycle evidence
-        can need receipt history (tasks 4.3 and 4.4); ordinary dispatch owns both checks.
-        """
-        from ..governance.lifecycle import receipt_markers_absent
-
-        if principal.authorization_session_id is not None or principal.verified_authorization_session is not None:
-            return "delegated_session"
-        if not receipt_markers_absent(self.root, request_budget.checkpoint):
-            return "lifecycle_markers"
-        return None
 
     def _busy_refusal(self, message):
         """The retryable refusal for a request this store thread did not serve in time."""

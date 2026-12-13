@@ -11840,7 +11840,8 @@ def invoke_command(
                         Path(injected[0]), request_budget.checkpoint,
                     ))
                     if not empty:
-                        raise store_connection.RecordsSnapshotIneligible("lifecycle_markers")
+                        # The ordinary release path reads the markers on this same commit.
+                        raise store_connection.RecordsSnapshotIneligible("lifecycle_markers", beside=True)
                 if vault_store_mode.store_mode_for_reads(injected[0]):
                     if detached:
                         snapshot_scope.enter_context(vault_store_read.page_snapshot_at_pin(
