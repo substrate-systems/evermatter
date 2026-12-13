@@ -11318,7 +11318,14 @@ def op_transfer_artifact(
         if not 1 <= len(artifacts) <= _DOWNLOAD_BATCH_MAX:
             raise ValueError(f"INVALID_MODE: artifacts takes 1 to {_DOWNLOAD_BATCH_MAX} pages")
         handoffs: list[dict] = []
+        budget = request_budget_module.current()
         for named in artifacts:
+            # Fetching an evicted original can take most of a call. A client that times out gets none of the links,
+            # so stop starting new ones; the first page always runs.
+            if handoffs and budget is not None and budget.remaining() <= request_budget_module.DELIVERY_RESERVE_SECONDS:
+                handoffs.append({"page": named, "error": {"message": "ORIGINAL_NOT_FETCHED_YET: this call ran out of "
+                                 "time before reaching this page; ask for it again"}})
+                continue
             try:
                 reply = op_transfer_artifact(
                     vault_root, operation="download",

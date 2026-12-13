@@ -4100,7 +4100,10 @@ def open_original(vault: Path, path: str | Path, *, physical: bool = False, read
     with _pin(vault, target, read=read, strict_custody=strict_custody) as (ledger, token):
         snapshot = _read_state(vault, target, strict_custody=strict_custody)
         if snapshot.state == "evicted":
+            fetching = time.monotonic()
             _hydrate(vault, snapshot, ledger, token)
+            if deadline is not None:
+                deadline += time.monotonic() - fetching  # the deadline bounds the hash, not the fetch
             snapshot = _read_state(vault, target, strict_custody=strict_custody)
         with ExitStack() as opened:
             try:

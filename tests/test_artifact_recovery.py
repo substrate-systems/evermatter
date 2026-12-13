@@ -5,10 +5,13 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+
+from test_media_store import selected_store as selected_store
 
 from evermatter import reserved_paths
 
@@ -1194,3 +1197,53 @@ def test_generic_mcp_content_keeps_its_final_origin_check(vault, monkeypatch, su
 
     asyncio.run(consume())
     assert produced
+
+
+def test_an_original_fetched_back_past_the_request_deadline_is_still_delivered(vault, selected_store, monkeypatch):
+    from test_media_store import _offload, _preserved
+
+    from evermatter import artifact_recovery, media_store
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    path = _preserved(vault)
+    source = path.read_bytes()
+    _offload(vault, path)
+    assert media_store.evict(vault, path)
+    fetch = media_store.FilesystemStore.open
+
+    def slow_fetch(*args, **kwargs):
+        time.sleep(0.6)
+        return fetch(*args, **kwargs)
+
+    monkeypatch.setattr(media_store.FilesystemStore, "open", slow_fetch)
+    monkeypatch.setenv("EVERMATTER_MCP_REQUEST_BUDGET_SECONDS", "0.5")
+    who = owner_principal(surface="mcp")
+    with request_scope(who), artifact_recovery.stage(vault, path.relative_to(vault).as_posix(), who) as (held, _):
+        assert held.size == len(source)
+
+
+def test_a_batch_download_stops_fetching_once_the_call_is_out_of_time(vault, selected_store, monkeypatch):
+    from test_media_store import _offload, _preserved
+
+    from evermatter import artifact_recovery, commands, media_store, request_budget
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    pages = []
+    for name in ("first.txt", "second.txt"):
+        path = _preserved(vault, filename=name)
+        _offload(vault, path)
+        assert media_store.evict(vault, path)
+        pages.append(path.relative_to(vault).as_posix() + ".md")
+    monkeypatch.setattr(artifact_recovery, "signing_root", lambda: "private-authority")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://archive.example")
+    fetch = media_store.FilesystemStore.open
+
+    def slow_fetch(*args, **kwargs):
+        time.sleep(0.6)
+        return fetch(*args, **kwargs)
+
+    monkeypatch.setattr(media_store.FilesystemStore, "open", slow_fetch)
+    with request_scope(owner_principal(surface="mcp")), request_budget.window(0.5):
+        reply = commands.op_transfer_artifact(vault, operation="download", artifacts=pages)
+    assert [("error" in item) for item in reply["artifacts"]] == [False, True]
+    assert "ORIGINAL_NOT_FETCHED_YET" in reply["artifacts"][1]["error"]["message"]

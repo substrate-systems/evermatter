@@ -1222,6 +1222,11 @@ class _OriginalDownloadResponse(Response):
                 # A pathsend extension may consume the file after ASGI returns; cleanup must await the actual stream.
                 extensions = {key: value for key, value in scope.get("extensions", {}).items() if key != "http.response.pathsend"}
                 await response({**scope, "extensions": extensions}, receive, checked_send)
+        except artifact_recovery.RecoveryBusy:
+            if started:
+                raise
+            await JSONResponse({"code": "ORIGINAL_BUSY", "reason": "other downloads are in progress; retry shortly"},
+                status_code=503, headers=_RECOVERY_HEADERS)(scope, receive, send)
         except (artifact_recovery.RecoveryUnavailable, reserved_paths.ReservedPathLeafError):
             if started:
                 raise
