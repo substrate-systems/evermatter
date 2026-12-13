@@ -64,7 +64,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import call_spans
+from . import call_spans, thread_cpu
 
 #: Version 2 adds the content-free `access` and `item_count`. A version 1 row
 #: lacks both; every reader treats them as unknown there, and `verify` re-hashes
@@ -689,7 +689,7 @@ def _clip_span_fields(fields: object) -> dict[str, int]:
 #: hash-chained like every field, so it carries its own bound beside the producer's.
 _MAX_SAMPLE_THREADS = 6
 _MAX_SAMPLE_LABEL = 32
-_SAMPLE_COVERAGE = ("complete", "partial", "unavailable")
+_SAMPLE_COVERAGE = (thread_cpu.COMPLETE, thread_cpu.PARTIAL, thread_cpu.UNAVAILABLE)
 
 
 def _clip_cpu_sample(sample: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -704,12 +704,13 @@ def _clip_cpu_sample(sample: Mapping[str, Any] | None) -> dict[str, Any] | None:
 
     def count(key: str, source: Mapping[str, Any] = sample) -> int | None:
         value = source.get(key)
-        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+        whole = isinstance(value, int) and not isinstance(value, bool)
+        return value if whole and value >= 0 else None
 
     coverage = sample.get("coverage")
     shaped: dict[str, Any] = {
         "source": _clip(sample.get("source")),
-        "coverage": coverage if coverage in _SAMPLE_COVERAGE else "unavailable",
+        "coverage": coverage if coverage in _SAMPLE_COVERAGE else thread_cpu.UNAVAILABLE,
     }
     for key in ("window_ms", "resolution_ms", "command_cpu_ms", "process_cpu_ms",
                 "omitted_threads", "residual_cpu_ms"):
@@ -719,7 +720,8 @@ def _clip_cpu_sample(sample: Mapping[str, Any] | None) -> dict[str, Any] | None:
     for entry in (sample.get("threads") or [])[:_MAX_SAMPLE_THREADS]:
         if not isinstance(entry, Mapping) or (cpu := count("cpu_ms", entry)) is None:
             continue
-        item: dict[str, Any] = {"label": str(entry.get("label", ""))[:_MAX_SAMPLE_LABEL], "cpu_ms": cpu}
+        label = str(entry.get("label", ""))[:_MAX_SAMPLE_LABEL]
+        item: dict[str, Any] = {"label": label, "cpu_ms": cpu}
         if entry.get("shared") is True:
             item["shared"] = True
         threads.append(item)

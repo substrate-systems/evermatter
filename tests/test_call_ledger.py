@@ -729,7 +729,8 @@ def test_nested_recall_stages_reach_the_ledger(
     monkeypatch.setattr(
         embeddings, "rerank_pairs", lambda _query, passages: [0.0] * len(passages)
     )
-    # Resident: a budgeted call defers a cold reranker to a background load and records no rerank span.
+    # Resident: a budgeted call defers a cold reranker to a background load
+    # and records no rerank span.
     monkeypatch.setattr(embeddings, "_RERANKER", object(), raising=False)
     # The row keeps its slowest spans; in a fixture vault every span is fast,
     # so which ones survive the cap is timing noise, not what this checks.
@@ -753,7 +754,8 @@ def test_a_budgeted_row_records_what_the_budget_did(
 ) -> None:
     from evermatter import commands, embeddings, request_budget
 
-    # A budget short of the rerank and delivery reserves skips the rerank, and the search still answers.
+    # A budget short of the rerank and delivery reserves skips the rerank,
+    # and the search still answers.
     monkeypatch.setattr(embeddings, "_RERANKER", object(), raising=False)
     seconds = request_budget.RERANK_RESERVE_SECONDS + request_budget.DELIVERY_RESERVE_SECONDS - 1.0
     monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, str(seconds))

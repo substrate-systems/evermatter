@@ -88,14 +88,20 @@ def test_another_busy_thread_is_named_apart_from_the_command_thread():
 
 
 def test_a_helper_that_exits_before_the_command_ends_is_left_in_the_residual():
-    leave = threading.Event()
-    helper = threading.Thread(target=spin, args=(leave,), name="exited-helper")
-    helper.start()  # alive at the start snapshot, gone before the exit snapshot
+    started = threading.Event()
+
+    def burn() -> None:
+        # Its own CPU, not wall time, decides when it exits, so a busy runner cannot starve the proof.
+        started.set()
+        while time.thread_time() < 0.3:
+            sum(range(1000))
+
+    helper = threading.Thread(target=burn, name="exited-helper")
 
     def body():
-        time.sleep(0.5)
-        leave.set()
-        helper.join()
+        helper.start()
+        started.wait()
+        helper.join()  # gone before the exit snapshot
         return "answer"
 
     outcome = run_command(body)
