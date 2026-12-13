@@ -3425,9 +3425,12 @@ class StoreServer:
                 # Every read of the vault's tombstones in the body answers from this one snapshot, which the release
                 # compares again under the receipt (design D4).
                 tombstones = scope.enter_context(lifecycle.pinned_tombstones(self.root))
-                if tombstones.marker_revision is None and lifecycle.FAIL_CLOSED_TOMBSTONE not in tombstones.paths:
+                if (tombstones.marker_revision is None and lifecycle.FAIL_CLOSED_TOMBSTONE not in tombstones.paths
+                        and (tombstones.paths
+                             or not lifecycle.receipt_markers_absent(self.root, request_budget.checkpoint))):
                     # Markers whose revision cannot be named, such as below a reparse point on Windows, would fail
-                    # every release's recheck; the store thread reads them as it did before task 4.4.
+                    # every release's recheck; the store thread reads them as it did before task 4.4. An empty set
+                    # that the absence check proves reads here, and its release proves the absence again.
                     return ordinary(scope, "lifecycle_markers_unproven")
             # One read transaction, so the job row and every check of it read the same commit.
             reader.execute("BEGIN")

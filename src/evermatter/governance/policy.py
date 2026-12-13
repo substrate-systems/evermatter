@@ -1753,7 +1753,7 @@ def _session_release_authority(conn: sqlite3.Connection, session, audience: str,
     try:
         # The session's own row alone: a purpose or grant that fails validation must not read as an ended session,
         # since a request that declares its purpose still decides with the grants.
-        authorization_session_authority._active_context(conn, session, now=now)
+        authorization_session_authority.require_active_session_row(conn, session, now=now)
     except AuthorizationSessionUnreadable:
         raise
     except AuthorizationSessionUnavailable:

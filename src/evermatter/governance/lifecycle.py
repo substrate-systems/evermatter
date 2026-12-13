@@ -2284,12 +2284,15 @@ def pinned_tombstones(vault_root: Path) -> Iterator[TombstoneSnapshot]:
 def pinned_tombstones_current(vault_root: Path, pinned: TombstoneSnapshot) -> bool:
     """Whether the markers that ``pinned`` was read from still stand, by their physical revision alone.
 
-    A fail-closed set withholds every governed path, so no later marker withholds more. Markers whose revision could
-    not be named prove nothing.
+    A fail-closed set withholds every governed path, so no later marker withholds more. An empty set whose revision
+    could not be named stands while the markers stay absent (`receipt_markers_absent`), which its read proved at its
+    decision. Markers whose revision could not be named prove nothing.
     """
     if FAIL_CLOSED_TOMBSTONE in pinned.paths:
         return True
-    return pinned.marker_revision is not None and tombstone_marker_revision(vault_root) == pinned.marker_revision
+    if pinned.marker_revision is None:
+        return not pinned.paths and receipt_markers_absent(vault_root, request_budget.checkpoint)
+    return tombstone_marker_revision(vault_root) == pinned.marker_revision
 
 
 @dataclass(frozen=True, slots=True)
