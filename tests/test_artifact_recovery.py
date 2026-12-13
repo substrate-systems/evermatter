@@ -1255,3 +1255,22 @@ def test_a_batch_download_stops_fetching_once_the_call_is_out_of_time(vault, sel
     assert "ORIGINAL_NOT_FETCHED_YET" in reply["artifacts"][1]["error"]["message"]
     # The lead line is what the agent repeats: a page never tried is not a missing one.
     assert "not tried yet" in reply["outcome"] and "could not be found" not in reply["outcome"]
+
+
+def test_a_page_named_without_the_knowledge_base_folder_still_downloads(vault, selected_store, monkeypatch):
+    from test_media_store import _preserved
+
+    from evermatter import artifact_recovery, commands
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.kbdir import managed_join
+
+    path = _preserved(vault, filename="photo.txt")
+    page = path.relative_to(vault).as_posix()
+    # Callers drop the managed folder, as every other page parameter allows.
+    unprefixed = page.removeprefix(managed_join(""))
+    assert unprefixed != page
+    monkeypatch.setattr(artifact_recovery, "signing_root", lambda: "private-authority")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://archive.example")
+    with request_scope(owner_principal(surface="mcp")):
+        reply = commands.op_transfer_artifact(vault, operation="download", artifacts=[unprefixed])
+    assert "error" not in reply["artifacts"][0], reply["artifacts"][0]
