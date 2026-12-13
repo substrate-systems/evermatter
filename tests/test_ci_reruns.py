@@ -1,15 +1,17 @@
 """A shard's single rerun lets a flake through and nothing else.
 
-Runs real pytest with the core shard's xdist flags and `--reruns 1` in a scratch
-project. A flake that passes on its rerun passes the shard; a failure that depends
-on state an earlier test left behind that is still there, and a crashed worker, still fail it. The merge queue relies
-on all three: it exists to catch breakage, and only flakes may pass on a second try.
+Runs real pytest with the shard's xdist flags, `--reruns 1` and the reran-tests
+recorder in a scratch project, then scripts/ci_rerun_check.py as CI does. A flake
+passes both. A failure from state that an earlier test left behind and a crashed
+worker fail the shard; a failure that only a test's first call in a process shows
+fails the fresh-process check. The merge queue relies on all of these: it exists
+to catch breakage, and only flakes may pass on a second try.
 """
 
 from __future__ import annotations
 
 import os
-import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -17,7 +19,21 @@ from pathlib import Path
 import pytest
 import yaml
 
-WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
+REPOSITORY = Path(__file__).resolve().parents[1]
+WORKFLOW = REPOSITORY / ".github" / "workflows" / "ci.yml"
+
+# The scratch project's conftest registers the repository's own recorder.
+CONFTEST = f"""
+import sys
+sys.path.insert(0, {str(REPOSITORY / "tests")!r})
+import ci_reruns
+
+def pytest_addoption(parser):
+    ci_reruns.add_option(parser)
+
+def pytest_configure(config):
+    ci_reruns.register(config)
+"""
 
 FLAKY = """
 import os
@@ -38,6 +54,19 @@ def test_a_leaks_state():
 
 def test_b_breaks_on_the_leak():
     assert "LEAKED" not in os.environ
+"""
+
+COLD_START = """
+_index = {}
+
+def lookup(key):
+    if not _index:
+        _index["answer"] = 42
+        return None  # the bug: a cold index answers nothing
+    return _index[key]
+
+def test_lookup():
+    assert lookup("answer") == 42
 """
 
 CRASH = """
@@ -61,29 +90,62 @@ def _distribution_flags(job: str) -> list[str]:
     """
     steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][job]["steps"]
     command = next(step["run"] for step in steps if step.get("name", "").startswith("Run tests"))
-    flags = re.search(r"(-n \d+)\s+(--dist \S+)\s+(--max-worker-restart=\d+)", command)
-    assert flags, f"{job}: the test step no longer names -n, --dist and --max-worker-restart together"
-    return " ".join(flags.groups()).split()
+    words = shlex.split(command.replace("\\\n", " "))
+    flags: list[str] = []
+    for at, word in enumerate(words):
+        if word in ("-n", "--dist"):
+            flags += [word, words[at + 1]]
+        elif word.startswith("--max-worker-restart="):
+            flags.append(word)
+    assert len(flags) == 5, f"{job}: the test step no longer names -n, --dist and --max-worker-restart once each"
+    return flags
 
 
-def _shard(tmp_path: Path, module: str, job: str = "core-tests") -> int:
+def _project(tmp_path: Path, module: str) -> tuple[Path, dict[str, str]]:
     project = tmp_path / "project"
     project.mkdir()
     # Its own ini file makes the scratch project the rootdir, whatever lies above it.
     (project / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (project / "conftest.py").write_text(CONFTEST, encoding="utf-8")
     (project / "test_module.py").write_text(module, encoding="utf-8")
     env = {**os.environ, "FLAKE_FLAG": str(tmp_path / "flag")}
     env.pop("LEAKED", None)
+    env.pop("GITHUB_STEP_SUMMARY", None)
+    return project, env
+
+
+def _shard(tmp_path: Path, module: str, job: str = "core-tests") -> int:
+    project, env = _project(tmp_path, module)
     command = [
         sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
         *_distribution_flags(job), "-o", "timeout=60",
-        "--reruns", "1",
+        "--reruns", "1", "--reran-tests-file=reran.txt",
     ]
     return subprocess.run(command, cwd=project, env=env, capture_output=True, timeout=120).returncode
 
 
-def test_a_flake_that_passes_its_rerun_passes_the_shard(tmp_path: Path) -> None:
+def _fresh_check(tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    project, env = tmp_path / "project", {**os.environ, "FLAKE_FLAG": str(tmp_path / "flag")}
+    env.pop("GITHUB_STEP_SUMMARY", None)
+    command = [
+        sys.executable, str(REPOSITORY / "scripts" / "ci_rerun_check.py"), "reran.txt", "junit",
+        "--", sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+    ]
+    return subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=120)
+
+
+def test_a_flake_passes_the_shard_and_the_fresh_process_check(tmp_path: Path) -> None:
     assert _shard(tmp_path, FLAKY) == 0
+    check = _fresh_check(tmp_path)
+    assert check.returncode == 0, check.stdout
+    assert "passed only on their rerun (1)" in check.stdout
+
+
+def test_a_failure_only_a_cold_process_shows_fails_the_fresh_process_check(tmp_path: Path) -> None:
+    assert _shard(tmp_path, COLD_START) == 0
+    check = _fresh_check(tmp_path)
+    assert check.returncode != 0, check.stdout
+    assert "failed in a new process" in check.stdout
 
 
 @pytest.mark.parametrize("job", ["core-tests", "harness-tests"])

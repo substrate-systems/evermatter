@@ -9,13 +9,15 @@ The merge queue and main's Full runs are serial gates, and flaky tests slow both
 
 - On queue, main-push and Full runs, a core or harness test shard runs pytest with `--reruns 1` (pytest-rerunfailures) on the first run attempt. A failed test reruns once, immediately, in the same worker. The shard passes only if it passes then.
 - A crash, a timeout that kills a worker, and a failure caused by state that an earlier test left behind and that is still there still fail the shard. The rerun happens in the same worker after the same earlier tests, and `--dist loadfile` keeps a crashed test from moving to another worker.
+- A test that passed only on its rerun then runs alone in a new process without reruns. If it fails there, the job fails, so a failure that only a cold process shows is still caught.
 - The pull request tier does not rerun tests. Neither do run attempt 2 and later, so the queue's whole-job rerun stays as today and a test gets at most three runs on one tree.
-- Each shard lists the tests that passed only on their rerun in its job summary. The junit keeps a rerun test as a second testcase, so the queue's failure attribution is unchanged.
+- Each shard lists in its job summary the tests that passed only on their rerun and any that failed in a new process. The junit keeps a rerun test as a second testcase, so the queue's failure attribution is unchanged.
 
 ## Impact
 
 - `pyproject.toml` and `uv.lock`: pytest-rerunfailures joins the dev group.
-- `.github/workflows/ci.yml`: the core and harness test steps pass `--reruns 1` on non-pull-request first attempts and list reran tests.
-- `scripts/ci_reran_tests.py` (new) prints the reran tests from a junit file.
+- `.github/workflows/ci.yml`: the core and harness test steps pass `--reruns 1` on non-pull-request first attempts, and a new step reruns each reran test in a new process.
+- `tests/ci_reruns.py` (new) records reran tests; `scripts/ci_rerun_check.py` (new) runs them in a new process and writes the job summary.
+- `infra/cellctl/uv.lock` records the root package's new dev dependency.
 - `software-release` spec: the Full scenario on cases that run exactly once allows the rerun, and a new requirement states the rerun.
 - A flake on main that passes its rerun no longer opens the `ci-main-failing` issue. The flake appears only in the run's job summary and junit.
