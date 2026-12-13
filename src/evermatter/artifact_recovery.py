@@ -334,7 +334,7 @@ def stage(
                 if preflight is not None and not Context().run(preflight):
                     raise RecoveryUnavailable
                 path, metadata = binding()
-                if materialize and not canonical:
+                if materialize:
                     fetching = time.monotonic()
                     stack.enter_context(media_store.local_originals(root, (path,), read=True))
                     # The deadline bounds reading the file. Time spent fetching an evicted one back does not count:

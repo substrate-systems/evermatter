@@ -1199,7 +1199,10 @@ def test_generic_mcp_content_keeps_its_final_origin_check(vault, monkeypatch, su
     assert produced
 
 
-def test_an_original_fetched_back_past_the_request_deadline_is_still_delivered(vault, selected_store, monkeypatch):
+@pytest.mark.parametrize("canonical", [False, True], ids=["download", "preview"])
+def test_an_original_fetched_back_past_the_request_deadline_is_still_delivered(
+    vault, selected_store, monkeypatch, canonical,
+):
     from test_media_store import _offload, _preserved
 
     from evermatter import artifact_recovery, media_store
@@ -1218,7 +1221,10 @@ def test_an_original_fetched_back_past_the_request_deadline_is_still_delivered(v
     monkeypatch.setattr(media_store.FilesystemStore, "open", slow_fetch)
     monkeypatch.setenv("EVERMATTER_MCP_REQUEST_BUDGET_SECONDS", "0.5")
     who = owner_principal(surface="mcp")
-    with request_scope(who), artifact_recovery.stage(vault, path.relative_to(vault).as_posix(), who) as (held, _):
+    relative = path.relative_to(vault).as_posix()
+    with request_scope(who), artifact_recovery.stage(
+        vault, relative, who, canonical=canonical, strict_exit=canonical,
+    ) as (held, _):
         assert held.size == len(source)
 
 
@@ -1247,3 +1253,5 @@ def test_a_batch_download_stops_fetching_once_the_call_is_out_of_time(vault, sel
         reply = commands.op_transfer_artifact(vault, operation="download", artifacts=pages)
     assert [("error" in item) for item in reply["artifacts"]] == [False, True]
     assert "ORIGINAL_NOT_FETCHED_YET" in reply["artifacts"][1]["error"]["message"]
+    # The lead line is what the agent repeats: a page never tried is not a missing one.
+    assert "not tried yet" in reply["outcome"] and "could not be found" not in reply["outcome"]
