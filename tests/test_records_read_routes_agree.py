@@ -825,6 +825,48 @@ def test_a_marker_made_before_the_release_withholds_the_page_it_decided(service,
     assert disclosed == queue_disclosed
 
 
+def test_a_receipt_lock_held_past_a_marker_vault_read_ends_it_at_its_deadline(
+        service, monkeypatch, _query_deadline_off_the_runner_clock):
+    """The read validates its pinned markers against the receipt history under the receipt lock, and waits for that
+    lock only within its own deadline (task 4.4). Defect: the pin waited out the lock's 30 s bound."""
+    import threading
+    import time
+
+    from test_collection_store_service import OWNER
+
+    from evermatter.cli_ops import OpError
+    from evermatter.governance import lifecycle
+    from evermatter.query_engine import runtime as query_runtime
+
+    root = service.root
+    an_unrelated_page_deleted(root)
+    # The test suite extends every query profile. Exercise the service's own Records deadline here.
+    monkeypatch.setitem(query_runtime.PROFILES, "records", _query_deadline_off_the_runner_clock["records"])
+    # Another session's receipt append changes the receipt history, so the read validates the markers afresh.
+    lifecycle._cached_tombstone_snapshot.cache_clear()
+    held, done = threading.Event(), threading.Event()
+
+    def another_append():
+        with receipts._receipt_lock(root):
+            held.set()
+            done.wait(60)
+
+    holder = threading.Thread(target=another_append)
+    holder.start()
+    assert held.wait(10)
+    started = time.monotonic()
+    try:
+        with pytest.raises(OpError) as refused:
+            read_as(root, OWNER, QUERY)
+        ended = time.monotonic() - started
+    finally:
+        done.set()
+        holder.join()
+
+    assert refused.value.code == "QUERY_TIMEOUT", refused.value
+    assert ended < 2 * query_runtime.WALL_BACKSTOP_MS / 1000, "the read waited past its own deadline"
+
+
 def test_a_release_rule_tightened_before_the_release_withholds_the_page_it_decided(service, monkeypatch):
     """The release compares the policy stamp of its decision again under the receipt (task 4.2). A rule that
     names one more row before then withholds the page, and one fresh snapshot decides under the new rule."""

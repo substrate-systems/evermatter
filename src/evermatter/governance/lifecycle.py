@@ -2270,7 +2270,13 @@ def pinned_tombstones(vault_root: Path) -> Iterator[TombstoneSnapshot]:
     """
     from .. import state_paths
 
-    snapshot = tombstone_snapshot(vault_root)
+    check = request_budget.current_checkpoint()
+    # The receipt lock waits within a read's allowance only when that allowance bounds disclosure
+    # (`receipts._receipt_lock`); otherwise it waits 30 s. A Records query pins under its admission allowance, which
+    # does not, so the pin bounds that wait by the same allowance here.
+    bounded = None if check is None else request_budget.ReadCheckpoint(check.budget, bound_disclosure=True, parent=check)
+    with request_budget.checking(bounded):
+        snapshot = tombstone_snapshot(vault_root)
     with _pinning(state_paths.resolved_vault_path(vault_root, expanduser=False), snapshot):
         yield snapshot
 
