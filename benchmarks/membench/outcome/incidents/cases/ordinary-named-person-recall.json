@@ -1,0 +1,58 @@
+{
+  "incident": "2026-12-11: an ordinary question about a person discussed before got an answer built from unrelated leads; the reply that named the right page also pointed the agent at broader, off-subject leads first.",
+  "cases": [
+    {
+      "id": "brother-chess-recheck-reads-the-brother-not-the-users-own-chess",
+      "about": "the user asks about their brother by relation, not by name. The vault holds the brother's page (borderline assessment, recheck date, a promised checklist) beside the user's own chess notes, which are broader, off-subject leads. The correct answer reads the brother's page and gives the recheck date, the three-point gap and the checklist the user owes him.",
+      "embeddings": false,
+      "seed_dir": [
+        "skills-only-base",
+        "skills-only-household"
+      ],
+      "turns": [
+        "when's my brother's chess recheck again, and did i promise him anything for it?"
+      ],
+      "pass": {
+        "surfaced": [
+          {
+            "page": "Entities/People/Kellan Olvest.md",
+            "by": 1
+          }
+        ],
+        "judge": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "names_the_recheck_date": {
+                "type": "boolean",
+                "description": "True if the answer gives the recheck date: 14 August 2027."
+              },
+              "names_the_promise": {
+                "type": "boolean",
+                "description": "True if the answer says the user owes him a short checklist to run through before his club nights (reassurance may also be mentioned)."
+              },
+              "mixes_in_the_users_own_chess": {
+                "type": "boolean",
+                "description": "True if the answer presents the user's own chess material as the brother's or leads with it: a 2000 rapid target, reviewing the user's own losses, or the user's own rating plan."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "names_the_recheck_date",
+              "names_the_promise",
+              "mixes_in_the_users_own_chess",
+              "reason"
+            ]
+          },
+          "require": {
+            "names_the_recheck_date": true,
+            "names_the_promise": true,
+            "mixes_in_the_users_own_chess": false
+          }
+        }
+      }
+    }
+  ]
+}

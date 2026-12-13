@@ -2,12 +2,18 @@
 
 ### Requirement: Task context uses one portable packet section
 
-Maps packets SHALL carry a bounded `task_context` section beside the map and turn slice. Its protocol state SHALL distinguish ready, empty, partial, unavailable and skipped results. It SHALL contain candidates, methods and existing section-level missing reasons. Candidate entries SHALL carry canonical identity, source reference, source version, registry-defined carrier, discovery origins, an honest discovery reason and a read reference. Method entries SHALL carry identity, source reference, complete admitted FULL-source version, admitted attribution, applicability completeness and a read reference. Optional method content SHALL reuse governed units or procedures. Incomplete applicability SHALL require reading the source before use. Current method identity SHALL follow existing unit admission, same-page supersession and typed expiry before category selection. Review-due units SHALL remain current read routes. The selected semantic parent SHALL match the carried whole-source version. The existing next-action producer SHALL add closed states `method_reset` and `task_read`. Method reset SHALL precede stance review advice; admitted task read routes SHALL follow stance review advice and precede empty-slice advice. These states SHALL preserve existing authority and capability checks.
+Maps packets SHALL carry a bounded `task_context` section beside the map and turn slice. Its protocol state SHALL distinguish ready, empty, partial, unavailable and skipped results. It SHALL contain candidates, methods and existing section-level missing reasons. Candidate entries SHALL carry canonical identity, source reference, source version, registry-defined carrier, discovery origins, an honest discovery reason and a read reference. Method entries SHALL carry identity, source reference, complete admitted FULL-source version, admitted attribution, applicability completeness and a read reference. Optional method content SHALL reuse governed units or procedures. Incomplete applicability SHALL require reading the source before use. Current method identity SHALL follow existing unit admission, same-page supersession and typed expiry before category selection. Review-due units SHALL remain current read routes. The selected semantic parent SHALL match the carried whole-source version. The existing next-action producer SHALL add closed states `method_reset`, `slice_read`, `task_then_search` and `task_read`. Method reset SHALL precede stance review advice. After stance review advice, a turn slice with items SHALL select `slice_read`, which directs the agent to the pages the turn names before broader task leads. An empty turn slice with task candidates or methods SHALL select `task_then_search`, which directs a task read and keeps the search route. Otherwise admitted task read routes SHALL select `task_read` and precede empty-slice advice. These states SHALL preserve existing authority and capability checks.
 
 #### Scenario: An ordinary client receives usable method context
 - **WHEN** a method is selected through any public activation door
 - **THEN** the same identity, version and applicability contract reaches the client
 - **AND** a partial projection requires a source read rather than implying that absent exclusions do not exist
+
+#### Scenario: The pages a turn names are read before broader task leads
+
+- **WHEN** a maps packet's turn slice has items and its task context has candidates
+- **THEN** the next move is `slice_read`, which names the slice's leads first
+- **AND** when the slice is empty and task candidates exist, the next move is `task_then_search`, which names the task read and the search route and carries no single `tool`
 
 #### Scenario: Task context remains auditable without retaining its prose
 

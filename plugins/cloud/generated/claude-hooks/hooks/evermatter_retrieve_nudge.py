@@ -262,10 +262,15 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
                 "answering; a skill's result says how to follow it.",
  'slice_empty': 'Map and slice cover compiled material only. Use `search_memory` for captured '
                 'Sources; an empty slice is not proof of absence.',
+ 'slice_read': "Use `read_page` on the turn slice's leads first: the pages this message names, or "
+               'the candidates it may mean. They come before broader leads.',
  'task_read': 'Use `read_page` to open a read ref from the task context before relying on it. Read '
               'its scope and exclusions before applying it within existing authority.',
  'task_refresh': 'Recall ran out of time before it finished its context. Call `recall_context` '
-                 'again with the same turn and `trigger` set to `task_refresh`.'}
+                 'again with the same turn and `trigger` set to `task_refresh`.',
+ 'task_then_search': 'The slice matched no page by name. Use `read_page` on a task-context lead '
+                     'before relying on it; if none answers, use `search_memory`, which also '
+                     'covers captured Sources.'}
 KIND_SKILL = 'skill'
 
 
@@ -3786,8 +3791,9 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     # on a leading yes/no question opened every first answer with the person's position when its block came first,
     # and in 1 of 8 when it came last. Do not move it back.
     parts = (
-        reset, positions_text, agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, task, turn, tally,
-        current, action,
+        # The turn slice holds the pages the message names, so it reads before the broader task leads.
+        reset, positions_text, agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, turn, tally,
+        current, task, action,
     )
     return "\n".join(part for part in parts if part), complete, stance_complete, shown
 

@@ -18,7 +18,7 @@ from test_activate_context_turn_slice import (
     full_compile_slices,
     postings_reads,
 )
-from test_context_activation_real_compiler import PASSING_TODAY
+from test_context_activation_real_compiler import PASSING_TODAY, RED_TODAY
 from test_governance_egress import _external
 
 from evermatter.governance import principal
@@ -29,6 +29,8 @@ pytestmark = [pytest.mark.timeout(1800)]
 ACTIVATING_MATCHES = ("resolved", "ambiguous", "carried")
 
 _RUNS: dict[str, tuple[product.Tree, dict[str, dict]]] = {}
+#: Each fixture's whole shipped reply, red fixtures included: what the agent reads first is judged on it.
+_PACKETS: dict[str, dict] = {}
 #: Each fixture's `turn_slice` from the full anchors compile, the one the shipped leads-only compile must equal.
 _FULL: dict[str, dict] = {}
 #: A restricted caller's `turn_slice` per fixture, ranked from kept postings and from each candidate's text.
@@ -44,10 +46,8 @@ def slices(tmp_path_factory: pytest.TempPathFactory) -> tuple[product.Tree, dict
         tree = product.prepare_tree(
             tmp_path_factory.mktemp("turn-slice-fixtures") / "tree-0", distractor_count=0
         )
-        _RUNS["run"] = (
-            tree,
-            {fixture.case_id: product.activate(tree.root, fixture)["turn_slice"] for fixture in tree.fixtures},
-        )
+        _PACKETS.update({fixture.case_id: product.activate(tree.root, fixture) for fixture in tree.fixtures})
+        _RUNS["run"] = (tree, {case_id: packet["turn_slice"] for case_id, packet in _PACKETS.items()})
         with pytest.MonkeyPatch.context() as scope:
             full_compile_slices(scope)
             _FULL.update(
@@ -134,3 +134,32 @@ def test_kept_postings_give_a_restricted_caller_the_full_rankings_slice_on_every
         assert block == full[case_id], case_id
     assert _POSTINGS_READS  # the control: the pruned slices were ranked from postings
     assert any(block["items"] for block in pruned.values())  # the control: some fixture turn reached a lead
+
+
+#: The positive fixtures whose gold is not among what the agent reads first in the shipped reply: the slice, then
+#: the first `READ_FIRST` task leads. Each is a falsification target with its reason, as the audit's `RED_TODAY` is;
+#: when the product changes an outcome, this test flips and the entry is updated.
+READ_FIRST = 3
+#: Their reasons are the audit's own (`RED_TODAY` in `test_context_activation_real_compiler.py`), not restated here.
+GOLD_NOT_READ_FIRST = frozenset({"C1", "C2", "C3"})
+
+
+def _read_first(packet: dict) -> list[str]:
+    """The refs an agent reads first: the slice's items, then the first task leads."""
+    slice_refs = [name for item in packet["turn_slice"]["items"] for name in (item["ref"], item.get("path")) if name]
+    task = [item["ref"] for item in (packet.get("task_context") or {}).get("candidates") or ()][:READ_FIRST]
+    return slice_refs + task
+
+
+def test_every_positive_fixture_puts_its_gold_where_the_agent_reads_first(slices) -> None:
+    """The outcome a person asking an ordinary question depends on, on every fixture the audit holds, red ones
+    included: the page the turn is about is among the first things the reply points at."""
+    tree, _blocks = slices
+    missed = {
+        fixture.case_id
+        for fixture in _fixtures(tree, passing=True, resolving=True) + _fixtures(tree, passing=False, resolving=True)
+        if not _refs(tree, fixture.gold) <= set(_read_first(_PACKETS[fixture.case_id]))
+    }
+    assert GOLD_NOT_READ_FIRST <= set(RED_TODAY)
+    assert missed == GOLD_NOT_READ_FIRST, sorted(missed)
+

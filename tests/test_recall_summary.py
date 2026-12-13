@@ -127,7 +127,7 @@ class TestUserSummary:
         packet = _packet()
         recall_summary.attach(packet)
         assert packet["user_summary"] == (
-            "Memory found 3 leads for this message, including Depot ledger, Rosters and Knowledge Base/Notes/c.md. "
+            "Memory found 3 leads for this message, including Rosters, Depot ledger and Knowledge Base/Notes/c.md. "
             "Open one with read_page before relying on it."
         )
 
@@ -392,7 +392,7 @@ class TestLimits:
             "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned.",
         ]
         assert packet["user_summary"] == (
-            "Memory found 2 leads for this message, including A lead and Rosters. "
+            "Memory found 2 leads for this message, including Rosters and A lead. "
             "Open one with read_page before relying on it. "
             "Memory could not search everything; see limits."
         )

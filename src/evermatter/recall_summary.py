@@ -224,9 +224,10 @@ def _items(block: Any, *keys: str) -> list[Mapping[str, Any]]:
 
 
 def _leads(packet: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """The leads a summary counts: task-context candidates, turn-slice items and position items."""
-    leads = _items(packet.get("task_context"), "candidates")
-    leads += _items(packet.get("turn_slice"))
+    """The leads a summary counts, in the order it names them: the turn slice's pages (what the message names), then
+    task-context candidates (broader matches), then position items."""
+    leads = _items(packet.get("turn_slice"))
+    leads += _items(packet.get("task_context"), "candidates")
     leads += _items(packet.get("positions"))
     return leads
 

@@ -2404,9 +2404,9 @@ def _loose_body_group(
 
     `current` is the ranked window of `_carry_title_groups`, which the catalogue
     already cut to pages holding both stems of some loose pair, anywhere on the
-    page. That is not yet a name: each page's title and body are read with the
-    turn's own pairing (`_pair_occurrences`), but over the whole sentence
-    (`_SENTENCE_BREAK`, which also splits lines), so a page that holds the two
+    page. That is not yet a name: each page's title and body must say the pair in
+    two distinct words of one sentence (`_said_in_one_sentence`; `_SENTENCE_BREAK`
+    also splits lines), so a page that holds the two
     words on unrelated lines is dropped. The turn keeps its tight window: a
     speaker says a name as a phrase, while a note writes the same two words
     anywhere in one sentence ("Keen buyer: a rowing club member who asked twice
@@ -2432,14 +2432,7 @@ def _loose_body_group(
         page = find._CACHE.get(Path(vault_root) / path, Path(vault_root))
         if page is None:
             continue
-        text = _positioned_words(page.title + "\n" + page.search_body)
-        # The window is the whole sentence: no two words of one sit further apart than the longest sentence's last token.
-        reach = max((index for sentence in text for index, _stems in sentence), default=0)
-        beside = {
-            pair for _sentence, _left, _right, pair in _pair_occurrences(
-                text, (lone,), window=reach, partners=sorted(partners)
-            )
-        }
+        beside = _said_in_one_sentence(_positioned_words(page.title + "\n" + page.search_body), lone, partners)
         supported = tuple(occurrence for occurrence in words if occurrence[3] in beside)
         if not supported:
             continue
@@ -2449,6 +2442,32 @@ def _loose_body_group(
                 (left, right) for left, right, _pair in _carry_occurrence_positions(turn, sentences, supported)
             )
     return [tuple(kept)] if kept else []
+
+
+def _said_in_one_sentence(
+    sentences: Sequence[Sequence[tuple[int, tuple[str, ...]]]], lone: str, partners: set[str],
+) -> set[tuple[str, str]]:
+    """The pairs of `lone` with a partner stem that one sentence of the page says in two distinct words.
+
+    The page's window is the whole sentence, so one pass over each sentence's word units answers it: pairing every
+    two matching words, as the turn's tight window does, is quadratic in a long sentence.
+    """
+    beside: set[tuple[str, str]] = set()
+    for words in sentences:
+        units: dict[str, set[int]] = {}
+        for unit_id, (_index, stems) in enumerate(words):
+            for stem in stems:
+                if stem == lone or stem in partners:
+                    units.setdefault(stem, set()).add(unit_id)
+        lone_units = units.get(lone)
+        if not lone_units:
+            continue
+        for partner in partners:
+            # Two distinct words: one word unit whose stems hold both is not a pair, as in `_pair_occurrences`.
+            if partner in units and len(lone_units | units[partner]) >= 2:
+                first, second = sorted((lone, partner))
+                beside.add((first, second))
+    return beside
 
 
 def _qualified_carry_title_groups(

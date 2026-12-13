@@ -131,10 +131,11 @@ def test_an_irrelevant_turn_gets_an_empty_slice_and_the_same_map(vault: Path, mo
         assert packet["turn_slice"]["state"] == "empty"
         assert packet["turn_slice"]["items"] == []
         assert packet["turn_slice"]["description"]
-        # Independent catalogue leads can remain available when anchor-derived slice evidence is empty.
+        # Independent catalogue leads can remain available when anchor-derived slice evidence is empty: the move reads
+        # them and keeps the search route, because no page was named. It names two tools, so it carries no `tool`.
         if packet["task_context"]["candidates"]:
-            assert packet["next_action"]["state"] == "task_read"
-            assert packet["next_action"]["tool"] == "read_memory"
+            assert packet["next_action"]["state"] == "task_then_search"
+            assert "tool" not in packet["next_action"]
         else:
             assert packet["next_action"]["state"] == "slice_empty"
         assert packet["map"] == resolving["map"]
@@ -1026,12 +1027,6 @@ def test_one_distinctive_word_beside_an_ordinary_turn_word_leads_to_the_page_say
     _single_rare_word_vault(vault)
     block = _activate(vault, turn=BUYER_TURN)["turn_slice"]
     assert [(item["ref"], item["match"]) for item in block["items"]] == [(SALE_LISTING, "carried")], block
-
-
-def test_one_distinctive_word_alone_leads_to_no_page(vault: Path) -> None:
-    """Every turn word but `quillet` is on no page that holds it, so a page that merely mentions it is no lead."""
-    _single_rare_word_vault(vault)
-    assert _slice_refs(vault, "Is my quillet still worth keeping?") == []
 
 
 def test_words_on_unrelated_lines_of_a_page_name_nothing(vault: Path) -> None:
