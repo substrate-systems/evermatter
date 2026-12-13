@@ -136,11 +136,11 @@ def load_cases(raw: bytes):
 
         @model_validator(mode="after")
         def compile_schema(self):
-            from .context_refs import stored_values
+            from .context_refs import emitted_values
 
             # A case written before the scheme flip pins the old scheme; the response is compared in the
-            # same stored scheme, so both spellings hold, as they do for `references`.
-            self._response_validator = _compile_response_schema(stored_values(self.response_schema))
+            # scheme the service emits, so both spellings hold and every other keyword sees what was served.
+            self._response_validator = _compile_response_schema(emitted_values(self.response_schema))
             return self
 
     class Case(BaseModel):
@@ -228,10 +228,10 @@ def _canary_result(result, expected, *, diagnostics=None) -> tuple[str, str | No
     if outcome != expected.outcome:
         return outcome, "unexpected-outcome"
     if (validator := getattr(expected, "_response_validator", None)) is not None:
-        from .context_refs import stored_values
+        from .context_refs import emitted_values
 
         try:
-            error = next(validator.iter_errors(stored_values(data)), None)
+            error = next(validator.iter_errors(emitted_values(data)), None)
         except Exception:  # noqa: BLE001 - schema failures can contain private case and response data
             return outcome, "invalid-expectation"
         if error is None:
