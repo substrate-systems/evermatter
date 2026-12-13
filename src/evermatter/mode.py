@@ -189,6 +189,14 @@ def _finite_number(text):
     return value
 
 
+def _readable_integer(text):
+    try:
+        return int(text)
+    except ValueError:
+        # Python's own refusal of a very long integer names an interpreter switch no owner can act on.
+        raise ValueError(f"it holds a whole number too long to read ({len(text)} characters)") from None
+
+
 def config_state() -> tuple[dict | None, str | None]:
     """The config as the strict reader sees it: its object, or None and the cause, never the file's path.
 
@@ -196,7 +204,8 @@ def config_state() -> tuple[dict | None, str | None]:
     opt-out, so they make the file unreadable here; unrelated machine settings keep `read_config`.
     """
     return _load_config(
-        strict=True, object_pairs_hook=_unique_settings, parse_constant=_invalid_constant, parse_float=_finite_number
+        strict=True, object_pairs_hook=_unique_settings, parse_constant=_invalid_constant, parse_float=_finite_number,
+        parse_int=_readable_integer,
     )
 
 

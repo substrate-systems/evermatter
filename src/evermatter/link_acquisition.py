@@ -94,6 +94,14 @@ class _Stop(Exception):
         self.outcome, self.reason, self.fix, self.retry_after_ms = outcome, reason, fix, retry_after_ms
 
 
+class _SaveUnconfirmed(Exception):
+    """No answer of the write path said whether the save was stored."""
+
+
+class _NotStored(RuntimeError):
+    """The capture reply names the file as one it did not store."""
+
+
 class _NeedsLargeLane(Exception):
     """The response is too big for the small lane; the job fetches again once it holds the large lane."""
 
@@ -263,13 +271,6 @@ def _write_while_open(
         # this a mutex file would stay beside every record kept for `RETENTION_DAYS`.
         _drop_mutex(vault_root, job_id)
     return latest
-
-
-def _record_open(vault_root: Path, job_id: str, owner: str | None = None) -> bool:
-    """Whether the record is still open and, with `owner`, still this owner's."""
-    with _record_mutex(vault_root, job_id):
-        latest = _read(vault_root, job_id)
-        return latest is not None and latest["state"] == _OPEN and (owner is None or latest.get("owner") == owner)
 
 
 def _scopes(principal: Any) -> list[str] | None:
@@ -453,10 +454,17 @@ class Acquirer:
         token = self.token(job_id)
         try:
             result = _Job(self, record).run()
+        except _SaveUnconfirmed:
+            log.warning("link acquisition job %s could not confirm its save", job_id, exc_info=True)
+            result = _unconfirmed()
         except Exception:  # noqa: BLE001 - a fault in one job must not stop the others, and the caller still gets an outcome
             log.warning("link acquisition job %s failed", job_id, exc_info=True)
             result = {"outcome": UNCLASSIFIED, "reason": "the fetch failed for a reason the service cannot name",
                       "fix": "try again later", "diagnostics": {"cause": "internal"}}
+        if result is not None and record.get("save_asked") and result["outcome"] in (REFUSED, FAILED, UNCLASSIFIED):
+            # An earlier run of this job sent the save and stopped before its answer, so the item can be stored and
+            # nothing that this run was refused shows otherwise.
+            result = _unconfirmed(last_reason=result["reason"])
         if self._stop.is_set() and result is None:
             return  # the service is stopping: stop() releases the job's lease, and the next start adopts it at once
         record = _read(self.vault_root, job_id) or record
@@ -730,9 +738,11 @@ def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
         raise OpError("NOT_FOUND", "path does not exist")
     if record["state"] == _OPEN and not running and _lease_stale(vault_root, job_id):
         # A job whose owner stopped rewriting its lease has no runtime to finish it: the honest answer is to save
-        # again, and it is final — the record closes as failed, so a later resume never adopts it and a repeat read
-        # never answers a different outcome for a ref the caller already saved again.
-        outcome = {"outcome": FAILED, "reason": "the save stopped when the app closed", "fix": "save the link again"}
+        # again, and it is final — the record closes, so a later resume never adopts it and a repeat read never
+        # answers a different outcome for a ref the caller already saved again. An owner that went away after it
+        # sent the save may have stored the item.
+        outcome = _unconfirmed() if record.get("save_asked") else {
+            "outcome": FAILED, "reason": "the save stopped when the app closed", "fix": "save the link again"}
         closed = False
         with _record_mutex(vault_root, job_id):
             latest = _read(vault_root, job_id)  # compare-and-set: close it only if it is still open and still orphaned
@@ -749,17 +759,22 @@ def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
     if record["state"] == _CLOSED and isinstance(queued, Mapping) and queued.get("ref"):
         # The job closed behind a queued write: `read_page` follows it to its final state
         # rather than answering `still_working` forever.
-        settled = _settled_write(vault_root, str(queued["ref"]), principal, result.get("pending") or {})
+        settled = _settled_write(vault_root, str(queued["ref"]), principal, result.get("pending") or {},
+                                 unconfirmed=bool(result.get("unconfirmed")))
         if settled is not None:
             return _reply_for(record, settled, title=record["request"]["title"])
     return _reply_for(record, None, title=record["request"]["title"])
 
 
 def _settled_write(
-    vault_root: Path, write_ref: str, principal: Any, pending: Mapping[str, Any],
+    vault_root: Path, write_ref: str, principal: Any, pending: Mapping[str, Any], *, unconfirmed: bool = False,
 ) -> dict[str, Any] | None:
-    """The job's final result once its queued write settled, or None while the write is still open."""
-    from . import write_intake, write_intake_kept
+    """The job's final result once its queued write settled, or None while the write is still open.
+
+    `unconfirmed` says that an earlier call of the same save got no answer, so a refusal of this write does not
+    settle the item.
+    """
+    from . import write_intake, write_intake_access, write_intake_kept
 
     try:
         view = write_intake.read(vault_root, ref=write_ref, principal=principal)["queued_write"]
@@ -777,6 +792,11 @@ def _settled_write(
     # `kept` is terminal like `failed`; `queued`, `applying` and `redeeming` are still open.
     if state in (write_intake.FAILED, write_intake_kept.KEPT):
         error = view.get("error") or {}
+        # The view states `committed: null` for a failed row whose commit nobody can prove, and leaves the key out of
+        # a refusal that wrote nothing. A refusal that carries `committed: true` failed after its commit.
+        if (unconfirmed or view.get("committed", False) is None
+                or write_intake_access.failure_commit_status(error) is True):
+            return _unconfirmed(queued_write=write_ref)
         return {"outcome": FAILED,
                 "reason": error.get("message") or error.get("reason") or "the queued save was refused",
                 "fix": "fix what the queued-write receipt names and send the link again",
@@ -812,6 +832,13 @@ def _reply_for(record: dict[str, Any] | None, result: dict[str, Any] | None, *, 
     return reply
 
 
+def _unconfirmed(**diagnostics: Any) -> dict[str, Any]:
+    """The result of a save that may have landed: neither "saved" nor "not saved" would be true."""
+    return {"outcome": UNCLASSIFIED, "unconfirmed": True, "reason": "the service could not tell whether this was stored",
+            "fix": "save the link again shortly; if this save was stored, that call finds it",
+            "diagnostics": {"cause": "save_unconfirmed", **diagnostics}}
+
+
 def _summary(outcome: str, result: Mapping[str, Any], title: str) -> str:
     """The line the agent repeats to the person as it is: what the agent does next stays in `next_step`."""
     if outcome == SAVED:
@@ -830,7 +857,7 @@ def _summary(outcome: str, result: Mapping[str, Any], title: str) -> str:
                         f"{_sentence(pending.get('reason'))}")
             return f"The fetch of {title} finished and its save is queued behind another write."
         return f"Still fetching {title}; the fetch continues on its own."
-    return f"Not saved: {_sentence(result.get('reason'))}"
+    return f"{'Not confirmed' if result.get('unconfirmed') else 'Not saved'}: {_sentence(result.get('reason'))}"
 
 
 def _sentence(reason: object) -> str:
@@ -876,6 +903,8 @@ class _Job:
         self.reservation: policy.Reservation | None = None
         self.row: link_providers.ProviderRow | None = None
         self.check_unready = False
+        #: Whether an earlier call of this job's save, in this run or before a restart, was left without an answer.
+        self.unsettled = bool(record.get("save_asked"))
 
     # ----- bookkeeping
 
@@ -897,14 +926,12 @@ class _Job:
             held_uploads.job_binding(f"link-acquire:{self.record['id']}"),
         ):
             try:
-                result = self._pipeline(principal)
+                try:
+                    result = self._pipeline(principal)
+                except _Stop as stop:
+                    result = self._stopped(principal, stop)  # files the link, so it ends as any other filing does
             except _RecordClosed:
                 return None
-            except _Stop as stop:
-                try:
-                    result = self._stopped(principal, stop)
-                except _RecordClosed:  # the record closed while the link-only filing began: nothing more to file
-                    return None
             except artifacts.SafeFetchError as error:
                 if self.acquirer.stopped:
                     return None
@@ -917,6 +944,8 @@ class _Job:
                 result = {"outcome": FAILED, "reason": f"the save was refused: {error.message}", "fix": error.remediation}
             if result is not None and self.check_unready:
                 result.setdefault("diagnostics", {})["earlier_save_check"] = "unknown"
+            if result is not None and self.unsettled and result.get("queued_write") is not None:
+                result["unconfirmed"] = True
             return result
 
     def _stopped(self, principal: Any, stop: _Stop) -> dict[str, Any]:
@@ -931,7 +960,8 @@ class _Job:
         if self.setting_error is not None:
             return {"outcome": FAILED, "reason": "this service's link-acquisition setting is malformed",
                     "fix": f"fix the setting: {self.setting_error}", "diagnostics": {"setting": self.setting_error}}
-        if self.request.get("earlier_save_unknown"):
+        # A job that already sent its save in an earlier run first looks for what that run stored.
+        if self.request.get("earlier_save_unknown") or self.record.get("save_asked"):
             earlier = self._earlier_save(principal)
             if earlier is not None:
                 return earlier
@@ -949,7 +979,7 @@ class _Job:
     # ----- policy before the fetch
 
     def _earlier_save(self, principal: Any) -> dict[str, Any] | None:
-        """The call could not finish the earlier-save check; the job waits for it once more before it fetches."""
+        """The earlier-save check that the call could not finish, or that a resumed job needs, waited for before a fetch."""
         deadline = time.monotonic() + _JOB_CHECK_WAIT_SECONDS
         holding, link_only, unknown = _earlier_save_check(
             self.vault_root, self.request["canonical"], deadline=deadline, principal=principal)
@@ -1276,18 +1306,19 @@ class _Job:
         from . import schema as schema_module
         from . import write_intake, write_intake_kept, writer_lease
 
-        if not self.acquirer.running(self.record["id"]) or not _record_open(
-                self.vault_root, self.record["id"], self.acquirer.token(self.record["id"])):
+        if not self.acquirer.running(self.record["id"]):
             raise _RecordClosed
+        self._note(save_asked=True)  # from here the item can be stored, whatever becomes of this process
         command = write_intake.command_named("capture_source")
         injected: tuple[Any, ...] = (
             (self.vault_root, schema_module.load_source_schema(self.vault_root)) if command.needs_schema
             else (self.vault_root,))
         descriptor = write_intake.restore_surface(self.record.get("surface"), command.name)
         # The reply filter withholds a page that background work rewrites while it looks, and a reply can be lost after
-        # its commit, so a save that landed can name no Source. The same identity replays the stored result: asking
-        # again never saves twice, and nothing a repeat answers takes back that the save landed.
-        landed = False
+        # or during its commit, so one answer can name no Source or leave the outcome open. The same identity replays
+        # the stored result: asking again never saves twice. A repeat's refusal speaks for that repeat only, so it
+        # takes back neither a landed save nor an open outcome.
+        landed, unknown = False, None
         for attempt in range(_CAPTURE_REPLIES):
             if attempt:
                 time.sleep(_CAPTURE_REPLY_WAIT_SECONDS)
@@ -1297,16 +1328,22 @@ class _Job:
                         principal, descriptor, command, *injected, idempotency_key=f"link-acquire:{self.record['id']}",
                         idempotency_principal_scope=principal.audience_id, mutation_request_id=str(uuid.uuid4()),
                         **arguments))
-            except Exception as error:
-                if landed:
-                    break
-                if write_intake_kept.commit_answer(error) is not True:
+            except Exception as error:  # noqa: BLE001 - what the fault proves about the save decides, not its type
+                answer = False if isinstance(error, _NotStored) else write_intake_kept.commit_answer(error)
+                if answer is False and not landed and unknown is None:
                     raise
-                filed = {"source": None}
+                landed = landed or answer is True
+                if answer is None:
+                    unknown, self.unsettled = error, True
+                continue
             if filed.get("source") is not None or (filed.get("queued_write") is not None and not landed):
                 return filed
             landed = True
-        return {"source": None}
+        if landed:
+            return {"source": None}
+        if self.acquirer.stopped:
+            raise _RecordClosed from unknown  # the record stays open: the next start asks again with the same identity
+        raise _SaveUnconfirmed from unknown
 
 
 def _staging(vault_root: Path) -> Path:
@@ -1384,7 +1421,7 @@ def _filed(vault_root: Path, reply: Any) -> dict[str, Any]:
     path = first.get("page") or reply.get("path")
     if not isinstance(path, str):
         if first.get("outcome") == "failed":
-            raise RuntimeError("the capture reply named a file it did not store")
+            raise _NotStored("the capture reply named a file it did not store")
         return {"source": None}
     ref = first.get("ref") or reply.get("ref")
     if not isinstance(ref, str):

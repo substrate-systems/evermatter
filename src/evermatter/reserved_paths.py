@@ -348,6 +348,12 @@ class GenericTreeEntry:
     markdown: bytes | None = None
 
 
+#: How many more times a content floor reads a page whose name was replaced while it was read. A background
+#: rewrite of a page just saved races the floor's read, and a few further looks outlast it; a floor that
+#: still loses denies, as for a withheld page.
+FLOOR_READ_RETRIES = 2
+
+
 @dataclass(slots=True)
 class ReservedPathLeafError(Exception):
     """Content-free failure from the descriptor-bound generic leaf boundary."""
@@ -2075,8 +2081,14 @@ def read_generic_bytes(
     identities: IdentityCatalogue | None = None,
     physical: bool = False,
     max_bytes: int | None = None,
+    retries: int = 0,
 ) -> GenericFileSnapshot:
     """Read one ordinary file through the retained no-follow leaf.
+
+    `retries` re-reads, from a fresh acquisition, a file whose name was replaced while it was read
+    (`IDENTITY_CHANGED`). Only a reader that decides on what it read asks for it, such as a content floor
+    that a background rewrite of a freshly saved page must not turn into a withheld row. Each attempt
+    returns one whole version that the name held, so a retry cannot widen what a first attempt would read.
 
     A generic path with multiple names is structurally ambiguous: one of those
     names may be a private-state name, so generic acquisition refuses it even
@@ -2098,12 +2110,20 @@ def read_generic_bytes(
         if max_bytes is not None and len(stored.data) > max_bytes:
             raise ReservedPathLeafError("INPUT_TOO_LARGE")
         return stored
-    with _generic_identity_catalogue_scope(
-        vault_root, value, identities=identities
-    ) as current:
-        return _read_generic_bytes_held(
-            vault_root, value, identities=current, physical=physical, max_bytes=max_bytes,
-        )
+    for attempt in range(max(0, retries) + 1):
+        try:
+            with _generic_identity_catalogue_scope(
+                vault_root, value, identities=identities
+            ) as current:
+                return _read_generic_bytes_held(
+                    vault_root, value, identities=current, physical=physical, max_bytes=max_bytes,
+                )
+        except ReservedPathLeafError as error:
+            # Only a replaced name is worth another look; the last attempt's refusal stands, as the floors deny it.
+            if error.code != "IDENTITY_CHANGED" or attempt >= retries:
+                raise
+            request_budget.checkpoint()
+    raise AssertionError("unreachable: the last attempt returns or raises")
 
 
 def _read_stored_generic(
@@ -2175,6 +2195,10 @@ def _read_generic_bytes_held(
                 raise ReservedPathLeafError(code)
             with file_result.require() as file:
                 _require_current_generic_directory(filesystem, parent)
+                if file.identity.link_count == 0:
+                    # The name was replaced after it was opened: the open file has no name left, which is no
+                    # extra link of a private name but a rewrite in flight.
+                    raise ReservedPathLeafError("IDENTITY_CHANGED")
                 descriptor_id = identities.descriptor_for(file.identity) if identities else None
                 if descriptor_id is not None or file.identity.link_count != 1:
                     raise ReservedPathLeafError("RESERVED_PATH")

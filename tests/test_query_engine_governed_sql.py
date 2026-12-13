@@ -941,6 +941,10 @@ def test_a_damaged_config_cannot_reopen_a_cached_query(world, sql_config):
                     '{"collections":{"sql_queries":false,"sql_queries":true}}', '{"other":NaN}'):
         sql_config.write_text(damaged)
         assert refused(world, statement)["code"] == "QUERY_UNAVAILABLE"
+    # Python refuses this integer with a hint to change an interpreter limit; the agent gets a cause it can repeat.
+    sql_config.write_text('{"other": ' + "9" * 5000 + "}")
+    found = refused(world, statement)
+    assert "too long to read" in found["message"] and "set_int_max_str_digits" not in found["message"], found
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="The local Linux service can use a config symlink")

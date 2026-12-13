@@ -143,7 +143,7 @@ def _canonical_relative_path(value: str) -> str:
 
 def _read_artifact(vault_root, rel_path: str) -> reserved_paths.GenericFileSnapshot | originals.OriginalSnapshot:
     try:
-        return reserved_paths.read_generic_bytes(vault_root, rel_path)
+        return reserved_paths.read_generic_bytes(vault_root, rel_path, retries=reserved_paths.FLOOR_READ_RETRIES)
     except reserved_paths.ReservedPathLeafError as error:
         if error.code == "MISSING":
             stored = originals.original_state(vault_root, rel_path)
@@ -163,7 +163,7 @@ def _companion_refusal(error: reserved_paths.ReservedPathLeafError) -> Companion
 
 def _read_companion(vault_root, rel_path: str) -> reserved_paths.GenericFileSnapshot:
     try:
-        return reserved_paths.read_generic_bytes(vault_root, rel_path)
+        return reserved_paths.read_generic_bytes(vault_root, rel_path, retries=reserved_paths.FLOOR_READ_RETRIES)
     except reserved_paths.ReservedPathLeafError as error:
         raise _companion_refusal(error) from error
 

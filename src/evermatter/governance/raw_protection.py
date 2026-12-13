@@ -133,7 +133,8 @@ def binding(root: Path, path: str, *, artifact_copy: reserved_paths.GenericFileC
     candidates = (path,) if page_snapshot is not None else _binding_candidates(path, artifact_copy=artifact_copy)
     for candidate in candidates:
         try:
-            raw = reserved_paths.read_generic_bytes(root, candidate).data if page_snapshot is None else page_snapshot
+            raw = (reserved_paths.read_generic_bytes(root, candidate, retries=reserved_paths.FLOOR_READ_RETRIES).data
+                   if page_snapshot is None else page_snapshot)
             fm, _, _ = vault.parse_frontmatter(raw.decode("utf-8"), strict=True)
             block = fm.get("raw_protection")
             if not isinstance(block, dict) or set(block) != {

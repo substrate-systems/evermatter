@@ -678,7 +678,7 @@ def companion_candidates(
                 yield companion, held
             continue
         try:
-            data = reserved_paths.read_generic_bytes(vault, companion).data
+            data = reserved_paths.read_generic_bytes(vault, companion, retries=reserved_paths.FLOOR_READ_RETRIES).data
         except reserved_paths.ReservedPathLeafError as error:
             if error.code != "MISSING":
                 raise

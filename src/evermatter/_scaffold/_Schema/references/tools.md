@@ -165,8 +165,8 @@ what it finds. Never retype what a link holds, and never fetch it yourself.
 6. `already_saved`: a Source already holds the content, and nothing was fetched.
 7. `still_working`: the fetch continues after the call ends. Call `read_page(page="<ref>")` later, once.
    Never poll it in a loop.
-8. `refused`, `failed` or `unclassified`: nothing was saved. Follow `next_step`. A feed's reply lists up to
-   five `episodes`; save one with its `enclosure_url`.
+8. `refused`, `failed` or `unclassified`: nothing was saved, unless `user_summary` says that the save is not
+   confirmed. Follow `next_step`. A feed's reply lists up to five `episodes`; save one with its `enclosure_url`.
 9. A page that needs the person's login is never fetched here. Save it with the person's own browser
    (the next section), or save the text with `content` and keep `url`.
 

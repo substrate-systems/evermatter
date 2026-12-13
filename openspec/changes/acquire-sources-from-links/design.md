@@ -63,7 +63,7 @@ The 10-second wait fits the call. Attachment fetches already run inside the call
 | `still_working` | The job runs. The reply gives the ref. |
 | `refused` | The policy or the input stops the fetch. The reply names the fix. |
 | `failed` | The fetch failed. The reply names the fix. |
-| `unclassified` | The fetch failed for a reason the service cannot name. The reply carries diagnostics. |
+| `unclassified` | The fetch failed for a reason the service cannot name, or the service cannot tell whether the item was stored. The summary says which, and the reply carries diagnostics. |
 
 The `refused` outcome covers a policy or fetch refusal. Bad input is refused earlier, as the call's own tool error before any job starts — `URL_TOO_LONG`, `INVALID_URL`, `INVALID_DOCUMENT_FORM` and `EPISODE_KIND_RESERVED` each name what to change.
 
