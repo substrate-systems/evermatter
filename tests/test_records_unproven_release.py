@@ -259,19 +259,41 @@ def an_access_edit(root):
     return edit
 
 
+def a_registry_written_by_another_session(root, path_of, save):
+    """The registry file that ``save`` writes, put in place after the read decided. A save ends by replacing the file,
+    and the release reads only the file. The save itself runs before the read, whose deadline it would outlast, and
+    its file is set aside until the change."""
+    save()
+    path = Path(path_of(root))
+    saved = path.read_bytes()
+    path.unlink()
+
+    def write():
+        staged = path.with_name(f".{path.name}.tmp")
+        staged.write_bytes(saved)
+        os.replace(staged, path)
+
+    return write
+
+
 def a_new_note_type_area(root):
     from test_promoted_note_types import MEETING_TYPE
     from test_promoted_note_types import _save as save_note_types
 
-    return lambda: another_thread(lambda: save_note_types(root, {"upsert": {"meeting-note": MEETING_TYPE}},
-                                                          "meetings get a folder"))
+    from evermatter import note_types
+
+    return a_registry_written_by_another_session(root, note_types.overlay_path, lambda: save_note_types(
+        root, {"upsert": {"meeting-note": MEETING_TYPE}}, "meetings get a folder"))
 
 
 def a_new_home(root):
     from test_vault_homes import EQUIPMENT
     from test_vault_homes import _save as save_homes
 
-    return lambda: another_thread(lambda: save_homes(root, {"equipment": EQUIPMENT}))
+    from evermatter import homes
+
+    return a_registry_written_by_another_session(root, homes.registry_path,
+                                                 lambda: save_homes(root, {"equipment": EQUIPMENT}))
 
 
 CHANGES = [a_marker_appears, the_marker_changes, the_marker_goes_away, a_governed_commit_completes,
