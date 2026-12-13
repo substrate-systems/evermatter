@@ -123,7 +123,7 @@ A snapshot read SHALL keep a writer that refuses every write bound for the whole
 
 #### Scenario: A lifecycle marker is made after the decision
 
-- **WHEN** a governed deletion of a page that the read reads begins after the read decided and before it returns
+- **WHEN** a governed deletion of a page that the read reads writes its lifecycle marker after the read decided and before it returns
 - **THEN** the read withholds the page
 - **AND** its one fresh snapshot withholds the deleted page, as a read that starts after the deletion does
 

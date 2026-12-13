@@ -936,7 +936,11 @@ def test_markers_that_fail_closed_withhold_every_page_on_both_routes(service, mo
     an_unrelated_page_deleted(root)
     for marker in lifecycle._tombstone_root(root).glob("*.json"):
         marker.write_text("{}", encoding="utf-8")
+    # A marker that is not an ordinary file leaves the markers without a revision, so only the fail-closed set's own
+    # rule lets the release through.
+    (lifecycle._tombstone_root(root) / "not-a-file.json").mkdir()
     assert lifecycle.FAIL_CLOSED_TOMBSTONE in lifecycle.tombstoned_paths(root)
+    assert lifecycle.tombstone_marker_revision(root) is None
     for arguments in (QUERY, {"action": "inspect"}):
         read = reply_or_refusal(lambda arguments=arguments: read_as(root, OWNER, arguments))
         queued, queue_route, _, _ = read_on(server, monkeypatch, "queue", read)
