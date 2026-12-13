@@ -120,6 +120,20 @@ def test_ansible_secret_runner_refuses_two_different_tmpfs_directories(tmp_path:
         ("--extra-vars=k3s_server_token=must-not-reach-argv",),
         ("-e", "k3s_server_token=must-not-reach-argv"),
         ("-ek3s_server_token=must-not-reach-argv",),
+        # -e bundled behind another short option, which overrides the guard flags too.
+        ("-ve", "k3s_flannel_backend_change=must-not-reach-argv"),
+        ("-Cvek3s_etcd_restore=must-not-reach-argv",),
+        # argparse takes the shortest unambiguous prefix.
+        ("--ex", "k3s_server_token=must-not-reach-argv"),
+        ("--limit", "-ek3s_server_token=must-not-reach-argv"),
+        ("--limit", "exomem-alpha", "-ve", "k3s_server_token=must-not-reach-argv"),
+        # Ansible reads a file for @, and runs on every host for a blank pattern.
+        ("--limit", "@must-not-reach-argv"),
+        ("--limit=exomem-alpha,@must-not-reach-argv",),
+        ("--limit", ","),
+        ("--limit= ",),
+        # A second playbook would run with the decrypted secrets.
+        ("must-not-reach-argv.yml",),
     ],
     ids=[
         "extra",
@@ -132,6 +146,16 @@ def test_ansible_secret_runner_refuses_two_different_tmpfs_directories(tmp_path:
         "extra-vars-equals",
         "short-separate",
         "short-attached",
+        "short-bundled",
+        "short-bundled-attached",
+        "shorter-prefix",
+        "limit-value",
+        "after-limit",
+        "limit-file",
+        "limit-file-in-list",
+        "limit-blank-list",
+        "limit-blank",
+        "second-playbook",
     ],
 )
 def test_ansible_secret_runner_rejects_extra_vars_passthrough(
@@ -158,7 +182,7 @@ def test_ansible_secret_runner_rejects_extra_vars_passthrough(
         env={**os.environ, "EVERMATTER_SECRET_TMPFS_DIR": str(tmp_path)},
     )
     assert result.returncode != 0
-    assert "Ansible passthrough must not include extra vars" in result.stderr
+    assert "Ansible passthrough accepts only" in result.stderr
     assert "must-not-reach-argv" not in result.stdout + result.stderr
 
 
@@ -211,7 +235,8 @@ assert os.statvfs(local).f_fsid == os.statvfs(os.environ['TEST_TMPFS_ROOT']).f_f
 pathlib.Path(os.environ['TEST_MARKER']).write_text(
     json.dumps({'args': sys.argv[1:], 'values': [json.loads(path.read_text()) for path in paths],
                 'local_temp': str(local), 'config': os.environ.get('ANSIBLE_CONFIG'),
-                'inject': os.environ.get('ANSIBLE_INJECT_FACT_VARS')})
+                'inject': os.environ.get('ANSIBLE_INJECT_FACT_VARS'),
+                'tags': [os.environ.get('ANSIBLE_RUN_TAGS'), os.environ.get('ANSIBLE_SKIP_TAGS')]})
 )
 """,
     )
@@ -234,6 +259,8 @@ pathlib.Path(os.environ['TEST_MARKER']).write_text(
             *(["--playbook", str(playbook), "--config", str(config)] if shared_playbook else []),
             "--",
             "--check",
+            "--limit",
+            "!exomem-agent-01",
         ],
         capture_output=True,
         text=True,
@@ -242,6 +269,8 @@ pathlib.Path(os.environ['TEST_MARKER']).write_text(
             **os.environ,
             "ANSIBLE_PLAYBOOK_BIN": str(fake_ansible),
             "ANSIBLE_INJECT_FACT_VARS": "True",
+            "ANSIBLE_RUN_TAGS": "always",
+            "ANSIBLE_SKIP_TAGS": "untagged",
             "EVERMATTER_SECRET_TMPFS_DIR": "/dev/shm",
             "SOPS_BIN": str(fake_sops),
             "TEST_DECRYPTED_PATHS": str(decrypted_paths),
@@ -254,7 +283,7 @@ pathlib.Path(os.environ['TEST_MARKER']).write_text(
     assert result.stdout == ""
     invocation = json.loads(marker.read_text(encoding="utf-8"))
     assert invocation["values"] == [{"k3s_server_token": sentinel}]
-    assert "--check" in invocation["args"]
+    assert invocation["args"][-3:] == ["--check", "--limit", "!exomem-agent-01"]
     for path in decrypted_paths.read_text(encoding="utf-8").splitlines():
         assert not Path(path).exists()
     assert not Path(invocation["local_temp"]).exists()
@@ -264,6 +293,8 @@ pathlib.Path(os.environ['TEST_MARKER']).write_text(
     assert str(playbook) in invocation["args"]
     # An operator's environment cannot switch fact injection back on.
     assert invocation["inject"] is None
+    # Nor skip the role's guards, which carry no tag.
+    assert invocation["tags"] == [None, None]
     assert stat.S_IMODE(RUNNER.stat().st_mode) & stat.S_IXUSR
 
 
@@ -367,7 +398,7 @@ def test_ansible_secret_runner_still_rejects_the_manual_restore_extra_var(
         env={**os.environ, "EVERMATTER_SECRET_TMPFS_DIR": str(tmp_path)},
     )
     assert result.returncode != 0
-    assert "Ansible passthrough must not include extra vars" in result.stderr
+    assert "Ansible passthrough accepts only" in result.stderr
 
 
 @pytest.mark.reads_repository_docs

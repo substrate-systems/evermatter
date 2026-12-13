@@ -3,13 +3,15 @@
 #   ansible-playbook remove-agent.yml -e k3s_remove_node=<inventory name>
 # Run it BEFORE removing the agent's entry from k3s_agent_nodes. Pass
 # -e k3s_remove_host_gone=true only after verifying the server is destroyed.
-# With --tags preflight it runs only its reads and refusals, and changes
-# nothing: every task that cordons, moves, drains, stops or deletes is
-# untagged, so that run skips it.
+# With --tags preflight it runs only its reads and refusals: every task that
+# cordons, moves, drains, stops or deletes is untagged, so that run skips it.
+# Its one effect is the module check, which can load WireGuard on a node.
 
 # Before the removal changes anything, every node that stays runs the role's
 # backend and certificate cap refusals, which the firewall converge in the last
-# play would otherwise reach only after the agent is stopped and deleted.
+# play would otherwise reach only after the agent is stopped and deleted. The
+# preflight runs them too: a tag on a dynamic include reaches the included
+# tasks only through `apply`.
 - name: Check the flannel backend and certificate cap on every remaining node
   hosts: hosted_nodes
   become: true
@@ -18,9 +20,12 @@
 
   tasks:
     - name: Check what the flannel backend needs on every remaining node
+      tags: [preflight]
       ansible.builtin.include_role:
         name: k3s
         tasks_from: flannel_backend.yml
+        apply:
+          tags: [preflight]
       when: inventory_hostname != k3s_remove_node | default('')
 
 - name: Guard, preflight, cordon and drain the agent

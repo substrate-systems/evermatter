@@ -861,46 +861,15 @@ def test_the_pod_network_and_flannel_mtu_render_from_one_place(tmp_path: Path) -
     assert install["ansible.builtin.template"]["dest"] == "{{ k3s_flannel_conf_path }}"
 
 
-def test_an_unset_flannel_mtu_adds_nothing_a_restart_would_apply(tmp_path: Path) -> None:
-    # A cluster before its MTU rollout commit. Catches a routine deploy that
-    # restarts K3s on every node: a new key in either config restarts it, and
-    # flannel-conf would also recreate flannel.1.
-    if ANSIBLE_PLAYBOOK is None:
-        pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
-    rendered = {name: tmp_path / name for name in ("server.yaml", "agent.yaml")}
-    play = tmp_path / "render.yml"
-    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
-        {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
-        {"ansible.builtin.set_fact": {
-            "k3s_server_token": "s" * 32, "k3s_agent_token": "a" * 32, "k3s_agent_join_token": "test-token",
-            "private_node_ip": "10.0.0.2", "k3s_server_private_ip": "10.0.0.1",
-            "k3s_resolved_private_interface": "eth0",
-            "k3s_flannel_mtu": None, "k3s_flannel_backend": "vxlan",
-        }},
-        *({"ansible.builtin.template": {"src": str(K3S_ROLE / "templates" / source), "dest": str(rendered[name]),
-                                        "mode": "0600"}}
-          for source, name in (("config.yaml.j2", "server.yaml"), ("agent-config.yaml.j2", "agent.yaml"))),
-    ]}]))
-    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    assert result.returncode == 0, result.stdout + result.stderr
-    server, agent = _yaml(rendered["server.yaml"]), _yaml(rendered["agent.yaml"])
-    assert "flannel-conf" not in server and "cluster-cidr" not in server
-    assert "flannel-conf" not in agent
-    # Neither the backend nor the empty signing cap reaches such a server.
-    assert "flannel-backend" not in server and "kube-controller-manager-arg" not in server
-
-
 @pytest.mark.parametrize(
     "groups,mtu,refused",
     [
-        # Today's fleet: nothing set, nothing joined over a dedicated link.
-        (_TERRAFORM_ONLY, None, False),
+        # Unset, K3s writes its own configuration and a restart keeps the flannel
+        # device at the role's old MTU: a split MTU that nothing reports.
+        (_TERRAFORM_ONLY, None, True),
         (_WITH_DEDICATED, 1400, False),
         # 1450 fits the Cloud network but not the vSwitch host's 1400 link.
         (_WITH_DEDICATED, 1450, True),
-        # A dedicated host joining while flannel sends 1450-byte packets.
-        (_WITH_DEDICATED, None, True),
         # A quoted value would render, but never compare as a number.
         (_TERRAFORM_ONLY, "1400", True),
     ],
@@ -923,35 +892,7 @@ def test_the_flannel_mtu_must_fit_every_link_in_use(
     result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", str(inventory), str(play)],
                             capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if refused:
-        assert result.returncode != 0 and "k3s_flannel_mtu must be unset or an integer" in result.stdout, result.stdout
-    else:
-        assert result.returncode == 0, result.stdout + result.stderr
-
-
-@pytest.mark.parametrize("installed", [True, False])
-def test_the_role_refuses_to_unset_a_flannel_mtu_it_applied(tmp_path: Path, installed: bool) -> None:
-    # Unset after a rollout, K3s writes its own configuration and a restart
-    # keeps flannel.1 at the role's MTU: a split MTU that nothing reports.
-    if ANSIBLE_PLAYBOOK is None:
-        pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
-    conf = tmp_path / "flannel-net-conf.json"
-    if installed:
-        conf.write_text("{}", encoding="utf-8")
-    checks = [task for task in _yaml(K3S_ROLE / "tasks/validate.yml") if task["name"] in (
-        "Look for a flannel configuration the role installed",
-        "Refuse to unset a flannel MTU the role applied",
-    )]
-    assert len(checks) == 2
-    play = tmp_path / "unset.yml"
-    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
-        {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
-        {"ansible.builtin.set_fact": {"k3s_flannel_conf_path": str(conf), "k3s_flannel_mtu": None}},
-        *checks,
-    ]}]))
-    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    if installed:
-        assert result.returncode != 0 and "never by unsetting it" in result.stdout, result.stdout
+        assert result.returncode != 0 and "k3s_flannel_mtu must be an integer" in result.stdout, result.stdout
     else:
         assert result.returncode == 0, result.stdout + result.stderr
 
@@ -1001,7 +942,9 @@ def test_the_role_refuses_to_change_the_installed_flannel_backend_outside_a_wind
     play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
         {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
         {"ansible.builtin.set_fact": {"k3s_flannel_conf_path": str(conf), "k3s_flannel_backend": requested,
-                                      "k3s_flannel_backend_change": change, "k3s_node_role": "agent",
+                                      "k3s_node_role": "agent",
+                                      # Without the window's flag the shipped default decides.
+                                      **({"k3s_flannel_backend_change": True} if change else {}),
                                       "k3s_flannel_wireguard_modprobe": [
                                           "/usr/bin/false" if removed else "/usr/bin/true"]}},
         *checks,
@@ -1224,12 +1167,8 @@ def test_a_revert_to_vxlan_passes_validation_and_rewrites_the_installed_file(tmp
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     conf, server, outcome = tmp_path / "flannel-net-conf.json", tmp_path / "server.yaml", tmp_path / "outcome.json"
-    validate = [task for task in _yaml(K3S_ROLE / "tasks/validate.yml") if task["name"] in (
-        "Validate the flannel MTU against the links in use",
-        "Look for a flannel configuration the role installed",
-        "Refuse to unset a flannel MTU the role applied",
-    )]
-    assert len(validate) == 3
+    validate = next(task for task in _yaml(K3S_ROLE / "tasks/validate.yml")
+                    if task["name"] == "Validate the flannel MTU against the links in use")
     install = next(task for task in _yaml(K3S_ROLE / "tasks/main.yml")
                    if task["name"] == "Install the flannel network configuration")
     # The role's own task, less what needs root and a handler.
@@ -1250,7 +1189,7 @@ def test_a_revert_to_vxlan_passes_validation_and_rewrites_the_installed_file(tmp
                 "k3s_resolved_private_interface": "eth0",
             }},
             {"ansible.builtin.include_tasks": {"file": str(K3S_ROLE / "tasks/flannel_backend.yml")}},
-            *validate,
+            validate,
             install,
             {"ansible.builtin.template": {"src": str(K3S_ROLE / "templates/config.yaml.j2"), "dest": str(server),
                                           "mode": "0600"}},
@@ -1813,6 +1752,7 @@ def test_the_removal_preflight_runs_alone_and_changes_nothing(tmp_path: Path) ->
              if "TAGS:" in line and not line.strip().startswith("play #")]
 
     assert tasks == [
+        "Check what the flannel backend needs on every remaining node",
         "Resolve the one K3s server",
         "Refuse anything but one inventoried agent",
         "Look up the agent's Kubernetes node",
@@ -1841,15 +1781,19 @@ print(json.dumps(scenario["node"] if args[2] == "node" else {"items": scenario[a
 """
 
 
-@pytest.mark.parametrize(("free_gib", "outcome"), [
-    (100, "moving cells fit the remaining nodes' local pools"),
-    (10, "leaves no remaining node with room for the local volume"),
-], ids=["fits", "no-room"])
-def test_the_removal_preflight_refuses_on_its_own_and_only_reads(tmp_path: Path, free_gib: int, outcome: str) -> None:
+@pytest.mark.parametrize(("free_gib", "backend", "outcome"), [
+    (100, "wireguard", "moving cells fit the remaining nodes' local pools"),
+    (10, "wireguard", "leaves no remaining node with room for the local volume"),
+    # The real run refuses a node on another backend, so the preflight must too.
+    (100, "vxlan", "runs the vxlan flannel backend"),
+], ids=["fits", "no-room", "other-backend"])
+def test_the_removal_preflight_refuses_on_its_own_and_only_reads(
+    tmp_path: Path, free_gib: int, backend: str, outcome: str
+) -> None:
     # The operator runs `--tags preflight` alone to check room before moving
-    # cells by hand. The room check sits in an included task file, which runs
-    # under the tag only through the include's `apply`; without it, this run
-    # would skip the check and pass.
+    # cells by hand. The room check and the backend guard sit in included task
+    # files, which run under the tag only through the include's `apply`;
+    # without it, this run would skip the check and pass.
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     k3s = tmp_path / "k3s"
@@ -1869,6 +1813,11 @@ def test_the_removal_preflight_refuses_on_its_own_and_only_reads(tmp_path: Path,
         "statefulsets": [],
         "storageclasses": [{"metadata": {"name": "exomem-cloud-local"}, "provisioner": "topolvm.io"}],
     }))
+    conf = tmp_path / "flannel-net-conf.json"
+    conf.write_text(json.dumps({"Backend": {"Type": backend}}), encoding="utf-8")
+    on_this_machine = {"ansible_become": False, "k3s_flannel_conf_path": str(conf),
+                       "k3s_config_path": str(tmp_path / "config.yaml"),
+                       "k3s_flannel_wireguard_modprobe": ["/usr/bin/true"]}
     playbook = tmp_path / "remove-agent.yml"
     playbook.write_text(_read(ANSIBLE / "remove-agent.yml").replace("/usr/local/bin/k3s", str(k3s)))
     local = {"ansible_connection": "local", "ansible_python_interpreter": "{{ ansible_playbook_python }}"}
@@ -1878,12 +1827,13 @@ def test_the_removal_preflight_refuses_on_its_own_and_only_reads(tmp_path: Path,
 
     result = subprocess.run(
         [str(ANSIBLE_PLAYBOOK), "--tags", "preflight", "-i", str(inventory), str(playbook),
-         "-e", "k3s_remove_node=exomem-agent-01", "-e", "ansible_become=false"],
+         "-e", "k3s_remove_node=exomem-agent-01", "-e", json.dumps(on_this_machine)],
         capture_output=True, text=True, stdin=subprocess.DEVNULL,
         env={**os.environ, "ANSIBLE_ROLES_PATH": str(ANSIBLE / "roles")},
     )
 
-    calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+    log = tmp_path / "calls.jsonl"
+    calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
     assert all(call[:2] == ["kubectl", "get"] for call in calls), calls
     assert outcome in result.stdout, result.stdout + result.stderr
     assert (result.returncode == 0) == (outcome.startswith("moving")), result.stdout + result.stderr

@@ -5,6 +5,10 @@ base_admin_ssh_cidrs: []
 base_administrator_authorized_keys:
   - ssh-ed25519 replace-with-operator-public-key
 
+# Caps every certificate that the Kubernetes CSR API signs. Set it here, not in the role:
+# the run that first applies it restarts the server, so each cluster chooses its window.
+# k3s_cluster_signing_duration: 1h
+
 # The K3s server token, agent token and etcd upload key never go in this file.
 # They arrive from SOPS through infra/scripts/ansible_with_sops.sh:
 #   k3s_server_token <- k3s-server-token.{version}.sops.json

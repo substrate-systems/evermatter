@@ -44,7 +44,8 @@ server with encrypted local cell storage), follow
 
 Add one entry to the foundation variables, then plan, apply, regenerate the
 inventory and converge every node. Never pass `--limit`: every existing node
-must admit the new one, and the join checks that it does.
+must admit the new one, and the join checks that it does. Run the commands
+from a [checked checkout](cloud-platform-deploy.md#check-the-checkout).
 
 A new agent has no public SSH, and `site.yml` refuses a host without NetBird
 when no administrator CIDR is set. Open a temporary CIDR window (see
@@ -118,7 +119,8 @@ Relocation and rollback both use stop/change/start:
 4. To roll back, stop and wait again, remove the chart selection, then resume
    and verify relocation away. Keep the agent taint until that verification;
    only then clear the Terraform entry's `dedicated_cell_id`, regenerate inventory
-   and converge the role to remove its owned reservation. A CX33 cannot become
+   and converge the role from a [checked checkout](cloud-platform-deploy.md#check-the-checkout)
+   to remove its owned reservation. A CX33 cannot become
    an unreserved general agent: remove it or use an allowed general type before
    clearing that host reservation. Unrelated node labels and taints remain intact.
 
@@ -157,7 +159,8 @@ K3s and every container, deletes the Node, and revokes the node's inter-node
 firewall rules. Remove nodes when no invitations are pending: rows admitted
 during the drain are not yet visible as volumes.
 
-The removal reads no secret, so it runs without the SOPS wrapper:
+The removal reads no secret, so it runs without the SOPS wrapper. Run it from a
+[checked checkout](cloud-platform-deploy.md#check-the-checkout):
 
 ```bash
 cd infra/ansible
@@ -182,9 +185,12 @@ A removed agent with a `cells` volume group ends with that device erased
 Regenerate the inventory afterwards. A removed host carries
 `/etc/rancher/k3s/removed`, and `site.yml` skips it, with a warning, rather than
 rejoin it. To abandon a half-finished removal instead, delete that marker on the
-host, run `kubectl uncordon <node>`, and converge with `site.yml`.
+host, run `kubectl uncordon <node>`, and converge with `site.yml` from a
+[checked checkout](cloud-platform-deploy.md#check-the-checkout).
 
 ## Verify
+
+Run the convergence check from a [checked checkout](cloud-platform-deploy.md#check-the-checkout).
 
 ```bash
 kubectl get nodes -L exomem.io/node-pool

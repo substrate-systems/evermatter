@@ -4,7 +4,7 @@ set +x
 umask 077
 
 usage() {
-  echo "usage: ansible_with_sops.sh --inventory PATH --vars FILE [--vars FILE ...] [--playbook PATH --config PATH] [--k3s-etcd-restore] [--k3s-flannel-backend-change] [-- ANSIBLE_ARGS ...]" >&2
+  echo "usage: ansible_with_sops.sh --inventory PATH --vars FILE [--vars FILE ...] [--playbook PATH --config PATH] [--k3s-etcd-restore] [--k3s-flannel-backend-change] [-- [--check] [--limit PATTERN]]" >&2
 }
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -70,18 +70,27 @@ while (($# > 0)); do
   esac
 done
 
-# `set -u` plus a bare `${arr[@]}` on an *empty* array is an unbound-variable
-# error in bash before 4.4 -- which is the /bin/bash macOS still ships. Without
-# the `+` guard this script aborts on argument parsing before it can report any
-# of its own refusals, so the operator sees `unbound variable` where the real
-# answer is "that directory is not tmpfs".
-for argument in ${ansible_args[@]+"${ansible_args[@]}"}; do
-  case "${argument}" in
-    -e | -e?* | --extra*)
-      echo "Ansible passthrough must not include extra vars" >&2
-      exit 2
+# An allowlist of what the runbooks pass. Do not refuse extra vars by name:
+# Ansible also takes them bundled (`-ve`) and abbreviated (`--ex`).
+# The pattern must name a host: Ansible reads a file for `@FILE`, and runs on
+# every host for a blank pattern.
+index=0
+while ((index < ${#ansible_args[@]})); do
+  pattern=""
+  consumed=1
+  case "${ansible_args[index]}" in
+    --check) pattern=all ;;
+    --limit=*) pattern="${ansible_args[index]#--limit=}" ;;
+    --limit)
+      pattern="${ansible_args[index + 1]:-}"
+      consumed=2
       ;;
   esac
+  if [[ ! "${pattern}" =~ ^!?[[:alnum:]][[:alnum:]_.,:\&!*-]*$ ]]; then
+    echo "Ansible passthrough accepts only --check and --limit PATTERN, where PATTERN names hosts" >&2
+    exit 2
+  fi
+  index=$((index + consumed))
 done
 
 if [[ -z "${inventory}" || ! -f "${inventory}" || ! -f "${playbook}" || ! -f "${ansible_config}" || ${#encrypted_vars[@]} -eq 0 ]]; then
@@ -124,8 +133,8 @@ trap cleanup EXIT HUP INT TERM
 # inventory variables.
 export ANSIBLE_CONFIG="${ansible_config}"
 # An environment variable would outrank the file, so drop the one that could
-# switch fact injection back on.
-unset ANSIBLE_INJECT_FACT_VARS
+# switch fact injection back on, and the two that could skip the role's guards.
+unset ANSIBLE_INJECT_FACT_VARS ANSIBLE_RUN_TAGS ANSIBLE_SKIP_TAGS
 
 # Ansible writes controller-side temp files (copy content, module payloads
 # with their arguments) that carry these secrets; keep them on the same tmpfs.
@@ -161,6 +170,11 @@ if [[ "${k3s_flannel_backend_change}" == true ]]; then
   extra_vars+=(--extra-vars '{"k3s_flannel_backend_change": true}')
 fi
 
+# `set -u` plus a bare `${arr[@]}` on an *empty* array is an unbound-variable
+# error in bash before 4.4 -- which is the /bin/bash macOS still ships. Without
+# the `+` guard this script aborts on argument parsing before it can report any
+# of its own refusals, so the operator sees `unbound variable` where the real
+# answer is "that directory is not tmpfs".
 "${ansible_playbook_bin}" \
   --inventory "${inventory}" \
   "${playbook}" \

@@ -252,11 +252,7 @@ def render_role(workdir: Path) -> tuple[dict[str, Any], dict[str, Path]]:
     """The k3s role's flannel configuration for each backend and the values
     the checks expect, rendered by the pinned ansible-core from the role's
     template and defaults, so that no MTU, port, device or CIDR in this module
-    is a copy of the role's.
-
-    The rehearsal uses the role's k3s_flannel_mtu once it is set. While it is
-    unset, before the rollout commit, it uses the smallest dedicated link the
-    role declares, which is the value that commit sets."""
+    is a copy of the role's."""
 
     values, play = workdir / "role-values.json", workdir / "render-role.yml"
     confs = {backend: workdir / f"flannel-net-conf-{backend}.json" for backend in (VXLAN, WIREGUARD)}
@@ -267,10 +263,6 @@ def render_role(workdir: Path) -> tuple[dict[str, Any], dict[str, Path]]:
         # Below task vars, so that each backend's task names its own backend.
         "vars_files": [str(ROLE / "defaults/main.yml")],
         "tasks": [
-            {"ansible.builtin.set_fact": {"k3s_role_default_flannel_mtu": "{{ k3s_flannel_mtu }}"}},
-            {"ansible.builtin.set_fact": {"k3s_flannel_mtu": (
-                "{{ k3s_role_default_flannel_mtu if k3s_role_default_flannel_mtu is not none"
-                " else [k3s_vswitch_mtu, k3s_wireguard_mtu] | min }}")}},
             {"ansible.builtin.template": {"src": str(ROLE / "templates/flannel-net-conf.json.j2"),
                                           "dest": str(workdir / "flannel-net-conf-{{ item }}.json"),
                                           "mode": "0644"}, **for_each_backend},
@@ -282,7 +274,6 @@ def render_role(workdir: Path) -> tuple[dict[str, Any], dict[str, Path]]:
                 " 'pod_mtu': k3s_flannel_pod_mtu | int}}) }}")}, **for_each_backend},
             {"ansible.builtin.copy": {"dest": str(values), "mode": "0644", "content": (
                 "{{ {'k3s_version': k3s_version, 'cluster_cidr': k3s_cluster_cidr,"
-                " 'role_default_flannel_mtu': k3s_role_default_flannel_mtu,"
                 " 'flannel_mtu': k3s_flannel_mtu | int, 'conf_path': k3s_flannel_conf_path,"
                 " 'server_token_file': k3s_server_token_file, 'agent_token_file': k3s_agent_token_file,"
                 " 'join_token_file': k3s_join_token_file,"

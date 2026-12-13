@@ -81,8 +81,8 @@ A restore needs the server token the snapshot was taken with. K3s rewrites `/var
 
    Expect K3s to report the reset complete and exit.
 6. Check the reset flag: `ssh exomem-admin@<server> 'sudo test -e /var/lib/rancher/k3s/server/db/reset-flag && echo pending'`. Expect `pending`.
-7. If `V` is not the version `ansible.hosted-node.k3s-server-token.active` names in `infra/contracts/active-ansible-selection-v1.json`, set it to `V` in a commit on the operator's restore branch.
-8. Converge from that branch with the restore input. The operator runs it outside any agent session, with the inventory and variables of [Add the host](cloud-dedicated-host.md#add-the-host): `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" --k3s-etcd-restore`. The server play writes version `V` to the token file and starts K3s. Expect the server-token guard to pass and the play to finish.
+7. If `V` is not the version `ansible.hosted-node.k3s-server-token.active` names in `infra/contracts/active-ansible-selection-v1.json`, set it to `V` in a commit on the operator's restore branch. Start that branch from a [checked checkout](cloud-platform-deploy.md#check-the-checkout).
+8. Converge from that branch, or from a [checked checkout](cloud-platform-deploy.md#check-the-checkout) if step 7 needed no commit, with the restore input. The operator runs it outside any agent session, with the inventory and variables of [Add the host](cloud-dedicated-host.md#add-the-host): `infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}" --k3s-etcd-restore`. The server play writes version `V` to the token file and starts K3s. Expect the server-token guard to pass and the play to finish.
 9. In a second terminal, as soon as the API answers during step 8, pause cellctl. It restarts with the snapshot's state:
 
    ```bash

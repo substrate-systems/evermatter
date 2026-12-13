@@ -286,7 +286,8 @@ or a version whose SOPS file is missing. Escrowing a new version activates
 nothing; only a reviewed commit to the selection file does. Rotate a token only
 through its own procedure, which owns that commit. The agent token's procedure
 is [Rotate the agent token](cloud-dedicated-host.md#rotate-the-agent-token). Run
-the wrapper with the selected versions:
+the wrapper with the selected versions, from a
+[checked checkout](cloud-platform-deploy.md#check-the-checkout):
 
 ```bash
 export EVERMATTER_SECRET_TMPFS_DIR="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is required}"

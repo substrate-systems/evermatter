@@ -19,7 +19,7 @@ infra/scripts/apply_saved_plan.sh foundation "${EVERMATTER_REPLACEMENT_PLAN:?set
 ```
 
 1. Apply the reviewed saved plan, and retain its exact resource actions.
-2. Regenerate the fleet inventory and converge Ansible twice, with the replacement node ready.
+2. From a [checked checkout](cloud-platform-deploy.md#check-the-checkout), regenerate the fleet inventory and converge Ansible twice, with the replacement node ready.
 3. Apply the verified active SOPS registry and reviewed Helm inputs, with control workloads healthy.
 4. Recover the original CSI binding under [the retained-volume procedure](cloud-node-loss.md), with the recorded volume handle unchanged.
 5. Resume through the ordinary cell lifecycle, with authenticated readiness and matching canonical data and host custody.
@@ -32,6 +32,7 @@ An older etcd restore requires the quarantine and current-control-row checks in 
 
 The retained `hosted-node` destination group contains the K3s and etcd variables used by the current Cloud fleet.
 It is an active Ansible matrix group, not a Hosted runtime profile.
+Run the convergence check from a [checked checkout](cloud-platform-deploy.md#check-the-checkout).
 
 ```bash
 fleet_vars_text="$(infra/scripts/active_ansible_vars.py hosted-node)"

@@ -480,12 +480,11 @@ The pinned ansible-core renders the k3s role's flannel configuration for each
 backend, and the values the checks expect, from the role's own template and
 defaults. Those values include the role's token-file paths. The server and agent
 configs bind mount root-only token files at those paths and carry no token value,
-as the hardened role renders them. It uses the role's `k3s_flannel_mtu` once it is set. While it is unset, before the rollout
-commit, the rehearsal uses the smallest dedicated link the role declares
-(`k3s_vswitch_mtu`, `k3s_wireguard_mtu`), the value that commit sets. The run
-stops before any node starts if the K3s image does not report the role's
-`k3s_version`. The Docker network runs at the Hetzner Cloud network's 1450
-bytes, and the agent lowers its interface to a vSwitch's 1400.
+as the hardened role renders them. The flannel MTU is the role's
+`k3s_flannel_mtu`. The run stops before any node starts if the K3s image does
+not report the role's `k3s_version`. The Docker network runs at the Hetzner
+Cloud network's 1450 bytes, and the agent lowers its interface to a vSwitch's
+1400.
 
 Each node container's first process is a shell that runs K3s. Before it starts
 K3s, the shell moves itself out of the container's root cgroup, as K3s does

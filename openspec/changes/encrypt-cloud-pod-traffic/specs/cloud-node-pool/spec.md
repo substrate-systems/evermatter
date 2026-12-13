@@ -45,7 +45,7 @@ A pod keeps the MTU it started with until it next starts. After a switch to Wire
 
 ### Requirement: The pod network backend changes only in a rehearsed window
 
-The backend SHALL change only through a reviewed configuration change, run in an operator window, with a rehearsed rollback. The switch SHALL run only on a cluster with one server and no agent, before the first agent joins.
+The backend SHALL change only through a reviewed configuration change, run in an operator window, with a rehearsed rollback. The switch SHALL run only on a cluster with one server and no agent, before the first agent joins. If a later run has reverted the switched backend, the operator MAY restore it with agents joined, by a whole-fleet run from current `main` in an operator window.
 
 #### Scenario: Rollback
 
