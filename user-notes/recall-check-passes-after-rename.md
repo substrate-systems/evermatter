@@ -1,4 +1,4 @@
 ---
 title: The memory health check passes again
 ---
-The background check that confirms your memory still answers reported a failure on every run after the rename. It now accepts the new and the old link spelling, so it reports real problems only.
+The background check that confirms your memory still answers could report a failure after the rename even when the answer was right. It now accepts the new and the old link spelling.
