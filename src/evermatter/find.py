@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from . import (
     call_spans,
+    chance_band,
     cli_ops,
     date_precision,
     dimension_display,
@@ -7244,6 +7245,18 @@ def _listed_sources(page: ParsedPage) -> list[str]:
 
 #: The step that places a note's cited recording after it; `budget.skipped` names it on a deadline skip.
 _CITED_RECORDING_STAGE = "cited_recording"
+#: How many compiled hits the step reads, in order: the top of a reply, where a note's evidence helps (D3).
+_CITED_RECORDING_NOTES = 3
+
+
+def _speech_pages(
+    paths: Iterable[str], ranking_metadata: Callable[[set[str]], Mapping[str, Any]],
+) -> set[str]:
+    """The audio and video pages among `paths`, from their stored ranking rows in one read; no page is read."""
+    from . import media_engines
+
+    rows = ranking_metadata(set(paths))
+    return {path for path, row in rows.items() if getattr(row, "media_type", None) in media_engines.SPEECH_KINDS}
 
 
 def _place_cited_recording(
@@ -7255,7 +7268,7 @@ def _place_cited_recording(
 ) -> tuple[list[Hit], str, tuple[str, str] | None]:
     """`hits` with one cited recording placed after its note, the step's outcome, and `(note, recording)`.
 
-    `recordings` are the qualifying recordings, best vector-lane rank first. `listed` gives a compiled
+    `recordings` are the recordings chosen for the notes, best score against the query first. `listed` gives a compiled
     hit's `sources` links and None for any other hit. The notes are the first three compiled hits
     before the last returned hit: after the last of `limit` hits a recording is cut, and with fewer
     hits every ranked recording is already among them.
@@ -7263,7 +7276,9 @@ def _place_cited_recording(
     from . import transcript_passages
 
     returned = min(limit, len(hits))
-    notes = [(at, links) for at, hit in enumerate(hits[: returned - 1]) if (links := listed(hit)) is not None][:3]
+    notes = [(at, links) for at, hit in enumerate(hits[: returned - 1]) if (links := listed(hit)) is not None][
+        :_CITED_RECORDING_NOTES
+    ]
     shown = False
     for at, links in notes:
         for path, recording in recordings.items():
@@ -8034,6 +8049,11 @@ def _find_semantic(
     verified_transcripts: set[str] = set()
     timed_passages: set[str] = set()
     cited_recording_skipped = False
+    cited_recording_failed = False
+    #: The recording chosen for each note, with its best row's score against the query.
+    cited_scores: dict[str, float] = {}
+    # Recordings that the shipped rank rule chose: their score is the lane's order, not a similarity.
+    cited_by_rank: set[str] = set()
     # Collect and rank with the original limit. Only an entirely proved page
     # prefix can join units before hydration; rerank passages retain their path.
     if (
@@ -8140,29 +8160,71 @@ def _find_semantic(
                 extra_paths.add(rel_path)
 
         if prefer_source_passages:
-            # A recording that a compiled page here lists, and that the vector lane ranks within `limit`,
-            # is built beside the ranked rows; finish() decides whether it shows. Nothing else is read.
-            listed = [
-                link for _path, page, _excerpt in selected
+            # The pages that the compiled pages here list are scored by the vector lane itself, whatever
+            # their rank in it: the note vouches for them, so a global rank would drop the recording whose
+            # moment the note left out (a cross-language transcript ranks low). Each note's best-scoring
+            # readable recording whose best row beats chance is built beside the ranked rows; finish()
+            # decides whether it shows. Every selected compiled page is a note here, because a rerank in
+            # finish() can lift any of them into the first places.
+            notes = [
+                page for _path, page, _excerpt in selected
                 if type_basis.selects(page.page_type, note_types.ranks_as_compiled)
-                for link in _listed_sources(page)
             ]
-            cited = [
-                path for path in vector_ranking[:limit]
-                if path not in selected_paths and path not in extra_paths
-                and transcript_passages.cites_path(listed, path)
-            ]
-            if cited and request_budget.skipped_at_deadline(_CITED_RECORDING_STAGE):
-                cited_recording_skipped = True
-                cited = []
-            for rel_path in cited:
-                if (
-                    admissible(rel_path)
-                    and (row := selected_page(rel_path))
-                    and row[1].media_type in media_engines.SPEECH_KINDS
-                ):
+            listed = {page.rel_path: transcript_passages.cited_paths(_listed_sources(page)) for page in notes}
+            wanted = {path for paths in listed.values() for path in paths if admissible(path)}
+            listed_scores = None
+            uncalibrated = False
+            # The `python` lexical backend has no catalogue to read kinds from; like the disk profile, it
+            # keeps the shipped rank rule, and that is a configuration, not a failed read.
+            if wanted and bundle.score_listed is not None and lexstore._catalog_usable():  # noqa: SLF001
+                if request_budget.skipped_at_deadline(_CITED_RECORDING_STAGE):
+                    cited_recording_skipped = True
+                else:
+                    try:
+                        recordings = _speech_pages(wanted, _ranking_metadata)
+                        listed_scores = bundle.score_listed(recordings) if recordings else None
+                        uncalibrated = bool(recordings) and listed_scores is None
+                    except Exception:  # noqa: BLE001 — the optional step must not fail the search
+                        # A failed read is its own outcome, never "none qualifies" (Honest values).
+                        log.warning("cited recording scoring unavailable", exc_info=True)
+                        # The shipped rank rule needs neither the catalogue nor any scoring, so it still runs.
+                        cited_recording_failed = uncalibrated = True
+            else:
+                uncalibrated = bool(wanted)
+            if uncalibrated and not cited_recording_skipped:
+                # No calibrated chance (the disk-scoring profile, a building index, a matrix without durable
+                # row proofs): a listed recording qualifies only within the vector lane's first `limit`
+                # pages, as the step first shipped (D2).
+                ranked = [path for path in vector_ranking[:limit] if path in wanted]
+                unbuilt = [path for path in ranked if path not in selected_paths and path not in extra_paths]
+                if unbuilt and request_budget.skipped_at_deadline(_CITED_RECORDING_STAGE):
+                    cited_recording_skipped = True
+                    ranked = unbuilt = []
+                for rel_path in unbuilt:
+                    if (row := selected_page(rel_path)) and row[1].media_type in media_engines.SPEECH_KINDS:
+                        selected.append(row)
+                        extra_paths.add(rel_path)
+                # finish() keeps only built speech pages; the lane's order stands for a score.
+                for rel_path in ranked:
+                    cited_scores[rel_path] = -float(vector_rank_by_path[rel_path])
+                    cited_by_rank.add(rel_path)
+            for note in notes if listed_scores is not None else ():
+                # Each note is tested on its own recordings' rows: the fewer rows a best line is picked
+                # from, the lower the level that chance reaches (D2).
+                rows = {path: listed_scores.best[path] for path in listed[note.rel_path] & listed_scores.best.keys()}
+                qualifying = chance_band.best_above_chance(rows, listed_scores.floor)
+                if not qualifying or qualifying[0] in cited_scores:
+                    continue
+                rel_path = qualifying[0]
+                if rel_path not in selected_paths:
+                    row = selected_page(rel_path)
+                    if row is None:
+                        continue
+                    chunk_refs[rel_path] = rows[rel_path][1]
                     selected.append(row)
                     extra_paths.add(rel_path)
+                # A selected recording is already a ranked hit: finish() moves it after its note.
+                cited_scores[rel_path] = rows[rel_path][0]
 
         # Freeze the eligible prefix before proof checks. Missing selected text
         # reduces coverage; it must not pull lower fused rows into the answer.
@@ -8524,7 +8586,7 @@ def _find_semantic(
             cited_outcome = "skipped_deadline"
         elif prefer_source_passages:
             recordings = {
-                path: built[path] for path in vector_ranking[:limit]
+                path: built[path] for path in sorted(cited_scores, key=lambda p: (-cited_scores[p], p))
                 if path in timed_passages and path in built and built[path].media_type in media_engines.SPEECH_KINDS
             }
 
@@ -8538,6 +8600,9 @@ def _find_semantic(
             hits, cited_outcome, placement = _place_cited_recording(
                 hits, recordings, limit=limit, listed=listed_by,
             )
+            if cited_recording_failed and cited_outcome == "cited_not_retrieved":
+                # The shipped rank rule found nothing either; the reader learns the read failed (Honest values).
+                cited_outcome = "read_failed"
             shown_after = {hit.path for hit in hits[:limit]}
             cited_displaced = next((path for path in shown_before if path not in shown_after), None)
         final_hits = hits[:limit]
@@ -8561,7 +8626,12 @@ def _find_semantic(
             if placement is not None:
                 note, recording = placement
                 retrieval_trace.evidence_by_id[recording]["ordering_path"].append(
-                    {"stage": _CITED_RECORDING_STAGE, "after": note},
+                    {"stage": _CITED_RECORDING_STAGE, "after": note}
+                    | (
+                        {"vector_rank": vector_rank_by_path[recording]}
+                        if recording in cited_by_rank
+                        else {"similarity": round(cited_scores[recording], 6)}
+                    ),
                 )
         return final_hits
 

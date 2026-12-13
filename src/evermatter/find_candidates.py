@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -234,6 +234,18 @@ class RankedCandidates:
                 index += 1
 
 
+@dataclass(frozen=True)
+class ListedScores:
+    """What `CandidateBundle.score_listed` read: the lane's chance floor and each admitted page's best row.
+
+    `floor(choices)` is the level that the best of that many rows reaches by chance on the lane's own scan
+    (`chance_band.chance_level`). `best` holds `(score, ChunkRef, rows)` by path.
+    """
+
+    floor: Callable[[int], float | None]
+    best: Mapping[str, tuple[float, ChunkRef, int]]
+
+
 @dataclass
 class CandidateBundle:
     """All candidate-lane state needed to build semantic find hits."""
@@ -274,6 +286,10 @@ class CandidateBundle:
     #: The fused candidates in final order for a reader that walks them; `fused`
     #: when the whole list is already in final order.
     ranked: Iterable[tuple[str, float]] | None = None
+    #: The best row of each given page that the vector lane may rank, by path, with the lane's chance
+    #: level (`score_listed` in `collect_candidates`); None when the lane scanned no resident matrix for
+    #: the cited-recording step, so chance is unknown.
+    score_listed: Callable[[Collection[str]], ListedScores | None] | None = None
 
     def in_order(self) -> Iterable[tuple[str, float]]:
         return self.fused if self.ranked is None else self.ranked
@@ -514,6 +530,8 @@ def collect_candidates(
     lane_statuses: dict[str, dict[str, Any]] = {}
 
     vector_ranking: list[str] = []
+    #: Scores pages the vector lane may rank, for the cited-recording step; None when the lane did not run.
+    listed_scorer: Callable[[Collection[str]], ListedScores | None] | None = None
     chunk_text_by_path: dict[str, str | ChunkRef] = {}
     vector_score_by_path: dict[str, float] = {}
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
@@ -595,9 +613,14 @@ def collect_candidates(
                         degraded_out.append("embeddings")
                 elif degraded_out is not None and recall_migration.coverage_unchecked(vault_root):
                     degraded_out.append("embeddings")
-                with _span(timings, "vector.search"):
-                    chunk_hits = []
-                    incomplete: list[str] = []
+                def search_rows(
+                    incomplete: list[str], population: list[Any] | None = None,
+                ) -> list[tuple[str, int, Any, float]]:
+                    """The lane's best rows among its admitted pages, under its own masks, floor and sources.
+
+                    `population` receives each source's scores of the rows it admitted, when its scan has them.
+                    """
+                    rows = []
                     for source in sources:
                         search = source.select_chunks if isinstance(source, embeddings.EmbeddingIndex) else source.search
                         hits = search(
@@ -614,6 +637,7 @@ def collect_candidates(
                                     "incomplete_out": incomplete,
                                     # A ranking lane of `find` reads at its admission floor (D8, D9).
                                     "floor": "named_pages",
+                                    **({"population_out": population} if population is not None else {}),
                                 }
                                 if isinstance(source, embeddings.EmbeddingIndex)
                                 else {}
@@ -624,7 +648,47 @@ def collect_candidates(
                             # catch-up pass: they answer for text it no longer has.
                             current = recall_migration.current_in_build(vault_root, idx, {hit[0] for hit in hits})
                             hits = [hit for hit in hits if hit[0] in current]
-                        chunk_hits.extend(hits)
+                        rows.extend(hits)
+                    return rows
+
+                levels: list[Callable[[int], float | None] | None] = []
+
+                def score_listed(paths: Collection[str]) -> ListedScores | None:
+                    """Each of `paths` that the lane may rank, with its best row, and the lane's chance level.
+
+                    The cited-recording step reads a note's listed pages here, so it sees exactly what
+                    this lane would admit for the caller (D5): the same allowed set, page cut and matrix.
+                    Rows are scored by bisection, never by a second scan. The bundle offers this only
+                    after a resident matrix scan scored the lane's population, so chance can be measured; None when
+                    that matrix holds no durable row proofs or its scores cannot calibrate chance; the step then
+                    keeps the lane's own ranking (D2). The level is computed on the first call only.
+                    """
+                    if not levels:
+                        from . import chance_band
+
+                        levels.append(chance_band.chance_level(
+                            population[0], alpha=float(config.working_set_semantic_alpha),
+                            min_population=int(config.working_set_semantic_min_population),
+                        ))
+                    level = levels[0]
+                    if level is None:
+                        return None
+                    allowed = set(paths) & semantic_paths
+                    if shadow is not None:
+                        allowed &= set(shadow(sorted(allowed)))
+                    best = idx.best_chunks(query_vec, allowed, floor="named_pages") if allowed else {}
+                    return None if best is None else ListedScores(level, best)
+
+                with _span(timings, "vector.search"):
+                    incomplete: list[str] = []
+                    # The population of one matrix scan, kept only for the cited-recording step; a building
+                    # sidecar's second source has its own space, and the disk profile scans no matrix.
+                    population: list[Any] = []
+                    chunk_hits = search_rows(
+                        incomplete, population if prefer_source_passages and building is None else None,
+                    )
+                    if len(population) == 1 and isinstance(idx, embeddings.EmbeddingIndex):
+                        listed_scorer = score_listed
                 # Rows that the store does not vouch for answer nothing: that is no proved miss.
                 unproved = bool(incomplete) and not chunk_hits
                 if unproved and degraded_out is not None:
@@ -1498,6 +1562,7 @@ def collect_candidates(
         lane_rankings=trace_lane_rankings,
         lane_weights=lane_weights,
         lane_statuses=lane_statuses,
+        score_listed=listed_scorer,
         rrf_k=config.rrf_k,
         raw_fused_score_by_path=raw_fused_score_by_path,
         adjusted_score_by_path=adjusted_score_by_path,

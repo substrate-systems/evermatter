@@ -107,10 +107,13 @@ room bounds a file to about a third of its free bytes:
 The served shell lines need curl 7.55 or later on the agent's side, for
 `--suppress-connect-headers` and `-H @file`.
 
-A listed cell issues session handoffs at once, and an older gateway answers
-them 404, so the agent's upload fails. Roll out in this order:
+A listed cell issues session handoffs at once. Every save with `upload` on
+that cell fetches its sender through the gateway at
+`GET /upload/sessions/sender`. A gateway that does not relay that route answers
+404, so the save fails and keeps nothing, even for a small file. Roll out in
+this order:
 
-1. Release the gateway that serves `/upload/sessions`.
+1. Release a gateway that relays `GET /upload/sessions/sender`: substrate-systems/substrate#450 or later. In the Substrate repository, check it with `git merge-base --is-ancestor <merge commit of 450> <image source commit>`.
 2. Set `cellIds` to the canary cell alone and upgrade the chart. cellctl restarts that cell once.
 3. Send a file of at least 1 GiB through an agent, with one interruption, and compare its SHA-256.
 4. Add the other upload cells to `cellIds` and upgrade the chart.
@@ -151,13 +154,42 @@ gateway change, because the gateway must build `upload_url` on another origin.
 
 ## Undo
 
-1. Empty `cloudGateway.uploadSessions.cellIds` and upgrade the chart; the cells stop serving session routes first, so no cell keeps a route its gateway stopped proving.
-2. Read the `cell` StatefulSet of each formerly listed cell; expect no `EVERMATTER_CLOUD_UPLOAD_SESSIONS`. Admission checks only new writes, so a StatefulSet that cellctl has not rewritten keeps the settings.
-3. Roll the gateway back to the release before sessions, if the gateway change itself must be undone.
-4. Remove the cell from `cloudGateway.uploadCellIds` and upgrade the chart; the gateway stops selecting it, so new uploads to it fail.
-5. Wait for cellctl to restart the cell; `upload_files` is withdrawn.
-6. Empty `cloudGateway.uploadCellIds` to withdraw the handoff everywhere. The cells keep the proof key while `cloudGateway.artifactTransportEnabled` is true; with it false, the chart renders as it did before.
-7. Emptying the list does not revert the 900 s read timeout. Remove `traefik.ports.websecure.transport.respondingTimeouts.readTimeout` from the private values, or set the earlier value, and upgrade the chart. The Traefik pod restarts, which causes a short edge outage.
+Emptying `cloudGateway.uploadSessions.cellIds` turns the gateway's session
+routes off at once. A listed cell keeps its session switch until cellctl
+re-renders it: up to one day with upgrade windows on, and never while a manual
+entry holds it. Until then, every save with `upload` on that cell fails and
+keeps nothing, because the cell still hands out lines that fetch the sender
+through the gateway. Steps 4 to 6 of
+[When the session switch stays on a cell](#when-the-session-switch-stays-on-a-cell)
+end that window at once, at the cost of one pod restart outside the window.
+
+1. Empty `cloudGateway.uploadSessions.cellIds` and upgrade the chart. The gateway stops relaying session routes at once.
+2. Read the session switch of each formerly listed cell, under both setting prefixes: `kubectl -n exo-cell-<cell> get statefulset cell -o jsonpath='{.spec.template.spec.containers[0].env[*].name}' | tr ' ' '\n' | grep CLOUD_UPLOAD_SESSIONS`. Expect no output.
+3. If step 2 prints a name, follow [When the session switch stays on a cell](#when-the-session-switch-stays-on-a-cell).
+4. Roll the gateway back to the release before sessions, if the gateway change itself must be undone.
+5. Remove the cell from `cloudGateway.uploadCellIds` and upgrade the chart; the gateway stops selecting it, so new uploads to it fail.
+6. Wait for cellctl to restart the cell; `upload_files` is withdrawn.
+7. Empty `cloudGateway.uploadCellIds` to withdraw the handoff everywhere. The cells keep the proof key while `cloudGateway.artifactTransportEnabled` is true; with it false, the chart renders as it did before.
+8. Emptying the list does not revert the 900 s read timeout. Remove `traefik.ports.websecure.transport.respondingTimeouts.readTimeout` from the private values, or set the earlier value, and upgrade the chart. The Traefik pod restarts, which causes a short edge outage.
 
 Existing capture receipts stay valid. Unused holds and tickets expire through
 their normal lifetimes.
+
+### When the session switch stays on a cell
+
+A cell whose image predates the `EVERMATTER_` names reads `EXOMEM_` names, so
+cellctl renders its switch as `EXOMEM_CLOUD_UPLOAD_SESSIONS`. Admission checks
+only new writes, so a StatefulSet keeps the switch until cellctl rewrites it.
+With upgrade windows on, cellctl re-renders a changed cell only in that cell's
+window, so the rewrite can take up to one day. Server-side apply keeps an entry
+that another field manager owns, such as an entry from a manual edit. That
+entry stays after cellctl's rewrite, and the cell keeps serving sessions.
+
+1. Read when cellctl last re-rendered the cell: `kubectl -n exo-cell-<cell> get statefulset cell -o jsonpath='{.metadata.annotations.exomem\.io/render-digest-applied-at}'`. Expect a time after Undo step 1.
+2. If that time is before Undo step 1, wait until the cell's next upgrade window ends.
+3. Run Undo step 2 again. Expect no output.
+4. If it still prints a name, open the StatefulSet: `kubectl -n exo-cell-<cell> edit statefulset cell`.
+5. In the first container's `env`, delete the entries that end in `CLOUD_UPLOAD_SESSIONS` and `UPLOAD_SESSION_MAX_BYTES`, then save.
+6. Run Undo step 2 again.
+
+Expected result: the cell's pod restarts once, and Undo step 2 prints no output.

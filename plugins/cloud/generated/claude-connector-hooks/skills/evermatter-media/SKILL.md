@@ -2,7 +2,7 @@
 name: evermatter-media
 description: 'Find, view, cite and keep media in Evermatter: PDFs, images, audio and video, with their transcripts, pages and frames. Use when the user asks about a recording, photo, scan or video, wants to look inside one, or shares media to keep.'
 metadata:
-  skill_contract: 62f3813eab1908957cb2d0b95db79ec2c4d381c8165ade963a5a8784498f047c
+  skill_contract: ff74d11259e41482b2d660de77c52ff237a089ed85bd1da40de9b4aec4459856
   version: "0.2.0"
 ---
 
@@ -29,6 +29,12 @@ The user asks about, views or shares a PDF, image, audio recording or video.
 5. Keep new media before you analyse it: `save_source(files=...)`, or `save_evidence(files=...)` for proof; `upload_files` when you hold no file handle.
 6. Cite the artifact with its timestamps, pages or frames. Write a note only for a durable finding, with the artifact in `sources`.
 7. For a set of recordings and documents to compile, follow the multi-source steps of the source compilation pass in [writing](references/writing.md).
+
+## Reading an image exactly
+A `media.image` view with a pixel `max_side` is a scaled JPEG: good for what a picture shows, not for small text or fine detail. Every view says `lossy` and why. For exact pixels, ask for `"max_side": "original"`. An image larger than one tile is refused with the calls that show it by tiles. Each tile in `tile_grid` is an exact PNG at full scale: call `media.image` with `"tile": [[column, row], ...]` and `"tile_side"` set to the grid's `side`, so a changed grid is refused instead of showing another box. One call stops when its images reach the client's limit, and `next_call` shows the tiles it left out. A tile reply carries `whole_original` only when the image's tiles could, at worst, overflow one call; for the whole image, give the person its `original_link` when there is one, or use `download_files`. Turn a sideways scan with `"rotate": 90`, `180` or `270`, clockwise; `tile_grid`, `tile` and `source_box` still count in the upright image before the turn. `read_instructions(topic="media.image")` says what this connection shows and the limits it uses.
+
+## When an operation seems missing
+If `read_instructions` says this client's tool list is older than this release, tell the person to refresh this connector, and do not say that the feature does not exist. If it says the list is not tracked, say only that you cannot find the operation here.
 
 ## Declaring the language
 When a recording's languages are unknown at ingest, ask the user once: "One language or several?" Several is slower, because the engine detects the language in every window. Declare it on the first processing with `manage_memory(operation="media.process", arguments={"path": ..., "language": <code>})`, or `"multilingual": true` for several.

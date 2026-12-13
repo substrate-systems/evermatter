@@ -87,12 +87,23 @@ class PreferredToolDiscovery(Transform):
     commands that keep their own spelling (`public_surface.PASSTHROUGH_COMMANDS`).
     """
 
-    def __init__(self, passthrough_names: frozenset[str]) -> None:
+    def __init__(self, passthrough_names: frozenset[str], vault_root: Path | None = None) -> None:
         self.passthrough_names = passthrough_names
         self.public_tools = {}
+        self.vault_root = vault_root
 
     async def list_tools(self, tools):
-        return [tool for tool in tools if tool.name in self.passthrough_names] + list(self.public_tools.values())
+        listed = [tool for tool in tools if tool.name in self.passthrough_names] + list(self.public_tools.values())
+        if self.vault_root is not None:
+            from . import client_tool_lists
+
+            try:
+                wires = [tool.to_mcp_tool().model_dump(mode="json", by_alias=True) for tool in listed]
+                # Off the loop: recording resolves the caller and writes one small record.
+                await to_thread.run_sync(partial(client_tool_lists.listed, self.vault_root, wires))
+            except Exception:  # noqa: BLE001 -- a list that cannot be recorded is still served; its client stays untracked.
+                log.warning("tool list not recorded for its client", exc_info=True)
+        return listed
 
     async def get_tool(self, name, call_next, *, version=None):
         original = await call_next(name, version=version)
@@ -1435,8 +1446,11 @@ def build_server(
     available = {command.name for command in product_commands}
     discovery = PreferredToolDiscovery(frozenset(
         public for command, public in PASSTHROUGH_COMMANDS.items() if command in available
-    ))
+    ), runtime.vault_root)
     mcp.add_transform(discovery)
+    from . import client_tool_lists
+
+    client_tool_lists.serve(mcp)
     if cloud:
         from .cell_identity import register_identity_route
 

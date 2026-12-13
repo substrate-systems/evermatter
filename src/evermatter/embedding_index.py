@@ -423,13 +423,42 @@ class PageScorer:
         cut = None if self._cut is None else self._cut.key
         return (resident.epoch, resident.generation, resident.instance, resident.stale_paths, digest.digest(), cut)
 
-    def rows(self, path: str) -> np.ndarray | None:
+    @property
+    def resident(self) -> _EmbCache:
+        return self._resident
+
+    def _span(self, path: str) -> tuple[int, int] | None:
+        """The page's rows in the path-sorted matrix, found by bisection; None when it has none it may score."""
         if path in self._skip or (self._cut is not None and not self._cut.keeps(path)):
             return None
         metadata = self._resident.metadata
         low = bisect_left(metadata, path, key=itemgetter(0))
         high = bisect_right(metadata, path, key=itemgetter(0))
-        return self._resident.matrix[low:high] if low < high else None
+        return (low, high) if low < high else None
+
+    def rows(self, path: str) -> np.ndarray | None:
+        span = self._span(path)
+        return None if span is None else self._resident.matrix[span[0]:span[1]]
+
+    def best_rows(self, query_vec: np.ndarray, paths: Iterable[str]) -> dict[str, tuple[float, int, int]]:
+        """Each scored page's best row: `(score, chunk_idx, rows)`, where `rows` counts the page's scored rows."""
+        query = np.asarray(query_vec, dtype=np.float32).reshape(-1)
+        best: dict[str, tuple[float, int, int]] = {}
+        for path in set(paths):
+            if (span := self._span(path)) is not None:
+                scores = self._resident.matrix[span[0]:span[1]] @ query
+                at = int(scores.argmax())
+                best[path] = (float(scores[at]), int(self._resident.metadata[span[0] + at][1]), span[1] - span[0])
+        return best
+
+    def best_refs(
+        self, query_vec: np.ndarray, paths: Iterable[str], proof: ChunkProof,
+    ) -> dict[str, tuple[float, ChunkRef, int]]:
+        """`best_rows` with each best row as a `ChunkRef` under `proof`, the matrix snapshot that scored it."""
+        return {
+            path: (score, ChunkRef(proof, path, chunk), rows)
+            for path, (score, chunk, rows) in self.best_rows(query_vec, paths).items()
+        }
 
     def best_scores(self, query_vec: np.ndarray, paths: Iterable[str]) -> dict[str, float]:
         query = np.asarray(query_vec, dtype=np.float32).reshape(-1)
@@ -3142,11 +3171,13 @@ class EmbeddingIndex:
         defer_cold_load: bool = False,
         incomplete_out: list[str] | None = None,
         floor: str = "released_pages",
+        population_out: list[np.ndarray] | None = None,
     ) -> list[tuple[str, int, str, float]]:
-        """Top-k chunks with eager text, preserving the ordinary search API."""
+        """Top-k chunks with eager text, preserving the ordinary search API; its options match `select_chunks`."""
         return cast(list[tuple[str, int, str, float]], self._search(
             query_vec, k, allowed_paths=allowed_paths, encoded_for=encoded_for,
             defer_cold_load=defer_cold_load, incomplete_out=incomplete_out, floor=floor,
+            population_out=population_out,
         ))
 
     @property
@@ -3159,19 +3190,21 @@ class EmbeddingIndex:
         self, query_vec: np.ndarray, k: int, *, allowed_paths: set[str] | None = None,
         encoded_for: Any = _UNSPECIFIED_SPACE, defer_cold_load: bool = False,
         incomplete_out: list[str] | None = None, floor: str = "released_pages",
+        population_out: list[np.ndarray] | None = None,
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
         """Keep modern passages as references until final evidence selection.
 
         Generation-zero snapshots retain eager text: a cached legacy matrix
         has no durable token, and a different scorer can change tied winners.
+        `population_out`, when given, receives the scores of every admitted row when a matrix scan scored them.
         """
         return self._search(
             query_vec, k, allowed_paths=allowed_paths, encoded_for=encoded_for,
             defer_cold_load=defer_cold_load, defer_text=True, incomplete_out=incomplete_out,
-            floor=floor,
+            floor=floor, population_out=population_out,
         )
 
-    def page_scorer(self) -> PageScorer | None:
+    def page_scorer(self, floor: str = "released_pages") -> PageScorer | None:
         """A scorer bound to the matrix that serves now, or None when no resident matrix serves this profile.
 
         Scoring through it costs O(scored pages' chunks), not O(vault): it scores only those pages' rows, where
@@ -3179,6 +3212,7 @@ class EmbeddingIndex:
         lagging matrix holds stale rows for, or the store does not vouch for. It never loads the matrix on the
         calling thread: a cold one starts the one background load and raises `recall_space.CorpusMatrixCold`.
         The disk-scoring profile keeps no matrix, so it answers None before reading what the store withholds.
+        `floor` is the page cut a filtering caller reads at, as in `_search`.
         """
         resident = self.require_resident_matrix()
         if resident is None:
@@ -3186,7 +3220,22 @@ class EmbeddingIndex:
         withheld = self._withheld()
         if withheld.everything:
             return None
-        return PageScorer(resident, frozenset(withheld.paths), self._cut("released_pages"))
+        return PageScorer(resident, frozenset(withheld.paths), self._cut(floor))
+
+    def best_chunks(
+        self, query_vec: np.ndarray, paths: Iterable[str], *, floor: str = "released_pages",
+    ) -> dict[str, tuple[float, ChunkRef, int]] | None:
+        """Each given page's best row as `(score, ChunkRef, rows)`, scored by bisection (`page_scorer`).
+
+        None when no resident matrix with durable chunk proofs serves: the disk profile, or a generation-zero cache.
+        """
+        scorer = self.page_scorer(floor)
+        if scorer is None or scorer.resident.generation <= 0:
+            return None
+        resident = scorer.resident
+        return scorer.best_refs(
+            query_vec, paths, ChunkProof(self, (resident.epoch, resident.generation, resident.instance), resident.space),
+        )
 
 
     def select_passage_chunks(
@@ -3366,7 +3415,7 @@ class EmbeddingIndex:
         self, query_vec: np.ndarray, k: int, *, allowed_paths: set[str] | None = None,
         encoded_for: Any = _UNSPECIFIED_SPACE, defer_cold_load: bool = False,
         defer_text: bool = False, incomplete_out: list[str] | None = None,
-        floor: str = "released_pages",
+        floor: str = "released_pages", population_out: list[np.ndarray] | None = None,
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
         """Top-k chunk hits: list of `(file_path, chunk_idx, chunk_text, score)`.
 
@@ -3412,7 +3461,7 @@ class EmbeddingIndex:
                     hydrate=True,
                     defer_text=defer_text,
                 )[0]
-        if allowed_paths is None and not withheld and cut is None:
+        if allowed_paths is None and not withheld and cut is None and population_out is None:
             vec_hits = (
                 self._vec_search(query_vec, k, defer_text=True, encoded_for=encoded_for)
                 if defer_text else self._vec_search(query_vec, k)
@@ -3434,6 +3483,7 @@ class EmbeddingIndex:
         return self._score_chunks(
             query_vec, k, metadata, matrix, resident=resident, allowed_paths=allowed_paths,
             withheld=withheld, encoded_for=encoded_for, defer_text=defer_text, cut=cut,
+            population_out=population_out,
         )
 
     def _score_chunks(
@@ -3441,8 +3491,13 @@ class EmbeddingIndex:
         matrix: np.ndarray, *, resident: _EmbCache | None,
         allowed_paths: set[str] | None, withheld: Withheld,
         encoded_for: Any, defer_text: bool, cut: SidecarCut | None = None,
+        population_out: list[np.ndarray] | None = None,
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
-        """Score one immutable matrix through the ordinary masks and chunk proofs."""
+        """Score one immutable matrix through the ordinary masks and chunk proofs.
+
+        `population_out` receives the scores of the rows the masks admit, before the top-k: the population a caller
+        calibrates chance against (`chance_band.chance_floor`). It costs one masked copy, made only when asked.
+        """
         if not metadata:
             return []
         if defer_text and encoded_for is not _UNSPECIFIED_SPACE:
@@ -3476,6 +3531,8 @@ class EmbeddingIndex:
             return []
         # query_vec is (768,) normalized; matrix is (N, 768) normalized.
         scores = matrix @ query_vec.astype(np.float32, copy=False)
+        if population_out is not None:
+            population_out.append(scores if mask is None else scores[mask])
         if mask is not None:
             scores = np.where(mask, scores, -np.inf)
         # argpartition is O(N), then sort the top-k slice.

@@ -77,24 +77,37 @@ def test_cloud_read_decodes_only_in_the_child(vault, cloud_images, monkeypatch):
 
 def test_child_answer_bounds_refuse_malformed_and_oversized_frames(vault, cloud_images):
     """Failure caught: a garbage or oversized child frame reaching the model."""
-    limit = image_view.DEFAULT_INLINE_BYTES
+    import json
+
+    request = image_view.ViewRequest(side=256, inline_bytes=4096, inline_side=256, call_bytes=4096, tile_side=256)
+
+    def frame(meta: dict, payload: bytes = b"") -> io.BytesIO:
+        head = json.dumps(meta).encode()
+        return io.BytesIO(struct.pack("!I", len(head)) + head + payload)
 
     for bad in (b"", b"xx", struct.pack("!I", image_view.FRAME_META_MAX + 1) + b"0" * 5000):
         with pytest.raises(image_view.ImageViewError, match="IMAGE_UNDECODABLE"):
-            image_view._read_frame(io.BytesIO(bad), "p.jpg", limit)
+            image_view._read_frame(io.BytesIO(bad), "p.jpg", request)
 
-    meta = b'{"original":[1,1],"size":[1,1],"taken_at":null,"shrunk":false}'
+    jpeg = b"\xff\xd8" + b"\x00" * 16 + b"\xff\xd9"
+    part = {"length": len(jpeg), "format": "jpeg", "pixels": [1, 1], "box": [0, 0, 1, 1], "scale": 1.0,
+            "encoder": "e", "lossy": True, "lossy_reason": "r", "tile": None, "shrunk": False}
+    meta = {"original": [1, 1], "taken_at": None, "decoder": "d", "grid_bound": 1,
+            "grid": {"side": 1, "columns": 1, "rows": 1, "image": [1, 1]}, "parts": [part]}
+    assert image_view._read_frame(frame(meta, jpeg), "p.jpg", request).parts[0].data == jpeg
     with pytest.raises(image_view.ImageViewError, match="IMAGE_UNDECODABLE"):
-        image_view._read_frame(io.BytesIO(struct.pack("!I", len(meta)) + meta + b"not a jpeg"), "p.jpg", limit)
+        image_view._read_frame(frame(meta, b"not a jpeg" + b"\x00" * 10), "p.jpg", request)
+    # A part that names PNG must be one: a format the parent does not check would reach the model unlabelled.
+    with pytest.raises(image_view.ImageViewError, match="IMAGE_UNDECODABLE"):
+        image_view._read_frame(frame({**meta, "parts": [{**part, "format": "png"}]}, jpeg), "p.jpg", request)
 
     # A payload past the byte bound refuses whole; served truncated, it would render corrupt.
-    oversized = struct.pack("!I", len(meta)) + meta + b"\xff\xd8\xff\xe0" + b"\x00" * 64
+    big = b"\xff\xd8" + b"\x00" * 9000 + b"\xff\xd9"
     with pytest.raises(image_view.ImageViewError, match="IMAGE_UNDECODABLE"):
-        image_view._read_frame(io.BytesIO(oversized), "p.jpg", 16)
+        image_view._read_frame(frame({**meta, "parts": [{**part, "length": len(big)}]}, big), "p.jpg", request)
 
-    meta = b'{"error":"IMAGE_TOO_LARGE","smaller_helps":true}'
     with pytest.raises(image_view.ImageViewError, match="IMAGE_TOO_LARGE.*smaller max_side"):
-        image_view._read_frame(io.BytesIO(struct.pack("!I", len(meta)) + meta), "p.jpg", limit)
+        image_view._read_frame(frame({"error": "IMAGE_TOO_LARGE", "smaller_helps": True}), "p.jpg", request)
 
 
 def test_hostile_inputs_answer_the_personal_codes(vault, cloud_images):

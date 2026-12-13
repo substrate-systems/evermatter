@@ -1480,6 +1480,37 @@ def test_a_first_run_killed_mid_parts_is_resumed_by_the_rerun(upload_env, monkey
     assert _stored(upload_env[0], payload), output
 
 
+@needs_shell
+def test_a_resume_check_refused_with_401_keeps_the_personal_upload(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    """Catches the personal sender dropping its resume state on a 401, which ends nothing on a personal server."""
+    _lower_caps(monkeypatch, one=16 * 1024, part=16 * 1024)
+    payload = _payload(40 * 1024)
+    file = tmp_path / "large.bin"
+    file.write_bytes(payload)
+    tools, cut = tmp_path / "tools", tmp_path / "cut-done"
+    _curl_wrapper(tools, f'for a in "$@"; do [ "$a" = "Upload-Offset: {16 * 1024}" ] && [ ! -f "{cut}" ] '
+                         f'&& : > "{cut}" && exit 28; done')
+
+    def refused(*_args, **_kwargs):
+        raise upload_sessions.SessionError("UPLOAD_HANDOFF_UNAVAILABLE", "the stored secret is no longer accepted", 401)
+
+    with _listening(upload_env[-1]) as listener:
+        _serve_at(monkeypatch, "http://{}:{}".format(*listener))
+        reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", {
+            "title": "Large recording", "source_kind": "session", "upload": {"path": str(file)}})
+        first, _ = _run_line(reply["send"]["shell"], tmp_path, tools=tools)
+        state = _resume_folder(tmp_path, _ticket(reply)) / "state"
+        kept = state.read_bytes()
+        with monkeypatch.context() as patched:
+            patched.setattr(upload_sessions, "open_session", refused)
+            refused_rc, refused_output = _run_line(reply["send"]["shell"], tmp_path, tools=tools)
+        assert refused_rc != 0 and state.read_bytes() == kept, refused_output
+        rc, output = _run_line(reply["send"]["shell"], tmp_path, tools=tools)
+
+    assert first != 0 and cut.exists()
+    assert rc == 0 and output.splitlines()[0] == "Saved Large recording.", output
+
+
 # What the line says when it cannot send.
 
 @needs_shell
@@ -1600,7 +1631,7 @@ def test_a_malformed_receipt_does_not_confirm_a_save(upload_env, tmp_path, monke
         Route("/upload", lambda _request: PlainTextResponse(
             '{"outcome":"Saved recording.",', status_code=201, media_type="application/json"), methods=["POST"]),
         Route(upload_handoff.SENDER_PATH,
-              lambda request: PlainTextResponse(upload_handoff.render_sender(str(request.base_url).rstrip("/")))),
+              lambda request: PlainTextResponse(upload_handoff.render_sender())),
     ])
 
     with _listening(app) as listener:

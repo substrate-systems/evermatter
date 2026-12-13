@@ -57,7 +57,87 @@ Hosted and Cloud cells SHALL keep the per-file and per-call cap that the artifac
 - **WHEN** an agent saves Evidence from a 500 MiB file held through a Cloud session
 - **THEN** the save keeps the file by its exact bytes
 
+### Requirement: A Cloud session cell serves the sender line
+
+On a Cloud upload cell that serves sessions, a save's `upload` reply SHALL serve the sender line. The cell SHALL serve the sender only with the gateway's `upload-sender` proof and no ticket, and its create SHALL admit a save-bound ticket. The sender's Cloud form SHALL read `Exomem-Upload-State`. A rerun SHALL run kept sender bytes only after they match the pinned digest (design D8).
+
+#### Scenario: A saved Cloud send
+
+- **WHEN** the sender sends a file through a gateway that relays only the contract's headers, and the cell saves it
+- **THEN** the line's first line is the saved sentence and it exits 0
+
+#### Scenario: The gateway answers for itself
+
+- **WHEN** the gateway answers 429 or 503 to the sender's send
+- **THEN** the line prints "Evermatter Cloud is unavailable. Try again later." and gives the `status` read
+
+#### Scenario: A cell refuses the open
+
+- **WHEN** the gateway relays a cell's refusal of the sender's open with a status that HTTP does not define as "try later", such as 403
+- **THEN** the line says the upload could not start and prints the refusal's JSON in diagnostics, without saying to run the line again
+- **AND** the reply's run instruction tells the agent to use the reason in that JSON's `outcome`
+
+#### Scenario: A fetch spends nothing
+
+- **WHEN** the gateway relays `GET /upload/sessions/sender` for an unspent ticket
+- **THEN** the cell answers the sender without a ticket, and the ticket stays unspent for the send that follows
+
+#### Scenario: A rerun after the handoff expired
+
+- **WHEN** a send in parts is cut after some parts arrived, the handoff's 900 seconds pass so that a new sender fetch is refused, and the agent runs the same line again
+- **THEN** the line runs the kept sender after its digest matches, makes no second create, and resumes the session from the cell's offset
+
+#### Scenario: A kept sender that changed
+
+- **WHEN** the sender kept in the upload directory no longer matches the pinned digest
+- **THEN** the line does not run it, fetches the sender again with the ticket, and keeps the session's files if that fetch is refused
+
+### Requirement: Only the gateway's terminal refusal ends a kept Cloud upload
+
+A Cloud client SHALL discard its kept files and open no session only when the gateway's own `Exomem-Upload-Refusal` names `UPLOAD_SESSION_AUTHORITY_ENDED` on a 401, or `UPLOAD_SESSION_GONE` on a 404 or 410. The gateway SHALL NOT relay that header from a cell. On any other answer the client SHALL keep its files and send no create (design D9).
+
+#### Scenario: A bare 401 or 404 from the gateway
+
+- **WHEN** a Cloud rerun's check of its kept session gets 401 or 404 without the header
+- **THEN** the client keeps both kept files, sends no create and says to run the line again
+- **AND** the sender also gives the `status` read
+
+#### Scenario: A session the cell no longer has
+
+- **WHEN** a Cloud rerun's check gets 404 with `Exomem-Upload-Refusal: UPLOAD_SESSION_GONE`
+- **THEN** the client discards the kept files and sends no create
+- **AND** the sender gives the `status` read and says to save again if the file was not saved, and the three-step open line says to ask for a new handoff if the file was not saved
+
+#### Scenario: A refusal that a rerun cannot change
+
+- **WHEN** the Cloud three-step open line's check of its kept session gets a status that HTTP does not define as "try later", such as 403
+- **THEN** the line keeps its kept files, sends no create, and names a new handoff run from another directory
+
+#### Scenario: A cell without session routes
+
+- **WHEN** a cell whose session routes are off answers a session's `HEAD` with 404
+- **THEN** the gateway sends no `Exomem-Upload-Refusal`, and the client keeps its files
+
+#### Scenario: A cell that sends the header
+
+- **WHEN** a cell's answer carries `Exomem-Upload-Refusal`
+- **THEN** the gateway does not relay that header
+
+#### Scenario: The personal sender keeps its rule
+
+- **WHEN** the personal sender's check of its kept session gets 401
+- **THEN** it keeps its kept files, as before this change
+
 ## MODIFIED Requirements
+
+### Requirement: A Cloud cell keeps one inline one-request line
+
+A Cloud `upload` reply from a cell that does not serve sessions SHALL serve one inline line. The line SHALL refuse an over-cap file before sending and name the cap and file size. It SHALL use one request, print a plain verdict, and preserve the gateway body in diagnostics. The run text SHALL say that a rerun sends the whole file. Curl 7.84.0 or later reads the upload verdict header. If the verdict is unreadable, the line SHALL give the status read.
+
+#### Scenario: A measured file over the cell's cap
+
+- **WHEN** the Cloud line measures the file over the cell's cap
+- **THEN** it refuses before any byte moves and names the cap and the file's size
 
 ### Requirement: A standalone server pulls file handles up to the upload session maximum
 

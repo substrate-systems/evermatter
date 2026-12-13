@@ -75,6 +75,11 @@ _AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed area names o
     "inspect_capture_erasure_policy": "sources",
     "reserve_source_capture": "sources", "settle_source_capture": "sources", "erase_captured_source": "sources",
 }
+def command_area(command: str) -> str | None:
+    """The area that prefixes `command`'s door operations, or None for a command with no door operations."""
+    return _AREAS.get(command)
+
+
 #: Renderings that sit in another area than their command's.
 _RENDERING_AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed rendering names whose area differs.
     "grant_session_access": "access", "change_session_access": "access",
@@ -687,10 +692,16 @@ def _import_examples() -> list[dict[str, Any]]:
     ]
 
 
+def _image_features() -> dict[str, Any]:
+    from .image_view import features
+
+    return features()
+
+
 #: Worked examples that read_instructions adds to an operation whose argument is a whole plan.
 _EXAMPLES = {"curation.propose": _curation_examples, "records.import": _import_examples}
 #: A contract that read_instructions adds to an operation whose arguments live in a nested request.
-_CONTRACTS = {"records.import": _import_contract}
+_CONTRACTS = {"records.import": _import_contract, "media.image": _image_features}
 
 
 def help_for(topic: str | None, commands: Sequence[Any]) -> dict[str, Any]:

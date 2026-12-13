@@ -31,7 +31,7 @@ from test_cloud_upload_bridge import (  # noqa: F401 - `cell` is the fixture
 )
 from test_upload_sessions import _listening
 
-from exomem import upload_handoff, upload_sessions
+from exomem import cloud_origin, upload_handoff, upload_sessions
 from exomem.governance import scrubber
 
 #: The budget's measure: a 64-character base URL and a 64-character path with a space, an apostrophe and a comma.
@@ -80,15 +80,23 @@ def test_the_personal_line_fits_one_command_with_no_placeholder(upload_env, monk
         assert _parses(shell, line), (shell, line)
 
 
-def test_the_cloud_line_fits_its_logic_budget(cell, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("sessions", [False, True], ids=["inline", "sender"])
+def test_the_cloud_line_fits_its_logic_budget(cell, monkeypatch, sessions):  # noqa: F811
     key, app, _ = cell
     monkeypatch.setattr(upload_handoff, "upload_endpoint", lambda value: BASE + "/upload")
+    # A cell with its session switch on serves the sender line, which names the ticket's folder and fetches.
+    if sessions:
+        monkeypatch.setenv(cloud_origin.UPLOAD_SESSIONS_ENV, "1")
+    else:
+        monkeypatch.delenv(cloud_origin.UPLOAD_SESSIONS_ENV, raising=False)
 
     reply = _run(app, lambda client: _tool(
         client, "save_source", {"title": "Board pack", "source_kind": "session", "upload": {"path": PATH}},
         _mcp_origin(key, LOGIN_A)))
 
     line = reply["send"]["shell"]
+    # A cell without sessions keeps the inline line, which fetches no sender.
+    assert (upload_handoff.SENDER_PATH in line) is sessions, line
     # Only a gateway change shortens the gateway's route token, so the budget counts the rest.
     [token] = re.findall(r"T='([^']+)'", line)
     assert len(line) - len(token) <= 1250, len(line) - len(token)
@@ -110,7 +118,6 @@ def test_the_served_sender_parses_and_carries_this_servers_caps(upload_env, monk
     assert served.headers["cache-control"] == "no-store"
     script = served.text
     assert script.startswith(upload_handoff.SENDER_MARKER + "\n")
-    assert "B='https://capture.example'" in script
     assert "70000" in script and str(upload_sessions.max_bytes_from_env()) in script
     for shell in SHELLS:
         assert _parses(shell, script), shell

@@ -26,20 +26,26 @@ On an audio or video hit whose passage keeps whole timed lines, `transcript_matc
 
 ### Requirement: A note's cited recording appears beside it
 
-Wherever search may lift a verified transcript, it SHALL check the first three compiled hits among the returned positions before the last. A page that such a note lists by path in a source field (one the relation registry binds to a sources relation) qualifies when it is an audio or video page whose passage keeps whole timed lines, and its vector-lane rank is at most the call's `limit`. Search SHALL place the first qualifying recording that ranks below its note directly after that note.
+Wherever search may lift a verified transcript, it SHALL check the first three compiled hits before the last returned position. A page such a note lists in a source field, timed with whole lines, SHALL qualify when its best row beats chance for the note's own recordings' rows, whatever its vector-lane rank; where chance cannot be measured, when the lane ranks it within the limit. Search SHALL place the best qualifying recording right after the note.
 
 #### Scenario: A recording holds what its note left out
 
 - **GIVEN** a note lists a timed recording whose transcript is in another language than the note
 - **WHEN** a default search paraphrases a moment that the note's summary omits
-- **AND** the recording's segment ranks within `limit` in the vector lane
+- **AND** pages in the query's language outrank the recording's segment in the vector lane, beyond the call's `limit`
 - **THEN** the recording is the hit directly after the note
 - **AND** its passage holds the matched lines with their times
 
-#### Scenario: The recording ranks outside the call's limit in the vector lane
+#### Scenario: A listed recording matches only by chance
 
-- **WHEN** a note lists a timed recording whose vector-lane rank is above the call's `limit`
+- **WHEN** a note lists a timed recording, and no row of the recording beats chance for the query
 - **THEN** search does not place the recording
+
+#### Scenario: Chance cannot be calibrated
+
+- **WHEN** a candidate note lists a recording and the vector lane scored no resident matrix for the query, as on the disk-scoring profile or during an index build
+- **THEN** search places the recording only when the vector lane ranks it within the call's limit
+- **AND** a failed read is not reported, because nothing failed
 
 #### Scenario: The caller chooses the ranking
 
@@ -48,12 +54,12 @@ Wherever search may lift a verified transcript, it SHALL check the first three c
 
 ### Requirement: Placing a cited recording stays bounded
 
-Search SHALL place at most one cited recording in a call. A note in the last returned position SHALL NOT trigger a placement. The step SHALL add no score, threshold, encoding, lane candidate or index. It SHALL read only listed pages whose vector-lane rank is at most the call's `limit`.
+Search SHALL place at most one cited recording per call, never after a note in the last returned position. The step SHALL add no encoding, matrix scan, lane candidate or index, and SHALL score only the listed audio and video pages' rows under the lane's admission. It SHALL build at most one recording per note, or, where chance cannot be measured, only listed recordings within the limit.
 
 #### Scenario: A note lists many recordings
 
-- **WHEN** a note in the first three compiled hits lists twenty recordings, and two of them rank within `limit` in the vector lane
-- **THEN** search reads at most those two listed pages
+- **WHEN** a note in the first three compiled hits lists twenty recordings and chance can be measured
+- **THEN** search scores only their rows and builds a hit for at most one of them
 - **AND** the reply holds at most one of them after the note
 
 #### Scenario: The note is the last returned hit
@@ -69,7 +75,7 @@ Search SHALL NOT place a page that the caller may not read, or a page whose inde
 
 - **WHEN** a note lists a recording that the caller may not read
 - **THEN** the reply holds neither the recording nor any of its text
-- **AND** the explanation names the same outcome as for a recording outside the call's `limit` in the vector lane
+- **AND** the explanation names the same outcome as for a listed recording that matches only by chance
 
 #### Scenario: The indexed segment cannot be read
 
@@ -78,7 +84,7 @@ Search SHALL NOT place a page that the caller may not read, or a page whose inde
 
 ### Requirement: The cited recording step names its outcome
 
-When the step may run, the final ordering of the retrieval explanation SHALL name one outcome: `inserted`, `already_shown`, `cited_not_retrieved`, `none_listed` or `skipped_deadline`. `none_listed` SHALL depend only on the candidate notes' source fields. A placed hit's ordering path SHALL name the step. When the request deadline skips the step, the reply's `budget.skipped` SHALL name it.
+When the step may run, the final ordering of the retrieval explanation SHALL name one outcome: `inserted`, `already_shown`, `cited_not_retrieved`, `none_listed`, `skipped_deadline` or `read_failed`. `none_listed` SHALL depend only on the candidate notes' source fields. A placed hit's ordering path SHALL name the step. When the request deadline skips the step, the reply's `budget.skipped` SHALL name it.
 
 #### Scenario: A recording is placed
 
@@ -100,6 +106,12 @@ When the step may run, the final ordering of the retrieval explanation SHALL nam
 
 - **WHEN** a candidate note lists pages and none of them qualifies
 - **THEN** the explanation names the outcome `cited_not_retrieved`
+
+#### Scenario: The listed pages cannot be read
+
+- **WHEN** reading the listed pages' stored rows or scoring their rows raises an error
+- **THEN** search places a listed recording only when the vector lane ranks it within the call's limit
+- **AND** when that rule finds no qualifying recording, the explanation names the outcome `read_failed`, not `cited_not_retrieved`
 
 #### Scenario: The deadline is spent
 

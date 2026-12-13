@@ -128,8 +128,8 @@ def test_pr_tier_lanes_have_time_bounds_and_versioned_timing_evidence(
     )
     assert junit_step["with"]["path"] == (
         f"test-results/junit-{tier}-"
-        "${{ matrix.python-version }}-shard-${{ matrix.shard }}"
-        f"{'*' if tier == 'core' else ''}.xml"
+        # The glob also uploads the fresh-process check's junit files, which the queue reads.
+        "${{ matrix.python-version }}-shard-${{ matrix.shard }}*.xml"
     )
     assert junit_step["with"]["if-no-files-found"] == "warn"
 

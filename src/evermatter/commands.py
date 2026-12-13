@@ -923,11 +923,21 @@ def op_bootstrap(
     if topic is not None:
         if (profile, workflow, skill_contract, section) != ("compact", None, None, None):
             raise ValueError("bootstrap: topic stands alone; it takes no profile, workflow, skill_contract or section")
+        from . import client_tool_lists
         from . import public_surface as public_surface_module
+        from .cli_ops import OpError
 
-        return public_surface_module.help_for(
-            topic, _active_bootstrap_descriptor().contributing_commands or PRODUCT_COMMANDS
-        )
+        try:
+            answer = public_surface_module.help_for(
+                topic, _active_bootstrap_descriptor().contributing_commands or PRODUCT_COMMANDS
+            )
+        except OpError as error:
+            # A withheld operation is named with its reason, not as a name this server never had.
+            reason = withheld_operation_reason(topic) if error.code == "INVALID_OPERATION" else None
+            if reason is None:
+                raise
+            answer = {"operation": topic, "contract": {"served": False, "reason": reason}}
+        return {**answer, "tool_list": client_tool_lists.status(vault_root)}
     if profile not in ("compact", "full", "diagnostics", "session"):
         raise ValueError(
             "bootstrap: profile must be 'compact', 'full', 'diagnostics', or 'session', "
@@ -2639,6 +2649,14 @@ def op_bootstrap(
             log.debug("due-state emission not recorded for bootstrap", exc_info=True)
     if budget is not None and (budget_block := budget.as_response_block()) is not None:
         result = {**result, "budget": budget_block}
+    if section is None:
+        from . import client_tool_lists
+
+        # A client that kept an older release's tool list cannot see this release's tools: say so, and how to
+        # refresh. The other states ride on a topic's answer only, so a session start carries no line about them.
+        tool_list = client_tool_lists.status(vault_root)
+        if tool_list["state"] == "older_than_release":
+            result = {**result, "tool_list": tool_list}
     return result
 
 
@@ -7710,6 +7728,17 @@ def _abstention_reason(packet: dict) -> str:
     return str(abstention.get("reason") or "")
 
 
+def _in_emitted_scheme(reply: Any) -> Any:
+    """`reply` with every reference in the scheme this release emits, and its own type.
+
+    The catalogue keeps each page's reference in the scheme it was indexed under, and a reader takes either;
+    a reply shows the scheme that `search_memory` emits. A `dict` subclass stays one: the release filter reads
+    the `InferredPacket` marker after the op returns, and `emitted_values` rebuilds a mapping as a plain `dict`.
+    """
+    converted = context_refs.emitted_values(reply)
+    return converted if type(reply) is dict or not isinstance(reply, dict) else type(reply)(converted)
+
+
 def op_activate_context(
     vault_root: Path,
     turn: str = "",
@@ -8026,6 +8055,7 @@ def op_activate_context(
                     from . import recall_summary
 
                     recall_summary.attach(packet, empty_turn=not str(turn or "").strip())
+                    packet = _in_emitted_scheme(packet)
                     if "map" in packet and isinstance(packet.get("budget"), dict):
                         packet["budget"]["serialized_chars"] = context_views_module.serialized_chars(packet)
                     return packet
@@ -9321,9 +9351,9 @@ def read_memory_stored(
                 "INVALID_VIEW_READ_OPTIONS: a derived view cannot be combined with "
                 "unit_ref, frontmatter_only, include_history, links, include_raw, or offset"
             )
-        return _with_registry_lag(vault_root, context_views_module.read_view(
+        return _with_registry_lag(vault_root, _in_emitted_scheme(context_views_module.read_view(
             vault_root, path, continuation=continuation, purpose=purpose
-        ))
+        )))
     # `purpose` is a per-call leaf parameter, not a surface property: layer it
     # onto the bound principal so the release decisions taken inside `op_get`
     # (which has no `purpose` parameter of its own) see the declared purpose.
@@ -11189,10 +11219,13 @@ def _download_outcome(handoffs: list[dict]) -> str:
     from . import command_surface
 
     ready = [h for h in handoffs if "error" not in h]
-    refused = [str(h["page"]) for h in handoffs if "error" in h]
+    refused = [str(h["page"]) for h in handoffs if "error" in h and "not_tried" not in h]
+    later = [str(h["page"]) for h in handoffs if "not_tried" in h]
     context = command_surface.gateway_client_context()
     lines = [f"{len(ready)} of {len(handoffs)} files ready" + (
         f"; {len(refused)} could not be found or opened ({', '.join(refused)})." if refused else ".")]
+    if later:
+        lines.append(f"{len(later)} not tried yet for lack of time; ask for {', '.join(later)} again.")
     for h in ready:
         found = h.get("artifact") or {}
         if h.get("link") and context != prominence_module.CODING_CONTEXT:
@@ -11370,7 +11403,15 @@ def op_transfer_artifact(
         if not 1 <= len(artifacts) <= _DOWNLOAD_BATCH_MAX:
             raise ValueError(f"INVALID_MODE: artifacts takes 1 to {_DOWNLOAD_BATCH_MAX} pages")
         handoffs: list[dict] = []
+        budget = request_budget_module.current()
         for named in artifacts:
+            # Fetching an evicted original can take most of a call. A client that times out gets none of the links,
+            # so stop starting new ones; the first page always runs.
+            if handoffs and budget is not None and budget.remaining() <= request_budget_module.DELIVERY_RESERVE_SECONDS:
+                handoffs.append({"page": named, "not_tried": True,
+                                 "error": {"message": "ORIGINAL_NOT_FETCHED_YET: this call ran out of "
+                                 "time before reaching this page; ask for it again"}})
+                continue
             try:
                 reply = op_transfer_artifact(
                     vault_root, operation="download",
@@ -12115,6 +12156,9 @@ def op_read_media(
     end_sec: float | None = None,
     max_side: int | Literal["original"] | None = None,
     region: list[float] | None = None,
+    rotate: Literal[90, 180, 270] | None = None,
+    tile: list[list[int]] | None = None,
+    tile_side: int | None = None,
 ) -> fastmcp_types.ToolResult:
     """Show images, sampled video frames or a stored preview inline (MCP only).
 
@@ -12125,7 +12169,12 @@ def op_read_media(
         end_sec: End, seconds.
         max_side: Long side px or "original".
         region: Crop [x, y, w, h] as fractions, for detail.
+        rotate: Clockwise turn in degrees.
+        tile: [[col, row], ...] of tile_grid, exact.
+        tile_side: tile_grid side px the tiles count in.
     """
+    if media != "image" and (rotate is not None or tile is not None or tile_side is not None):
+        raise ValueError(f"IMAGE_OPTION_NOT_APPLICABLE: rotate, tile and tile_side apply to images; omit them for {media}")
     if media == "preview":
         if path is None or paths is not None:
             raise ValueError("MEDIA_PATH_REQUIRED: a preview read takes one path")
@@ -12146,7 +12195,10 @@ def op_read_media(
                 "IMAGE_VIEW_UNAVAILABLE: images are not shown here yet. Download the original with "
                 f"`evermatter cloud download -- {shown}`{named}, or ask the operator to turn images on."
             )
-        return _show_images(vault_root, path=path, paths=paths, max_side=max_side, region=region)
+        return _show_images(
+            vault_root, path=path, paths=paths, max_side=max_side, region=region, rotate=rotate, tile=tile,
+            tile_side=tile_side,
+        )
     if path is None or paths is not None:
         raise ValueError("MEDIA_PATH_REQUIRED: a video read takes one `path`")
     return op_get_video_frames(
@@ -12179,6 +12231,9 @@ def _show_images(
     paths: list[str] | None,
     max_side: int | str | None,
     region: list[float] | None,
+    rotate: int | None = None,
+    tile: list[list[int]] | None = None,
+    tile_side: int | None = None,
 ) -> fastmcp_types.ToolResult:
     from . import artifact_recovery, image_view
 
@@ -12186,7 +12241,9 @@ def _show_images(
         raise ValueError("MEDIA_PATH_SELECTOR_CONFLICT: use either path or paths, not both")
     selected = [path] if path is not None else list(paths or [])
     try:
-        result = image_view.show(vault_root, selected, max_side=max_side, region=region)
+        result = image_view.show(
+            vault_root, selected, max_side=max_side, region=region, rotate=rotate, tile=tile, tile_side=tile_side,
+        )
     except artifact_recovery.RecoveryBusy as error:
         # Parallel calls compete for the bounded original slots; one call with `paths` shows them in turn.
         raise ValueError("ORIGINAL_BUSY: other pictures are being shown; show several in one call with `paths`, or retry shortly") from error
@@ -12194,42 +12251,106 @@ def _show_images(
         # The custody refusal stays content-free: missing, changed and withheld look the same.
         raise ValueError(f"ORIGINAL_UNAVAILABLE: {selected[0] if len(selected) == 1 else 'an image'} cannot be shown; check the path, or retry if the server was busy") from error
     shown = result.images
-    images = []
-    for item in shown:
-        entry = {
-            "path": item.path,
-            "file_name": item.file_name,
-            "taken_at": item.taken_at,
-            "original_pixels": list(item.original_pixels),
-            "shown_pixels": list(item.shown_pixels),
-        }
-        if item.shrunk_to_fit:
-            # The client's per-image limit cut the view below the size asked for: link the original.
-            entry["shrunk_to_fit"] = True
-            link = _original_link(vault_root, item.path)
-            if link is not None:
-                entry["original_link"] = link
-        images.append(entry)
-    names = ", ".join(item.file_name for item in shown)
-    outcome = f"Showing {len(shown)} image{'s' if len(shown) != 1 else ''} below: {names}."
+    images = [_shown_image_entry(vault_root, item) for item in shown]
+    cause = "ran out of request time" if result.not_shown_reason == "time" else "did not fit in this call"
+    # A tile call names one image; the time can run out before its first tile, so name it from the request.
+    shown_path = shown[0].path if shown else selected[0]
+    if tile is not None:
+        outcome = _tile_outcome(shown, result, cause)
+    else:
+        names = ", ".join(item.file_name for item in shown)
+        outcome = f"Showing {len(shown)} image{'s' if len(shown) != 1 else ''} below: {names}."
     if result.not_shown:
-        cause = "ran out of request time" if result.not_shown_reason == "time" else "did not fit in this call"
         outcome += f" {len(result.not_shown)} more {cause}; show them in another call."
     meta = {
         "outcome": outcome,
         "images": images,
-        "note": "Models may shrink a large image again; to inspect detail, show a region. "
-        "The stored original is unchanged; for the file itself, use transfer_artifact operation=download.",
+        "note": "Models may shrink a large image again; for exact detail, show tiles of its tile_grid, which are "
+        "the original's pixels at full scale. The stored original is unchanged; for the file itself, use "
+        "transfer_artifact operation=download.",
     }
     if region is not None:
         meta["region"] = list(region)
+    if rotate is not None:
+        meta["rotation_frame"] = image_view.ROTATION_FRAME
     if result.not_shown:
         meta["not_shown"] = result.not_shown
+    if result.grid is not None:
+        # A tile call names its grid even when no tile was shown, so the next call counts in the same one.
+        meta["tile_grid"] = {"side": result.grid.side, "columns": result.grid.columns, "rows": result.grid.rows}
+    if result.tiles_not_shown:
+        meta["tiles_not_shown"] = [_tile_left_out(item) for item in result.tiles_not_shown]
+        meta["next_call"] = image_view.tile_call(
+            shown_path, [item.tile for item in result.tiles_not_shown], result.grid.side,
+            image_view.resolve_rotate(rotate),
+        )
+    if result.grid_bound is not None and result.call_bytes is not None and result.grid_bound > result.call_bytes:
+        # Tiling a whole original this large takes several calls of the conversation's budget: the file is the
+        # delivery for a whole original.
+        link = _original_link(vault_root, shown_path)
+        meta["whole_original"] = image_view.whole_original_warning(
+            shown_path, "the whole original", result.grid_bound, result.call_bytes, link=link is not None,
+        )
+        if link is not None:
+            meta["original_link"] = link
     return fastmcp_types.ToolResult(
         content=[fastmcp_types.TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
-        + [fastmcp_types.Image(data=item.jpeg, format="jpeg").to_image_content() for item in shown],
+        + [fastmcp_types.Image(data=item.data, format=item.part.format).to_image_content() for item in shown],
         structured_content=meta,
     )
+
+
+def _shown_image_entry(vault_root: Path, item) -> dict:
+    """What one shown image is of: its original, the box and scale, its codecs, and whether it is exact."""
+    from . import image_view
+
+    part = item.part
+    entry = {
+        "path": item.path,
+        "file_name": item.file_name,
+        "taken_at": item.taken_at,
+        "original_sha256": item.original_sha256,
+        "original_pixels": list(item.original_pixels),
+        "source_box": list(part.box),
+        "rotation": item.rotation,
+        "scale": part.scale,
+        "shown_pixels": list(part.pixels),
+        "format": part.format,
+        "bytes": len(part.data),
+        "wire_bytes": image_view.wire_bytes(part.data),
+        "encoder": part.encoder,
+        "decoder": item.decoder,
+        "lossy": part.lossy,
+        "tile_grid": {"side": item.grid.side, "columns": item.grid.columns, "rows": item.grid.rows},
+    }
+    if part.lossy_reason is not None:
+        entry["lossy_reason"] = part.lossy_reason
+    if part.tile is not None:
+        entry["tile"] = list(part.tile)
+    if part.shrunk:
+        # The client's per-image limit cut the view below the size asked for: link the original.
+        entry["shrunk_to_fit"] = True
+        link = _original_link(vault_root, item.path)
+        if link is not None:
+            entry["original_link"] = link
+    return entry
+
+
+def _tile_outcome(shown, result, cause: str) -> str:
+    if not shown:
+        return f"No tile shown: the call {cause} before its first tile; next_call shows them."
+    named = ", ".join(str(list(item.part.tile)) for item in shown)
+    outcome = f"Showing {len(shown)} tile{'s' if len(shown) != 1 else ''} of {shown[0].file_name} below: {named}."
+    if result.tiles_not_shown:
+        outcome += f" {len(result.tiles_not_shown)} more {cause}; next_call shows them."
+    return outcome
+
+
+def _tile_left_out(item) -> dict:
+    """A tile the call did not show, with its bytes: measured when it was encoded, else labelled a bound."""
+    entry = {"tile": list(item.tile), "source_box": list(item.box)}
+    entry["measured_wire_bytes" if item.measured else "bound_wire_bytes"] = item.wire_bytes
+    return entry
 
 
 def _original_link(vault_root: Path, path: str) -> str | None:
@@ -19157,6 +19278,22 @@ CLOUD_WITHHELD_ACTIONS = MappingProxyType({
     ("read_media", "video"): ("the cell is not running the video-frames engine", _cloud_frames_selected),
     ("read_media", "preview"): ("the cell is not running the previews engine", _cloud_previews_selected),
 })
+
+
+def withheld_operation_reason(topic: str) -> str | None:
+    """Why this connection does not serve the operation `topic` names, or None when it is not a withheld one.
+
+    A topic is `<area>.<action>`, with the area the door gives the command: `media.image` names `read_media`'s
+    `image` action.
+    """
+    from . import cloud_cell, public_surface
+
+    for (command, action), (reason, lifted) in CLOUD_WITHHELD_ACTIONS.items():
+        if topic == f"{public_surface.command_area(command)}.{action}":
+            if cloud_cell.cloud_mode_enabled() and not lifted():
+                return f"Not served here: {reason}."
+            return f"Not served here: this server's surface does not serve {command}."
+    return None
 
 
 def cloud_surface_exclusions(*, upload_bridge: bool = False) -> tuple[SurfaceExclusion, ...]:

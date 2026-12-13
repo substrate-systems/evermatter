@@ -15,7 +15,7 @@ Media extraction makes uploaded files searchable. The Cloud image carries these 
 - `speech` transcribes audio and video through ONNX Runtime Whisper `large-v3-turbo`, using the published int8 weights.
 
 Plain text, email and calendar files need no engine and are always read.
-The Cloud image does not ship the CLIP image encoder.
+The Cloud image ships the CLIP image tower and its multilingual query tower as pinned ONNX builds. Image search stays off by default; see [Speech and image query artifacts](#speech-and-image-query-artifacts).
 
 HEIC images use the maintained Pillow decoder shared by OCR and personal image embeddings.
 The Cloud image gate includes a real HEIC sample with known text and runs without networking.
@@ -102,7 +102,7 @@ Cloud runs it as a pinned fp32 ONNX build, with the vision tower and its project
 The build reproduces the PyTorch vectors at cosine 0.9999 or above, so stored vectors stay valid and nothing is re-encoded.
 The image vector sidecar records the vector space it holds and refuses vectors from another space.
 Image tags need the PyTorch text tower, so they stay unavailable in the Cloud image.
-Cloud keeps image search disabled with `EVERMATTER_DISABLE_CLIP` until its separate acceptance passes; a cell enables it by unsetting that variable.
+Cloud keeps image search disabled with `EVERMATTER_DISABLE_CLIP` until its separate acceptance passes. cellctl unsets that variable only for the cells in `cellctl.facesHostedCellIds`, which also turns on hosted face search there. `model_env` reaches every cell, so setting the switch there turns image search on across the fleet at once.
 
 The [media model manifest](../../src/evermatter/media_models.json) records source revisions, recipe versions and artifact digests.
 The Cloud build fetches those pinned release artifacts before its offline load gates.

@@ -1,17 +1,17 @@
 ## 0. Before PR 1
 
-- [ ] 0.1 Edit the image requirement in the active change `show-preserved-images-to-agents` so that shrink-to-fit applies except at `max_side: "original"`, which this change's "Original-scale views are exact or refused" governs. That change stays unarchived until its own open task is done; no archive is a prerequisite here.
+- [x] 0.1 Edit the image requirement in the active change `show-preserved-images-to-agents` so that shrink-to-fit applies except at `max_side: "original"`, which this change's "Original-scale views are exact or refused" governs. That change stays unarchived until its own open task is done; no archive is a prerequisite here.
 
-## PR 1: checker, view fidelity, discovery and lineage
+## PR 1: checker, view fidelity and discovery
 
 Split reason: the checker must deploy before any minter emits a key; nothing here mints one.
 
-- [ ] 1.1 Accept and validate `region`, `rotation` and `tile` in the grant checker; refuse them at whole-file and native routes; tell the owner of `range`.
-- [ ] 1.2 Add `rotate`, a multi-tile `tile` call, exact PNG, a byte report per tile and the `lossy` reason to `media.image`, on a personal install and the Cloud child.
-- [ ] 1.3 Add the client image limits data file; the class choice uses the User-Agent and `clientInfo` as hints only.
-- [ ] 1.4 Record each `tools/list` against the verified client binding; add features and the stale-list message to `read_instructions`.
-- [ ] 1.5 Send `Repr-Digest` on originals and derivatives; record lineage through `derived_from` and `sources:` with `verified` or `declared` and the decoder identity.
-- [ ] 1.6 Update the scaffold media skill, fixtures and the user note.
+- [x] 1.1 Accept and validate `region`, `rotation` and `tile` in the grant checker; refuse them at whole-file and native routes; tell the owner of `range`.
+- [x] 1.2 Add `rotate`, a multi-tile `tile` call, exact PNG, a byte report per tile and the `lossy` reason to `media.image`, on a personal install and the Cloud child.
+- [x] 1.3 Add the client image limits data file; the class choice uses the User-Agent and `clientInfo` as hints only.
+- [x] 1.4 Record each `tools/list` against the verified client binding; add features and the stale-list message to `read_instructions`.
+- [x] 1.5 Send `Repr-Digest` on whole-original downloads. The same helper serves derivatives in task 2.1; lineage moved to task 2.3.
+- [x] 1.6 Update the scaffold media skill, fixtures and the user note.
 - [ ] 1.7 Real-model check on generated images: an agent reads small text by tiles, stops when the conversation budget is reported, and relays a stale-connector outcome.
 
 Proof: a generated large image of incompressible noise and a flat one, tiled through the MCP client on both paths, reassemble pixel-equal to their upright decode, and the noise grid's worst-case bound exceeds the per-call limit so the reply names the whole-original link.
@@ -22,6 +22,7 @@ Split reason: it is the only task that mints a new key, so PR 1 must be released
 
 - [ ] 2.1 Mint derivative links for a region or a tile; serve them on `/download` with `503` and `Retry-After` for a busy slot.
 - [ ] 2.2 Real-client check of one derivative link on a generated image, by the operator's manager after release.
+- [ ] 2.3 Record lineage through `derived_from` and `sources:` with `verified` or `declared` and the decoder identity. No save operation takes a derivative yet, so this task first names the operation and its argument in the design, then builds it.
 
 Proof: a derivative link returns a PNG pixel-equal to its box, and an older checker refuses the same link without sending bytes.
 

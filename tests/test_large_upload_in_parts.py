@@ -686,14 +686,15 @@ def test_an_open_run_again_while_the_server_is_busy_keeps_the_open_upload(upload
 
 
 @needs_shell
-def test_an_open_run_again_on_an_answer_that_does_not_prove_the_upload_gone_keeps_it(upload_env, monkeypatch):  # noqa: F811
-    """Catches a rerun of the open line that drops a live upload's only secret on a refusal such as a gateway's 403."""
+def test_an_open_run_again_on_a_refusal_that_waiting_never_lifts_names_a_new_handoff(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a rerun of the open line that answers a gateway's 403 with "run again in a minute", forever,
+    or that drops the live upload's only secret on that answer."""
     vault, who, *_, receiver = upload_env
     _small_requests(upload_env, monkeypatch)
     destination = {"lane": "evidence", "scope": "Case", "category": "Recordings"}
 
     def forbidden(*args, **kwargs):
-        raise upload_sessions.SessionError("UPLOAD_ORIGIN_FORBIDDEN", "the login cannot be checked now", 403)
+        raise upload_sessions.SessionError("UPLOAD_ORIGIN_FORBIDDEN", "this login may not use the upload", 403)
 
     with _listening(receiver) as listener:
         first = _ask(destination, _DATA)
@@ -707,12 +708,20 @@ def test_an_open_run_again_on_an_answer_that_does_not_prove_the_upload_gone_keep
         monkeypatch.setattr(upload_sessions, "held_offset", forbidden)
         with pytest.raises(subprocess.CalledProcessError) as refused:
             _shell(again_steps["open"]["shell"], listener, token=again["token"])
+        with principal.request_scope(who):
+            status = commands.op_transfer_artifact(vault, operation="status", status=again["status"])
 
-    assert "(HTTP 403)" in refused.value.stderr and "run this line again" in refused.value.stderr
+        # The answer's instruction, followed: the new handoff's open line, from another directory.
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        monkeypatch.chdir(elsewhere)
+        opened = _shell(again_steps["open"]["shell"], listener, token=again["token"])
+
+    assert "(HTTP 403)" in refused.value.stderr and "in a minute" not in refused.value.stderr
+    assert "ask upload_files for a new handoff" in refused.value.stderr
     assert kept.read_bytes() == before
-    with principal.request_scope(who):
-        status = commands.op_transfer_artifact(vault, operation="status", status=again["status"])
     assert status["state"] == "not_received", status
+    assert opened.split(None, 2)[1] == "201", opened
 
 
 @needs_shell

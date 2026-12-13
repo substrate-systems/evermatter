@@ -7,14 +7,14 @@
 
 ## 2. Cited recording step
 
-- [x] 2.1 At hit selection, add vector-lane pages within the rank gate (rank at most `limit`) through `extra_paths`. Keep only audio or video pages that a selected compiled page lists by path in a source field. Check the request deadline before the first page read.
+- [x] 2.1 (Superseded by 7.1.) At hit selection, add vector-lane pages within the rank gate (rank at most `limit`) through `extra_paths`. Keep only audio or video pages that a selected compiled page lists by path in a source field. Check the request deadline before the first page read.
 - [x] 2.2 In `finish()`, after the transcript lift, read the first three compiled hits among the returned positions before the last. Place the first qualifying recording that ranks below its note directly after it. Place at most one.
 - [x] 2.3 Record `inserted`, `already_shown`, `cited_not_retrieved`, `none_listed` or `skipped_deadline` in the retrieval explanation's final ordering. Name the step on a placed hit's ordering path.
 
 ## 3. Proof
 
 - [x] 3.1 Test through the search operation on a temporary vault with English distractor pages, so a page that only the vector lane ranks does not reach the top on its own. A note lists a timed recording in another language, and a query paraphrases a moment that the note omits. Expect the recording directly after the note, a passage that opens on a timed line, and `transcript_match_at` on the matched line. Show that the test fails on `main` first.
-- [x] 3.2 Test the refusals: a recording outside the rank gate, a recording that the caller may not read, and an explicit `prefer_compiled`. Expect no placement and the outcome that the spec names.
+- [x] 3.2 (The rank-gate refusal is superseded by 7.3.) Test the refusals: a recording outside the rank gate, a recording that the caller may not read, and an explicit `prefer_compiled`. Expect no placement and the outcome that the spec names.
 - [x] 3.3 Test that `passage_in` without `whole_lines` returns what it returned before, so projected passages do not change.
 - [x] 3.4 Test the outcomes `none_listed` and `skipped_deadline`.
 - [ ] 3.5 Run the real-model incident replay case `rainwater-recollection-reports-the-recordings-passage-with-time-and-label` over repeats on `main` and on this change, after section 4. Compare the pass rate and how directly the answer quotes the moment. Assert `cited_recording.outcome` from each run's recall reply. Expect the agent to paraphrase the moment from the passage.
@@ -43,6 +43,14 @@
 - [x] 5.5 Test a reply too small for the matched line, and a recording that changes before the final guard. Expect `left_out` with `budget`, and a withheld block.
 - [ ] 5.6 Run the recall goldens before and after. Report how often the step fires and which leads it displaces. Evidence: a run file, noted in the PR.
 - [ ] 5.7 Run a paired latency measurement of `recall_context`, before and after, on a reference where the step fires. Include a recording with a 512 KB transcript. Evidence: a run file, noted in the PR.
+
+## 7. Gate correction (13 December 2026)
+
+- [x] 7.1 Replace search's rank gate with the chance floor of D2: score each note's listed audio and video pages by bisection under the lane's page cut, and calibrate chance on the lane's own scan (`chance_band.chance_floor`).
+- [x] 7.2 Add recall's lead pass (D8a): score the leads' listed pages through the resident matrix, and attach the first qualifying recording to its lead.
+- [x] 7.3 Test both surfaces on a recording that many pages outrank, and on a listed recording that matches only by chance. Show that the outranked case fails on `main`.
+- [ ] 7.4 After the release installs, run questions that recall a recorded moment, and unrelated questions, on a real vault through search and recall. Pass: each recollection returns a passage from a cited recording after its note (search) and on its lead (recall); each unrelated question returns none.
+- [ ] 7.5 Include the lead pass and a reranked search whose selected compiled pages all list recordings in the paired latency run of 5.7.
 
 ## 6. Delivery
 

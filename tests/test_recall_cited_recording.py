@@ -191,6 +191,46 @@ def test_a_citing_lead_carries_the_passage_in_its_place(vault: Path, monkeypatch
     assert "recording_passage" in _served(block)[NOTE]
 
 
+def _leading_note() -> str:
+    """The citing note with the turn's own words, so both lanes rank it among the first leads, as a class record is."""
+    return _note() + "The Quillmere growers met in the shed about keeping autumn rain for the dry summer.\n"
+
+
+def test_a_lead_carries_its_recordings_line_when_many_pages_outrank_that_line(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches the case a person meets: the note is a lead, and its recording's line ranks far down.
+
+    A transcript in another language than the turn scores below every page written in the turn's language, so a
+    gate on the line's rank never fires for the person's own recordings. The note lists the recording, so its line
+    is tested against chance for that recording's rows alone, and it rides the note.
+    """
+    _vault(vault, monkeypatch, competitors=14, recording=0.55, citing={NOTE: (_leading_note(), 0.9)})
+    block = _activate(vault, turn=TURN, max_chars=8000)["task_context"]
+    served = _served(block)
+
+    assert NOTE in [item["source_ref"] for item in block["candidates"]]
+    assert _cited(block) == {"outcome": "attached"}
+    passage = served[NOTE]["recording_passage"]
+    assert passage["text"].split("\n")[0] == MATCHED_LINE
+    assert passage["at"] == "8:05"
+    assert RECORDING not in served
+
+
+def test_a_lead_carries_no_line_of_its_recording_that_scores_at_chance(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a weak match riding its note: the note vouches for its recording, not for every turn."""
+    _vault(vault, monkeypatch, competitors=14, recording=0.02, citing={NOTE: (_leading_note(), 0.9)})
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+    block = packet["task_context"]
+
+    assert NOTE in [item["source_ref"] for item in block["candidates"]]
+    assert _cited(block) == {"outcome": "none_qualified"}
+    assert _carried(block) == []
+    assert "barris" not in json.dumps(packet, ensure_ascii=False)
+
+
 @pytest.mark.parametrize(
     ("recording", "listed", "hidden", "outcome"),
     [

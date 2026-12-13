@@ -57,7 +57,7 @@ A tile SHALL be a rectangle of the upright original's decoded pixels at scale 1 
 
 ### Requirement: Derivative keys fail closed
 
-The grant checker SHALL refuse a claim that holds `tile` with `region`, an image key with `range`, an optional key on a native claim, or an unknown key.
+The grant checker SHALL refuse a claim that holds `tile` with `region`, an image key with `range`, an optional key on a native claim, an unknown key, or a key whose value fails its validation.
 
 #### Scenario: A claim with conflicting keys
 
@@ -72,6 +72,11 @@ The grant checker SHALL refuse a claim that holds `tile` with `region`, an image
 #### Scenario: An unknown key
 
 - **WHEN** a claim holds a key the checker does not list
+- **THEN** the checker refuses it
+
+#### Scenario: A rotation that is not a quarter turn
+
+- **WHEN** a claim holds a `rotation` other than 90, 180 or 270
 - **THEN** the checker refuses it
 
 ### Requirement: Whole-file routes refuse derivative claims

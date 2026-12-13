@@ -1,13 +1,19 @@
 #evermatter
 # shellcheck shell=sh
 # Evermatter's upload sender. The line a save's `upload` reply serves fetches this file from
-# GET /upload/sessions/sender and runs it as: T=<ticket> sh -c "$s" s <file>
+# GET /upload/sessions/sender and runs it as: T=<ticket> sh -c "$s" s <file> <base>
+# The base is an argument, so these bytes and their digest are the same for every login of a server.
 # The server fills each placeholder below from its own constants when it serves the file, so every
 # cap and sentence lives once, in Python. Every exit prints one plain sentence first; mechanics
 # follow on `diagnostics:` lines. The ticket stays in the environment and in mode-600 header files, and so
 # do the length and digest that reopen its session: no other user reads them in a process list.
+# A Cloud cell serves the Cloud form, CLOUD=1: its gateway relays the state header and the tus headers only,
+# so that form reads its verdict from the state and prints the gateway's own answers in sentences.
 f=$1
-B=@@BASE@@
+B=$2
+CLOUD=@@CLOUD@@
+FOLDER=@@UPLOAD_FOLDER@@
+COPY=@@KEPT_SENDER@@
 ONE=@@ONE_REQUEST_BYTES@@
 MAX=@@SESSION_BYTES@@
 PART=@@PART_BYTES@@
@@ -36,9 +42,43 @@ READ_STATUS=@@READ_STATUS@@
 RECEIPT=@@RECEIPT_HEADER@@
 OUTCOME=@@OUTCOME_HEADER@@
 REOPEN=@@RETRY_OPEN@@
+ALREADY=@@STATE_ALREADY_SAVED@@
+HELD=@@STATE_HELD@@
+KEPT=@@STATE_KEPT@@
+C_SAVED=@@CLOUD_SAVED@@
+C_ALREADY=@@CLOUD_ALREADY_SAVED@@
+C_RETAINED=@@CLOUD_RETAINED@@
+C_TICKET=@@CLOUD_TICKET_REFUSED@@
+C_LARGE=@@CLOUD_TOO_LARGE@@
+C_BUSY=@@CLOUD_BUSY@@
+C_ENDED=@@CLOUD_ENDED@@
 
 say() { printf '%s\n' "$1"; }
-outcome() { header "$OUTCOME" "$1"; }
+# The save's verdict sentence: a personal server sends its own; on Cloud the state names the Cloud line's.
+outcome() {
+  if [ -z "$CLOUD" ]; then header "$OUTCOME" "$1"; return; fi
+  case $(header "$STATE" "$1") in
+    "$SAVED") say "$C_SAVED" ;;
+    "$ALREADY") say "$C_ALREADY" ;;
+    "$HELD"|"$KEPT") say "$C_RETAINED" ;;
+  esac
+}
+# Cloud only: the gateway's own answers carry no state of the cell's, so they print the Cloud line's sentences
+# and the status read. A 401 or 413 refuses the ticket or the file only on a request that carries them, which
+# passes a second word.
+gateway() {
+  [ -n "$CLOUD" ] || return 1
+  case $1/$2 in
+    429/*|503/*) say "$C_BUSY" ;;
+    401/?*) say "$C_TICKET" ;;
+    413/?*) say "$C_LARGE" ;;
+    *) return 1 ;;
+  esac
+  say "$READ_STATUS"
+}
+# Cloud only: whether the gateway's own refusal ends this upload, given its status and its headers' file. The
+# server fills the test from the table that the three-step open line also reads.
+ended() { @@ENDED@@; }
 diag() { printf 'diagnostics: %s\n' "$(head -c 4000 "$1" 2>/dev/null)"; }
 finish_saved() {
   rc=0
@@ -92,7 +132,7 @@ s=$({ wc -c <"$f"; } 2>/dev/null | tr -d '[:space:]')
 umask 077
 tmp=$(cd -P "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P) || no_workspace
 digest=$(printf %s "$T" | (sha256sum || shasum -a 256) 2>/dev/null) || no_workspace
-workspace=${tmp%/}/evermatter-upload-${digest%% *}
+workspace=${tmp%/}/$FOLDER${digest%% *}
 mkdir "$workspace" 2>/dev/null || :
 [ ! -L "$workspace" ] && cd -P "$workspace" 2>/dev/null && [ "$(pwd -P)" = "$workspace" ] || no_workspace
 [ "$(find . -prune -type d -user "$(id -u)" -perm 700 -print 2>/dev/null)" = . ] || no_workspace
@@ -117,6 +157,11 @@ fi
 echo "$$" >"$L/pid"
 trap 'rm -rf "$L"' EXIT
 trap 'exit 1' HUP INT TERM
+# The Cloud line passes the bytes it verified as S. Kept here under this upload's lock, they let a rerun resume
+# after the handoff ends and a new fetch is refused; the final cleanup removes them with the rest.
+if [ -n "$CLOUD" ] && [ -n "$S" ]; then
+  { printf %s "$S" >"$D/$COPY.$$" && mv -f "$D/$COPY.$$" "$D/$COPY"; } 2>/dev/null
+fi
 resume=
 if [ -f "$D/state" ]; then
   size_now=$s
@@ -141,6 +186,7 @@ if [ "$s" -le "$ONE" ] && [ -z "$resume" ]; then
   [ "$x" = 0 ] || { clean_upload; lost "$x" "${c##* }"; }
   m=$(outcome "$D/v")
   # The status is the exit signal: 201 is a committed save; 202 holds or keeps the file without one.
+  gateway "${c%% *}" file ||
   case ${c%% *} in
     201) finish_saved "$D/r" "$m" "$D/v" ;;
     401) say "${m:-$SENT_SPENT}"; say "$READ_STATUS" ;;
@@ -169,10 +215,13 @@ else
   x=$?
   [ "$x" = 0 ] || { say "$SENT_OPEN"; say "$REOPEN"; clean_upload; exit 1; }
   m=$(outcome "$D/o")
+  if gateway "$c" ticket; then diag "$D/c"; clean_upload; exit 1; fi
   case $c in
     201) ;;
     401) say "${m:-$SENT_SPENT}"; say "$READ_STATUS"; diag "$D/c"; clean_upload; exit 1 ;;
-    *) say "${m:-$SENT_OPEN}"; [ -n "$m" ] || say "$REOPEN"; diag "$D/c"; clean_upload; exit 1 ;;
+    # A rerun gets another answer only after a status that says to try later; any other refusal repeats.
+    *) say "${m:-$SENT_OPEN}"; [ -n "$m" ] || case $c in @@RETRY_STATUSES@@) say "$REOPEN" ;; esac
+       diag "$D/c"; clean_upload; exit 1 ;;
   esac
   loc=$(header location "$D/o")
   case $loc in /*) loc=$B$loc ;; esac
@@ -184,11 +233,16 @@ printf '%s: %s\n' "$SECRET" "$sec" >"$D/s"
 
 c=$(curl -s -m 30 -I -D "$D/y" -o /dev/null -w '%{http_code}' -H "Tus-Resumable: $TUS" -H @"$D/s" "$loc") ||
   { say "$SENT_PART"; exit 1; }
-case $c in
-  2*) ;;
+case $CLOUD/$c in
+  */2*) ;;
   # The session is gone or failed: its outcome is the status's, and this state can no longer resume.
-  404|410) clean_upload; unknown ;;
-  *) unknown ;;
+  /404|/410) clean_upload; unknown ;;
+  /*) unknown ;;
+  # Cloud keeps this state through every refusal but the gateway's own end of the upload: its secret cannot be
+  # recovered once its file is gone, and the ticket cannot open a second session.
+  *) if ended "$c" "$D/y"; then say "$C_ENDED"; say "$READ_STATUS"; clean_upload; exit 1; fi
+     gateway "$c" && exit 1
+     say "$SENT_UNKNOWN"; say "$READ_STATUS"; say "$REOPEN"; exit 1 ;;
 esac
 o=$(header upload-offset "$D/y")
 [ -n "$o" ] || unknown
@@ -208,6 +262,7 @@ while [ "$o" -lt "$s" ]; do
   fi
   o=$(header upload-offset "$D/y")
   if [ "${o:-$p}" -le "$p" ]; then
+    gateway "${c%% *}" && exit 1
     [ "$last" = 0 ] || unknown "$D/p"
     m=$(outcome "$D/y")
     say "${m:-$SENT_PART}"
@@ -221,7 +276,7 @@ done
 i=0
 while :; do
   c=$(curl -s -m 30 -D "$D/v" -o "$D/g" -w '%{http_code}' -H "Tus-Resumable: $TUS" -H @"$D/s" "$loc") || unknown
-  case $c in 2*) ;; *) unknown "$D/g" ;; esac
+  case $c in 2*) ;; *) gateway "$c" && exit 1; unknown "$D/g" ;; esac
   st=$(header "$STATE" "$D/v")
   # Wait only while the commit runs; any other state is its end, and the branches below read it.
   case $st in ""|"$RECEIVING"|"$VERIFYING"|"$COMMITTING") ;; *) break ;; esac

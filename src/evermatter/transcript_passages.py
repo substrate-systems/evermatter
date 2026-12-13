@@ -202,3 +202,15 @@ def cites_path(links: Sequence[str], source: str) -> bool:
     key = wikilink_page_key(source)
     names = {key, managed_split(key) or key}
     return any(wikilink_page_key(link) in names for link in links)
+
+
+def cited_paths(links: Sequence[str]) -> set[str]:
+    """The vault paths of the pages that `links` name by path: each page `cites_path` would match."""
+    from .kbdir import managed_form
+    from .vault import wikilink_page_key
+
+    paths: set[str] = set()
+    for link in links:
+        if key := wikilink_page_key(link):
+            paths.update({f"{key}.md", f"{managed_form(key)}.md"})
+    return {path for path in paths if cites_path(links, path)}

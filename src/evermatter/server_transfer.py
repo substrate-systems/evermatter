@@ -1067,6 +1067,14 @@ _RECOVERY_HEADERS = {
 }
 
 
+def repr_digest(sha256_hex: str) -> str:
+    """The `Repr-Digest` field value (RFC 9530) for a representation whose SHA-256 is this hex digest.
+
+    The digest covers the whole representation, so a ranged answer sends the same value as the full one.
+    """
+    return f"sha-256=:{base64.b64encode(bytes.fromhex(sha256_hex)).decode('ascii')}:"
+
+
 def _hydration_too_large(error: BaseException | None) -> JSONResponse | None:
     """The final refusal for an original larger than the whole hydration capacity (D3, M4).
 
@@ -1173,6 +1181,11 @@ class _HeldFileResponse(FileResponse):
         await send({"type": "http.response.body", "body": f"--{boundary}--".encode("latin-1"), "more_body": False})
 
 
+def _original_busy() -> JSONResponse:
+    return JSONResponse({"code": "ORIGINAL_BUSY", "reason": "other downloads are in progress; retry shortly"},
+                        status_code=503, headers={**_RECOVERY_HEADERS, "retry-after": "5"})
+
+
 class _OriginalDownloadResponse(Response):
     """Starlette sends only a held, verified original; this response owns its lifetime."""
 
@@ -1191,7 +1204,7 @@ class _OriginalDownloadResponse(Response):
                 raise artifact_recovery.RecoveryUnavailable
             async with artifact_recovery.staged(
                 self.vault_root, descriptor["path"], who, expected=descriptor
-            ) as (held, _, proofs):
+            ) as (held, staged_descriptor, proofs):
                 response = _HeldFileResponse(held, filename=descriptor["file_name"],
                     media_type=descriptor["mime_type"], headers=_RECOVERY_HEADERS)
                 # Only a verified original receives an attachment disposition.
@@ -1215,6 +1228,8 @@ class _OriginalDownloadResponse(Response):
                         for key, value in _RECOVERY_HEADERS.items():
                             headers[key.encode()] = value.encode()
                         headers[b"content-disposition"] = response.headers["content-disposition"].encode("latin-1")
+                        # The digest of the bytes `require_current` just proved are the recorded original.
+                        headers[b"repr-digest"] = repr_digest(staged_descriptor["sha256"]).encode("ascii")
                         message = {**message, "headers": list(headers.items())}
                         started = True
                     await send(message)
@@ -1222,6 +1237,10 @@ class _OriginalDownloadResponse(Response):
                 # A pathsend extension may consume the file after ASGI returns; cleanup must await the actual stream.
                 extensions = {key: value for key, value in scope.get("extensions", {}).items() if key != "http.response.pathsend"}
                 await response({**scope, "extensions": extensions}, receive, checked_send)
+        except artifact_recovery.RecoveryBusy:
+            if started:
+                raise
+            await _original_busy()(scope, receive, send)
         except (artifact_recovery.RecoveryUnavailable, reserved_paths.ReservedPathLeafError):
             if started:
                 raise
@@ -2017,6 +2036,7 @@ class _CloudOriginalDownloadResponse(Response):
                     identity = {
                         **_RECOVERY_HEADERS,
                         "x-exomem-sha256": descriptor["sha256"],
+                        "repr-digest": repr_digest(descriptor["sha256"]),
                         "x-exomem-size": str(descriptor["size"]),
                         "content-disposition": "attachment; filename*=utf-8''" + quote(descriptor["file_name"], safe=""),
                     }
@@ -2049,8 +2069,7 @@ class _CloudOriginalDownloadResponse(Response):
                 raise
             # An evicted original whose store cannot supply it is retryable; anything else says nothing about the path.
             if isinstance(error, artifact_recovery.RecoveryBusy):
-                refusal = JSONResponse({"code": "ORIGINAL_BUSY", "reason": "other downloads are in progress; retry shortly"},
-                    status_code=503, headers={**_RECOVERY_HEADERS, "retry-after": "5"})
+                refusal = _original_busy()
             elif too_large := _hydration_too_large(error.__cause__):
                 refusal = too_large
             elif isinstance(error.__cause__, media_store.MediaStoreError):
@@ -2203,12 +2222,15 @@ async def _serve_session_create(
     session_max_bytes: int,
     precheck_commit_room: bool,
     bound_ticket: bool = False,
+    supersede_older: bool = False,
 ) -> Response:
     """POST /upload/sessions after the caller's credential or proof check (add-cloud-upload-sessions).
 
-    `precheck_commit_room` is the Cloud gate (D6): `claim_upload` spends the ticket, so the
-    commit-peak room check runs inside `admit`, before that spend. A personal server keeps its
-    late checks, which already settle a spent ticket's status.
+    `precheck_commit_room` is the Cloud gate (D6): `claim_upload` spends the ticket, so the commit-peak
+    room check runs inside `admit`, before that spend; a personal server keeps its late checks, which
+    already settle a spent ticket's status. With `supersede_older`, a Cloud cell's open retires an older
+    receiving session of the same binding, digest and target, whose room that check counts as free; a
+    personal server keeps every open session until it expires.
     """
     declared = _header_count(request.headers.get("upload-length", ""))
     metadata = _tus_metadata(request.headers.get("upload-metadata", ""))
@@ -2385,7 +2407,9 @@ async def _serve_session_create(
         if (answer := await _room_refused(vault_root, declared)) is not None:
             raise _AllowanceSessionError(answer)
         if precheck_commit_room:
-            await run_in_threadpool(upload_sessions.require_commit_room, vault_root, declared, target)
+            await run_in_threadpool(
+                upload_sessions.require_commit_room, vault_root, declared, target,
+                replaces=upload_sessions.supersedes(ticket_record["binding"], sha256, target))
 
     async def refused(code: str, reason: str, status: int, *, before_record: bool = False,
                       **headers: str) -> JSONResponse:
@@ -2445,6 +2469,7 @@ async def _serve_session_create(
             max_bytes=session_max_bytes,
             source_handoff=ticket["source_handoff"] if ticket is not None else None,
             recover_open=bound_ticket,
+            supersede=supersede_older,
         )
     except preserve_module.PreserveError as exc:
         return await refused(exc.code, exc.reason, 400)
@@ -2488,7 +2513,9 @@ async def _serve_upload_session(
             wire_headers.read(request.headers.get, upload_sessions.SECRET_HEADER),
         )
     except upload_sessions.SessionError as exc:
-        return _tus_refusal(exc.code, exc.reason, exc.status)
+        # Behind the gateway a bare 404 or 410 proves nothing; the mark says this cell knows the session is gone.
+        gone = {upload_sessions.CELL_REFUSAL_HEADER: upload_sessions.SESSION_GONE} if cloud and exc.gone else {}
+        return _tus_refusal(exc.code, exc.reason, exc.status, **gone)
     who = None
     if upload_sessions.delegated_source(session.id):
         try:
@@ -2606,13 +2633,24 @@ async def _serve_upload_session(
     )
 
 
+def _session_ticket(token: str) -> bool | None:
+    """Whether `token` opens an upload in parts as a save-bound one-request ticket; None when it is no ticket.
+
+    A save-bound one-request ticket also opens an upload in parts; `claim_upload` refuses any other here.
+    """
+    if upload_handoff.parse_ticket(token, resumable=True) is not None:
+        return False
+    return True if upload_handoff.parse_ticket(token) is not None else None
+
+
 def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) -> None:
     """A Cloud cell's resumable session routes, behind the gateway's proofs (add-cloud-upload-sessions).
 
-    Creation takes the resumable cell ticket under `x-exomem-cloud-upload-ticket` and requires the
-    `upload` proof bound to sha256 of the full ticket, as `/upload` does. Every session request
-    requires the `upload-session` proof for the session id in its path before any body byte is
-    read; the cell secret the gateway forwards is then checked as on a personal server.
+    Creation takes a resumable or save-bound cell ticket under `x-exomem-cloud-upload-ticket` and
+    requires the `upload` proof bound to sha256 of the full ticket, as `/upload` does. The sender
+    route requires the `upload-sender` proof, which binds no ticket, and reads none. Every session
+    request requires the `upload-session` proof for the session id in its path before any body byte
+    is read; the cell secret the gateway forwards is then checked as on a personal server.
     """
     from . import cloud_cell, cloud_origin
 
@@ -2630,7 +2668,8 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
             return _tus_options(session_max_bytes)
         # Accepted under the `x-evermatter-` spelling too, as `/upload` reads it; a conflicting pair reads empty.
         ticket = wire_headers.read(request.headers.get, cloud_origin.TICKET_HEADER) or ""
-        if upload_handoff.parse_ticket(ticket, resumable=True) is None:
+        bound_ticket = _session_ticket(ticket)
+        if bound_ticket is None:
             return _handoff_unavailable()
         request_origin = cloud_origin.verify_request(request.headers, ticket=ticket)
         if request_origin is None:
@@ -2644,7 +2683,17 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
             return await _serve_session_create(
                 vault_root, request, token=ticket, delegated=True, lane=None,
                 credential_binding=None, session_max_bytes=session_max_bytes, precheck_commit_room=True,
+                bound_ticket=bound_ticket, supersede_older=True,
             )
+
+    # Registered before the session route, whose `{session_id}` would otherwise take `sender`.
+    @mcp_app.custom_route(upload_handoff.SENDER_PATH, methods=["GET"])
+    async def _cloud_upload_sender(request: Request) -> Response:
+        """The sender in its Cloud form; the gateway admitted the login, and no ticket reaches a read."""
+        if cloud_origin.verify_request(request.headers, sender=True) is None:
+            return _handoff_unavailable()
+        script = await run_in_threadpool(upload_handoff.render_sender, cloud=True)
+        return PlainTextResponse(script, headers={"Cache-Control": "no-store"})
 
     @mcp_app.custom_route(
         f"{upload_sessions.SESSIONS_PATH}/{{session_id}}",
@@ -3000,10 +3049,9 @@ def register_transfer_routes(
             return _tus_options(session_max_bytes)
         authorization = request.headers.get("authorization", "")
         token = authorization.removeprefix("Bearer ") if authorization.startswith("Bearer ") else ""
-        resumable_ticket = upload_handoff.parse_ticket(token, resumable=True) is not None
-        # A save-bound one-request ticket also opens an upload in parts; `claim_upload` refuses any other here.
-        bound_ticket = not resumable_ticket and upload_handoff.parse_ticket(token) is not None
-        delegated = resumable_ticket or bound_ticket
+        kind = _session_ticket(token)
+        bound_ticket = kind is True
+        delegated = kind is not None
         if not delegated:
             if not config.enabled and local_ingress.current_grant() is None:
                 return _tus_refusal("UPLOAD_DISABLED", "uploads are off", 503)
@@ -3022,12 +3070,7 @@ def register_transfer_routes(
     @mcp_app.custom_route(upload_handoff.SENDER_PATH, methods=["GET"])
     async def _upload_sender(request: Request) -> Response:
         """The sender script a save's upload line runs: public, the same for every ticket, never cached."""
-        base = upload_handoff.personal_base()
-        if not base:
-            return JSONResponse({"outcome": "Not sent: this server has no public upload address.",
-                                 "code": "UPLOAD_HANDOFF_UNAVAILABLE"}, status_code=503,
-                                headers={"Cache-Control": "no-store"})
-        script = await run_in_threadpool(upload_handoff.render_sender, base)
+        script = await run_in_threadpool(upload_handoff.render_sender)
         return PlainTextResponse(script, headers={"Cache-Control": "no-store"})
 
     @mcp_app.custom_route(
