@@ -216,6 +216,25 @@ def test_a_recording_whose_bytes_change_keeps_its_declaration_and_is_read_by_its
     assert pinned(sidecar) == PINNED
 
 
+def test_a_hand_edited_declaration_that_cannot_be_read_stays_on_the_page_when_the_bytes_change(
+    vault: Path, engine: Engine
+) -> None:
+    relative, binary, sidecar = recording(vault, "interview.m4a")
+    commands.op_process_media(vault, path=relative, operation="process", tracks=HOST_AND_GUEST)
+    work(vault)
+    mistyped = [{"name": "Host", "stream": "one"}]
+    page = sidecar.read_text(encoding="utf-8")
+    [line] = [line for line in page.splitlines() if line.startswith("speech_tracks:")]
+    sidecar.write_text(page.replace(line, f"speech_tracks: {json.dumps(mistyped)}"), encoding="utf-8")
+
+    binary.write_bytes(b"the same interview, re-exported")
+    media_processing.reconcile_media(vault, binary)
+
+    assert pinned(sidecar) == mistyped
+    work(vault)
+    assert engine.asked[-1] == mistyped  # the extraction reads it, and its refusal names the mistake
+
+
 @pytest.mark.parametrize(
     ("tracks", "refusal"),
     [

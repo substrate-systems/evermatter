@@ -503,7 +503,7 @@ def backfill_media(
                 continue
             try:
                 speech_guard = None
-                tracks = None
+                options: dict[str, object] = {}
                 if media_type in media_engines.SPEECH_KINDS:
                     basis, speech_guard = read_guarded_text(vault_root, sidecar)
                     if preserve.diarize_pin(basis) is not diarize:
@@ -512,10 +512,17 @@ def backfill_media(
                     # The declared tracks, as written, as the worker passes them: a pin that cannot be
                     # read fails this file in extraction instead of reading the recording as one mix.
                     tracks = preserve.speech_tracks_pin(basis)
-                with media_store.logical_view(vault_root, f) as view:
-                    options = {} if diarize is None else {"diarize": diarize, "timestamps": True}
                     if tracks is not None:
                         options["tracks"] = tracks
+                    # The language a caller pinned holds for every later run, this one included.
+                    language, multilingual = preserve.asr_language_pin(basis)
+                    if language is not None:
+                        options["language"] = language
+                    if multilingual:
+                        options["multilingual"] = True
+                if diarize is not None:
+                    options.update(diarize=diarize, timestamps=True)
+                with media_store.logical_view(vault_root, f) as view:
                     if media_type == "image":
                         options.update(_scene_frame_options(sidecar))
                     res = extract.extract_text(view, media_type=media_type, vault_root=vault_root, **options)
@@ -553,7 +560,7 @@ def backfill_media(
                                     if speech_guard is not None else None)
                     preserve.update_sidecar_extraction(
                         vault_root, sidecar, text=res.sidecar_text, engine=res.engine,
-                        speakers=res.speakers, ocr=res.ocr, binary_hints=hints, commit_batch=commit_batch,
+                        speakers=res.speakers, asr=res.asr, ocr=res.ocr, binary_hints=hints, commit_batch=commit_batch,
                         speaker_verification=res.speaker_verification if diarize is not None else None,
                     )
                     if need_ocr:

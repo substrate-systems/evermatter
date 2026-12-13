@@ -1114,7 +1114,9 @@ def _transcribe_tracks(
     timed = _is_timed_text(text)
     if timestamps and not timed:
         raise TimestampRenderingUnavailable("timed transcript rendering produced no output")
-    marker = f"{engine_label}{'+timed' if timed else ''}{'+diarized' if diarised and not unavailable else ''}"
+    # `+diarized` is the backfill's done-state, so it also marks a recording whose tracks are all single-voice:
+    # its track names are the complete labels, and without the marker every `--rediarize` would transcribe it again.
+    marker = f"{engine_label}{'+timed' if timed else ''}{'+diarized' if diarize and not unavailable else ''}"
     return ExtractResult(
         text=text, media_type=media_type, engine=marker, speakers=speakers, speaker_verification=verification, asr=asr,
     )

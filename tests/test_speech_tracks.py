@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from evermatter import extract, speech_tracks
+from evermatter import backfill, extract, preserve, speech_tracks
 from evermatter.asr_facts import AsrFacts
 from evermatter.speaker_names import MAX_NAME_CHARS
 
@@ -208,6 +208,35 @@ def test_a_room_track_is_diarised_inside_its_own_track_and_a_single_voice_track_
         "[0:05] [Room: Speaker B]: Glad to be here.",
     ]
     assert result.speaker_verification == "anonymous" and result.engine.endswith("+diarized")
+
+
+def test_a_recording_of_single_voice_tracks_is_rediarized_once_and_does_not_stop_the_pass(vault, hear, monkeypatch) -> None:
+    # Its track names are the complete labels: no track needs the diarizer, so nothing is unavailable.
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
+    folder = vault / "Knowledge Base" / "Evidence" / "Panel"
+    folder.mkdir(parents=True)
+    solo = [{**HOST, "single_voice": True}, {**GUEST, "single_voice": True}]
+    pages = []
+    for name in ("first.wav", "second.wav"):
+        (folder / name).write_bytes(b"RIFFfakewav")
+        page, _ = preserve.ensure_media_sidecar(vault, folder / name)
+        preserve.update_sidecar_extraction(vault, page, text="plain transcript", engine="stand-in")
+        page.write_text(
+            preserve.set_speech_tracks_pin(page.read_text("utf-8"), speech_tracks.declaration(solo)), "utf-8"
+        )
+        pages.append(page)
+    model = hear(
+        {"Host": [Said("Welcome.", 0.0, 1.0)], "Guest": [Said("Hello.", 2.0, 3.0)]},
+        {"Host": level(4, (0, 1, 0.5)), "Guest": level(4, (2, 3, 0.5))},
+    )
+
+    first = backfill.backfill_media(vault, do_clip=False, rediarize=True, log_fn=lambda *_: None)
+    transcribed = len(model.asked)
+    second = backfill.backfill_media(vault, do_clip=False, rediarize=True, log_fn=lambda *_: None)
+
+    assert first.rediarized == 2
+    assert all("[Guest]: Hello." in page.read_text("utf-8") for page in pages)
+    assert second.rediarized == 0 and len(model.asked) == transcribed
 
 
 def test_no_track_audio_is_written_out_where_the_diarizer_is_not_installed(recording, hear, monkeypatch) -> None:

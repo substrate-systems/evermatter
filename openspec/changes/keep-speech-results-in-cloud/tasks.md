@@ -46,6 +46,7 @@
 - [ ] 4.8 Follow-up, out of scope here: status reports the tracks of a recording that waits. Verify: a status test that names each track and its progress.
 - [ ] 4.9 Follow-up, out of scope here: the dominance rule across separate files aligned by a shared time, with the redesigned sessions of task 4.5. Verify: two aligned files with bleed hold the bled words once.
 - [ ] 4.10 Follow-up, out of scope here: map the iXML `FUNCTION` values that the iXML specification defines for microphones, as data, so that a recorder's track list can declare microphones. Verify: fixtures from the specification's values, a MixL/MixR file that stays one mix, and a recording whose declaration was cleared with `tracks: []` stays one mix after a later plain reprocess, even where the file publishes microphones.
+- [x] 4.11 Close the review follow-ups of the multitrack batch. The media back-fill reads a recording in its pinned language and records what the engine decided. A declaration of tracks that cannot be read stays on the page, as written, when the recording's bytes change or its Source is corrected, so the next extraction names the mistake. A recording whose tracks are all single-voice takes the `+diarized` marker when labels are requested, so `--rediarize` transcribes it once and goes on to the next recording. Verify: `tests/test_backfill.py`, `tests/test_speech_tracks.py`, `tests/test_speech_track_door.py` and `tests/test_agent_upload_handoff.py`.
 
 ## 5. Naming after the fact
 

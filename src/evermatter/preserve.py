@@ -2066,6 +2066,7 @@ def update_sidecar_extraction(
     speakers: list[dict] | None = None,
     speaker_verification: str | None = None,
     attempts: int | None = None,
+    asr: AsrFacts | None = None,
     ocr: OcrFacts | None = None,
     binary_hints: tuple[int, int] | None = None,
     defer_index_fanout: bool = False,
@@ -2100,6 +2101,7 @@ def update_sidecar_extraction(
         speakers=speakers,
         speaker_verification=speaker_verification,
         attempts=attempts,
+        asr=asr,
         ocr=ocr,
         binary_hints=binary_hints,
     )
@@ -2242,6 +2244,18 @@ def set_speech_tracks_pin(content: str, tracks: Sequence[Track] | None) -> str:
     from .speech_tracks import as_data
 
     return _set_frontmatter_field(content, _SPEECH_TRACKS_FIELD, json.dumps(as_data(tracks), ensure_ascii=False))
+
+
+def keep_speech_tracks_pin(content: str, page: str) -> str:
+    """`content` with the declaration of tracks that `page` holds, as written.
+
+    It is not read here: a hand-edited declaration that cannot be read must reach the next extraction,
+    which says what is wrong with it. Without it the recording would be read as one mix, and nobody told.
+    """
+    pinned = speech_tracks_pin(page)
+    if pinned is None:
+        return content
+    return _set_frontmatter_field(content, _SPEECH_TRACKS_FIELD, json.dumps(pinned, ensure_ascii=False, default=str))
 
 
 def set_diarize_pin(content: str, diarize: bool | None) -> str:
