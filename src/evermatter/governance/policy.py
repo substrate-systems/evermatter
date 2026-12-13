@@ -1598,8 +1598,11 @@ def load(vault_root: Path) -> Policy:
 
 
 #: The session part of a release stamp for a session that has expired, was revoked or was rotated. Such a session
-#: never becomes active again, so a release decided under its fallback stays decided while the part holds.
+#: never becomes active again, so the part stays fixed from then on.
 SESSION_UNAVAILABLE_STAMP = "authorization-session-unavailable"
+
+#: The session parts that a snapshot read's release decisions read, each on its own session transaction.
+_SESSION_DECISIONS: ContextVar[list | None] = ContextVar("session_release_decisions", default=None)
 
 
 def _session_release_authority(conn: sqlite3.Connection, session, audience: str, now: int):
@@ -1622,6 +1625,43 @@ def _session_release_authority(conn: sqlite3.Connection, session, audience: str,
     except AuthorizationSessionUnavailable:
         return SESSION_UNAVAILABLE_STAMP
     return authorization_session_authority.session_release_stamp(conn, context=session, audience=audience, now=now)
+
+
+@contextmanager
+def recording_session_decisions() -> Iterator[list]:
+    """Collect the session part that each release decision of one read reads (`note_session_decision`).
+
+    The read's stamps are taken before and after its decisions, so a grant added and revoked between them would
+    escape a comparison of the stamps alone. `session_decisions_current` compares what the decisions read.
+    """
+    decided: list = []
+    token = _SESSION_DECISIONS.set(decided)
+    try:
+        yield decided
+    finally:
+        _SESSION_DECISIONS.reset(token)
+
+
+def note_session_decision(conn: sqlite3.Connection, session, audience: str, now: int) -> None:
+    """Record the session part that a release decision reads, on the decision's own session transaction."""
+    from .authorization_session_lifecycle import AuthorizationSessionUnavailable
+
+    decided = _SESSION_DECISIONS.get()
+    if decided is None:
+        return
+    try:
+        decided.append(_session_release_authority(conn, session, audience, now))
+    except (AuthorizationSessionUnavailable, sqlite3.Error):
+        # The decision reads the same transaction, so it fails on the same read and withholds what it decides.
+        pass
+
+
+def session_decisions_current(stamp, decided: list) -> bool:
+    """Whether every recorded decision read the session part of ``stamp``, a stamp read at the release."""
+    if not decided:
+        return True
+    # Only an enrolled vault's stamp, (control, pointer, session part), holds a session part.
+    return isinstance(stamp, tuple) and len(stamp) == 3 and all(part == stamp[2] for part in decided)
 
 
 def disclosure_authority_stamp(
@@ -1675,6 +1715,9 @@ def disclosure_authority_stamp(
                 authority = _session_release_authority(
                     conn, session, who.audience_id, now,
                 ) if session is not None else None
+                if title_release and authority == SESSION_UNAVAILABLE_STAMP:
+                    # Title release of an ended session stays unproven, as before the fixed part existed.
+                    return None
                 return control, pointer, authority
             if control is not None and control.governance_enrolled:
                 return None

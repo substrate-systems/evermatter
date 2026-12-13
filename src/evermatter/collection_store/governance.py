@@ -1761,6 +1761,8 @@ class OperationAuthorization:
                     self.purpose = authority.active_session_purpose(
                         self.authority, context=self.context, audience=self.who.audience_id, now=self.now,
                     )
+                # On the transaction that the grant reads below use, so the release compares what this decided with.
+                policy.note_session_decision(self.authority, self.context, self.who.audience_id, self.now)
             except (authorization_session_lifecycle.AuthorizationSessionUnavailable,
                     FileNotFoundError, OSError, sqlite3.Error, store.UnsupportedGovernanceSchema):
                 self.failed = True

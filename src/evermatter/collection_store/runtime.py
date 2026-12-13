@@ -2968,6 +2968,7 @@ class StoreServer:
                     if empty_policy is False and policy_stamp is None:
                         return ordinary(scope, "release_policy_unproven",
                                         rules_changed="the release policy changed while this read ran")
+                    session_decisions = scope.enter_context(policy.recording_session_decisions())
             checkout = scope.enter_context(ExitStack())
             handle = None
             # A runtime that is not yet reporting resolves its takeover in a checkout on the store
@@ -3213,9 +3214,10 @@ class StoreServer:
                         return bool(empty)
                 from ..governance import store as governance_store
 
-                return policy.disclosure_authority_stamp(
+                stamp = policy.disclosure_authority_stamp(
                     self.root, who, connection=governance_store.receipt_policy_connection(self.root),
-                ) == policy_stamp
+                )
+                return stamp == policy_stamp and policy.session_decisions_current(stamp, session_decisions)
 
             def recheck_snapshot_release():
                 with (state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
