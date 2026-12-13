@@ -25,12 +25,17 @@ A view's scale SHALL NOT exceed 1 whatever size the caller requests.
 
 ### Requirement: Original-scale views are exact or refused
 
-A view at `max_side: "original"` SHALL be an exact PNG within the client's inline bound, or SHALL be refused with the covering tile calls listed, and SHALL NOT be shrunk.
+A view at `max_side: "original"` SHALL be an exact PNG within the client's inline bound, or SHALL be refused with the covering tile calls listed, and SHALL NOT be shrunk. When the covering tiles could, at worst, exceed one call, the refusal SHALL carry the original's link where one can be minted, as a tile reply does.
 
 #### Scenario: An original view beyond the bound
 
 - **WHEN** an original-scale view exceeds the tile bound
 - **THEN** the server refuses it and lists the tile calls that cover it
+
+#### Scenario: An original view beyond one call
+
+- **WHEN** the tiles covering a refused original-scale view could exceed one call
+- **THEN** the refusal names the original's link for the person, or the download call when no link can be minted
 
 ### Requirement: Tiles are lossless and bounded
 
@@ -123,12 +128,40 @@ A whole-original download SHALL send `Repr-Digest` of the stored bytes.
 
 ### Requirement: Client image limits are data
 
-The client class's image limits SHALL come from a data file naming each row's documentation and read date, and an unknown client SHALL use the `default` row.
+The client class's image limits SHALL come from a data file naming each row's documentation and read date, and an unknown client SHALL use the `default` row. The longest name prefix that a client's name starts with SHALL select its row.
 
 #### Scenario: An unknown client
 
 - **WHEN** a client matches no row
 - **THEN** the `default` row sizes its images
+
+#### Scenario: A client with its own row under a shorter prefix
+
+- **WHEN** a client named `claude-code` connects
+- **THEN** the `claude-code` row sizes its images, not the `claude` row
+
+### Requirement: Measured client ceilings size the call and the inline image
+
+Where a client's measured behaviour is stricter than its provider's documentation, its row SHALL keep `call_bytes` and `inline_bytes` under the measured ceilings with a stated margin, and SHALL name the client version, transport and date of the measurement. Tile sizing SHALL keep each tile's worst-case PNG within `inline_bytes`, and no reply SHALL exceed `call_bytes`.
+
+#### Scenario: A client that drops a large reply and re-encodes a large image
+
+- **WHEN** Claude Code reads every tile of a generated noise image larger than one call
+- **THEN** every reply stays within its row's `call_bytes`, and every tile arrives as a PNG within its row's `inline_bytes`
+
+### Requirement: Replies say what reaches the model
+
+Every image reply SHALL say that tiles are exact, lossless PNG. It SHALL say that the client passes its images to the model unchanged only when the client's row records a measurement that covers the limits in force; otherwise it SHALL say that a client may re-encode or shrink a large image.
+
+#### Scenario: An unmeasured client
+
+- **WHEN** a client whose row records no measurement reads a tile
+- **THEN** the reply says that a client may re-encode or shrink a large image
+
+#### Scenario: A setting above the measured limit
+
+- **WHEN** a setting raises a measured client's inline limit above its row
+- **THEN** the reply and `read_instructions` no longer claim that the client passes images unchanged
 
 ### Requirement: Derivatives never replace originals
 

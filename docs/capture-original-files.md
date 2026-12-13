@@ -80,7 +80,7 @@ On Cloud, `upload_files` prepares held uploads only. It does not issue download 
 Capture an ASiC-E `.asice` file through the same original-file interfaces.
 Evermatter preserves the container unchanged and gives each supported DOCX or PDF payload its own unchanged original and searchable companion.
 The initial container and payloads publish together. Each payload records the container's path and SHA-256, its member path, and its own SHA-256 and size.
-Use `transfer_artifact(operation="download", artifact=path)` to retrieve each exact original through the existing download interface.
+Use `download_files(pages=[path])` to retrieve each exact original through the existing download interface.
 
 Structural inspection does not verify signatures, certificates, signer identity or trust.
 The companion and capture receipt report `signature_verification: not_verified`, including when signature material is malformed.

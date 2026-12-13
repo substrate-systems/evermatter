@@ -37,7 +37,15 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, NamedTuple, NotRequired, TypeVar, cast, get_args
 
-from pydantic import ConfigDict, Field, StrictInt, StringConstraints, WithJsonSchema
+from pydantic import (
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StringConstraints,
+    WithJsonSchema,
+)
+from pydantic_core import PydanticCustomError
 from typing_extensions import TypedDict
 
 from . import activation_conventions as activation_conventions_module
@@ -12083,6 +12091,24 @@ def _media_remediation(code: str) -> str:
     return "Inspect the media artifact and retry processing."
 
 
+def _tile_pairs(value: Any) -> Any:
+    """The read's own refusal for a malformed `tile`, so the type check names the accepted form.
+
+    A bare type error ("Input should be a valid list") does not say what a tile pair is or where the grid
+    comes from; the image read's own rule does, and it is the one rule for both.
+    """
+    from . import image_view
+
+    try:
+        image_view.resolve_tiles(value)
+    except image_view.ImageViewError as error:
+        raise PydanticCustomError("tile_pairs", "{reason}", {"reason": error.reason}) from None
+    return value
+
+
+_TilePairs = Annotated[list[list[int]] | None, BeforeValidator(_tile_pairs)]
+
+
 def op_read_media(
     vault_root: Path,
     path: str | None = None,
@@ -12094,7 +12120,7 @@ def op_read_media(
     max_side: int | Literal["original"] | None = None,
     region: list[float] | None = None,
     rotate: Literal[90, 180, 270] | None = None,
-    tile: list[list[int]] | None = None,
+    tile: _TilePairs = None,
     tile_side: int | None = None,
 ) -> fastmcp_types.ToolResult:
     """Show images, sampled video frames or a stored preview inline (MCP only).
@@ -12202,9 +12228,7 @@ def _show_images(
     meta = {
         "outcome": outcome,
         "images": images,
-        "note": "Models may shrink a large image again; for exact detail, show tiles of its tile_grid, which are "
-        "the original's pixels at full scale. The stored original is unchanged; for the file itself, use "
-        "transfer_artifact operation=download.",
+        "note": image_view.delivery_note(image_view.limits(), shown_path if len(selected) == 1 else "<path>"),
     }
     if region is not None:
         meta["region"] = list(region)
@@ -12224,9 +12248,10 @@ def _show_images(
     if result.grid_bound is not None and result.call_bytes is not None and result.grid_bound > result.call_bytes:
         # Tiling a whole original this large takes several calls of the conversation's budget: the file is the
         # delivery for a whole original.
-        link = _original_link(vault_root, shown_path)
+        link = image_view.original_link(vault_root, shown_path)
         meta["whole_original"] = image_view.whole_original_warning(
-            shown_path, "the whole original", result.grid_bound, result.call_bytes, link=link is not None,
+            shown_path, "the whole original", result.grid_bound, result.call_bytes,
+            link=None if link is None else "original_link",
         )
         if link is not None:
             meta["original_link"] = link
@@ -12267,7 +12292,7 @@ def _shown_image_entry(vault_root: Path, item) -> dict:
     if part.shrunk:
         # The client's per-image limit cut the view below the size asked for: link the original.
         entry["shrunk_to_fit"] = True
-        link = _original_link(vault_root, item.path)
+        link = image_view.original_link(vault_root, item.path)
         if link is not None:
             entry["original_link"] = link
     return entry
@@ -12288,17 +12313,6 @@ def _tile_left_out(item) -> dict:
     entry = {"tile": list(item.tile), "source_box": list(item.box)}
     entry["measured_wire_bytes" if item.measured else "bound_wire_bytes"] = item.wire_bytes
     return entry
-
-
-def _original_link(vault_root: Path, path: str) -> str | None:
-    """The original's short HTTPS download link, or None when none can be minted."""
-    from . import artifact_recovery
-
-    try:
-        https = artifact_recovery.prepare(vault_root, path).get("deliveries", {}).get("https")
-    except ValueError:  # Includes RecoveryUnavailable: a refused or unsigned original gets no link.
-        https = None
-    return https["url"] if https else None
 
 
 def _review_question_submission(path: Any, query: Any, family: Any) -> bool:
