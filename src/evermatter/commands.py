@@ -2552,6 +2552,7 @@ def op_bootstrap(
     # so the release plane has to decide every path before anything is counted.
     due_stage = "bootstrap.due_state"
     due_block: dict | None = None
+    due_unavailable = False
     budget = request_budget_module.current()
     check = request_budget_module.current_checkpoint()
     if check is None and budget is not None:
@@ -2578,6 +2579,8 @@ def op_bootstrap(
         budget.note_truncated(due_stage)
     except Exception:  # noqa: BLE001 — a due-state count never breaks a bootstrap
         log.debug("due-state projection unavailable for bootstrap", exc_info=True)
+        # Said, so a lost list never reads as a vault with nothing due.
+        due_unavailable = True
     try:
         from . import owner_identity as owner_identity_module
 
@@ -2649,6 +2652,9 @@ def op_bootstrap(
             log.debug("due-state emission not recorded for bootstrap", exc_info=True)
     if budget is not None and (budget_block := budget.as_response_block()) is not None:
         result = {**result, "budget": budget_block}
+    if due_unavailable:
+        # Beside the budget block, on every profile and section, as a budget stop of the same read is.
+        result = {**result, "due_state_unavailable": "read_failed"}
     if section is None:
         from . import client_tool_lists
 
