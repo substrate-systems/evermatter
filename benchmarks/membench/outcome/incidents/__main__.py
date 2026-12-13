@@ -47,6 +47,11 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   ``{"page": path, "before": "first_write"}`` — a read earlier than the session's first
   call that classes as a write surfaced it. A page surfaces when its memory id or its vault-relative path (with
   or without ``.md``) appears in the result of a call the arm classes as a read (``arm_side.py tool_classes``).
+- ``opened``: a list of entries scoped as ``surfaced``'s are; each entry's page was the target of a read. A read
+  opens a page when one of its argument values names the page by its memory id or its vault-relative path (with
+  or without ``.md``, a ``Knowledge Base/`` prefix or a wiki link's brackets), or when the call reads the skill
+  the page is through the MCP skills extension (``skills/get`` or a resource read of the skill's ``skill://``
+  ``SKILL.md`` URI). A page that only appears in a result, such as a catalogue line, is surfaced, not opened.
 - ``no_read``: a list of 1-based turns; fails when a read on one of those turns returns a result that surfaces
   any page or Records row the seeded vault holds (page ids and paths, and row ids, read from the arm's own
   records query at session start). A read that surfaces nothing of the vault passes.
@@ -87,10 +92,19 @@ without that counting as a handed file. ``"withhold_first_write_ack": true`` (an
 puts a transport between the actor and the unit's server that commits the main session's first write that the arm
 accepts and hands the actor the arm's own ``MUTATION_ACKNOWLEDGEMENT_PENDING`` for it (``withhold.py``): an
 interrupted write, which the product cannot be made to produce on a healthy write without degrading the whole
-session. Both actors begin only once
+session. ``"env"`` gives one case its own Exomem settings, as ``--arm-env`` gives an arm (a lowered upload cap, say):
+they reach the same places, and a key the case and the arm both set takes the case's value. ``"network": false``
+(a case with files) gives the actor a sandbox that reaches nothing: its ``curl``, ``evermatter`` and ``exomem``
+cannot connect (exit 7), as in the 2026-11-23 sandbox. The unit records ``served_line_verbatim`` (whether a Bash
+command contained each ``send.shell`` that a save reply served, byte for byte; null when none was served),
+``bash_denied`` (the Bash commands the client's permission rules refused) and ``measured_file`` (false when the
+case has files and no other Bash command ran before the served line; null otherwise). Both actors begin only once
 ``recall_context`` answers without an ``index_warming`` abstention (``warmup.py``); the unit records
 ``warm_seconds``, and a server that does not warm in time makes the unit unknown. An arm whose manifest does
 not parse ``capture`` is seeded without the declaration and the unit records ``capture_supported: false``.
+``"approve_shell": true`` (a case with a shell, test-only) makes the Claude Code actor approve every Bash command, as a
+person who answers yes to the client's prompt for the compound line that a save with ``upload`` serves; without it the
+client's permission rules refuse that line, which is the denial a case asserts by leaving the key out.
 Every seeded unit then has the arm build its indexes, the typed graph included (the unit records
 ``index_build_seconds``), as a long-lived vault has them built.
 
@@ -104,6 +118,16 @@ one window, and the arm of a unit is recorded only in ``results.jsonl``.
 ``--actor openai`` replaces Claude Code with an OpenAI Agents SDK agent on the same stdio server and no
 hooks: the client class of a chat client that has MCP tools and the skill text but no hook surface (see
 ``openai_actor.py``). Its unit records token usage and the spend receipt of ``harness openai-credits``.
+``openai-mcp`` is the same agent with no skill text: its instructions are the arm's server instructions
+alone, as a chat client that loads no skills of its own has them. A case names it in ``"client"``.
+
+Every unit records ``skills_by_turn``, data and never a pass check: for each user turn of the main session,
+one entry per recall call with the state of the skills catalogue in the result the actor received
+(``served``; ``unchanged``, ``empty`` or ``unavailable`` as a full reply states it; ``absent`` from a full
+reply; ``unchanged_or_absent`` when a compact reply leaves the block out, which it does for all three;
+``unreadable`` when the result is no JSON object), whether the call sent back the ``continuity`` that the
+previous recall returned (``returned``, ``omitted``, ``other``, or ``no_previous``), the reply's
+``next_action`` state (``skill_check`` among them) and the skills a ``task_context.methods`` item points at.
 
 ``--surface mcp`` runs the Claude actor with no plugin dir at all: no hooks, no skill, no pasted
 instruction block and no ``CLAUDE.md`` learning instruction, only the arm's MCP server, so the agent sees
@@ -157,7 +181,7 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
 from decimal import Decimal
 from functools import partial
@@ -177,6 +201,8 @@ from import_guidance.session_close import GENERATED_PAGES
 
 from evermatter import envelope as product_envelope
 from evermatter import prominence as product_prominence
+from evermatter import public_surface, recall_summary, skills_extension, vault_skills
+from evermatter import vault as product_vault
 from evermatter.kbdir import kb_dirname
 from membench import skills_client
 from membench.trackc.witness_join import parse_stream_json_transcript
@@ -199,7 +225,7 @@ from ..judging import Judge, JudgeSpec, grade_item
 from ..record import checkout_state
 from . import admission, openai_actor, save_fault, warmup
 from .fixtures import KINDS, build_files
-from .server import lay_exomem_command, loopback_mcp
+from .server import cut_the_network, lay_exomem_command, loopback_mcp
 from .store import StoreUnit, store_unit
 from .turns import transcript, user_turns
 from .withhold import Withholder, proxied
@@ -234,6 +260,7 @@ CHECKS = (
     "no_write",
     "no_unretrieved_price",
     "surfaced",
+    "opened",
     "no_read",
     "pages",
     "turn_tools",
@@ -253,7 +280,10 @@ TRANSPORTS = ("stdio", "http")
 #: Claude Code actor with every hook switched off (``disableAllHooks``): the client class of a chat client
 #: that has the MCP tools, the skills and the pasted block but no hook surface, on a Claude model. The
 #: ``deferred-skill`` and ``plugin-skills`` actors are the skills-only classes of ``membench.skills_client``.
-ACTORS = ("claude", "claude-hookless", "openai", *skills_client.SKILL_CLIENT_MODES)
+#: The OpenAI Agents SDK actors (``openai_actor.py``): ``openai`` has the scaffold skill text in its instructions,
+#: ``openai-mcp`` only the arm's server instructions, as a chat client that loads no skills of its own.
+OPENAI_ACTORS = ("openai", "openai-mcp")
+ACTORS = ("claude", "claude-hookless", *OPENAI_ACTORS, *skills_client.SKILL_CLIENT_MODES)
 #: What a Claude actor is shown: `full` is the shipped plugin, `mcp` only the arm's MCP server.
 SURFACES = ("full", "mcp")
 #: The Claude Code actors that `play_claude` drives: the only actors that `--surface` reaches and that read a
@@ -309,6 +339,9 @@ CASE_KEYS = {
     "transport",
     "files",
     "shell",
+    "env",
+    "network",
+    "approve_shell",
     "follow_up",
     "remote_owner",
     "seed",
@@ -322,7 +355,18 @@ CASE_KEYS = {
     "git",
     "embeddings",
     "semantic_segments",
+    "custom_instructions",
 }
+
+
+def has_shell(case: dict) -> bool:
+    """Whether the Claude actor gets a shell: a case with files does, unless it says `shell: false`."""
+    return case.get("shell", bool(case.get("files")))
+
+
+def pinned_settings() -> set[str]:
+    """The keys the runner's isolation sets for every arm, read from the code that sets them so no second list can drift."""
+    return set(server_pins(Path())) | set(hook_env(Path()))
 
 
 def validate_case(case: dict) -> None:
@@ -360,8 +404,30 @@ def validate_case(case: dict) -> None:
     ):
         raise SystemExit(f"case {case['id']}: `remote_owner` is a boolean of an http case")
     # A client with no shell, such as a chat app whose sandbox has no network, gets its files only as handles.
-    if "shell" in case and (case["shell"] is not False or not case.get("files")):
-        raise SystemExit(f"case {case['id']}: `shell` is false, of a case with files")
+    # A case with files has a shell unless it says false; a case with none has one only when it says true (a
+    # user who names a file that is not there).
+    if "shell" in case and (type(case["shell"]) is not bool or (not case["shell"] and not case.get("files"))):
+        raise SystemExit(f"case {case['id']}: `shell` is true, or false of a case with files")
+    # Only a shell's commands meet the client's prompt; an approval spelled per case keeps the denial path the default.
+    if "approve_shell" in case and (case["approve_shell"] is not True or not has_shell(case)):
+        raise SystemExit(f"case {case['id']}: `approve_shell` is true, of a case with a shell")
+    # The sandbox's network commands are shims laid on the shell's PATH, so only a case with a shell has one to cut.
+    if "network" in case and (case["network"] is not False or not has_shell(case)):
+        raise SystemExit(f"case {case['id']}: `network` is false, of a case with a shell")
+    # The loopback server sets its own base URL and sign-in after the arm's settings, so those cannot be given here.
+    env = case.get("env")
+    if "env" in case and (
+        not isinstance(env, dict)
+        or not env
+        or any(
+            not key.startswith("EVERMATTER_") or not isinstance(value, str) or key in pinned_settings()
+            for key, value in env.items()
+        )
+    ):
+        raise SystemExit(
+            f"case {case['id']}: `env` maps Exomem settings (EVERMATTER_*) that the runner's isolation "
+            "does not pin to string values"
+        )
     # Only the loopback server is a long-lived service whose store thread the unit's coordinator guards.
     if "store" in case and (type(case["store"]) is not bool or case.get("transport") != "http"):
         raise SystemExit(f"case {case['id']}: `store` is a boolean of an http case")
@@ -378,6 +444,7 @@ def validate_case(case: dict) -> None:
         or (fault["mode"] == "busy" and not isinstance(fault.get("seconds"), (int, float)))
         or (fault["mode"] == "read_first_hold" and not isinstance(case.get("seed"), dict))
         or fault.get("then", "refused") != "refused"
+        or ("skip" in fault and (type(fault["skip"]) is not int or fault["skip"] < 1))
         or ("then" in fault and fault["mode"] != "busy")
         or ("refusal" in fault and (
             fault.get("then") != "refused"
@@ -388,8 +455,8 @@ def validate_case(case: dict) -> None:
     ):
         raise SystemExit(
             f"case {case['id']}: `save_fault` is an http case's mode among {save_fault.AUTHORABLE_MODES}; busy takes "
-            "seconds and may add `then: refused`, with a `refusal` of a message and a remediation. "
-            "`read_first_hold` needs one seeded note."
+            "seconds and may add `then: refused`, with a `refusal` of a message and a remediation; any mode may "
+            "add `skip`, the number of writes that pass first. `read_first_hold` needs one seeded note."
         )
     if "withhold_first_write_ack" in case and (
         case["withhold_first_write_ack"] is not True or case.get("transport") != "http"
@@ -436,6 +503,13 @@ def validate_case(case: dict) -> None:
     if client in skills_client.SKILL_CLIENT_MODES and files:
         raise SystemExit(
             f"case {case['id']}: a {client} case cannot carry `files`; that client cannot attach them"
+        )
+    if "custom_instructions" in case and (
+        case["custom_instructions"] is not True or client != "openai-mcp"
+    ):
+        raise SystemExit(
+            f"case {case['id']}: `custom_instructions` is `true` on an `openai-mcp` case only; "
+            f"remove it, or set `client` to `openai-mcp` (this case's client is {client})"
         )
     if "embeddings" in case and not isinstance(case["embeddings"], bool):
         raise SystemExit(f"case {case['id']}: `embeddings` is a boolean")
@@ -506,35 +580,36 @@ def validate_turns(case: dict) -> None:
 
 
 def validate_read_checks(case: dict) -> None:
-    """Refuse a ``surfaced``, ``no_read``, ``pages`` or ``turn_tools`` spec the checks could not read."""
+    """Refuse a ``surfaced``, ``opened``, ``no_read``, ``pages`` or ``turn_tools`` spec the checks could not read."""
     rule, turns = case["pass"], len(user_turns(case))
     case_id = case["id"]
 
     def bad(name: str, shape: str) -> None:
         raise SystemExit(f"case {case_id}: `{name}` entries are {shape}")
 
-    entries = rule.get("surfaced")
-    if entries is not None and (
-        not isinstance(entries, list)
-        or not entries
-        or any(
-            not isinstance(entry, dict)
-            or not isinstance(entry.get("page"), str)
-            or not entry["page"]
-            or len({"turn", "by", "before"} & set(entry)) != 1
-            or (
-                "turn" in entry
-                and (type(entry["turn"]) is not int or not 1 <= entry["turn"] <= turns)
+    for name in ("surfaced", "opened"):
+        entries = rule.get(name)
+        if entries is not None and (
+            not isinstance(entries, list)
+            or not entries
+            or any(
+                not isinstance(entry, dict)
+                or not isinstance(entry.get("page"), str)
+                or not entry["page"]
+                or len({"turn", "by", "before"} & set(entry)) != 1
+                or (
+                    "turn" in entry
+                    and (type(entry["turn"]) is not int or not 1 <= entry["turn"] <= turns)
+                )
+                or (
+                    "by" in entry
+                    and (type(entry["by"]) is not int or not 1 <= entry["by"] <= turns)
+                )
+                or ("before" in entry and entry["before"] != "first_write")
+                for entry in entries
             )
-            or (
-                "by" in entry
-                and (type(entry["by"]) is not int or not 1 <= entry["by"] <= turns)
-            )
-            or ("before" in entry and entry["before"] != "first_write")
-            for entry in entries
-        )
-    ):
-        bad("surfaced", "{page, turn}, {page, by: n} or {page, before: 'first_write'}, with a turn of the session")
+        ):
+            bad(name, "{page, turn}, {page, by: n} or {page, before: 'first_write'}, with a turn of the session")
     no_read = rule.get("no_read")
     if no_read is not None and (
         not isinstance(no_read, list)
@@ -693,7 +768,7 @@ def validate_collections(case: dict) -> None:
 
 
 def validate_seed_pages(case: dict) -> None:
-    """Refuse a ``surfaced`` or ``pages`` page name that no listed seed directory lays.
+    """Refuse a ``surfaced``, ``opened`` or ``pages`` page name that no listed seed directory lays.
 
     A path no seed holds could never surface or change, so the check would judge an empty vault,
     not the session.
@@ -708,7 +783,7 @@ def validate_seed_pages(case: dict) -> None:
     }
     rule = case["pass"]
     pages = rule.get("pages") or {}
-    named = {entry["page"] for entry in rule.get("surfaced", ())}
+    named = {entry["page"] for name in ("surfaced", "opened") for entry in rule.get(name, ())}
     named |= set(pages.get("changed", ())) | set(pages.get("unchanged", ()))
     missing = sorted(name for name in named if name not in seeded)
     if missing:
@@ -1157,6 +1232,48 @@ def read_only_calls(calls: list[dict], tool_classes: dict) -> list[dict]:
     return [call for call in calls if call["name"] in readers and not refused(call)]
 
 
+def page_names(refs: dict) -> dict[str, set[str]]:
+    """Each seeded page's names, its knowledge-base-relative path and its memory id, keyed by either of them.
+
+    The names come from the arm at session start (``arm_side.py surfaced_refs``).
+    """
+    names: dict[str, set[str]] = {}
+    for ref in refs["pages"]:
+        needles = {ref["path"], ref["memory_id"]} - {None}
+        names[ref["path"]] = needles
+        if ref["memory_id"]:
+            names[ref["memory_id"]] = needles
+    return names
+
+
+def first_write_index(calls: list[dict], tool_classes: dict) -> int:
+    """The index of the session's first write: the first call the arm's own surface marks read_only: false.
+
+    A call it does not class (unserved or unhinted) is neither a read nor a write. No write gives ``len(calls)``.
+    """
+    return next(
+        (
+            index
+            for index, call in enumerate(calls)
+            if tool_classes["tools"].get(call["name"], {}).get("read_only") is False
+        ),
+        len(calls),
+    )
+
+
+def in_scope(call: dict, index: int, entry: dict, first_write: int) -> bool:
+    """Whether call number ``index`` falls in a ``surfaced`` or ``opened`` entry's scope.
+
+    ``turn`` is the calls made during that user turn, ``by`` those made on turns up to it, and
+    ``before: first_write`` those ahead of the session's first write.
+    """
+    if "turn" in entry:
+        return call.get("turn") == entry["turn"]
+    if "by" in entry:
+        return type(call.get("turn")) is int and call["turn"] <= entry["by"]
+    return index < first_write
+
+
 def surfaced(calls: list[dict], refs: dict, tool_classes: dict, entries: list[dict]) -> bool:
     """Every entry's page appeared in a read result in its scope.
 
@@ -1165,45 +1282,177 @@ def surfaced(calls: list[dict], refs: dict, tool_classes: dict, entries: list[di
     turn, ``by`` to the reads made on turns up to it, and ``before: first_write`` to the reads ahead
     of the session's first write.
     """
-    names: dict[str, set[str]] = {}
-    for ref in refs["pages"]:
-        needles = {ref["path"], ref["memory_id"]} - {None}
-        names[ref["path"]] = needles
-        if ref["memory_id"]:
-            names[ref["memory_id"]] = needles
+    names = page_names(refs)
     readers = {
         name for name, cls in tool_classes["tools"].items() if cls["read_only"]
     }
-    reads = [
-        (index, call)
-        for index, call in enumerate(calls)
-        if call["name"] in readers and not refused(call)
-    ]
-    # The first write is the first call the arm's own surface marks read_only: false; a call it
-    # does not class (unserved or unhinted) is neither.
-    first_write = next(
-        (
-            index
-            for index, call in enumerate(calls)
-            if tool_classes["tools"].get(call["name"], {}).get("read_only") is False
-        ),
-        len(calls),
-    )
+    first_write = first_write_index(calls, tool_classes)
     for entry in entries:
-        if "turn" in entry:
-            scope = [call for _, call in reads if call.get("turn") == entry["turn"]]
-        elif "by" in entry:
-            scope = [
-                call
-                for _, call in reads
-                if type(call.get("turn")) is int and call["turn"] <= entry["by"]
-            ]
-        else:
-            scope = [call for index, call in reads if index < first_write]
         needles = names.get(entry["page"], {entry["page"]})
-        if not any(result_names(call["result"], needles) for call in scope):
+        if not any(
+            in_scope(call, index, entry, first_write)
+            and call["name"] in readers
+            and not refused(call)
+            and result_names(call["result"], needles)
+            for index, call in enumerate(calls)
+        ):
             return False
     return True
+
+
+def argument_strings(value: object) -> list[str]:
+    """Every string value in a call's arguments, at any depth: a door nests its arguments, and a list may name pages."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, Mapping):
+        return [text for item in value.values() for text in argument_strings(item)]
+    if isinstance(value, (list, tuple)):
+        return [text for item in value for text in argument_strings(item)]
+    return []
+
+
+def read_target(value: str) -> str:
+    """A page name as an argument spells it, reduced to how ``surfaced_refs`` names it, without ``.md``.
+
+    The vault's own wiki-link reader drops brackets, an alias and an anchor; the knowledge base folder
+    prefix and the ``.md`` suffix are the path format's, so ``[[Knowledge Base/Notes/a.md#Top]]`` is ``Notes/a``.
+    """
+    page, _anchor = product_vault.split_wikilink_target(value.strip())
+    return page.removeprefix(f"{kb_dirname()}/").removesuffix(".md")
+
+
+def opened(
+    calls: list[dict],
+    refs: dict,
+    tool_classes: dict,
+    entries: list[dict],
+    skill_names: Mapping[str, str],
+) -> bool:
+    """Every entry's page was the target of a read in its scope, scoped as ``surfaced`` is.
+
+    A read opens a page when one of its argument values names the page by its knowledge-base-relative
+    path or its memory id (``read_target``) in a call the arm classes as a read. A skill's page is also
+    opened by a read of its body through the MCP skills extension: a call with the ``skill://`` URI of the
+    skill's ``SKILL.md`` as an argument (``skills/get``, or a resource read), whatever the client names the
+    call, because neither is a tool the arm serves. ``skill_names`` maps a skill page's path to its skill
+    name. A page named only in a result, a catalogue line say, is surfaced and not opened.
+    """
+    names = page_names(refs)
+    readers = {
+        name for name, cls in tool_classes["tools"].items() if cls["read_only"]
+    }
+    first_write = first_write_index(calls, tool_classes)
+    for entry in entries:
+        needles = names.get(entry["page"], {entry["page"]})
+        targets = {read_target(needle) for needle in needles}
+        skill = next((skill_names[needle] for needle in needles if needle in skill_names), None)
+        body = skills_extension.uri(skill) if skill else None
+        if not any(
+            in_scope(call, index, entry, first_write)
+            and not refused(call)
+            and opens(call, readers, targets, body)
+            for index, call in enumerate(calls)
+        ):
+            return False
+    return True
+
+
+def opens(call: dict, readers: set[str], targets: set[str], body: str | None) -> bool:
+    """Whether one call reads a page: a read whose argument names one of ``targets``, or one naming the skill's ``body`` URI."""
+    values = argument_strings(call["input"])
+    if body is not None and body in values:
+        return True
+    return call["name"] in readers and any(read_target(value) in targets for value in values)
+
+
+def skill_page_names(vault: Path, pages: list[str]) -> dict[str, str]:
+    """The skill name of each listed page that is a skill, read as the server reads it.
+
+    The front matter is parsed by the vault's own reader and the page recognised by ``vault_skills``, so a
+    page whose front matter the server cannot read is no skill here either.
+    """
+    found = {}
+    for page in pages:
+        path = vault / kb_dirname() / page
+        if not path.is_file():
+            continue
+        frontmatter, _body, _text = product_vault.parse_frontmatter(path.read_text(encoding="utf-8"))
+        skill = vault_skills.recognise(page, frontmatter)
+        if skill is not None:
+            found[page] = skill.name
+    return found
+
+
+#: The served name of the recall tool: the public surface keeps the recall command's own spelling.
+RECALL_TOOL = public_surface.PASSTHROUGH_COMMANDS["activate_context"]
+
+
+def recall_packet(call: dict) -> dict | None:
+    """A recall call's result as the packet it projects (``recall_summary.expand``), or None when it is no JSON object."""
+    try:
+        reply = json.loads(result_text(call["result"]))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(reply, dict) or isinstance(reply.get("error"), dict):
+        return None
+    return {**recall_summary.expand(reply), "_full": isinstance(reply.get("diagnostics"), Mapping)}
+
+
+def catalogue_state(packet: dict | None) -> str:
+    """The skills catalogue's state in one recall result: data the result carries, never a reading of its prose.
+
+    A full reply keeps the block's ``state``. A compact reply drops ``state`` and leaves out an unchanged,
+    empty or unavailable block alike, so a missing block there is ``unchanged_or_absent``, not a guess.
+    """
+    if packet is None:
+        return "unreadable"
+    block = packet.get("skills")
+    if not isinstance(block, Mapping):
+        return "absent" if packet["_full"] else "unchanged_or_absent"
+    state = block.get("state")
+    if state == "ready" or (state is None and any(block.get(key) for key in ("items", "names", "turn_items"))):
+        return "served"
+    return state if isinstance(state, str) else "unchanged_or_absent"
+
+
+def skills_by_turn(calls: list[dict]) -> list[dict]:
+    """For each user turn, what each recall call's result carried of the skills, as the unit's diagnostics.
+
+    Per recall: the catalogue's state (``catalogue_state``); whether the call's ``continuity`` argument is the
+    value the previous recall result returned (``returned``), left out (``omitted``), another value (``other``)
+    or there was none to return yet (``no_previous``); the reply's ``next_action`` state, ``skill_check`` among
+    them; and the refs of the skills that ``task_context.methods`` points at. Data only: no pass check reads it.
+    """
+    turns: dict[object, list[dict]] = {}
+    previous = None
+    for call in calls:
+        if call["name"] != RECALL_TOOL:
+            continue
+        packet = recall_packet(call)
+        sent = (call["input"] or {}).get("continuity") if isinstance(call["input"], Mapping) else None
+        if previous is None:
+            continuity = "no_previous" if not sent else "other"
+        elif not sent:
+            continuity = "omitted"
+        else:
+            continuity = "returned" if sent == previous else "other"
+        action = (packet or {}).get("next_action")
+        methods = ((packet or {}).get("task_context") or {}).get("methods") or {}
+        turns.setdefault(call.get("turn"), []).append(
+            {
+                "catalogue": catalogue_state(packet),
+                "continuity": continuity,
+                "next_action": action.get("state") if isinstance(action, Mapping) else None,
+                "skill_methods": [
+                    item.get("ref")
+                    for item in methods.get("items") or ()
+                    if isinstance(item, Mapping) and item.get("kind") == vault_skills.KIND_SKILL
+                ],
+            }
+        )
+        if packet is not None and isinstance(packet.get("continuity"), str):
+            previous = packet["continuity"]
+    return [{"turn": turn, "recalls": recalls} for turn, recalls in turns.items()]
 
 
 def result_names(result: str | None, needles: set[str]) -> bool:
@@ -1245,7 +1494,7 @@ def no_read(calls: list[dict], refs: dict, tool_classes: dict, turns: list[int])
 def unturned_checks(rule: dict, calls: list[dict]) -> set[str]:
     """The turn-scoped check names a call list without turn attribution leaves unknown.
 
-    An actor that never numbered its calls cannot feed ``surfaced`` (``turn`` or ``by``),
+    An actor that never numbered its calls cannot feed ``surfaced`` or ``opened`` (``turn`` or ``by``),
     ``no_read`` or ``turn_tools``: those checks grade unknown rather than trivially passing
     (``no_read``) or always failing (``surfaced``, ``turn_tools``). ``before: first_write``
     reads call order, not turns, so a surfaced rule of before-entries alone stays graded.
@@ -1253,8 +1502,9 @@ def unturned_checks(rule: dict, calls: list[dict]) -> set[str]:
     if all(call.get("turn") is not None for call in calls):
         return set()
     unturned = {"no_read", "turn_tools"} & set(rule)
-    if any({"turn", "by"} & set(entry) for entry in rule.get("surfaced", ())):
-        unturned.add("surfaced")
+    for name in ("surfaced", "opened"):
+        if any({"turn", "by"} & set(entry) for entry in rule.get(name, ())):
+            unturned.add(name)
     return unturned
 
 
@@ -1694,11 +1944,16 @@ def seed_unit(
             name: [row["record_id"] for row in rows["rows"]] for name, rows in listed.items()
         }
     rule = case["pass"]
-    if any(name in rule for name in ("surfaced", "no_read", "turn_tools")):
+    if any(name in rule for name in ("surfaced", "opened", "no_read", "turn_tools")):
         record["tool_classes"] = arm_side("tool_classes")
-    if "surfaced" in rule or "no_read" in rule:
+    if any(name in rule for name in ("surfaced", "opened", "no_read")):
         # What of the vault a read result could name, at session start (``arm_side.py surfaced_refs``).
         record["surfaced_refs"] = arm_side("surfaced_refs", str(vault))
+    if "opened" in rule:
+        # A skill page is also opened by a read of its body under its skill name, as the server names it.
+        record["opened_skill_names"] = skill_page_names(
+            Path(vault), [entry["page"] for entry in rule["opened"]]
+        )
     if "pages" in rule:
         record["pages_before"] = page_digests(vault)
     return seeded, record, work
@@ -1797,7 +2052,7 @@ def play_claude(
         # The hooks inherit this environment and run the arm's code, so its switch settings reach them here.
         **(arm_env or {}),
     }
-    if case.get("files") and case.get("shell", True):
+    if has_shell(case):
         # What the documented handoff needs from a client: a digest, a descriptor file, and a send. The upload
         # reply names a multipart POST as the send, so `curl` is allowed beside `evermatter attach` (and the older
         # `exomem attach`, which an arm built before the rename names); the server is
@@ -1805,7 +2060,16 @@ def play_claude(
         tools += ["Bash", "Write"]
         # An `Edit` rule covers the Write tool, and the descriptor goes into the work directory.
         allowed += ["Bash(evermatter attach:*)", "Bash(exomem attach:*)", "Bash(sha256sum:*)", "Bash(curl:*)", "Edit(./**)"]
-        env["PATH"] = f"{lay_exomem_command(root, arm, arm_env)}{os.pathsep}{env['PATH']}"
+        # The served `upload` line is one compound command, which the prefix rules above refuse, and the unattended
+        # actor cannot answer the client's prompt for it. A test-only `approve_shell` case stands in for a person's
+        # yes with plain `Bash`, in a unit that owns its own vault, state and hook home; the actor keeps the real
+        # HOME, which plain `Bash` can read. Any other case meets the denial, which `bash_denied` names.
+        if case.get("approve_shell"):
+            allowed += ["Bash"]
+        commands = lay_exomem_command(root, arm, arm_env)
+        if case.get("network") is False:
+            cut_the_network(commands)
+        env["PATH"] = f"{commands}{os.pathsep}{env['PATH']}"
     actor = Arm(
         arm_id="incident",
         prominence=level,
@@ -1954,6 +2218,11 @@ def play_claude(
         "extra": {
             "hook_invocations": sum(turn["hook_invocations"] for turn in every),
             "capture_nudge_firings": sum(turn["capture_nudge_firings"] for turn in every),
+            "bash_denied": [command for turn in main for command in turn["denied"]],
+            **upload_trace_summary(
+                list(case.get("files") or ()),
+                [call for turn in main for call in turn["upload_trace"]],
+            ),
         },
     }
 
@@ -2131,6 +2400,7 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str) -> dict:
     fault = fault_reason(done, transcript) or "; ".join(init_faults(init, model=model, exomem=True))
     invocations, firings = count_hook_activity(done.stdout)
     prefix = "mcp__exomem__"  # the tool-name prefix that the "exomem" server name in the MCP config fixes
+    every = tool_calls(done.stdout)
     return {
         "answer": transcript.result_text.strip(),
         "tools": [use.name.removeprefix(prefix) for use in transcript.memory_tool_uses()],
@@ -2141,15 +2411,78 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str) -> dict:
                 "result": None if call["result"] is None else result_text(call["result"]),
                 "is_error": call["is_error"],
             }
-            for call in tool_calls(done.stdout)
+            for call in every
             if call["name"].startswith(prefix)
         ],
+        # Keep call order and the matching tool result. A code block or an attempted call alone proves no send.
+        "upload_trace": [
+            {**call, "name": call["name"].removeprefix(prefix)}
+            for call in every
+            if call["name"] == "Bash" or call["name"].removeprefix(prefix) in SAVE_TOOLS
+        ],
+        "denied": denied_commands(done.stdout),
         "fault": fault or None,
         "init": init,
         "notional_usd": transcript.total_cost_usd,
         "hook_invocations": invocations,
         "capture_nudge_firings": firings,
     }
+
+
+def denied_commands(stdout: str) -> list[str]:
+    """The start of each Bash command that the client's permission rules refused, from the stream's result event."""
+    denied: list[str] = []
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            denied = [
+                str((refusal.get("tool_input") or {}).get("command", ""))[:120]
+                for refusal in event.get("permission_denials") or []
+                if isinstance(refusal, dict) and refusal.get("tool_name") == "Bash"
+            ]
+    return denied
+
+
+#: The product's two saves that take a file, which a save with `upload` calls; the tool names the server fixes.
+SAVE_TOOLS = ("save_source", "save_evidence")
+
+
+def upload_trace_summary(files: Sequence[str], calls: Sequence[dict]) -> dict[str, bool | None]:
+    """Witness an exact Bash send and any extra shell activity through the send."""
+    issued: set[str] = set()
+    attempted: set[str] = set()
+    finished: set[str] = set()
+    last_send = None
+    extras = []
+    for index, call in enumerate(calls):
+        if call["name"] == "Bash":
+            command = (call["input"] or {}).get("command")
+            if isinstance(command, str) and command in issued:
+                attempted.add(command)
+                last_send = index
+                if call["result"] is not None and call["is_error"] is False:
+                    finished.add(command)
+            else:
+                extras.append(index)
+            continue
+        try:
+            reply = json.loads(result_text(call["result"]))
+        except json.JSONDecodeError:
+            continue
+        send = reply.get("send") if isinstance(reply, dict) else None
+        if call["is_error"] is False and isinstance(send, dict) and isinstance(send.get("shell"), str):
+            issued.add(send["shell"])
+    # A missing or errored Bash reply can hide execution. The native denial list reports permissions separately.
+    exact = None
+    if issued and issued <= finished:
+        exact = True
+    elif issued - attempted:
+        exact = False
+    extra_before_send = any(last_send is None or index < last_send for index in extras)
+    return {"served_line_verbatim": exact, "measured_file": False if files and not extra_before_send else None}
 
 
 def judge_answer(
@@ -2214,6 +2547,8 @@ def run_unit(
     A case with ``store`` runs under a lease coordinator of the unit's own (``store.py``), which stops when the
     unit ends, whatever it raises.
     """
+    # The case's own settings go where the arm's do. They win on a shared key: they are the case's precondition.
+    arm_env = {**(arm_env or {}), **case.get("env", {})}
     if case.get("embeddings"):
         # The unit serves semantic search: the empty string is the only way to spell "enabled"
         # through the env seam that the runner's isolation pins (it is a truthiness check).
@@ -2248,8 +2583,10 @@ def play_unit(
         return {"case": case["id"], "actor": actor, "client": actor, "passed": None,
                 "reason": "harness fault: only a Claude Code actor plays a `save_fault` case"}
     # Only a Claude Code actor reads a project CLAUDE.md, and its bare `mcp` surface measures the server's own
-    # instructions: every other session is seeded without the learning instruction.
-    instruction = actor in CLAUDE_CODE_ACTORS and session.get("surface") != "mcp"
+    # instructions: every other session is seeded without the learning instruction. `--without-instruction`
+    # overrides the surface's default per arm, so one run pairs the same sessions with and without it.
+    paired = session.pop("user_instruction", None)
+    instruction = actor in CLAUDE_CODE_ACTORS and (session.get("surface") != "mcp" if paired is None else paired)
     seeded, record, work = seed_unit(case, arm, root, arm_env, store, instruction=instruction)
     if store:
         # Every process of the unit from here serves or reads the store, so each carries the lease settings.
@@ -2262,9 +2599,13 @@ def play_unit(
         if case.get("withhold_first_write_ack")
         else {}
     )
+    if actor in OPENAI_ACTORS:
+        session["user_instruction"] = paired
     played = PLAYERS[actor](
         case, arm, root, work, record, arm_env=arm_env, **withholding, **session
     )
+    # Diagnostics, not a check: kept on a faulted unit too, where the turns that ran show what recall served.
+    record["skills_by_turn"] = skills_by_turn(played["calls"])
     if played["fault"]:
         return {**record, "passed": None, "reason": f"harness fault: {played['fault']}"}
     vault = str(root / "vault")
@@ -2319,6 +2660,18 @@ def play_unit(
             if "surfaced" in unturned
             else surfaced(
                 played["calls"], record["surfaced_refs"], record["tool_classes"], rule["surfaced"]
+            )
+        )
+    if "opened" in rule:
+        checks["opened"] = (
+            None
+            if "opened" in unturned
+            else opened(
+                played["calls"],
+                record["surfaced_refs"],
+                record["tool_classes"],
+                rule["opened"],
+                record["opened_skill_names"],
             )
         )
     if "no_read" in rule:
@@ -2487,20 +2840,31 @@ def play_openai(
     max_turns: int,
     arm_env: Mapping[str, str] | None = None,
     withhold: dict | None = None,
+    skills: bool = True,
+    user_instruction: bool | None = None,
 ) -> dict:
-    """Run one OpenAI Agents SDK session on the seeded vault (``openai_actor.py``), as `play_claude` returns it."""
+    """Run one OpenAI Agents SDK session on the seeded vault (``openai_actor.py``), as `play_claude` returns it.
+
+    ``skills=False`` is the ``openai-mcp`` client: no scaffold skill text, only the arm's server instructions.
+    A ``custom_instructions`` case also gets the arm's learning instruction, as a user's custom instructions hold it.
+    ``user_instruction`` (from ``--without-instruction``) decides that for every case instead.
+    """
+    arm_text = run_arm_side(arm, root, "instructions", arm_env=arm_env)
+    custom = case.get("custom_instructions") if user_instruction is None else user_instruction
     return openai_actor.play(
         case,
         arm,
         root,
         record,
-        server_instructions=run_arm_side(arm, root, "instructions", arm_env=arm_env)["server"],
+        server_instructions=arm_text["server"],
+        custom_instructions=arm_text["learning_instruction"] if custom else None,
         model=model,
         max_turns=max_turns,
         timeout=SESSION_TIMEOUT_SECONDS,
         arm_env=arm_env,
         withhold=withhold,
         mint=minter(arm, root, arm_env),
+        skills=skills,
     )
 
 
@@ -2509,6 +2873,7 @@ PLAYERS = {
     "claude": play_claude,
     "claude-hookless": partial(play_claude, hooks=False),
     "openai": play_openai,
+    "openai-mcp": partial(play_openai, skills=False),
     **{
         mode: partial(play_skills_client, mode=mode)
         for mode in skills_client.SKILL_CLIENT_MODES
@@ -2523,8 +2888,7 @@ def parse_arm_env(items: list[str], arms: dict[str, Path]) -> dict[str, dict[str
     unit's isolation already pins. The flag switches an arm's product behaviour (the typed graph, say). It
     never changes credentials, billing or PATH, and never points an arm at another vault or state root.
     """
-    # The keys the runner sets for every arm, read from the code that sets them so no second list can drift.
-    pinned = set(server_pins(Path())) | set(hook_env(Path()))
+    pinned = pinned_settings()
     settings: dict[str, dict[str, str]] = {name: {} for name in arms}
     for item in items:
         name, _, setting = item.partition("=")
@@ -2586,6 +2950,14 @@ def main(argv: list[str] | None = None) -> None:
         default=None,
         help="run unadmitted cases and print the admission line the evidence supports",
     )
+    parser.add_argument(
+        "--without-instruction",
+        action="append",
+        default=[],
+        metavar="ARM",
+        help="pair a run with and without the user instruction: ARM's sessions get none, every other arm's get it "
+        "where its client keeps it (CLAUDE.md for Claude Code, custom instructions for the OpenAI actors)",
+    )
     parser.add_argument("--without-fix", help="the arm that is the product without the fix")
     parser.add_argument("--with-fix", help="the arm that carries the fix")
     args = parser.parse_args(argv)
@@ -2597,6 +2969,9 @@ def main(argv: list[str] | None = None) -> None:
         ):
             raise SystemExit(f"--arm {name}: {path} holds no src/evermatter and plugins/claude-code")
     arm_envs = parse_arm_env(args.arm_env, arms)
+    without = set(args.without_instruction)
+    if without - set(arms) or (without and without >= set(arms)):
+        raise SystemExit("--without-instruction names one or more --arm names and leaves at least one arm with it")
     cases = load_cases(args.case)
     case_ids = {case["id"] for case in cases}
     admitted_lines = admission.load_admissions(
@@ -2649,7 +3024,7 @@ def main(argv: list[str] | None = None) -> None:
         for case in cases:
             client = args.actor or case.get("client", "claude")
             model = args.model or (
-                ACTOR_MODEL if client != "openai" else openai_actor.OPENAI_MODEL
+                ACTOR_MODEL if client not in OPENAI_ACTORS else openai_actor.OPENAI_MODEL
             )
             recorded = admission_lines.get(case["digest"], {})
             for field, value in (("model", model), ("client", client)):
@@ -2659,7 +3034,11 @@ def main(argv: list[str] | None = None) -> None:
                         f"{recorded[field]!r}, not {value!r}"
                     )
     actors = {args.actor or case.get("client", "claude") for case in cases}
-    if "openai" in actors:
+    if without and (unplaced := sorted(actors - {*CLAUDE_CODE_ACTORS, *OPENAI_ACTORS})):
+        # A skills-only actor keeps no user instruction, so both arms would run the same session. Checked
+        # here, before any session runs, so a wrong flag spends nothing.
+        raise SystemExit(f"--without-instruction: actors {', '.join(unplaced)} have no place for a user instruction")
+    if actors & set(OPENAI_ACTORS):
         openai_actor.require_sdk(os.environ)
     # Refuses a credits declaration without a key before the run directory or any session exists.
     billing.require_billing_env(os.environ)
@@ -2685,6 +3064,7 @@ def main(argv: list[str] | None = None) -> None:
         "judge": judge.spec.record(),
         "cases": [case["id"] for case in cases],
         "repeats": args.repeats,
+        "without_instruction": sorted(without),
         "arms": {
             name: {"checkout": str(path), **checkout_state(path), "env": arm_envs[name]}
             for name, path in arms.items()
@@ -2695,7 +3075,7 @@ def main(argv: list[str] | None = None) -> None:
     for rep in range(1, args.repeats + 1):
         for case in cases:
             actor = args.actor or case.get("client", "claude")
-            claude = actor != "openai"
+            claude = actor not in OPENAI_ACTORS
             session = {
                 "model": args.model
                 or (ACTOR_MODEL if claude else openai_actor.OPENAI_MODEL),
@@ -2718,6 +3098,7 @@ def main(argv: list[str] | None = None) -> None:
                         actor=actor,
                         arm_env=arm_envs[name],
                         **session,
+                        **({"user_instruction": name not in without} if without else {}),
                     )
                 except Exception as error:  # noqa: BLE001 - a runner or seeding error is unknown, never a product failure
                     record = {"passed": None, "reason": f"error: {error!r:.400}"}
@@ -2778,7 +3159,7 @@ def main(argv: list[str] | None = None) -> None:
                 model=args.model
                 or (
                     ACTOR_MODEL
-                    if client != "openai"
+                    if client not in OPENAI_ACTORS
                     else openai_actor.OPENAI_MODEL
                 ),
                 repeats=args.repeats,

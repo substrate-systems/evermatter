@@ -16,6 +16,7 @@ Many kept videos are presentations: a talk, a course, a call with shared slides.
 - **A video hit opens at its moment.** The next action's `read_media` call holds a window around the time that the match names: the speech, else the picture, else the frame.
 - **A windowed video read returns what was said.** It adds the transcript lines spoken in the window when the reader's release of the video's page is full. It names the transcript's state when no line can be returned. It writes nothing to the vault.
 - **Detection thresholds are configuration.** The change threshold, the histogram threshold and the minimum scene length are read from the environment, then the install's configuration file, then defaults.
+- **A keyframe shows the time it names.** A seek could land one keyframe early or late, so a stored scene frame could show a neighbouring scene. The uniform sampler named the time it asked for, not the time of the frame it got. This part also changes a default install, where scene frames are off.
 - **A baseline.** Private proving sets measure the current path before detection changes.
 
 **Ships when the gate sets a frame limit:**

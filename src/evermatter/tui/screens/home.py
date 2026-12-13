@@ -105,10 +105,12 @@ def health_lines(sections: dict[str, Any], skin: Skin, budget: int) -> list[Text
 
     attention = section_data(sections, "attention")
     if attention is not None:
-        total = attention.get("all_total", attention.get("total", 0)) or 0
+        total = attention.get("all_total", attention.get("total", 0))
         states = attention.get("state_summary") or {}
         right = f"{states.get('open', total)} open" if total else ""
-        if total:
+        if total is None:
+            lines.append(receipt(skin, "warn", "review", "queue total unknown", budget=budget, label_width=NOW_FIELD))
+        elif total:
             lines.append(
                 receipt(
                     skin, "warn", "review", f"{total} items need attention", right=right, budget=budget, label_width=NOW_FIELD
@@ -181,8 +183,10 @@ def status_lines(sections: dict[str, Any], skin: Skin, budget: int) -> list[Text
 
     attention = section_data(sections, "attention")
     if attention is not None:
-        total = attention.get("all_total", attention.get("total", 0)) or 0
-        if total:
+        total = attention.get("all_total", attention.get("total", 0))
+        if total is None:
+            lines.append(receipt(skin, "warn", "review", "queue total unknown", budget=budget))
+        elif total:
             states = attention.get("state_summary") or {}
             lines.append(
                 receipt(

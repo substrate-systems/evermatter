@@ -8,7 +8,7 @@ import sqlite3
 import time
 from contextlib import closing
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import (
@@ -314,9 +314,9 @@ def _plaintext_fits(conn: sqlite3.Connection, policy: media_protection.Protectio
 
 
 def _next_month(moment: float) -> float:
-    stamp = datetime.fromtimestamp(moment, timezone.utc)
+    stamp = datetime.fromtimestamp(moment, UTC)
     year, month = divmod(stamp.year * 12 + stamp.month, 12)
-    return datetime(year, month + 1, 1, tzinfo=timezone.utc).timestamp()
+    return datetime(year, month + 1, 1, tzinfo=UTC).timestamp()
 
 
 def status(conn: sqlite3.Connection, config: dict[str, object]) -> dict[str, object]:

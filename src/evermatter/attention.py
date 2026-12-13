@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import os
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -34,6 +36,7 @@ from . import contradiction_stance as contradiction_stance_module
 from . import review_state as review_state_module
 from .audit import AuditFinding
 from .cli_ops import OpError
+from .domain_packs import HOLD_REVIEW_CATEGORY, HOLD_REVIEW_NAMESPACE
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +93,9 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     # files stay on disk, and only the owner's acknowledgement closes the item; a vault whose
     # imports took every file never sees it.
     "collection_import_gaps",
+    # A domain pack part that an install or upgrade holds, because the owner changed it or mapped it onto a collection that
+    # differs. The pack's skills stay off until the owner resolves it; a vault with no held part never sees it.
+    HOLD_REVIEW_CATEGORY,
     # A stored original that fixity found missing or damaged, or restored. Its bytes
     # are what every note citing it rests on, so the owner sees it unasked; a vault
     # whose originals all verify never sees it.
@@ -211,8 +217,8 @@ class AttentionReport:
     items: list[AttentionItem]
     summary: dict[str, int]       # contributing-finding count per category (pre-dedup, pre-cap)
     shown: int
-    total: int                    # distinct anchors after dedup, before the cap
-    truncated: int                # anchors beyond `limit` not shown
+    total: int | None             # distinct anchors after dedup, before the cap, if known
+    truncated: int | None         # anchors beyond `limit` not shown, if known
     upstream_truncated: int       # contradiction pairs the upstream cap omitted (folded in)
     note: str | None
     all_total: int | None = None
@@ -376,12 +382,15 @@ def _rank(
     reasons_by_path: dict[str, list[dict]] = {}
     severity_by_path: dict[str, int] = {}
     display_path: dict[str, str] = {}
+    pack_fixes: dict[str, str] = {}
     for c in category_order:
         if c not in selected:
             continue
         for rank, f in enumerate(per_cat[c], start=1):
             anchor = _anchor(f)
             display_path[anchor] = f.path
+            if c == HOLD_REVIEW_CATEGORY and f.proposed_fix:
+                pack_fixes[anchor] = f.proposed_fix
             reasons_by_path.setdefault(anchor, []).append(_reason(c, rank, f))
             severity_by_path[anchor] = max(
                 severity_by_path.get(anchor, 0), _SEVERITY_RANK.get(f.severity, 0)
@@ -419,7 +428,7 @@ def _rank(
             severity=_SEVERITY_BY_RANK[severity_by_path[p]],
             categories=cats,
             reasons=reasons,
-            proposed_fix=proposed_fix,
+            proposed_fix=pack_fixes.get(p, proposed_fix),
         ))
 
     truncated = total - len(items)
@@ -449,6 +458,7 @@ def attention(
     now: dt.datetime | None = None,
     state: str = "open",
     record_surfacing: bool = True,
+    continuation: str | None = None,
 ) -> AttentionReport:
     """Compose the selected epistemic queues into one ranked review surface. Read-only.
 
@@ -463,6 +473,10 @@ def attention(
     Defaults to `DEFAULT_ATTENTION_CATEGORIES`; the opt-in registered categories
     in `ATTENTION_CATEGORIES` are reachable only by naming them.
     """
+    if continuation is not None:
+        if not isinstance(continuation, str) or (categories and set(categories) != {HOLD_REVIEW_CATEGORY}):
+            raise ValueError(f"A held pack continuation requires categories=[{HOLD_REVIEW_CATEGORY!r}].")
+        categories = [HOLD_REVIEW_CATEGORY]
     resolved = set(DEFAULT_ATTENTION_CATEGORIES) if not categories else set(categories)
     invalid = resolved - set(ATTENTION_CATEGORIES)
     if invalid:
@@ -494,8 +508,40 @@ def attention(
         effective_now = effective_now.replace(tzinfo=dt.UTC)
     effective_now = effective_now.astimezone(dt.UTC)
     today = today or effective_now.date()
+    audited, stored = _stored_rows(vault_root, resolved)
+    pack_coverage: dict[str, str] = {}
+    next_pack = None
+    pack_other_states: Counter[str] = Counter()
+    if HOLD_REVIEW_CATEGORY in audited:
+        from .domain_packs import held as pack_review
+        from .domain_packs import record as pack_record
+        from .governance import egress
+
+        # A background pass has no serving principal and can outlive a resolved hold.
+        if HOLD_REVIEW_CATEGORY not in excluded and os.path.lexists(vault_root / pack_record.directory()):
+            pack_states = review_state_module.ReviewStateStore(vault_root)
+            visible = egress.visible_page_filter(vault_root)
+
+            def select(hold: pack_review.HeldPart) -> bool:
+                if visible is not None and not visible(hold.path):
+                    return False
+                if state == "all":
+                    return True
+                _, review_id, fingerprint = pack_review.triage_identity(hold.signal())
+                current, _decision = pack_states.effective_state(review_id, fingerprint, today=today, payload=state_payload)
+                if current == state:
+                    return True
+                pack_other_states[current] += 1
+                return False
+
+            pack_findings, status, next_pack = pack_review.review_page(
+                vault_root, limit=limit, select=select, continuation=continuation,
+            )
+            stored.extend(pack_findings)
+            if status:
+                pack_coverage[HOLD_REVIEW_CATEGORY] = status
+        audited = audited - {HOLD_REVIEW_CATEGORY}
     if held is None:
-        audited, stored = _stored_rows(vault_root, resolved)
         found, coverage = list(stored), None
         if audited:
             # With no held pass the request audits the vault itself: it stops at its own deadline,
@@ -515,9 +561,9 @@ def attention(
         # The held pass ran every triageable queue; its coverage is keyed by queue. Its worker
         # spells each finding's call with no serving surface bound, so a family that a stored row
         # serves is built here instead, spelled for this caller's surface.
-        audited, stored = _stored_rows(vault_root, resolved)
         found = [*(finding for finding in held.findings if finding.category in audited), *stored]
-        coverage = {k: v for k, v in (held.coverage or {}).items() if k in resolved} or None
+        coverage = {k: v for k, v in (held.coverage or {}).items() if k in audited} or None
+    coverage = {**(coverage or {}), **pack_coverage} or None
     # BEFORE fusion, deliberately. Dropping an excluded family's reasons at the
     # report edge would leave its RRF votes in the scores, so an item flagged
     # only by a quiet family would still occupy a row with no reason on it, and
@@ -527,7 +573,7 @@ def attention(
     ranked = _rank(findings, categories=resolved, limit=0)
     if coverage is not None:
         ranked.meta = {"coverage": coverage}
-    return _from_pass(
+    report = _from_pass(
         _apply_review_state(
             vault_root,
             ranked,
@@ -540,6 +586,33 @@ def attention(
         ),
         held,
     )
+    pack_status = pack_coverage.get(HOLD_REVIEW_CATEGORY)
+    # State filtering runs before ranking for holds. A mixed queue can hide even the last hold below its limit.
+    pack_count = report.summary.get(HOLD_REVIEW_CATEGORY, 0)
+    hidden_holds = pack_count > 0 and pack_count > sum(HOLD_REVIEW_CATEGORY in item.categories for item in report.items)
+    if pack_status:
+        report.total = report.truncated = report.all_total = None
+        report.state_summary = None
+        report.summary.pop(HOLD_REVIEW_CATEGORY, None)
+        report.note = ("A pack record could not be read in full. Restore it from a backup, then refresh the worklist."
+                       if pack_status == "unknown" else "This page covers only part of the installed packs.")
+    elif pack_other_states:
+        others = pack_other_states.total()
+        if report.all_total is not None and report.state_summary is not None:
+            report.all_total += others
+            for other_state, count in pack_other_states.items():
+                report.state_summary[other_state] += count
+        report.summary[HOLD_REVIEW_CATEGORY] = report.summary.get(HOLD_REVIEW_CATEGORY, 0) + others
+    if resolved == {HOLD_REVIEW_CATEGORY}:
+        if next_pack:
+            report.meta = {**(report.meta or {}), "continuation": next_pack}
+            report.note = f"{report.note or ''} Pass meta.continuation as continuation to list_review_items for the next page.".strip()
+    elif next_pack or hidden_holds:
+        # Start the dedicated worklist at its first hold, including any the mixed queue ranked out.
+        report.meta = {**(report.meta or {}), "pack_worklist": HOLD_REVIEW_CATEGORY}
+        instruction = f'Use list_review_items with categories=["{HOLD_REVIEW_CATEGORY}"] for the paged worklist.'
+        report.note = f"{report.note or ''} {instruction}".strip()
+    return report
 
 
 def _stored_rows(vault_root: Path, resolved: set[str]) -> tuple[set[str], list[AuditFinding]]:
@@ -596,6 +669,10 @@ def _decided_findings(vault_root: Path, findings: list[AuditFinding]) -> list[Au
     """
     from .governance import egress
     from .governance.principal import effective_principal
+
+    # The same whole-corpus test as every other pack gate: raw authority and the connector ceiling.
+    if any(finding.category == HOLD_REVIEW_CATEGORY for finding in findings) and not egress.unrestricted_content_access(vault_root, effective_principal()):
+        findings = [finding for finding in findings if finding.category != HOLD_REVIEW_CATEGORY]
 
     if any(finding.category == audit_module.RELATIONSHIP_ORPHAN for finding in findings):
         if not egress.unrestricted_content_access(vault_root, effective_principal()):
@@ -1057,6 +1134,10 @@ def _resolve_item_by_ref(
     from its stored entry first (`_item_from_projection`): the same item the
     component narrowing below returns, without the whole-vault passes.
     """
+    if context_refs.parse_ref(reference, HOLD_REVIEW_NAMESPACE) is not None:
+        from .domain_packs import held
+
+        return held_pack_item(vault_root, held.lookup(vault_root, reference).finding(), today=today)
     wanted = review_state_module.parse_review_ref(reference)
     if expected_fingerprint:
         # Only a due row's own fingerprint selects the due signal alone; a bare
@@ -1142,6 +1223,20 @@ def _resolve_item_by_ref(
         if extra:
             found.triage_components = extra
     return found
+
+
+def held_pack_item(vault_root: Path, finding: AuditFinding, *, today=None) -> AttentionItem:
+    now = dt.datetime.now(dt.UTC)
+    payload = _review_state_payload(vault_root)
+    categories = {HOLD_REVIEW_CATEGORY}
+    excluded, annotations = _excluded_families(payload, requested=categories, state="all")
+    report = _apply_review_state(
+        vault_root, _rank(_reviewable(vault_root, [finding], excluded=excluded, now=now), categories=categories, limit=1),
+        state="all", limit=1, today=today or now.date(), payload=payload, annotations=annotations, record_surfacing=False,
+    )
+    if not report.items:
+        raise ValueError("REVIEW_ITEM_NOT_FOUND: no current held part for this review item")
+    return report.items[0]
 
 
 def _quiet_offers(
@@ -1272,8 +1367,12 @@ def _apply_review_state(
     annotations: dict[str, str] | None = None,
     record_surfacing: bool = True,
 ) -> AttentionReport:
+    from .domain_packs import held
+
     all_paths: list[str] = []
     for item in report.items:
+        if item.categories == [HOLD_REVIEW_CATEGORY]:
+            continue
         all_paths.append(item.path)
         for reason in item.reasons:
             all_paths.extend(reason.get("related_paths") or [])
@@ -1284,7 +1383,8 @@ def _apply_review_state(
     state_summary = {state: 0 for state in review_state_module.VALID_STATES}
 
     for item in report.items:
-        target_ref = refs[item.path]
+        pack_item = item.categories == [HOLD_REVIEW_CATEGORY]
+        target_ref = held.reference(item.reasons[0]["meta"]) if pack_item else refs[item.path]
         identity = (
             # A reference inside a longer key keeps its stored spelling (`review_state.item_id`).
             f"{identity_namespace}:{context_refs.stored(target_ref)}"
@@ -1351,7 +1451,7 @@ def _apply_review_state(
             else:
                 reason["decision"] = decision.action if decision is not None else None
         item.item_id = review_id
-        item.ref = review_state_module.review_ref(review_id)
+        item.ref = target_ref if pack_item else review_state_module.review_ref(review_id)
         item.target_ref = target_ref
         item.related_refs = related_refs
         item.fingerprint = signal_fingerprint

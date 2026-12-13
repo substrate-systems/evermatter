@@ -13,8 +13,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import jsonschema
+import yaml
 
 from . import package_skills, workflow_skills
+from .vault_skills import DESCRIPTION_MAX_CHARS
 
 _SCHEMA_BASE = "https://agent-plugins.org/schemas/1.0.0/"
 
@@ -129,6 +131,22 @@ def _zip_tree(source: Path, target: Path) -> None:
             )
 
 
+def _refuse_former_name(package: Path) -> None:
+    """Refuse a public listing that shows the former product name or the company host to a reviewer.
+
+    Every edition copies the skill scaffold, so a mention there stops the whole build: write
+    "legacy identity key" or "legacy scheme" in the scaffold instead.
+    """
+    for path in sorted(package.rglob("*")):
+        if not path.is_file():
+            continue
+        name = path.relative_to(package).as_posix()
+        text = (name + "\n" + path.read_bytes().decode("utf-8", "ignore")).lower()
+        for former in ("exomem", "substratesystems.io"):
+            if former in text:
+                raise ValueError(f"Public directory edition must not name {former}: {name}")
+
+
 def _validate_openai(root: Path, package: Path) -> None:
     # Public submission is narrower than the local/workspace plugin runtime.
     # https://developers.openai.com/plugins/deploy/submission
@@ -159,6 +177,7 @@ def _validate_openai(root: Path, package: Path) -> None:
                 "OpenAI public submission must not install code from a mutable source: "
                 + document.relative_to(package).as_posix()
             )
+    _refuse_former_name(package)
     for stem, filename in (("plugin", "plugin.json"), ("mcp", "mcp.json")):
         schema = json.loads(
             (root / "plugins/cloud/schemas" / f"{stem}.schema.json").read_text(encoding="utf-8")
@@ -197,7 +216,25 @@ def _validate_claude_manifest(manifest: dict) -> None:
         )
 
 
+def _validate_skill_descriptions(skills: Path) -> None:
+    """Refuse a skill whose parsed description claude.ai's upload would reject.
+
+    The Agent Skills format caps a description at `DESCRIPTION_MAX_CHARS`, and claude.ai refuses an
+    upload past it; the core skill's description carries the recall triggers.
+    """
+    for path in sorted(skills.glob("*/SKILL.md")):
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        _, front, _ = workflow_skills._frontmatter_parts(text, path)  # noqa: SLF001 - the one front-matter splitter
+        description = yaml.safe_load(front)["description"]
+        if len(description) > DESCRIPTION_MAX_CHARS:
+            raise ValueError(
+                f"Skill {path.parent.name} description has {len(description)} "
+                f"characters; claude.ai admits at most {DESCRIPTION_MAX_CHARS}"
+            )
+
+
 def _validate_claude_directory(package: Path, max_text_bytes: int | None = None) -> None:
+    _refuse_former_name(package)
     text_bytes = 0
     for path in sorted(package.rglob("*")):
         if not path.is_file():
@@ -332,6 +369,7 @@ def build_packages(
         _write_skills(
             target / "skills", release, shared_references=bool(identity_override.get("shared_references"))
         )
+        _validate_skill_descriptions(target / "skills")
         assets = target / "assets"
         assets.mkdir()
         shutil.copyfile(root / "plugins/cloud/assets/icon.png", assets / "icon.png")

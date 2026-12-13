@@ -30,7 +30,10 @@ import httpx
 import pytest
 from fastmcp import Client
 from filelock import FileLock, Timeout
-from test_agent_upload_handoff import upload_env  # noqa: F401 - the fixture is used by name
+from test_agent_upload_handoff import (  # noqa: F401 - the fixture is used by name
+    _replace_leaf,
+    upload_env,
+)
 from test_upload_sessions import _listening
 
 from evermatter import (
@@ -417,7 +420,7 @@ def test_a_retryable_save_on_arrival_waits_then_reads_saved(upload_env, tmp_path
             raise OpError("COLLECTION_STORE_BUSY", "the collection store is busy")
         return preserve(*args, **kwargs)
 
-    monkeypatch.setattr(commands, "op_preserve_artifacts", busy_once)
+    _replace_leaf(monkeypatch, "preserve_artifacts", busy_once)
     with _listening(receiver) as listener:
         reply = _ask({"lane": "evidence", "scope": "Case", "category": "Recordings"}, _DATA)
         steps = {step["step"]: step for step in reply["next"]}
@@ -472,8 +475,12 @@ def test_a_parked_save_on_arrival_that_expires_reads_failed(upload_env, tmp_path
 
 
 @needs_shell
-def test_a_session_that_expires_while_committing_reads_unknown(upload_env, tmp_path, monkeypatch):  # noqa: F811
-    """Catches an interrupted commit's expiry saying nothing was kept when its save may already have landed."""
+def test_a_session_that_expires_while_committing_reads_saved_from_its_save_record(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches an interrupted commit's expiry saying nothing was kept when its save already landed.
+
+    The session's own record can only say the save may have finished; the status read settles it from the save's
+    replay record.
+    """
     vault, who, *_, receiver = upload_env
     _small_requests(upload_env, monkeypatch)
     original = tmp_path / "recording.bin"
@@ -503,9 +510,9 @@ def test_a_session_that_expires_while_committing_reads_unknown(upload_env, tmp_p
             break
         time.sleep(0.05)
 
-    assert (status["state"], status["code"]) == ("unknown", "UPLOAD_SESSION_EXPIRED")
-    assert "save may have finished" in status["reason"] and "already kept" in status["reason"]
-    assert "nothing was kept" not in status["reason"]
+    assert status["state"] == "saved", status
+    assert status["receipt"]["hash"] == hashlib.sha256(_DATA).hexdigest()
+    assert "code" not in status and "reason" not in status
     assert preserve.stored_artifact(
         vault, scope="Case", category="Recordings", filename="recording.bin",
         sha256=hashlib.sha256(_DATA).hexdigest()) is not None
@@ -679,14 +686,15 @@ def test_an_open_run_again_while_the_server_is_busy_keeps_the_open_upload(upload
 
 
 @needs_shell
-def test_an_open_run_again_on_an_answer_that_does_not_prove_the_upload_gone_keeps_it(upload_env, monkeypatch):  # noqa: F811
-    """Catches a rerun of the open line that drops a live upload's only secret on a refusal such as a gateway's 403."""
+def test_an_open_run_again_on_a_refusal_that_waiting_never_lifts_names_a_new_handoff(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a rerun of the open line that answers a gateway's 403 with "run again in a minute", forever,
+    or that drops the live upload's only secret on that answer."""
     vault, who, *_, receiver = upload_env
     _small_requests(upload_env, monkeypatch)
     destination = {"lane": "evidence", "scope": "Case", "category": "Recordings"}
 
     def forbidden(*args, **kwargs):
-        raise upload_sessions.SessionError("UPLOAD_ORIGIN_FORBIDDEN", "the login cannot be checked now", 403)
+        raise upload_sessions.SessionError("UPLOAD_ORIGIN_FORBIDDEN", "this login may not use the upload", 403)
 
     with _listening(receiver) as listener:
         first = _ask(destination, _DATA)
@@ -700,12 +708,20 @@ def test_an_open_run_again_on_an_answer_that_does_not_prove_the_upload_gone_keep
         monkeypatch.setattr(upload_sessions, "held_offset", forbidden)
         with pytest.raises(subprocess.CalledProcessError) as refused:
             _shell(again_steps["open"]["shell"], listener, token=again["token"])
+        with principal.request_scope(who):
+            status = commands.op_transfer_artifact(vault, operation="status", status=again["status"])
 
-    assert "(HTTP 403)" in refused.value.stderr and "run this line again" in refused.value.stderr
+        # The answer's instruction, followed: the new handoff's open line, from another directory.
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        monkeypatch.chdir(elsewhere)
+        opened = _shell(again_steps["open"]["shell"], listener, token=again["token"])
+
+    assert "(HTTP 403)" in refused.value.stderr and "in a minute" not in refused.value.stderr
+    assert "ask upload_files for a new handoff" in refused.value.stderr
     assert kept.read_bytes() == before
-    with principal.request_scope(who):
-        status = commands.op_transfer_artifact(vault, operation="status", status=again["status"])
     assert status["state"] == "not_received", status
+    assert opened.split(None, 2)[1] == "201", opened
 
 
 @needs_shell
@@ -1070,7 +1086,7 @@ def test_a_file_saved_on_arrival_keeps_one_copy_outside_the_vault(upload_env, tm
     original.write_bytes(_DATA)
     save, copies = server_transfer._save_on_arrival, []
 
-    def counting(vault_root, held, destination):
+    def counting(vault_root, held, destination, **keyed):
         # The session's part keeps its name until the session finishes, so the commit's peak is here.
         inodes = set()
         for entry in vault_state_dir(vault_root).rglob("*"):
@@ -1081,7 +1097,7 @@ def test_a_file_saved_on_arrival_keeps_one_copy_outside_the_vault(upload_env, tm
             if entry.is_file() and info.st_size == len(_DATA):
                 inodes.add((info.st_dev, info.st_ino))
         copies.append(len(inodes))
-        return save(vault_root, held, destination)
+        return save(vault_root, held, destination, **keyed)
 
     monkeypatch.setattr(server_transfer, "_save_on_arrival", counting)
     _, _, receipt = _send_in_parts(
@@ -1173,14 +1189,15 @@ def test_a_part_extending_a_status_never_writes_back_over_its_saved_outcome(uplo
     def commit_meanwhile(*args, **kwargs):
         # The extension has read the record; a commit settles it before the extension writes.
         if not commits:
-            commits.append(threading.Thread(target=upload_handoff.update_status, args=(vault, key),
+            commits.append(threading.Thread(target=upload_handoff.update_status,
+                                            args=(vault, upload_handoff.status_name(key)),
                                             kwargs={"state": "saved"}))
             commits[0].start()
             commits[0].join(0.5)
         return write(*args, **kwargs)
 
     monkeypatch.setattr(private_state, "write_record", commit_meanwhile)
-    upload_handoff.extend_status(vault, key, time.time() + 3600)
+    upload_handoff.extend_status(vault, upload_handoff.status_name(key), time.time() + 3600)
     commits[0].join()
 
     record = json.loads((store / f"{upload_handoff.status_name(key)}.json").read_text(encoding="utf-8"))

@@ -8,6 +8,11 @@ restricted caller's undo, which may not restore every repoint, also appends an e
 naming the path it vacates. A page without a frontmatter block moves without lineage:
 Evermatter never invents a block in a page it does not otherwise own.
 
+A move of a Markdown capture's note carries the captured Markdown original with it and
+keeps the original's bytes, so the original records no lineage. The note's entry names
+the path the original left as well, and the note claims it: a link that still names the
+original's old path resolves to its capture.
+
 Lineage is the durable source of a page's prior paths. The derived `prior_paths`
 index (`memory_refs`) is refilled from these entries and the relayout record.
 """
@@ -28,6 +33,9 @@ LEGACY_FIELD = "reclassified_from"
 FIELDS = frozenset({LINEAGE_FIELD, LEGACY_FIELD})
 #: The entry key that names a path the page left; also fixed by the specification.
 PATH_KEY = "path"
+#: The entry key that names the path a captured Markdown original left when its note's move
+#: carried it. The relocation specification fixes it with the other keys.
+ORIGINAL_PATH_KEY = "original_path"
 #: The entry key that names the undoable move that appended the entry. Its undo finds the
 #: move's pointer-write records by it in owner-only state, so the page never says how many
 #: referrers the move repointed; the relocation record format fixes it.
@@ -80,16 +88,44 @@ def entry_path(entry: Any) -> str | None:
 def prior_paths(front: Mapping[str, Any], current: str) -> tuple[str, ...]:
     """Each path the page's lineage names except its current one, oldest first, once each.
 
-    An entry equal to the page's current path claims nothing: an in-place correction
-    records one, and a page that moved back stands at it again.
+    An entry names the path the page left and, for a capture's note, the path its Markdown
+    original left in the same move (`original_paths`); a page that binds no original claims no
+    original's path. An entry equal to the page's current path
+    claims nothing: an in-place correction records one, and a page that moved back stands at it again.
     """
     current = _clean(current) or ""
+    held = bound_original(front)
     seen: dict[str, None] = {}
     for entry in entries(front):
-        path = entry_path(entry)
-        if path is not None and path != current:
-            seen.setdefault(path, None)
+        original = _original_path(entry)
+        for path in (entry_path(entry), None if held is None or original == held else original):
+            if path is not None and path != current:
+                seen.setdefault(path, None)
     return tuple(seen)
+
+
+def original_paths(front: Mapping[str, Any]) -> tuple[str, ...]:
+    """Each path that a capture note's lineage says its Markdown original left, oldest first, once each.
+
+    The original's current path, which the note's binding names, claims nothing: an original that
+    moved back stands at it again, and its links resolve to it.
+    """
+    held = bound_original(front)
+    if held is None:
+        return ()
+    found = (_original_path(entry) for entry in entries(front))
+    return tuple(dict.fromkeys(path for path in found if path is not None and path != held))
+
+
+def _original_path(entry: Any) -> str | None:
+    return _clean(entry.get(ORIGINAL_PATH_KEY)) if isinstance(entry, Mapping) else None
+
+
+def bound_original(front: Mapping[str, Any]) -> str | None:
+    """The original that a capture note binds, cleaned as lineage paths are (`originals.note_original`)."""
+    from . import originals
+
+    return _clean(originals.note_original(front))
 
 
 def read_front(text: str) -> tuple[dict[str, Any], bool]:
@@ -266,15 +302,18 @@ def append_transform(
     return lambda text: append_entry(text, old_path, extra)
 
 
-def undo_transform(expected_path: str, vacated: str | None = None) -> Callable[[str], str]:
+def undo_transform(
+    expected_path: str, vacated: str | None = None, extra: Mapping[str, Any] | None = None
+) -> Callable[[str], str]:
     """An undo's content transform that removes the entry naming `expected_path`.
 
     With `vacated`, it then appends an entry naming the path the undo leaves, so a link that
-    still names that path resolves to the page.
+    still names that path resolves to the page. `extra` adds keys to that entry, such as the path
+    that a capture's Markdown original leaves in the same undo.
     """
     if vacated is None:
         return lambda text: remove_latest(text, expected_path)
-    return lambda text: append_entry(remove_latest(text, expected_path), vacated)
+    return lambda text: append_entry(remove_latest(text, expected_path), vacated, extra)
 
 
 def iter_claims(

@@ -55,8 +55,11 @@ named by its title and by `ref:<collection id>`. `{"version": 1, "describe": {}}
 tables and the rules, and
 `inspect_memory(operation="schema.inspect", arguments={"subject": "query-engine", "name": "sql"})` holds the
 whole contract. Keep the JSON grammar for paged listing, saved views and telling a null from a missing field:
-SQL reads both as NULL. The SQL mode stays off until the machine's owner turns on the setting
-`collections.sql_queries`; until then the call refuses with `QUERY_UNAVAILABLE`, so answer with the JSON grammar.
+SQL reads both as NULL. Supported personal Linux installs enable SQL by default. Cloud and Hosted require
+an explicit opt-in. The machine's owner can disable SQL with `{"collections": {"sql_queries": false}}`.
+If SQL returns `QUERY_UNAVAILABLE`, use the JSON grammar and explain any part it cannot answer.
+On platforms without verified memory and file size limits, including Windows and macOS, one SQL statement can
+exhaust the service's memory.
 A result holds only the rows you may read, and it cannot show whether others exist. Never tell the user that nothing
 was withheld, and never offer a readable row as the one they asked about. When they ask for an entry that does not
 appear, say that it is not available to you.
@@ -198,7 +201,7 @@ graph sidecars, schema blocks or supersession internals, unless that detail chan
 |---|---|---|
 | `ask` | "what do I know," "find what I concluded," "show the context" | Reuse turn context; `search_memory` for gaps, then `read_page` or `search_memory(deep=true)` as needed ([recall](recall.md)) |
 | `create_note` | "remember this," "save this conclusion," "write this decision" | `create_note`; use `supersede_note` when it supersedes old knowledge |
-| `capture` | "save this article/source/transcript," "keep this receipt/record/proof" | Pick the lane first, then the transport. Raw material -> `save_source` (`content` for text, `files` for attachments). Proof-bearing -> `save_evidence` (`text` with `name` for text, `files` for attachments), and `upload_files` when the client has no file handles |
+| `capture` | "save this article/source/transcript," "keep this receipt/record/proof" | Pick the lane first, then the transport. Raw material -> `save_source` (`content` for text, `files` for attachments). Proof-bearing -> `save_evidence` (`text` with `name` for text, `files` for attachments), and `upload={path}` on either save for a file on disk when the client has no file handles |
 | `plan` | "save this feature idea," "file this bug for later," "what matters this week" | `query_plan_items` or `add_plan_item` for intended future state in a configured Planning collection |
 | `record` | "a dated measurement," "a completed session," "a transaction," "the current mileage" | `query_records` or `add_record` for observed state in a configured Record collection |
 | `review` | "review stale knowledge," "what needs attention," "what sources are unprocessed" | `list_review_items` and `decide_review_item`; explicit dismiss, snooze or reopen through `decide_review_item` |
@@ -390,8 +393,8 @@ Examples:
   `save_source(files=[...])`, classified on both axes. Do not reach for `save_evidence` because the file handle was
   convenient. The lane is what the artifact is for. A Source can be promoted to Evidence later when it turns out to
   be proof, while the reverse is refused.
-- "Keep this receipt for the warranty case" -> `save_evidence` (or `upload_files` when the client has no file
-  handle), not a general note.
+- "Keep this receipt for the warranty case" -> `save_evidence` (with `upload={path}` for a file on disk when
+  the client has no file handle), not a general note.
 - "I completed a dated training session" -> resolve exactly one compatible collection before `add_record(...)`.
   Keep the session as an observed Record, not a compiled conclusion. If none fits, `add_record` with
   `new_collection` creates a minimal collection under the served capture disposition, as above.

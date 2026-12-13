@@ -1286,7 +1286,8 @@ def _receipt_connection(
                     pass
                 entry = None
             else:
-                if current_state != entry.state:
+                # A connection opened in rollback mode is not reused, so the next open negotiates WAL again.
+                if current_state != entry.state or not store.reusable_state(current_state):
                     _RECEIPT_CONNECTIONS.pop(path, None)
                     try:
                         entry.connection.close()

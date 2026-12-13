@@ -273,7 +273,7 @@ def sample_stream(
 
 
 def _within_call_bytes(result: FramesResult) -> FramesResult:
-    """`result` cut to the frames that fit image view's inline and per-call byte settings.
+    """`result` cut to the frames that fit image view's inline and per-call byte limits.
 
     Applied once, in the process that answers the call, after the local or Cloud read. Frames keep
     time order; once one does not fit, it and every later frame are listed in `not_shown`, so the
@@ -282,8 +282,8 @@ def _within_call_bytes(result: FramesResult) -> FramesResult:
     """
     from . import image_view
 
-    inline = mode.int_setting(image_view.INLINE_BYTES_SETTING, image_view.DEFAULT_INLINE_BYTES)
-    budget = mode.int_setting(image_view.CALL_BYTES_SETTING, image_view.DEFAULT_CALL_BYTES)
+    bounds = image_view.limits()
+    inline, budget = bounds.inline_bytes, bounds.call_bytes
     used = 0
     for index, frame in enumerate(result.frames):
         size = image_view.wire_bytes(frame.jpeg)

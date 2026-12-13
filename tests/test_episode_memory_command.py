@@ -1415,6 +1415,21 @@ def test_direct_heat_failure_does_not_turn_committed_episode_into_retryable_erro
     assert (vault / result["source"]["path"]).exists()
 
 
+def test_a_recap_that_the_earlier_caps_accepted_records_again_without_a_write(vault: Path) -> None:
+    """Within the earlier per-line and per-list caps a recap renders the digest that the release
+    before them wrote (pinned here), so recording it again after an upgrade writes nothing."""
+    with request_scope(owner_principal(surface="mcp")):
+        first = _record(vault)
+        page = vault / first["source"]["path"]
+        assert _frontmatter(page)["episode_digest"] == "199e671d9c09ddd7566df1692d3c1ed250f3689a9fb7f15a78fba4f907132a05"
+        before = {file: file.read_bytes() for file in _episodes(vault)}
+
+        again = _record(vault)
+
+    assert again["idempotent"] is True
+    assert {file: file.read_bytes() for file in _episodes(vault)} == before
+
+
 def test_a_ledger_failure_after_the_write_is_idempotent_on_retry(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

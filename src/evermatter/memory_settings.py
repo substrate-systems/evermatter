@@ -14,7 +14,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-from . import time_zone_setting
+from . import mode, time_zone_setting
 from .cli_ops import OpError
 
 #: The closed set of involvement levels and the one plain sentence each means.
@@ -323,8 +323,11 @@ def _state_sentences(vault_root: Path) -> list[str]:
 
     try:
         from . import due_state
+        from .vault_store import read as store_read
 
-        served = due_state.served(vault_root)
+        # A settings write still holds the writer. Keep the batched page metadata for the whole count.
+        with store_read.request_snapshot(vault_root, holder="memory_settings"):
+            served = due_state.served(vault_root)
         call = capabilities.active_call_text("review_memory", {"mode": "attention"})
         # `total` is the visible subset the named route lists; `outstanding_total`
         # counts dismissed and snoozed rows that list_review_items does not show.
@@ -421,6 +424,12 @@ def _show(vault_root: Path, session_id: str | None) -> dict[str, Any]:
     cadence = prominence._hook_cadence_for_context(applied)
     if cadence is not None:
         reply["hook_cadence"] = cadence
+    from . import client_tool_lists
+
+    tool_list = client_tool_lists.status(vault_root)
+    if tool_list["state"] == "older_than_release":
+        # The person can refresh the connector; an agent with the old list cannot see this release's tools.
+        reply["tool_list"] = tool_list
     return reply
 
 
@@ -441,6 +450,18 @@ def _why_text(why: object) -> str:
     if code != review_state.DEFAULT_REASON:
         return text
     return f"intentional: {text}"
+
+
+def _unreadable_config(error: Exception) -> OpError:
+    """The settings file holds every machine setting, so a damaged one is refused, not replaced."""
+    return OpError("SETTINGS_CONFIG_UNREADABLE", str(error), "The machine's owner repairs the config file, then "
+                   "retries the change.", details={"status": "refused", "committed": False})
+
+
+def _require_readable_config(names) -> None:
+    """Refuse before any write, so a refusal that says nothing changed holds for every setting in the call."""
+    if any(name in _ENVELOPE_SETTINGS for name in names) and (problem := mode.config_state()[1]) is not None:
+        raise _unreadable_config(mode.UnreadableConfig(mode.config_path(), problem))
 
 
 def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None, why: str | None) -> None:
@@ -486,6 +507,7 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
                 "INVALID_SETTINGS_ARGUMENTS",
                 f"unknown setting {name!r}. Settings are {list(SETTING_NAMES)}.",
             )
+    _require_readable_config(change)
 
     for name, value in change.items():
         if name == "involvement":
@@ -511,6 +533,8 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
             klass, _meanings = _ENVELOPE_SETTINGS[name]
             try:
                 envelope.set_disposition(klass, value)
+            except mode.UnreadableConfig as error:
+                raise _unreadable_config(error) from error
             except ValueError as error:
                 raise OpError(
                     "INVALID_SETTINGS_ARGUMENTS",
@@ -535,6 +559,7 @@ def _apply_reset(vault_root: Path, reset: list[Any], context: str | None, why: s
                 "INVALID_SETTINGS_ARGUMENTS",
                 f"unknown setting {name!r}. Settings are {list(SETTING_NAMES)}.",
             )
+    _require_readable_config(reset)
 
     for name in reset:
         if name == "involvement":
@@ -565,6 +590,8 @@ def _apply_reset(vault_root: Path, reset: list[Any], context: str | None, why: s
             klass, _meanings = _ENVELOPE_SETTINGS[name]
             try:
                 envelope.reset_disposition(klass)
+            except mode.UnreadableConfig as error:
+                raise _unreadable_config(error) from error
             except ValueError as error:
                 raise OpError(
                     "INVALID_SETTINGS_ARGUMENTS",

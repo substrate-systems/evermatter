@@ -77,8 +77,10 @@ def can_infer_replay_effect(vault_root: Path, claim: _Claim, *, seconds: float) 
 def stands(vault_root: Path, keys: tuple[str, ...], deadline: float | None = None) -> tuple[Stands, Any]:
     """How the claims `keys` stand together. An open claim wins: the save may still commit through it.
 
-    A settled claim answers next. Every other claim, unknown, missing or one whose owner lock is provably free, is
-    final: a client call never reuses an intake key, so a final intake claim never changes.
+    A claim whose commit owes its head report counts as open too, so the row is read again and settles once the
+    coordinator acknowledges the head. A settled claim answers next. Every other claim, unknown, missing or one whose
+    owner lock is provably free, is final: a client call never reuses an intake key, so a final intake claim never
+    changes.
     """
     from . import write_intake_redeem
     from .writer_lease import get_manager
@@ -92,7 +94,7 @@ def stands(vault_root: Path, keys: tuple[str, ...], deadline: float | None = Non
         state, found = write_intake_redeem._claim_stands(  # noqa: SLF001
             vault_root, manager, key, read_timeout=remaining,
         )
-        if state == "open":
+        if state in ("open", "owed"):  # nosemgrep: ep-word-membership -- closed `dead_redeem_claim` states
             return "open", None
         if state in ("applied", "partial", "uncommitted") and settled is None:  # nosemgrep: ep-word-membership -- closed `dead_redeem_claim` states
             settled = (state, found)
@@ -281,13 +283,20 @@ def settle_by_claims(vault_root: Path, row: Mapping[str, Any], *, deadline: floa
     return state
 
 
+#: Where the next claim step of a vault continues below the newest rows, so rows whose claims stay open, such as a
+#: commit that owes its head report, never starve older ones; as the redeem sweep's `_UNKNOWN_AFTER`.
+_CLAIMS_BEFORE: dict[Path, int] = {}
+
+
 def sweep_claims(vault_root: Path) -> int:
     """One bounded step: the unknown queued rows whose claims may still settle them, newest first; the number settled.
 
-    Never raises: a step that fails leaves its rows for the next pass.
+    A full step leaves a cursor, so the next one reads the rows below it, and the step after the oldest starts at the
+    newest again. Never raises: a step that fails leaves its rows for the next pass.
     """
     from . import write_intake
 
+    before = _CLAIMS_BEFORE.get(vault_root)
     try:
         with write_intake._store(vault_root, mode="read") as conn:  # noqa: SLF001
             if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?",
@@ -295,15 +304,18 @@ def sweep_claims(vault_root: Path) -> int:
                 return 0  # the first unknown queued row creates it (`install_claim_index`)
             present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
             replay = _replay_column(present)
+            below = "" if before is None else " AND seq < ?"
             rows = conn.execute(
-                f"SELECT id, generation, principal, {replay} FROM intake INDEXED BY {CLAIM_INDEX} "
-                f"WHERE {_claim_set_sql()} ORDER BY seq DESC LIMIT ?", (STEP_ROWS,),
+                f"SELECT seq, id, generation, principal, {replay} FROM intake INDEXED BY {CLAIM_INDEX} "
+                f"WHERE {_claim_set_sql()}{below} ORDER BY seq DESC LIMIT ?",
+                (STEP_ROWS,) if before is None else (before, STEP_ROWS),
             ).fetchall()
     except FileNotFoundError:
         return 0
     except Exception:  # noqa: BLE001 - the next pass reads them again
         log.warning("the unknown-claim step could not read its rows", exc_info=True)
         return 0
+    _CLAIMS_BEFORE[vault_root] = rows[-1]["seq"] if len(rows) == STEP_ROWS else None
     settled = 0
     for row in rows:
         try:

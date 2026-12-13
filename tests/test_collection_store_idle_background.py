@@ -28,6 +28,9 @@ def idle_service(tmp_path, monkeypatch):
     root = _served_vault(tmp_path, monkeypatch)
     monkeypatch.delenv("EVERMATTER_WRITER_LEASE_PREFERRED")
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "3")  # the lease loop wakes every second
+    # A single-host lease idle-releases only when this is set. Long enough that only `release_on_idle`
+    # releases it: a release that the clock fires on its own races the fixture's setup and teardown.
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_IDLE_SECONDS", "60")
     monkeypatch.setattr(capability, "RELEASED", ON | {capability.COLLECTION_VIEWS_V1})
     monkeypatch.setattr(runtime, "IMPORT_IDLE_SECONDS", 0.05)
     monkeypatch.setattr(runtime, "IMPORT_RETRY_SECONDS", 0.2)

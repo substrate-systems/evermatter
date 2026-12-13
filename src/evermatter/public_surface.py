@@ -66,7 +66,7 @@ _AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed area names o
     "read_media": "media", "review_memory": "review", "review_item_context": "review",
     "connect_memory": "connections", "adopt_vault": "imports", "adoption_studio": "imports",
     "maintain_memory": "maintenance", "triage_memory": "review", "schema_memory": "schema", "govern_memory": "governance",
-    "record_memory": "records", "plan_memory": "plans", "approve_procedure": "procedures", "manage_faces": "faces",
+    "record_memory": "records", "plan_memory": "plans", "approve_procedure": "procedures", "manage_faces": "faces", "manage_packs": "pack",
     "observe_memory": "observations", "bootstrap": "instructions",
     "inspect_captured_sources": "sources",
     "transfer_artifact": "uploads",
@@ -75,6 +75,11 @@ _AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed area names o
     "inspect_capture_erasure_policy": "sources",
     "reserve_source_capture": "sources", "settle_source_capture": "sources", "erase_captured_source": "sources",
 }
+def command_area(command: str) -> str | None:
+    """The area that prefixes `command`'s door operations, or None for a command with no door operations."""
+    return _AREAS.get(command)
+
+
 #: Renderings that sit in another area than their command's.
 _RENDERING_AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed rendering names whose area differs.
     "grant_session_access": "access", "change_session_access": "access",
@@ -629,18 +634,23 @@ _IMPORT_GUIDE = (
 _FILE_GUIDE = (
     "Keep one file as its original bytes. Holding the file as an attachment? Pass it in `files` of "
     "save_source (an original, with a title) or save_evidence (proof, with scope and category) — no upload needed. "
-    "With no file handle, keep a file from this client's disk in four steps. "
-    "1. Read the file's SHA-256, exact size in bytes, and name without its folder. "
-    "2. Call upload_files with `expected_sha256`, `size_bytes`, `filename`, and lane `source` (an original) or `evidence` (proof). "
-    "If the service refuses the file name, retry with the bare name, without folders or line breaks, and keep `size_bytes`. "
-    "The digest holds the upload for this session, so `hold` is optional. The reply is a handoff that stores nothing yet. "
-    "3. Send the bytes: save the reply as JSON and run `evermatter attach <file> --handoff-file <json> --root .`, "
-    "or, from a sandbox with no `evermatter`, run the `shell` line of the reply's `next` send step with `<token>` and `<file>` filled in. "
-    "A file larger than one request gets `open`, `send` and `check` steps instead, which send it in parts: run their `shell` lines "
-    "in order, and the committed `receipt` stands for the send's reply. "
-    "The token is a secret: never show it to the person. The send returns a held `file` handle. "
-    "4. Call save_source or save_evidence with that handle in `files`. A held upload lasts an hour and only the same session can redeem it. "
-    "The save's receipt proves the file is kept: check each row's `hash` against the digest of step 1 before you tell the person it is saved. "
+    "Keep one file on your disk in two steps; several files at once and an archive import keep the upload_files "
+    "steps below. Call save_source or save_evidence "
+    "with `upload={path}`, the file's absolute path, and the save's usual arguments, then run `send.shell` "
+    "from the reply exactly as given, in sh or bash. The line sends the file, in parts when it is large, and the file is "
+    "saved on arrival with the call's arguments. Follow `send.run` to report the final outcome and any refusal reason. "
+    "If the outcome is unknown or an earlier attempt may have saved the file, read `inspect_memory` operation "
+    "`uploads.status` with the reply's `diagnostics.status` before you answer. Leave out the steps, the command, "
+    "and the file's hash and size. "
+    "Do not measure or hash the file yourself. "
+    "The line carries a secret: never show it to the person. "
+    "Only when an older server refuses the `upload` argument, keep it in steps instead: call upload_files with "
+    "`expected_sha256`, `size_bytes`, `filename`, and lane `source` (an original) or `evidence` (proof), send "
+    "the bytes with the reply's send line or `evermatter attach <file> --handoff-file <json>`, then call "
+    "save_source or save_evidence with the returned `file` handle in `files`. A file larger than one request "
+    "is sent in parts. "
+    "The save's receipt proves the file is kept: check its `hash` against the file's digest before you tell "
+    "the person it is saved. "
 )
 #: Teaching that read_instructions adds to a topic whose use takes more than its arguments show.
 _GUIDES = {"upload_files": f"{_FILE_GUIDE}{_IMPORT_GUIDE}", "imports.file": _IMPORT_GUIDE}
@@ -682,10 +692,16 @@ def _import_examples() -> list[dict[str, Any]]:
     ]
 
 
+def _image_features() -> dict[str, Any]:
+    from .image_view import features
+
+    return features()
+
+
 #: Worked examples that read_instructions adds to an operation whose argument is a whole plan.
 _EXAMPLES = {"curation.propose": _curation_examples, "records.import": _import_examples}
 #: A contract that read_instructions adds to an operation whose arguments live in a nested request.
-_CONTRACTS = {"records.import": _import_contract}
+_CONTRACTS = {"records.import": _import_contract, "media.image": _image_features}
 
 
 def help_for(topic: str | None, commands: Sequence[Any]) -> dict[str, Any]:

@@ -26,6 +26,7 @@ from evermatter import (
     lexstore,
     review_ids,
     working_set,
+    working_set_conversation,
     working_set_heat,
     working_set_resolve,
     working_set_runtime,
@@ -70,6 +71,51 @@ def test_the_slice_lists_what_the_turn_reached(vault: Path) -> None:
     assert "A towed cargo sled" in item["description"]
     assert packet["map"]["items"]
     assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"]
+
+
+def test_a_catalogue_that_indexed_its_refs_in_the_old_scheme_is_served_in_the_current_one(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recall reply names every page in the scheme this release emits, whatever scheme the catalogue was indexed under."""
+    import dataclasses
+
+    _structured(vault)
+    indexed = context_views._row
+    monkeypatch.setattr(
+        context_views, "_row",
+        lambda entry, topics, activity: dataclasses.replace(
+            indexed(entry, topics, activity), ref="exomem://memory/00000000-0000-4000-8000-000000000001"
+        ),
+    )
+    packet = _activate(vault, turn=SLED_TURN)
+    served = [item["ref"] for block in ("map", "turn_slice") for item in packet[block]["items"]]
+    assert served and all(ref.startswith("evermatter://memory/") for ref in served), served
+    assert "exomem://" not in json.dumps(packet)
+
+
+def test_a_reply_keeps_the_marker_type_the_release_filter_reads_after_the_conversion() -> None:
+    """The release filter chooses its `used_chars` recount by the packet's type, so the conversion keeps it."""
+    packet = working_set_conversation.InferredPacket(items=[{"ref": "exomem://memory/00000000-0000-4000-8000-000000000001"}])
+    served = commands._in_emitted_scheme(packet)
+    assert type(served) is working_set_conversation.InferredPacket
+    assert served["items"][0]["ref"] == "evermatter://memory/00000000-0000-4000-8000-000000000001"
+
+
+def test_the_map_view_names_pages_in_the_current_scheme_too(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reading the map as a page serves the same catalogue rows, so it names them as the recall reply does."""
+    import dataclasses
+
+    _structured(vault)
+    indexed = context_views._row
+    monkeypatch.setattr(
+        context_views, "_row",
+        lambda entry, topics, activity: dataclasses.replace(
+            indexed(entry, topics, activity), ref="exomem://memory/00000000-0000-4000-8000-000000000001"
+        ),
+    )
+    page = commands.op_read_memory(vault, path=context_views.MAP_REF)
+    assert "exomem://memory/" not in json.dumps(page)
+    assert "evermatter://memory/" in json.dumps(page)
 
 
 def test_an_irrelevant_turn_gets_an_empty_slice_and_the_same_map(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

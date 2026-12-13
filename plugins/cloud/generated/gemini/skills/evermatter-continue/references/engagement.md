@@ -111,7 +111,7 @@ write, never write the same thing twice, and stay silent when nothing qualifies.
 At a decision or stopping point you hold the most context.
 
 1. Record one bounded recap with `save_episode`: a one-line subject and summary, what was worked on,
-   decided and left open, and at most three things the user stated that are worth keeping.
+   decided and left open, and the things the user stated that are worth keeping.
 2. Compile or explicitly dismiss every Decided item, each on its own canonical page, with
    `edit_note`, `add_observation` or `supersede_note`.
 3. Cite the recap in `sources:` of each updated compiled note. The citation records the finished pass.

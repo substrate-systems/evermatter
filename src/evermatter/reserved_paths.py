@@ -348,6 +348,12 @@ class GenericTreeEntry:
     markdown: bytes | None = None
 
 
+#: How many more times a content floor reads a page whose name was replaced while it was read. A background
+#: rewrite of a page just saved races the floor's read, and a few further looks outlast it; a floor that
+#: still loses denies, as for a withheld page.
+FLOOR_READ_RETRIES = 2
+
+
 @dataclass(slots=True)
 class ReservedPathLeafError(Exception):
     """Content-free failure from the descriptor-bound generic leaf boundary."""
@@ -2075,8 +2081,14 @@ def read_generic_bytes(
     identities: IdentityCatalogue | None = None,
     physical: bool = False,
     max_bytes: int | None = None,
+    retries: int = 0,
 ) -> GenericFileSnapshot:
     """Read one ordinary file through the retained no-follow leaf.
+
+    `retries` re-reads, from a fresh acquisition, a file whose name was replaced while it was read
+    (`IDENTITY_CHANGED`). Only a reader that decides on what it read asks for it, such as a content floor
+    that a background rewrite of a freshly saved page must not turn into a withheld row. Each attempt
+    returns one whole version that the name held, so a retry cannot widen what a first attempt would read.
 
     A generic path with multiple names is structurally ambiguous: one of those
     names may be a private-state name, so generic acquisition refuses it even
@@ -2098,12 +2110,20 @@ def read_generic_bytes(
         if max_bytes is not None and len(stored.data) > max_bytes:
             raise ReservedPathLeafError("INPUT_TOO_LARGE")
         return stored
-    with _generic_identity_catalogue_scope(
-        vault_root, value, identities=identities
-    ) as current:
-        return _read_generic_bytes_held(
-            vault_root, value, identities=current, physical=physical, max_bytes=max_bytes,
-        )
+    for attempt in range(max(0, retries) + 1):
+        try:
+            with _generic_identity_catalogue_scope(
+                vault_root, value, identities=identities
+            ) as current:
+                return _read_generic_bytes_held(
+                    vault_root, value, identities=current, physical=physical, max_bytes=max_bytes,
+                )
+        except ReservedPathLeafError as error:
+            # Only a replaced name is worth another look; the last attempt's refusal stands, as the floors deny it.
+            if error.code != "IDENTITY_CHANGED" or attempt >= retries:
+                raise
+            request_budget.checkpoint()
+    raise AssertionError("unreachable: the last attempt returns or raises")
 
 
 def _read_stored_generic(
@@ -2175,6 +2195,10 @@ def _read_generic_bytes_held(
                 raise ReservedPathLeafError(code)
             with file_result.require() as file:
                 _require_current_generic_directory(filesystem, parent)
+                if file.identity.link_count == 0:
+                    # The name was replaced after it was opened: the open file has no name left, which is no
+                    # extra link of a private name but a rewrite in flight.
+                    raise ReservedPathLeafError("IDENTITY_CHANGED")
                 descriptor_id = identities.descriptor_for(file.identity) if identities else None
                 if descriptor_id is not None or file.identity.link_count != 1:
                     raise ReservedPathLeafError("RESERVED_PATH")
@@ -2629,13 +2653,16 @@ def publish_generic_bytes(
     expected_identity: held_fs.StableIdentity | None,
     expected_sha256: str | None = None,
     identities: IdentityCatalogue | None = None,
+    before_install: Callable[[], None] | None = None,
+    exact_leaf: bool = False,
 ) -> held_fs.StableIdentity:
-    """Publish one ordinary file through a retained parent and exact leaf CAS.
+    """Publish one ordinary file through a retained parent and leaf CAS.
 
     ``expected_identity=None`` is create-only.  Callers replacing a file must
     first acquire it through :func:`inspect_generic_file` and provide that
-    exact identity; an appearance, disappearance, alias, or link-count change
-    between planning and publication is refused.
+    exact identity. With ``exact_leaf``, replacement also requires the stored
+    name to match the requested leaf, even where lookups ignore case. The
+    name and identity are checked again after the publication fence.
     """
 
     if not isinstance(data, bytes):
@@ -2662,26 +2689,40 @@ def publish_generic_bytes(
                 raise ReservedPathLeafError(code)
             with parent_result.require() as parent:
                 _refuse_private_identity(parent.identity, current)
-                _require_current_generic_directory(filesystem, parent)
-                existing = filesystem.file(parent, leaf)
-                if existing.ok:
-                    with existing.require() as file:
-                        _refuse_private_identity(file.identity, current)
-                        if (
-                            expected_identity is None
-                            or file.identity != expected_identity
-                        ):
-                            raise ReservedPathLeafError("IDENTITY_CHANGED")
-                elif existing.error is None or existing.error.code != "MISSING":
-                    code = (
-                        existing.error.code
-                        if existing.error is not None
-                        else "IO_REFUSED"
-                    )
-                    raise ReservedPathLeafError(code)
-                elif expected_identity is not None:
-                    raise ReservedPathLeafError("IDENTITY_CHANGED")
 
+                def check_destination() -> None:
+                    _require_current_generic_directory(filesystem, parent)
+                    existing = filesystem.file(parent, leaf)
+                    if existing.ok:
+                        with existing.require() as file:
+                            _refuse_private_identity(file.identity, current)
+                            if file.identity != expected_identity:
+                                raise ReservedPathLeafError("IDENTITY_CHANGED")
+                            if exact_leaf:
+                                observed = filesystem.relative_spelling(file)
+                                if not observed.ok:
+                                    code = observed.error.code if observed.error is not None else "IO_REFUSED"
+                                    raise ReservedPathLeafError(code)
+                                if observed.require().rpartition("/")[2] != leaf:
+                                    raise ReservedPathLeafError("DESTINATION_ALIAS")
+                    elif existing.error is None or existing.error.code != "MISSING":
+                        code = existing.error.code if existing.error is not None else "IO_REFUSED"
+                        raise ReservedPathLeafError(code)
+                    elif expected_identity is not None:
+                        raise ReservedPathLeafError("IDENTITY_CHANGED")
+
+                def fence_and_check_destination() -> None:
+                    if before_install is not None:
+                        before_install()
+                    try:
+                        check_destination()
+                    except ReservedPathLeafError as error:
+                        if error.code == "DESTINATION_ALIAS":
+                            raise
+                        # The native install has yet to run, so report a definite refusal.
+                        raise ReservedPathLeafError("DESTINATION_CHANGED") from error
+
+                check_destination()
                 _require_current_generic_directory(filesystem, parent)
                 published = held_fs.publish_bytes(
                     filesystem,
@@ -2690,6 +2731,7 @@ def publish_generic_bytes(
                     data,
                     expected_identity=expected_identity,
                     expected_sha256=expected_sha256,
+                    before_install=fence_and_check_destination if exact_leaf else before_install,
                 )
                 if not published.ok:
                     code = (
@@ -5919,7 +5961,9 @@ def _sqlite_owner_target_scope(
     coordination guard may be released.  No pathname-only fallback exists.
 
     A caller that opens the file read-only and never creates it may hold no coordination (``read_only``) when the
-    owner is external.
+    owner is external. Precondition: no in-service writer of that family replaces the file by swap. The identity
+    check below refuses a replaced leaf, but a family rebuilt by swap would make every read retry; such a family
+    keeps its coordination. ``read_only`` trusts its caller to open the leaf with ``mode=ro``.
     """
 
     # No effect guard: every SQLite owner family is external state, whose names never enter the inventory.

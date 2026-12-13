@@ -10,7 +10,6 @@ import ctypes
 import errno
 import os
 import secrets
-import time
 from collections.abc import Callable, Iterable, Iterator
 from ctypes import (
     POINTER,
@@ -39,6 +38,7 @@ from .held_fs import (
     PROBE_ENTRY_PREFIX,
     Capabilities,
     Chunks,
+    CopyStopped,
     FileRetirementState,
     FileVersion,
     HeldDirectory,
@@ -52,6 +52,8 @@ from .held_fs import (
     StableIdentity,
     _name_retirement_receipt,
     _retirement_before,
+    copy_stopped_error,
+    require_copy_time,
     write_parts,
 )
 
@@ -275,6 +277,8 @@ def _invalid() -> HeldFsError:
 
 
 def _error(error: OSError | None = None) -> HeldFsError:
+    if isinstance(error, CopyStopped):
+        return copy_stopped_error(error)
     if error is not None and error.errno in {17, errno.EXDEV}:
         return HeldFsError("CROSS_DEVICE", "operation requires one filesystem", error)
     if error is not None and error.errno in {errno.ELOOP, errno.ENOTDIR}:
@@ -1087,6 +1091,7 @@ class WindowsHeldFilesystem(HeldFilesystem):
     def copy(
         self, source: HeldFile, destination_parent: HeldDirectory, destination_leaf: str,
         *, max_bytes: int | None = None, deadline: float | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> HeldResult[None]:
         temporary = f".exomem-held-{secrets.token_hex(16)}"
         temporary_file: WindowsHeldFile | None = None
@@ -1131,8 +1136,7 @@ class WindowsHeldFilesystem(HeldFilesystem):
             copied_size = 0
             while True:
                 # Bounds apply between syscalls; an in-progress filesystem syscall cannot be interrupted here.
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise OSError(errno.ETIMEDOUT, "copy deadline expired")
+                require_copy_time(deadline, cancelled)
                 chunk = os.read(checked.descriptor, 65536)
                 if not chunk:
                     break

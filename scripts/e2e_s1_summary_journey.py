@@ -900,6 +900,7 @@ class Journey:
         env = loop._clean_env(self.home, self.vault)
         env.update(
             {
+                "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
                 "EVERMATTER_WRITER_LEASE_URL": self.coordinator_url,
                 "EVERMATTER_WRITER_LEASE_VAULT_ID": self.lease_vault_id,
                 "EVERMATTER_WRITER_LEASE_REPLICA_ID": self.replica_id,

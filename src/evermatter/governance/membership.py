@@ -615,7 +615,7 @@ def _read_parent_path(root: Path, path: str) -> ParsedPage:
     if staged is not None:
         return staged
     try:
-        snapshot = reserved_paths.read_generic_bytes(root, path)
+        snapshot = reserved_paths.read_generic_bytes(root, path, retries=reserved_paths.FLOOR_READ_RETRIES)
         page = find_corpus.parse_page(root / path, snapshot.mtime, root, content=snapshot.data)
     except (OSError, ValueError, reserved_paths.ReservedPathLeafError) as error:
         raise MembershipUnresolved("container parent page is unavailable") from error

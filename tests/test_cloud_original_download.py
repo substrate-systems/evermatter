@@ -8,6 +8,7 @@ verification, governance and range handling all run.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import shlex
@@ -84,6 +85,7 @@ def test_an_evicted_original_downloads_byte_identical_after_hydration(cell, sele
     assert response.status_code == 200, response.text
     assert response.content == expected
     assert response.headers["x-exomem-sha256"] == hashlib.sha256(expected).hexdigest()
+    assert response.headers["repr-digest"] == f"sha-256=:{base64.b64encode(hashlib.sha256(expected).digest()).decode()}:"
     assert response.headers["x-exomem-size"] == str(len(expected))
     assert response.headers["content-disposition"].startswith("attachment;")
     assert response.headers["cache-control"] == "no-store"

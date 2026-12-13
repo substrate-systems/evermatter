@@ -119,23 +119,37 @@ def path_spellings(raw: str) -> tuple[str, ...]:
     return tuple(candidate for base in ("", managed_join("")) for candidate in (f"{base}{raw}", f"{base}{stem}.md"))
 
 
-def _names_a_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -> bool:
-    """Whether `raw` already names a file the caller may see, as a vault- or KB-relative path.
+def _named_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -> str | None:
+    """The vault-relative path of the file the caller may see that `raw` names as a vault- or KB-relative
+    path, else None.
 
     Such a call keeps its meaning and needs no resolver: a path that exists is never a title. A file
     the caller may not see counts as no file, so that a title shaped like its path is judged as it
-    would be in a vault without the file.
+    would be in a vault without the file. The answer is `raw` under the root at which a spelling
+    matched: a caller that resolves the path against the vault root, as original recovery does,
+    cannot supply the managed-root prefix that `raw` may leave out.
     """
     from .vault_store import read
 
+    spellings = path_spellings(raw)
+    bases = ("", managed_join(""))
     with egress.decide_without_receipt(root):
-        for candidate in path_spellings(raw):
+        for index, candidate in enumerate(spellings):
             try:
                 if read.holds_file(root, candidate) and (visible is None or visible(candidate)):
-                    return True
+                    # Never the matched `.md` spelling itself: a pooled or evicted original has no file at its
+                    # own path, so its companion page matches, and answering that would read the page instead.
+                    return f"{bases[index * len(bases) // len(spellings)]}{raw}"
             except (OSError, ValueError):
-                return False
-    return False
+                return None
+    return None
+
+
+def names_file(root: Path, value: str) -> bool:
+    """Whether `value` names a file the caller may see by its path, which `resolve_page` answers before any id or
+    title lookup, so a save that adds a page cannot make `value` name another page."""
+    raw = str(value or "").strip()
+    return bool(raw) and _named_file(root, raw, egress.visible_page_filter(root)) is not None
 
 
 def _identity_owners(root: Path, serve_stale: bool) -> Iterable[str]:
@@ -305,10 +319,11 @@ def resolve_page(
 ) -> str:
     """The path of the page `value` names, as a title or a short id when it is neither a ref nor a path.
 
-    Order: a memory ref; an existing file path; a short id; in a read, a path or a bare stem that a
-    moved page left, as a link to it resolves; a title. A write keeps its value literal, so it never
-    lands on the page that left it. A value that names nothing is returned as the path it always
-    was, so today's NOT_FOUND and create-missing paths still apply.
+    Order: a memory ref; an existing file path, answered as the vault-relative spelling that holds it;
+    a short id; in a read, a path or a bare stem that a moved page left, as a link to it resolves; a
+    title. A write keeps its value literal, so it never lands on the page that left it. A value that
+    names nothing is returned as the path it always was, so today's NOT_FOUND and create-missing
+    paths still apply.
     `prefer` narrows several title matches to the pages it accepts (an edit prefers a page it can
     edit) before the call refuses. `field` is the command argument that held `value`, which the
     refusal's retry replaces with the id of the page the caller picks.
@@ -319,8 +334,10 @@ def resolve_page(
     root = Path(root)
     raw = str(value or "").strip()
     visible = egress.visible_page_filter(root)
-    if not raw or memory_refs.names_reference(raw) or _names_a_file(root, raw, visible):
+    if not raw or memory_refs.names_reference(raw):
         return resolve_reference(root, value, serve_stale=serve_stale)
+    if (named := _named_file(root, raw, visible)) is not None:
+        return resolve_reference(root, named, serve_stale=serve_stale)
     if page_ids.is_page_id(raw):
         paths = _paths_for_head(
             root, raw.split(".", 1)[0], serve_stale=serve_stale, resolver_for=resolver_for

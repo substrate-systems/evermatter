@@ -20,6 +20,7 @@ from test_relation_endpoints import _entity, _extension, _page_path, _save_exten
 from evermatter import (
     note,
     relation_barrier,
+    relation_options,
     relation_registry,
     semantic_contract,
     semantic_language_registry,
@@ -162,6 +163,23 @@ def test_a_retry_with_the_menus_top_relation_commits(
 
     assert "error" not in committed, committed
     assert f"- {top} [[{anchor}]]" in _page(vault, _page_path(committed))
+
+
+def test_the_refusal_message_names_relations_from_the_registry_and_a_named_one_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the message said to name a specific relation and named none, so an agent that read only the
+    message retried with another guess. It names the registry's own, and one corrected retry lands."""
+    vault, call, anchor = _anchored(tmp_path, monkeypatch)
+    source = _source(call, "Crane")
+    named = relation_options.named_relations(relation_registry.load_registry(vault))
+
+    refused = _create(call, "Crane", source, f"relates_to [[{anchor}]]")
+    committed = _create(call, "Crane", source, f"{named[0]} [[{anchor}]]")
+
+    assert refused["error"]["code"] == CODE
+    assert named and all(key in refused["error"]["message"] for key in named)
+    assert "error" not in committed, committed
 
 
 def test_a_plain_link_bullet_between_two_notes_is_refused_with_the_prose_link_route(

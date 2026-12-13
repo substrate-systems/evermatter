@@ -25,6 +25,7 @@ from .wire import wire_bytes  # noqa: F401  (re-exported: callers import it from
 #: seconds, so at most one runs at a time and an interactive reader always remains.
 _ANALYTICS_GUARD = threading.Lock()
 _ANALYTICS: dict[Path, int] = {}
+_SQL_WORKERS: set[Path] = set()
 MAX_ANALYTICS_SESSIONS = 1
 _ADMISSION_SEAL = object()
 _CURRENT_SESSION: ContextVar[ReadSession | None] = ContextVar("collection_query_session", default=None)
@@ -372,6 +373,7 @@ class ReadSession:
         self.link_text = None
         self._attached = False  # whether the derived-rows file is attached read-only as ``derived``
         self._sources = {}
+        self._derived_ids = set()
 
     def __reduce__(self):
         raise TypeError("query sessions are request-local")
@@ -379,6 +381,11 @@ class ReadSession:
     def read_collections(self) -> frozenset:
         """The collections this session has admitted, for rows or for lookups by key."""
         return frozenset(self._admitted) | frozenset(self._lookups)
+
+    def derived_positions(self) -> dict[str, derived_rows.ReleasePosition]:
+        """A derived member can advance without a new transaction in the main store."""
+        return derived_rows.release_positions(self.connection, self.connection if self._attached else None,
+                                              "derived", self._derived_ids)
 
     def project_with(self, project_values, *, fields) -> None:
         """Install the projection of ``fields`` that this session's own manifest calls for, before any query runs.
@@ -493,7 +500,14 @@ class ReadSession:
         found = self._sources.get(collection_id)
         if found is None:
             try:
-                found = derived_rows.row_source(self.connection, collection_id, attached=self._attached)
+                if derived_rows.is_derived(self.connection, collection_id):
+                    # Witness before the lookup: a refusal while rows rebuild shapes the reply too (an unknown
+                    # count), and the rebuild can finish without a store commit. An empty derived collection
+                    # read from STORE can also gain its first member that way.
+                    self._derived_ids.add(collection_id)
+                    found = derived_rows.row_source(self.connection, collection_id, attached=self._attached)
+                else:
+                    found = derived_rows.STORE
             except derived_rows.Rebuilding as error:
                 if not error.recorded:
                     raise QueryError("QUERY_BUSY", "this derived collection's rows are settling; retry shortly") \
@@ -649,8 +663,8 @@ class ReadSession:
                 # An admitted manifest proves uniformity only without any
                 # row-varying policy, grant, exclusion or session context, or
                 # for a summary collection by its one representative decision.
-                uniform = operation.uniform_release() or _summary_released(operation, collection_id,
-                                                                           visit_rows=visit_rows)
+                uniform = operation.uniform_release() or _summary_released(
+                    operation, collection_id, check=self.check, visit_rows=visit_rows)
                 yield manifest, subject.basis, subjects, uniform
         except (ValueError, TypeError, StopIteration, collections.CollectionError) as error:
             raise QueryError("COLLECTION_NOT_FOUND") from error
@@ -667,7 +681,7 @@ class ReadSession:
         return reduce(self, query, as_of=as_of)
 
 
-def _summary_released(operation, collection_id: str, *, visit_rows: bool = True) -> bool:
+def _summary_released(operation, collection_id: str, *, check, visit_rows: bool = True) -> bool:
     """Whether every row of a summary collection is released, decided without row subjects.
 
     Past the summary release bound the typed limit is the answer, not a longer
@@ -677,7 +691,7 @@ def _summary_released(operation, collection_id: str, *, visit_rows: bool = True)
     try:
         if not visit_rows:
             return operation.summary_uniform(collection_id)
-        release = operation.summary_release(collection_id)
+        release = operation.summary_release(collection_id, check=check)
     except collections.CollectionError as error:
         if error.code == governance.RELEASE_LIMIT:
             raise QueryError(error.code, "summary rows vary by row-level policy past the bound") from error
@@ -706,7 +720,7 @@ def _sqlite_refusal(error: sqlite3.Error) -> QueryError:
 @contextmanager
 def query_snapshot(
     store_path: Path, *, limits: QueryLimits, deadline: Deadline | None = None, wait_for_lock: bool = True,
-    leave_free: int = 0, gate_until: float | None = None,
+    leave_free: int = 0, gate_until: float | None = None, worker_scope: ExitStack | None = None,
 ) -> Iterator[QuerySnapshot]:
     """Own one slot of the store's reader gate and a transaction on a read-only main database.
 
@@ -729,15 +743,20 @@ def query_snapshot(
             raise (deadline.expired() if deadline is not None else None) or QueryError(
                 "QUERY_TIMEOUT", "the read passed its wall-clock bound before a reader slot")
         raise QueryError("QUERY_BUSY", "the store's query readers are in use; retry shortly")
-    with _ANALYTICS_GUARD:
-        if analytics and _ANALYTICS.get(target, 0) >= MAX_ANALYTICS_SESSIONS:
-            if held is None:
-                slot.release()
-            raise QueryError("QUERY_BUSY", "the store's query readers are in use; retry shortly")
-        if analytics:
-            _ANALYTICS[target] = _ANALYTICS.get(target, 0) + 1
     try:
         with ExitStack() as opened:
+            # SQL releases its copy reader before execution. Its permits must last until the child exits.
+            permits = opened if worker_scope is None else worker_scope
+            with _ANALYTICS_GUARD:
+                if (analytics and _ANALYTICS.get(target, 0) >= MAX_ANALYTICS_SESSIONS
+                        or worker_scope is not None and target in _SQL_WORKERS):
+                    raise QueryError("QUERY_BUSY", "the store's query readers are in use; retry shortly")
+                if analytics:
+                    _ANALYTICS[target] = _ANALYTICS.get(target, 0) + 1
+                if worker_scope is not None:
+                    _SQL_WORKERS.add(target)
+                if analytics or worker_scope is not None:
+                    permits.callback(_release_permits, target, analytics, worker_scope is not None)
             try:
                 conn = opened.enter_context(closing(connection.open_query_reader(
                     target, busy_timeout_ms=limits.timeout_ms if wait_for_lock and deadline is None else 0,
@@ -760,11 +779,16 @@ def query_snapshot(
     finally:
         if held is None:
             slot.release()
+
+
+def _release_permits(target: Path, analytics: bool, sql: bool) -> None:
+    with _ANALYTICS_GUARD:
+        if sql:
+            _SQL_WORKERS.remove(target)
         if analytics:
-            with _ANALYTICS_GUARD:
-                _ANALYTICS[target] -= 1
-                if not _ANALYTICS[target]:
-                    del _ANALYTICS[target]
+            _ANALYTICS[target] -= 1
+            if not _ANALYTICS[target]:
+                del _ANALYTICS[target]
 
 
 class SharedSnapshot:
@@ -819,13 +843,14 @@ class SharedSnapshot:
 @contextmanager
 def read_session(root: Path, store_path: Path, *, limits: QueryLimits | None = None,
                  cancelled: Callable[[], bool] | None = None, deadline: Deadline | None = None,
-                 snapshot: QuerySnapshot | None = None) -> Iterator[ReadSession]:
+                 snapshot: QuerySnapshot | None = None, worker_scope: ExitStack | None = None) -> Iterator[ReadSession]:
     """Own a query evaluator and admission on a fresh or already open snapshot."""
     limits = limits or QueryLimits()
     deadline = deadline or Deadline(limits.timeout_ms)
     if snapshot is not None and (snapshot.target != Path(store_path).resolve() or snapshot.profile != limits.profile):
         raise QueryError("QUERY_UNAVAILABLE", "the read snapshot belongs to a different query")
-    reader = (query_snapshot(store_path, limits=limits, gate_until=deadline.wall_until()) if snapshot is None
+    reader = (query_snapshot(store_path, limits=limits, gate_until=deadline.wall_until(),
+                             worker_scope=worker_scope) if snapshot is None
               else nullcontext(snapshot))
     with reader as active:
         conn = active.connection

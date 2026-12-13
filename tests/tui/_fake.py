@@ -93,6 +93,9 @@ class FakeBackend:
         self.captured: list[dict] = []
         self.triaged: list[dict] = []
         self.selected_packs: list[str] = ["technical", "business"]
+        self.domain_packs: list[dict] = []
+        self.pack_warnings: list[str] = []
+        self.pack_cursor: str | None = None
         self.existing_vaults: set[str] = set()
         #: When true, remember_note demands the governed relation review first.
         self.require_relation_review = False
@@ -194,8 +197,8 @@ class FakeBackend:
         self.remembered.append(record)
         return {"path": f"Knowledge Base/Notes/Insights/{title.lower().replace(' ', '-')}.md"}
 
-    def attention(self, *, limit: int = 25, state: str = "open") -> dict:
-        self._gate("attention", limit=limit, state=state)
+    def attention(self, *, limit: int = 25, state: str = "open", categories=None, continuation=None) -> dict:
+        self._gate("attention", limit=limit, state=state, categories=categories, continuation=continuation)
         return dict(self.attention_payload)
 
     def item_context(self, ref: str) -> dict:
@@ -262,8 +265,8 @@ class FakeBackend:
         self._gate("readiness")
         return {"warming": self.warming}
 
-    def packs_state(self) -> dict:
-        self._gate("packs_state")
+    def packs_state(self, cursor=None) -> dict:
+        self._gate("packs_state", cursor=cursor)
         return {
             "catalog": [
                 {"id": "technical", "name": "Technical", "description": "software and systems work"},
@@ -272,6 +275,9 @@ class FakeBackend:
             ],
             "selected": list(self.selected_packs),
             "manifest_present": True,
+            "domain_packs": list(self.domain_packs),
+            "domain_warnings": list(self.pack_warnings),
+            "next_cursor": self.pack_cursor,
         }
 
     def apply_packs(self, pack_ids: list[str]) -> dict:

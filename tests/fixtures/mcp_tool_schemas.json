@@ -1,6 +1,6 @@
 {
   "add_observation": {
-    "description": "Add one line (an observation) to an existing note.",
+    "description": "Add one line (an observation) to an existing note. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "note": {
@@ -229,7 +229,7 @@
     }
   },
   "create_note": {
-    "description": "Save a conclusion as a note. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits.",
+    "description": "Save a conclusion as a note. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "title": {
@@ -423,7 +423,7 @@
     }
   },
   "edit_note": {
-    "description": "Change a note with one action. To change a conclusion, supersede it so the old one stays readable: supersede_observation, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section takes heading, new_text, position and create_missing; replace_body takes note (the page id from a fresh read_page) and body; set_tags takes tags; set_fields takes fields; fill_row takes row, take and overwrite; edit_observation and remove_observation take observation; supersede_observation, assess_observation and link_observation take unit or span.",
+    "description": "Change a note with one action. To change a conclusion, supersede it so the old one stays readable: supersede_observation, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section takes heading, new_text, position and create_missing; replace_body takes note (the page id from a fresh read_page) and body; set_tags takes tags; set_fields takes fields; fill_row takes row, take and overwrite; edit_observation and remove_observation take observation; supersede_observation, assess_observation and link_observation take unit or span. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "note": {
@@ -760,6 +760,8 @@
             "files.move",
             "files.classify",
             "faces.status",
+            "pack.list",
+            "pack.preview",
             "episodes.material",
             "episodes.inspect",
             "episodes.candidates",
@@ -845,6 +847,10 @@
           "type": "array",
           "description": "Keep only these kinds of item."
         },
+        "continuation": {
+          "type": "string",
+          "description": "Held packs: last reply's continuation."
+        },
         "limit": {
           "type": "integer"
         }
@@ -910,6 +916,11 @@
             "faces.set",
             "faces.name",
             "faces.delete",
+            "pack.install",
+            "pack.upgrade",
+            "pack.disable",
+            "pack.enable",
+            "pack.export",
             "episodes.input",
             "episodes.prepare",
             "episodes.disposition",
@@ -1360,12 +1371,11 @@
     }
   },
   "save_episode": {
-    "description": "Save a recap of this session: what was worked on, decided and left open. Give at least one of the three. Call once at a stopping point when policy allows.",
+    "description": "Save a recap of this session: what was worked on, decided and left open. Give at least one of the three. Call once at a stopping point when policy allows. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "summary": {
-          "description": "One line, at most 180 characters.",
-          "maxLength": 180,
+          "description": "One short line.",
           "type": "string"
         },
         "episode": {
@@ -1379,45 +1389,38 @@
         },
         "worked_on": {
           "items": {
-            "maxLength": 200,
             "type": "string"
           },
-          "maxItems": 5,
           "type": "array",
           "description": "What was worked on, one item per line."
         },
         "decided": {
           "items": {
-            "maxLength": 200,
             "type": "string"
           },
-          "maxItems": 5,
+          "maxItems": 20,
           "type": "array",
           "description": "What was decided, one item per line."
         },
         "open": {
           "items": {
-            "maxLength": 200,
             "type": "string"
           },
-          "maxItems": 5,
           "type": "array",
           "description": "What was left open."
         },
         "said": {
           "items": {
-            "maxLength": 300,
             "type": "string"
           },
-          "maxItems": 3,
           "type": "array",
-          "description": "Up to three facts the person stated."
+          "description": "Facts the person stated, one per line."
         },
         "about": {
           "items": {
             "type": "string"
           },
-          "maxItems": 3,
+          "maxItems": 12,
           "type": "array",
           "description": "evermatter://memory/<id> page refs only; not project: anchors or map refs."
         },
@@ -1447,7 +1450,7 @@
     }
   },
   "save_evidence": {
-    "description": "Keep proof as append-only evidence in the turn it arrives: text with a name, or attached files.",
+    "description": "Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "scope": {
@@ -1507,6 +1510,26 @@
           "type": "array",
           "description": "Attached files, up to eight."
         },
+        "upload": {
+          "additionalProperties": false,
+          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Run the reply's send.shell as given; it sends the file and saves it on arrival. Excludes files, text and the options passages, adoption, archive and transcriptions.",
+          "properties": {
+            "path": {
+              "description": "Absolute path, starting with /.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "filename": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Name to keep; default the path's last segment."
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
         "description": {
           "type": "string"
         },
@@ -1537,7 +1560,7 @@
     }
   },
   "save_source": {
-    "description": "Keep original material unchanged. Attach files in files; never retype them. To fetch a web page, document or audio file, send only title and its https url.",
+    "description": "Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, send only title and its https url. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "title": {
@@ -1594,6 +1617,26 @@
           },
           "type": "array",
           "description": "Attached files, up to eight."
+        },
+        "upload": {
+          "additionalProperties": false,
+          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Run the reply's send.shell as given; it sends the file and saves it on arrival. Excludes files, content and the options passages, adoption, archive and transcriptions.",
+          "properties": {
+            "path": {
+              "description": "Absolute path, starting with /.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "filename": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Name to keep; default the path's last segment."
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
         },
         "domain": {
           "type": "string"
@@ -1713,7 +1756,7 @@
     }
   },
   "supersede_note": {
-    "description": "Replace a changed conclusion, keeping the old note linked and readable. For one claim inside a note, use edit_note.",
+    "description": "Replace a changed conclusion, keeping the old note linked and readable. For one claim inside a note, use edit_note. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "note": {
@@ -1807,7 +1850,7 @@
     }
   },
   "upload_files": {
-    "description": "For a Source or Evidence file on disk, give `expected_sha256`, `size_bytes`, and `filename`. Follow the reply to send it. Attached evidence with scope and category saves on arrival. Use save_source or save_evidence for other attachments.",
+    "description": "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. Follow the reply to send it. Evidence with scope and category saves on arrival. One file: save_source or save_evidence with upload={path}. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "lane": {

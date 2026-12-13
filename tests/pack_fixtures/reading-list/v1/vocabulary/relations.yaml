@@ -1,0 +1,6 @@
+upsert:
+  vault.reading_note:
+    parent: supports
+    description: Is a note kept while reading
+    attributes:
+      origins: [semantic_relation, collection_link]

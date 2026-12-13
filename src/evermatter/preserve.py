@@ -374,16 +374,43 @@ def _artifact_name(
     return safe, protected
 
 
+MARKDOWN_NOTES_SUFFIX = "-notes.md"
+
+
 def _sidecar_name(name: str, *, protected: bool) -> str:
     """The file name of the page beside an artifact: `<name>.md`, or `<stem>-notes.md` for an unprotected `.md`."""
     if name.lower().endswith(".md") and not protected:
-        return f"{name[:-3]}-notes.md"
+        return name[:-3] + MARKDOWN_NOTES_SUFFIX
     return f"{name}.md"
 
 
 def _sidecar_path(artifact: Path, *, protected: bool) -> Path:
     """The page beside an artifact."""
     return artifact.with_name(_sidecar_name(artifact.name, protected=protected))
+
+
+def _taken_companion_reason(
+    vault_root: Path, folder: Path, filename: str, companion: Path, protected: bool,
+) -> str:
+    """Why a capture cannot take its companion's path, and the one change that lets it land.
+
+    Two different files can reach one Evidence folder under one name, such as a download and a camera original
+    of a phone. The refusal names the free filename that the capture's own collision rule (`add.artifact_pair`)
+    picks, so the caller corrects it once. It never says the bytes are saved: the companion that blocks the
+    path says nothing of whether its file is still there.
+    """
+    from .add import AddError, artifact_pair
+
+    shown = companion.relative_to(vault_root).as_posix()
+    name = Path(filename)
+    try:
+        free, _page = artifact_pair(folder, name.stem, name.suffix, vault_root=vault_root, protected=protected)
+    except AddError:
+        return f"{shown!r} already exists. Send these bytes again with a new filename."
+    return (
+        f"{shown!r} already exists, and Evidence capture cannot adopt or overwrite a companion. "
+        f"Send these bytes again with filename={free.name!r}."
+    )
 
 
 def _refuse_reserved_capture(vault_root: Path, paths: tuple[Path, ...]) -> None:
@@ -569,6 +596,34 @@ def evidence_artifact(
     return evidence_folder(vault_root, scope, category) / name, protected
 
 
+def taken_name_refusal(vault_root: Path, artifact_path: Path) -> PreserveError | None:
+    """The `ARTIFACT_EXISTS` refusal of a preservation whose name the vault already holds, or None.
+
+    Evidence is append-only, so the caller needs a new filename. `preserve` raises it, and the busy intake
+    asks it at the call (`commands.declared_refusal_before_queueing`).
+    """
+    # A pooled filing has no file at its logical name, which stays taken while its companion binds it.
+    try:
+        taken = artifact_path.exists() or originals.pooled(vault_root, artifact_path) is not None
+    except originals.RetirementUnconfirmed:
+        taken = True  # A filing whose deletion its witness cannot confirm still holds its name.
+    # The store's commit refuses a name that differs only by case from a stored path, so a twin of the stored
+    # name counts as taken here, and the upload refuses as for any taken name, before any bytes land.
+    collision = None if taken else case_collision(vault_root, artifact_path)
+    if collision is not None:
+        return PreserveError("ARTIFACT_EXISTS", ["filename"], collision)
+    if taken:
+        return PreserveError(
+            "ARTIFACT_EXISTS",
+            ["filename"],
+            (
+                f"{artifact_path.relative_to(vault_root).as_posix()!r} already "
+                "exists. Evidence is append-only; pick a new filename or rename."
+            ),
+        )
+    return None
+
+
 def case_collision(vault_root: Path, artifact_path: Path) -> str | None:
     """Why the artifact's path would split a stored spelling by case, or None; always None in file mode.
 
@@ -742,29 +797,10 @@ def preserve(
     if _allocation is not None and _allocation["artifact"] != artifact_path.relative_to(vault_root).as_posix():
         raise ValueError("native preservation destination changed")
 
-    # A pooled filing has no file at its logical name, which stays taken while its companion binds it.
-    try:
-        taken = artifact_path.exists() or originals.pooled(vault_root, artifact_path) is not None
-    except originals.RetirementUnconfirmed:
-        taken = True  # A filing whose deletion its witness cannot confirm still holds its name.
-    # The store's commit refuses a name that differs only by case from a stored path, so a twin of the stored
-    # name counts as taken here, and the upload refuses as for any taken name, before any bytes land.
-    collision = None if taken else case_collision(vault_root, artifact_path)
-    if collision is not None:
+    if (taken := taken_name_refusal(vault_root, artifact_path)) is not None:
         if _allocation is not None:
             raise DefiniteNoEffect.destination_exists(_allocation["destination"])
-        return _raise("ARTIFACT_EXISTS", ["filename"], collision)
-    if taken:
-        if _allocation is not None:
-            raise DefiniteNoEffect.destination_exists(_allocation["destination"])
-        return _raise(
-            "ARTIFACT_EXISTS",
-            ["filename"],
-            (
-                f"{artifact_path.relative_to(vault_root).as_posix()!r} already "
-                "exists. Evidence is append-only; pick a new filename or rename."
-            ),
-        )
+        raise taken
 
     if content_base64 is not None:
         try:
@@ -919,10 +955,7 @@ def preserve(
             return _raise(
                 "COMPANION_EXISTS",
                 ["filename"],
-                (
-                    f"{sidecar_path.relative_to(vault_root).as_posix()!r} already "
-                    "exists. Evidence capture cannot adopt or overwrite a companion."
-                ),
+                _taken_companion_reason(vault_root, folder, filename_safe, sidecar_path, raw_protection),
             )
         else:
             if text_clean:
@@ -1735,10 +1768,7 @@ def ensure_media_sidecar(
     if media_type is None:
         raise ValueError(f"not an extractable media file: {binary_path.name!r}")
     name = binary_path.name
-    if name.lower().endswith(".md"):
-        sidecar = binary_path.with_name(name[:-3] + "-notes.md")
-    else:
-        sidecar = binary_path.with_name(name + ".md")
+    sidecar = _sidecar_path(binary_path, protected=False)
     from .governance import connector_boundary
     from .vault_store import read as store_read
 
@@ -1795,10 +1825,7 @@ def ensure_artifact_page(
         return ensure_media_sidecar(vault_root, binary_path, today=today)
 
     name = binary_path.name
-    if name.lower().endswith(".md"):
-        page = binary_path.with_name(f"{name[:-3]}-notes.md")
-    else:
-        page = binary_path.with_name(f"{name}.md")
+    page = _sidecar_path(binary_path, protected=False)
     from .governance import connector_boundary
     from .vault_store import read as store_read
 

@@ -1,8 +1,9 @@
 """A note's cited recording shows after the note, with whole timed lines and the matched line's time.
 
 The vault holds an English note that lists a recorded meeting in `sources`, the meeting's timed
-transcript in another language, and English pages about rain barrels that the lexical lanes rank. A
-stand-in vector index ranks what each test states; the real index is not needed to decide placement.
+transcript in another language, English pages about rain barrels that the lexical lanes rank, and
+background pages that calibrate chance. The fixtures plant the vectors, as a real encoder places a
+paraphrase near the moment it describes; the vector index and its masks are real.
 """
 
 from __future__ import annotations
@@ -11,7 +12,9 @@ import json
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
+from test_activation_related_pages import AXIS, _random_unit, _toward_turn
 
 from evermatter import commands, embeddings, freshness, lexstore, request_budget
 from evermatter import find as find_module
@@ -28,6 +31,8 @@ DISTRACTORS = [
     "Knowledge Base/Notes/Insights/a-planting-calendar-for-dry-months.md",
 ]
 QUERY = "what did the growers say about catching rain in barrels for the dry months"
+#: Pages unrelated to the query: their rows calibrate what a chance match scores.
+BACKGROUND = [f"Knowledge Base/Products/Zorvath {number:02d}.md" for number in range(60)]
 
 TRANSCRIPT_LINES = [
     "[0:05] [Speaker A]: Boa noite a todos, obrigada por virem à reunião da horta.",
@@ -88,40 +93,49 @@ def _distractor(rel: str) -> str:
     )
 
 
-def _growers_vault(root: Path, *, listed: bool = True, distractors: bool = True) -> None:
+def _growers_vault(
+    root: Path, *, listed: bool = True, distractors: bool = True, extra: dict[str, str] | None = None,
+) -> None:
     pages = [_write(root, NOTE, _note(listed=listed)), _write(root, RECORDING, _recording())]
+    pages += [_write(root, rel, text) for rel, text in (extra or {}).items()]
     if distractors:
         pages += [_write(root, rel, _distractor(rel)) for rel in DISTRACTORS]
+    pages += [
+        _write(root, rel, f"---\ntype: note\nstatus: active\n---\n# {Path(rel).stem}\n\nPlanted background item.\n")
+        for rel in BACKGROUND
+    ]
     entries = [(str(path), freshness.stat_signature(path)) for path in pages]
     freshness.seed(root, "kb", entries)
     freshness.seed(root, "vault", entries)
     lexstore.ensure_fresh(root)
 
 
-class _VectorIndex:
-    """Returns `ranked` in order, restricted to the paths the caller may read, as the index does."""
+def _vector_lane(
+    monkeypatch: pytest.MonkeyPatch, root: Path, ranked: list[str], *, recording: float | None = None, on_search=None,
+) -> None:
+    """Plant the query on one axis and each page of `ranked` closer to it the earlier it comes.
 
-    def __init__(self, ranked: list[str], *, on_search=None) -> None:
-        self.ranked = ranked
-        self.on_search = on_search
-
-    def search(self, _query_vector, *, k: int, allowed_paths=None):
-        if self.on_search is not None:
-            self.on_search()
-        rows = []
-        for rank, path in enumerate(self.ranked):
-            if allowed_paths is not None and path not in allowed_paths:
-                continue
-            chunk = f"{RECORDING_TITLE}\n\n{SEGMENT}" if path == RECORDING else Path(path).stem
-            rows.append((path, 0, chunk, 0.9 - rank * 0.05))
-        return rows[:k]
-
-
-def _vector_lane(monkeypatch: pytest.MonkeyPatch, index: _VectorIndex) -> None:
+    The recording's one row holds the barrel moment; `recording` overrides its cosine with the query.
+    """
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
-    monkeypatch.setattr(embeddings, "get_embedding_index", lambda _root: index)
-    monkeypatch.setattr(embeddings, "embed_texts", lambda texts, *, is_query: [[0.1, 0.2] for _ in texts])
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts, *, is_query: np.vstack([AXIS for _ in texts]))
+    index = embeddings.get_embedding_index(root)
+    for rel in BACKGROUND:
+        index.upsert_file(rel, [Path(rel).stem], _random_unit(rel)[None, :], 1.0)
+    for rank, rel in enumerate(ranked):
+        cosine = recording if rel == RECORDING and recording is not None else 0.9 - rank * 0.05
+        text = f"{RECORDING_TITLE}\n\n{SEGMENT}" if rel == RECORDING else Path(rel).stem
+        index.upsert_file(rel, [text], _toward_turn(cosine)[None, :], 1.0)
+    index.all_vectors()
+    if on_search is not None:
+        select = type(index).select_chunks
+
+        def select_after(self, *args, **kwargs):
+            on_search()
+            return select(self, *args, **kwargs)
+
+        monkeypatch.setattr(type(index), "select_chunks", select_after)
 
 
 def _ask(root: Path, **overrides) -> dict:
@@ -146,7 +160,7 @@ def test_a_default_search_shows_the_cited_recording_after_its_note_with_whole_ti
     that opens on a timed line, keeps the matched line whole, and reports that line's time.
     """
     _growers_vault(tmp_path)
-    _vector_lane(monkeypatch, _VectorIndex([NOTE, RECORDING, *DISTRACTORS]))
+    _vector_lane(monkeypatch, tmp_path, [NOTE, RECORDING, *DISTRACTORS])
 
     reply = _ask(tmp_path)
 
@@ -163,15 +177,39 @@ def test_a_default_search_shows_the_cited_recording_after_its_note_with_whole_ti
     assert opened["body"].startswith(passage)
     assert _outcome(reply) == "inserted"
     ordering = after_note["ranking_explanation"]["ordering_path"]
-    assert {"stage": "cited_recording", "after": NOTE} in ordering
+    assert any(step.get("stage") == "cited_recording" and step.get("after") == NOTE for step in ordering)
 
 
-def test_a_recording_outside_the_call_limit_in_the_vector_lane_is_not_placed(
+def test_a_recording_far_below_the_call_limit_in_the_vector_lane_still_follows_its_note(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Catches a step that reads and places recordings a vector-mode search with this limit would not return."""
+    """Catches the step dropping the recording that its note vouches for because of the recording's global rank.
+
+    A transcript in another language than the query ranks below every English page in the vector
+    lane, so a gate on that rank never fires for a person's own recording. The note lists it, so the
+    step scores it directly and places it after the note at its best-matching line.
+    """
     _growers_vault(tmp_path)
-    _vector_lane(monkeypatch, _VectorIndex([NOTE, *DISTRACTORS, RECORDING]))
+    _vector_lane(monkeypatch, tmp_path, [NOTE, *DISTRACTORS, RECORDING])
+
+    reply = _ask(tmp_path, limit=3)
+
+    paths = [hit["path"] for hit in reply["hits"]]
+    assert paths[paths.index(NOTE) + 1] == RECORDING, paths
+    after_note = reply["hits"][paths.index(RECORDING)]
+    assert MATCHED_LINE in after_note["passage"]["text"].split("\n")
+    assert after_note["transcript_match_at"] == "8:05"
+    assert _outcome(reply) == "inserted"
+    step = next(s for s in after_note["ranking_explanation"]["ordering_path"] if s.get("stage") == "cited_recording")
+    assert step["after"] == NOTE and isinstance(step["similarity"], float)
+
+
+def test_a_listed_recording_whose_best_line_scores_at_chance_is_not_placed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a weak match landing by its note: the note vouches for the recording, not for every query."""
+    _growers_vault(tmp_path)
+    _vector_lane(monkeypatch, tmp_path, [NOTE, *DISTRACTORS, RECORDING], recording=0.02)
 
     reply = _ask(tmp_path)
 
@@ -179,12 +217,41 @@ def test_a_recording_outside_the_call_limit_in_the_vector_lane_is_not_placed(
     assert _outcome(reply) == "cited_not_retrieved"
 
 
+def test_a_long_recording_that_another_note_lists_does_not_raise_this_notes_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches the level of one note's recording rising with the rows of recordings that other notes list.
+
+    Chance reaches higher the more rows a best line is picked from, so pooling a second note's long recording into
+    the first note's test would keep the first note's moment out.
+    """
+    other_note = "Knowledge Base/Notes/Insights/the-orchard-pruning-day.md"
+    other_recording = "Knowledge Base/Evidence/Talks/audio/orchard-pruning-day.wav.md"
+    _growers_vault(tmp_path, distractors=False, extra={
+        other_note: "---\ntype: insight\ntitle: The orchard pruning day\nstatus: active\nsources:\n"
+                    '  - "[[Evidence/Talks/audio/orchard-pruning-day.wav]]"\n---\n\n# The orchard pruning day\n\n'
+                    "Rain barrels and the dry months came up at the pruning day.\n",
+        other_recording: _recording().replace("hill-growers-evening", "orchard-pruning-day"),
+    })
+    _vector_lane(monkeypatch, tmp_path, [NOTE, other_note, RECORDING], recording=0.10)
+    index = embeddings.get_embedding_index(tmp_path)
+    rows = np.vstack([_random_unit(f"pruning {n}") for n in range(400)])
+    index.upsert_file(other_recording, [f"[{n}:00] [Speaker A]: poda {n}" for n in range(400)], rows, 1.0)
+    index.all_vectors()
+
+    reply = _ask(tmp_path, limit=3)
+
+    paths = [hit["path"] for hit in reply["hits"]]
+    assert paths[paths.index(NOTE) + 1] == RECORDING, paths
+    assert _outcome(reply) == "inserted"
+
+
 def test_a_recording_the_caller_may_not_read_is_not_placed_and_none_of_its_text_shows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Catches a step that follows the note's `sources` link to a page the caller's admission withholds."""
     _growers_vault(tmp_path)
-    _vector_lane(monkeypatch, _VectorIndex([NOTE, RECORDING, *DISTRACTORS]))
+    _vector_lane(monkeypatch, tmp_path, [NOTE, RECORDING, *DISTRACTORS])
     monkeypatch.setattr(find_module, "caller_admission", lambda _root: lambda path: path != RECORDING)
 
     reply = _ask(tmp_path)
@@ -205,7 +272,7 @@ def test_a_caller_that_chooses_the_ranking_keeps_it(
 ) -> None:
     """Catches the step reordering a search whose caller set the ranking or the mode."""
     _growers_vault(tmp_path)
-    _vector_lane(monkeypatch, _VectorIndex([NOTE, RECORDING, *DISTRACTORS]))
+    _vector_lane(monkeypatch, tmp_path, [NOTE, RECORDING, *DISTRACTORS])
 
     reply = _ask(tmp_path, **request_overrides)
 
@@ -219,7 +286,7 @@ def test_a_recording_linked_only_from_the_note_body_is_none_listed(
 ) -> None:
     """Catches the step counting body links as citations: only the note's `sources` field lists pages."""
     _growers_vault(tmp_path, listed=False)
-    _vector_lane(monkeypatch, _VectorIndex([NOTE, RECORDING, *DISTRACTORS]))
+    _vector_lane(monkeypatch, tmp_path, [NOTE, RECORDING, *DISTRACTORS])
 
     reply = _ask(tmp_path)
 
@@ -232,11 +299,11 @@ def test_a_recording_that_already_follows_its_note_stays_where_it_is(
 ) -> None:
     """Catches the step moving, or reporting as placed, a recording the ranking already shows after its note."""
     _growers_vault(tmp_path, distractors=False)
-    _vector_lane(monkeypatch, _VectorIndex([NOTE, RECORDING]))
+    _vector_lane(monkeypatch, tmp_path, [NOTE, RECORDING])
 
     reply = _ask(tmp_path)
 
-    assert [hit["path"] for hit in reply["hits"]] == [NOTE, RECORDING]
+    assert [hit["path"] for hit in reply["hits"]][:2] == [NOTE, RECORDING]
     assert _outcome(reply) == "already_shown"
     assert {"stage": "cited_recording", "after": NOTE} not in reply["hits"][1]["ranking_explanation"]["ordering_path"]
 
@@ -251,7 +318,7 @@ def test_a_spent_deadline_skips_the_step_and_names_it_on_the_budget(
     def spend_the_deadline() -> None:
         budget.deadline = time.monotonic() - 1  # the vector lane outlasts the request
 
-    _vector_lane(monkeypatch, _VectorIndex([NOTE, RECORDING, *DISTRACTORS], on_search=spend_the_deadline))
+    _vector_lane(monkeypatch, tmp_path, [NOTE, RECORDING, *DISTRACTORS], on_search=spend_the_deadline)
     trace = RetrievalTrace(
         requested_mode="hybrid", requested_result_level="page", rerank_requested=False, auto_rerank=False,
     )
@@ -267,6 +334,76 @@ def test_a_spent_deadline_skips_the_step_and_names_it_on_the_budget(
     assert RECORDING not in [hit.path for hit in hits]
     assert trace.profile()["final_ordering"]["cited_recording"] == {"outcome": "skipped_deadline"}
     assert "cited_recording" in budget.skipped
+
+
+def test_the_disk_scoring_profile_still_places_a_recording_that_the_vector_lane_ranks_within_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a Cloud cell, which scores from disk and so cannot calibrate chance, losing the placement it shipped with."""
+    _growers_vault(tmp_path)
+    _vector_lane(monkeypatch, tmp_path, [NOTE, RECORDING, *DISTRACTORS])
+    monkeypatch.setattr(embeddings.EmbeddingIndex, "chunk_scoring_mode", property(lambda self: "disk"))
+
+    reply = _ask(tmp_path)
+
+    paths = [hit["path"] for hit in reply["hits"]]
+    assert paths[paths.index(NOTE) + 1] == RECORDING, paths
+    assert _outcome(reply) in {"inserted", "already_shown"}
+    # The shipped rule chose by rank, so the explanation reports a rank and no similarity.
+    stages = [step for step in reply["hits"][paths.index(RECORDING)]["ranking_explanation"]["ordering_path"]
+              if step.get("stage") == "cited_recording"]
+    assert all("similarity" not in step for step in stages), stages
+    # The lane ranks the recording second, after its note; the step reports that same rank.
+    if _outcome(reply) == "inserted":
+        assert {step.get("vector_rank") for step in stages} == {2}, stages
+
+
+def test_a_matrix_without_durable_row_proofs_keeps_the_shipped_placement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a scanned matrix that cannot cite its rows (a generation-zero cache) dropping the shipped placement."""
+    _growers_vault(tmp_path)
+    _vector_lane(monkeypatch, tmp_path, [NOTE, RECORDING, *DISTRACTORS])
+    monkeypatch.setattr(embeddings.EmbeddingIndex, "best_chunks", lambda self, *args, **kwargs: None)
+
+    reply = _ask(tmp_path)
+
+    paths = [hit["path"] for hit in reply["hits"]]
+    assert paths[paths.index(NOTE) + 1] == RECORDING, paths
+
+
+def test_a_catalogue_that_cannot_be_read_is_named_as_a_failure_not_as_no_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a warming catalogue reported as `cited_not_retrieved`, which tells the reader no recording matched."""
+    _growers_vault(tmp_path)
+    # The vector lane ranks the recording below the limit, so the shipped rank rule cannot place it either.
+    _vector_lane(monkeypatch, tmp_path, [NOTE, *DISTRACTORS, RECORDING], recording=0.10)
+
+    def warming(*_args, **_kwargs):
+        raise RuntimeError("the catalogue is warming")
+
+    monkeypatch.setattr(find_module, "_speech_pages", warming)
+
+    reply = _ask(tmp_path, limit=3)
+
+    assert _outcome(reply) == "read_failed"
+    assert RECORDING not in [hit["path"] for hit in reply["hits"]]
+
+
+def test_the_python_lexical_backend_keeps_the_shipped_placement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches the lexical kill switch, under which the catalogue cannot be read, dropping the shipped placement."""
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
+    _growers_vault(tmp_path)
+    _vector_lane(monkeypatch, tmp_path, [NOTE, RECORDING, *DISTRACTORS])
+
+    reply = _ask(tmp_path)
+
+    paths = [hit["path"] for hit in reply["hits"]]
+    assert paths[paths.index(NOTE) + 1] == RECORDING, paths
+    assert _outcome(reply) in {"inserted", "already_shown"}
 
 
 def test_a_passage_without_whole_lines_keeps_its_mid_line_cut() -> None:

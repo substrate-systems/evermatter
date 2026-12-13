@@ -1649,10 +1649,12 @@ def test_an_offline_step_right_after_a_cli_write_command_starts_at_once(vault, c
 def test_a_migration_without_a_single_host_lease_refuses_before_it_takes_any_lease(
     vault, capsys, monkeypatch
 ):
-    """A migration under a lease that can move to another host, where the store's pages have no replica story yet."""
-    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_TOPOLOGY")
-    assert migrate_apply(vault) == 1
-    assert "VAULT_STORE_MULTI_HOST" in capsys.readouterr().err
+    """A migration under lease settings for several machines refuses with the retired-topology code."""
+    # Scoped: the fixture's teardown reads the lease settings, which refuse without the topology.
+    with pytest.MonkeyPatch.context() as shell:
+        shell.delenv("EVERMATTER_WRITER_LEASE_TOPOLOGY")
+        assert migrate_apply(vault) == 1
+    assert "WRITER_LEASE_MULTI_HOST_UNSUPPORTED" in capsys.readouterr().err
     assert not mode.store_mode_active(vault)
 
 

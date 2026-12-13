@@ -91,7 +91,7 @@ def embed_over(database: Path, *, role: str, vault_id: str, operator: bool,
     coordinator = start_embedded(database, bearer_token=writer_token, operator_token=operator_token)
     env.update({
         "EVERMATTER_WRITER_LEASE_URL": coordinator.url,
-        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": writer_lease.SINGLE_HOST,
         "EVERMATTER_WRITER_LEASE_VAULT_ID": vault_id,
         "EVERMATTER_WRITER_LEASE_REPLICA_ID": f"{role}-{secrets.token_hex(8)}",
         "EVERMATTER_WRITER_LEASE_TOKEN": writer_token,

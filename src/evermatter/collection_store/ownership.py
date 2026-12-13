@@ -17,7 +17,7 @@ from itertools import zip_longest
 from pathlib import Path
 from types import MappingProxyType
 
-from .. import collection_profiles, held_fs, request_budget, state_migration, state_paths
+from .. import collection_profiles, held_fs, request_budget, state_migration, state_paths, vault
 from .. import structured_collections as collections
 from ..kbdir import managed_join, managed_root_rel
 from ..planning_values import PlanningValues
@@ -86,6 +86,9 @@ class TitleIndex:
     names: tuple[str, ...]
     matches: Mapping[str, tuple[str, ...]]
     revisions: tuple[tuple[str, ...], ...]
+    #: Records collections by the vault's title key (NFC and case-folded as a page title is): (id, manifest path, title).
+    #: SQL matches by `casefold` above; a pack's collision check reads this one, which follows how the vault names a page.
+    records: Mapping[str, tuple[tuple[str, str, str], ...]] = field(default_factory=lambda: MappingProxyType({}))
 
 
 # These keys identify the canonical snapshot, including a replica newly adopted at the same head.
@@ -102,6 +105,10 @@ class Proof:
     admitted: frozenset[str] = frozenset()
     titles: TitleIndex | None = field(default=None, compare=False, repr=False)
     title_stamp: tuple[str | None, ...] = field(default=(), compare=False, repr=False)
+
+    def titled_records(self, title):
+        """Records collections by exact title from the declarations that this proof already parsed."""
+        return () if self.titles is None else self.titles.records.get(vault.title_key(title), ())
 
     def titles_at(self, conn, *, check) -> TitleIndex | None:
         """The title index of this reader's declarations, including after a row-only commit."""
@@ -212,7 +219,7 @@ def _bounded_rows(candidates, check):
 
 def _declarations(root, sid, rows, revisions, generation, planning_values, *, check=None):
     entries, declarations = [], []
-    names, matches = [], {}
+    names, matches, records = [], {}, {}
     # Ownership is caller-independent; vocabulary admission can itself require this unfinished proof.
     for cid, path, source, layout, _digest, text in rows:
         if check is not None:
@@ -224,6 +231,8 @@ def _declarations(root, sid, rows, revisions, generation, planning_values, *, ch
         entries.append(authority.marker_entry(cid, path, sid, manifest.semantic_profile, source, layout))
         names.append(manifest.title)
         matches.setdefault(manifest.title.casefold(), []).append(cid)
+        if manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name:
+            records.setdefault(vault.title_key(manifest.title), []).append((cid, path, manifest.title))
         # Row saves advance the manifest's audit head without changing namespace ownership.
         declarations.append((cid, path, source, layout, manifest.semantic_profile))
     marker = authority.parse_marker(root, json.dumps({
@@ -231,7 +240,8 @@ def _declarations(root, sid, rows, revisions, generation, planning_values, *, ch
         "authority_epoch": 1, "collection_store_fence": {"capability": "collections-store-v1",
         "generation": generation}, "collections": entries,
     }), check=check)
-    titles = TitleIndex(tuple(names), MappingProxyType({title: tuple(ids) for title, ids in matches.items()}), revisions)
+    titles = TitleIndex(tuple(names), MappingProxyType({title: tuple(ids) for title, ids in matches.items()}), revisions,
+                        MappingProxyType({key: tuple(found) for key, found in records.items()}))
     return marker, tuple(declarations), titles
 
 
@@ -262,11 +272,15 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
                check=None, empty_only=False):
     if check is not None:
         check()
+    intent = None
     if check is not None or empty_only:
         if conn.execute("SELECT 1 FROM store_meta WHERE key=?", (authority.PENDING_CREATE,)).fetchone():
             if empty_only:
                 return None
-            raise unavailable()
+            intent = authority.pending_create(conn)
+            if intent["kind"] != authority.CREATE:
+                # A migration or an export moves collections between authorities, which a bounded read cannot prove.
+                raise unavailable()
     if empty_only and (private or recorded):
         # A nonempty store keeps per-path admission. It needs no declaration scan for this shortcut.
         if conn.execute("SELECT 1 FROM collections LIMIT 1").fetchone():
@@ -280,7 +294,8 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
     else:
         meta = legacy_originals.metadata(conn)
     sid, instance = meta[schema.META_STORE_ID], meta[schema.META_INSTANCE_ID]
-    intent = authority.pending_create(conn) if check is None and not empty_only else None
+    if check is None and not empty_only:
+        intent = authority.pending_create(conn)
     active = False
     fence = None
     required = None
@@ -355,7 +370,8 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
     if intent is not None:
         authority.require_intent_binding(conn, intent)
         participants = authority.intent_collection_ids(intent)
-        if participants - {entry["collection_id"] for entry in entries}:
+        by_id = {entry["collection_id"]: entry for entry in entries}
+        if participants - by_id.keys():
             raise unavailable()
         if intent["kind"] == authority.EXPORT:
             # Export retires the whole store; structural evidence admits none of its rows.
@@ -365,9 +381,9 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
         if target["store_id"] != sid:
             raise unavailable()
         for entry in target["collections"]:
-            authority.require_selected(conn, target, entry, root=root)
+            authority.require_declaration(target, entry, by_id.get(entry["collection_id"]))
         for item in intent["collections"]:
-            entry = authority.selected_entry(root, marker, item["collection_id"])
+            entry = by_id.get(item["collection_id"])
             if entry is None or (entry["manifest_path"], entry["source_path"]) != (item["manifest_path"], item["source_path"]):
                 raise unavailable()
         status = authority.intent_status(root, conn, intent)

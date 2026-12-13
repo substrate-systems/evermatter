@@ -2482,17 +2482,18 @@ def _saved_view_filter_links_are_authorized(
     value: Any, spec: collections.FieldSpec, links: _LinkProjector, holder: str | int
 ) -> bool:
     """Check every link-shaped filter value against the field's element type, as a read of `holder` projects it."""
+    if isinstance(value, list | tuple):
+        # A filter can compare a scalar or object against a list of alternatives.
+        element = spec.items if spec.type == "array" and spec.items is not None else spec
+        return all(_saved_view_filter_links_are_authorized(item, element, links, holder) for item in value)
     if spec.type == "link":
-        if isinstance(value, list | tuple):
-            return all(_saved_view_filter_links_are_authorized(item, spec, links, holder) for item in value)
         # A filter value in either scheme is authorized as the value a read of it shows.
         return links._project_value(value, spec, holder) == context_refs.emitted(value)
     if spec.type == "array" and spec.items is not None:
-        if isinstance(value, list | tuple):
-            return all(
-                _saved_view_filter_links_are_authorized(item, spec.items, links, holder) for item in value
-            )
         return _saved_view_filter_links_are_authorized(value, spec.items, links, holder)
+    if spec.type == "object" and isinstance(value, Mapping):
+        return all(_saved_view_filter_links_are_authorized(value[name], member, links, holder)
+                   for name, member in spec.properties.items() if name in value)
     return True
 
 
@@ -3218,6 +3219,12 @@ def _inspection_templates(
             )
 
 
+_CAPTURE_SWITCHED_OFF = (
+    "declared capture method is a skill that is switched off; give its page a status whose class is live, "
+    "or run pack.enable when a pack installed it"
+)
+
+
 def _inspection_capture(
     root: Path, manifest: collections.CollectionManifest, diagnostics: list[dict[str, str]],
     *, policy: Any | None = None, authorize_path: Callable[[str], bool] | None = None,
@@ -3232,10 +3239,11 @@ def _inspection_capture(
     from . import capture_method
 
     readable = authorize_path or (lambda path: _authorize(root, path, policy=policy))
-    if capture_method.resolve(root, manifest.capture_method, readable=readable) is None:
-        diagnostics.append(
-            {"code": "CAPTURE_METHOD_UNAVAILABLE", "reason": "declared capture method is unavailable"}
-        )
+    resolved = capture_method.resolution(root, manifest.capture_method, readable=readable)
+    if resolved.method is None:
+        # Only a page this caller may read reaches `switched_off`, so the finding adds nothing about a withheld one.
+        reason = _CAPTURE_SWITCHED_OFF if resolved.switched_off else "declared capture method is unavailable"
+        diagnostics.append({"code": "CAPTURE_METHOD_UNAVAILABLE", "reason": reason})
 
 
 def _inspection_audit(audit: Any) -> dict[str, Any]:

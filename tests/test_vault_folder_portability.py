@@ -189,7 +189,9 @@ def test_a_split_is_merged_into_its_canonical_spelling_and_exports(vault: Path) 
 
     preview = op_maintain_memory(vault, mode="path-variants")
     assert [split["canonical"] for split in preview["splits"]] == ["Garden"]
-    assert preview["blocked"] == [] and preview["move_count"] >= 1
+    counts = {v["name"]: v["files"] for v in preview["splits"][0]["variants"] if "files" in v}
+    assert counts == {"garden": 2}
+    assert preview["blocked"] == [] and preview["move_count"] == 1
     assert preview["folders"] == ["Knowledge Base/Evidence/garden"]
     removed = op_maintain_memory(
         vault, mode="path-variants", dry_run=False, plan_id=preview["plan_id"], why="merge the garden split"
@@ -345,6 +347,55 @@ def test_a_file_that_arrives_after_the_preview_stops_the_merge(vault: Path) -> N
         path_variants.apply(vault, plan_id=preview["plan_id"], why="merge the garden split")
     assert refused.value.code == "STALE_MAINTENANCE_PLAN"
     assert sorted(p.name for p in (evidence / "garden").iterdir()) == ["c.md", "late.txt"]
+
+
+def test_a_split_merges_a_markdown_capture_whose_original_was_appended(vault: Path) -> None:
+    """Defect: an append to the original made the preview block both files, so the split stayed."""
+    from evermatter import path_variants
+    from evermatter.append_to_file import append_to_file
+
+    captured = preserve_module.preserve(
+        vault, scope="garden", category="logs", filename="rain.md", content="# Rain\n"
+    )
+    append_to_file(vault, path=captured.path, content="Second shower.\n")
+    original = (vault / captured.path).read_bytes()
+    for name in ("a", "b", "c"):
+        _page((vault / captured.path).parent.with_name("Logs") / f"{name}.md")
+    preview = path_variants.preview(vault)
+    assert preview["blocked"] == []
+    (unit,) = preview["moves"]
+    assert (unit["from"], unit["original"]["from"]) == (captured.sidecar_path, captured.path)
+    result = path_variants.apply(vault, plan_id=preview["plan_id"], why="merge the logs split")
+    assert result["skipped"] == []
+    assert (vault / unit["original"]["to"]).read_bytes() == original
+    assert (vault / unit["to"]).is_file() and not (vault / captured.path).exists()
+
+
+def test_a_protected_original_arriving_after_preview_stops_the_merge(vault: Path) -> None:
+    """A descriptor can precede its original. Adding the missing half changes what the owner saw."""
+    import hashlib
+
+    from evermatter import memory_refs, path_variants
+    from evermatter.cli_ops import OpError
+    from evermatter.governance import raw_protection
+
+    evidence = vault / "Knowledge Base" / "Evidence"
+    for name in ("a", "b", "c"):
+        _page(evidence / "Garden" / f"{name}.md")
+    original = evidence / "garden" / f"{raw_protection.PREFIX}rain.md"
+    original.parent.mkdir()
+    data = b"# Field log\n"
+    companion = original.with_name(original.name + ".md")
+    companion.write_text(raw_protection.protect(
+        f"---\n{memory_refs.ID_FIELD}: {memory_refs.new_id()}\n---\n# Log\n",
+        artifact_path=original.relative_to(vault).as_posix(), digest=hashlib.sha256(data).hexdigest(),
+    ))
+    preview = path_variants.preview(vault)
+    original.write_bytes(data)
+    with pytest.raises(OpError) as refused:
+        path_variants.apply(vault, plan_id=preview["plan_id"], why="merge the garden split")
+    assert refused.value.code == "STALE_MAINTENANCE_PLAN"
+    assert original.read_bytes() == data and companion.exists()
 
 
 def test_deleting_one_side_of_a_split_keeps_the_other_page_reference(vault: Path) -> None:

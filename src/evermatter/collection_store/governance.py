@@ -783,12 +783,13 @@ def _subject_contract(cid, logical_vault_id, store_id, row):
     return path, source_path, layout, view_mode, manifest_meta, declared, make, metadata, version, content_hash
 
 
-def manifest_catalogue(operation, collection_ids, *, store_id, check):
+def manifest_catalogue(operation, collection_ids, *, store_id, check, text_limit=None):
     """Read the manifest subjects and exact declaration bytes in one bounded catalogue batch."""
     rows = operation.conn.execute(
-        f"SELECT c.collection_id,m.manifest_text,c.item_key_scheme,{_SUBJECT_COLUMNS} {_SUBJECT_TABLES} "
+        "SELECT c.collection_id,CASE WHEN ? IS NULL OR length(CAST(m.manifest_text AS BLOB)) <= ? "
+        f"THEN m.manifest_text END,c.item_key_scheme,{_SUBJECT_COLUMNS} {_SUBJECT_TABLES} "
         "WHERE c.collection_id IN (SELECT value FROM json_each(?)) ORDER BY c.collection_id",
-        (_json(collection_ids),),
+        (text_limit, text_limit, _json(collection_ids)),
     )
     remaining = set(collection_ids)
     logical_vault_id = operation.logical_vault_id
@@ -1865,6 +1866,33 @@ class OperationAuthorization:
                 self.points[identity] = subject
         return self.membership(subject) if subject else None
 
+    def released_manifests(self, collection_ids, *, store_id, limit: int):
+        """Bound the selected declaration bytes and apply their release checks in this operation's snapshot."""
+        from .. import request_budget
+
+        found = {}
+        self._load_grants()
+        for subject, _, text, _ in manifest_catalogue(
+            self, collection_ids, store_id=store_id, check=request_budget.checkpoint, text_limit=limit,
+        ):
+            cid = subject.collection_id
+            connection.track_release_collection(self.conn, cid)
+            decision = self.decision(subject, mutation=False)
+            if decision.level < egress.LEVEL_FULL or decision.release_strip:
+                self.refuse()
+            if text is None:
+                raise collections.CollectionError(collections.MANIFEST_READ_REFUSED, "the manifest exceeds the requested byte limit")
+            manifest = collections.parse_manifest_bytes(
+                self.root, subject.basis.identity, text.encode(), planning_values=PlanningValues(self.root, server_side=True),
+            )
+            declared = types.type_for_manifest(manifest)
+            if (manifest.collection_id != cid or manifest.manifest_version.hash != subject.basis.manifest_hash
+                    or (declared.name, declared.version) != (subject.basis.type_name, subject.basis.type_version)
+                    or not self.holds_every_field(manifest)):
+                self.refuse()
+            found[cid] = manifest, text
+        return found
+
     def _load_grants(self):
         if self.grants_loaded:
             return
@@ -2062,7 +2090,7 @@ class OperationAuthorization:
                      or access.publication_policy_exclusions(self.root) == (self.access_fingerprint, False))
                 and egress.unrestricted_content_access(self.root, self.who))
 
-    def summary_release(self, cid: str) -> SummaryRelease | None:
+    def summary_release(self, cid: str, *, check=None) -> SummaryRelease | None:
         """Decide a summary collection without a row-subject state; None for an items collection.
 
         Summary rows share the manifest's path, projects and declared
@@ -2079,7 +2107,7 @@ class OperationAuthorization:
         head = self.summary_manifest(cid)
         if head is None:
             return None
-        return self._materialize_summary_release(cid, self._summary_policy_release(cid, head), memo)
+        return self._materialize_summary_release(cid, self._summary_policy_release(cid, head), memo, check=check)
 
     def summary_uniform(self, cid: str) -> bool:
         """Whether one decision releases every row of a summary collection whole, proven without visiting its rows.
@@ -2223,7 +2251,7 @@ class OperationAuthorization:
         return _SummaryPolicyRelease(manifest, decision, prefix, held, container,
                                      uniform_rows_complete, derived_rows)
 
-    def _materialize_summary_release(self, cid, selection, memo):
+    def _materialize_summary_release(self, cid, selection, memo, *, check=None):
         from ..query_engine import runtime
 
         # A summary counts every row it visits, including on the ordinary snapshot route. A release that varies by row
@@ -2253,6 +2281,9 @@ class OperationAuthorization:
                 for subject in stream:
                     if subject.row_id is None:
                         continue
+                    # The policy can vary by row. SQLite's progress handler cannot bound those decisions.
+                    if check is not None:
+                        check()
                     visited += 1
                     if visited > MAX_SUMMARY_ROW_DECISIONS:
                         raise collections.CollectionError(
@@ -2457,6 +2488,24 @@ class OperationAuthorization:
                                           for refs in (scope.refs, scope.exclude_refs) if refs)
         return self._scope_ref_lists
 
+    def _manifest_memo_key(self, cid: str) -> tuple[str, int]:
+        # A non-mutation operation can still run on a connection that writes.
+        return cid, self.conn.total_changes
+
+    def prime_manifest_subjects(self, ids: tuple[str, ...], *, store_id: str, check) -> None:
+        """Fill the read snapshot's memo for one page. Each caller still decides each subject."""
+        if self.mutation:
+            return
+        try:
+            self._load_grants()
+            with closing(manifest_catalogue(self, ids, store_id=store_id, check=check)) as subjects:
+                for subject, _contract, _text, _scheme in subjects:
+                    self.manifest_subjects[self._manifest_memo_key(subject.collection_id)] = subject
+        except (collections.CollectionError, sqlite3.Error, TypeError, ValueError,
+                authorization_session_lifecycle.AuthorizationSessionUnavailable):
+            # A damaged declaration or an ended session must not replace the refusal each point read decides.
+            return
+
     def manifest_subject(self, cid: str) -> CanonicalSubject:
         """The collection's manifest subject, from one point read per read operation.
 
@@ -2464,14 +2513,13 @@ class OperationAuthorization:
         can edit the manifest, so it reads the subject each time.
         """
         connection.track_release_collection(self.conn, cid)
-        # A non-mutation operation can still run on a connection that writes; its writes move the key.
-        memo = (cid, self.conn.total_changes)
+        memo = self._manifest_memo_key(cid)
         if memo in self.manifest_subjects:
             return self.manifest_subjects[memo]
         try:
             found = self.conn.execute("SELECT manifest_path FROM collections WHERE collection_id=?", (cid,)).fetchone()
             subject = None if found is None else next(
-                iter(subjects(self.conn, cid, self.logical_vault_id, identity=found[0])))
+                iter_subjects(self.conn, cid, self.logical_vault_id, identity=found[0]))
             self._load_grants()
         except (ValueError, TypeError, StopIteration, sqlite3.Error,
                 authorization_session_lifecycle.AuthorizationSessionUnavailable):

@@ -139,6 +139,8 @@ ACCESS: dict[str, Declaration] = {
     # Writes the face store in the state directory and reads pictures through the media store, never a page. The
     # media store confines each picture to the managed root, so it reads through the vault's layout.
     "faces": _NONE_READS_PAGES,
+    # An alias over the registry command `manage_packs`, which binds the layout and checks store admission on the registry path.
+    "pack": _NONE,
     "list-speakers": _NONE,
     "remove-speaker": _NONE,
     "trace": _NONE,
@@ -268,9 +270,7 @@ def require(command: str, vault_root: Path) -> None:
             if declared.lease:
                 # Collection ownership needs the lease manager, so a terminal without the environment gets this line
                 # that names what to set, not an unavailable error from deep in the read.
-                from .. import writer_lease
-
-                availability.require_supported_lease(writer_lease.LeaseConfig.from_env())
+                availability.require_supported_lease()
             # Otherwise only the claim, not the lease environment: `import` and `package-skills` read nothing that
             # the lease guards, so a terminal without it must still run them. A displaced root would serve another
             # root's pages.

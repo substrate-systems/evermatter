@@ -39,6 +39,7 @@ from . import overview as overview_module
 from . import personalize as personalize_module
 from .cli_ops import OpError
 from .collection_store.connection import CollectionStoreError
+from .domain_packs import pack_list as pack_list_module
 from .env_compat import (
     canonical_settings,
     emitted_name,
@@ -80,22 +81,35 @@ def _format_selected_pack_names(selection: dict) -> str:
     return ", ".join(str(name) for name in names if name) or knowledge_packs_module.DEFAULT_PACK_ID
 
 
-def _choose_pack_ids(input_fn, print_fn, *, available: list[dict], suggested: list[dict], yes: bool) -> list[str]:
+def _choose_pack_ids(
+    input_fn, print_fn, *, available: list[dict], suggested: list[dict], yes: bool, vault_path: Path
+) -> list[str]:
     default_ids = _default_pack_ids(suggested)
-    if yes:
-        return default_ids
+    if not yes:
+        suggested_set = set(default_ids)
+        print_fn("  Choose starter knowledge packs (guidance only; no folders are created):")
+        for index, pack in enumerate(available, start=1):
+            marker = "*" if pack.get("id") in suggested_set else " "
+            desc = pack.get("beginner_description") or pack.get("description") or ""
+            print_fn(f"    {index}. [{marker}] {pack.get('name')} - {desc}")
 
-    suggested_set = set(default_ids)
-    print_lines = ["  Choose starter knowledge packs (guidance only; no folders are created):"]
-    for index, pack in enumerate(available, start=1):
-        marker = "*" if pack.get("id") in suggested_set else " "
-        desc = pack.get("beginner_description") or pack.get("description") or ""
-        print_lines.append(f"    {index}. [{marker}] {pack.get('name')} - {desc}")
-    print_lines.append("  Press Enter to accept the marked packs, or enter numbers/IDs separated by commas.")
-    for line in print_lines:
-        print_fn(line)
-
-    answer = input_fn("Packs: ").strip()
+    cursor = None
+    while True:
+        installed, warnings, more = pack_list_module.domain_packs(vault_path, cursor)
+        for warning in warnings:
+            print_fn(f"  Installed domain packs. {warning}")
+        if yes:
+            return default_ids
+        # Only guidance packs have numbers. Setup never changes an installed domain pack.
+        for pack in installed:
+            print_fn(f"    -  {pack['id']} {pack['version']} - domain pack, {pack_list_module.domain_state_label(pack)}")
+        if more or cursor or warnings:
+            print_fn(f"  Domain packs · {len(installed)} shown · total unknown" + (" · > next page" if more else ""))
+        print_fn("  Press Enter to accept the marked packs, or enter numbers/IDs separated by commas.")
+        answer = input_fn("Packs: ").strip()
+        if answer != ">" or not more:
+            break
+        cursor = more
     if not answer:
         return default_ids
     by_number = {str(index): str(pack.get("id")) for index, pack in enumerate(available, start=1)}
@@ -632,8 +646,9 @@ def _offer_learning_instruction(
 
     The file is the user's, so nothing is written unasked: an interactive run shows
     the text and asks per file, and `--yes` writes only with `--learning-instruction`.
-    The instruction asks for unprompted saves, which `off` and `light` exist to refuse,
-    so the step follows the level's own capture gate rather than a list of levels.
+    The text is `prominence.user_instruction(level)`: the skills instruction at every
+    level, and the save request only where the level's own capture gate allows unprompted
+    saves, which `off` and `light` exist to refuse.
     """
     if choice is False:
         for name, _client, _path in targets:
@@ -643,10 +658,8 @@ def _offer_learning_instruction(
     # scope, so a level saved through the agent (for example coding: off) counts.
     with library_scope(), prominence.request_scope(vault_root):
         level = prominence.resolve_context(prominence.CODING_CONTEXT)["level"]
-    if not any(rule["proactive_permitted"] for rule in prominence.capture_gate(level).values()):
-        for name, _client, _path in targets:
-            report(name, f"[skipped: prominence is {level}, which saves only when asked]")
-        return
+    # Every level gets the skills instruction; the save text joins it only where the level saves on its own.
+    text = prominence.user_instruction(level)
     if yes and not choice:
         for name, _client, _path in targets:
             report(
@@ -658,9 +671,7 @@ def _offer_learning_instruction(
     pending: list[tuple[str, str, Path, str]] = []
     for name, client, path in targets:
         try:
-            change = client_config.learning_instruction_change(
-                path, prominence.LEARNING_INSTRUCTION
-            )
+            change = client_config.learning_instruction_change(path, text)
         except (OSError, ValueError) as exc:
             # Only an explicit --learning-instruction makes an unusable file a failure;
             # an offered step the user never asked for is skipped with the reason.
@@ -673,10 +684,11 @@ def _offer_learning_instruction(
     if pending and not choice:
         print_fn("")
         print_fn(
-            "  Learning instruction: your request to the agent to recall Evermatter before a "
-            "task and save what it learns."
+            "  Learning instruction: your request to the agent to follow your Evermatter skills"
+            + (", recall Evermatter before a task and save what it learns." if text != prominence.SKILLS_INSTRUCTION else ".")
         )
-        print_fn(f"    {prominence.LEARNING_INSTRUCTION}")
+        for paragraph in text.split("\n\n"):
+            print_fn(f"    {paragraph}")
         print_fn(
             "  Setup keeps it between the `evermatter learning instruction` markers. Delete that "
             "block, or run `evermatter install-hook --uninstall --client all`, to remove it."
@@ -687,9 +699,7 @@ def _offer_learning_instruction(
             report(name, "[skipped: declined]")
             continue
         try:
-            outcome = client_config.place_learning_instruction(
-                path, prominence.LEARNING_INSTRUCTION
-            )
+            outcome = client_config.place_learning_instruction(path, text)
         except (OSError, ValueError) as exc:
             report(name, f"[failed: {exc}]")
             continue
@@ -892,6 +902,7 @@ def run_setup(
             available=available_packs,
             suggested=packs,
             yes=yes,
+            vault_path=vault_path,
         )
         unchanged = (saved_packs["manifest_present"] and list(knowledge_packs_module.normalize_pack_ids(selected_ids))
                      == saved_packs["selected_pack_ids"])
@@ -1016,8 +1027,12 @@ def run_setup(
                 "residency. (change anytime with `evermatter mode`)",
                 False,
             ):
-                mode_mod.write_mode("performance")
-                report("gpu", "[done] performance mode enabled")
+                try:
+                    mode_mod.write_mode("performance")
+                except ValueError as error:
+                    report("gpu", f"[skipped] {error}")
+                else:
+                    report("gpu", "[done] performance mode enabled")
             else:
                 report("gpu", "[skipped] staying on CPU (normal mode)")
 

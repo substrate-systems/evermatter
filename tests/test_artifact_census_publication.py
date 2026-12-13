@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from conftest import bind_root_vault, initialize_vault_state_offline
 
 from evermatter import (
     commands,
@@ -31,7 +32,6 @@ from evermatter.governance import artifact_census, egress, lifecycle, membership
 from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 from evermatter.vault_store.importer import Importer, ImportReport
 from evermatter.writer_lease import invoke_command
-from tests.conftest import bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"
 WITHHELD_DIR = f"{KB}/Notes/Patterns"

@@ -70,6 +70,20 @@ The service SHALL report each fetch as one of `saved`, `saved_link_only`, `alrea
 - **WHEN** a fetched page yields no main text
 - **THEN** the service files a link-only Source, keeps no HTML and reports `saved_link_only` with that reason
 
+### Requirement: An unconfirmed save is never called not saved
+
+When the service cannot tell whether an item was stored, it SHALL answer `unclassified`, say that the save is not confirmed, and tell the caller to save the link again. It SHALL NOT then say that the item was not saved.
+
+#### Scenario: A save whose outcome stays unknown
+- **WHEN** no answer of the write path, direct or queued, says whether the item was stored
+- **THEN** the reply is `unclassified`, and `user_summary` says that the save is not confirmed
+- **AND** saving the link again finds a stored copy
+
+#### Scenario: A restart after the save was sent
+- **WHEN** the service stops before the write path answers, and the next start adopts the job
+- **THEN** the job looks for the stored copy before it fetches again
+- **AND** a failure in that run answers that the save is not confirmed
+
 ### Requirement: A saved reply states whether the text exists
 
 `saved` SHALL mean that the original is stored. Every `saved` reply SHALL report `text`. `ready` SHALL mean the Source's text is stored. `pending` SHALL mean an engine will extract it later. `none` SHALL mean no engine will extract it.
@@ -109,6 +123,7 @@ An acquisition ref SHALL be readable only by the principal that made the call, t
 #### Scenario: The owning process is gone
 - **WHEN** an open job's lease is older than a few heartbeats, because its owning process stopped rewriting it
 - **THEN** `read_page` answers `failed` and tells the caller to save the link again
+- **AND** when that process had already sent the save, `read_page` answers that the save is not confirmed
 
 #### Scenario: A live lease
 - **WHEN** an open job's lease is fresh

@@ -69,7 +69,9 @@ from ..collection_store.preview import (
     bound_writer,
     canonical_read,
     note_checked_hash,
+    owner_notice_paths,
     projection_decision,
+    unserved_notice_path,
 )
 from ..find_types import Hit, SemanticUnitHit
 from ..kbdir import managed_form, managed_join, managed_root_rel, managed_split
@@ -2307,6 +2309,13 @@ def _registry_bytes_permitted(vault_root: Path, path: str, who: RequestPrincipal
     return raw_registry_refusal(Path(vault_root), spec, principal=who) is None
 
 
+def _pack_state_permitted(vault_root: Path, path: str, who: RequestPrincipal) -> bool:
+    """Whether `who` may read the files a domain pack operation keeps; only whole-corpus access may (design D11)."""
+    from ..domain_packs import record as pack_record
+
+    return not pack_record.is_pack_state_path(path) or unrestricted_content_access(vault_root, who)
+
+
 def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     snapshot: bytes | None = None, derived: bool = False,
                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
@@ -2314,6 +2323,8 @@ def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     _registry_projection: bool = False) -> bool:
     """Apply current container dependencies and independent content floors to a real path."""
     if not _registry_projection and not _registry_bytes_permitted(vault_root, path, who):
+        return False
+    if not _pack_state_permitted(vault_root, path, who):
         return False
     with _candidate_file_proof(vault_root, path, on_unavailable) as unavailable:
         if snapshot is None and artifact_copy is None and not derived:
@@ -2882,7 +2893,8 @@ def _decide_path(
                 return None
     if live_content_hash is None and authorization_context is not None:
         try:
-            live_content_hash = hashlib.sha256(_page_bytes(vault_root, rel_path)).hexdigest()
+            grant_bytes = page_snapshot if page_snapshot is not None else _page_bytes(vault_root, rel_path)
+            live_content_hash = hashlib.sha256(grant_bytes).hexdigest()
         except OSError:
             return None
 
@@ -6597,8 +6609,11 @@ def _annotate_page(
             physical_relative = reserved_paths.resolve_physical_relative(
                 vault_root, rel_path
             )
+            # A rewrite that replaces the name mid-read is read again, as the floors read; a page whose
+            # bytes then differ from `raw` is still withheld by the comparison below.
             current = reserved_paths.read_generic_bytes(
-                vault_root, physical_relative, physical=True
+                vault_root, physical_relative, physical=True,
+                retries=reserved_paths.FLOOR_READ_RETRIES,
             )
             if current.data != raw:
                 _record_blocked_outcome(who.audience_id)
@@ -7087,7 +7102,8 @@ def _withheld_cross_check(
     return filter_withheld_entries(vault_root, result, principal=principal, purpose=purpose,
                                    _artifact_scan_demand=_artifact_scan_demand,
                                    _current_parent_binding=_current_parent_binding,
-                                   _item_receipt=_item_receipt, _page_version_id=page_version_id)
+                                   _item_receipt=_item_receipt, _page_version_id=page_version_id,
+                                   _collection_notices=command_name in {"record_memory", "plan_memory"})
 
 
 def _scrub_tool_result(result: Any, vault_root: Path) -> tuple[Any, bool]:
@@ -7430,7 +7446,7 @@ def _postfilter(
 
     surface = current_active_surface()
     mcp = surface is not None and surface.surface == "mcp"
-    item_receipt = mcp and command_name in {"record_memory", "plan_memory"}
+    collection_command = command_name in {"record_memory", "plan_memory"}
     artifact_scan_demand = _ArtifactScanDemand()
     # Fixed phase labels, timing only: the cross-check, the artifact gate (its
     # own `egress.artifact_gate`) and the scrub.
@@ -7438,7 +7454,7 @@ def _postfilter(
         result = _withheld_cross_check(
             command_name, vault_root, result, purpose=view_purpose,
             _artifact_scan_demand=artifact_scan_demand,
-            _current_parent_binding=parent_binding, _item_receipt=item_receipt,
+            _current_parent_binding=parent_binding, _item_receipt=mcp and collection_command,
         )
     from ..collection_store import governance as canonical_governance
 
@@ -7769,6 +7785,8 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         # Owner-only face operations: the leaf refuses every caller without unrestricted
         # content authority before it reads anything, so no path it names is withheld from its caller.
         "manage_faces",
+        # Owner-only pack operations: the leaf refuses every caller without unrestricted content authority before it reads anything.
+        "manage_packs",
         "process_media",
         "transfer_artifact",
         "adopt_vault",
@@ -7911,6 +7929,15 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "set": "mutation",
         "name": "mutation",
         "delete": "mutation",
+    },
+    ("manage_packs", "action"): {
+        "list": "structure",
+        "preview": "structure",
+        "install": "mutation",
+        "upgrade": "mutation",
+        "disable": "mutation",
+        "enable": "mutation",
+        "export": "mutation",
     },
     ("configure_memory", "action"): {
         "inspect": "structure",
@@ -8451,6 +8478,7 @@ def release_level_for(
     policy: Policy | None = None,
     tombstones: frozenset[str] | None = None,
     page_snapshot: bytes | None = None,
+    require_unstripped: bool = False,
 ) -> int | None:
     """The disclosure ceiling for one item, or `None` when it cannot be decided.
 
@@ -8462,6 +8490,8 @@ def release_level_for(
 
     `record=False` decides without leaving a release receipt, for a caller that only asks what it
     may show and hands nothing from the item itself to anyone.
+
+    Whole-document consumers can require an unstripped decision on the very bytes they retained.
     """
     vault_root = Path(vault_root)
     if (lifecycle.is_tombstoned(vault_root, rel_path) if tombstones is None
@@ -8500,6 +8530,8 @@ def release_level_for(
         page_snapshot=page_snapshot,
     )
     level = None if decision is None else decision.level
+    if require_unstripped and decision is not None and decision.release_strip:
+        level = DISCLOSURE_MIN
     if not record:
         return level
     _outcome_for_decision(
@@ -11289,6 +11321,11 @@ def _reconcile_attention_counts(payload: Any) -> Any:
         if isinstance(state, str):
             states[state] = states.get(state, 0) + 1
     out = dict(payload)
+    if payload["total"] is None:
+        # A filtered partial queue still has unseen candidates. Keep its missing totals and its coverage note.
+        out["shown"] = len(items)
+        out["summary"] = {key: count for key, count in summary.items() if key in (payload.get("summary") or {})}
+        return out
     out.update(
         {
             "summary": summary,
@@ -11304,6 +11341,48 @@ def _reconcile_attention_counts(payload: Any) -> Any:
     return out
 
 
+def store_notice_filter(vault_root, who, authorize_path=None, *, policy=None, purpose=None, tombstones=None):
+    """Apply the same disclosure limits to a missing-store notice at discovery, refusal and release."""
+    root = Path(vault_root)
+    owner = raw_protection.has_unrestricted_access(root, who)
+    if not who.resolved or (not owner and authorize_path is None):
+        return lambda _path: False
+
+    @functools.cache
+    def basis():
+        return (
+            policy if policy is not None else policy_module.load(root),
+            tombstones if tombstones is not None else lifecycle.tombstoned_paths(root),
+            access.indexable_filter(root)[1],
+            _declared_purpose(root, who, purpose),
+        )
+
+    def permits(path):
+        rules, deleted, visible, use = basis()
+        if rules.blocked:
+            return False
+        if path is None:
+            return owner and connector_boundary.unrestricted(root, who)
+        if (visible is not None and not visible(path)) or lifecycle.is_tombstoned_in(deleted, path):
+            return False
+        if not connector_boundary.permits(root, path, who, resolve_bytes=False):
+            return False
+        if not owner:
+            return authorize_path(path)
+        # A marker proves the path alone. It cannot prove a grant bound to the missing manifest's bytes.
+        try:
+            scopes = membership_module.evaluate_path_only(
+                root, path, rules, resolve_bytes=False,
+            ).require_classified()
+        except membership_module.MembershipUnresolved:
+            return False
+        return decide(
+            scopes, policy=rules, audience=who.audience_id, purpose=use, active_grants=(),
+        ).level >= RELEASE_FLOOR
+
+    return permits
+
+
 @canonical_read
 def filter_withheld_entries(
     vault_root: Path,
@@ -11316,6 +11395,7 @@ def filter_withheld_entries(
     _current_parent_binding: tuple[str, str] | None = None,
     _item_receipt: bool = False,
     _page_version_id: str | None = None,
+    _collection_notices: bool = False,
     on_path_unavailable: Callable[[str], None] | None = None,
 ) -> Any:
     """Drop list entries naming an item released below the floor.
@@ -11743,6 +11823,13 @@ def filter_withheld_entries(
             _current_parent_binding=_current_parent_binding,
         )
 
+    @functools.cache
+    def _notice_paths() -> frozenset[str]:
+        hears = store_notice_filter(
+            vault_root, who, policy=policy, purpose=declared_purpose, tombstones=_tombstone_set(),
+        )
+        return owner_notice_paths(vault_root, hears)
+
     def _kept_paths(entry: Any, directory: str | None = None, location=()) -> list[str] | None:
         candidates = _candidate_paths(entry, directory, location)
         if not candidates:
@@ -11853,6 +11940,14 @@ def filter_withheld_entries(
             kept = []
             for index, entry in enumerate(node):
                 child_location = (*location, index)
+                if _collection_notices and location == ("unreadable_manifests",):
+                    path = unserved_notice_path(entry)
+                    if path is not None:
+                        if path in _notice_paths():
+                            if _artifact_scan_demand is not None:
+                                _artifact_scan_demand.required = True
+                            kept.append(dict(entry))
+                        continue
                 child_candidates = _kept_paths(entry, directory, child_location)
                 if child_candidates is not None:
                     kept.append(_walk(entry, directory=directory, location=child_location,

@@ -183,9 +183,10 @@ def open_connection(
 
     conn: sqlite3.Connection | None = None
     try:
-        # The open waits for no SQLite lock while it holds the domain, which every other open of this store needs. An
-        # unbounded open waits here instead, between attempts, with the domain released. A bounded one makes one
-        # attempt: its caller waits outside the locks of its own (`receipts._admitted_receipt_writer`).
+        # The open waits for no SQLite lock while it holds the domain, which every other write open of this store
+        # needs (reads take none). An unbounded open waits here instead, between attempts, with the domain released.
+        # A bounded one makes one attempt: its caller waits outside the locks of its own
+        # (`receipts._admitted_receipt_writer`).
         conn = attempt() if check is not None else _attempts_outside_the_guard(None, 5, attempt)
         if check is not None:
             check()
@@ -532,7 +533,8 @@ def _acquire_policy_read(
 def authorization_session_schema_version(vault_root: Path) -> int | None:
     """Return exact v3/v4 for an existing protected store, never creating one.
 
-    ``None`` means one thing only: no sidecar exists at the bound path.  A
+    ``None`` means the store is not there yet: no sidecar exists at the bound path, or one exists at
+    ``user_version`` 0, the state `open_connection` leaves between creating and migrating it.  A
     sidecar that exists but cannot be read as exact v3 or v4 -- a denied open,
     a lease-scope failure, a directory in its place, a version this release
     does not know -- raises `GovernanceStoreUnreadable`: as
@@ -926,10 +928,15 @@ def _open_connection_retained(
                 if int(conn.execute("PRAGMA user_version").fetchone()[0]) <= SCHEMA_USER_VERSION:
                     sidecar_store.ensure_meta_table(conn, DATA_TABLE, "governance")
                     conn.commit()
-                _INITIALIZED_SIDECARS[path] = _connection_state(conn, path)
-                _INITIALIZED_SIDECARS.move_to_end(path)
-                while len(_INITIALIZED_SIDECARS) > _INITIALIZED_SIDECARS_MAX:
-                    _INITIALIZED_SIDECARS.popitem(last=False)
+                state = _connection_state(conn, path)
+                # A WAL switch that a reader's shared lock refused (`apply_sidecar_pragmas` swallows its BUSY under
+                # timeout=0) leaves rollback mode, where reads and writes block each other: never cache it, so the
+                # next open negotiates WAL again instead of keeping rollback mode for the process.
+                if reusable_state(state):
+                    _INITIALIZED_SIDECARS[path] = state
+                    _INITIALIZED_SIDECARS.move_to_end(path)
+                    while len(_INITIALIZED_SIDECARS) > _INITIALIZED_SIDECARS_MAX:
+                        _INITIALIZED_SIDECARS.popitem(last=False)
         reserved_paths._publish_sqlite_owner_family(
             vault_root,
             path,
@@ -941,6 +948,12 @@ def _open_connection_retained(
     except BaseException:
         conn.close()
         raise
+
+
+def reusable_state(state: tuple[int, int, int, int, int, str]) -> bool:
+    """Whether a cached open of the store may be reused: only in WAL mode. A WAL switch that a reader's shared lock
+    refused leaves rollback mode, where reads and writes block each other; reusing that open would keep it."""
+    return state[-1] == "wal"
 
 
 def _connection_state(

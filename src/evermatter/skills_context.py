@@ -159,17 +159,38 @@ def _of_the_turn(root: Path, candidates: list[_Candidate], domains: Collection[s
     return [candidates[at] for at in sorted(range(len(candidates)), key=tiers.__getitem__) if tiers[at] < 2]
 
 
+class Listing(NamedTuple):
+    """A compiled listing that `finish` has not yet completed with the turn's items and recorded."""
+
+    root: Path
+    caller: Any
+    block: dict[str, Any]
+    served: list[dict[str, Any]]
+    offered: list[str]
+    unlisted: list[_Candidate]
+    turn_chars: int
+
+
 def compile_block(
     root: Path, caller: Any, *, native: Collection[str] = (), known_generation: str | None = None,
     catalogue: Any = None, domains: Collection[str] = (), reached: Collection[str] = (),
 ) -> dict[str, Any]:
+    """The skills block in one call: `compile_listing`, then `finish` with the turn's domains and reached pages."""
+    listing = compile_listing(root, caller, native=native, known_generation=known_generation, catalogue=catalogue)
+    return finish(listing, domains=domains, reached=reached)
+
+
+def compile_listing(
+    root: Path, caller: Any, *, native: Collection[str] = (), known_generation: str | None = None,
+    catalogue: Any = None,
+) -> Listing:
     """The visible skills and Records collections as session context. A page the caller cannot see changes no item, count or generation.
 
     The block's size and each summary's length are the vault's `budgets` in its activation conventions. Skills come
     first, then collections, each by name; whole items fit in that order, and `omitted` counts the visible items left out.
     The listing and its generation never read the turn, so a held catalogue stays `unchanged` on every later turn.
-    When the catalogue overflows, `turn_items` names the unlisted items of the turn within `skills_turn_max_chars`:
-    first those whose topics resolve to one of `domains` (the registered domains the turn touches, with their
+    When the catalogue overflows, `finish` adds `turn_items`, the unlisted items of the turn within
+    `skills_turn_max_chars`: first those whose topics resolve to one of `domains` (the registered domains the turn touches, with their
     ancestors), then those on a page of `reached` (the paths the turn's task context reached). They sit outside the
     generation and are sent on every turn that has them, held catalogue or not.
     """
@@ -241,17 +262,28 @@ def compile_block(
             block["names_advice"] = _names_advice()
         # Terminal egress decides the whole unit each name comes from, so a name never outlives its page's release.
         served.extend(served_unit(candidate.item, candidate.path) for candidate in named)
+    return Listing(root, caller, block, served, offered, unlisted, turn_chars)
+
+
+def overflows(listing: Listing) -> bool:
+    """Whether some visible item has no line, so the turn's domains and reached pages can name it in `turn_items`."""
+    return bool(listing.unlisted and listing.turn_chars)
+
+
+def finish(listing: Listing, *, domains: Collection[str] = (), reached: Collection[str] = ()) -> dict[str, Any]:
+    """Complete `listing` with the turn's unlisted items and record what it serves. Call it once per listing."""
+    block, served = listing.block, listing.served
     turn_items, turn_used = [], 0
-    for candidate in _of_the_turn(root, unlisted, domains, reached) if unlisted and turn_chars else ():
+    for candidate in _of_the_turn(listing.root, listing.unlisted, domains, reached) if overflows(listing) else ():
         cost = len(vault_skills.item_line(candidate.item)) + 1
-        if turn_used + cost > turn_chars:
+        if turn_used + cost > listing.turn_chars:
             continue
         turn_items.append(candidate.item)
         served.append(served_unit(candidate.item, candidate.path))
         turn_used += cost
     if turn_items:
         block["turn_items"] = turn_items
-    _pin(root, caller, block, served, offered)
+    _pin(listing.root, listing.caller, block, served, listing.offered)
     return block
 
 

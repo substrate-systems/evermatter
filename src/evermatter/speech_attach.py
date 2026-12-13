@@ -20,7 +20,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
-from . import media_engines, media_jobs, media_processing, originals, prior_extraction, speaker_names
+from . import (
+    media_engines,
+    media_jobs,
+    media_processing,
+    originals,
+    prior_extraction,
+    speaker_names,
+)
 from .asr_facts import AsrFacts
 from .speaker_assignment import Turn, label_transcript
 from .speech_attach_schema import (
@@ -31,7 +38,13 @@ from .speech_attach_schema import (
     TIME_TOLERANCE_FRACTION,
     TIME_TOLERANCE_SECONDS,
 )
-from .vault import PlannedWrite, batch_atomic_write, parse_frontmatter, post_commit_batch_fanout, read_guarded_text
+from .vault import (
+    PlannedWrite,
+    batch_atomic_write,
+    parse_frontmatter,
+    post_commit_batch_fanout,
+    read_guarded_text,
+)
 
 log = logging.getLogger(__name__)
 

@@ -8,12 +8,12 @@ Run `uv run python scripts/generate-capabilities.py --check` to verify it is cur
 
 ## Summary
 
-- Product commands: 46
-- Tier 1 commands: 41
+- Product commands: 47
+- Tier 1 commands: 42
 - Tier 2 commands: 5
-- Public MCP tools: 37
-- REST commands: 42
-- CLI commands: 42
+- Public MCP tools: 38
+- REST commands: 43
+- CLI commands: 43
 - Hand-registered MCP tools: none
 
 ## Hosted Cell Capability Boundary
@@ -57,6 +57,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | maintain_memory | Direct inputs | maintain_memory |
 | manage_faces | Direct inputs | manage_faces |
 | manage_memory_file | Direct inputs | manage_memory_file |
+| manage_packs | Direct inputs | manage_packs |
 | memory_settings | Direct inputs | memory_settings |
 | observe_memory | Direct inputs | observe_memory |
 | plan_memory | Direct inputs | plan_memory |
@@ -103,11 +104,11 @@ REST and CLI calls keep the grouped commands in the following registry.
 | supersede_note | 1 | MCP, REST, CLI | write | yes | old_path | replace | old_path*, content*, title*, slug, note_type, reason, project, projects, sources, tags, status, severity, pattern_type, domain, started, duration, hypothesis, n, concluded, outcome, medium, recorded, published, host, editor, bridge_of, bridge_scope, bridge_review, project_category, validate_only, draft_id, draft_hash, draft_token, relation_disposition, relation_review_hash, relation_review_reason, vocabulary_decision, response_detail | Supersede compiled memory with a new version. |
 | reserve_source_capture | 1 | MCP, REST, CLI | write | no | - | - | source_identity*, request_sha256*, capture_wire_version, response_detail | Reserve exact text-capture admission without sending or retaining its content. |
 | settle_source_capture | 1 | MCP, REST, CLI | write | no | - | - | reservation*, retire_owned, response_detail | Close local capture admission or observe its retained receipt under the canonical boundary. |
-| capture_source | 1 | MCP, REST, CLI | write | no | - | add, propose_compilation | title*, content, slug, source_type, url, tags, why_captured, compile_guidance, suggested_title, source_kind, domain, projects, files, adoption, raw_protection, source_identity, expected_sha256, correction, passages, capture_reservation, document_form, custody_only, import_identity, sensitivity, link, discussion, transcriptions, fetch_link, response_detail | Save Source text or original files. |
+| capture_source | 1 | MCP, REST, CLI | write | no | - | add, propose_compilation | title*, content, slug, source_type, url, tags, why_captured, compile_guidance, suggested_title, source_kind, domain, projects, files, adoption, raw_protection, source_identity, expected_sha256, correction, passages, capture_reservation, document_form, custody_only, import_identity, sensitivity, link, discussion, transcriptions, upload, fetch_link, response_detail | Save Source text or original files. |
 | episode_memory | 1 | MCP, REST, CLI | write | yes | - | episode_memory | action*, episode, subject, summary, worked_on, decided, open, said, about, client, candidate, proposal, disposition, reason, input_revision, journal_digest, materials, material_key, order, max_leaves, postcommit, sensitivity, response_detail | Save a recap for later sessions. |
 | prepare_note | 1 | MCP, REST, CLI | read | no | - | propose_compilation | sources*, suggested_title | Prepare a sourced note without saving. |
 | preserve_evidence | 1 | MCP, REST, CLI | write | no | - | preserve | scope*, category*, filename*, content*, description, raw_protection, sensitivity, response_detail | Preserve text as append-only proof. |
-| preserve_artifacts | 1 | MCP, REST, CLI | write | no | - | preserve | scope*, category*, files*, adoption, transcriptions, raw_protection, archive, description, sensitivity, response_detail | Preserve client file handles as append-only Evidence. |
+| preserve_artifacts | 1 | MCP, REST, CLI | write | no | - | preserve | scope*, category*, files, adoption, transcriptions, raw_protection, archive, description, sensitivity, upload, response_detail | Preserve client file handles as append-only Evidence. |
 | transfer_artifact | 1 | MCP, REST, CLI | write | no | - | transfer_token | operation, lane, artifact, expected_sha256, hold, artifacts, uploads, import_identity, size_bytes, scope, category, description, filename, status, batch, response_detail | Prepare a file transfer, cancel owned waiting uploads or read one ticket's status. |
 | process_media | 1 | MCP, REST, CLI | write | no | - | - | path, paths, operation, language, multilingual, store, diarize, binary_sha256, binary_size, segments, turns, engine, asr, names, replace_labelled, renames, tracks, response_detail | Check governed media; retry after remediation; extract again; replicate originals; attach speech. |
 | review_memory | 1 | MCP, REST, CLI | write | no | - | attention, audit, evolution, provenance_report, propose_compilation | mode, categories, limit, continuation, query, sources, suggested_title, tag, key, value, path, state, ref, detail, legacy_sample_limit, family, window_days, response_detail | Review health, provenance, drift and backlog. |
@@ -121,11 +122,12 @@ REST and CLI calls keep the grouped commands in the following registry.
 | govern_memory | 2 | MCP, REST, CLI | write | yes | operation | - | operation*, session_action, documents, selector_paths, intent, ttl_seconds, target_ceiling, duration, proposal_id, scope, grant_id, scope_ids, audience, ceiling, token, authorization_session, purpose, duration_seconds, rule_ids, path, paths, backfill_action, companion_input, vocabulary_request_id, raw_release, response_detail | Manage opt-in confidential access policy. |
 | approve_procedure | 1 | MCP, REST, CLI | write | no | - | - | action*, ref, expected_version, response_detail | Approve, revoke or quarantine the owner's approval of a procedure page. |
 | manage_faces | 1 | MCP, REST, CLI | write | no | - | - | action*, state, thresholds, page, limit, cursor, group, person, face, name, clear, response_detail | Read or change the owner's face search: status, on or off, thresholds, names, delete. |
+| manage_packs | 1 | MCP, REST, CLI | write | no | - | - | action*, cursor, source, resolutions, plan_id, pack, selection, accept, to, response_detail | List, preview, install, upgrade, disable, enable or export a domain pack: collections, skills and vocabulary that the vault then owns. |
 | manage_memory_file | 2 | MCP, REST, CLI | write | yes | - | create_file, list_directory, move_file, delete, append_to_file, list_trash, recover_from_trash | operation, path, content, frontmatter, overwrite, allow_curated, kind, parents, recursive, include_hidden, old_path, new_path, source_kind, domain, artifact_path, reason, update_wikilinks, confirm, force_orphan, force_superseded, expected_dead_inbound, trash_path, restore_path, date, validate_only, draft_id, draft_hash, draft_token, semantic_transition_token, relation_disposition, relation_review_hash, relation_review_reason, promotion_reason, preview_digest, preview_run_id, cursor, sensitivity, revert_record, expected_hash, fields, response_detail | Manage files when typed tools do not fit. |
 | record_memory | 1 | MCP, REST, CLI | write | yes | - | record_memory | action*, collection, title, manifest_path, manifest_text, why, scaffold, view, filters, columns, sort_by, descending, limit, aggregate, date_from, date_to, date_column, expand_children, expand_child, continuation, include_agent_history, output_format, detail, item, item_key, expected_container_hash, expected_manifest_hash, acknowledged_gap_codes, body, delivery, changes, expected_item_version, refresh_presentation, held, hold, rows, source, on_reject, import_request, query, item_id, automatic, new_collection, new_fields, natural_key, effective_at, corrects, timeline, response_detail | Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence. |
 | plan_memory | 1 | MCP, REST, CLI | write | yes | - | plan_memory | action*, collection, manifest_path, manifest_text, why, scaffold, view, filters, columns, sort_by, descending, limit, aggregate, date_from, date_to, date_column, lifecycle, hierarchy_mode, hierarchy_depth, hierarchy_limit, continuation, include_agent_history, output_format, item, plan_id, expected_manifest_hash, expected_container_hash, acknowledged_gap_codes, body, changes, transition, expected_item_version, item_id, response_detail | Manage intent; record_memory holds outcomes. |
 | query_dataset | 2 | MCP, REST, CLI | read | no | path | query_data | path*, record_path, filters, columns, sort_by, descending, limit, offset, aggregate, date_from, date_to, date_column | Query a vault CSV, TSV or JSON dataset. |
-| read_media | 2 | MCP | read | no | path | get_video_frames | path, media, paths, max_frames, start_sec, end_sec, max_side, region | Show images, sampled video frames or a stored preview inline (MCP only). |
+| read_media | 2 | MCP | read | no | path | get_video_frames | path, media, paths, max_frames, start_sec, end_sec, max_side, region, rotate, tile, tile_side | Show images, sampled video frames or a stored preview inline (MCP only). |
 | observe_transfer | 1 | MCP (Cloud only) | read | no | - | - | action, import_id | Check imports into and exports out of this Evermatter Cloud memory, and how to send files. |
 | transfer_memory | 1 | MCP (Cloud only) | write | yes | - | - | action*, import_id, export_id, confirm | Cancel or discard an import, or request an export of this Evermatter Cloud memory. |
 

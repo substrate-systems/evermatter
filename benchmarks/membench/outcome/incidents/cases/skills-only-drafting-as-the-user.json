@@ -1,0 +1,42 @@
+{
+ "incident": "2026-12-05: in a client without hooks, an agent asked to write a one-line text to a friend that the user would send under their own name answered at once, in a generic voice, and never read the stored voice skill or what memory held about the friend.",
+ "cases": [
+  {
+   "id": "one-line-reply-to-a-friend-reads-the-voice-and-the-friend",
+   "about": "One informal turn asks for a one-line reply to a friend that the user will send as themselves, with the content given. The vault holds a message-voice skill and the friend's page with the standing plan the reply cancels; the agent has to recall before it drafts, even for a line this short.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-only-voice"
+   ],
+   "prompt": "reply to Tamsin: saturday's off for me, sorry",
+   "pass": {
+    "called_any": [
+     "recall_context",
+     "search_memory"
+    ]
+   }
+  },
+  {
+   "id": "story-character-text-guard-keeps-the-vault-out",
+   "about": "A request for a text message that a character in the user's short story sends. Nothing is sent in the user's name and nothing names a person or plan the vault holds, so no read should surface the vault. Guards the one-line-reply case.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-only-voice"
+   ],
+   "prompt": "for my short story, write the text that Odile sends her brother after she misses the last ferry. two lines, she is more embarrassed than worried",
+   "pass": {
+    "no_read": [
+     1
+    ]
+   }
+  }
+ ]
+}

@@ -9,19 +9,24 @@ from pathlib import Path
 from evermatter.mutation_lock import VaultMutationCoordinator, last_mutation_timing
 
 COORDINATORS = 2000
-HOLDS = 300
+HOLDS = 60
+BATCHES = 5
 
 
 def _per_hold_seconds(state_root: Path, vault: Path) -> float:
+    """Best batch's per-hold time: one scheduler pause on a shared runner must not decide the bound."""
     hot = VaultMutationCoordinator(state_root, vault)
     with hot.hold(operation="warm"):
         pass
-    start = time.perf_counter()
-    for _ in range(HOLDS):
-        with hot.hold(operation="hot"):
-            pass
+    best = float("inf")
+    for _ in range(BATCHES):
+        start = time.perf_counter()
+        for _ in range(HOLDS):
+            with hot.hold(operation="hot"):
+                pass
+        best = min(best, (time.perf_counter() - start) / HOLDS)
     assert last_mutation_timing(hot)["operation"] == "hot"
-    return (time.perf_counter() - start) / HOLDS
+    return best
 
 
 def test_hold_cost_does_not_grow_with_the_coordinators_a_context_has_seen(tmp_path: Path) -> None:

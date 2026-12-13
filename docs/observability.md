@@ -360,6 +360,7 @@ The names are stable and are the vocabulary a latency diagnosis uses:
 | `lexical.readiness`, `lexical.proof`, `lexical.query` | A catalogue read's readiness verdict, its re-proof inside the pinned read transaction (schema, checkpoint, policy and catalogue identity), and the query itself. `lexical.proof` also covers capturing a selection's read view and the resolver-entries proof. |
 | `lexical.resolver_entries` | Reading a scope's resolver entries from the catalogue; `rows` counts the entries returned. |
 | `lexical.catalogue_rows` | Bringing the kept page rows, page identities and unit revisions to a new catalogue snapshot. `patched` is 1 when the change journal named the paths written since the kept snapshot, and 0 when every row was read. `paths_read` counts the paths whose rows were read. |
+| `lexical.query.admission`, `lexical.query.catalogue_rows`, `lexical.query.match`, `lexical.query.statistics`, `lexical.query.postings`, `lexical.query.scoring` | The stages of one ranked lexical query, each inside `lexical.query` and none inside another, so together they take at most the query's time. The remaining time includes unit selection and SQL construction. A live call sums all catalogue queries in `lexical.query`. The carry term query and its admission check have no stage spans, so they also contribute to the remaining time. A query records only the stages that it ran. `admission` decides which pages the caller may rank on, and `admitted` counts them; a caller whose admission can withhold nothing ranks on the catalogue and records none. `catalogue_rows` brings the kept page rows to the snapshot and builds the candidate pool from them. The rows that `admission` or `statistics` read for themselves belong to those two. `match` is the FTS5 MATCH, timed through the read of its rows, and the admitted ranking path records its candidate count in `candidates`. The catalogue ranking path records only time. On the catalogue's own statement it also holds the bm25 rank and the corroboration test. `statistics` is the figures that the query ranks on: the admitted pages' corpus statistics or, for a query that ranks on the catalogue, the catalogue's term frequencies. `postings` counts the query's words over the admitted corpus, for the words not yet kept. `scoring` is the Okapi score of each candidate, with its word counts, and the top-k selection. |
 | `recall.projection.checkpoint`, `recall.projection.snapshot`, `recall.projection.scope_snapshot`, `recall.projection.relativize` | The recall projection when no admitted catalogue view answers it: choosing the checkpoint, copying the live registry's projection (`snapshot`) or the offline scope snapshot (`scope_snapshot`), each with `rows`, and turning the entries into vault-relative paths. |
 | `embeddings.model_load` | Lazy load of the embedding model weights. |
 | `embeddings.encode` | Encoding text to vectors. |
@@ -409,7 +410,7 @@ The names are stable and are the vocabulary a latency diagnosis uses:
 | `store.read_beside@<site>` | One read-only request served beside the collection-store thread, over a reader of the store's last commit, so it never waits in the thread's queue. Release decisions for store-owned pages take this door. `<site>` and the fields `pages`, `refused` and `wake` (always 0) mean what they mean on `store.call@<site>`. Where the process holds no admitted writer, the request falls back onto the queue and also records a `store.call` span. |
 | `store.behind@<site>` | The part of one store-thread maintenance turn that a queued request waited behind. The thread records it on each request that was queued when the turn ended. `<site>` names the turn: `derive` for derived-row derivation, `checkpoint` for the WAL copy, or the name of the tick that ran (`views`, for example). A request that waits behind several turns sums them per site. |
 | `episode.revise`, `source.custody`, `source.commit`, `source.fanout`, `source.due_state` | The steps of a Source save inside `episode.write`: an episode revision as a whole, the full-refresh custody recorded before the commit, the atomic batch commit, the derived fan-out deferred until the terminal is durable, and the due-state delta. |
-| `collection_create.guard`, `collection_create.prepare`, `collection_create.resume`, `collection_create.recover`, `collection_create.fence`, `collection_create.acquisition`, `collection_create.marker`, `collection_create.views` | The steps of a collection create: the entry of its consistency guard, the prepared intent, the resumed cutover as a whole and, inside it, the intent recovery checks, the store fence, the acquisition check, the marker install and the first view reconcile. |
+| `collection_create.guard`, `collection_create.prepare`, `collection_create.resume`, `collection_create.recover`, `collection_create.fence`, `collection_create.acquisition`, `collection_create.marker`, `collection_create.views`, `collection_create.head_report`, `collection_create.routine`, `collection_create.cutover` | The steps of a collection create: the entry of its consistency guard, the prepared intent, the resumed cutover as a whole and, inside it, the intent recovery checks, the store fence, the acquisition check, the marker install and the first view reconcile. A routine create's rest of the request is `collection_create.routine`, and its marker cutover once the replica carries the create is `collection_create.cutover`. The head report of a routine create reads the head that the writer lease's renewal last had acknowledged, so it never waits on the coordinator. |
 | `collection_store.publish_epoch`, `collection_store.replica_recover`, `collection_store.replica_publish`, `collection_store.chain_verify` | The collection store's epoch publication, its replica recovery and copy, and each verification of the store's transaction chain. |
 | `coordinator.request` | One request to the lease coordinator. `count` is the number of requests that the call made. |
 | `encode.by.<module>` | Beside every `embeddings.encode`: the Evermatter module that asked for the encode (`context_pack`, `semantic_segments`, `index_sync`, ...). The name is the attribution because span fields are integers. |
@@ -487,8 +488,9 @@ Matrix-load child spans break down the outer load. They do not include the calle
 lock wait or vector scoring. Snapshot and release each aggregate two intervals.
 The ledger retains the 32 slowest spans. A row that dropped any carries
 `spans_truncated`, the number it dropped; a complete row has no such key. An
-omitted phase has no retained duration. A call that records more distinct names
-than that bound sums the rest under `spans.overflow`, its count and time.
+omitted phase has no retained duration. Before the ledger selects spans, the
+collector bounds distinct names separately with `MAX_NAMES_PER_CALL`. It sums
+the count and time of excess names under `spans.overflow`.
 The row fields sum across loads, so `width_sum` equals the vector width only for one load.
 A slow row phase alone does not distinguish storage, row conversion, copying or
 memory pressure.
@@ -634,15 +636,14 @@ disables the snapshotter thread) so counts survive a restart. Key metrics:
 - `evermatter_lease_ops_total{op,outcome}`, `evermatter_coordinator_errors_total{code}` —
   writer-lease coordination. An `acquire` with outcome `reused` is a collection-store
   write nested in an operation that kept the operation's grant instead of
-  asking the coordinator again. A non-preferred replica also voluntarily releases
-  an idle lease after `EVERMATTER_WRITER_LEASE_IDLE_SECONDS` (default tracks the
-  TTL: `max(60, TTL)`; `0` disables; preferred replicas never idle-release). Under
-  the single-host topology the default is `0`, because no other replica can take
-  the lease; an explicit value still applies.
+  asking the coordinator again. A non-preferred holder releases an idle lease
+  after `EVERMATTER_WRITER_LEASE_IDLE_SECONDS` (default `0`, off: another service
+  that shares the coordinator, such as one on a second state root, takes the
+  lease when this one stops; preferred holders never idle-release).
 - `evermatter_idempotency_replays_total` — identical retries served from the
   receipt store instead of re-executing.
-- `evermatter_http_requests_total{status}`, `evermatter_edge_ingress_total{outcome}`,
-  `evermatter_stale_session_serves_total` — HTTP/edge traffic.
+- `evermatter_http_requests_total{status}`, `evermatter_stale_session_serves_total` —
+  HTTP traffic.
 - `evermatter_log_write_errors_total{where}` — a logging/journal write that failed
   (itself never fatal).
 - `evermatter_kept_write_misses_total{cause}`, `evermatter_kept_write_last_miss_unixtime` —

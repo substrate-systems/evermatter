@@ -998,6 +998,38 @@ def test_nested_saved_view_link_filter_is_authorized_before_query_source_read(
     assert reads == []
 
 
+def test_a_saved_view_does_not_expose_a_withheld_link_in_an_object_filter(tmp_path):
+    collection = tmp_path / "Knowledge Base/Records/Observed/_collection.md"
+    collection.parent.mkdir(parents=True)
+    (collection.parent / "Items").mkdir()
+    collection.write_text(
+        manifest_text()
+        .replace("  fields:\n", "  fields:\n    meta: {type: object, properties: {page: {type: link}}}\n", 1)
+        .replace(
+            "record_presentation:\n",
+            "views:\n"
+            "  object-filter:\n"
+            "    query:\n"
+            "      filters:\n"
+            "        - column: meta\n"
+            "          op: eq\n"
+            '          value: {page: "[[Private/Target]]"}\n'
+            "      columns: [subject]\n"
+            "record_presentation:\n",
+            1,
+        )
+    )
+    target = tmp_path / "Knowledge Base/Private/Target.md"
+    target.parent.mkdir()
+    target.write_text("# Withheld page\n")
+    _write_l6_rule(tmp_path, ceiling=6, paths="Records/**")
+    _write_l0_rule(tmp_path, name="private", paths="Private/**")
+    manifest = collections.load_manifest(tmp_path, collection)
+    with request_scope(RequestPrincipal(audience_id=EXTERNAL, surface="mcp")):
+        inspection = record_governance.inspect_collection(tmp_path, manifest)
+    assert "Private/Target" not in json.dumps(inspection["saved_views"])
+
+
 def test_inspection_withholds_nested_saved_view_link_literal_without_target_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

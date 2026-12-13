@@ -475,19 +475,18 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
         cut.update(cut_rows())
         if cut:
             block["cut"] = dict(cut)
+            if not shown["names"]:
+                block["cut"]["collections"] = len(cut["collections"])
         return block
 
     block = build()
+    if size(block) > cap:
+        # Counts first: every list of names collapses to its count before a dated row goes.
+        shown["names"] = False
+        block = build()
     while size(block) > cap and rows:
         rows.pop()
         block = build()
-    if size(block) > cap:
-        # Counts first: every list of names collapses to its count before anything else goes.
-        shown["names"] = False
-        block = build()
-    if size(block) > cap and "collections" in cut:
-        # A name list that no longer fits becomes its count, after every other list has.
-        block["cut"] = {"rows": cut["rows"], "collections": len(cut["collections"])}
     # Last resorts at a tiny cap, each dropping a word the reader can do without before any count goes:
     # the day, the zero counts (an absent part is nothing found), then the available flag (absent is not false).
     for flag in ("day", "zeros", "flag"):

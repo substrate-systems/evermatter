@@ -26,6 +26,10 @@ from . import (
 from .principal import OWNER_AUDIENCE, RequestPrincipal
 
 PREFIX = "__exomem_raw_v1__"
+#: The frontmatter key of a protected companion's binding block, which the RAW protection format fixes.
+FIELD = "raw_protection"
+#: The block's key that names the protected original.
+ARTIFACT_PATH_KEY = "artifact_path"
 COMPATIBILITY_ID = "raw-protection-v1"
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -115,7 +119,7 @@ def protect(page: str, *, artifact_path: str, digest: str) -> str:
         "artifact_sha256": digest,
         "revision": uuid.uuid4().hex,
     }
-    return page.replace("---\n", "---\n" + yaml.safe_dump({"raw_protection": block}, sort_keys=False), 1)
+    return page.replace("---\n", "---\n" + yaml.safe_dump({FIELD: block}, sort_keys=False), 1)
 
 
 def _binding_candidates(path: str, *, artifact_copy: reserved_paths.GenericFileCopy | None = None) -> list[str]:
@@ -133,14 +137,15 @@ def binding(root: Path, path: str, *, artifact_copy: reserved_paths.GenericFileC
     candidates = (path,) if page_snapshot is not None else _binding_candidates(path, artifact_copy=artifact_copy)
     for candidate in candidates:
         try:
-            raw = reserved_paths.read_generic_bytes(root, candidate).data if page_snapshot is None else page_snapshot
+            raw = (reserved_paths.read_generic_bytes(root, candidate, retries=reserved_paths.FLOOR_READ_RETRIES).data
+                   if page_snapshot is None else page_snapshot)
             fm, _, _ = vault.parse_frontmatter(raw.decode("utf-8"), strict=True)
-            block = fm.get("raw_protection")
+            block = fm.get(FIELD)
             if not isinstance(block, dict) or set(block) != {
                 "version", "original_ref", "artifact_path", "artifact_sha256", "revision"
             }:
                 continue
-            original = block["artifact_path"]
+            original = block[ARTIFACT_PATH_KEY]
             if (type(block["version"]) is not int or block["version"] != 1
                     or not isinstance(original, str) or not marked(original)
                     or path not in {original, candidate}

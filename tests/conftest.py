@@ -14,6 +14,7 @@ import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import ci_reruns
 import pytest
 from benchmark_capabilities import (
     declares_absent_directory_fd,
@@ -47,6 +48,7 @@ _CHANGED_TESTS = pytest.StashKey[frozenset[Path]]()
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
+    ci_reruns.add_option(parser)
     # An option, not an environment variable: xdist workers receive it, and a nested pytest
     # run inside a test, such as a full-suite collection check, does not inherit it.
     parser.addoption(
@@ -57,6 +59,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    ci_reruns.register(config)
     config.pluginmanager.register(RepositoryDocsReads(), "repository-docs-reads")
     config.stash[_CHANGED_TESTS] = frozenset(REPO_ROOT / module for module in config.getoption("changed_tests", "").split())
 

@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from threading import Event, Thread
@@ -36,6 +37,7 @@ from test_collection_row_references import (
     sites_text,
     skills_text,
 )
+from test_collection_store_derived import derived as derived  # noqa: F401
 from test_collection_store_service import _coordinator_unreachable
 from test_collection_store_service import service as service  # noqa: F401
 from test_collection_store_writer import CID, manifest_path
@@ -81,11 +83,12 @@ def owner():
 
 
 @pytest.fixture(autouse=True)
-def sql_on(tmp_path, monkeypatch):
-    """The SQL mode is off until the owner turns it on, so every test here turns it on."""
-    config = tmp_path / "sql-on-config.json"
+def sql_config(tmp_path, monkeypatch):
+    """Use an explicit opt-in except when testing the setting itself."""
+    config = tmp_path / "sql-config.json"
     config.write_text(json.dumps({"collections": {"sql_queries": True}}))
     monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(config))
+    return config
 
 
 def sql(store, statement, who=OWNER, **query):
@@ -310,6 +313,34 @@ def work(world):
     for key, item in WORK_ROWS.items():
         world.append_record(CID, item=item, item_key=key, why="record")
     return world
+
+
+def test_a_mixed_summary_stops_deciding_rows_at_the_query_deadline(store, monkeypatch):
+    """A summary census can spend the budget before the copy sees its first row."""
+    from evermatter.collection_store.governance import OperationAuthorization
+
+    text = manifest(fields={"id": "{type: string, required: true}"}, summary=True)
+    store.create_collection(manifest_path(), text, why="summary", scaffold=False)
+    for key in (W1, W2, W3):
+        store.append_record(CID, item={"id": key}, item_key=key, why="record")
+    write_scope(store.root, paths="Unrelated/**")
+    scope = store.root / "Knowledge Base/_Governance/scopes/patterns.yaml"
+    scope.write_text(scope.read_text() + f"refs: [{collections.record_ref(CID, W1)}]\n")
+    write_rule(store.root, ceiling=0)
+    decide = OperationAuthorization.decision
+    visits = set()
+
+    def decide_one(operation, subject, *args, **kwargs):
+        if subject.row_id is not None:
+            visits.add(subject.row_id)
+        return decide(operation, subject, *args, **kwargs)
+
+    monkeypatch.setattr(OperationAuthorization, "decision", decide_one)
+    # The first row can also represent a uniform release. The second distinct row proves the census began.
+    monkeypatch.setattr(runtime.Deadline, "expired",
+                        lambda self: runtime.QueryError("QUERY_TIMEOUT") if len(visits) >= 2 else None)
+    assert refused(store, "SELECT id FROM Work", _external())["code"] == "QUERY_COST_LIMIT"
+    assert len(visits) == 2
 
 
 def test_a_row_hidden_from_the_caller_never_reaches_an_expression(work):
@@ -602,6 +633,25 @@ def test_one_function_call_over_a_long_value_is_refused_within_the_wall_clock_ba
     assert workers and all(process.poll() is not None for process in workers)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux exposes a running child's limits through prlimit")
+def test_the_worker_keeps_a_stricter_inherited_file_size_limit(workers):
+    import resource
+
+    limits = runtime.QueryLimits(profile="interactive")
+    previous = resource.getrlimit(resource.RLIMIT_FSIZE)
+    inherited = limits.max_temp_bytes // 2
+    if previous[0] != resource.RLIM_INFINITY:
+        inherited = min(inherited, previous[0])
+    with sql_worker.Worker(limits, runtime.Deadline(limits.timeout_ms)) as worker:
+        try:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (inherited, previous[1]))
+            worker.directory  # Start the worker while the parent has the stricter soft limit.
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, previous)
+        soft, _ = resource.prlimit(workers[-1].pid, resource.RLIMIT_FSIZE)
+        assert soft == inherited
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the file-size limit is enforced and tested on Linux")
 def test_a_sort_that_spills_past_the_temp_store_cap_is_refused(world, monkeypatch, workers, short_budget):
     monkeypatch.setitem(runtime.PROFILES["analytics"], "max_temp_bytes", 1024 * 1024)
@@ -613,10 +663,12 @@ def test_a_sort_that_spills_past_the_temp_store_cap_is_refused(world, monkeypatc
     assert workers and all(process.poll() is not None for process in workers)
 
 
-@pytest.mark.parametrize("line", ["not json", "[]", '{"outcome": "done"}', '{"outcome": "other", "cpu_ms": 0}',
+@pytest.mark.parametrize("line", ["not json", "[]", '{"outcome": "done"}',
+                                  '{"outcome": "done", "cpu_ms": 0}', '{"outcome": "refused", "cpu_ms": 0}',
+                                  '{"outcome": "crash", "cpu_ms": 0}', '{"outcome": "other", "cpu_ms": 0}',
                                   '{"outcome": "done", "cpu_ms": NaN}', '{"outcome": "done", "cpu_ms": -1}'])
 def test_a_reply_that_is_no_reply_of_the_protocol_ends_the_worker_instead_of_being_trusted(line):
-    assert sql_worker._decode(line) is None
+    assert sql_worker._decode(line, "execute") is None
 
 
 @pytest.mark.skipif(os.name != "posix", reason="stopping a process group is a POSIX signal")
@@ -829,11 +881,46 @@ def describe_refused(store, request):
     return error.value.as_public_dict()
 
 
-def test_sql_stays_off_until_the_owner_sets_it_and_leaves_the_json_grammar(world, tmp_path, monkeypatch):
-    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "no-config.json"))
+def test_a_supported_personal_install_can_query_without_config(world, sql_config, monkeypatch):
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_HOSTED_CELL", raising=False)
+    sql_config.unlink()
+    if not sql_worker.ENFORCES_LIMITS:
+        assert refused(world, "SELECT 1")["code"] == "QUERY_UNAVAILABLE"
+        return
+    assert sql(world, "SELECT 1")["rows"] == [[1]]
+    sql_config.write_text('{"collections": {}}')
+    assert sql(world, "SELECT 1")["rows"] == [[1]]
+
+
+@pytest.mark.parametrize("cell", ["EVERMATTER_CLOUD_CELL", "EVERMATTER_HOSTED_CELL"])
+def test_a_managed_cell_requires_explicit_sql_opt_in(sql_config, monkeypatch, cell):
+    monkeypatch.setenv(cell, "1")
+    assert governed_sql.setting()["on"] is True
+    sql_config.unlink()
+    assert governed_sql.setting()["default"] == "off"
+    assert governed_sql.availability_error().code == "QUERY_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("feature", ["limits", "strict_names"])
+def test_a_missing_runtime_guarantee_keeps_the_default_off(sql_config, monkeypatch, feature):
+    sql_config.unlink()
+    if feature == "limits":
+        monkeypatch.setattr(sql_worker, "ENFORCES_LIMITS", False)
+    else:
+        monkeypatch.setattr(sql_policy, "STRICT_NAMES", False)
+    assert governed_sql.setting()["on"] is False
+    assert governed_sql.setting()["default"] == "off"
+
+
+@pytest.mark.parametrize("enforced", [False, True])
+def test_an_opt_out_stops_sql_but_leaves_the_json_grammar(world, sql_config, monkeypatch, enforced):
+    monkeypatch.setattr(sql_worker, "ENFORCES_LIMITS", enforced)
+    sql_config.write_text(json.dumps({"collections": {"sql_queries": False}}))
     error = refused(world, "SELECT 1")
     assert error["code"] == "QUERY_UNAVAILABLE"
     assert '{"collections": {"sql_queries": true}}' in error["repair"]
+    assert ("memory" in error["repair"]) is not enforced
     command = next(command for command in commands.COMMANDS if command.name == "schema_memory")
     with preview_store(world.root, world.handle):
         chapter = invoke_command(command, world.root, operation="inspect", subject="query-engine", name="sql")
@@ -843,6 +930,70 @@ def test_sql_stays_off_until_the_owner_sets_it_and_leaves_the_json_grammar(world
         rows = invoke_command(command, world.root, action="query", collection=DIARY,
                               query={"version": 1, "select": ["title"]})["rows"]
     assert len(rows) == 3
+
+
+def test_a_damaged_config_cannot_reopen_a_cached_query(world, sql_config):
+    statement = "SELECT title FROM Diary"
+    sql(world, statement)
+    assert sql(world, statement)["sources"][0]["cached"]
+    for damaged in ('{"collections": {"sql_queries": false', '[]', '{"collections": null}', '{"other": 1e400}',
+                    '{"collections":{"sql_queries":false},"collections":{}}',
+                    '{"collections":{"sql_queries":false,"sql_queries":true}}', '{"other":NaN}'):
+        sql_config.write_text(damaged)
+        assert refused(world, statement)["code"] == "QUERY_UNAVAILABLE"
+    # Python refuses this integer with a hint to change an interpreter limit; the agent gets a cause it can repeat.
+    sql_config.write_text('{"other": ' + "9" * 5000 + "}")
+    found = refused(world, statement)
+    assert "too long to read" in found["message"] and "set_int_max_str_digits" not in found["message"], found
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The local Linux service can use a config symlink")
+def test_a_config_symlink_with_a_missing_target_keeps_sql_off(world, sql_config):
+    sql_config.unlink()
+    sql_config.symlink_to(sql_config.with_name("unavailable.json"))
+    assert refused(world, "SELECT 1")["code"] == "QUERY_UNAVAILABLE"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The local Linux service can use a config symlink")
+def test_a_config_folder_symlink_with_a_missing_target_keeps_sql_off(world, sql_config, monkeypatch):
+    """Defect: a config folder that links to a missing target read as a new install, so SQL turned on by default
+    although the owner's file, with its opt-out, was only out of reach."""
+    folder = sql_config.parent / "linked"
+    folder.symlink_to(sql_config.parent / "unavailable")
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(folder / "config.json"))
+    assert refused(world, "SELECT 1")["code"] == "QUERY_UNAVAILABLE"
+
+
+def test_an_unreadable_config_says_so_and_a_settings_write_cannot_erase_its_opt_out(world, sql_config):
+    """Defect: a mode or other settings write read a damaged config as empty and replaced it, dropping the owner's
+    SQL opt-out so SQL came back on; and the refusal told the owner to set a value the file already held."""
+    from evermatter import mode
+
+    damaged = '{"collections": {"sql_queries": false},}'
+    sql_config.write_text(damaged)
+    with pytest.raises(ValueError, match="cannot be read"):
+        mode.write_mode("quiet")
+    assert sql_config.read_text() == damaged
+    found = refused(world, "SELECT 1")
+    assert found["code"] == "QUERY_UNAVAILABLE" and "cannot be read" in found["message"]
+    assert "line 1, column" in found["message"], "the refusal must name the cause, not a fixed guess"
+    assert "sets" not in found["repair"] and "repairs that file" in found["repair"]
+    assert governed_sql.setting()["unreadable"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The local Linux service can use a config symlink")
+def test_a_settings_write_through_a_config_symlink_keeps_the_link(world, sql_config):
+    """Defect: a settings write replaced the config symlink with a regular file, so the owner's file was no longer
+    read and its later opt-out had no effect."""
+    from evermatter import mode
+
+    target = sql_config.with_name("owner.json")
+    target.write_text('{"collections": {"sql_queries": false}}')
+    sql_config.unlink()
+    sql_config.symlink_to(target)
+    mode.write_mode("quiet")
+    assert sql_config.is_symlink() and json.loads(target.read_text())["collections"] == {"sql_queries": False}
+    assert refused(world, "SELECT 1")["code"] == "QUERY_UNAVAILABLE"
 
 
 def test_a_statement_beside_a_collection_or_shaping_argument_is_refused_before_it_runs(world):
@@ -952,6 +1103,29 @@ def test_a_link_array_unnests_with_json_each_and_a_withheld_page_reads_like_no_l
     other_rows, other_pages = both_routes(_external())
     assert len(other_rows) == 2 and other_pages[0] == ["both", None]
     assert "Secret" not in json.dumps(sql(world, statement, _external()))
+
+
+def test_sql_notes_an_owner_link_returned_as_text_inside_an_object(world):
+    collection = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    fields = {
+        "id": "{type: string, required: true}",
+        "meta": "{type: object, properties: {page: {type: link}}}",
+    }
+    world.create_collection(
+        "Knowledge Base/Records/Field Notes/_collection.md",
+        manifest(fields=fields, summary=False, cid=collection, title="Field Notes"),
+        why="create",
+        scaffold=False,
+    )
+    link = "[[Unwritten field plan]]"
+    world.append_record(collection, item={"id": "sample", "meta": {"page": link}}, item_key=W1, why="record")
+    statement = 'SELECT meta FROM "Field Notes"'
+    owner_result = sql(world, statement)
+    assert json.loads(owner_result["rows"][0][0]) == {"page": link}
+    assert owner_result["links_without_page"]["values"] == [link]
+    restricted = sql(world, 'SELECT "meta.page" FROM "Field Notes"', _external())
+    assert restricted["rows"] == [[None]]
+    assert "links_without_page" not in restricted
 
 
 def test_a_link_nested_in_an_object_reads_like_a_top_level_link_in_members_and_text(world):
@@ -1189,15 +1363,135 @@ def test_query_records_with_sql_refuses_an_exact_title_selector(tmp_path, monkey
     assert "Remove title" in answer["error"]["message"]
 
 
-def test_a_statement_without_a_collection_reaches_the_served_store(service):
+def test_a_statement_without_a_collection_answers_while_the_store_thread_is_busy(service):
+    from test_records_reads_last_commit import store_thread_held
+
     command = next(command for command in commands.COMMANDS if command.name == "record_memory")
-    answer = invoke_command(command, service.root, action="query",
-                            query={"version": 1, "sql": "SELECT title FROM Work"})
+    with store_thread_held(store_runtime._server(service.root)):
+        answer = invoke_command(command, service.root, action="query",
+                                query={"version": 1, "sql": "SELECT title FROM Work"})
     assert answer["rows"] == [["Canonical"]]
 
 
-def test_disabled_sql_refuses_while_the_store_thread_is_busy(service, tmp_path, monkeypatch):
-    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "no-config.json"))
+@pytest.mark.parametrize("joined, costly", [(True, False), (False, False), (True, True)],
+                         ids=["joined", "unrelated", "late-retry"])
+def test_a_write_during_sql_invalidates_only_a_join_contributor(service, monkeypatch, joined, costly):
+    from test_collection_store_service import call, sqlite_text
+
+    text = sqlite_text().replace(CID, HIDDEN).replace("title: Work", "title: Places")
+    call(service.root, "record_memory", action="create", manifest_path=manifest_path().replace("Work", "Places"),
+         manifest_text=text, why="join target")
+
+    copied, release = Event(), Event()
+    execute = sql_worker.Worker.call
+
+    def wait_after_copy(worker, method, **arguments):
+        if method == "execute":
+            if costly:
+                # Each attempt fits on its own. Together they exceed the request's CPU budget.
+                deadline = runtime.current_deadline()
+                deadline.charge_cpu(deadline.cpu_ms * 0.6)
+            if not joined:
+                assert not copied.is_set(), "an unrelated append forced the read to start over"
+            copied.set()
+            assert release.wait(15)
+        return execute(worker, method, **arguments)
+
+    monkeypatch.setattr(sql_worker.Worker, "call", wait_after_copy)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        statement = "SELECT a.title, b.title FROM Work a CROSS JOIN Places b" if joined else "SELECT title FROM Work"
+        answer = pool.submit(call, service.root, "record_memory", action="query",
+                             query={"version": 1, "sql": statement})
+        try:
+            assert copied.wait(10)
+            with pytest.raises(OpError) as busy:
+                call(service.root, "record_memory", action="query", query={"version": 1, "sql": "SELECT 1"})
+            assert busy.value.code == "QUERY_BUSY"
+            call(service.root, "record_memory", action="append", collection=HIDDEN,
+                 item={"title": "Later"}, why="add a row during the read")
+        finally:
+            release.set()
+        if costly:
+            with pytest.raises(OpError) as expired:
+                answer.result(timeout=15)
+            assert expired.value.code == "QUERY_COST_LIMIT"
+        else:
+            assert answer.result(timeout=15)["rows"] == ([["Canonical", "Later"]] if joined else [["Canonical"]])
+
+
+@pytest.mark.parametrize("title", ["Work", "Works"])
+def test_a_title_change_rechecks_both_rows_and_suggestions(service, monkeypatch, title):
+    """A rename invalidates both a successful title lookup and a suggestion to correct Works to Work."""
+    from test_collection_store_service import call, sqlite_text
+
+    guards = call(service.root, "record_memory", action="inspect", collection=CID)["lifecycle_guards"]
+    discovered, release = Event(), Event()
+    discover = governed_sql.discover
+
+    def wait_for_title(*args):
+        try:
+            return discover(*args)
+        finally:
+            discovered.set()
+            assert release.wait(15)
+
+    monkeypatch.setattr(governed_sql, "discover", wait_for_title)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        answer = pool.submit(call, service.root, "record_memory", action="query", query={
+            "version": 1, "sql": f"SELECT title FROM {title}"})
+        try:
+            assert discovered.wait(10)
+            text = sqlite_text().replace("title: Work", "title: Works")
+            call(service.root, "record_memory", action="revise", collection=CID, manifest_text=text,
+                 why="rename during discovery", **guards)
+        finally:
+            release.set()
+        if title == "Work":
+            with pytest.raises(OpError) as missing:
+                answer.result(timeout=15)
+            assert missing.value.code == "QUERY_SQL_INVALID"
+        else:
+            assert answer.result(timeout=15)["rows"] == [["Canonical"]]
+
+
+@pytest.mark.parametrize("change", ["advance", "discard"])
+def test_an_open_import_member_invalidates_the_sql_release_without_a_store_commit(derived, change):
+    from test_collection_store_derived import at, run_jobs, samples
+
+    from evermatter.collection_store import derived_rows
+
+    day = "2026-11-01"
+    writer, _ = derived("live", {f"samples/{day}.json": samples(
+        (day, at(day, *((f"{hour:02d}:00", hour) for hour in range(9)))))})
+    path = writer.handle.path
+    run_jobs(writer, max_batches=1)
+    with store_connection.store_reader(path) as reader:
+        snapshot = store_connection.SnapshotHandle(path, reader, writer.handle, own_reader=True)
+        reader.execute("BEGIN")
+        snapshot.pinned_commit = store_connection.pin_commit(reader)
+
+        def releasable():
+            with store_connection.store_reader(path) as fresh:
+                fresh.execute("BEGIN")
+                assert store_connection.pin_commit(fresh) == snapshot.pinned_commit
+                return snapshot.release_contributors_current(fresh)
+
+        with snapshot.tracks_release(), preview_store(writer.root, snapshot):
+            answer = commands.op_record_memory(writer.root, action="query",
+                                               query={"version": 1, "sql": "SELECT count(*) FROM Samples"})
+        assert answer["rows"] == [[3]] and releasable()
+        if change == "advance":
+            run_jobs(writer, max_batches=1)
+        else:
+            # A replacement file for the same store can be empty before the first member finishes.
+            with closing(sqlite3.connect(derived_rows.path(path))) as replacement, replacement:
+                replacement.execute("DELETE FROM derived_progress")
+                replacement.execute("DELETE FROM derived_collections")
+        assert not releasable()
+
+
+def test_disabled_sql_refuses_while_the_store_thread_is_busy(service, sql_config):
+    sql_config.write_text(json.dumps({"collections": {"sql_queries": False}}))
     entered, release = Event(), Event()
 
     def occupy_store():
@@ -1219,8 +1513,8 @@ def test_disabled_sql_refuses_while_the_store_thread_is_busy(service, tmp_path, 
             occupied.result(timeout=10)
 
 
-def test_disabled_sql_refuses_when_the_coordinator_is_unavailable(service, tmp_path, monkeypatch):
-    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "no-config.json"))
+def test_disabled_sql_refuses_when_the_coordinator_is_unavailable(service, sql_config, monkeypatch):
+    sql_config.write_text(json.dumps({"collections": {"sql_queries": False}}))
     command = next(command for command in commands.COMMANDS if command.name == "record_memory")
     with monkeypatch.context() as outage:
         outage.setattr(LeaseCoordinatorClient, "status", _coordinator_unreachable)
@@ -1336,3 +1630,151 @@ def test_two_uniform_recipients_each_warm_their_own_copy(world):
     assert second_cold["sources"][0]["cached"] is False
     assert second_cold["rows"] == first_cold["rows"] == [["day one"], ["day three"], ["day two"]]
     assert sql(world, statement, second)["sources"][0]["cached"] is True
+
+
+def test_a_derived_rebuild_that_finishes_before_release_invalidates_an_unknown_count(derived):
+    """Defect: a derived lookup that refused while its rows rebuilt left no release witness, so a describe
+    that reported ``rows: unknown`` was still released after the rebuild finished without a store commit."""
+    from test_collection_store_derived import finish
+
+    from evermatter.collection_store import derived_rows
+    from evermatter.collection_store.writer import CollectionWriter
+
+    writer, job = derived("rebuild-release")
+    assert finish(writer, job)["state"] == "complete"
+    root, path = writer.root, writer.handle.path
+    writer.handle.close()
+    for suffix in ("", "-wal", "-shm"):
+        derived_rows.path(path).with_name(derived_rows.FILENAME + suffix).unlink(missing_ok=True)
+    with store_connection.open_writer(path, lease_check=lambda: True) as handle:
+        restarted = CollectionWriter(root, handle)
+        with preview_store(root, handle):
+            assert derived_rows.step(root, restarted) not in {"done", "idle"}
+        with store_connection.store_reader(path) as reader:
+            snapshot = store_connection.SnapshotHandle(path, reader, handle, own_reader=True)
+            reader.execute("BEGIN")
+            snapshot.pinned_commit = store_connection.pin_commit(reader)
+            with snapshot.tracks_release(), preview_store(root, snapshot):
+                described = commands.op_record_memory(root, action="query",
+                                                      query={"version": 1, "describe": {"relation": "Samples"}})
+            assert described["relation"]["rows"] == "unknown"
+            with preview_store(root, handle):
+                for _ in range(16):
+                    if derived_rows.step(root, restarted) in {"done", "idle"}:
+                        break
+                else:
+                    raise AssertionError("the rebuild did not settle")
+            with store_connection.store_reader(path) as fresh:
+                fresh.execute("BEGIN")
+                assert store_connection.pin_commit(fresh) == snapshot.pinned_commit
+                assert not snapshot.release_contributors_current(fresh)
+
+
+#: Columns that target() or assess() read and the release position need not compare, each with its reason.
+_POSITION_EQUIVALENTS = {
+    # The position compares plan_hash, and target() refuses a plan_json whose hash differs.
+    ("query_projection_mappings", "plan_json"),
+    # The position compares layout_hash, which the published layout is verified against.
+    ("typed_encoding_mappings", "layout_json"),
+    # target() discards a rollup's flagged-row count; only its identity, name, state and definition matter.
+    ("rollup_definitions", "flagged"),
+    # An import log entry never changes once written, and the position compares the log's last sequence.
+    ("import_members", "row_count_after"),
+    ("import_members", "job_id"),
+    ("import_members", "member_sha256"),
+    ("import_members", "rows_digest"),
+    ("import_members", "accepted"),
+    ("import_members", "rejected"),
+}
+
+
+def test_the_release_position_compares_every_column_that_target_and_assess_read(derived):
+    """Defect: target() or assess() starts reading a column that the release position does not compare, so a
+    reply that column shaped is released after it changes without a row commit."""
+    from test_collection_store_derived import finish
+    from test_collection_store_importer import run as run_jobs
+
+    from evermatter.collection_store import derived_rows
+
+    def reads(conn, call):
+        seen = set()
+
+        def record(action, table, column, database, trigger):
+            if action == sqlite3.SQLITE_READ and column:
+                seen.add((table, column))
+            return sqlite3.SQLITE_OK
+
+        conn.set_authorizer(record)
+        try:
+            call()
+        finally:
+            conn.set_authorizer(None)
+        return seen
+
+    def unmatched(conn, cid):
+        goal = derived_rows.target(conn, cid)
+        contract = None if goal is None else goal.contract
+        read = reads(conn, lambda: derived_rows.target(conn, cid))
+        read |= reads(conn, lambda: actions.append(derived_rows.assess(conn, conn, "derived", cid, contract).action))
+        # The branches a settled fixture does not reach: a finished member and a revert to the row floor.
+        read |= reads(conn, lambda: derived_rows._logs(conn, cid, 1, {"job": "", "sha256": "", "tally": {
+            "rows_digest": "", "accepted": 0, "rejected": 0}}))
+        read |= reads(conn, lambda: derived_rows._rollups_ready(conn, cid))
+        return read - reads(conn, lambda: derived_rows.release_positions(conn, conn, "derived", [cid]))
+
+    writer, job = derived("position-inputs")
+    actions = []
+    for advance in (lambda: run_jobs(writer, max_batches=1), lambda: finish(writer, job)):
+        advance()
+        path = writer.handle.path
+        with closing(store_connection.open_query_reader(path)) as conn:
+            assert derived_rows.attach(conn, path)
+            [cid] = [row[0] for row in conn.execute("SELECT collection_id FROM collections WHERE derived=1")]
+            missing = unmatched(conn, cid)
+        assert missing <= _POSITION_EQUIVALENTS, missing - _POSITION_EQUIVALENTS
+    assert actions == ["live", "ready"]
+
+
+def test_a_foreign_derived_file_reads_as_absent_at_release_as_at_attach(derived):
+    """Defect: a derived file that another store wrote reads as absent when the query attaches it, but the release
+    check read it as a changed position, so every SQL answer was withheld until the writer replaced the file."""
+    from test_collection_store_derived import finish
+
+    from evermatter.collection_store import derived_rows
+
+    writer, job = derived("foreign-file")
+    assert finish(writer, job)["state"] == "complete"
+    path = writer.handle.path
+    writer.handle.close()
+    found = derived_rows.path(path)
+    for suffix in ("", "-wal", "-shm"):
+        found.with_name(derived_rows.FILENAME + suffix).unlink(missing_ok=True)
+    with closing(sqlite3.connect(found)) as foreign:
+        foreign.executescript("CREATE TABLE derived_collections(collection_id TEXT); "
+                              "CREATE TABLE derived_meta(key TEXT, value TEXT); "
+                              "INSERT INTO derived_meta VALUES ('store_id', 'another-store');")
+    with closing(store_connection.open_query_reader(path)) as conn:
+        assert not derived_rows.attach(conn, path)
+        [cid] = [row[0] for row in conn.execute("SELECT collection_id FROM collections WHERE derived=1")]
+        positions = derived_rows.release_positions(conn, None, "main", [cid])
+        conn.execute("BEGIN")
+        assert derived_rows.positions_current(conn, path, positions)
+
+
+def test_the_settings_tool_refuses_an_unreadable_config_with_its_own_code_and_no_path(world, sql_config):
+    """Defect: the settings tool cut the config refusal at its first colon, so an agent got an argument error that
+    named the owner's absolute config path, or on Windows only its drive letter."""
+    from evermatter import memory_settings
+
+    from evermatter import prominence_preferences
+
+    sql_config.write_text('{"collections": {"sql_queries": false},}')
+    before = prominence_preferences.inspect(world.root)
+    with pytest.raises(OpError) as error, request_scope(owner_principal()):
+        # A setting kept in the vault comes first, so a late refusal would follow its write.
+        memory_settings.op_memory_settings(world.root, change={"involvement": "light", "link_suggestions": "off"},
+                                           context="coding")
+    found = error.value.as_public_dict()
+    assert found["code"] == "SETTINGS_CONFIG_UNREADABLE" and str(sql_config) not in json.dumps(found)
+    assert "repairs" in found["message"]
+    assert prominence_preferences.inspect(world.root) == before, "the refusal said nothing changed, but it did"

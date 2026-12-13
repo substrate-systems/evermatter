@@ -10,8 +10,9 @@ from pathlib import Path
 
 # Release boundary: this file runs only under interpreters older than the stop protocol, which have no evermatter package; the D5 removal review flips it.
 def placement() -> tuple[str, str, str]:
-    from exomem import env_compat, state_paths
     from exomem.vault import resolve_vault
+
+    from exomem import env_compat, state_paths
 
     env_compat.refuse_process_conflicts()
     vault = resolve_vault().resolve()
@@ -36,8 +37,9 @@ def main(argv: list[str]) -> int:
     from exomem import env_compat
 
     if not argv:
-        from exomem import cloud_cell
         from exomem.dotenv_guard import working_directory_dotenv
+
+        from exomem import cloud_cell
 
         inherited = placement()
         if not cloud_cell.cloud_mode_enabled():

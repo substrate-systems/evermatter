@@ -53,6 +53,7 @@ from evermatter.vault_store import (
     read,
     relationship_files,
     relationships,
+    rollback,
     verify,
     write,
 )
@@ -149,6 +150,64 @@ def test_an_outside_body_edit_with_an_intact_relations_block_is_imported(
     assert relationship_files.strip_block(path.read_bytes()) == edited_page
     assert rows(stored, "SELECT id FROM store_relationships WHERE retired_revision IS NULL") == [("link-id",)]
     assert not rows(stored, "SELECT path FROM store_held")
+
+
+def test_an_import_between_a_projection_and_its_record_leaves_the_projection_unheld(
+    stored, writer, projecting, importing, related_pages, monkeypatch,
+):
+    """An importer that holds a projection with a relations block as a person's edit when the file
+    watcher's import reads it after the projector published it and before the projector recorded it,
+    so that no later revision of the page reaches its file again."""
+    source, _target = related_pages
+    grown = source + b"\n- [finding] The tide turned early. ^early\n"
+    commit(writer, **put(ALPHA, grown))
+    record = projector.Projector._record_projected
+    watched = []
+
+    def import_before_the_record(self, page, *rest):
+        if page.path == ALPHA and not watched:
+            watched.append(importing.import_paths([ALPHA]))
+        return record(self, page, *rest)
+
+    monkeypatch.setattr(projector.Projector, "_record_projected", import_before_the_record)
+    assert projecting.run_pass().projected == 1
+    assert (watched[0].held, rows(stored, "SELECT path FROM store_held")) == ([], [])
+    watch = grown + b"\n- [decision] Keep the evening watch. ^watch\n"
+    commit(writer, **put(ALPHA, watch))
+
+    assert projecting.run_pass().projected == 1
+
+    projected = (stored / ALPHA).read_bytes()
+    assert projected != watch and relationship_files.strip_block(projected) == watch
+    assert not rows(stored, "SELECT path FROM store_held")
+
+
+@pytest.mark.parametrize("block", ["an earlier block", "another page's block"])
+def test_a_page_file_with_a_block_that_is_not_its_current_one_takes_the_current_block(
+    stored, writer, projecting, importing, related_pages, monkeypatch, block,
+):
+    """An importer that counts any verifying relations block on the stored page as Evermatter's, also with nothing
+    queued for the path: a restored earlier file, or a block pasted from another page, then stays on disk for good,
+    and the store-mode rollback names it as a person's edit."""
+    source, _target = related_pages
+    earlier = (stored / ALPHA).read_bytes()
+    commit(writer, relationship_change=relationships.Change(
+        actor="owner", added=(relationships.Relationship("lamp-link", "lamp-id", "supports", "tide-id"),),
+    ))
+    assert not projecting.run_pass().deferred
+    current, beta = (stored / ALPHA).read_bytes(), (stored / BETA).read_bytes()
+    betas_block = beta[len(relationship_files.strip_block(beta)):]
+    assert current != earlier and relationship_files.strip_block(source + betas_block) == source
+    (stored / ALPHA).write_bytes(earlier if block == "an earlier block" else source + betas_block)
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+
+    importing.import_paths([ALPHA])
+    projecting.run_pass()
+    with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
+        found = rollback.inspect(stored, reader)
+
+    assert (stored / ALPHA).read_bytes() == current
+    assert (found.edited, rows(stored, "SELECT path FROM store_held")) == ([], [])
 
 
 def test_an_outside_edit_in_a_variant_folder_gets_one_name_advice_item(

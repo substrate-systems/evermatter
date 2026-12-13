@@ -2546,6 +2546,14 @@ class VaultMutationCoordinator:
                 return None
             return state.long_holder_seconds - (time.monotonic() - state.acquired_at)
 
+    def held_seconds(self) -> float | None:
+        """Seconds since this thread took this boundary at its outermost hold; None when it holds none."""
+        state = _state_for(self.lock_path)
+        with state.metadata_guard:
+            if state.owner_thread != threading.get_ident() or state.acquired_at is None:
+                return None
+            return time.monotonic() - state.acquired_at
+
     def held_by_another_thread(self) -> bool:
         """Whether another thread of this process holds this boundary now, observed without waiting.
 

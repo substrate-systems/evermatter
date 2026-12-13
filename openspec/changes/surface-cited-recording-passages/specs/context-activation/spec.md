@@ -1,8 +1,29 @@
 ## ADDED Requirements
 
+### Requirement: A lead's own recording can qualify in recall
+
+Recall SHALL first score the pages that compiled leads outside the turn slice list by path in a source field, whatever their rank. A listed audio or video page that the caller's admission legs pass SHALL qualify when its best row beats chance for the rows of the lead's own recordings. The first such lead SHALL carry its best qualifying recording's passage, and the outcome SHALL be `attached`. The next requirement's test SHALL apply only when no lead's recording qualifies.
+
+#### Scenario: Many pages outrank the recording's line
+
+- **GIVEN** a compiled lead lists a timed recording whose transcript is in another language than the turn
+- **WHEN** more admitted pages than the lead limit score above the recording's best row
+- **AND** that row beats chance for the rows of the lead's own recordings
+- **THEN** the lead carries `recording_passage`, and the outcome is `attached`
+
+#### Scenario: The lead's recording matches only by chance
+
+- **WHEN** a compiled lead lists a timed recording, and no row of it beats chance for the turn
+- **THEN** the lead carries no passage from it
+
+#### Scenario: The turn slice serves the lead
+
+- **WHEN** the turn slice serves a compiled page that lists a recording
+- **THEN** that page carries no passage
+
 ### Requirement: A recording can qualify by the dense reading in recall
 
-When the dense reading scores the turn, recall SHALL test the rows of pages outside the context catalogue against that reading's own chance threshold. An audio or video page that passes the caller's admission legs, except catalogue eligibility, SHALL qualify when its best row clears that threshold. That row SHALL also rank within the lead limit among the admitted catalogue pages and admitted recordings.
+When no lead's own recording qualifies, recall SHALL test the rows of pages outside the context catalogue against the dense reading's own chance threshold. An audio or video page that passes the caller's admission legs, except catalogue eligibility, SHALL qualify when its best row clears that threshold. That row SHALL also rank within the lead limit among the admitted catalogue pages and admitted recordings.
 
 #### Scenario: A recording within the lead limit
 

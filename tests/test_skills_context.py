@@ -139,12 +139,38 @@ def test_a_skills_failure_leaves_the_map_and_turn_context_available(skills_vault
     def unavailable(*args, **kwargs):
         raise OSError("fixture skills projection unavailable")
 
-    monkeypatch.setattr(skills_context, "compile_block", unavailable)
+    monkeypatch.setattr(skills_context, "compile_listing", unavailable)
 
     packet = _activate(skills_vault)
 
     assert packet["abstained"] is False and "map" in packet and "turn_slice" in packet
     assert packet["skills"] == {"state": "unavailable", "generation": None, "items": [], "omitted": None}
+
+
+def test_the_listing_survives_a_request_whose_turn_stages_run_out_of_time(skills_vault, monkeypatch):
+    """A slow turn (a registry rebuild, a loaded host) must not cost the listing.
+
+    Without a listing a client that loads no skills of its own is offered none, so the listing compiles before
+    the turn stages. Here the request's time runs out once the turn slice starts.
+    """
+    from evermatter import working_set
+
+    spent = {"out": False}
+    turn_slice = context_views._turn_slice
+
+    def slow_slice(*args, **kwargs):
+        spent["out"] = True
+        return turn_slice(*args, **kwargs)
+
+    exhausted = working_set.budget_exhausted
+    monkeypatch.setattr(context_views, "_turn_slice", slow_slice)
+    monkeypatch.setattr(working_set, "budget_exhausted", lambda stage, **kwargs: spent["out"] or exhausted(stage, **kwargs))
+
+    packet = _activate(skills_vault)
+
+    assert spent["out"]
+    assert packet["skills"]["state"] == "ready"
+    assert {"alpha", "mid", "zeta"} <= set(_names(packet["skills"]))
 
 
 def test_the_skills_block_takes_nothing_from_the_turn_allowance(skills_vault, monkeypatch):

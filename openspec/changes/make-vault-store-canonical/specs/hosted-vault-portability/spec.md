@@ -62,13 +62,13 @@ Source snapshot export SHALL require explicit operator authority, stopped routin
 
 #### Scenario: The live store is behind the replica
 
-- **WHEN** the replica's head, read before the snapshot, is not the live store's head or one of its ancestors in the same lineage, because another host wrote it or the state root is older
+- **WHEN** the replica's head, read before the snapshot, is not the live store's head or one of its ancestors in the same lineage, because another state root wrote it, on this machine or on the machine the vault moved from, or this state root is older
 - **THEN** export refuses with `COLLECTION_STORE_BEHIND_COPY`, which names an export on the host that holds the writer lease, and a start of the service on this host when its state came from an older backup
 - **AND** it publishes no archive
 
-#### Scenario: Another host publishes the replica during the export
+#### Scenario: A newer copy arrives during the export
 
-- **WHEN** the replica's head, read again after the snapshot, is not the snapshot's head or one of its ancestors
+- **WHEN** the replica's head, read again after the snapshot, is not the snapshot's head or one of its ancestors, because another state root published it or a sync delivered it
 - **THEN** export refuses with `SOURCE_CHANGED_DURING_EXPORT`
 - **AND** a store-mode export whose own hand-back published the snapshot's head does not refuse
 

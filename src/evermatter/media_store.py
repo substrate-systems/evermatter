@@ -3892,10 +3892,12 @@ def _retired(vault: Path, snapshot: OriginalSnapshot) -> bool:
 
 
 @contextmanager
-def local_originals(vault: Path, paths: tuple[str | Path, ...], *, read: bool = False):
+def local_originals(vault: Path, paths: tuple[str | Path, ...], *, read: bool = False, walk: bool = True):
     """Materialize selected original bindings and pin them through a local operation.
 
-    `read` marks an owner's download; moves, exports and recovery record no read.
+    `read` marks an owner's download; moves, exports and recovery record no read. A selected folder
+    selects the originals below it. A caller that names one original passes `walk=False`, so a path
+    that has become a folder fetches nothing below it.
 
     A rename or trash operation changes the held pathname, so this context keeps
     access pins rather than a read handle that must retain its original name.
@@ -3916,7 +3918,7 @@ def local_originals(vault: Path, paths: tuple[str | Path, ...], *, read: bool = 
         prefixes.append(relative)
         if originals.is_note_path(relative):
             prefixes.append(relative[:-3])
-    folders = {prefix for prefix in prefixes if (root / prefix).is_dir()}
+    folders = {prefix for prefix in prefixes if walk and (root / prefix).is_dir()}
     def selected(relative: str) -> bool:
         return any(not prefix or relative == prefix or relative.startswith(prefix + "/") for prefix in prefixes)
 

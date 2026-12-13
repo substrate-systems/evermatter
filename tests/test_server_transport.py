@@ -164,10 +164,7 @@ def test_remote_http_runs_stateless(
         "stateless_http": True,
         "uvicorn_config": {"reset_contextvars": True, "timeout_graceful_shutdown": 2, "log_config": None},
     }
-    assert len(middleware) == 3
-    assert middleware[0].cls is server.EdgeIngressMiddleware
-    assert middleware[1].cls is server.AccessLogMiddleware
-    assert middleware[2].cls is server.PrimeMcpSSEMiddleware
+    assert [m.cls for m in middleware] == [server.AccessLogMiddleware, server.PrimeMcpSSEMiddleware]
 
 
 def test_a_foreground_serve_hides_the_gpu_from_its_own_process_and_keeps_the_list_for_the_media_child(

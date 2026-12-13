@@ -15,6 +15,7 @@ import pytest
 from test_collection_store_runtime import runtime as runtime
 from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_collection_store_writer import store as store
+from test_writer_lease import answer_coordinator_requests
 
 from evermatter import records
 from evermatter import structured_collections as collections
@@ -39,7 +40,7 @@ def producer(tmp_path, monkeypatch):
                                          headers=dict(request.header_items()))
             assert response.status_code == 200, response.text
             return BytesIO(response.content)
-        monkeypatch.setattr("urllib.request.urlopen", urlopen)
+        answer_coordinator_requests(monkeypatch, urlopen)
         with admission._isolated_session(tmp_path) as session:
             manager = LeaseManager(LeaseConfig(
                 url="http://localhost", vault_id="isolated", replica_id="producer", token="lease",
@@ -218,6 +219,20 @@ def test_exact_retry_and_second_create_keep_current_head_and_fence(producer):
     with connection.open_reader(session.path) as reader:
         assert reader.execute("SELECT count(*) FROM txns").fetchone() == (3,)
         assert authority.pending_create(reader) is None
+
+
+def test_second_create_without_a_renewer_answers_confirmed(producer):
+    # A process with no renewer thread, such as an owner session, must still confirm its own create's head (D11).
+    session, manager, operator = producer
+    create(producer)
+    assert manager._renewer is None
+    second = admission.create_new(
+        session, manager, manifest_path().replace("Work", "Next"),
+        manifest_text().replace(CID, "33333333-3333-4333-8333-333333333333"),
+        why="second collection", request_id="next", scaffold=False, fence_client=operator,
+    )
+    assert second["status"] == "marker_admitted", second
+    assert manager.client.status().collection_store_head.commit_seq == second["head"]["commit_seq"]
 
 
 def test_clean_retry_does_not_admit_a_foreign_acquisition(producer):
@@ -441,7 +456,7 @@ def _restart_child(session, config, operator_config, database, phase, sender):
                                          headers=dict(request.header_items()))
             assert response.status_code == 200, response.text
             return BytesIO(response.content)
-        patch.setattr("urllib.request.urlopen", urlopen)
+        answer_coordinator_requests(patch, urlopen)
 
         def interrupt(function):
             def call(*args, **kwargs):
@@ -550,12 +565,15 @@ def test_lost_namespace_custody_preserves_routing_and_pending_create(producer, m
         return result
 
     monkeypatch.setattr(replica, "publish_replica", replace_namespace)
-    with pytest.raises(connection.CollectionStoreError, match="CUSTODY_REQUIRED"):
+    # A routine create's failed cutover keeps its intent pending (design D5). Lost custody also stops head reports,
+    # so the reply cannot confirm the commit and never answers it as settled (D11).
+    with pytest.raises(OpError) as uncertain:
         admission.create_new(
             session, manager, manifest_path().replace("Work", "Next"),
             manifest_text().replace(CID, "33333333-3333-4333-8333-333333333333"),
             why="second collection", request_id="next", scaffold=False, fence_client=operator,
         )
+    assert uncertain.value.code == "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN"
     assert marker.read_bytes() == before
     assert not (session.root / manifest_path().replace("Work", "Next")).exists()
     with connection.open_reader(session.path) as reader:

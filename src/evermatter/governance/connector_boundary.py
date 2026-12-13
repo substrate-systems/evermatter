@@ -538,7 +538,8 @@ def _membership_sets(root: Path, path: str, compiled: policy.Policy,
         if content is None and _unwritten_capture_slot(root, path, who):
             # The capture invariant gives every page there the membership of its path, so a name no page holds yet has it too.
             return (membership.evaluate_path_selectors(root, path, compiled),)
-        raw = content if content is not None else reserved_paths.read_generic_bytes(root, path).data
+        raw = (content if content is not None
+               else reserved_paths.read_generic_bytes(root, path, retries=reserved_paths.FLOOR_READ_RETRIES).data)
         page = find_corpus.parse_page(root / path, 0, root, content=raw)
         if page is None:
             raise BoundaryUnavailable()

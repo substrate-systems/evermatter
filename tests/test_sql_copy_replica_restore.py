@@ -16,7 +16,7 @@ from test_collection_store_s1_gate import (
 )
 from test_query_engine_governed_sql import (  # noqa: F401  (autouse fixtures that turn the mode on)
     owner,
-    sql_on,
+    sql_config,
 )
 
 from evermatter.collection_store import schema

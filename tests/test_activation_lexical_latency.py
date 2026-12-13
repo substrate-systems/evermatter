@@ -8,6 +8,7 @@ keeps the budget and still puts the named page first.
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -31,11 +32,18 @@ def test_percentile_is_nearest_rank() -> None:
     assert harness.percentile([], 0.95) == 0.0
 
 
-def test_the_harness_reports_both_shapes(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_harness_reports_both_shapes_after_reclaiming_a_stale_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    stale = tmp_path / (harness.SCRATCH_PREFIX + "abandoned")
+    stale.mkdir()
+    os.utime(stale, (1, 1))
     for key in ("EVERMATTER_STATE_ROOT", "EVERMATTER_WRITER_LEASE_STATE_DIR", "EVERMATTER_DISABLE_EMBEDDINGS"):
         monkeypatch.setenv(key, "")
     report = harness.run(pages=160, turns=3, repeat=1, turn_words=150, seed=4)
 
+    assert not stale.exists()
     assert report["pages"] == 160
     assert set(report) >= {"unbounded", "bounded"}
     bounded = report["bounded"]
@@ -44,6 +52,38 @@ def test_the_harness_reports_both_shapes(monkeypatch: pytest.MonkeyPatch) -> Non
     assert 0 < bounded["mean_units_kept"] <= working_set_runtime.ACTIVATION_LEXICAL_MAX_TERMS
     assert bounded["mean_units_dropped"] > 0
     assert report["unbounded"]["mean_units_kept"] is None
+
+
+def test_timing_the_store_leaves_the_callers_vault_and_release_settings_intact(monkeypatch: pytest.MonkeyPatch) -> None:
+    from evermatter.collection_store import capability
+
+    released = capability.RELEASED
+    monkeypatch.setenv(harness.OPERATOR_ENV, "test-operator")
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_URL", raising=False)
+    original_vault = os.environ.get("EVERMATTER_VAULT_PATH")
+
+    report = harness.run(pages=24, turns=1, repeat=1, turn_words=12, seed=4, arm="store")
+
+    assert report["bounded"]["lexical.query.match.recorded"] == 1
+    assert report["bounded"]["cold_p95_ms"] is None
+    assert os.environ.get("EVERMATTER_VAULT_PATH") == original_vault
+    assert "EVERMATTER_WRITER_LEASE_URL" not in os.environ
+    assert os.environ[harness.OPERATOR_ENV] == "test-operator"
+    assert capability.RELEASED == released
+
+
+def test_file_uploads_ignore_the_callers_writer_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A refused topology fails before any network call if the upload guard inherits it.
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "invalid")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:9")
+
+    report = harness.run(pages=24, turns=1, repeat=1, turn_words=12, seed=4, contentions=("upload2",))
+
+    loads = list(report["conditions"]["upload2"]["raw"][0]["load"].values())
+    assert all(not load["uploads_failed"] for load in loads), loads
+    assert [load["uploads_completed"] for load in loads] == [2, 2]
+    assert len(report["builds"]) == 2
+    assert os.environ["EVERMATTER_WRITER_LEASE_TOPOLOGY"] == "invalid"
 
 
 def test_shared_rare_words_sit_on_other_anchors_never_together(tmp_path: Path) -> None:

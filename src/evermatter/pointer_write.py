@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import page_fields, page_lineage, private_state, vault
+from . import obsidian_links, page_fields, page_lineage, private_state, vault
 from .kbdir import managed_form, managed_relative
 
 #: The owner-only store under the vault's state directory that holds the records.
@@ -239,7 +239,7 @@ def page_matcher(
     arriving: dict[str, str] = {}
     for old_rel, new_rel in moves.items():
         named, held = (old_rel, new_rel) if settled else (new_rel, old_rel)
-        no_ext = named.removesuffix(".md")
+        no_ext = obsidian_links.without_suffix(named)
         for form in (no_ext, managed_relative(managed_form(no_ext))):
             arriving[form] = held
 
@@ -257,10 +257,11 @@ def page_matcher(
         return held_resolver[0]
 
     def page_of(target: str) -> str | None:
-        key = target.removesuffix(".md")
+        key = obsidian_links.without_suffix(target)
         if key in arriving:
             return identity_at(root, arriving[key])
-        canonical, warning = vault.normalize_wikilink(key, root, resolver_factory=resolver)
+        # Resolve the original spelling once. Stripping .md twice turns a companion into its original.
+        _, warning, candidate = vault._normalize_wikilink(target, root, resolver_factory=resolver)
         if warning is not None:
             if "/" not in key:
                 # A bare name that no live page holds, of a page that one of the moves renames.
@@ -268,8 +269,7 @@ def page_matcher(
                     if form.rsplit("/", 1)[-1] == key:
                         return identity_at(root, held)
             return None
-        resolved = canonical.split("#", 1)[0]
-        return identity_at(root, resolved if resolved.endswith(".md") else resolved + ".md")
+        return identity_at(root, candidate.path) if candidate is not None else None
 
     def same_page(old_target: str, new_target: str) -> bool:
         old = page_of(old_target)

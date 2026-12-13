@@ -116,13 +116,8 @@ def _parsed_marker(root, _kb_dirname, raw, check=None):
             if (not isinstance(source, str) or collections._reference_key(Path(root), source) != source
                     or entry.get("layout") not in ("markdown-items", "markdown-log")):
                 _invalid()
-    if marker["version"] == 2:
-        for index, entry in enumerate(marker["collections"]):
-            if check is not None:
-                check()
-            for other in marker["collections"][:index]:
-                if _overlap(entry, other):
-                    raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "collection ownership namespaces overlap")
+    if marker["version"] == 2 and _namespaces_overlap(marker["collections"], check):
+        raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "collection ownership namespaces overlap")
     return marker
 
 
@@ -193,6 +188,30 @@ def _owns(entry, path):
 
 def _entry_regions(entry):
     return _region_keys(entry["manifest_path"], entry["source_path"], entry["layout"])
+
+
+def _namespaces_overlap(entries, check):
+    """Index the folded roots once, then check only possible owners of each path."""
+    roots = {}
+    for entry in entries:
+        if check is not None:
+            check()
+        regions = _entry_regions(entry)
+        for key in regions[0]:
+            if key in roots:
+                return True
+            roots[key] = regions
+
+    for key, regions in roots.items():
+        if check is not None:
+            check()
+        # A folder or log owns descendants only at these boundaries. _owns_key checks the log item key.
+        for offset, separator in enumerate(key):
+            if separator in "/#":
+                owner = roots.get(key[:offset])
+                if owner is not None and owner is not regions and _owns_key(owner, key):
+                    return True
+    return False
 
 
 # One entry's namespace, folded once: recall asks about thousands of paths per call.
@@ -339,13 +358,20 @@ def require_selected(conn, marker, entry, *, root):
     if sid is None or sid[0] != marker["store_id"] or row is None or row[0] != entry["manifest_path"]:
         raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "store differs from authority marker")
     manifest = collections.parse_manifest_bytes(root, row[0], row[1].encode())
-    if (row[2:] != (manifest.storage.source, store_layout(manifest.storage.strategy)) or
-            marker["version"] == 2 and row[2:] != (entry["source_path"], entry["layout"])):
+    if row[2:] != (manifest.storage.source, store_layout(manifest.storage.strategy)):
         raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "marker ownership differs from canonical storage")
-    if entry.get("semantic_profile") is not None:
-        if manifest.semantic_profile != entry["semantic_profile"]:
-            # A false refusal costs a marker repair; accepting hides rows from profile sweeps.
-            raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "marker profile differs from canonical manifest")
+    require_declaration(marker, entry, marker_entry(
+        manifest.collection_id, row[0], sid[0], manifest.semantic_profile, *row[2:]))
+
+
+def require_declaration(marker, entry, actual):
+    """Match one route to a verified declaration from this snapshot, including legacy markers."""
+    if actual is None or not routes(entry, actual["collection_id"], actual["manifest_path"], actual["store_id"]):
+        raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "store differs from authority marker")
+    if marker["version"] == 2 and (entry["source_path"], entry["layout"]) != (actual["source_path"], actual["layout"]):
+        raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "marker ownership differs from canonical storage")
+    if entry.get("semantic_profile") is not None and actual["semantic_profile"] != entry["semantic_profile"]:
+        raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "marker profile differs from canonical manifest")
 
 
 def require_marker(conn, marker, *, root):
@@ -588,6 +614,17 @@ def first_import_fence_matches(intent, target, fence):
             fence.enrolled and fence.store_id == predecessor["store_id"]
             and fence.generation == predecessor["generation"]))
     return matching and (not fence.enrolled or fence.capability == target["collection_store_fence"]["capability"])
+
+
+def routine_create(intent):
+    """Whether ``intent`` is a create that adds one collection to a store that a marker already names.
+
+    Such a create neither starts a store instance or lineage nor supersedes one, so a tenure that
+    admitted its store under an enrolled fence keeps that admission while it publishes; the caller
+    checks the tenure and the fence. The intent names no instance, so an adopting tenure inherits it.
+    """
+    return (intent is not None and intent["kind"] == CREATE and intent["expected_marker"] is not None
+            and intent.get("supersedes") is None)
 
 
 def marker_status(writer, intent):

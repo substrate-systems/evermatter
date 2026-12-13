@@ -2,8 +2,9 @@
 
 The manifest keeps the author's reference (`capture.method`). This resolves it, for the caller asking, to a
 page that caller may read. A reference that names nothing and a page the caller may not read both resolve to
-nothing, and nothing here tells the two apart, so no answer shows that a withheld page exists. A resolution is
-advisory: routing never depends on it, so a failure is an omitted pointer, never an error.
+nothing, and nothing here tells the two apart, so no answer shows that a withheld page exists. A skill page whose
+status switches it off resolves to nothing too, and `resolution` tells a caller who may read the page why. A resolution
+is advisory: routing never depends on it, so a failure is an omitted pointer, never an error.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import get_page, memory_refs, page_names, reserved_paths, vault
+from . import find_corpus, get_page, memory_refs, page_names, reserved_paths, vault, vault_skills
 from .governance import egress
 
 # The compact write terminal validates what this module produces, so it owns the bounds: a method that
@@ -36,6 +37,18 @@ class CaptureMethod:
     path: str
     ref: str
     title: str
+
+
+@dataclass(frozen=True, slots=True)
+class Resolution:
+    """What a reference resolves to for one caller.
+
+    `switched_off` is true only for a skill page that the caller may read, so it never tells a withheld page from a
+    missing one: both leave `method` and `switched_off` empty.
+    """
+
+    method: CaptureMethod | None
+    switched_off: bool = False
 
 
 def locate(
@@ -78,32 +91,55 @@ def locate(
 def resolve(
     vault_root: Path, reference: str, *, readable: Callable[[str], bool] | None = None
 ) -> CaptureMethod | None:
-    """The page `reference` names when `readable` admits it, else None.
+    """The page `reference` names when `readable` admits it and it is not a switched-off skill, else None.
 
     `readable` decides one vault path for the caller asking; left out, it is the release decision that
     every page read makes. A page whose reference does not fit the write terminal's bound resolves to
     nothing, so the advisory it would ride on is never dropped for it.
     """
+    return resolution(vault_root, reference, readable=readable).method
+
+
+def resolution(
+    vault_root: Path, reference: str, *, readable: Callable[[str], bool] | None = None
+) -> Resolution:
+    """`resolve`, with the reason a skill the caller may read resolved to nothing.
+
+    The one place that decides a capture method: every caller of `resolve` gets the switched-off check here.
+    """
     root = Path(vault_root)
     path = locate(root, reference)
     if path is None or not (readable(path) if readable is not None else egress.quick_page_visible(root, path)):
-        return None
+        return Resolution(None)
     try:
+        # Only a skill file is read for its status: any other page stays a method whatever its status says.
+        if vault_skills.is_skill_file(path) and _switched_off(root, path):
+            return Resolution(None, switched_off=True)
         identity = page_names.read_identity(root, path)
         if identity is None:
-            return None
+            return Resolution(None)
         owner = memory_refs.read_reference_owner(root, root / path)
         title = " ".join(egress.without_wikilinks(identity.title).split())
         if not title:
-            return None
+            return Resolution(None)
         ref = memory_refs.memory_ref(owner) if owner else path
         if len(ref) > REF_MAX_CHARS:
-            return None
-        return CaptureMethod(
-            path=path,
-            ref=ref,
-            title=title if len(title) <= TITLE_MAX_CHARS else f"{title[: TITLE_MAX_CHARS - 1].rstrip()}\u2026",
+            return Resolution(None)
+        return Resolution(
+            CaptureMethod(
+                path=path,
+                ref=ref,
+                title=title if len(title) <= TITLE_MAX_CHARS else f"{title[: TITLE_MAX_CHARS - 1].rstrip()}\u2026",
+            )
         )
     except Exception:  # noqa: BLE001 -- a pointer that cannot be resolved is omitted, never an error
         log.debug("capture method resolution failed (non-fatal)", exc_info=True)
-        return None
+        return Resolution(None)
+
+
+def _switched_off(root: Path, path: str) -> bool:
+    """Whether the skill page at `path` carries a status that switches it off, as the catalogue reads it."""
+    from . import skill_block  # deferred: skill_block resolves its links through this module
+
+    page = find_corpus.CACHE.get(root / path, root)
+    return page is not None and skill_block.identify(root, path, page.frontmatter)[1]

@@ -40,6 +40,10 @@ logger = logging.getLogger(__name__)
 PUBLISH_INTERVAL_SECONDS = 60.0
 #: A burst of commits shares one publication once writes pause this long.
 PUBLISH_SETTLE_SECONDS = 1.0
+#: The coalesced copy's runaway limit. It ends a stuck copy, not a slow one, so it sits far above a
+#: production-sized store's copy time under load; it also bounds how long one copy's snapshot holds WAL
+#: frames. It never grows after a failure: a stopped copy retries after the publisher's pause.
+PUBLISH_CEILING_SECONDS = 30 * 60.0
 #: The cutoff share for starting optional view work; an in-flight filesystem call or
 #: required finalization may finish later. Pending views leave time for replica publication.
 DRAIN_SHARE = 0.5
@@ -155,12 +159,22 @@ class _Publisher:
         self.failure = None
         # The hold reason last warned about and when, until publication succeeds again.
         self.held = None
+        # A pending create waits for the next copy, so it starts without the coalescing delay.
+        self.urgent = False
         threading.Thread(target=self.run, name="exomem-collection-replica", daemon=True).start()
 
     def note_commit(self):
         with self.condition:
             now = time.monotonic()
             self.dirty = (now if self.dirty is None else self.dirty[0], now)
+            self.condition.notify()
+
+    def due_now(self):
+        """Publish at the next tick, before the coalescing interval: a pending create's cutover waits for it."""
+        with self.condition:
+            now = time.monotonic()
+            self.dirty = (now if self.dirty is None else self.dirty[0], now)
+            self.urgent = True
             self.condition.notify()
 
     def report_held(self, reason):
@@ -179,6 +193,8 @@ class _Publisher:
             due = min(latest + PUBLISH_SETTLE_SECONDS, first + PUBLISH_INTERVAL_SECONDS)
             if self.published is not None:
                 due = max(due, self.published + PUBLISH_INTERVAL_SECONDS)
+            if self.urgent:
+                due = now
         if self.foreign:
             due = now
         if due is not None and self.retry is not None:
@@ -231,7 +247,7 @@ class _Publisher:
         # neither has anything to publish.
         if token is None or not runtime.reporting_ready(token):
             with self.condition:
-                self.dirty, self.foreign, self.retry = None, False, None
+                self.dirty, self.foreign, self.retry, self.urgent = None, False, None, False
             return
         self.watch()
         now = time.monotonic()
@@ -248,7 +264,7 @@ class _Publisher:
         if not foreign and runtime.replica_current():
             with self.condition:
                 if self.dirty == dirty:
-                    self.dirty = None
+                    self.dirty, self.urgent = None, False
             return
         from .. import metrics, reserved_paths
 
@@ -260,7 +276,8 @@ class _Publisher:
             return
 
         try:
-            head = manager._publish_collection_store(token, deadline=now + 30, stage_new=not wait)
+            head = manager._publish_collection_store(token, deadline=now + PUBLISH_CEILING_SECONDS,
+                                                     stage_new=not wait)
         except connection.CollectionStoreError:
             metrics.inc_counter("evermatter_store_publication_refused_total")
             raise
@@ -268,13 +285,20 @@ class _Publisher:
             metrics.inc_counter("evermatter_store_publication_refused_total")
         with self.condition:
             if head is None:
-                self.retry = time.monotonic() + (min(wait, WATCH_SECONDS) if wait else _BUSY_RETRY_SECONDS)
+                # A release, stop or export flush holds the store and publishes the head itself, so polling it at
+                # the busy pace only takes processor time from that flush. Only a publication step sets the
+                # handoff together with `_store_publishing`. Read without the manager's lock: it picks the pause.
+                flushing = manager._store_handoff and not manager._store_publishing
+                self.retry = time.monotonic() + (min(wait, WATCH_SECONDS) if wait else
+                                                 WATCH_SECONDS if flushing else _BUSY_RETRY_SECONDS)
                 return
             if wait:
                 # The watch was rechecked without staging the pending local commits.
                 self.foreign, self.retry = False, None
                 return
             self.published, self.foreign, self.retry = now, False, None
+            # A create that committed during this copy still waits for the next one.
+            self.urgent = self.urgent and self.dirty != dirty
             self.dirty = None if self.dirty == dirty else (now, self.dirty[1])
 
     def watch(self):
@@ -489,6 +513,22 @@ def borrowed_writer(root, handle, manager):
             _ACTIVE_LEASE_MANAGER.reset(manager_context)
 
 
+def installed_replica_sha256(root):
+    """The sha256 of the replica installed under its vault name; FileNotFoundError when the name is absent."""
+    from ..vault_portability import _open_regular_source_native
+
+    for attempt in range(1, _SWAP_OPEN_ATTEMPTS + 1):
+        try:
+            descriptor, _ = _open_regular_source_native(replica.replica_path(root))
+            break
+        except PermissionError:
+            if attempt == _SWAP_OPEN_ATTEMPTS:
+                raise  # A lasting refusal leaves the work pending, as any failed tick does.
+            time.sleep(_SWAP_OPEN_PAUSE_SECONDS * attempt)
+    with os.fdopen(descriptor, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
 class CollectionStoreRuntime:
     """One cached operation writer and a fresh writer for quiescent publication."""
 
@@ -522,6 +562,9 @@ class CollectionStoreRuntime:
         # The last admitted token published its head when it released the lease.
         self._handed_off = False
         self._publisher = None
+        # The (code, reason) of a routine create's last failed cutover, which its collection refuses with
+        # until a cutover succeeds (`admission.create_refusal`).
+        self.create_failure = None
         if not (_bootstrap and not self.path.exists()):
             # Only a producer adopting a copied vault starts before its live store exists.
             initial = self.sample_head()
@@ -546,6 +589,11 @@ class CollectionStoreRuntime:
         with self.manager._report_lock:
             self._identity = identity
             self._takeover = self._refused = None
+
+    def admission_recorded(self, token):
+        """Whether ``record_admission(token)`` would change nothing, as for a tenure that kept its admission."""
+        return (self._admitted_token == token and self._takeover is None and self._refused is None
+                and not self._handed_off and self._publisher is not None)
 
     def record_admission(self, token):
         self._admitted_token = token
@@ -590,7 +638,7 @@ class CollectionStoreRuntime:
 
         A ready publication intent may also account for the installed bytes.
         """
-        from ..vault_portability import PortabilityError, _open_regular_source_native
+        from ..vault_portability import PortabilityError
 
         if signature is not None:
             _, regular, links = signature
@@ -601,16 +649,7 @@ class CollectionStoreRuntime:
                                               schema.META_ADOPTED_FOREIGN_REPLICA)
         try:
             allowed = replica.installed_digests(digest, json.loads(pending) if pending is not None else None)
-            for attempt in range(1, _SWAP_OPEN_ATTEMPTS + 1):
-                try:
-                    descriptor, _ = _open_regular_source_native(replica.replica_path(self.root))
-                    break
-                except PermissionError:
-                    if attempt == _SWAP_OPEN_ATTEMPTS:
-                        raise  # A lasting refusal leaves the work pending, as any failed tick does.
-                    time.sleep(_SWAP_OPEN_PAUSE_SECONDS * attempt)
-            with os.fdopen(descriptor, "rb") as file:
-                found = hashlib.file_digest(file, "sha256").hexdigest()
+            found = installed_replica_sha256(self.root)
         except FileNotFoundError:
             return "published" if digest is None else "foreign"
         except (KeyError, TypeError, ValueError, PortabilityError):
@@ -689,6 +728,11 @@ class CollectionStoreRuntime:
                 self._retire_drain_until = until
         try:
             while True:
+                with manager._lock:
+                    if self._handle is None and not (manager._store_borrowers or manager._store_handoff):
+                        # Nothing to close, so skip `_report_lock`: a store renewal holds it across its coordinator
+                        # call, and a create under the vault boundary retires here after it asks for one (D11).
+                        return True
                 # The report lock comes before the manager lock, so the wait holds neither.
                 with manager._report_lock, manager._lock:
                     if (not (manager._store_borrowers or manager._store_handoff)
@@ -1124,7 +1168,7 @@ class CollectionStoreRuntime:
                 return
             with (principal.library_scope(), state_paths.outside_resolution_scope(),
                   policy.outside_request_policy_snapshot()):
-                derivation.drain(self.root, CollectionWriter(self.root, handle), deadline=min(
+                derivation.drain(self.root, CollectionWriter(self.root, handle), stopping=True, deadline=min(
                     now + STOP_DERIVATION_SECONDS, now + max(0.0, deadline - now) * DRAIN_SHARE))
         except Exception:  # noqa: BLE001 - the intents stay queued, and the next holder's start derives them
             logger.warning("the derived rows of the vault store did not advance before the handoff",
@@ -1174,13 +1218,17 @@ _STORE_COMMANDS = frozenset({"record_memory", "plan_memory"})
 #: marker routes to the store (``route``).
 # nosemgrep: ep-word-set -- the two command names the command registry fixes for curation steps.
 _CURATION_COMMANDS = frozenset({"maintain_memory", "episode_memory"})
+#: The domain pack command. One request creates and revises collections and writes skill pages.
+# nosemgrep: ep-word-set -- the one command name the command registry fixes for pack operations.
+_PACK_COMMANDS = frozenset({"manage_packs"})
 #: How long the idle store thread waits for a request before it looks for import jobs again.
 IMPORT_IDLE_SECONDS = 1.0
 #: How long it leaves running jobs that advanced nothing (blocked or refused) alone.
 IMPORT_RETRY_SECONDS = 30.0
-#: A pending create's failed resume waits IMPORT_RETRY_SECONDS, doubled after each further failure up to this.
-#: Each resume holds the vault boundary until its copy's deadline; back to back, saves would never get it.
-#: It also caps that deadline, which doubles from the request's own the same way.
+#: A non-routine pending create's failed resume waits IMPORT_RETRY_SECONDS, doubled after each further failure up
+#: to this. Each such resume holds the vault boundary until its copy's deadline; back to back, saves would never
+#: get it. It also caps that deadline, which doubles from the request's own the same way. A routine create holds
+#: the boundary only to cut over, so it never backs off or lengthens a deadline this way (``_cut_over``).
 CREATE_RETRY_CAP_SECONDS = 8 * IMPORT_RETRY_SECONDS
 #: First retry of a missing derived source; repeated stops back off to IMPORT_RETRY_SECONDS.
 DERIVED_RETRY_SECONDS = 2.0
@@ -1262,6 +1310,7 @@ class Routed(NamedTuple):
     server: StoreServer | None
     proof: object = None
     store_mode_write: bool = False
+    sql_profile: str | None = None
 
 
 def route(command, vault_root, arguments, *, write=False):
@@ -1275,7 +1324,7 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
     A selector the vault's marker routes to the store, a NEW summary collection's create (or an append that
     starts one from its row, ``automatic_collection.creates_from_row``),
     Records discovery, governed SQL, a Planning progress review, and a curation or episode command that runs
-    a Records step or structured-files maintenance on a store collection all use the service's store thread;
+    a Records step or structured-files maintenance on a store collection all use the service's store;
     a caller that bound its own writer keeps it. Without that service a routed selector
     refuses (C never falls back to its views), a summary create on a vault with no store
     refuses as the owner's enrolment step, and the inventory names C as unreadable.
@@ -1295,6 +1344,8 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
 
         if store_mode.store_mode_active(root):
             return Routed(_store_mode_server(root), store_mode_write=True)
+    if command in _PACK_COMMANDS and arguments.get("action") != "list":
+        return _pack_route(root)
     if command in _CURATION_COMMANDS:
         return Routed(_curation_route(command, root, arguments))
     # This closed review mode can read store Records through file Planning or discover both profiles.
@@ -1332,7 +1383,10 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
         if proof.marker is None:
             refuse_unserved_create(root, None)
     elif sql_query:
-        return Routed(_server(root), proof) if proof.marker is not None else Routed(None)
+        from ..query_engine.route import request_profile
+
+        return (Routed(_server(root), proof, sql_profile=request_profile(arguments["query"]))
+                if proof.marker is not None else Routed(None))
     elif progress_review or selector is None and (
         arguments.get("action") == "inspect"
         or (command == "record_memory" and arguments.get("action") in {"describe", "import"})
@@ -1578,6 +1632,20 @@ def _curation_route(command, root, arguments):
     return _server(root)
 
 
+def _pack_route(root):
+    """Route pack operations to the serving store before any part can be written."""
+    from . import ownership
+
+    server = _server(root)
+    if server is None:
+        return Routed(None)
+    proof = ownership.current(root)
+    if proof.marker is None:
+        return Routed(None)
+    connection.load_store_libraries()
+    return Routed(server, proof)
+
+
 def projection_route(vault_root, path):
     """Route only canonically owned paths; a view never substitutes for an unavailable store."""
     import os
@@ -1672,9 +1740,9 @@ def served_create(vault_root, arguments, facade_profile=None):
     completes with writer authority. Enrolling a vault is the owner's offline step.
     ``facade_profile`` is the calling tool's profile, which the create requires and scaffolds.
     """
+    from .. import mutation_terminal, writer_lease
     from .. import structured_collections as collections
-    from .. import writer_lease
-    from . import admission, capability
+    from . import admission, authority, capability
 
     root = Path(vault_root).resolve()
     if not summary_create(root, arguments):
@@ -1695,28 +1763,51 @@ def served_create(vault_root, arguments, facade_profile=None):
             why=arguments["why"], request_id=writer_lease.active_mutation_request_id(),
             fence_client=session.fence_client, scaffold=arguments.get("scaffold", True),
             facade_profile=facade_profile, automatic=bool(arguments.get("automatic")))
+        # The copies below are plain dicts; the answer keeps the tag of a replay that committed nothing.
+        replayed = isinstance(result, mutation_terminal._CanonicalRequestReplay)
         if (receipt := result.get("receipt")) and receipt.get("warnings"):
             # The create's own warnings lead, where the tool result shows them.
             result = {**result, "warnings": [*receipt["warnings"], *result.get("warnings", ())]}
+        if result.get("status") == "marker_admitted":
+            server.pending_create, server._create_held = None, False
+        # `unavailable` is a create whose recovery check failed after its commit; the store thread finishes it too.
         # A `routed` create already finished: only a later epoch publication is pending, and the store is no
         # longer the create's, so the rest of the request keeps its checkout.
-        if result.get("status") == "pending" and not result.get("routed"):
-            # Committed, but its replica publication did not finish: the store stays the
-            # create's until this thread's create tick resumes it, so this request ends
-            # without a fresh checkout and says so.
-            lend.resume = False
+        if result.get("status") in ("pending", "unavailable") and not result.get("routed"):
+            token = server.manager._fencing_token
+            # A routine create keeps the tenure admitted, so only its own collection waits (design D1).
+            kept = token is not None and server.runtime is not None and server.runtime._admitted_token == token
+            if result["status"] == "pending" and not kept:
+                # Committed, but its replica publication did not finish: the store stays the
+                # create's until this thread's create tick resumes it, so this request ends
+                # without a fresh checkout and says so.
+                lend.resume = False
+            # Set for `unavailable` too: the create tick's turn right after a request waits on it, so under requests
+            # that leave no gap the create would otherwise wait for a gap, a restart or a resend.
             server.pending_create = [{"collection_id": result["collection_id"], "manifest_path":
                                       collections._reference_key(root, arguments["manifest_path"])}]
             reason = result.get("reason")
-            if result.get("publication") == "held":
+            held = result.get("publication") == "held"
+            if kept:
+                # Its collection's own refusal, read now, so the answer and that refusal agree; a resend's result
+                # carries no publication state of its own (design D6).
+                with connection.head_reader(server.runtime.path, server.runtime.reader_pool()) as reader:
+                    warning = publication_warning(admission.create_refusal(root, reader, server.runtime))
+            elif held:
                 warning = (
                     f"collection_publication_held ({reason}): the collection is created, but the "
                     "service can finish its publication only once the owner deletes those leftover staging "
                     f"entries; until then reads go on and collection writes refuse as {replica.HELD_CODE}")
             elif result.get("publication") == "retry_pending":
+                # The tick keys its back-off on the intent it reads from the head, so read it the same way. This
+                # runs after the commit, so a server without a runtime answers too; its tick then has nothing to hold.
+                intent = None
+                if server.runtime is not None:
+                    with connection.head_reader(server.runtime.path, server.runtime.reader_pool()) as reader:
+                        intent = authority.pending_create(reader)
                 warning = (
                     f"collection_publication_pending ({reason}): the collection is created and the service "
-                    f"retries its publication in {server.create_failed():g} s; until then reads go on and "
+                    f"retries its publication in {server.create_failed(intent):g} s; until then reads go on and "
                     "collection writes refuse as COLLECTION_STORE_BUSY")
             else:
                 warning = (
@@ -1724,7 +1815,22 @@ def served_create(vault_root, arguments, facade_profile=None):
                     "finishing its publication; until then store requests refuse as COLLECTION_STORE_BUSY, "
                     "so retry them shortly")
             result = {**result, "warnings": [*result.get("warnings", ()), warning]}
-        return result
+        return mutation_terminal._CanonicalRequestReplay(result) if replayed else result
+
+
+def publication_warning(refusal):
+    """The warning of a routine create that committed before the marker named its collection (design D6, D11).
+
+    ``refusal`` is what that collection's requests refuse with meanwhile (``admission.create_refusal``), so the
+    warning names its code and cause. It never asks for a retry: this call is saved. The code leads and the cause
+    comes last, because a compact or replayed answer cuts each warning to a bound and a held cause lists entries.
+    """
+    from .admission import failure_reason
+
+    code, cause = failure_reason(refusal)
+    return (f"collection_publication_{'held' if code == replica.HELD_CODE else 'pending'} ({code}): the collection "
+            f"and any row this call added are saved, so this call need not be sent again; until it is served, its "
+            f"requests refuse: {cause}")
 
 
 def _closed(manager):
@@ -1749,11 +1855,11 @@ def served(root):
         return _serving_manager(Path(root).resolve()) is not None
 
 
-def create_retry(root):
-    """The seconds until this process resumes ``root``'s pending create while it backs off (``create_failed``), else None."""
+def create_retry(root, intent):
+    """The seconds until this process next resumes ``root``'s pending create ``intent`` after a failed attempt, else None."""
     server = _SERVERS.get(Path(root).resolve())
     retry = None if server is None else server.create_retry
-    if retry is None or (seconds := retry - time.monotonic()) <= 0:
+    if retry is None or retry[0] != intent or (seconds := retry[1] - time.monotonic()) <= 0:
         return None
     return seconds
 
@@ -2057,8 +2163,10 @@ class StoreServer:
     service's. As the in-process owner, it also advances building projections and rollups
     and publishes pending views, one bounded batch at a time. Between two requests it
     runs one tick, the one that has waited longest, once foreground work has been quiet for
-    ``FOREGROUND_GRACE_SECONDS``; a tick that has starved (``_starved``) runs regardless, so
-    continuous demand still leaves it a turn. A request it cannot take within the
+    ``FOREGROUND_GRACE_SECONDS``; a tick that has starved (``_starved``) runs regardless. When
+    requests leave no gap, a starved views tick, and a starved create tick while a create is
+    pending, still take a turn right after a request (``_starved_turn``); every other tick waits
+    for a gap. A request it cannot take within the
     mutation timeout refuses as retryable, so a running batch never holds an
     acknowledgement past that timeout. A vault it cannot open refuses store-routed
     requests with the reason and retries; file collections never wait on it.
@@ -2095,7 +2203,7 @@ class StoreServer:
         self._slice_ended = 0.0  # when the store thread last finished a slice of derivation
         self._slice_cut = False  # whether that slice ended at its deadline with intents still due
         self._derived_handle = None  # the writer handle whose derived file the last derived tick reconciled
-        self._derivation_handle = None  # the writer handle whose start made every derivation intent due
+        self._derivation_writer = None  # the writer identity whose start made every derivation intent due
         self._derive_failing = False  # whether the last owed drain raised, so a repeat logs at debug
         self._checkpointed_changes = None  # the writer's change count at the last WAL copy
         self._wal_pending = 0  # the frames that the last WAL copy left, which a reader's snapshot holds
@@ -2133,7 +2241,7 @@ class StoreServer:
         self.pending_create = None  # the marker entries a served create left pending, until it finishes
         self._create_held = False  # whether kept staging entries held that create's last resume
         self._create_failures = 0  # that create's resumes that failed since it last made progress
-        self.create_retry = None  # the monotonic time of that create's next resume while it backs off
+        self.create_retry = None  # (intent, monotonic time) before which that create is not attempted after a failure
         self.served_import_owner = None  # the run of a served import's job while it finishes its own imports
         self.served_import_job = None  # the job run that last imported, which owns the finish until it ends
         self._requests = deque()
@@ -2492,6 +2600,7 @@ class StoreServer:
         return request.result
 
     def read_beside(self, work, *, initial, collection=None, progress=True, queue=True, records_query=False,
+                    sql_profile=None,
                     row_list=False, borrow=True, title_preflight=None, slot=True, trust_fresh_grant=False):
         """Run a read-only ``work`` on the caller's thread, over a pooled reader of the store's last commit.
 
@@ -2561,13 +2670,15 @@ class StoreServer:
                 if slot and (records_query or not borrow):
                     # Before the Records allowance starts, so waiting for a slot never spends query time.
                     held.enter_context(self._read_slot(until=acceptance))
-                if records_query or row_list:
+                if records_query or row_list or sql_profile:
                     from ..query_engine import runtime as query_runtime
 
-                    deadline = query_runtime.Deadline(query_runtime.PROFILES["records"]["timeout_ms"])
-                    deadline.records = True
+                    deadline = query_runtime.Deadline(query_runtime.PROFILES[sql_profile or "records"]["timeout_ms"])
+                    deadline.records = not sql_profile
                     bounds.enter_context(query_runtime.deadline_scope(deadline))
-                    bounds.enter_context(request_budget.checking(deadline.admission_checkpoint()))
+                    # A second SQL copy and its release must fit the first attempt's budget.
+                    check = deadline.release_checkpoint() if sql_profile else deadline.admission_checkpoint()
+                    bounds.enter_context(request_budget.checking(check))
                 exits = []
                 # All the tries of one read end together at its lifetime (design D6): a Records or Planning query
                 # keeps the Records deadline. Another read keeps its completion budget until it gets a read
@@ -2713,6 +2824,11 @@ class StoreServer:
 
                 if isinstance(error, governance_store.GovernanceStoreBusy):
                     raise connection.governance_store_busy() from None
+                if sql_profile:
+                    from ..query_engine import route, sql_copy
+
+                    refusal = sql_copy.cost_limit("the SQL read exceeded its release budget", profile=sql_profile)
+                    raise OpError(refusal.code, refusal.message, details=route.details(refusal)) from None
                 if deadline is not None:
                     error = deadline.expired() or query_runtime.QueryError("QUERY_TIMEOUT")
                     refusal = query_runtime.records_refusal(error, deadline)
@@ -3494,9 +3610,12 @@ class StoreServer:
             while pending:
                 left = until - time.monotonic()
                 if left <= 0:
+                    # A connection is the login (`_request_connection`): the save may be another chat's or a queued
+                    # save being replayed, so the text names the login and never says this chat sent it.
                     raise connection.readers_busy(
-                        "a save sent over this connection is still running on this store, so this "
-                        "read waited for it; send the same read again shortly to see it")
+                        "a save from this login, which may be another chat's or a queued save being replayed, "
+                        "is still running on this store, so this read waited for it; "
+                        "send the same read again shortly to see it")
                 pending[0].done.wait(min(left, _OWN_WRITE_LOOK_SECONDS))
                 pending = self._own_writes(via, client, collection)
 
@@ -3600,11 +3719,15 @@ class StoreServer:
                         self._ticks = {tick: min(due, served) for tick, due in self._ticks.items()}
                         # The wake's publication pass is views work until a tick starts it, even if no request ever pauses.
                         self._views_after, self._views_passes, self._views_owed = None, 0, True
-                    if self._starved("views", served) and not self._boundary_held_elsewhere(served):
-                        # Saved views get one bounded turn per starvation bound even when requests never stop.
+                    if (starved := self._starved_turn(served)) is not None:
+                        # A starved tick gets one bounded turn per starvation bound even when requests never stop.
                         self._held_elsewhere_since = None  # a started tick ends any wait; a later hold starts anew
-                        with self._maintaining("views"):
-                            self._ticks["views"] = time.monotonic() + self._views_tick()
+                        with self._maintaining(starved):
+                            tick = getattr(self, f"_{starved}_tick")
+                            # Only the create tick's turn here differs from its turn at a gap, and only its own head
+                            # read tells whether this create's attempt could hold the boundary for a whole copy.
+                            wait = tick(after_request=True) if starved == "create" else tick()
+                            self._ticks[starved] = time.monotonic() + wait
                 elif self._tick_may_start(name, time.monotonic()):
                     # One tick per turn, so a waiting request is taken between any two.
                     self._held_elsewhere_since = None
@@ -3648,10 +3771,10 @@ class StoreServer:
             with (self._competing_maintenance("derive", deriving=True), principal.library_scope(),
                   preview_store(self.root, self.runtime) as writer, state_paths.outside_resolution_scope(),
                   policy.outside_request_policy_snapshot()):
-                if self._derivation_handle is not writer.handle:
+                if self._derivation_writer is not writer.handle.writer_identity:
                     with derivation.scope(self.root):
                         derivation.started(self.root, writer)
-                    self._derivation_handle = writer.handle
+                    self._derivation_writer = writer.handle.writer_identity
                 # One bounded stretch: what stays due is owed at once, so the next turn takes a queued
                 # request first and then derives the next stretch.
                 self._slice_cut = False
@@ -3718,16 +3841,16 @@ class StoreServer:
             # this thread never ties a read to it: no copy can run then, and the gate stays open (design D7).
             # A turn that new changes bring, with the retry not yet due, copies passively instead: a truncating
             # attempt closes the gate for up to one read lifetime, so it never repeats before its backoff.
-            truncating = retry_due and not small
+            # A collection copy's snapshot keeps its frames until the copy ends, so a truncating attempt could only
+            # close the gate to new reads, once per retry; passive copies go on, and the retry stays due (D3).
             with (self._competing_maintenance("checkpoint"), preview_store(self.root, runtime) as writer,
                   derivation.scope(self.root)):
                 if not small:
                     # The gate is closed for the copy alone (design D7): the writer is bound and the record is
                     # written with it open. A truncating attempt follows the passive copy of the last turn, so it
                     # copies only the frames past the oldest snapshot's mark and the commits since.
-                    with (reader_gate.gate_for(runtime.path).closed_for_copy(
-                            reader_gate.default_lifetime(), refusal=connection.copying_busy)
-                          if truncating else nullcontext()):
+                    with reader_gate.gate_for(runtime.path).checkpoint(
+                            due=retry_due, refusal=connection.copying_busy) as truncating:
                         finished, self._wal_pending = writer.handle.checkpoint_frames(passive=not truncating)
                     metrics.set_gauge("evermatter_store_wal_frames_last_copy", self._wal_pending)
                     if truncating:
@@ -3923,14 +4046,39 @@ class StoreServer:
         starved = [name for name in self._ticks if self._starved(name, now)]
         return min(starved or self._ticks, key=self._ticks.get)
 
+    def _starved_turn(self, now):
+        """The tick that takes a turn right after a request, or None: the most overdue starved one that
+        ``_turn_after_request`` admits, unless another thread holds the vault boundary (``_boundary_held_elsewhere``).
+
+        A tick otherwise runs only when the queue is empty, which requests that never pause leave no time for.
+        """
+        starved = [name for name in self._ticks if self._turn_after_request(name) and self._starved(name, now)]
+        if not starved or self._boundary_held_elsewhere(now):
+            return None
+        return min(starved, key=self._ticks.get)
+
+    def _turn_after_request(self, name):
+        """Whether a starved ``name`` tick may take its turn right after a request.
+
+        The views tick always may. The create tick may while a create is pending, so its collection does not
+        wait for a gap in the queue. That turn goes on only for a routine create: it costs one head read until a
+        copy covers the create, and takes the vault boundary only to cut over (design D4). Any other create's
+        resume, and a served import's finish, can hold the boundary up to its copy deadline, so that turn ends
+        after its head read and they wait for a gap (``_create_tick``). Every tick but views waits out a lease
+        handoff here, as at the gate (``_tick_may_start``). Any other tick still waits for an empty queue.
+        """
+        if name == "views":
+            return True  # its turn here never asked about a handoff
+        return not self.manager._store_handoff and name == "create" and self.pending_create is not None
+
     def _tick_may_start(self, name, now):
         """Whether the gate admits a due tick: foreground work has been quiet, or the tick starved.
 
         It runs outside every checkout and boundary, and no foreground thread waits on it. Quiet follows
         ``foreground_priority.bulk_free_since``, so a thread that awaits bulk work opens it after the gap,
         and the gap also counts from the end of this thread's own last request. Here a lease handoff
-        holds back even a starved tick, so the handoff drains the store first. The starved views turn
-        after a request (``_run``) does not ask about a handoff, as the views turn there never did.
+        holds back even a starved tick, so the handoff drains the store first. The starved turn after a
+        request (``_starved_turn``) asks about a handoff too, except for views, whose turn there never did.
         Both also hold back while another thread holds the vault boundary (``_boundary_held_elsewhere``).
         """
         if now < self._ticks[name]:
@@ -4151,11 +4299,12 @@ class StoreServer:
             request.error = error
         finally:
             if request.execution == "unit":
-                from ..writer_lease import active_mutation_committed
+                from ..writer_lease import active_mutation_committed, active_requested_commit
                 from .source_dependencies import StoreUnitOutcome
 
                 committed = request.context.run(active_mutation_committed)
-                request.result = StoreUnitOutcome(request.result, request.error, committed)
+                requested = request.context.run(active_requested_commit)
+                request.result = StoreUnitOutcome(request.result, request.error, committed, requested)
                 request.error = None
             with self._condition:
                 self._running = None
@@ -4178,25 +4327,38 @@ class StoreServer:
         with phase.lent() as lend:
             yield lend
 
-    def _create_tick(self):
+    def _create_tick(self, *, after_request=False):
         """Finish a create whose replica publication did not complete; returns the seconds until the next tick.
 
-        Until it finishes, the create owns the store: collection writes refuse, and while it
+        A routine create keeps the tenure admitted, so only its own collection waits (design D1).
+        This tick reads, without the vault boundary, whether the installed replica covers it, and
+        takes the boundary only to cut over once it does (D4, D5). A copy still running is not a
+        failure, and nor is a cutover refused as busy, so each checks again after the idle interval; a failed
+        cutover after the retry interval, without growing that interval or any deadline.
+
+        Any other create owns the store until it finishes: collection writes refuse, and while it
         resumes every store request refuses as busy. It resumes through the create's own
         recovery and publication, as the in-process owner, never waiting for an owner step.
-        Each resume holds the vault boundary for up to its copy deadline, so after one whose copy
+        Each such resume holds the vault boundary for up to its copy deadline, so after one whose copy
         gave up it backs off (``create_failed``); meanwhile reads go on and writes refuse as busy.
-        A refusal before any copy retries after the idle interval. Each resume after a copy that
+        A refusal before any copy retries after the idle interval. Each such resume after a copy that
         gave up may take longer to copy the store, doubling up to the back-off's cap. While kept staging
         entries hold its publication, only the owner's deletion of them lets it finish, so it
         resumes once they are gone; meanwhile writes refuse with that remedy
         (``admission._routed_store``).
+
+        ``after_request`` is a turn right after a request (``_turn_after_request``): it goes on only for a
+        routine create. Each attempt that fails sets the create's one retry clock (``create_retry``): the retry
+        interval, or the back-off after a non-routine copy that gave up. The next attempt waits for it, even under
+        requests that move every tick's due time to now. A copy still on its way, a cutover refused as busy and
+        a refusal before any copy that leaves the create pending set no clock.
         """
         from ..governance import principal
         from . import admission, authority, capability, served_import
 
         if self.runtime is None or self.session is None or self._idle_released():
             return IMPORT_IDLE_SECONDS
+        intent = None
         try:
             # The resume migrates a store an earlier release left with this intent; until then only its head reads.
             with connection.head_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
@@ -4208,6 +4370,12 @@ class StoreServer:
             if intent is None:
                 self.pending_create, self._create_held = None, False
                 self._create_failures, self.create_retry = 0, None
+                self.runtime.create_failure = None
+                return IMPORT_IDLE_SECONDS
+            if (retry := self.create_retry) is not None and retry[0] == intent:
+                if (wait := retry[1] - time.monotonic()) > 0:
+                    return wait
+            if after_request and not authority.routine_create(intent):
                 return IMPORT_IDLE_SECONDS
             if served_import.is_served(intent):
                 # A served import rolls forward here once no live job owns its finish; it never restores.
@@ -4216,7 +4384,7 @@ class StoreServer:
                 found = served_import.tick_finish(self)
                 if found["status"] == "pending":
                     logger.warning("a served collection import is still pending: %s", found.get("reason"))
-                    return IMPORT_RETRY_SECONDS
+                    return self._retry_create(intent)
                 return 0.0
             if not capability.records_summary_enabled(self.root):
                 return IMPORT_IDLE_SECONDS
@@ -4225,8 +4393,17 @@ class StoreServer:
                 # first rechecks each collection's files against the basis it imported. Only the
                 # owner's `evermatter collections export` finishes an export, with the service stopped.
                 return IMPORT_IDLE_SECONDS
-            if self.create_retry is not None and (wait := self.create_retry - time.monotonic()) > 0:
-                return wait
+            if self.pending_create is None:
+                # Its requests reach this thread, which refuses them with what the create waits for.
+                self.pending_create = [{"collection_id": entry["collection_id"], "manifest_path": entry["manifest_path"]}
+                                       for entry in intent["collections"]]
+            if authority.routine_create(intent):
+                # The takeover owns a new instance until admission. Bootstrap recovery would reject its predecessor.
+                if not self.runtime.reporting_ready(self.manager._fencing_token):
+                    with principal.library_scope():
+                        self.runtime._resolver()
+                    return IMPORT_IDLE_SECONDS
+                return self._cut_over(intent)
             # Writes already refuse while the create is pending. A longer copy refuses reads for longer during this
             # one attempt, but a copy that a loaded host cannot stage in the request's deadline still finishes.
             seconds = max(admission.PUBLICATION_SECONDS, min(
@@ -4236,7 +4413,7 @@ class StoreServer:
                                                 publication_seconds=seconds)
         except Exception:  # noqa: BLE001 - the create stays pending and is retried
             logger.warning("a pending collection create could not finish; retrying later", exc_info=True)
-            return IMPORT_RETRY_SECONDS
+            return IMPORT_RETRY_SECONDS if intent is None else self._retry_create(intent)
         if result["status"] == "marker_admitted":
             self.pending_create, self._create_held = None, False
             self._create_failures, self.create_retry = 0, None
@@ -4253,21 +4430,64 @@ class StoreServer:
             # A refusal before any copy, such as one that waits on the owner's repair of a marker conflict, held the
             # vault boundary only briefly, so it keeps the idle retry and the repair takes effect within a second.
             logger.warning("a pending collection create is still %s: %s", result["status"], result.get("reason"))
-            return IMPORT_IDLE_SECONDS if result["status"] == "pending" else IMPORT_RETRY_SECONDS
-        wait = self.create_failed()
+            return IMPORT_IDLE_SECONDS if result["status"] == "pending" else self._retry_create(intent)
+        wait = self.create_failed(intent)
         logger.warning("a pending collection create is still %s (%s); the service retries it in %g s, and until "
                        "then reads go on and collection writes refuse as busy", result["status"], result.get("reason"), wait)
         return wait
 
-    def create_failed(self):
-        """Back off after a pending create's attempt whose replica copy gave up; returns the seconds until its next resume.
+    def create_failed(self, intent):
+        """Back off after a non-routine pending create's attempt whose replica copy gave up; returns the seconds
+        until its next resume.
 
         Only such an attempt can have held the vault boundary for its whole copy deadline.
         """
         self._create_failures += 1
-        wait = min(IMPORT_RETRY_SECONDS * 2 ** (self._create_failures - 1), CREATE_RETRY_CAP_SECONDS)
-        self.create_retry = time.monotonic() + wait
-        return wait
+        return self._retry_create(intent, min(IMPORT_RETRY_SECONDS * 2 ** (self._create_failures - 1),
+                                              CREATE_RETRY_CAP_SECONDS))
+
+    def _retry_create(self, intent, seconds=None):
+        """Hold ``intent``'s next attempt for ``seconds``, by default the retry interval, after one failed; returns them.
+
+        A request's wake moves every tick's due time to now (``_run``), so the returned delay alone would let
+        a failing attempt run again at every gap between requests; ``_create_tick`` checks this clock first.
+        """
+        seconds = IMPORT_RETRY_SECONDS if seconds is None else seconds
+        self.create_retry = (intent, time.monotonic() + seconds)
+        return seconds
+
+    def _cut_over(self, intent):
+        """Name a routine create's collection in the marker once the installed replica covers it (D4)."""
+        from ..governance import principal
+        from . import admission, authority
+
+        with connection.head_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
+            due = replica.covering_head(reader, intent) is not None
+        if not due:
+            # The publisher's copy is still on its way; the boundary is taken only once it covers the create.
+            return IMPORT_IDLE_SECONDS
+        try:
+            with principal.library_scope():
+                result = admission.cut_over_local(self.session, self.manager, fence_client=self.session.fence_client)
+        except Exception as error:  # noqa: BLE001 - the create stays pending and its collection names the failure
+            logger.warning("a pending collection create could not cut over; retrying later", exc_info=True)
+            # A check after the cutover ended the intent fails no create: the next create's collection must not
+            # refuse with it.
+            with connection.head_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
+                if (authority.pending_create(reader) or {}).get("txn_id") == intent["txn_id"]:
+                    self.runtime.create_failure = admission.failure_reason(error)
+            if getattr(error, "code", None) == "COLLECTION_STORE_BUSY":
+                # A read or a handoff held the store just then. The cutover copies nothing, so, as while a copy is on
+                # its way, it tries again after the idle interval: the retry interval would hold it back under reads.
+                return IMPORT_IDLE_SECONDS
+            return self._retry_create(intent)
+        if result is None:
+            return IMPORT_IDLE_SECONDS
+        self.pending_create, self._create_held = None, False
+        # The marker now admits the collection's views, which the views pass publishes.
+        self._views_after, self._views_passes, self._views_owed = None, 0, True
+        self._ticks["views"] = min(self._ticks["views"], time.monotonic())
+        return 0.0
 
     def _import_tick(self):
         """Advance running import jobs for one step budget; returns the seconds until the next tick."""

@@ -30,7 +30,7 @@ Skills and the remote MCP connector carry the portable operating contract. Trust
 
 ## Release notes
 
-Updates the Dot E branding and memory workflow guidance. Trusted lifecycle hooks support activation, governed capture and local continuation on supported Claude Code and Cowork installations. Claude Chat uses the MCP connection and skills without command hooks.
+Updates the Evermatter icon and memory workflow guidance. Trusted lifecycle hooks support activation, governed capture and local continuation on supported Claude Code and Cowork installations. Claude Chat uses the MCP connection and skills without command hooks.
 
 Publisher: Substrate Systems OÜ.
 

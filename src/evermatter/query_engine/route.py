@@ -7,7 +7,7 @@ closed object against the admitted collection's declaration, and the shared
 read session admits, bounds and executes it, as a typed row page or a grouped
 reduction, in the requested mode and execution profile.
 
-``chapter`` answers ``schema_memory(subject="query-engine", operation="inspect")``
+``chapter`` answers a request to inspect the query engine's schema
 from the same validator, profile and importer constants. It reads no vault
 content and writes nothing.
 """
@@ -79,7 +79,7 @@ def details(error: QueryError) -> dict:
     return found if error.progress is None else {**found, "progress": error.progress}
 
 
-def _profile(raw) -> str:
+def request_profile(raw) -> str:
     """The session profile, read before validation; an invalid value is reported by validation."""
     profile = raw.get("execution_profile") if isinstance(raw, dict) else None
     return profile if profile in validation.PROFILES else "interactive"
@@ -148,7 +148,7 @@ def run(writer, selector: str, raw, *, facade_profile: str,
 
     with writer.read_collection(selector, facade_profile=facade_profile) as manifest:
         collection_id = manifest.collection_id
-    limits = QueryLimits(profile=_profile(raw))
+    limits = QueryLimits(profile=request_profile(raw))
     with connection.session_at_pin(
             writer.handle, writer.root, limits=limits, collections=(collection_id,)) as session:
         session.link_text = LinkText(writer.root)
@@ -285,8 +285,8 @@ def contract() -> dict:
     return {"route": capabilities.active_call_route(
                 "record_memory",
                 {"action": "query", "collection": "<collection>", "query": {"version": VERSION}}),
-            "grammar": {"tool": "schema_memory",
-                        "args": {"subject": "query-engine", "operation": "inspect", "name": "collections"}},
+            "grammar": capabilities.active_call_route(
+                "schema_memory", {"subject": "query-engine", "operation": "inspect", "name": "collections"}),
             "sql": _sql_pointer(),
             "modes": list(validation.MODES), "execution_profiles": list(validation.PROFILES),
             "item_keys": {

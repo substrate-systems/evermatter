@@ -209,7 +209,9 @@ def test_no_tool_schema_takes_a_local_path_for_a_file() -> None:
         assert not [n for n in names if _LOCAL_PATH_ARGUMENT.search(n)], name
     for name in _FILE_INTAKE_TOOLS:
         names = _schema_property_names(schemas[name]["inputSchema"])
-        assert not [n for n in names if "path" in n.lower() or "dir" in n.lower()], name
+        # `upload.path` is the one exception: the service only quotes it into the line the client runs, and
+        # never opens it; the bytes arrive by that send.
+        assert not [n for n in names if ("path" in n.lower() or "dir" in n.lower()) and n != "upload.path"], name
     for name in ("save_source", "save_evidence"):
         files = schemas[name]["inputSchema"]["properties"]["files"]
         assert list(files["items"]["properties"]) == [

@@ -672,3 +672,36 @@ def test_describe_documents_held_records(tmp_path: Path) -> None:
     assert "discard" in held["discard"]
     assert "json" in held["body"]
     assert "not items" in held["visibility"]
+
+
+def test_an_append_without_a_required_enum_field_names_what_the_field_takes_and_asks_for_it(tmp_path: Path) -> None:
+    """An agent told only "required field is missing" filled in a value of its own; the declaration says what to ask."""
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
+
+    _activity_log(tmp_path)
+    manifest_path = "Knowledge Base/Records/New/_collection.md"
+    manifest_text = _records_manifest().replace(
+        "      required: true\n",
+        "      required: true\n    stage:\n      type: enum\n      enum: [open, closed]\n      required: true\n"
+        "      description: Where the event stands now\n",
+        1,
+    )
+    record_memory(tmp_path, action="create", manifest_path=manifest_path, manifest_text=manifest_text,
+                  why="new table")
+
+    with pytest.raises(OpError) as refused:
+        record_memory(tmp_path, action="append", collection=manifest_path,
+                      item={"occurred_on": "2026-07-01"}, why="record an event")
+
+    assert refused.value.code == "SCHEMA_REQUIRED_FIELD"
+    assert refused.value.message == (
+        'required field is missing: stage (type enum; allowed: "open", "closed"; '
+        "description: Where the event stands now)"
+    )
+    assert refused.value.remediation == (
+        "Ask the person for the value of stage, then send it. Do not fill in a default or a guess."
+    )
+    assert not (tmp_path / "Knowledge Base/Records/New/Events").exists() or not any(
+        (tmp_path / "Knowledge Base/Records/New/Events").iterdir()
+    )

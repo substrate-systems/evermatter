@@ -99,13 +99,15 @@ class StoreUnitOutcome:
     value: object = None
     error: BaseException | None = None
     committed: bool = False
+    #: Whether the unit made the commit its caller asked for, which a step's commit can carry (design D11).
+    requested: bool = False
 
 
 def store_unit(server, work, *, wake_maintenance=True):
     """Carry durable commit observation back across the store call's copied execution context."""
     outcome = server.call_store_unit(work, wake_maintenance=wake_maintenance)
     if outcome.committed:
-        writer_lease.mark_active_mutation_committed()
+        writer_lease.mark_active_mutation_committed(requested=outcome.requested)
     if outcome.error is not None:
         raise outcome.error
     return outcome.value

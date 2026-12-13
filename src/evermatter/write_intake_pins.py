@@ -25,6 +25,7 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -33,7 +34,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from . import private_state
 
@@ -74,6 +75,8 @@ class Waiting:
     release: Callable[[], None]
     #: The upload status record of the ticket the file was held from, if any.
     status: str | None = None
+    #: The binding of the hold the file was claimed from, if any: the kept save names itself to a redeem of that hold.
+    hold: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -379,6 +382,8 @@ def place(vault_root: Path, intake_id: str, scope: str, pinning: Pinning, *, dea
                 "row": intake_id, "scope": scope, "size": file.size, "sha256": file.sha256,
                 "content_type": file.content_type, "filename": file.filename,
             }
+            if file.status is not None:
+                record["status"] = file.status
             with private_state.stage_record(pending, intake_id, record, temp_suffix=".part", durable=True) as metadata:
                 os.replace(metadata, store / f"{kept.id}.json")
         private_state.sync_directory(store)
@@ -390,7 +395,7 @@ def place(vault_root: Path, intake_id: str, scope: str, pinning: Pinning, *, dea
 
 def published(vault_root: Path, intake_id: str, pinning: Pinning) -> None:
     """Finish the pin records and report ticket custody after the row committed."""
-    from . import upload_handoff, write_intake
+    from . import held_uploads, upload_handoff, write_intake
 
     try:
         pending = _store(vault_root) / "pending"
@@ -401,6 +406,18 @@ def published(vault_root: Path, intake_id: str, pinning: Pinning) -> None:
     for kept in pinning.pins:
         if kept.file.status is not None:
             upload_handoff.mark_kept(vault_root, kept.file.status, ref)
+        if kept.file.hold is not None:
+            held_uploads.note_kept(vault_root, kept.file.reference, binding=kept.file.hold, pin=kept.id, ref=ref)
+
+
+def keeps(vault_root: Path, pin_id: str) -> bool:
+    """Whether a kept save still holds the pinned file `pin_id`: its record is there until the save releases it."""
+    if _ID.fullmatch(pin_id) is None:
+        return False
+    try:
+        return (_store(vault_root) / f"{pin_id}.json").is_file()
+    except OSError:
+        return False
 
 
 def _check_deadline(deadline: float) -> None:
@@ -501,6 +518,7 @@ class Resolved:
     sha256: str
     content_type: str | None
     filename: str
+    status: str | None = None
 
 
 _REDEEMING: ContextVar[tuple[str, frozenset[str]] | None] = ContextVar(
@@ -540,8 +558,9 @@ def resolve(vault_root: Path, reference: str) -> Resolved:
         raise Unavailable from None
     if size != record.get("size") or digest.hexdigest() != record.get("sha256"):
         raise Unavailable
+    status = record.get("status")
     return Resolved(pin_id, payload, size, digest.hexdigest(), record.get("content_type") or None,
-                    str(record.get("filename") or ""))
+                    str(record.get("filename") or ""), status if isinstance(status, str) else None)
 
 
 def held_by(conn: sqlite3.Connection, intake_id: str) -> tuple[str, ...]:
@@ -551,6 +570,39 @@ def held_by(conn: sqlite3.Connection, intake_id: str) -> tuple[str, ...]:
     except sqlite3.OperationalError:
         return ()  # a store from before kept rows pins nothing
     return pinned_ids(row[0] if row is not None else None)
+
+
+def upload_custody(vault_root: Path, ref: str) -> Literal["kept", "missing", "unknown"]:
+    """Read whether a kept save still holds the single file of its parts upload."""
+    from . import context_refs, write_intake, write_intake_kept
+    from .cli_ops import OpError
+    from .state_paths import vault_state_dir
+
+    intake_id = context_refs.parse_ref(ref, write_intake.NAMESPACE)
+    if intake_id is None:
+        return "unknown"
+    try:
+        with write_intake._bounded_receipt_snapshot(vault_root) as conn:  # noqa: SLF001 - point read on the pin owner
+            row = conn.execute("SELECT state, file_states FROM intake WHERE id = ?", (intake_id,)).fetchone()
+        if row is None:
+            return "missing"
+        # A redeem may substitute another file. Only a receipt bound to this upload can prove it was saved.
+        if row["state"] not in (write_intake_kept.KEPT, write_intake.FAILED):  # nosemgrep: ep-word-membership -- intake states
+            return "unknown"
+        store = vault_state_dir(vault_root) / STORE_DIRNAME
+        # A discarded row can leave orphan bytes. Check the row before inspecting its pin.
+        for pin_id in pinned_ids(row["file_states"]):
+            if _ID.fullmatch(pin_id):
+                try:
+                    mode = (store / f"{pin_id}.bin").lstat().st_mode
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(mode):
+                    return "kept"
+        # A pin can be released after this snapshot by a redeem that updates the upload's own status.
+        return "unknown"
+    except (OSError, sqlite3.Error, ValueError, RuntimeError, OpError):
+        return "unknown"
 
 
 def drop(conn: sqlite3.Connection, intake_id: str) -> tuple[str, ...]:

@@ -178,9 +178,9 @@ def _migrate_instruction_blocks(*, claude_home: Path, codex_home: Path, print_fn
     ):
         path = client_config.instruction_file(client, home)
         try:
-            outcome = client_config.migrate_learning_instruction(
-                path, prominence.LEARNING_INSTRUCTION
-            )
+            # The text a re-run of setup would place: the level's skills and learning instructions.
+            level = prominence.resolve_context(prominence.CODING_CONTEXT)["level"]
+            outcome = client_config.migrate_learning_instruction(path, prominence.user_instruction(level))
         except (OSError, ValueError) as exc:
             report(step, f"[failed: {exc}]")
             continue

@@ -35,9 +35,8 @@ from pathlib import Path
 
 from epistemic.journeys.f27_replay import PLUGIN_DIR, actor_surface_flags, refuse_unsafe_out_dir
 
-from evermatter import recall_summary
+from evermatter import prominence, recall_summary
 from evermatter.client_config import place_learning_instruction
-from evermatter.prominence import LEARNING_INSTRUCTION
 
 from .. import billing, record
 from ..clbench.run import ClaudeSession, LimitRejected, QuestionLog
@@ -55,6 +54,9 @@ from ..isolation import (
 )
 from ..workspace import RUN_ROOT
 from . import session_files, state, suite, trace
+
+#: What setup places in CLAUDE.md at the coding default level.
+SETUP_INSTRUCTION = prominence.user_instruction(prominence.default_for_context(prominence.CODING_CONTEXT))
 
 PROMPT = "Today's date is {as_of}.\n\n{turn}"
 SERVER = "exomem"
@@ -503,7 +505,7 @@ def lay_cwd(work: Path, case_id: str, surface: str) -> Path:
         shutil.rmtree(directory, ignore_errors=True)
     cwd.mkdir()
     if surface == "shipped":
-        place_learning_instruction(cwd / "CLAUDE.md", LEARNING_INSTRUCTION)
+        place_learning_instruction(cwd / "CLAUDE.md", SETUP_INSTRUCTION)
     return cwd
 
 

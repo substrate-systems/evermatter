@@ -13,6 +13,7 @@ import importlib.util
 import ipaddress
 import json
 import os
+import sqlite3
 import ssl
 import sys
 import threading
@@ -35,6 +36,7 @@ from test_agent_upload_handoff import (  # noqa: F401 - upload_env is a fixture
 
 from evermatter import acquisition_policy as policy
 from evermatter import client_artifacts, link_acquisition
+from evermatter.cli_ops import OpError
 
 # The page-text extractor is an optional extra (`media-cpu`): cases that assert `text: ready`
 # skip on a lean install, and `test_a_page_on_an_install_without_the_page_text_extractor`
@@ -166,6 +168,11 @@ def _save(upload_env, monkeypatch, tmp_path, arguments: dict) -> dict:
     return _call(upload_env, monkeypatch, tmp_path, "save_source", arguments)
 
 
+def _source_page(reply: dict) -> str:
+    """The page a reply's `source` names. The id's tail is the page's version, which background work after a save can advance."""
+    return reply["source"]["id"].partition(".")[0]
+
+
 def _pages(vault: Path, suffix: str = ".html.md") -> list[Path]:
     """The Source pages that a fetch filed, by the file kind they sit beside; the fixture vault's own pages are others."""
     return sorted((vault / "Knowledge Base" / "Sources").rglob(f"*{suffix}"))
@@ -196,7 +203,7 @@ def test_a_second_call_for_a_saved_page_fetches_nothing(upload_env, origin, monk
 
     second = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
 
-    assert second["outcome"] == "already_saved" and second["source"] == first["source"]
+    assert second["outcome"] == "already_saved" and _source_page(second) == _source_page(first)
     assert len(origin.requests) == requests
 
 
@@ -267,7 +274,7 @@ def test_a_repeat_that_is_still_link_only_returns_the_source_that_is_there(uploa
 
     second = _save(upload_env, monkeypatch, tmp_path, {"title": "Members post", "url": origin.url("/members")})
 
-    assert second["outcome"] == "saved_link_only" and second["source"] == first["source"]
+    assert second["outcome"] == "saved_link_only" and _source_page(second) == _source_page(first)
     assert len(_holding(upload_env[0], origin.url("/members"))) == 1
 
 
@@ -654,7 +661,8 @@ def test_an_owner_that_finishes_after_a_reader_closed_failed_keeps_that_answer(u
 
 
 def _stranded_open_record(
-        upload_env, monkeypatch, tmp_path, origin, *, lease_age: float, path: str = "/article") -> str:
+        upload_env, monkeypatch, tmp_path, origin, *, lease_age: float, path: str = "/article",
+        save_asked: bool = False) -> str:
     """A real job's record flipped back to open with no thread and no owner process — the shape a death mid-fetch leaves."""
     origin.serve(path, ARTICLE)
     save = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url(path)})
@@ -662,7 +670,7 @@ def _stranded_open_record(
     vault = upload_env[0]
     job_id = save["ref"].rsplit("/", 1)[-1]
     record = link_acquisition._read(vault, job_id)
-    record["state"] = "open"
+    record["state"], record["save_asked"] = "open", save_asked
     record.pop("result", None)
     with link_acquisition._record_mutex(vault, job_id):
         link_acquisition._write(vault, record)
@@ -682,6 +690,18 @@ def test_a_record_whose_lease_is_stale_answers_failed_with_a_next_step(upload_en
 
     assert (reply["outcome"], reply["reason"], reply["next_step"]) == (
         "failed", "the save stopped when the app closed", "save the link again")
+
+
+def test_a_record_whose_owner_went_away_while_filing_is_not_called_not_saved(upload_env, origin, monkeypatch, tmp_path):
+    """The page is stored here, so "Not saved" would be false; saving again finds it."""
+    ref = _stranded_open_record(
+        upload_env, monkeypatch, tmp_path, origin, lease_age=link_acquisition.LEASE_STALE_SECONDS + 60, save_asked=True)
+
+    reply = _read(upload_env, monkeypatch, tmp_path, ref)
+    again = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "unclassified" and reply["user_summary"].startswith("Not confirmed: ")
+    assert again["outcome"] == "already_saved"
 
 
 def test_an_orphaned_record_closes_failed_and_no_resume_brings_it_back(upload_env, origin, monkeypatch, tmp_path):
@@ -720,12 +740,14 @@ def test_resume_adopts_a_stale_lease_but_leaves_a_live_one(upload_env, origin, m
         upload_env, monkeypatch, tmp_path, origin, lease_age=link_acquisition.LEASE_STALE_SECONDS + 60)
     live_ref = _stranded_open_record(upload_env, monkeypatch, tmp_path, origin, lease_age=0, path="/other")
     stale, live = stale_ref.rsplit("/", 1)[-1], live_ref.rsplit("/", 1)[-1]
+    origin.hold = threading.Event()  # an adopted job that finishes leaves `_open` before this test can look
     acquirer = link_acquisition._acquirer(vault)[0]
     try:
         acquirer.resume()
 
         assert stale in acquirer._open and live not in acquirer._open
     finally:
+        origin.hold.set()
         acquirer.stop(timeout=1)
 
 
@@ -936,7 +958,7 @@ def test_a_job_that_deferred_the_earlier_save_check_still_answers_already_saved(
     done = _poll(upload_env, monkeypatch, tmp_path, reply["ref"])
 
     assert reply["outcome"] == "still_working"
-    assert (done["outcome"], done["source"]) == ("already_saved", first["source"])
+    assert (done["outcome"], _source_page(done)) == ("already_saved", _source_page(first))
     assert len(origin.requests) == requests
 
 
@@ -949,7 +971,8 @@ def test_a_link_only_reply_says_plainly_only_the_link_was_kept_and_names_the_nex
     assert reply["outcome"] == "saved_link_only"
     assert reply["user_summary"].startswith("Only the link to Members post was kept")
     assert "not stored" in reply["user_summary"]
-    assert reply["next_step"]
+    # The agent repeats the summary to the person as it is, so the agent's own step stays out of it.
+    assert reply["next_step"].lower() not in reply["user_summary"].lower()
 
 
 def _job_check(monkeypatch, misses: int) -> None:
@@ -984,7 +1007,7 @@ def test_a_job_waits_for_an_unready_earlier_save_check_before_it_fetches(
     done = _poll(upload_env, monkeypatch, tmp_path, reply["ref"])
 
     assert reply["outcome"] == "still_working"
-    assert (done["outcome"], done["source"]) == ("already_saved", first["source"])
+    assert (done["outcome"], _source_page(done)) == ("already_saved", _source_page(first))
     assert len(origin.requests) == requests
 
 
@@ -1042,6 +1065,135 @@ def test_the_longest_host_suffix_wins_the_override(upload_env, origin, monkeypat
     reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/go")})
 
     assert reply["outcome"] == "saved_link_only"
+
+
+@pytest.mark.parametrize(("answers", "named"), [
+    (["no row"], True),
+    (["no row"] * 3, False),
+    (["nothing"], True),
+    (["reply lost"], True),
+    (["no row", "refused", "refused"], False),
+    (["no row", "failed row", "failed row"], False),
+    (["unknown"], True),
+])
+def test_a_save_that_landed_is_never_reported_as_failed_when_its_reply_names_no_page(
+        upload_env, origin, monkeypatch, tmp_path, answers, named):
+    """The reply filter drops the row, or the whole reply, of a page that background work rewrites while it looks."""
+    from evermatter import write_intake, writer_lease
+
+    real, forms = write_intake.invoke_in_background, iter(answers)
+
+    def answered(*args, **kwargs):
+        reply = real(*args, **kwargs)
+        form = next(forms, None)
+        if form == "reply lost":
+            raise writer_lease._PostCommitOutcomeUncertain()
+        if form == "refused":
+            raise sqlite3.OperationalError("database is locked")
+        if form == "unknown":
+            raise OpError("MUTATION_ACKNOWLEDGEMENT_PENDING", "the store has not answered", "Send it again.",
+                          details={"committed": None})
+        if form == "nothing":
+            return None
+        rows = [{"outcome": "failed"}] if form == "failed row" else []
+        return reply if form is None else {**{k: v for k, v in reply.items() if k != "path"}, "files": rows}
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", answered)
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "saved" and ("source" in reply) is named
+    assert len(_pages(upload_env[0])) == 1  # asking again for the reply saved nothing twice
+
+
+def test_a_save_whose_outcome_stays_unknown_is_never_called_not_saved(upload_env, origin, monkeypatch, tmp_path):
+    """A busy refusal of a repeat proves nothing about the first attempt, which can still commit."""
+    from evermatter import write_intake
+
+    answers = iter([None, False, False])
+
+    def unanswered(*_args, **_kwargs):
+        raise OpError("MUTATION_BUSY", "the store is busy", "Send it again.", details={"committed": next(answers)})
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", unanswered)
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "unclassified"
+    assert reply["user_summary"].startswith("Not confirmed: ")
+    assert "save the link again" in reply["next_step"]
+
+
+def test_a_refused_queued_save_does_not_settle_an_earlier_call_without_an_answer(
+        upload_env, origin, monkeypatch, tmp_path):
+    from evermatter import write_intake
+
+    answers = iter([OpError("MUTATION_ACKNOWLEDGEMENT_PENDING", "the store has not answered", "Send it again.",
+                            details={"committed": None}), {"queued_write": {"ref": "wr-1", "status": "accepted"}}])
+
+    def queued(*_args, **_kwargs):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", queued)
+    monkeypatch.setattr(write_intake, "read", lambda *a, **kw: {"queued_write": {
+        "ref": "wr-1", "state": "failed", "error": {"message": "the store refused it", "committed": False}}})
+    origin.serve("/article", ARTICLE)
+    first = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+    assert first["outcome"] == "still_working"
+
+    reply = _read(upload_env, monkeypatch, tmp_path, first["ref"])
+
+    assert reply["outcome"] == "unclassified" and reply["user_summary"].startswith("Not confirmed: ")
+
+
+@pytest.mark.parametrize(("stored", "hold_lives", "outcome", "summary"), [
+    (True, False, "already_saved", "Already saved: "),
+    (False, True, "saved", "Saved "),
+    (False, False, "unclassified", "Not confirmed: "),
+])
+def test_a_save_the_service_stopped_in_is_settled_at_the_next_start(
+        upload_env, origin, monkeypatch, tmp_path, stored, hold_lives, outcome, summary):
+    """The site fails at the next start: that says nothing about the save that the earlier run sent."""
+    from evermatter import write_intake
+
+    vault, real = upload_env[0], write_intake.invoke_in_background
+
+    def stopped(*args, **kwargs):
+        if stored:
+            real(*args, **kwargs)
+        link_acquisition.acquirer_for(vault)._stop.set()
+        raise OpError("MUTATION_ACKNOWLEDGEMENT_PENDING", "the store has not answered", "Send it again.",
+                      details={"committed": None})
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", stopped)
+    monkeypatch.setattr(link_acquisition, "WAIT_SECONDS", 0.5)
+    origin.serve("/article", ARTICLE)
+    ref = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})["ref"]
+    link_acquisition.stop_all(timeout=30)
+    job_id = ref.rsplit("/", 1)[-1]
+    record = link_acquisition._read(vault, job_id)
+    assert record["state"] == "open"
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", real)
+    origin.serve("/article", b"", status=503)
+    if not hold_lives:
+        record["handle"]["expires_at"] = link_acquisition._now()
+        link_acquisition._write(vault, record)
+    acquirer = link_acquisition.start(vault)
+    deadline = time.monotonic() + 30
+    while link_acquisition._read(vault, job_id)["state"] == "open" and time.monotonic() < deadline:
+        time.sleep(0.05)
+    acquirer.stop(timeout=5)
+
+    reply = _read(upload_env, monkeypatch, tmp_path, ref)
+    assert reply["outcome"] == outcome
+    assert reply["user_summary"].startswith(summary)
+    assert len(_pages(vault)) == (0 if outcome == "unclassified" else 1)
 
 
 def test_a_redirect_target_with_a_fragment_is_fetched_without_the_fragment(
@@ -1286,6 +1438,7 @@ def test_read_page_follows_a_queued_write_to_its_final_state(
         "applied": {"ref": "wr-1", "state": "applied",
                     "outcome": {"files": [{"page": "Sources/notes-on-tides.md", "ref": "s-1"}]}},
         "failed": {"ref": "wr-1", "state": "failed", "error": {"message": "the store refused it"}},
+        "unproved": {"ref": "wr-1", "state": "failed", "committed": None, "error": {"message": "no proof"}},
         "kept": {"ref": "wr-1", "state": "kept", "error": {"message": "its input is kept"}},
         "redeeming": {"ref": "wr-1", "state": "redeeming"},
         "queued": {"ref": "wr-1", "state": "queued"},
@@ -1299,10 +1452,12 @@ def test_read_page_follows_a_queued_write_to_its_final_state(
     assert reply["outcome"] == "saved"
 
     # Every terminal write state settles the job's reply; every open one leaves it working.
-    for state, expected in (("failed", "failed"), ("kept", "failed"),
+    for state, expected in (("failed", "failed"), ("unproved", "unclassified"), ("kept", "failed"),
                             ("redeeming", "still_working"), ("queued", "still_working")):
         monkeypatch.setattr(write_intake, "read",
                             lambda *a, _view=views[state], **kw: {"queued_write": _view})
         follow = _read(upload_env, monkeypatch, tmp_path, first["ref"])
         assert follow["outcome"] == expected, state
+    # The queued write's own ref never names the fetch's outcome, so this reply sends the agent to the same ref.
+    assert follow["next_step"] == first["next_step"]
     assert reply["source"]["path"] == "Sources/notes-on-tides.md"

@@ -418,6 +418,46 @@ def test_mcp_schema_binds_material_to_the_target_at_any_rank(tmp_path, enveloped
     assert report["check_verdict"] == ("passed" if target_material.strip() else "failed")
 
 
+@pytest.mark.parametrize(
+    ("served_ref", "failure"),
+    [
+        ("evermatter://memory/00000000-0000-4000-8000-00000000000a", None),
+        ("exomem://memory/00000000-0000-4000-8000-00000000000a", None),
+        ("evermatter://memory/00000000-0000-4000-8000-00000000000b", "unexpected-response"),
+        (None, "unexpected-response"),
+    ],
+)
+def test_mcp_schema_pinning_a_ref_in_one_scheme_matches_the_other(tmp_path, served_ref, failure):
+    # A case file written before the scheme flip pins the old spelling; the service now emits the new one.
+    from fastmcp import FastMCP
+
+    server = FastMCP("test")
+
+    @server.tool
+    def search_memory(query: str) -> dict:
+        return {"hits": [{"ref": served_ref, "text": "target material"}]}
+
+    case = _canary_case()
+    case["expected"] = {
+        "response_schema": {
+            "type": "object",
+            "required": ["hits"],
+            "properties": {
+                "hits": {
+                    "type": "array",
+                    "contains": {
+                        "type": "object",
+                        "required": ["ref"],
+                        "properties": {"ref": {"const": "exomem://memory/00000000-0000-4000-8000-00000000000a"}},
+                    },
+                }
+            },
+        }
+    }
+    report = _run_canary(tmp_path, server, [case], samples=1, warm_up=False, check="availability")
+    assert report["cases"][0]["attempts"][0]["failure"] == failure
+
+
 def test_mcp_schema_can_require_the_target_at_an_exact_rank(tmp_path):
     from fastmcp import FastMCP
 

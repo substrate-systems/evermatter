@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.240.0" # x-release-please-version
+version = "0.242.0" # x-release-please-version
 description = "Local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -268,6 +268,7 @@ dev = [
     # The tenant lock vector generator and its drift test derive Argon2id through it;
     # 44 is the first release with Argon2id.
     "cryptography>=44",
+    "pytest-rerunfailures>=16.7,<17",
 ]
 # TUI snapshot/interaction testing. Separate group: the lean dev matrix must
 # not require the TUI stack; CI opts in explicitly alongside `--extra tui`.
@@ -330,7 +331,9 @@ include = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra -m 'not frame_codecs'"
+# pytest-rerunfailures opens a listening socket and a thread in every pytest process once xdist is
+# installed, which breaks descriptor-limit tests; only the CI shards that rerun enable it.
+addopts = "-ra -m 'not frame_codecs' -p no:rerunfailures"
 timeout = 60
 timeout_method = "thread"
 markers = [

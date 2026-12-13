@@ -1,8 +1,8 @@
 ---
 name: evermatter
-description: 'The user''s long-term memory (Evermatter). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
+description: 'The user''s long-term memory (Evermatter). Use it when a turn touches the user''s own life or work: people they know, health, home, equipment, purchases, accounts, money, travel, plans, projects and past decisions, even mid-chat or in general terms. Before you recommend, ask the user for a fact, or write about one of these, load memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. Recall too before drafting anything the user will send as themselves, even a one-line text (a message, reply, email or post in their name, any language): their voice and the people involved live in memory. The engagement level a tool reports wins: at off, search memory only when asked. Also for KB, vault, Obsidian or notes (save, log, compile, "interesting, save it", "what did I conclude"), capture as allowed. A general question about nothing of the user''s own needs no recall; a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: fc307832ca821c74c7b1d4554a4493a2909869ad672298ec58589c67964412b3
+  skill_contract: c4c1073b6715b3664ec7dcc642e1bce2e3277c45f14c371adcc7254a6c0ac2fa
   version: "0.32.0"
 ---
 
@@ -207,7 +207,7 @@ when you offer it after they repeat one:
 
 1. Look for an owner skill that already covers it, in `skills` or with `search_memory`; revise that one instead of adding a second.
 2. Write the body: what the method is for, when it applies, its steps in the owner's terms, and each destination by name. Name the workflow it builds on ("Builds on evermatter-ingest") instead of restating calls or rules. Link a skill the method reuses in the step that uses it, with a wiki link to its page path, as in "Run [[Skills/check-against-earlier-notes/SKILL]] on the result"; never copy its steps, because the link always reads the linked skill's current text. End the body with its done check: what must be true when the method has run.
-3. Save it with `manage_memory(operation="files.create", arguments={"path": "Skills/<name>/SKILL.md", "frontmatter": {"name": "<name>", "description": "<when it applies, in plain words>"}, "content": "<body>"})`. The description decides when the skill is picked, so say when, not only what.
+3. Save it with `manage_memory(operation="files.create", arguments={"path": "Skills/<name>/SKILL.md", "frontmatter": {"name": "<name>", "description": "<when it applies, in plain words>"}, "content": "<body>"})`. The description decides when the skill is picked, so say when, not only what, and name every kind of task it covers in its first sentence: a recall lists only that sentence. [references/skill-authoring.md](references/skill-authoring.md) says how to shape the rest.
 4. Revise it later with `edit_note(note="Skills/<name>/SKILL.md", action="replace_text", old_text=..., new_text=..., why=...)`.
 
 The next `recall_context` lists the new skill.
@@ -417,8 +417,8 @@ Every new, replaced, or activated compiled note needs at least one valid, non-em
 New governed pages and evidence sidecars carry an immutable `evermatter_id`, and
 write responses name the page by its `title` and a short `id`, and search hits
 carry the same `title` and `id` with a canonical `evermatter://memory/<uuid>` reference
-(`detail="full"` adds the vault path). Older pages carry `exomem_id`, and older references
-begin `exomem://`; both are read, so keep what a page already holds. Every tool that takes a
+(`detail="full"` adds the vault path). Older pages carry a legacy identity key, and older references
+begin with a legacy scheme; both are read, so keep what a page already holds. Every tool that takes a
 page path also takes a title or that `id`. In normal user-facing prose, show the
 note title by default and do not expose the raw canonical ref by default. Add the
 current vault-relative path (`read_page` returns it, and `detail="full"` shows
@@ -430,7 +430,7 @@ machine-readable automation so identity survives moves and renames. Show the
 raw ref only when the user explicitly asks for it or the identifier itself is
 being inspected or debugged. Do not embed the canonical ref as a Markdown link
 target; use a plain title-first citation. Never invent, copy, or edit an
-`evermatter_id` or `exomem_id` by hand.
+`evermatter_id` or a legacy identity key by hand.
 
 Legacy pages are not rewritten automatically. To add IDs, first run
 `inspect_memory(operation="maintenance.backfill_ids")` in its default dry-run mode, inspect the

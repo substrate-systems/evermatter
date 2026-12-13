@@ -1695,10 +1695,11 @@ def test_a_restricted_writer_deletes_no_folder(
 
 
 #: Run-specific values in a write's answer: request and receipt ids, hashes,
-#: and timestamps.
+#: timestamps, and the seconds a page file has waited to catch up (the clock, not the state).
 _VOLATILE_TEXT = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}"
     r"|\d{4}-\d\d-\d\d[T ][\d:.+Z]+"
+    r'|"age_seconds": \d+|waited \d+ seconds'
 )
 
 

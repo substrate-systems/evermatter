@@ -305,7 +305,7 @@ _OBSERVATION = {"path": "Knowledge Base/Notes/Insights/percentage-based-feature-
                 "operation": "add", "category": "operating_constraint", "content": "Evidence settles a lost answer"}
 
 
-def _a_give_up_whose_request(vault: Path, holder, monkeypatch, *, commits: bool) -> str:
+def _a_give_up_whose_request(vault: Path, holder, monkeypatch, *, commits: bool, observation=_OBSERVATION) -> str:
     """Queue `_OBSERVATION`; each replay runs the request when it `commits`, then loses its acknowledgement, until
     the save gives up at the head. The target check cannot read the note, so only the claim can settle the row."""
     from test_write_intake import _Hold
@@ -327,7 +327,7 @@ def _a_give_up_whose_request(vault: Path, holder, monkeypatch, *, commits: bool)
 
     monkeypatch.setattr(write_intake, "invoke_in_background", unacknowledged)
     with _Hold(holder, vault):
-        ref = _send(_command("observe_memory"), vault, _OBSERVATION)["queued_write"]["ref"]
+        ref = _send(_command("observe_memory"), vault, observation)["queued_write"]["ref"]
     _wait_for_state(vault, ref, "failed")
     monkeypatch.setattr(write_intake, "invoke_in_background", real)
     return ref
@@ -384,6 +384,31 @@ def test_a_claim_that_stays_unknown_leaves_its_row_runs_nothing_and_is_read_once
     assert len(reads) == 1
     assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "failed"
     assert _held(vault) == 0
+
+
+def test_rows_whose_claims_stay_open_do_not_starve_older_rows(vault: Path, managers, drainer, monkeypatch) -> None:
+    """Defect: each claim step read only the newest rows, so once a full step of rows stayed open, such as commits that
+    owe their head report through an outage, no pass reached an older row."""
+    from evermatter import context_refs, write_intake_unknown
+
+    _writer, holder = managers
+    sweep, read = write_intake_unknown.sweep_claims, []
+    # Only this test's steps run: the drainer's own step would mark a final claim read or move the cursor.
+    monkeypatch.setattr(write_intake_unknown, "sweep_claims", lambda _vault: 0)
+    older = _a_give_up_whose_request(vault, holder, monkeypatch, commits=False)
+    # Another observation: a resend of the same one would read the first row's claim as it met that row.
+    newer = _a_give_up_whose_request(vault, holder, monkeypatch, commits=False,
+                                     observation={**_OBSERVATION, "content": "A second answer was lost"})
+    refs = {context_refs.parse_ref(ref, write_intake.NAMESPACE): ref for ref in (older, newer)}
+    monkeypatch.setattr(write_intake_unknown, "STEP_ROWS", 1)
+    monkeypatch.setattr(write_intake_unknown, "settle_by_claims",
+                        lambda _vault, row, **_kwargs: read.append(refs[row["id"]]) or "open")
+
+    for _ in range(4):
+        sweep(vault)
+
+    # The step below the oldest row reads none, and the next one starts at the newest again.
+    assert read == [newer, older, newer]
 
 
 def test_an_unconfirmed_call_can_check_its_claim_while_an_unrelated_receipt_writer_runs(

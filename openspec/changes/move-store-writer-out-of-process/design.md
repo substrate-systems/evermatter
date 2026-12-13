@@ -26,7 +26,7 @@ The store code is large. `collection_store/` and `vault_store/` hold about 81,00
 ### D1. Arms A and B run after the in-process levers, and Arm C after S2
 
 **Arms A and B.** They run once two pieces of delivered work have shipped on main. Neither has an OpenSpec change of its own:
-- **The bounded derivation slices:** the records inventory cost fix, with bounded derivation slices and inventory memoisation.
+- **The bounded derivation slices:** the records inventory cost fix (#4043), with bounded derivation slices and inventory memoisation.
 - **The disk code levers:** two levers that `move-store-hot-paths-to-rust` names. A WAL journal size limit keeps the WAL's blocks across resets, and due state stops rewriting its whole file per change.
 
 Those levers are cheaper, act inside the serving process and cut the same waits. Arm A's baseline must include them. Otherwise spike 2 would credit the store process with their gain. Before S2 ships, every save runs whole, so this early run judges on the whole mix alone (spike item 12).

@@ -24,7 +24,9 @@ import datetime as dt
 import json
 import textwrap
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Never
@@ -198,6 +200,11 @@ def _field_spec(field_type: str | Mapping[str, Any], required: bool) -> dict[str
     return {**spec, **({"required": True} if required else {})}
 
 
+def storage_block(strategy: str) -> dict[str, Any]:
+    """The `storage` declaration of a new collection that keeps its rows under `strategy`."""
+    return {"strategy": strategy, "source": _ROWS_SOURCE, "format_version": collections.STORAGE_FORMAT_VERSION}
+
+
 def _minimal_front(
     title: str, collection_id: str, storage: str, natural_key: Sequence[str],
     fields: Mapping[str, str | Mapping[str, Any]], imports: Mapping[str, Any] | None = None,
@@ -211,7 +218,7 @@ def _minimal_front(
         "collection_version": collections.COLLECTION_VERSION,
         "schema_version": 1,
         "lifecycle": "active",
-        "storage": {"strategy": storage, "source": _ROWS_SOURCE, "format_version": collections.STORAGE_FORMAT_VERSION},
+        "storage": storage_block(storage),
         "item_schema": {
             "natural_key": list(natural_key),
             "fields": {name: _field_spec(field_type, name in natural_key) for name, field_type in fields.items()},
@@ -225,6 +232,41 @@ def _minimal_front(
 _DRAFT_SHAPE = _minimal_front("", "", "", (), {}, imports={})
 _MANIFEST_KEYS = frozenset(_DRAFT_SHAPE) | set(memory_refs.IDENTITY_KEYS)
 _ITEM_SCHEMA_KEYS = frozenset(_DRAFT_SHAPE["item_schema"])
+
+
+@dataclass
+class FirstRow:
+    """A new store collection's first row, which the store's create commits in its own transaction (design D11).
+
+    ``selector`` is the drafted manifest path, ``arguments`` the plain append's (`CollectionWriter.append_arguments`)
+    and ``request_id`` the call's own identity. The create sets ``reply``, the row's append reply, once it commits.
+    """
+
+    selector: str
+    arguments: dict[str, Any]
+    request_id: str | None
+    reply: dict[str, Any] | None = None
+
+
+# The facade's signature is the tool's schema, so the row reaches the store's create here and not as an argument.
+# Only `record_memory._append_creating` sets it, around its one create call.
+_FIRST_ROW: ContextVar[FirstRow | None] = ContextVar("evermatter_first_row", default=None)
+
+
+@contextmanager
+def carrying(row: FirstRow | None) -> Iterator[None]:
+    """Let the create of ``row.selector`` in this block commit ``row`` with it."""
+    token = _FIRST_ROW.set(row)
+    try:
+        yield
+    finally:
+        _FIRST_ROW.reset(token)
+
+
+def carried_row(manifest_path: str) -> FirstRow | None:
+    """The first row that the create of ``manifest_path`` commits with it, or None."""
+    row = _FIRST_ROW.get()
+    return row if row is not None and row.selector == manifest_path else None
 
 
 def creates_from_row(action: Any, collection: Any, new_collection: Any) -> bool:

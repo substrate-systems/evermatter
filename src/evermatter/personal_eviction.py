@@ -7,7 +7,15 @@ import json
 import shutil
 from pathlib import Path
 
-from . import freshness, held_fs, media_bindings, media_capacity, media_store, originals, writer_lease
+from . import (
+    freshness,
+    held_fs,
+    media_bindings,
+    media_capacity,
+    media_store,
+    originals,
+    writer_lease,
+)
 
 
 def _refusal(reason: str) -> media_store.MediaStoreError:

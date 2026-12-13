@@ -2,8 +2,10 @@
 
 The context catalogue keeps recordings out of the leads, so a moment that only a recording's transcript holds would
 never reach recall's reply. Discovery (`working_set.task_candidates`) runs `choose` after its fusion. A recording
-qualifies when its best row clears the dense reading's own threshold and ranks within the lead limit. A compiled
-page that lists it in `sources` then carries its passage, and joins the leads when it is not one. Compilation
+qualifies when a compiled lead lists it in a source field and its best row beats chance for the rows of that lead's
+own recordings; that lead then carries its passage. Otherwise a recording qualifies when its best row clears the dense
+reading's own threshold and ranks within the lead limit, and a compiled page that lists it carries its passage, joining
+the leads when it is not one. Compilation
 (`context_task.compile_context`) projects the recording, cuts the passage (`Passage.of`) and seats it in the
 reply's room.
 """
@@ -45,6 +47,11 @@ class Reading:
     ranked: Mapping[str, float]
     outside: Sequence[tuple[str, float, Any]]
     best_of: Callable[[Collection[str]], dict[str, float]]
+    #: Each given page's best fresh row: `(score, ChunkRef, rows)`, `rows` counting the page's scored rows.
+    best_rows: Callable[[Collection[str]], dict[str, tuple[float, Any, int]]]
+    #: The level that the best of that many rows beats only by chance, calibrated on every row the reading scored;
+    #: None when they are too few to calibrate (`chance_band.chance_floor`).
+    floor: Callable[[int], float | None]
 
 
 @dataclass
@@ -86,20 +93,26 @@ def choose(
     """
     from . import context_task, lexstore, request_budget, working_set
 
-    if reading is not None and reading.threshold is not None and not reading.outside:
-        choice.outcome = "none_qualified"
-        return leads, []
     # The leads already found must still be projected, so the step may spend only what that leaves.
     with request_budget.leaving(request_budget.task_projection_reserve(len(leads))), lexstore.stopping_at_budget():
         if request_budget.skipped_at_deadline(STAGE):
             # This also covers a deadline that stopped the dense reading itself, which is no missing reading.
             choice.outcome = "skipped_deadline"
             return leads, ["budget"]
-        if reading is None or reading.threshold is None:
-            # No scores, or too few admitted rows to calibrate a threshold: the reading cannot judge a recording.
+        if reading is None:
             choice.outcome = "dense_unavailable"
             return leads, []
         try:
+            if _from_leads(vault_root, choice, reading=reading, leads=leads, entries=entries, covered=covered,
+                           admitted=admitted, fresh=fresh, checkpoint=checkpoint):
+                return leads, []
+            if reading.threshold is None:
+                # Too few admitted rows to calibrate a threshold: the reading cannot judge a recording.
+                choice.outcome = "dense_unavailable"
+                return leads, []
+            if not reading.outside:
+                choice.outcome = "none_qualified"
+                return leads, []
             return _choose(
                 vault_root, choice, reading=reading, leads=leads, entries=entries, covered=covered,
                 admitted=admitted, limit=limit, depth=depth, fresh=fresh, checkpoint=checkpoint,
@@ -123,6 +136,62 @@ class _Stopped(Exception):
 
 class _Unread(Exception):
     """A store that the step reads cannot answer yet, such as a graph or a catalogue that is still catching up."""
+
+
+def _from_leads(
+    vault_root: Path, choice: Choice, *, reading: Reading, leads: list[dict[str, Any]], entries: Mapping[str, Any],
+    covered: Collection[str], admitted: Callable[[Sequence[str]], set[str]], fresh: Any, checkpoint: Any,
+) -> bool:
+    """Attach to a compiled lead the best line of a recording that it lists, when that line beats chance.
+
+    The lead vouches for the pages that its source fields list, so their rows are scored whatever their rank in the
+    reading: a transcript in another language than the turn ranks below the pages written in it. The floor is the
+    chance level for the rows of that lead's own audio and video pages (`Reading.floor`). True when a lead carries
+    the passage.
+    """
+    from . import (
+        chance_band,
+        epistemic_graph,
+        find_corpus,
+        media_engines,
+        note_types,
+        transcript_passages,
+    )
+
+    type_basis = note_types.Basis(vault_root)
+    notes: list[tuple[str, set[str]]] = []
+    # Every lead, best first: the passage rides its lead in place, so a lower lead moves nothing above it. The lead
+    # limit bounds the reads.
+    for lead in leads:
+        path = lead["source_ref"]
+        if _served_by_slice(path, entries, covered):
+            # The turn slice is another block with its own guard, so none of its items can carry the passage.
+            continue
+        # The page cache that discovery's other readers use; the leads are projected next, so this read is shared.
+        page = find_corpus.CACHE.get(vault_root / path, vault_root)
+        if page is None or not type_basis.selects(page.page_type, note_types.ranks_as_compiled):
+            continue
+        notes.append((path, transcript_passages.cited_paths(epistemic_graph.source_links(page.frontmatter))))
+    wanted = set().union(*(paths for _note, paths in notes)) if notes else set()
+    allowed = admitted(sorted(wanted)) if wanted else set()
+    kinds = _ordering_rows(vault_root, allowed, fresh, checkpoint) if allowed else {}
+    recordings = {
+        path for path in allowed
+        if (ranking := getattr(kinds.get(path), "ranking", None)) is not None
+        and ranking.media_type in media_engines.SPEECH_KINDS
+    }
+    scored = reading.best_rows(recordings) if recordings else {}
+    for note, paths in notes:
+        rows = {path: scored[path] for path in paths & scored.keys()}
+        # Each lead is tested on its own recordings' rows: the fewer rows a best line is picked from, the lower the
+        # level that chance reaches (design D2).
+        qualifying = chance_band.best_above_chance(rows, reading.floor)
+        if qualifying:
+            recording = qualifying[0]
+            choice.recording, choice.chunk, choice.carrier = recording, rows[recording][1], note
+            choice.outcome = "attached"
+            return True
+    return False
 
 
 def _choose(
@@ -170,14 +239,11 @@ def _choose(
         and type_basis.selects(ranking.page_type, note_types.ranks_as_compiled)
     }
 
-    def served_by_slice(page: str) -> bool:
-        return page in covered or (entries[page].ref or page) in covered
-
     sliced = False
     lead_paths = [lead["source_ref"] for lead in leads]
     for recording, _score, chunk in qualified:
         pages = [page for page in citing.get(recording, ()) if page in compiled]
-        servable = [page for page in pages if not served_by_slice(page)]
+        servable = [page for page in pages if not _served_by_slice(page, entries, covered)]
         if pages and not servable:
             # The turn slice is another block with its own guard, so none of its items can carry the passage.
             sliced = True
@@ -200,6 +266,12 @@ def _choose(
         return [*leads[: limit - 1], lead], ["lane_truncated"]
     choice.outcome = "left_out" if sliced else "not_cited"
     return leads, []
+
+
+def _served_by_slice(page: str, entries: Mapping[str, Any], covered: Collection[str]) -> bool:
+    """Whether the turn slice serves `page`, by its path or its ref."""
+    entry = entries.get(page)
+    return page in covered or (entry is not None and (entry.ref or page) in covered)
 
 
 def _ordering_rows(vault_root: Path, paths: set[str], fresh: Any, checkpoint: Any) -> Mapping[str, Any]:

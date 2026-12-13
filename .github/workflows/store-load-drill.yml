@@ -2,7 +2,7 @@
 # 10,000 pages link to) read by an owner and by restricted callers, judged against the
 # `store-load-*` bars in src/evermatter/request_latency_contract.json.
 #
-# Dispatch it by hand, at most once a week. It has no schedule and no pull_request trigger: one
+# Dispatch it by hand, at most once a week; `drills: records` leaves the store-mode drill out. It has no schedule and no pull_request trigger: one
 # run holds a hosted runner for hours, and hosted runners are a shared, finite pool. It gates no pull request
 # and no release. A dispatch on a branch runs the drill twice on the same runner, once on the branch and once on
 # the merge base with main, with this branch's drill module in both, and judges every cell against main, bar or no bar:
@@ -18,8 +18,14 @@
 #
 # The second job is the Records contention drill: a Records collection at 5,000 and 100,000 rows read by eight
 # clients, one of them restricted, while a synthetic maintenance job holds the store thread and saves arrive at
-# the vault rate. It reports each measurement and asserts none. A dispatch on main records the "after" of S1 and
-# the "before" of the later stages of openspec/changes/serve-records-reads-from-the-last-commit (task 1.6).
+# the vault rate. Its create cells come last: they move the vault's pages into the store, add the served save drill's
+# page saves at its contended rate, and make a routine create of a new collection with its first row under that load
+# (openspec/changes/publish-collection-creates-off-boundary, task 5.1). It reports each measurement and asserts
+# none. A dispatch on main records the "after" of S1 and the "before" of the later stages of
+# openspec/changes/serve-records-reads-from-the-last-commit (task 1.6). A dispatch on a branch also runs this
+# branch's drill module on the merge base with main, on the same runner, and uploads that report as the "before".
+# A dispatch that names `records_base`, on main too, runs that "before" on the named ref instead, such as the
+# released package's tag.
 name: Store load drill
 
 on:
@@ -37,6 +43,19 @@ on:
         description: Samples per cell. A dispatch with fewer than the store-load bars' min_samples is refused.
         type: number
         default: 3
+      records_base:
+        description: >-
+          The ref that the Records drill's "before" runs on, such as a release tag. Empty means the merge base with
+          main, and a dispatch on main then runs no "before".
+        type: string
+        default: ""
+      drills:
+        description: >-
+          Which drills run. `records` runs only the Records contention drill and the served save drill, and leaves
+          out the store-mode drill, which holds a runner for hours.
+        type: choice
+        options: [all, records]
+        default: all
 
 permissions:
   contents: read
@@ -80,6 +99,7 @@ jobs:
   store-load-drill:
     name: store-mode load drill
     needs: repeats
+    if: inputs.drills != 'records'
     runs-on: ubuntu-24.04
     # Hosted runners end a job at 360 minutes, so each of the two drill runs gets 170 and the rest
     # covers setup, the base worktree, judging and uploads.
@@ -170,6 +190,7 @@ jobs:
     name: Records contention drill
     needs: repeats
     runs-on: ubuntu-24.04
+    # Each of the two drill runs gets 110 minutes; the rest covers setup, the base worktree and uploads.
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
@@ -180,8 +201,8 @@ jobs:
         with:
           enable-cache: true
           prune-cache: true
-      - name: Run the contended and idle Records cells
-        timeout-minutes: 230
+      - name: Run the contended, idle and create Records cells
+        timeout-minutes: 110
         env:
           EVERMATTER_DISABLE_CLIP: "1"
           EVERMATTER_DISABLE_EMBEDDINGS: "1"
@@ -193,13 +214,51 @@ jobs:
           EVERMATTER_RECORDS_DRILL_REPORT: ${{ runner.temp }}/records-contention-drill.json
         run: >-
           uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
-          -p no:randomly -q -rP --timeout 13800
+          -p no:randomly -q -rP --timeout 6600
+      - name: Add a worktree of the "before" ref
+        # Also after a failed run, so the base still measures; never after a cancel.
+        if: ${{ !cancelled() && (github.ref != 'refs/heads/main' || inputs.records_base != '') }}
+        # The base runs this ref's drill module on the base's code, so both runs measure each cell the same way.
+        env:
+          BASE: ${{ inputs.records_base }}
+        run: |
+          if [ -z "$BASE" ]; then
+            echo "::notice title=Records drill before::The before runs on the merge base with main, which already publishes routine creates off the vault boundary. Name a release before that change in records_base to measure a create under the boundary."
+          fi
+          git worktree add --detach "${{ runner.temp }}/base" "${BASE:-$(git merge-base HEAD origin/main)}"
+          cp tests/test_records_contention_drill.py "${{ runner.temp }}/base/tests/"
+      - name: Run the same cells on the "before" ref
+        # Also after a failed run, so the base still measures; never after a cancel.
+        if: ${{ !cancelled() && (github.ref != 'refs/heads/main' || inputs.records_base != '') }}
+        timeout-minutes: 110
+        # The base's code and lockfile with this ref's drill module (copied in the step above).
+        working-directory: ${{ runner.temp }}/base
+        env:
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+          PYTHONDONTWRITEBYTECODE: "1"
+          EVERMATTER_RECORDS_DRILL_ROWS: "5000,100000"
+          EVERMATTER_RECORDS_DRILL_SECONDS: "60"
+          EVERMATTER_RECORDS_DRILL_REPEATS: ${{ inputs.repeats }}
+          EVERMATTER_RECORDS_DRILL_REPORT: ${{ runner.temp }}/records-contention-drill-base.json
+        run: >-
+          uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
+          -p no:randomly -q -rP --timeout 6600
       - name: Upload the report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: records-contention-drill
           path: ${{ runner.temp }}/records-contention-drill.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload the "before" report
+        if: always() && (github.ref != 'refs/heads/main' || inputs.records_base != '')
+        uses: actions/upload-artifact@v4
+        with:
+          name: records-contention-drill-base
+          path: ${{ runner.temp }}/records-contention-drill-base.json
           if-no-files-found: warn
           retention-days: 7
 

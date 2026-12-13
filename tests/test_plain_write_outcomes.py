@@ -15,6 +15,8 @@ from evermatter import (
     commands,
     mutation_terminal,
     operation_entries,
+    relation_options,
+    relation_registry,
     relation_review,
     writer_lease,
 )
@@ -266,6 +268,28 @@ def test_the_public_tool_asks_for_a_reason_when_a_page_stands_alone(
     assert refused["error"]["retry"]["arguments"] == {"unlinked_reason": "<why this page stands alone>"}
     assert saved["title"] == "Alone"
     assert relation_review.load_relation_reviews(vault)[-1].reason == REASON
+
+
+def test_the_public_tool_names_what_links_a_page_that_stands_alone_so_one_retry_lands(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the refusal of a page with no link offered only a reason to stand alone, so an agent that had a
+    related page guessed a relation, and the guess was refused again. It names the relations that qualify and
+    the prose link, and a retry with the first listed relation lands."""
+    mcp = _mcp(monkeypatch)
+    peer = _seed_peer(vault).removesuffix(".md")
+    page = {"title": "Alone", "content": _PAGE}
+
+    refused = _call(mcp, "create_note", page)
+    relation = refused["error"]["candidates"][0]
+    saved = _call(mcp, "create_note", {**page, "content": f"{_PAGE}\n## Relations\n\n- {relation} [[{peer}]]\n"})
+
+    named = relation_options.named_relations(relation_registry.load_registry(vault))
+    assert refused["error"]["code"] == "RELATION_DISPOSITION_MISSING"
+    assert refused["error"]["candidates"] == list(named)
+    assert all(key in refused["error"]["message"] for key in named)
+    assert "prose link" in refused["error"]["message"]
+    assert saved["title"] == "Alone"
 
 
 def _manage_file(vault: Path, **arguments: object) -> dict:

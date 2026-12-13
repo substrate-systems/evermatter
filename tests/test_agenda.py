@@ -346,6 +346,39 @@ def test_an_untopical_recall_carries_the_agenda_after_positions_and_before_the_m
     assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"]
 
 
+@pytest.mark.parametrize("plans_have_dates", [True, False])
+def test_recall_keeps_dated_rows_when_plan_names_do_not_fit(vault, plans_have_dates):
+    """Checked plans list their names; plans that declare no dates list theirs as unchecked. Either list could crowd
+    out the day's commitments, so each collapses to its count before a dated row goes."""
+    root, writer = vault
+    manifest = dated_plan() if plans_have_dates else plan_text("planning")
+    for number, name in enumerate(
+        (
+            "Library volunteer rota and the spring collection inventory",
+            "Maintenance projects for the community workshop and tool library",
+            "School garden planting schedule and irrigation checks",
+            "Community theatre rehearsal schedule and equipment handover",
+        ),
+        start=10,
+    ):
+        writer.create_collection(
+            plan_path("planning").replace("/Work/", f"/{name}/"),
+            manifest.replace(CID, key(number)).replace("title: Work\n", f"title: {name}\n"),
+            why="Add a dated plan",
+            scaffold=False,
+        )
+    plan(writer, 1, "Return the borrowed tools", window_start="2026-12-11")
+    visit(writer, 2, "Dentist appointment", "2026-12-14T10:00:00Z")
+
+    packet = recall(root, turn="What do I have on today?", max_chars=2000)
+
+    block = packet["agenda"]
+    assert titles(block, "today") == ["Return the borrowed tools"]
+    assert titles(block, "next_days") == ["Dentist appointment"]
+    assert "cut" not in block
+    assert agenda.size(block) <= 500
+
+
 def test_the_smallest_budget_still_carries_the_counts_within_the_agendas_quarter(vault):
     """At max_chars 500 the agenda has about 125 characters: it keeps its counts rather than crowding out the reply."""
     root, writer = vault

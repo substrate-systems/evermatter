@@ -21,6 +21,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
+from test_collection_store_s1_gate import _until
 from test_collection_store_service import DAILY, DAILY_PATH, DAILY_TEXT, OWNER, call
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 from test_collection_store_writer import manifest_path
@@ -529,6 +530,8 @@ def _enrol_store_collections(root: Path, count: int) -> list[str]:
         path = DAILY_PATH.replace("Daily", f"Extra{index}")
         text = DAILY_TEXT.replace(DAILY, f"7777777{index}-7777-4777-8777-777777777777").replace("Daily", f"Extra{index}")
         call(root, "record_memory", action="create", manifest_path=path, manifest_text=text, why="more store pages")
+        # A create answers before the store thread's view pass places its manifest page in the vault.
+        _until(lambda path=path: (root / path).exists())
         pages.append(path)
     return pages
 

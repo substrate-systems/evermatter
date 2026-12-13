@@ -107,7 +107,8 @@ def test_the_review_tool_lists_each_item_with_what_the_store_lists_and_a_sentenc
     )
     assert row["file"] == {"exists": True, "sha256": item.file.sha256, "size": item.file.size}
     assert row["store"] == {"revision": item.store.revision, "sha256": item.store.sha256}
-    assert answer["outcome"].startswith("1 file changed outside Evermatter and waits for a choice.")
+    assert "earlier save" in answer["outcome"]
+    assert "keep-mine replaces the stored page" in answer["outcome"]
     assert (row["resolvable"], row["keep_mine_possible"]) == (True, True)
     assert row["choices"] == ["keep-mine", "keep-store"]
     assert answer["total"] == 1 and answer["truncated"] is False

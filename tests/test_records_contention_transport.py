@@ -53,8 +53,6 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     shutil.copytree(FIXTURE_VAULT / schema_refs, root / schema_refs)
     monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)
     monkeypatch.delenv("EVERMATTER_OAUTH_STORAGE_URL", raising=False)
-    # This fixture uses a fake multi-host writer coordinator and local OAuth storage.
-    monkeypatch.setattr(server_auth, "_shared_storage_settings", lambda: None)
     monkeypatch.setenv("GITHUB_CLIENT_ID", "fixture-client")
     monkeypatch.setenv("GITHUB_CLIENT_SECRET", "fixture-secret")
     monkeypatch.setenv("EVERMATTER_GITHUB_USERNAME", "example-owner")

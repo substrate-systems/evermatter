@@ -71,7 +71,9 @@ def is_workflow_state_path(rel_path: str) -> bool:
     Doors write these records for every caller, and no audience is served them. Nothing compiles
     them as policy. The match is exact, so a variant spelling stays a policy path.
     """
-    from .. import relation_review  # the review folder is its owner's constant; a top-level import would cycle
+    from .. import (
+        relation_review,  # the review folder is its owner's constant; a top-level import would cycle
+    )
 
     parts = tuple(str(rel_path or "").split("/"))
     # These are canonical path components and fixed storage folders, not a vocabulary or a meaning classifier.

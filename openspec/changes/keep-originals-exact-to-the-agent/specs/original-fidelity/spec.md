@@ -1,0 +1,163 @@
+## ADDED Requirements
+
+### Requirement: Views name their original
+
+Every image view SHALL state the original's SHA-256, its source box in original pixels, rotation, scale, encoder and decoder, and whether it is lossy with the reason.
+
+#### Scenario: An agent views a region
+
+- **WHEN** an agent views a region of a stored image
+- **THEN** the reply names the original's SHA-256, the box in original pixels, the scale, the encoder and the decoder
+
+#### Scenario: A reduced bit depth
+
+- **WHEN** a view's decode reduces a 16-bit original to 8 bits
+- **THEN** the reply says it is lossy and names the reason
+
+### Requirement: No view is upscaled
+
+A view's scale SHALL NOT exceed 1 whatever size the caller requests.
+
+#### Scenario: A request larger than the source box
+
+- **WHEN** the requested size exceeds the source box
+- **THEN** the view is the box at scale 1
+
+### Requirement: Original-scale views are exact or refused
+
+A view at `max_side: "original"` SHALL be an exact PNG within the client's inline bound, or SHALL be refused with the covering tile calls listed, and SHALL NOT be shrunk.
+
+#### Scenario: An original view beyond the bound
+
+- **WHEN** an original-scale view exceeds the tile bound
+- **THEN** the server refuses it and lists the tile calls that cover it
+
+### Requirement: Tiles are lossless and bounded
+
+A tile SHALL be a rectangle of the upright original's decoded pixels at scale 1 whose encoded size is within the per-image inline bound. A call SHALL decode the original once, stop at the per-call byte limit, and list the tiles it did not show.
+
+#### Scenario: Reassembling a generated image
+
+- **WHEN** every tile of a generated image is fetched
+- **THEN** the reassembled pixels equal the image's upright decode
+
+#### Scenario: A grid beyond the call's bytes
+
+- **WHEN** the requested tiles exceed the per-call byte limit
+- **THEN** the reply shows the earlier tiles, lists the others as not shown, and states each tile's measured bytes
+
+### Requirement: Caller rotation
+
+`rotate` SHALL turn the upright image by 90, 180 or 270 degrees clockwise.
+
+#### Scenario: A quarter turn
+
+- **WHEN** `rotate` is 90
+- **THEN** the view is the upright image turned 90 degrees clockwise
+
+### Requirement: Derivative keys fail closed
+
+The grant checker SHALL refuse a claim that holds `tile` with `region`, an image key with `range`, an optional key on a native claim, an unknown key, or a key whose value fails its validation.
+
+#### Scenario: A claim with conflicting keys
+
+- **WHEN** a claim holds `tile` and `region`
+- **THEN** the checker refuses it
+
+#### Scenario: An image key beside a time range
+
+- **WHEN** a claim holds `region` and `range`
+- **THEN** the checker refuses it
+
+#### Scenario: An unknown key
+
+- **WHEN** a claim holds a key the checker does not list
+- **THEN** the checker refuses it
+
+#### Scenario: A rotation that is not a quarter turn
+
+- **WHEN** a claim holds a `rotation` other than 90, 180 or 270
+- **THEN** the checker refuses it
+
+### Requirement: Whole-file routes refuse derivative claims
+
+A route that serves whole files SHALL send no bytes for a claim that holds a derivative key.
+
+#### Scenario: A region claim on the native route
+
+- **WHEN** a `region` claim reaches the native route
+- **THEN** no bytes are sent
+
+#### Scenario: A tile claim on the native route
+
+- **WHEN** a claim with a `tile` key reaches the native route
+- **THEN** no bytes are sent
+
+#### Scenario: A region claim on the HTTPS whole-file route
+
+- **WHEN** a `region` claim reaches the whole-file HTTPS route
+- **THEN** no bytes are sent
+
+### Requirement: Derivative links are exact
+
+A derivative link SHALL serve the requested box as PNG at scale 1 with a `Repr-Digest` header, and SHALL answer a busy download slot with `503` and `Retry-After`.
+
+#### Scenario: A person opens a derivative link
+
+- **WHEN** a person opens a derivative link
+- **THEN** the response is that box's PNG at scale 1 with `Repr-Digest`
+
+#### Scenario: Both download slots are busy
+
+- **WHEN** a derivative link is opened while every download slot is busy
+- **THEN** the response is `503` with `Retry-After` and no bytes
+
+### Requirement: Originals carry their digest
+
+A whole-original download SHALL send `Repr-Digest` of the stored bytes.
+
+#### Scenario: A whole original
+
+- **WHEN** a client downloads a whole original
+- **THEN** `Repr-Digest` equals the original's recorded SHA-256
+
+### Requirement: Client image limits are data
+
+The client class's image limits SHALL come from a data file naming each row's documentation and read date, and an unknown client SHALL use the `default` row.
+
+#### Scenario: An unknown client
+
+- **WHEN** a client matches no row
+- **THEN** the `default` row sizes its images
+
+### Requirement: Derivatives never replace originals
+
+Saving a derivative SHALL create a new filing that lists its original in `sources:` through the `derived_from` relation, and SHALL NOT change the original's binding.
+
+#### Scenario: A derivative is saved
+
+- **WHEN** a derivative is saved with its original as its source
+- **THEN** it is a new filing and the original's hash and path are unchanged
+
+### Requirement: Lineage verification does not reveal pixels
+
+The server SHALL record a lossless derivative as `verified` only for a caller who may read the original under the same release decision, with the decoder identity; for any other caller it SHALL record `declared` without comparing.
+
+#### Scenario: A caller who cannot read the original
+
+- **WHEN** a caller who may not read an original saves a derivative claiming it
+- **THEN** the lineage is `declared` and the reply does not say whether the pixels match
+
+### Requirement: Discovery tells the truth
+
+When a verified client binding's last recorded tool list predates the served surface fingerprint, `read_instructions` SHALL name the binding and the refresh action, and SHALL say the list is older than the release, not that an operation is missing.
+
+#### Scenario: A stale client list
+
+- **WHEN** a client binding's last list is older than the served fingerprint
+- **THEN** `read_instructions` names the binding and says to refresh the connector
+
+#### Scenario: A client with no binding
+
+- **WHEN** a connection has no verified client binding
+- **THEN** `read_instructions` says its tool list is not tracked and names no refresh

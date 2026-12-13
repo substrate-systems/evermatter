@@ -802,6 +802,19 @@ _WAIT_CAP: contextvars.ContextVar[tuple[float, float] | None] = contextvars.Cont
 
 
 _QUEUEABLE: contextvars.ContextVar[bool] = contextvars.ContextVar("exomem_intake_queueable", default=False)
+#: Set around a save that a waiting sender runs on arrival: its answer is the send's exit, so the save
+#: never queues to land later, and its own idempotency key settles a withheld reply instead.
+_UNQUEUED: contextvars.ContextVar[bool] = contextvars.ContextVar("exomem_intake_unqueued", default=False)
+
+
+@contextmanager
+def never_queued() -> Iterator[None]:
+    """Run the calls inside without the intake: a busy refusal answers at once, nothing lands later."""
+    token = _UNQUEUED.set(True)
+    try:
+        yield
+    finally:
+        _UNQUEUED.reset(token)
 
 
 def queues_busy_refusal() -> bool:
@@ -4122,7 +4135,7 @@ def _failed_answer(row: sqlite3.Row, error: str | None) -> dict[str, Any]:
 
 def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Admission | None:
     """The intake admission for one dispatched call, or ``None`` when the intake does not apply."""
-    if _REPLAY.get() is not None or _REDEEM.get() is not None:
+    if _REPLAY.get() is not None or _REDEEM.get() is not None or _UNQUEUED.get():
         return None
     if not (getattr(command, "busy_intake", False) or getattr(command, "receipted_intake", False)) or not injected:
         return None
@@ -4435,9 +4448,11 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
 
     Reading consumes nothing: a save leaves the block only when it is applied, or failed and
     dismissed. A kept row joins it once the grace after the reply that named it ends, and leaves
-    it when it is redeemed, superseded or dismissed.
+    it when it is redeemed, superseded or dismissed. A failed or kept save that the save notice
+    retires (`write_intake_notice.retirement`) stays out of the block's saves, counts and summary;
+    its row stays.
     """
-    from . import write_intake_kept
+    from . import write_intake_kept, write_intake_notice
     from .write_intake_kept import GRACE_SECONDS, KEPT, fill_sentence, redeem_call
     from .write_intake_settle import NOT_LANDED_CODE, input_not_kept, unknown_step
 
@@ -4486,13 +4501,32 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                        f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
                        f"{'title_row.title' if titled else 'NULL'} AS title")
             titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
+            # Failures under this login's older access identifiers are its own once the issuer verified them;
+            # unresolved ones are neither its own nor another login's, and the coverage says so.
+            complete = write_intake_access.complete_coverage(conn, scopes)
+            # The registration's age read runs only for a caller whose own scopes hold a save it could leave out.
+            own_holds = conn.execute(
+                f"SELECT 1 FROM intake_receipt_counts WHERE scope IN ({', '.join('?' for _scope in scopes)}) "
+                "AND state IN (?, ?) AND n > 0 LIMIT 1", (*scopes, FAILED, KEPT),
+            ).fetchone() is not None
+            # The notice's own rule, so both leave out the same saves. An older access identifier's failures are
+            # counted, never read by row, so a login that holds them retires none: its count would mix every age.
+            retire = (write_intake_notice.retirement(conn, scopes, time.time()) if complete and own_holds
+                      else write_intake_notice.Retirement.none(time.time()))
             failed_rows, queued_rows, kept_rows = [], [], []
             own_failed, own_queued, own_kept, own_later = 0, 0, 0, 0
+            # The caller's retired failed saves, those of them a later save answered, and its retired kept saves.
+            retired_failed, retired_later, retired_kept = 0, 0, 0
             for scope in scopes:
+                announced, since = retire.announced(scope)
+                if (aged := retire.scopes.get(scope)) is not None:
+                    retired_failed += aged.failed
+                    retired_later += aged.later
+                    retired_kept += aged.kept
                 failed_rows += conn.execute(
                     f"SELECT {columns} FROM intake_scoped_receipts AS scope_row INDEXED BY intake_receipt_scope "
-                    f"JOIN intake USING (seq){titles} WHERE scope_row.receipt_scope = ? AND scope_row.state = ? "
-                    "ORDER BY scope_row.seq DESC LIMIT ?", (scope, FAILED, _UNSETTLED_LIMIT),
+                    f"JOIN intake USING (seq){titles} WHERE scope_row.receipt_scope = ? AND scope_row.state = ?"
+                    f"{announced} ORDER BY scope_row.seq DESC LIMIT ?", (scope, FAILED, *since, _UNSETTLED_LIMIT),
                 ).fetchall()
                 # Literal states, not parameters: SQLite uses the partial open-age index only for its own predicate.
                 queued_rows += conn.execute(
@@ -4531,21 +4565,21 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     # active index so both reads visit only the scope's capped open kept rows.
                     kept_source = "FROM intake INDEXED BY intake_kept_grace"
                     kept_where = (f"WHERE intake.scope = ? AND intake.state = '{KEPT}' "
-                                  "AND intake.superseded_at IS NULL AND COALESCE(intake.told_at, 0) <= ?")
+                                  "AND intake.superseded_at IS NULL AND COALESCE(intake.told_at, 0) <= ?"
+                                  f"{announced}")
                     kept_rows += conn.execute(
-                        f"SELECT {columns}, intake.redeem_fill {kept_source}{titles} {kept_where} "
+                        f"SELECT {columns}, intake.redeem_fill, "
+                        f"{write_intake_kept.overrides_not_kept_sql('intake')} AS overrides_not_kept "
+                        f"{kept_source}{titles} {kept_where} "
                         "ORDER BY intake.seq DESC LIMIT ?",
-                        (scope, told_before, _UNSETTLED_LIMIT),
+                        (scope, told_before, *since, _UNSETTLED_LIMIT),
                     ).fetchall()
                     own_kept += conn.execute(
-                        f"SELECT COUNT(*) {kept_source} {kept_where}", (scope, told_before),
+                        f"SELECT COUNT(*) {kept_source} {kept_where}", (scope, told_before, *since),
                     ).fetchone()[0]
             all_failed = conn.execute(
                 "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),
             ).fetchone()[0]
-            # Failures under this login's older access identifiers are its own once the issuer verified them;
-            # unresolved ones are neither its own nor another login's, and the coverage says so.
-            complete = write_intake_access.complete_coverage(conn, scopes)
             older_own, older_unresolved = (0, 0) if complete else write_intake_access.older_failed_counts(conn, scopes)
             own_failed += older_own
     except FileNotFoundError:
@@ -4554,6 +4588,10 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         log.debug("write intake could not read unsettled saves for a reply", exc_info=True)
         return dict(_UNKNOWN_UNSETTLED)
     others = max(0, all_failed - own_failed - older_unresolved)
+    # After `others`, which subtracts the caller's every failed save from the store's: a retired one is no other's.
+    own_failed = max(0, own_failed - retired_failed)
+    own_later = max(0, own_later - retired_later)
+    retired = retired_failed + retired_kept
     own = own_failed + own_queued
     if not own and not own_kept and not others and not older_unresolved:
         return None
@@ -4573,6 +4611,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             save["redeem"] = redeem_call(save["ref"], row["redeem_fill"])
             if row["redeem_fill"]:
                 save["fill"] = fill_sentence(row["redeem_fill"])
+            save.update(write_intake_kept.overrides_not_kept(row["overrides_not_kept"]))
         elif row["unresolved"]:
             # Every cell gives the same step, picked by the stored mark; no stored arguments are read (decision 7).
             save["committed"] = None
@@ -4599,6 +4638,9 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         [names[save["ref"]] for save in saves if save["state"] == KEPT], own_kept, cloud=cloud,
         later_names=[names[save["ref"]] for save in saves if save.get("later_save")], later=later,
     )
+    if summary and retired:
+        # Beside what it announces only: a block of old saves alone is silent about them, as the notice is.
+        summary += " " + write_intake_notice.OLDER_IN_REVIEW
     block: dict[str, Any] = {
         "state": "ready",
         **({"summary": summary} if summary else {}),
@@ -4615,8 +4657,9 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     diagnostics = {
         **({"other_logins_failed": others} if others else {}),
         **({"unmatched_failed": older_unresolved} if older_unresolved else {}),
-        # An older own failure is counted but not named; the owner's local list names it.
-        **({"next_step": "evermatter intake list"} if not cloud and (others or older_unresolved or older_own) else {}),
+        # An older own failure is counted but not named, and a retired one neither; the owner's local list names both.
+        **({"next_step": "evermatter intake list"}
+           if not cloud and (others or older_unresolved or older_own or retired) else {}),
         # The person's own way to remove a failed save; each save's `ref` is in `saves`.
         **({"dismiss_command": "evermatter intake dismiss <ref>"} if own_failed and not cloud else {}),
     }
@@ -4790,7 +4833,7 @@ def _kept_columns(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> dict
     Only a store that holds such a row has them, so a store from the previous release is never
     asked for them.
     """
-    from .write_intake_kept import KEPT_STATES
+    from .write_intake_kept import KEPT_STATES, overrides_not_kept_sql
 
     sequences = [row["seq"] for row in rows if row["state"] in KEPT_STATES]
     if not sequences:
@@ -4798,6 +4841,7 @@ def _kept_columns(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> dict
     marks = ", ".join("?" for _ in sequences)
     return {kept["seq"]: kept for kept in conn.execute(
         "SELECT seq, attempt_count, superseded_at, redeem_fill, kept_custody, "
+        f"{overrides_not_kept_sql('intake')} AS overrides_not_kept, "
         "argument_digest IS NOT NULL AS holds, arguments IS NOT NULL AS input_kept, "
         "json_extract(outcome, '$.settled_by_resend') AS own_call "
         f"FROM intake WHERE seq IN ({marks})", sequences,
@@ -4861,10 +4905,13 @@ def _view(
         view["superseded"] = kept["superseded_at"] is not None
         if details and row["error"]:
             view["error"] = json.loads(row["error"])
+            # The mark is said once, beside the redeem it concerns.
+            view["error"].pop(write_intake_kept.OVERRIDES_NOT_KEPT, None)
         if kept["holds"] and not (row["unresolved_effect"] or row["error_code"] == write_intake_access.UNKNOWN_EFFECT):
             view["redeem"] = write_intake_kept.redeem_call(view["ref"], kept["redeem_fill"])
             if kept["redeem_fill"]:
                 view["fill"] = write_intake_kept.fill_sentence(kept["redeem_fill"])
+            view.update(write_intake_kept.overrides_not_kept(kept["overrides_not_kept"]))
         # A failed row can still store its call without offering a redeem; the superseded
         # summary reads this, not the redeem's digest.
         view["input_kept"] = bool(kept["input_kept"])
@@ -5603,7 +5650,17 @@ def read(
             summary = "The commit is unconfirmed. The target matched the save when checked."
         if verified_at_transport:
             delivery.reference_found = True
-        return {"user_summary": summary, "queued_write": view}
+        answer: dict[str, Any] = {"user_summary": summary, "queued_write": view}
+        if view["state"] == APPLIED and isinstance(outcome, dict):
+            # Read at this lookup, not stored with the outcome: the page files keep catching up after it.
+            from .mutation_terminal import projection_report, written_paths
+
+            projection, blocker = projection_report(vault_root, written_paths(outcome))
+            if projection is not None:
+                answer["diagnostics"] = {"projection": projection}
+            if blocker is not None:
+                answer["user_summary"] = f"{summary} {blocker}."
+        return answer
     cap = max(1, min(int(limit or _LIST_LIMIT), _LIST_LIMIT))
     details = _stored_details_admitted(vault_root, principal)
     position = 0

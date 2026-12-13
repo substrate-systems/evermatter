@@ -598,7 +598,7 @@ def _plan_learning_instruction(path: Path, text: str) -> tuple[str, str, str]:
     existing = _read_user_text(path)
     original = existing or ""
     newline = "\r\n" if "\r\n" in original else "\n"
-    span = newline.join([LEARNING_BEGIN, text, LEARNING_END]) + newline
+    span = newline.join([LEARNING_BEGIN, *text.split("\n"), LEARNING_END]) + newline
     lines = original.splitlines(keepends=True)
     bounds = _learning_span(lines, path)
     if bounds is None:

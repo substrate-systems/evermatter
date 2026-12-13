@@ -190,3 +190,70 @@ def test_a_writer_retired_during_the_store_threads_wal_check_stays_open_for_its_
         _until(lambda: outcome, "the store thread's read never finished")
 
     assert "error" not in outcome, outcome.get("error")
+
+
+def test_a_long_copy_does_not_close_the_reader_gate(stored, monkeypatch, tmp_path):
+    # A replica copy holds one snapshot for the whole copy. A truncating attempt cannot finish past it,
+    # and each attempt closes the gate to new reads, so the store thread copies passively meanwhile.
+    from evermatter.collection_store import snapshot
+
+    copying, release, outcome = threading.Event(), threading.Event(), {}
+    real_fill = snapshot._collection_fill
+
+    def held_fill(source_path):
+        fill = real_fill(source_path)
+
+        def held(destination, check, paced_check):
+            def check_then_hold():
+                check()  # the fill checks here with its snapshot of the live store open
+                copying.set()
+                assert release.wait(60)
+
+            fill(destination, check_then_hold, paced_check)
+
+        return held
+
+    monkeypatch.setattr(snapshot, "_collection_fill", held_fill)
+    attempts = []
+    real_frames = connection.WriterConnection.checkpoint_frames
+
+    def spied_frames(self, *, passive=False):
+        attempts.append((passive, copying.is_set() and not release.is_set()))
+        return real_frames(self, passive=passive)
+
+    monkeypatch.setattr(connection.WriterConnection, "checkpoint_frames", spied_frames)
+
+    def copy():
+        try:
+            with snapshot.staged_collection_snapshot(stored, directory=tmp_path, deadline=time.monotonic() + 120):
+                pass
+        except BaseException as error:  # noqa: BLE001 - the test reads it
+            outcome["error"] = error
+
+    copier = threading.Thread(target=copy)
+    with store_thread(stored):
+        copier.start()
+        try:
+            assert copying.wait(30), "the copy never reached its fill"
+            _save_pages(stored, 12)
+            waiting = _until(
+                lambda: (record := _wal_record(stored)) and record["pending_frames"] > LIMIT and record,
+                "status never reported frames waiting past the limit",
+            )
+            held_turns = len([attempt for attempt in attempts if attempt[1]])
+            # Several retry intervals pass while the copy holds its snapshot.
+            _until(lambda: len([attempt for attempt in attempts if attempt[1]]) >= held_turns + 3,
+                   "the store thread stopped copying the WAL while the copy ran")
+            with read.request_snapshot(stored, holder="probe"):
+                pass
+            held_attempts = [passive for passive, held in attempts if held]
+        finally:
+            release.set()
+            copier.join(60)
+        _until(lambda: _wal_bytes(stored) <= LIMIT * PAGE_BYTES,
+               "the WAL file stayed over its limit after the copy ended")
+
+    assert "error" not in outcome, outcome.get("error")
+    assert waiting["oldest_pin"] == snapshot.COPY_HOLDER
+    assert held_attempts and all(held_attempts), "a truncating attempt ran while the copy held its snapshot"
+    assert any(not passive for passive, held in attempts if not held), "no truncating copy ran after the copy"

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import re
 
 import pytest
 
@@ -138,11 +139,8 @@ def test_an_empty_record_is_refused() -> None:
 @pytest.mark.parametrize(
     "field, value",
     [
-        ("subject", "two\nlines"),
-        ("summary", "tab\there"),
-        ("worked_on", ["carriage\rreturn"]),
-        ("decided", ["line" + chr(0x2028) + "separator"]),
         ("said", ["bidi " + chr(0x202E) + " override"]),
+        ("worked_on", ["bell" + chr(0x07) + "here"]),
         ("open", [""]),
         ("subject", "   "),
         ("summary", ""),
@@ -150,37 +148,116 @@ def test_an_empty_record_is_refused() -> None:
         ("decided", [7]),
     ],
 )
-def test_newlines_controls_and_shapeless_values_are_refused(field: str, value: object) -> None:
+def test_controls_overrides_and_shapeless_values_are_refused(field: str, value: object) -> None:
     assert _code(**{field: value}) == "EPISODE_INVALID"
 
 
 @pytest.mark.parametrize(
-    "field, value",
-    [
-        ("subject", "s" * 121),
-        ("summary", "s" * 181),
-        ("worked_on", ["x" * 201]),
-        ("decided", ["one", "two", "three", "four", "five", "six"]),
-        ("said", ["x" * 301]),
-        ("said", ["one", "two", "three", "four"]),
-        ("about", [f"exomem://memory/00000000-0000-4000-8000-{i:012x}" for i in range(4)]),
-    ],
+    "break_",
+    ["\n", "\r\n", "\r", "\t", chr(0x2028), chr(0x2029)],
+    ids=["LF", "CRLF", "CR", "tab", "U+2028", "U+2029"],
 )
-def test_every_field_is_capped(field: str, value: object) -> None:
-    assert _code(**{field: value}) == "EPISODE_TOO_LARGE"
-
-
-def test_a_five_kilobyte_smuggling_attempt_is_refused() -> None:
-    """Within every per-item cap, the rendered body still may not pass 4 KiB."""
-    wide = chr(0x6F22) * 199  # three UTF-8 bytes each
-    code = _code(
-        worked_on=[wide] * 5,
-        decided=[wide] * 5,
-        open=[wide] * 5,
-        said=[chr(0x6F22) * 299] * 3,
+def test_a_line_break_inside_a_line_saves_as_a_space(break_: str) -> None:
+    """The words survive the fold; a refusal would cost the person the whole recap."""
+    recap = _prepare(
+        subject=f"Harbor{break_}Lamp",
+        summary=f"first part{break_}second part",
+        decided=[f"first part{break_}second part"],
+        said=[f"first part{break_}{break_}second part"],
     )
-    assert code == "EPISODE_TOO_LARGE"
-    assert _code(worked_on=["x" * 5120]) == "EPISODE_TOO_LARGE"
+
+    assert recap.subject == "Harbor Lamp"
+    assert recap.summary == "first part second part"
+    assert recap.decided == ("first part second part",)
+    assert "- first part second part\n" in recap.body
+    assert recap.body.endswith("- first part second part")
+
+
+def test_a_bidirectional_override_is_refused_by_field_item_and_code_point() -> None:
+    with pytest.raises(EpisodeError) as error:
+        _prepare(decided=["one", "two", "three " + chr(0x202E) + " reversed"])
+
+    assert error.value.code == "EPISODE_INVALID"
+    assert "decided item 3" in error.value.reason
+    assert "U+202E" in error.value.reason
+
+
+def test_a_long_recap_saves_in_full() -> None:
+    """Long lines and long lists fit one body bound; only a reader that shows less clips."""
+    summary = "s" * 600
+    decided = [f"{index:02d} " + "d" * 397 for index in range(12)]
+    said = [f"{index} " + "w" * 498 for index in range(5)]
+
+    recap = _prepare(summary=summary, decided=decided, said=said)
+
+    assert recap.summary == summary
+    assert recap.decided == tuple(decided)
+    for line in (*decided, *said):
+        assert f"- {line}" in recap.body
+    parsed = capture.parse(recap.body)
+    assert parsed is not None
+    assert parsed.sections["decided"] == tuple(decided)
+    assert parsed.said == tuple(said)
+
+
+@pytest.mark.parametrize(
+    "field, value, named",
+    [
+        ("subject", "s" * 121, ["subject", "121", "120"]),
+        ("decided", [f"item {index}" for index in range(21)], ["decided", "21", "20"]),
+        (
+            "about",
+            [f"exomem://memory/00000000-0000-4000-8000-{i:012x}" for i in range(4)],
+            ["about", "4", "3"],
+        ),
+    ],
+    ids=["subject", "decided", "about"],
+)
+def test_each_capped_field_is_refused_with_its_size_and_cap(field: str, value: object, named: list[str]) -> None:
+    with pytest.raises(EpisodeError) as error:
+        _prepare(**{field: value})
+
+    assert error.value.code == "EPISODE_TOO_LARGE"
+    for word in named:
+        assert word in error.value.reason
+
+
+def test_a_body_past_the_bound_is_refused_with_the_bound_and_its_size() -> None:
+    wide = chr(0x6F22) * 1000  # three UTF-8 bytes each
+    with pytest.raises(EpisodeError) as error:
+        _prepare(worked_on=[wide] * 6, decided=[wide] * 6)
+
+    assert error.value.code == "EPISODE_TOO_LARGE"
+    assert str(capture.MAX_BODY_BYTES) in error.value.reason
+    stated = re.search(r"hold (\d+) bytes", error.value.reason)
+    assert stated is not None and int(stated.group(1)) > capture.MAX_BODY_BYTES
+
+
+def test_a_long_summary_counts_inside_the_body_bound() -> None:
+    """The summary is stored beside the body, so it cannot escape the bound."""
+    body_only = _prepare(worked_on=["x" * 30_000], summary="short")
+    room = capture.MAX_BODY_BYTES - len(body_only.body.encode())
+
+    assert _prepare(worked_on=["x" * 30_000], summary="s" * room).summary == "s" * room
+    assert _code(worked_on=["x" * 30_000], summary="s" * (room + 1)) == "EPISODE_TOO_LARGE"
+
+
+def test_a_recap_that_the_earlier_caps_accepted_keeps_its_bytes() -> None:
+    """Pinned from the release before the caps changed: same body, digest and name, so the
+    recorder sees an identical revision and writes nothing."""
+    recap = _prepare(
+        worked_on=["Compared two lamps for Project Alpha", "Read both spec sheets"],
+        decided=["Buy the brass Harbor Lamp", "Skip the chrome one"],
+        client="claude-code",
+    )
+
+    assert recap.digest == "395119c2ac311f977f7e4f93c79bd7d3ab2938a84774c7c6a159432d9934459c"
+    assert recap.body == (
+        "### Worked on\n\n- Compared two lamps for Project Alpha\n- Read both spec sheets\n\n"
+        "### Decided\n\n- Buy the brass Harbor Lamp\n- Skip the chrome one\n\n"
+        "### Open\n\n- Confirm the delivery date\n\n"
+        "### Said\n\n- I want the brass one, not the chrome."
+    )
 
 
 def test_caps_hold_after_normalisation() -> None:
@@ -203,6 +280,19 @@ def test_a_credential_shaped_subject_or_summary_is_refused() -> None:
     token = "gh" + "p_" + "aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV1wX2"
     assert _code(subject=f"token {token}") == "EPISODE_CREDENTIAL"
     assert _code(summary=f"token {token}") == "EPISODE_CREDENTIAL"
+
+
+def test_the_wire_takes_every_about_list_that_the_writer_takes() -> None:
+    """Defect: the wire capped `about` at the unique page-ref cap, while the writer reads more entries and keeps the
+    unique refs, so a recap that named one page twice was refused at the wire and never reached the writer."""
+    from evermatter import public_tools
+
+    ref = "exomem://memory/69b2b4d3-d4c3-4361-8714-91b8f1b1c0b1"
+    about = [ref] * capture.MAX_ABOUT_ENTRIES
+
+    assert _prepare(about=about).about == (ref,)
+    wire = public_tools.SaveEpisode.model_validate({"summary": "s", "subject": "t", "worked_on": ["w"], "about": about})
+    assert wire.about == about
 
 
 def test_about_keeps_page_refs_deduplicated_and_sets_aside_what_names_no_page() -> None:

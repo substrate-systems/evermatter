@@ -429,7 +429,7 @@ def test_the_carry_reports_its_admission_readiness_and_query_as_spans(
     [
         ("working_set.stance", stance, "compile_block"),
         ("working_set.recurrence", context_views, "_recurrence_block"),
-        ("working_set.skills", skills_context, "compile_block"),
+        ("working_set.skills", skills_context, "compile_listing"),
     ],
 )
 def test_an_optional_block_is_not_started_when_half_a_second_is_left(

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import get_page, memory_refs, procedure_approval
+from . import get_page, memory_refs, procedure_approval, vault_skills
 from .cli_ops import OpError
 from .governance import egress
 from .governance.principal import RequestPrincipal, effective_principal
@@ -36,6 +36,13 @@ _DEFAULT_LISTING_LIMIT = 25
 _MAX_LISTING_LIMIT = 100
 
 
+SKILL_NOT_SWITCHED_BY_APPROVAL = "approval does not switch a skill off, and ref is not a stable memory ref."
+SKILL_SWITCH_FIX = (
+    "To switch a skill off, set a status whose class is not live on its page with edit_memory, "
+    "or call pack.disable when a pack installed the skill."
+)
+
+
 def _invalid(message: str, remediation: str) -> OpError:
     return OpError("APPROVE_PROCEDURE_INVALID", message, remediation)
 
@@ -54,6 +61,9 @@ def check_arguments(action: str, ref: str | None, expected_version: str | None) 
     canonical = None
     if ref is not None:
         identifier = memory_refs.parse_memory_ref(ref)
+        # An agent that wants a skill off reaches for revoke; the file name alone says so, so nothing is read.
+        if identifier is None and vault_skills.names_skill_file(ref):
+            raise _invalid(SKILL_NOT_SWITCHED_BY_APPROVAL, SKILL_SWITCH_FIX)
         if identifier is None:
             raise _invalid(
                 "ref is not a stable memory ref.",

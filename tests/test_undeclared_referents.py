@@ -92,16 +92,22 @@ def _note(call, title: str, *names: str, full: bool = False) -> dict:
 
 
 def _edit(call, path: str, old: str, new: str) -> dict:
+    """Preview one edit, then commit what the preview approved.
+
+    A preview refuses what its commit would refuse. When the edit needs a relation decision, the
+    helper follows the refusal's retry: it previews again with `reviewed_none` and commits that.
+    """
     operation = {"kind": "replace_string", "old_string": old, "new_string": new}
     arguments = {"path": path, "why": "Add a source the review leaned on."}
-    semantic = call("edit_note", {**arguments, "operation": {**operation, "validate_only": True}})["semantic"]
+    preview = call("edit_note", {**arguments, "operation": {**operation, "validate_only": True}})
+    if "retry" in preview.get("error", {}):
+        operation |= {"relation_disposition": "reviewed_none", "relation_review_reason": NO_RELATION}
+        preview = call("edit_note", {**arguments, "operation": {**operation, "validate_only": True}})
+    semantic = preview["semantic"]
     operation["transition_token"] = semantic["transition_token"]
+    if "relation_disposition" in operation:
+        operation["relation_review_hash"] = semantic["transition_hash"]
     edited = call("edit_note", {**arguments, "operation": operation})
-    if "retry" in edited.get("error", {}):
-        edited = call("edit_note", {**arguments, "operation": {
-            **operation, "relation_disposition": "reviewed_none",
-            "relation_review_hash": semantic["transition_hash"], "relation_review_reason": NO_RELATION,
-        }})
     assert "error" not in edited, edited
     return edited
 

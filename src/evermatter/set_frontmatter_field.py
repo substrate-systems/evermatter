@@ -134,8 +134,10 @@ def set_frontmatter_field(
     relation_review_hash: str | None = None,
     relation_review_reason: str | None = None,
     _validate_frontmatter: Callable[[str, str], None] | None = None,
+    _auxiliary_writes: tuple[PlannedWrite, ...] = (),
+    drop: bool = False,
 ) -> SetFrontmatterResult | SetFrontmatterValidation:
-    """Set one frontmatter field."""
+    """Set one frontmatter field, or with ``drop`` remove the key so no empty key stays on the page."""
     _require_settable(field, why)
 
     try:
@@ -193,23 +195,8 @@ def set_frontmatter_field(
     body = m.group(2)
     front = parse_frontmatter(text)[0]
 
-    # Before any other check, preview and commit alike: a change of kind is a move, so no preview of
-    # it offers a review token that the commit would then refuse.
-    try:
-        kind_move.refuse_kind_change(vault_root, rel_path=rel_path, front=front, field=field, value=value)
-    except kind_move.KindMoveError as error:
-        raise SetFrontmatterError(code=error.code, reason=error.reason) from error
-
-    if field == sensitivity_classes.FIELD and value is not None:
-        # The same registered keys that a capture and `files.classify` accept, so a plain edit
-        # never leaves a class that a policy would read as unclassified. The page may keep a
-        # deprecated class it already carries, and may not add one.
-        try:
-            value = list(sensitivity_classes.validated(
-                vault_root, value, sensitivity_classes.classes_of(parse_frontmatter(text)[0])
-            ))
-        except sensitivity_classes.SensitivityError as e:
-            raise SetFrontmatterError(code=e.code, reason=e.reason) from e
+    prepared = prepare_field_value(vault_root, rel_path, front, field, value)
+    value = prepared.value
 
     now = today or temporal.now()
     try:
@@ -219,27 +206,10 @@ def set_frontmatter_field(
     except semantic_writes.SemanticWriteError as error:
         raise SetFrontmatterError(error.code, error.reason) from error
 
-    value = governed_value(
-        field,
-        value,
-        page_type=_read_yaml_field(fm_text, "type"),
-        page=(vault_root, rel_path, front),
-    )
-
-    topic_writes: tuple[PlannedWrite, ...] = ()
-    topic_plan: source_taxonomy.TaxonomyPlan | None = None
-    topic_warnings: list[str] = []
-    if field == TOPICS_FIELD:
-        try:
-            value, topic_plan, topic_warnings = vocabulary_resolution.plan_topic_registrations(vault_root, value)
-        except vocabulary_resolution.VocabularyResolutionError as error:
-            raise SetFrontmatterError(error.code, error.reason) from error
-        topic_writes = topic_plan.writes
-
     old_value = _read_yaml_field(fm_text, field)
     fm_text = _remove_yaml_key(fm_text, field)
-    new_line = _format_yaml_line(field, value)
-    fm_text = fm_text.rstrip() + "\n" + new_line
+    if not drop:
+        fm_text = fm_text.rstrip() + "\n" + _format_yaml_line(field, value)
 
     # Always bump updated:
     fm_text = _remove_yaml_key(fm_text, "updated")
@@ -295,7 +265,7 @@ def set_frontmatter_field(
             semantic=preflight.as_dict(),
         )
 
-    warnings: list[str] = list(topic_warnings)
+    warnings = list(prepared.warnings)
     rel_no_ext = rel_path.removesuffix(".md") if rel_path.endswith(".md") else rel_path
     log_body = (
         f"set_frontmatter_field via evermatter. {why.strip()} "
@@ -321,7 +291,8 @@ def set_frontmatter_field(
     if log_plan.rotation_note is not None:
         warnings.append(log_plan.rotation_note)
 
-    auxiliaries = [*project_plan, *topic_writes, *log_plan.writes]
+    # A pack records the status it wrote in the same commit, so a retry can distinguish it from a manual edit.
+    auxiliaries = [*project_plan, *prepared.writes, *log_plan.writes, *_auxiliary_writes]
     try:
         committed = semantic_writes.commit_existing(
             vault_root,
@@ -336,8 +307,7 @@ def set_frontmatter_field(
         warnings.append(f"partial write — reconcile on desktop: {error}")
         raise
     warnings.extend(committed.receipt_warnings())
-    if topic_plan is not None:
-        topic_plan.record_promotions(vault_root)
+    prepared.record_promotions(vault_root)
 
     return SetFrontmatterResult(
         path=rel_path,
@@ -768,16 +738,20 @@ def pointer_patch_writes(
 def _plan_project_keys(
     vault_root: Path, field: str, value: Any, *, folders: Mapping[str, str] | None = None
 ) -> tuple[PlannedWrite, ...]:
+    return plan_field_project_keys(vault_root, {field: value}, folders=folders)
+
+
+def plan_field_project_keys(
+    vault_root: Path, changes: Mapping[str, Any], *, folders: Mapping[str, str] | None = None
+) -> tuple[PlannedWrite, ...]:
     """If the patched field carries project keys (page-field registry), validate via the registry.
 
     Mirrors note.py's behaviour: slug-shaped new keys auto-register,
     Levenshtein-close keys raise as PROJECT_KEY_TYPO so the agent self-
     corrects. Other fields are unaffected.
     """
-    if field not in page_fields.fields_carrying(vault_root, page_fields.CARRIES_PROJECT_KEY):
-        return ()
-
-    candidates = page_fields.carried_keys(value)
+    carrying = page_fields.fields_carrying(vault_root, page_fields.CARRIES_PROJECT_KEY)
+    candidates = [key for field, value in changes.items() if field in carrying for key in page_fields.carried_keys(value)]
     if not candidates:
         return ()
 
@@ -804,6 +778,40 @@ def _plan_project_keys(
     except FileNotFoundError:
         return ()
     return (PlannedWrite(registry_path, current, guard=guard),)
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedField:
+    value: Any
+    topic_plan: source_taxonomy.TaxonomyPlan | None = None
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def writes(self) -> tuple[PlannedWrite, ...]:
+        return self.topic_plan.writes if self.topic_plan is not None else ()
+
+    def record_promotions(self, root: Path) -> None:
+        if self.topic_plan is not None:
+            self.topic_plan.record_promotions(root)
+
+
+def prepare_field_value(root: Path, path: str, front: dict[str, Any], field: str, value: Any) -> PreparedField:
+    """Apply the existing-page value policy before a governed write of the page."""
+    require_writable_field(field)
+    try:
+        kind_move.refuse_kind_change(root, rel_path=path, front=front, field=field, value=value)
+        if field == sensitivity_classes.FIELD and value is not None:
+            value = list(sensitivity_classes.validated(root, value, sensitivity_classes.classes_of(front)))
+    except (kind_move.KindMoveError, sensitivity_classes.SensitivityError) as error:
+        raise SetFrontmatterError(error.code, error.reason) from error
+    value = governed_value(field, value, page_type=front.get("type"), page=(root, path, front))
+    if field == TOPICS_FIELD:
+        try:
+            value, plan, warnings = vocabulary_resolution.plan_topic_registrations(root, value)
+        except vocabulary_resolution.VocabularyResolutionError as error:
+            raise SetFrontmatterError(error.code, error.reason) from error
+        return PreparedField(value, plan, tuple(warnings))
+    return PreparedField(value)
 
 
 def governed_value(

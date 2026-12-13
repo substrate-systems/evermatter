@@ -4260,12 +4260,32 @@ def _resident_vector_paths(
                 ),
                 # The matrix is sorted by path, so the scorer finds each page's rows by bisection, never by a walk.
                 best_of=lambda pages: PageScorer(resident, frozenset()).best_scores(query / norm, pages),
+                best_rows=lambda pages: PageScorer(resident, frozenset()).best_refs(query / norm, pages, proof),
+                # Every row the reading scored calibrates chance, as search's lane population does: the catalogue rows
+                # alone leave out the recordings' own kind of row and can sit higher. The step serves only a caller
+                # with full source access (D11), which may read every row. The level is computed once, on first use.
+                floor=_lazy_chance_floor(scores, config),
             )
         # With no threshold, too few admitted rows calibrate one; with no cleared row, the lane lists nothing.
         return sorted(best, key=lambda page: (-best[page], page))[:limit], state
     except Exception:  # noqa: BLE001 - a failed dense reading leaves the keyword lanes standing
         log.debug("task-context dense reading unavailable", exc_info=True)
         return [], "lane_failed"
+
+
+def _lazy_chance_floor(scores: Any, config: Any) -> Callable[[int], float | None]:
+    """The chance floor of the reading's scores for any number of choices; its median and MAD are taken once."""
+    level: list[Callable[[int], float | None] | None] = []
+
+    def floor(choices: int) -> float | None:
+        if not level:
+            level.append(chance_band.chance_level(
+                scores, alpha=float(config.working_set_semantic_alpha),
+                min_population=int(config.working_set_semantic_min_population),
+            ))
+        return None if level[0] is None else level[0](choices)
+
+    return floor
 
 
 def _guarded_outside_rows(*args: Any) -> list[tuple[str, float, Any]]:

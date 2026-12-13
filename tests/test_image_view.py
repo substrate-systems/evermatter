@@ -43,6 +43,10 @@ def _photo(
 
 @pytest.fixture
 def served(vault, monkeypatch, tmp_path):
+    return _serve(monkeypatch, tmp_path)
+
+
+def _serve(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
@@ -409,15 +413,123 @@ def test_a_black_and_white_scan_keeps_its_thin_lines_when_downscaled(served):
     assert 64 < sum(seen.getdata()) / (seen.size[0] * seen.size[1]) < 192
 
 
-def test_an_agent_can_ask_for_the_original_resolution(served):
-    """No size ceiling in code: a model that reads detail better at full size can have it."""
+def _gradient(width: int, height: int, *, orientation: int | None = None) -> bytes:
+    """A PNG whose every pixel's colour says where it is, so a cut or turn from the wrong place differs."""
+    from PIL import Image
+
+    image = Image.new("RGB", (width, height))
+    image.putdata([(x * 2 % 256, y * 3 % 256, (x + y) % 256) for y in range(height) for x in range(width)])
+    exif = Image.Exif()
+    if orientation is not None:
+        exif[0x0112] = orientation
+    out = io.BytesIO()
+    image.save(out, format="PNG", exif=exif)
+    return out.getvalue()
+
+
+def _upright(data: bytes):
+    from PIL import Image, ImageOps
+
+    return ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+
+
+def test_an_original_scale_view_is_the_exact_decoded_pixels(served):
+    """A model reading fine detail must get the decoded pixels themselves, and be told what they are of."""
+    from PIL import Image
+
     mcp, client = served
-    path = _upload(client, "IMG_0010.jpg", _photo(3000, 2000, orientation=6), "image/jpeg")
+    original = _gradient(300, 200, orientation=6)
+    path = _upload(client, "IMG_0010.png", original, "image/png")
 
     result = _call(mcp, {"kind": "image", "path": path, "max_side": "original"})
 
     [shown] = result.structured_content["images"]
-    assert shown["shown_pixels"] == shown["original_pixels"] == [2000, 3000]
+    assert result.content[1].mime_type == "image/png"
+    seen = Image.open(io.BytesIO(base64.b64decode(result.content[1].data)))
+    assert seen.tobytes() == _upright(original).tobytes()
+    assert shown["original_sha256"] == hashlib.sha256(original).hexdigest()
+    assert shown["source_box"] == [0, 0, 200, 300] and shown["scale"] == 1.0 and shown["lossy"] is False
+    assert shown["encoder"].startswith("Pillow") and shown["decoder"].startswith("Pillow")
+
+
+def test_an_original_scale_view_larger_than_a_tile_is_refused_with_the_tile_calls(served):
+    """An original-scale view is never shrunk: the agent learns which exact tiles cover it."""
+    mcp, client = served
+    path = _upload(client, "IMG_0016.jpg", _photo(3000, 2000, orientation=6), "image/jpeg")
+
+    result = _call(mcp, {"kind": "image", "path": path, "max_side": "original"})
+
+    error = result.structured_content["error"]
+    assert error["code"] == "IMAGE_NEEDS_TILES" and "never shrunk" in error["message"]
+    # The first listed call starts at the top-left tile, spelled however the serving surface writes a call.
+    assert "'tile': [[0, 0]" in error["message"] or "tile=[[0, 0]" in error["message"]
+    # Each listed call names its grid, and the refusal warns, as a tile reply does, that tiling it all takes calls.
+    assert "tile_side" in error["message"] and "more than one call's" in error["message"]
+    assert all(block.type == "text" for block in result.content)
+
+
+def test_a_quarter_turn_shows_the_upright_image_turned_clockwise(served):
+    """An agent turns a sideways scan to read it; a turn the wrong way reads as a mirror of the text."""
+    from PIL import Image
+
+    mcp, client = served
+    original = _gradient(120, 80, orientation=8)
+    path = _upload(client, "IMG_0017.png", original, "image/png")
+
+    result = _call(mcp, {"kind": "image", "path": path, "max_side": "original", "rotate": 90})
+
+    [shown] = result.structured_content["images"]
+    seen = Image.open(io.BytesIO(base64.b64decode(result.content[1].data)))
+    assert seen.tobytes() == _upright(original).transpose(Image.Transpose.ROTATE_270).tobytes()
+    assert shown["rotation"] == 90 and shown["shown_pixels"] == [120, 80]
+
+
+def _png16(width: int, height: int, *, channels: int) -> bytes:
+    """A 16-bit PNG written by hand: Pillow cannot write 16-bit colour."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    colour = {1: 0, 3: 2}[channels]
+    rows = b"".join(
+        b"\x00" + b"".join(struct.pack(">H", (x * 257 + y * 3 + c) % 65536) for x in range(width) for c in range(channels))
+        for y in range(height)
+    )
+    header = struct.pack(">IIBBBBB", width, height, 16, colour, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def test_a_view_that_drops_bit_depth_says_it_is_lossy(served):
+    """A 16-bit colour scan decodes to 8 bits; a view that called itself exact would mislead a measurement."""
+    from PIL import Image
+
+    mcp, client = served
+    colour = _upload(client, "SCAN_0001.png", _png16(40, 30, channels=3), "image/png")
+    grey = _upload(client, "SCAN_0002.png", _png16(40, 30, channels=1), "image/png")
+
+    [reduced] = _call(mcp, {"kind": "image", "path": colour, "max_side": "original"}).structured_content["images"]
+    kept = _call(mcp, {"kind": "image", "path": grey, "max_side": "original"})
+
+    assert reduced["lossy"] is True and "16-bit samples decoded to 8 bits" in reduced["lossy_reason"]
+    assert kept.structured_content["images"][0]["lossy"] is False
+    seen = Image.open(io.BytesIO(base64.b64decode(kept.content[1].data)))
+    assert seen.mode == "I;16" and seen.tobytes() == Image.open(io.BytesIO(_png16(40, 30, channels=1))).tobytes()
+
+
+def test_an_unknown_client_takes_the_default_rows_limits(served):
+    """A client no row names must get tiles that no documented provider resamples."""
+    from evermatter import image_client_limits
+
+    mcp, client = served
+    path = _upload(client, "IMG_0018.jpg", _photo(900, 600), "image/jpeg")
+
+    [shown] = _call(mcp, {"kind": "image", "path": path}).structured_content["images"]
+
+    default = image_client_limits.for_client("an-unlisted-client")
+    assert default.name == image_client_limits.DEFAULT_CLASS
+    assert shown["tile_grid"]["side"] == default.tile_side == min(row.tile_side for row in image_client_limits.rows())
 
 
 def test_the_default_size_comes_from_the_setting(served, monkeypatch):
@@ -479,13 +591,13 @@ def test_a_view_over_the_clients_image_limit_is_shrunk_and_links_the_original(se
     """
     mcp, client = served
     path = _upload(client, "IMG_0014.jpg", _noise(600, 400), "image/jpeg")
-    full = _call(mcp, {"kind": "image", "path": path, "max_side": "original"})
+    full = _call(mcp, {"kind": "image", "path": path, "max_side": 600})
     sent = len(full.content[1].data)
     limit = sent - 1000
     assert limit > len(base64.b64decode(full.content[1].data)), "the JPEG alone must fit the limit"
     monkeypatch.setenv("EVERMATTER_IMAGE_VIEW_INLINE_MAX_BYTES", str(limit))
 
-    result = _call(mcp, {"kind": "image", "path": path, "max_side": "original"})
+    result = _call(mcp, {"kind": "image", "path": path, "max_side": 600})
 
     [shown] = result.structured_content["images"]
     assert shown["shrunk_to_fit"] is True and max(shown["shown_pixels"]) < 600
@@ -499,7 +611,7 @@ def test_a_view_longer_than_the_clients_pixel_limit_is_shrunk_and_links_the_orig
     mcp, client = served
     path = _upload(client, "IMG_0015.jpg", _photo(800, 600), "image/jpeg")
 
-    [shown] = _call(mcp, {"kind": "image", "path": path, "max_side": "original"}).structured_content["images"]
+    [shown] = _call(mcp, {"kind": "image", "path": path, "max_side": 800}).structured_content["images"]
 
     assert shown["shown_pixels"] == [300, 225] and shown["shrunk_to_fit"] is True
     assert shown["original_link"].startswith("https://archive.example/download?grant=")
@@ -589,3 +701,276 @@ def test_a_cloud_cell_move_names_only_the_calls_it_serves(monkeypatch):
     )
     with capabilities.active_surface(default_cell):
         assert read_next_action.move({"hits": [photo, clip]}, search=True) is None
+
+
+def test_a_region_of_an_original_the_whole_view_refuses_shows_at_the_original_resolution(served, monkeypatch):
+    """Defect: a region of a 50 MP original at the original size was refused on the whole image's pixel count."""
+    from evermatter import image_view
+
+    mcp, client = served
+    # A 6 MP photo stands for the 50 MP original: past the whole-image ceiling, inside the region budget.
+    monkeypatch.setattr(image_view, "MAX_DECODE_PIXELS", 5_000_000)
+    path = _upload(client, "IMG_0030.jpg", _photo(3000, 2000), "image/jpeg")
+
+    whole = _call(mcp, {"kind": "image", "path": path, "max_side": 3000})
+    region = _call(mcp, {"kind": "image", "path": path, "region": [0.5, 0.5, 0.25, 0.25], "max_side": "original"})
+
+    assert "IMAGE_TOO_LARGE" in json.dumps(whole.structured_content)
+    [shown] = region.structured_content["images"]
+    assert shown["original_pixels"] == [3000, 2000]
+    assert shown["shown_pixels"] == [750, 500] and shown["source_box"] == [1500, 1000, 750, 500]
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_a_region_is_the_same_pixels_whichever_way_the_photo_is_stored(orientation):
+    """Defect risk: cutting the region out before turning the photo must still pick the region the person sees."""
+    from PIL import Image, ImageOps
+
+    from evermatter import image_view
+
+    # Every pixel's colour says where it is, so a region cut from the wrong place differs.
+    source = Image.new("RGB", (60, 40))
+    source.putdata([(x * 4, y * 6, (x + y) * 2) for y in range(40) for x in range(60)])
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    stored = io.BytesIO()
+    source.save(stored, format="PNG", exif=exif)
+    region = image_view.Region(x=0.1, y=0.2, width=0.5, height=0.3)
+
+    [part] = image_view._render(io.BytesIO(stored.getvalue()), ".png", _original_scale(region)).parts
+
+    upright = ImageOps.exif_transpose(Image.open(io.BytesIO(stored.getvalue())))
+    width, height = upright.size
+    left, top = round(region.x * width), round(region.y * height)
+    expected = upright.crop((
+        left, top, round((region.x + region.width) * width), round((region.y + region.height) * height),
+    ))
+    assert Image.open(io.BytesIO(part.data)).tobytes() == expected.tobytes()
+
+
+def _original_scale(region=None):
+    from evermatter import image_view
+
+    return image_view.ViewRequest(
+        side=None, region=region, inline_bytes=10**9, inline_side=8000, call_bytes=10**9, tile_side=8000,
+    )
+
+
+def test_a_region_too_large_for_the_memory_budget_is_refused_with_the_smaller_read_that_works(monkeypatch):
+    """Defect: a region near the decode ceiling ran the decode child out of memory and was told to download."""
+    from PIL import Image
+
+    from evermatter import image_view
+
+    stored = io.BytesIO(_photo(600, 400))
+    # A budget of 2 MB cannot hold the cut of the whole image, but it can hold a quarter of it.
+    monkeypatch.setattr(image_view, "_BUDGET_BYTES", 2_000_000)
+    whole = image_view.Region(x=0, y=0, width=1, height=1)
+    quarter = image_view.Region(x=0, y=0, width=0.5, height=0.5)
+
+    with pytest.raises(image_view._TooLarge) as refused:
+        image_view._render(io.BytesIO(stored.getvalue()), ".jpg", _original_scale(whole))
+    [shown] = image_view._render(io.BytesIO(stored.getvalue()), ".jpg", _original_scale(quarter)).parts
+
+    assert refused.value.smaller_helps
+    assert shown.pixels == (300, 200)
+    assert Image.open(io.BytesIO(shown.data)).size == (300, 200)
+
+
+@pytest.mark.parametrize("orientation", range(2, 9))
+def test_a_tiff_that_the_decoder_turns_upright_is_not_turned_again_for_a_region(orientation):
+    """Defect: Pillow turns a TIFF upright as it loads it, so a region cut that turned it again showed another area."""
+    from PIL import Image, ImageOps
+
+    from evermatter import image_view
+
+    source = Image.new("RGB", (60, 40))
+    source.putdata([(x * 4, y * 6, (x + y) * 2) for y in range(40) for x in range(60)])
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    stored = io.BytesIO()
+    source.save(stored, format="TIFF", exif=exif)
+    region = image_view.Region(x=0.1, y=0.2, width=0.5, height=0.3)
+
+    [part] = image_view._render(io.BytesIO(stored.getvalue()), ".tif", _original_scale(region)).parts
+
+    upright = ImageOps.exif_transpose(Image.open(io.BytesIO(stored.getvalue())))
+    width, height = upright.size
+    left, top = round(region.x * width), round(region.y * height)
+    expected = upright.crop((
+        left, top, round((region.x + region.width) * width), round((region.y + region.height) * height),
+    ))
+    assert Image.open(io.BytesIO(part.data)).tobytes() == expected.tobytes()
+
+
+def test_the_view_memory_budget_is_the_decode_childs():
+    """The budget copies a constant that the Cloud cell sizes its pod from; a drift would let a view outgrow its child."""
+    from evermatter import image_view, media_brakes
+
+    assert image_view._BUDGET_MIB == media_brakes.IMAGES_VMDATA_MIB
+
+
+def _noise_png(width: int, height: int, *, orientation: int | None = None) -> bytes:
+    """Incompressible pixels: their PNG is as large as a tile can be, so the byte limits bind."""
+    import random
+
+    from PIL import Image
+
+    image = Image.frombytes("RGB", (width, height), random.Random(7).randbytes(width * height * 3))
+    exif = Image.Exif()
+    if orientation is not None:
+        exif[0x0112] = orientation
+    out = io.BytesIO()
+    image.save(out, format="PNG", exif=exif)
+    return out.getvalue()
+
+
+def _flat_png(width: int, height: int) -> bytes:
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), (90, 140, 200)).save(out, format="PNG")
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("engines", ["images", ""])
+def test_read_instructions_says_what_image_views_do_here_or_why_none_are_served(vault, monkeypatch, tmp_path, engines):
+    """An agent that cannot find tiles or turns tells the person the feature does not exist; one on a cell that
+    shows no images must learn why, not that `media.image` was never an operation."""
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "image-test")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "x" * 40)
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", engines)
+    mcp, _client = _serve(monkeypatch, tmp_path)
+
+    with request_scope(owner_principal(surface="mcp")):
+        answer = asyncio.run(mcp.call_tool("read_instructions", {"topic": "media.image"}, run_middleware=True))
+    contract = answer.structured_content["contract"]
+
+    if engines:
+        assert contract["served"] is True
+        assert contract["views"]["rotate"] == [90, 180, 270] and "tile" in contract["views"]
+        # No client name on this call: the default row sizes its images, and its source is named.
+        assert contract["client_class"]["name"] == "default"
+        assert contract["client_class"]["source"]["url"].startswith("https://")
+        assert "set_by_setting" not in contract["client_class"]
+        # A value a setting replaced is not credited to the row's documentation.
+        monkeypatch.setenv("EVERMATTER_IMAGE_VIEW_MAX_CALL_BYTES", "600000")
+        with request_scope(owner_principal(surface="mcp")):
+            answer = asyncio.run(mcp.call_tool("read_instructions", {"topic": "media.image"}, run_middleware=True))
+        overridden = answer.structured_content["contract"]["client_class"]
+        assert overridden["call_bytes"] == 600000 and overridden["set_by_setting"] == ["call_bytes"]
+        assert "call_bytes" not in overridden["source"]["covers"]
+    else:
+        assert contract == {"served": False, "reason": contract["reason"]}
+        assert "image-view engine" in contract["reason"]
+        # The other withheld media operations answer the same way, from the same table.
+        for topic, engine in (("media.video", "video-frames engine"), ("media.preview", "previews engine")):
+            with request_scope(owner_principal(surface="mcp")):
+                other = asyncio.run(mcp.call_tool("read_instructions", {"topic": topic}, run_middleware=True))
+            assert other.structured_content["contract"]["served"] is False
+            assert engine in other.structured_content["contract"]["reason"]
+
+
+@pytest.fixture(params=["personal", "cloud"])
+def tiling(request, vault, monkeypatch, tmp_path):
+    """The served MCP client on a personal install, or on a Cloud cell that decodes in the bounded child."""
+    if request.param == "cloud":
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "image-test")
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "x" * 40)
+        monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "images")
+    # Small limits stand in for a client's: a few noise tiles fill a call.
+    monkeypatch.setenv("EVERMATTER_IMAGE_VIEW_INLINE_MAX_BYTES", "200000")
+    monkeypatch.setenv("EVERMATTER_IMAGE_VIEW_MAX_CALL_BYTES", "600000")
+    mcp, _client = _serve(monkeypatch, tmp_path)
+    return request.param, mcp
+
+
+@pytest.mark.parametrize("kind", ["noise", "flat"])
+def test_every_tile_of_a_generated_image_reassembles_its_upright_decode(tiling, vault, kind):
+    """The change's proof: tiles are the original's decoded pixels, bounded per image and per call, and a
+    call that stops early names the rest. A tile that resampled, shifted or dropped a pixel fails here."""
+    from PIL import Image
+
+    from evermatter import preserve
+
+    path_kind, mcp = tiling
+    original = _noise_png(1000, 700, orientation=6) if kind == "noise" else _flat_png(1000, 700)
+    path = preserve.preserve(
+        vault, scope="Test", category="photo", filename=f"{kind}.png", content_stream=io.BytesIO(original),
+        text="A generated image.",
+    ).path
+    upright = _upright(original)
+    [first] = _call(mcp, {"kind": "image", "path": path}).structured_content["images"]
+    grid = first["tile_grid"]
+    wanted = [[col, row] for row in range(grid["rows"]) for col in range(grid["columns"])]
+    canvas = Image.new(upright.mode, upright.size)
+    replies = []
+    while wanted:
+        result = _call(mcp, {"kind": "image", "path": path, "tile": wanted, "tile_side": grid["side"]})
+        meta = result.structured_content
+        assert meta.get("images"), meta
+        assert meta["tile_grid"] == grid
+        replies.append(meta)
+        for entry, block in zip(meta["images"], result.content[1:], strict=True):
+            assert block.mime_type == "image/png" and entry["wire_bytes"] == len(block.data) <= 200000
+            assert entry["lossy"] is False and entry["scale"] == 1.0
+            assert entry["original_sha256"] == hashlib.sha256(original).hexdigest()
+            left, top, _width, _height = entry["source_box"]
+            canvas.paste(Image.open(io.BytesIO(base64.b64decode(block.data))), (left, top))
+        assert sum(entry["wire_bytes"] for entry in meta["images"]) <= 600000 or len(meta["images"]) == 1
+        wanted = [left_out["tile"] for left_out in meta.get("tiles_not_shown", [])]
+
+    assert canvas.tobytes() == upright.tobytes(), path_kind
+    # The grid's worst case is past one call whatever the pixels, so every reply names the whole-original link.
+    assert replies[0]["original_link"].startswith("https://archive.example/download?grant=")
+    assert "original_link" in replies[0]["whole_original"]
+    if kind == "flat":
+        assert len(replies) == 1, "flat tiles are measured, so one call holds them all"
+    else:
+        assert len(replies) > 1
+        [stopped, *bounded] = replies[0]["tiles_not_shown"]
+        assert "measured_wire_bytes" in stopped and all("bound_wire_bytes" in item for item in bounded)
+        assert "did not fit in this call" in replies[0]["outcome"]
+        assert "tile_side" in replies[0]["next_call"]
+
+
+def test_a_tile_call_counts_in_the_grid_it_names(tiling, vault):
+    """A tile pair names a box only within its grid: after a limit change the same pair must not show another box."""
+    from evermatter import preserve
+
+    _path_kind, mcp = tiling
+    path = preserve.preserve(
+        vault, scope="Test", category="photo", filename="grid.png", content_stream=io.BytesIO(_noise_png(1000, 700)),
+        text="A generated image.",
+    ).path
+    [first] = _call(mcp, {"kind": "image", "path": path}).structured_content["images"]
+    side = first["tile_grid"]["side"]
+
+    # A smaller grid's tiles always fit one image, so its pairs keep their boxes.
+    [smaller] = _call(mcp, {"kind": "image", "path": path, "tile": [[1, 0]], "tile_side": side // 2}).structured_content["images"]
+    assert smaller["source_box"] == [side // 2, 0, side // 2, side // 2]
+
+    # A larger grid's tile could outgrow one image now: refused with the grid to count in instead.
+    error = _call(mcp, {"kind": "image", "path": path, "tile": [[0, 0]], "tile_side": side + 1}).structured_content["error"]
+    assert error["code"] == "IMAGE_TILE_INVALID" and f"tile_side {side}" in error["message"]
+
+
+@pytest.mark.parametrize("image_format", ["TIFF", "GIF"])
+def test_a_view_of_one_page_of_a_file_of_several_says_it_is_not_the_whole_file(served, image_format):
+    """A multi-page scan or an animation shows only its first image; calling that exact would hide the rest."""
+    from PIL import Image
+
+    mcp, client = served
+    pages = [Image.new("RGB", (40, 30), colour) for colour in ((200, 30, 30), (30, 200, 30), (30, 30, 200))]
+    out = io.BytesIO()
+    pages[0].save(out, format=image_format, save_all=True, append_images=pages[1:])
+    suffix, content_type = {"TIFF": (".tif", "image/tiff"), "GIF": (".gif", "image/gif")}[image_format]
+    path = _upload(client, f"SCAN_0003{suffix}", out.getvalue(), content_type)
+
+    [shown] = _call(mcp, {"kind": "image", "path": path, "max_side": "original"}).structured_content["images"]
+
+    assert shown["lossy"] is True and "the file holds 3 images; only the first is shown" in shown["lossy_reason"]

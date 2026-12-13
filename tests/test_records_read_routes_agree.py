@@ -36,7 +36,7 @@ from test_collection_store_file_writers import (
 )
 from test_collection_store_migration import WORK, X3_ID, legacy_vault
 from test_collection_store_migration import env as env  # noqa: F401  (the pytest fixture)
-from test_collection_store_service import CID, ON, call, runtime
+from test_collection_store_service import CID, ON, append_once_served, call, runtime
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import manifest_path, manifest_text
@@ -91,8 +91,7 @@ def a_collection_with_a_link(root, *, reference=None):
          manifest_text=text, why="rows with links")
     if reference is None:
         reference = memory_refs.memory_ref(memory_refs.new_id())
-    call(root, "record_memory", action="append", collection=LINKED, why="a row with a link", item={
-        "title": "Lead", "related": [reference]})
+    append_once_served(root, LINKED, why="a row with a link", item={"title": "Lead", "related": [reference]})
 
 
 def a_collection_linked_to_a_page(root):

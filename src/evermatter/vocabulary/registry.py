@@ -481,6 +481,7 @@ def effective_entries(spec: RegistrySpec, text: str | None) -> Mapping[str, Entr
 def load(
     spec: RegistrySpec, vault_root: Path | None, *,
     configured: Callable[[], dict[str, Any] | None] | None = None,
+    authorize_overlay: Callable[[str, str], None] | None = None,
 ) -> Snapshot:
     """The current snapshot of one registry for one vault (pack only without a vault)."""
     if vault_root is None:
@@ -498,9 +499,16 @@ def load(
     from ..vault_store import read
 
     relative = path.relative_to(root).as_posix()
+
+    def admitted(snapshot: Snapshot) -> Snapshot:
+        # A disclosure check must use the selected instance's path and the same retained text it produced.
+        if authorize_overlay is not None and snapshot.overlay_text is not None:
+            authorize_overlay(relative, snapshot.overlay_text)
+        return snapshot
+
     stored = read.from_store(root, relative, lambda: _load_stored(spec, root, key, relative))
     if stored is not None:
-        return stored
+        return admitted(stored)
     stat = _stat_key(path)
     if stat is None:
         # A fresh leaf miss reads no override bytes; only shipped data may return.
@@ -520,7 +528,7 @@ def load(
     if cached is not None and cached.stat == stat:
         guard.recheck(root)
         if _stat_key(path) == stat:
-            return cached.snapshot
+            return admitted(cached.snapshot)
     try:
         text, _ = registry_history.read_previous(root, path, max_bytes=MAX_OVERLAY_BYTES)
     except registry_history.RegistryFileTooLarge as error:
@@ -535,7 +543,7 @@ def load(
     stat = after if after == stat else None
     guard.recheck(root)
     _remember(key, _Cached(stat, snapshot))
-    return snapshot
+    return admitted(snapshot)
 
 
 def _oversized_registry(spec: RegistrySpec) -> RegistryError:

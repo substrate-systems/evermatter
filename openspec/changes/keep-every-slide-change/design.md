@@ -43,7 +43,7 @@ Three facts follow for an exact-v4 vault:
 | Bounded frame batches (D5) | yes | yes; after a failed batch or a stopped replacement, `redetect-scenes` completes the set, because store mode has no `backfill-media` | no: one batch, as today | no effect |
 | Re-detection (D6) | yes | yes | refused: it needs a removal successor | no effect |
 
-**Capabilities.** `video-frames` owns the `read_media` video read, so D1 and D2 change that capability. D3 to D6 change `video-scene-frames`.
+**Capabilities.** `video-frames` owns the `read_media` video read, so D1 and D2 change that capability. D3 to D6 and D8 change `video-scene-frames`.
 
 **Load target:** 20,000 pages and 100,000 visual rows (`add-face-search` design). **Latency bars** (`src/evermatter/request_latency_contract.json`): `governed-hybrid` 200 ms p95 is established. The `governed-stage-clip` and `governed-stage-hydration` rows are diagnostic.
 
@@ -112,7 +112,7 @@ Three facts follow for an exact-v4 vault:
 
 ### Ships when the gate passes
 
-The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they ship first.
+The gate (D7) sets the frame limit that D4 needs. D1 to D3 and D8 need no gate, so they ship first.
 
 **D4. The scene budget follows the video's length.**
 - The keyframe cap is today's effective cap: 40 (`MAX_VIDEO_KEYFRAMES`), or `EVERMATTER_MAX_VIDEO_KEYFRAMES` when an install sets it.
@@ -124,7 +124,7 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
   - If no candidate passes, the limit is 40, and this decision changes nothing.
 - **Why a limit.** Each frame adds a page, an OCR run and a picture-search encode, and a face scan when faces are on. Each video hit's hydration lists the video's frames folder (`nearest_frame`), so it grows with the frames per video. The limit bounds these costs per video.
 - **Exact-v4.** On a vault with a schema v4 governance store, the budget never exceeds `MAX_PROJECTED_CLIP_SAMPLES_PER_VARIANT`. Above it the catalog refuses the video's picture samples.
-- The uniform sampler, its cap and the candidate thinning are unchanged. Up to one hour, the thinning stays at or below the minimum scene length.
+- The uniform sampler's sample times, its cap and the candidate thinning are unchanged. D8 changes the time its frames name. Up to one hour, the thinning stays at or below the minimum scene length.
 
 **D5. Frames commit in bounded batches.**
 - Outside an exact-v4 vault, the worker commits a video's frames in batches of at most 40, today's default keyframe cap. Each batch takes its own hold of the vault boundary. A foreground save then waits behind at most one batch.
@@ -208,6 +208,23 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 need no gate, so they
   - `governed-hybrid` passes at the candidate under Scale's latency proof.
 - The ordinary set's frames per minute and the CPU per video hour are reported, not gated. The budget formula already bounds frames per minute, and the user note states the cost.
 
+**D8. A keyframe shows the time it names.** This decision needs no gate, so it ships first with D3.
+- Every sampler reads a keyframe through one helper, `embeddings._keyframe_at`. It returns the keyframe at or before a time.
+- **Trimmed clips.** A clip trimmed without re-encoding keeps its first keyframe before the cut, and no player shows it. A read there returns the first shown frame, under that frame's own time.
+- **Seek.** The helper rounds the time to a whole timestamp. Truncation fails: a keyframe's own time divided by the time base can fall just under its whole timestamp, and the seek then lands on the keyframe before. Scene mode always asks for a keyframe's own time, so a scene could store the picture of the scene before it.
+- **Slack.** The helper allows 1 ms, because a stored frame names its time in whole milliseconds. D5 rebuilds lost vectors and completes a partial set from those stored times, so the read by a stored time must return the same picture.
+- **Landing on a neighbour.** A seek can land beside the wanted keyframe: after it in a transport stream, which has no index, or before it in a trimmed clip with reordered frames.
+  - Scene detection and the face scan ask for a keyframe's own time, so they check the time they got. On a miss they walk the packets from the landing, or from 1 s and 10 s earlier, to the last keyframe at or before the time, and decode onward from its packet.
+  - It walks packets, not frames, because a decoder that skips the other frames can return keyframes out of order.
+  - The uniform sampler and the `read_media` video read ask for times between keyframes. They take an early landing, at one seek and one decode per time, because a walk would read the rest of a long keyframe interval for each of them. Only a late landing starts them earlier.
+  - So a `read_media` time just after a keyframe of a trimmed clip with reordered frames can still show the interval before it. `serve-media-moments` replaces that read.
+  - If no frame shows at or before the time, the read skips it, as a failed decode does today.
+- **Clock.** Every sampler counts from the start of the file, as a player does. The transcript counts from the first sound, which is the same moment unless the picture starts before the sound. Until now they used raw container time, so a recording whose timestamps start late had times outside its own length, and D1's window would have failed there. The start of the video stream is the wrong origin: a clip cut without re-encoding can carry sound for seconds before its first picture, and its pictures would then run ahead of its speech.
+- **Uniform sampler.** Each frame names its own decoded time, not the sample time. Samples that land on one keyframe yield one frame, because the picture index holds one row per video and time.
+- **Default installs change.** With scene frames off, a video processed after this change gets the times of its decoded frames. The picture vectors and find results therefore differ from the earlier ones only where the earlier times or pictures were wrong. The delta modifies the requirement that promised byte-identical rows.
+- **Stored data.** Nothing is re-processed by this change. Until D5 ships, processing a video again replaces its frames and vectors and so repairs them. After D5, only re-detection can, so task 4.1a settles that repair before D5 is built.
+- **Faces.** An owner's "not this person" mark names a face by its frame time, within 1 ms. When a video indexed by the uniform sampler is processed again, its frame times move, and such a mark on that video no longer matches. Face search is off unless an owner turns it on, and its release to users has not happened, so no mark is migrated.
+
 **Withdrawn decisions.**
 - **Slide text joined into the video's segment chunks.** Reasons:
   - The joined text depends on each frame page's membership, which the code evaluates at read time (`membership.py`). A policy edit re-indexes nothing, so the stored text fails open.
@@ -243,4 +260,5 @@ No migration. The defaults keep today's detection, budget and hit fields. Commit
 ## Open Questions
 
 - **For the owner: tuning per client.** This design gives one detection setting per install. Is tuning per client wanted beyond that? "Client" can mean a customer, a vault, a source or a collection. Until the owner answers, the design keeps one value per install.
+- **Frames stored before D8 (task 4.1a, settled before D5 is built).** Such a frame can hold the picture of a neighbouring keyframe, and its OCR text and picture vector come from that picture. D5 keeps every frame of the current bytes, and D6 matches stored frames by time, so both would keep the wrong picture. D6's `unchanged` answer would then be wrong. A recording that starts late also holds frames named in raw container time. The decision covers how re-detection finds such a frame, such as by a comparison of the stored picture with a fresh decode, and how it replaces the picture, the text and the vector.
 - These wait for their own changes: default-on, a higher default ceiling, the linear frame commit, re-detection on exact-v4, scene frames in a Cloud cell, and an index join if the baseline shows a miss.

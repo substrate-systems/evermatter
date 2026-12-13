@@ -146,6 +146,18 @@ def test_a_page_joins_a_topic_only_by_the_declarations_the_spec_names(vault: Pat
     assert topics["fleet-notes"] == ("fleet",)
 
 
+def test_switched_off_skills_cannot_hide_a_live_name_at_the_lookup_limit(vault: Path) -> None:
+    for folder, status in (("earlier", "archived"), ("next", "draft"), ("today", "published")):
+        _write(vault, f"{KB}/Skills/{folder}/SKILL.md",
+               f"---\nname: berth-check\ndescription: Check a berth.\nstatus: {status}\n---\n\nCheck it.\n")
+
+    with closing(_built(vault)) as catalogue:
+        matches, complete = catalogue.skills_named(["berth-check"], limit=1)
+
+    assert complete
+    assert matches == {"berth-check": [f"{KB}/Skills/today/SKILL.md"]}
+
+
 def test_an_existing_catalogue_rederives_the_profile_of_its_collections(vault: Path) -> None:
     _seed(vault)
     planning_path = _seed_planning(vault)

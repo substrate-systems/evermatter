@@ -102,6 +102,18 @@ def already_in_family(vault_root: Path, *, scope: str, category: str, sha256: st
     return hit is not None and families is not None and any(same_family(pair, wanted) for pair in families)
 
 
+def holds(vault_root: Path, *, scope: str, category: str, sha256: str, protected: bool) -> bool | None:
+    """Whether an Evidence page the caller can read holds these bytes in any family; None where the index cannot say.
+
+    A read-only check. `reuse` finds nothing to reuse where this answers False, so a door that refuses a taken
+    name before it stores asks this first: the same bytes elsewhere are reused, never refused.
+    """
+    lookup, hit, _families, _wanted = _find(vault_root, scope=scope, category=category, sha256=sha256, protected=protected)
+    if hit is not None:
+        return True
+    return False if lookup.available else None
+
+
 def _stored_description(text: str) -> str | None:
     """The caption that the page's description section holds, or None when it has none."""
     marker = f"\n{preserve.DESCRIPTION_HEADING}\n\n"
