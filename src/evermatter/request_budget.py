@@ -42,12 +42,9 @@ MCP_REQUEST_BUDGET_SECONDS = 50.0
 #: Kept back from the deadline for serializing and delivering a terminal, so a
 #: committed write is reported rather than raced.
 DELIVERY_RESERVE_SECONDS = 5.0
-#: Warm cross-encoder over the rerank candidate prefix.
+#: Warm cross-encoder over the rerank candidate prefix. A budgeted search never loads a cold reranker inside
+#: itself (`bounded_rerank.admit`), so there is no cold reserve: a load costs more than any reserve could cover.
 RERANK_RESERVE_SECONDS = 8.0
-#: The reranker singleton is reaped after 15 idle minutes and reloaded
-#: synchronously inside the next request, so a cold rerank is a model load plus
-#: the scoring — a different order of cost, and the reserve has to say so.
-RERANK_COLD_RESERVE_SECONDS = 25.0
 #: Deep context pack assembly.
 PACK_RESERVE_SECONDS = 10.0
 #: Graph neighbourhood enrichment inside the pack.
@@ -593,11 +590,12 @@ class BlockingCallTimeout(TimeoutError):
 
 def bounded_blocking_call(
     operation: Callable[[], _Result], *, remaining: Callable[[], float], slots: _BlockingSlots, wait_for_slot: bool = True,
-    slot_seconds: float | None = None,
+    slot_seconds: float | None = None, thread_name: str | None = None,
 ) -> _Result:
     """Limit the caller's wait and keep a slot until blocking I/O actually ends.
 
-    `slot_seconds` bounds the wait for a slot when it is shorter than the remaining time.
+    `slot_seconds` bounds the wait for a slot when it is shorter than the remaining time. `thread_name` names
+    the worker thread, so a thread sample can tell whose work it is.
     """
     seconds = remaining()
     wait = (seconds if slot_seconds is None else min(seconds, slot_seconds)) if wait_for_slot else 0
@@ -618,7 +616,7 @@ def bounded_blocking_call(
         result.put(value)
 
     try:
-        threading.Thread(target=run, daemon=True).start()
+        threading.Thread(target=run, name=thread_name, daemon=True).start()
     except BaseException:
         slots.release()
         raise

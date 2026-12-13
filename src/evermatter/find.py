@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from . import (
+    bounded_rerank,
     call_spans,
     chance_band,
     cli_ops,
@@ -192,25 +193,6 @@ def _accelerated_device(device: str) -> bool:
     return d == "mps" or d == "cuda" or d.startswith("cuda:")
 
 
-def _rerank_reserve_seconds() -> float:
-    """The rerank reserve, larger when the singleton is not resident.
-
-    The reaper unloads the cross-encoder after 15 idle minutes and the next
-    request reloads it synchronously, inside itself — so on a cold process the
-    reserve has to cover a model load as well as the scoring, or the budget
-    would admit a stage it cannot pay for. Residency is read from the same fact
-    `model_reaper.default_slots()` reads, not from a second bookkeeping.
-    """
-    from . import embeddings as emb
-
-    resident = getattr(emb, "_RERANKER", None) is not None
-    return (
-        request_budget.RERANK_RESERVE_SECONDS
-        if resident
-        else request_budget.RERANK_COLD_RESERVE_SECONDS
-    )
-
-
 def auto_rerank_allowed_by_policy() -> bool:
     """True when unset `rerank` may invoke the CrossEncoder automatically.
 
@@ -274,7 +256,7 @@ _ELIGIBLE_CACHE_LOCK = threading.Lock()
 _ELIGIBLE_CACHE_SIZE = 32
 # Paths that all entries hold together: about 15 MB of path strings at most.
 _ELIGIBLE_CACHE_PATHS = 100_000
-MAX_RERANK_CANDIDATES = 300
+MAX_RERANK_CANDIDATES = bounded_rerank.MAX_CANDIDATES
 #: Why a reranker that cannot judge across languages is skipped, by the way
 #: fusion saw the request cross scripts (`find_candidates.CROSSING_*`).
 _RERANK_CROSSING_REASONS = {
@@ -346,8 +328,12 @@ def _set_rerank_timing_profile(
     unscored_tail_count: int,
     decision: str,
     reason: str,
+    detail: Mapping[str, Any] | None = None,
 ) -> None:
-    """Record bounded-reranker diagnostics only for timing-enabled requests."""
+    """Record bounded-reranker diagnostics only for timing-enabled requests.
+
+    `detail` carries an outcome's own fields, such as how long a busy scorer's slot had been held.
+    """
     if timings is None:
         return
     timings.profile["rerank"] = {
@@ -358,6 +344,7 @@ def _set_rerank_timing_profile(
         "unscored_tail_count": unscored_tail_count,
         "decision": decision,
         "reason": reason,
+        **(detail or {}),
     }
 
 
@@ -1947,10 +1934,7 @@ def find(
     if catalog_proof_out is not None:
         catalog_proof_out.clear()
     limit = _validated_find_limit(scope, mode, limit, rerank_max_candidates)
-    effective_rerank_candidate_limit = min(
-        3 * limit,
-        rerank_max_candidates or MAX_RERANK_CANDIDATES,
-    )
+    effective_rerank_candidate_limit = bounded_rerank.candidate_limit(limit, rerank_max_candidates)
     _set_rerank_timing_profile(
         timings,
         requested=rerank_max_candidates,
@@ -7904,10 +7888,7 @@ def _find_semantic(
         _set_rerank_timing_profile(
             timings,
             requested=rerank_max_candidates,
-            effective=min(
-                3 * limit,
-                rerank_max_candidates or MAX_RERANK_CANDIDATES,
-            ),
+            effective=bounded_rerank.candidate_limit(limit, rerank_max_candidates),
             scorer_input_count=0,
             unscored_tail_count=0,
             decision="skipped",
@@ -7983,10 +7964,7 @@ def _find_semantic(
     # whenever reranking is even possible.
     may_rerank = rerank is True or (rerank is None and auto_rerank)
     target_n = limit * 3 if may_rerank else limit
-    rerank_candidate_limit = min(
-        target_n if may_rerank else 3 * limit,
-        rerank_max_candidates or MAX_RERANK_CANDIDATES,
-    )
+    rerank_candidate_limit = bounded_rerank.candidate_limit(limit, rerank_max_candidates)
     hits: list[Hit] = []
     seen: set[str] = set()
     selected: list[tuple[str, ParsedPage, str | None]] = []
@@ -8409,20 +8387,31 @@ def _find_semantic(
             do_rerank = False
             rerank_outcome = {"decision": "deferred", "reason": "model_warming"}
 
-        if do_rerank and hits:
+        def rerank_failed() -> None:
+            # A due rerank that did not run: the hits are the fused order, a weaker ranking, and never cached.
+            if failed_out is not None and bounded_rerank.STAGE not in failed_out:
+                failed_out.append(bounded_rerank.STAGE)
+            _record_degradation(bounded_rerank.STAGE)
+
+        def rerank_not_run(refused: bounded_rerank.NotRun) -> dict[str, Any]:
+            # A model still loading reads as warming, a busy or failed scorer as degraded; a budget outcome
+            # is already on the budget.
+            if refused.marker == "warming" and degraded_out is not None:
+                degraded_out.append("reranker")
+            elif refused.marker == "degraded":
+                rerank_failed()
+            return refused.outcome
+
+        active_budget = request_budget.current()
+        if do_rerank and hits and active_budget is not None:
             # Last, after every other reason the reranker might already be off: a
             # stage that was never going to run must not be reported as a cost the
-            # budget imposed. Checked before the stage starts rather than cancelled
-            # inside it — `rerank_pairs` does not poll a flag, and a half-applied
-            # rerank would reorder the prefix unpredictably, which is the one
-            # outcome the caller cannot reason about from the hits alone.
-            active_budget = request_budget.current()
-            if active_budget is not None and not active_budget.can_afford(
-                _rerank_reserve_seconds()
-            ):
-                active_budget.note_skipped("rerank")
+            # budget imposed. A cold model loads in the background, never inside a
+            # budgeted request.
+            refused = bounded_rerank.admit(active_budget)
+            if refused is not None:
                 do_rerank = False
-                rerank_outcome = {"decision": "skipped", "reason": "request_budget"}
+                rerank_outcome = rerank_not_run(refused)
 
         if timings is not None and not (do_rerank and hits):
             timings.skipped("rerank")
@@ -8446,7 +8435,13 @@ def _find_semantic(
                             pg = _page_of(h.path)
                             body = (pg.search_body if pg else "") or h.excerpt
                             passages.append(body[:1500])  # CrossEncoder caps at 512 tokens
-                    scores = emb.rerank_pairs(query, passages)
+                    # Under a budget, abandonable batches on the process's one scoring slot. A late answer
+                    # is dropped whole: a half-applied rerank would reorder the prefix unpredictably.
+                    scores = (
+                        emb.rerank_pairs(query, passages)
+                        if active_budget is None
+                        else bounded_rerank.score(active_budget, query, passages)
+                    )
                     if len(scores) != len(rerank_prefix):
                         raise ValueError(
                             "reranker returned a score count that does not match its inputs"
@@ -8529,21 +8524,22 @@ def _find_semantic(
                         prefix_count=len(rerank_prefix),
                     )
                     rerank_outcome = {"decision": "ran", "reason": "ran"}
+                except request_budget.BlockingCallTimeout as timeout:
+                    rerank_outcome = rerank_not_run(bounded_rerank.not_run(timeout, active_budget))
                 except ImportError as e:
                     log.warning("rerank requested but reranker unavailable: %s", e)
                     if timings is not None:
                         timings.error("rerank", e)
-                    rerank_outcome = {
-                        "decision": "unavailable",
-                        "reason": "dependency_unavailable",
-                    }
+                    rerank_outcome = bounded_rerank.failed(e)
+                    rerank_failed()
                 except runtime_resources.ModelBusyError:
                     raise
                 except Exception as e:  # noqa: BLE001 - optional reranker must soft-fail.
                     log.warning("rerank failed: %s; returning fused order", e)
                     if timings is not None:
                         timings.error("rerank", e)
-                    rerank_outcome = {"decision": "failed", "reason": "runtime_failure"}
+                    rerank_outcome = bounded_rerank.failed(e)
+                    rerank_failed()
 
         _set_rerank_timing_profile(
             timings,
@@ -8553,6 +8549,7 @@ def _find_semantic(
             unscored_tail_count=unscored_tail_count,
             decision=rerank_outcome["decision"],
             reason=rerank_outcome["reason"],
+            detail={key: value for key, value in rerank_outcome.items() if key not in ("decision", "reason")},
         )
 
         built = {hit.path: hit for hit in hits}
