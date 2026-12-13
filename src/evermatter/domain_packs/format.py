@@ -370,9 +370,11 @@ def _managed_path(part_id: str, value: object) -> str:
     from .. import find_corpus, kbdir
 
     # The pack folder holds the record and the kept sources, so no part may live there. A folder that the content walk
-    # never enters (the schema overlay, trash, operational state) would hold a part that nothing reads.
+    # never enters (the schema overlay, trash, operational state) would hold a part that nothing reads. Names compare
+    # case-folded: the page writer files a write under a folder's existing spelling, so `_schema` lands in `_Schema`.
+    skipped = {name.casefold() for name in find_corpus.EXCLUDED_DIR_NAMES}
     if (vault.in_append_only_tree(path) is not None or pieces[0].casefold() == knowledge_packs.PACK_SELECTION_DIR.casefold()
-            or not all(find_corpus.walk_name_admits(piece, directory=True) for piece in pieces)
+            or any(piece.casefold() in skipped or not find_corpus.walk_name_admits(piece, directory=True) for piece in pieces)
             or reserved_paths.classify_logical(kbdir.managed_join(path)).blocked):
         raise PackError("PACK_PART_INVALID", f"part {part_id!r} has the path {path!r}, which is a protected place.", fix, part=part_id, path=path)
     return path
