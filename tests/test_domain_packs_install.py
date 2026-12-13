@@ -185,10 +185,7 @@ def test_installing_the_installed_version_again_changes_nothing(service, tmp_pat
     confirmed_install(service, source)
     record_bytes = (service.root / pack_record.record_rel("reading-list")).read_bytes()
 
-    shown = preview(service, source)
     again = install(service, source)
-
-    assert "nothing to install" in shown["outcome"] and "approval" not in shown["outcome"]
 
     assert "already installed" in again["outcome"]
     assert (service.root / pack_record.record_rel("reading-list")).read_bytes() == record_bytes

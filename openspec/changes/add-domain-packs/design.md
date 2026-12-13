@@ -379,3 +379,19 @@ The change is additive. `_Packs/installed/` and `_Packs/sources/` are new, and t
 - Kept sources add one zip per installed version, bounded at 1 MiB each.
 - A pack's install paths are the author's choice. A vault that keeps collections elsewhere moves them after install, or maps.
 - A pack that declares references installs only where a collection store is enrolled, which excludes Cloud cells for now.
+
+## Delivery scope
+
+This batch ships the reviewed content: the pack machinery above, with the correction that makes a held `take_pack` on a mapped collection write the resolved field definitions that preview showed. A later correction folded non-blocking findings from an approving review into the batch and introduced a new defect, so those changes are withdrawn from this batch.
+
+The next batch of this programme takes these follow-ups. Each one shows no wrong result in an owner-approved install:
+
+- Export's name check stops at a fixed number of name prefixes, so a long skill lists `names_unchecked` and asks the owner to read the text. Size the bound to a pack of full-length skills.
+- A preview of the installed version with nothing to resolve asks for approval of a plan that changes nothing. Say that nothing changes, and name any part that is still held.
+- The user note invites a pack from any source while hostile-author hardening is deferred. Word it for a pack the owner trusts.
+- The tools reference row for `pack.list` has two cells in a three-column table.
+- `_parsed` in `plan.py` takes an unused `relations` parameter.
+- Reserved paths (`_Schema/`, `.evermatter/`, `_Trash/`) are accepted as part paths.
+- `SYSTEM_KEYS` and `ROW_KEYS`, and the collection revise checks beside `require_valid_manifest`, are copies with nothing that keeps them in step.
+
+Until this batch merges, a correction fixes only a blocking finding, with a test that fails first. A non-blocking finding joins the next batch.

@@ -59,10 +59,8 @@ NOT_COVERED = (
 # lookbehind keeps a URL scheme such as `http://` from matching.
 _DRIVE_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]")
 
-# Bound both indexed seeks and name facts read, even for a long pack or a common alias. A run-together name can end its first
-# word anywhere in a token, so every prefix is a seek: one skill of a few hundred words yields thousands. The cap fits a pack
-# of full-length skills, and all its seeks run in one bounded statement on an owner-only export.
-_MAX_NAME_PREFIXES = 65_536
+# Bound both indexed seeks and name facts read, even for a long pack or a common alias.
+_MAX_NAME_PREFIXES = 2048
 _MAX_PATHS_PER_PREFIX = 16
 _MAX_NAME_PAGES = 128
 

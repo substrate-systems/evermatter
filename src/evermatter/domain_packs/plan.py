@@ -460,7 +460,7 @@ def check_needs(plan: Plan) -> None:
                                    "fix": f"Map {target!r} onto an existing part, or stop skipping it, then preview again."})
 
 
-def _parsed(root: Path, plan: Plan, part: Part, *, strategy: str):
+def _parsed(root: Path, plan: Plan, part: Part, *, strategy: str, relations: Any = None):
     """The manifest as create would parse it, with the plan's identities and the pack's own relation entries in view."""
     leave_out = frozenset()  # a cycle's closing references are valid at preview: every target is a pack part
     text = build.collection_text(root, part, identity=build.placeholder_identity(plan.pack.id, part.id),
@@ -532,11 +532,11 @@ def validate_collections(root: Path, plan: Plan) -> None:
         if open_parts.intersection(part.depends_on):
             continue
         try:
-            manifest = _parsed(root, plan, part, strategy=plan.strategy)
+            manifest = _parsed(root, plan, part, strategy=plan.strategy, relations=relations)
             refusal = records.store_only_refusal(manifest) if plan.strategy != "sqlite" else None
             if refusal is not None:
                 _store_precondition(plan, part, refusal)
-                manifest = _parsed(root, plan, part, strategy="sqlite")
+                manifest = _parsed(root, plan, part, strategy="sqlite", relations=relations)
             records.require_valid_manifest(root, manifest, relations=relations)
             if manifest.semantic_profile != RECORDS_PROFILE.name:
                 raise CollectionError("RECORDS_PROFILE_REQUIRED", f"a pack collection is a {RECORDS_PROFILE.name} collection, and this one is {manifest.semantic_profile}")
@@ -731,16 +731,8 @@ def describe(plan: Plan, source: object = None) -> dict[str, Any]:
 
         outcome = upgrade.preview_outcome(plan)
     elif plan.mode == "resolve":
-        resolving = sum(1 for item in plan.parts if item.action == RESOLVE)
-        # A part the record still holds and this call leaves alone: its plan entry carries the held difference.
-        waiting = [item.id for item in plan.parts if item.action == PRESENT and "held" in item.detail]
-        if resolving:
-            outcome = f"{pack.title} {pack.version} is installed; this call would resolve {resolving} held part(s)."
-        elif waiting:
-            outcome = (f"{pack.title} {pack.version} is installed, and {len(waiting)} part(s) are still held: {', '.join(waiting)}. "
-                       "Preview again with take_pack, keep_mine or accept_differences for each held part to resolve it.")
-        else:
-            outcome = f"{pack.title} {pack.version} is already installed with nothing held; there is nothing to install."
+        outcome = (f"{pack.title} {pack.version} is installed; this call would resolve "
+                   f"{sum(1 for item in plan.parts if item.action == RESOLVE)} held part(s).")
     elif plan.mode == RESUME_MODE:
         outcome = f"{pack.title} {pack.version} has an unfinished install. Its original plan can resume.{WAY_OUT}"
     else:
@@ -754,7 +746,7 @@ def describe(plan: Plan, source: object = None) -> dict[str, Any]:
                     else f" It cannot install yet: {first['reason']}")
     elif plan.needs:
         outcome += f" It needs {len(plan.needs)} resolution(s) before it can be confirmed: " + "; ".join(item["fix"] for item in plan.needs[:3])
-    elif plan.mode != "resolve" or any(item.action == RESOLVE for item in plan.parts):  # install changes nothing otherwise
+    else:
         outcome += (f" Show the full skill and collection text, decoded fields and proposed additions in code blocks. Wait for the owner's approval of this plan, "
                     f"then call {call} with plan_id {plan.plan_id}.")
     return {

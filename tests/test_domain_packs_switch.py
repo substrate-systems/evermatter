@@ -726,15 +726,6 @@ def test_a_mapping_proposes_the_new_version_and_never_extends_consent_to_a_chang
     assert result["held"] == ["notes"] and status_of(vault) == switch.off_status()
 
 
-def test_a_preview_of_the_installed_version_names_a_part_that_is_still_held(vault, tmp_path):
-    my_notes(vault)
-    install(vault, tmp_path, {"notes": {"map": MY_NOTES}})
-
-    shown = pack_plan.preview(vault, write_folder(tmp_path, NOTES_PACK, "again"), None, surface="local")
-
-    assert "still held: notes" in shown["outcome"] and "nothing held" not in shown["outcome"]
-
-
 def test_take_pack_on_a_mapped_collection_writes_the_field_definitions_preview_showed(vault, tmp_path):
     files = {**NOTES_PACK, "collections/notes.md": NOTES_PACK["collections/notes.md"].replace(
         b"mood: {type: string}", b"mood: {type: string, description: 'Mood, see [[@keeper]]'}")}

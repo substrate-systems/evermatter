@@ -340,21 +340,6 @@ def test_an_owner_page_that_is_not_identified_is_listed_because_the_owner_check_
     assert result["status"] == "needs_acceptance"
 
 
-def test_a_name_at_the_end_of_a_long_skill_is_still_checked(vault):
-    person(vault, ADA)
-    mark_owner(vault, ADA)
-    person(vault, GRACE)
-    # A long skill of many different words: the name check seeks every prefix of every word, so it must not stop part way.
-    words = " ".join(f"step{chr(97 + n % 26)}{chr(97 + n // 26 % 26)}{n}" for n in range(1000))
-    write_skill(vault, "note-keeper", "Use when a note is kept.", f"{words}\n\nAsk GraceHopper.")
-    fold_catalogue(vault)
-
-    result = export(vault, collections=[])
-
-    (name,) = result["listed"]
-    assert (name["kind"], name["of"]) == ("name", "Grace Hopper")
-
-
 def test_an_activation_skip_leaves_a_listed_gap_in_an_export(vault):
     person(vault, ADA)
     mark_owner(vault, ADA)
