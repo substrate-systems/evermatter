@@ -127,7 +127,12 @@ Value columns SHALL be declared with no type, so that SQLite stores each value a
 
 ### Requirement: Exact text, instants and local days stay readable
 
-The relation `<name>:text` SHALL hold every typed value's exact stored text, keyed by `item_key`. An instant SHALL read as fixed-width UTC text with microsecond precision. `<field>__day` SHALL hold an instant's source-recorded local day, or NULL where the time basis is missing.
+When the caller can read `item_key`, the relation `<name>:text` SHALL hold the exact stored text of the values listed in `text_columns`, keyed by `item_key`. Discovery and execution SHALL omit the companion when the caller cannot read the key. An instant SHALL read as fixed-width UTC text with microsecond precision. `<field>__day` SHALL hold an instant's source-recorded local day, or NULL where the time basis is missing.
+
+#### Scenario: The caller can read a field but cannot read the key
+
+- **WHEN** a caller can read a title but cannot read `item_key`
+- **THEN** the caller can select the title, discovery omits the text relation and SQL refuses a query against that companion
 
 #### Scenario: Instants with different offsets sort by time
 
@@ -145,7 +150,7 @@ Each declared single-valued reference SHALL have a `<field>__ref` column that ho
 
 ### Requirement: Reference joins agree with paths and count misses
 
-A join through `<field>__ref` SHALL return the same pairs as the dotted path through that reference. The reply SHALL count, for each `__ref` column read, the copied rows whose reference did not resolve.
+A join through `<field>__ref` SHALL return the same pairs as the dotted path through that reference. For each `__ref` column read, the reply SHALL count copied rows with a reference that did not resolve. This count SHALL exclude absent references and SHALL NOT imply how many rows the join drops.
 
 #### Scenario: Unresolved references are counted
 
@@ -191,7 +196,12 @@ The system SHALL cache only plain whole-field columns of a collection under unif
 
 ### Requirement: Results are capped and name their sources
 
-`execute` SHALL return at most 1,000 rows and 64 KiB, SHALL report `has_more` when the statement has more rows, and SHALL list the refs of the collections that it read. A single row larger than the byte cap SHALL return `QUERY_RESULT_TOO_LARGE`. One call SHALL copy under one store snapshot, and SHALL release that snapshot before the statement runs.
+`execute` SHALL return at most 1,000 rows and 64 KiB, set `has_more` for further rows and list the collection refs read. One oversized row SHALL return `QUERY_RESULT_TOO_LARGE`. Each attempt SHALL copy one snapshot and close its copy reader before execution.
+
+#### Scenario: The catalogue changes during a read beside the store thread
+
+- **WHEN** another commit changes a title before release
+- **THEN** the service checks rows and suggestions against the outer snapshot and retries within the remaining budget or withholds the answer
 
 #### Scenario: A large result
 
@@ -237,7 +247,34 @@ Paged `describe` SHALL build only listed relations within the read cap. It SHALL
 
 ### Requirement: The SQL mode can be turned off
 
-The setting `collections.sql_queries` SHALL turn the SQL mode off. With the setting off, a request with `sql` or `describe` SHALL return `QUERY_UNAVAILABLE`, naming the setting and how to turn it on. The setting SHALL default to off until the real-model agent check passes and a hard time bound is released and verified on the installed release (requirement "A hard time bound gates the default").
+The owner SHALL be able to disable SQL with `collections.sql_queries`. When disabled, `sql` and `describe` SHALL return `QUERY_UNAVAILABLE` with the setting and how to enable it.
+
+After the agent and hard time bound checks pass, SQL SHALL default to on only for personal installs with strict SQLite names and verified worker memory and file size limits.
+
+#### Scenario: Managed defaults
+
+- **WHEN** Cloud or Hosted runs without an explicit SQL opt-in
+- **THEN** the service keeps SQL off
+
+#### Scenario: Local default
+
+- **WHEN** a supported personal installation has no SQL setting and the installed checks have passed
+- **THEN** the caller can run a governed SQL query without configuring the mode
+
+#### Scenario: Unreadable settings
+
+- **WHEN** the configuration is invalid, unreadable or a symbolic link with no target
+- **THEN** SQL stays off and the JSON grammar still works
+
+#### Scenario: A settings write meets unreadable settings
+
+- **WHEN** the configuration is unreadable and the owner or an agent changes any machine setting
+- **THEN** the write is refused before any setting in the call changes, the file keeps its bytes and SQL stays off
+
+#### Scenario: The refusal names the cause
+
+- **WHEN** an agent sends a statement or a settings change while the configuration is unreadable
+- **THEN** the refusal says that the configuration file cannot be read and that the owner repairs it, without the file's path
 
 #### Scenario: Turned off
 
@@ -270,4 +307,3 @@ The release benchmark SHALL report cold and warm wall-clock p95 and refusal rate
 
 - **WHEN** the release benchmark runs the mix under mixed release
 - **THEN** it records p95 and refusal rate for each profile, cold and warm
-

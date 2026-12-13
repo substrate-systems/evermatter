@@ -97,6 +97,22 @@ def test_the_file_at_the_path_is_kept_when_the_snapshot_has_no_pool_object(archi
     assert original_fixity.kept_path(archive, DIGEST).read_bytes() == PAYLOAD
 
 
+def test_an_offer_whose_copy_is_in_place_is_ready_even_when_the_folder_sync_fails(archive, capsys, monkeypatch):
+    """A refusal here would send the operator to retry or escalate while the server already restores from the copy."""
+    _write(archive, ORIGINAL, PAYLOAD)
+    snapshot = _snapshot(archive)
+
+    def sync_fails(folder):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(cell_original_offer.private_state, "sync_directory", sync_fails)
+
+    assert _offer(archive, snapshot) == 0
+
+    assert capsys.readouterr().out.strip() == cell_original_offer.READY_LINE
+    assert original_fixity.kept_path(archive, DIGEST).read_bytes() == PAYLOAD
+
+
 def test_a_member_blob_is_kept_uncompressed(archive):
     blob = archive / "Knowledge Base/Evidence/Field/_members/blob.gz"
     blob.parent.mkdir(parents=True)

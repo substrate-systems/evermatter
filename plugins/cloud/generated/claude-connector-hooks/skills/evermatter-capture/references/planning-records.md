@@ -55,8 +55,11 @@ named by its title and by `ref:<collection id>`. `{"version": 1, "describe": {}}
 tables and the rules, and
 `inspect_memory(operation="schema.inspect", arguments={"subject": "query-engine", "name": "sql"})` holds the
 whole contract. Keep the JSON grammar for paged listing, saved views and telling a null from a missing field:
-SQL reads both as NULL. The SQL mode stays off until the machine's owner turns on the setting
-`collections.sql_queries`; until then the call refuses with `QUERY_UNAVAILABLE`, so answer with the JSON grammar.
+SQL reads both as NULL. Supported personal Linux installs enable SQL by default. Cloud and Hosted require
+an explicit opt-in. The machine's owner can disable SQL with `{"collections": {"sql_queries": false}}`.
+If SQL returns `QUERY_UNAVAILABLE`, use the JSON grammar and explain any part it cannot answer.
+On platforms without verified memory and file size limits, including Windows and macOS, one SQL statement can
+exhaust the service's memory.
 A result holds only the rows you may read, and it cannot show whether others exist. Never tell the user that nothing
 was withheld, and never offer a readable row as the one they asked about. When they ask for an entry that does not
 appear, say that it is not available to you.

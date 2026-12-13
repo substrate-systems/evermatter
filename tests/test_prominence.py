@@ -309,16 +309,16 @@ def test_every_guide_shows_the_packaged_learning_instruction() -> None:
     showing an older wording would give hosted clients a different request.
     """
     root = Path(__file__).resolve().parents[1]
-    fence = f"```text\n{prominence.LEARNING_INSTRUCTION}\n```"
     guides = ("docs/ai-assistant-guide.md", "docs/remote-quickstart.md", "docs/prominence.md")
 
     differing = [
-        guide for guide in guides if fence not in (root / guide).read_text(encoding="utf-8")
+        (guide, name)
+        for name in ("SKILLS_INSTRUCTION", "LEARNING_INSTRUCTION")
+        for guide in guides
+        if f"```text\n{getattr(prominence, name)}\n```" not in (root / guide).read_text(encoding="utf-8")
     ]
 
-    assert differing == [], (
-        f"{differing} do not show evermatter.prominence.LEARNING_INSTRUCTION as a ```text block"
-    )
+    assert differing == [], f"{differing}: these guides do not show the packaged text as a ```text block"
 
 
 # --- the capture predicate has to cover lifecycle consequences ---------------

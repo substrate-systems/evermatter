@@ -78,6 +78,11 @@ UNAVAILABLE_REASON = "no redeemable held upload for this handle"
 _now = time.time
 # This suffix is the closed private-store protocol for committed cancellation.
 _CANCELLING_SUFFIX = ".cancelling.json"
+#: A hold's marker that a queued save keeps its file: `<key>.kept` holds the save's ref, the hold's binding and the
+#: id of the pinned copy. It outlives the hold, as the pin does, and it is no `.json`, so it counts as no hold and
+#: no cancellation. The sweep drops one a month old, and a refusal drops one whose pin is gone.
+_KEPT_SUFFIX = ".kept"
+_KEPT_MARKER_SECONDS = 30 * 24 * 3600
 
 
 class HeldUploadError(Exception):
@@ -181,6 +186,46 @@ def _unavailable() -> HeldUploadError:
     return HeldUploadError("HELD_UPLOAD_UNAVAILABLE", UNAVAILABLE_REASON)
 
 
+def note_kept(vault_root: Path, reference: str, *, binding: str, pin: str, ref: str) -> None:
+    """Record that the queued save `ref` keeps the file of the hold `reference` names, as the pinned copy `pin`.
+
+    A later redeem of the handle, after the hold has expired, then names that save. It only improves a refusal's
+    words, so a store that cannot take the marker leaves the save as it is.
+    """
+    if not is_held_reference(reference):
+        return
+    try:
+        store = _store(vault_root)
+        key = _key(_reference_secret(reference))
+        with FileLock(store / ".lock"), private_state.stage_record(
+            store, key, {"binding": binding, "pin": pin, "kept_as": ref}, temp_suffix=".part",
+        ) as marker:
+            os.replace(marker, store / f"{key}{_KEPT_SUFFIX}")
+    except (OSError, ValueError):
+        pass
+
+
+def _kept_refusal(vault_root: Path, store: Path, key: str, bindings: tuple[str, ...]) -> HeldUploadError | None:
+    """The refusal that names the queued save that keeps this hold's file, for the session that held it; else None."""
+    from . import write_intake_pins
+
+    marker = store / f"{key}{_KEPT_SUFFIX}"
+    try:
+        record = json.loads(marker.read_text(encoding="utf-8"))
+        bound, pin, ref = str(record["binding"]), str(record["pin"]), str(record["kept_as"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not write_intake_pins.keeps(vault_root, pin):
+        _remove(marker)  # the save landed or was dismissed: nothing keeps the file any more
+        return None
+    if not any(hmac.compare_digest(bound.encode("utf-8"), each.encode("utf-8")) for each in bindings):
+        return None
+    return HeldUploadError(
+        "HELD_UPLOAD_KEPT",
+        f"a queued save already holds this file as {ref}; read that save with read_page before you send anything again",
+    )
+
+
 _remove = private_state.remove
 
 
@@ -221,6 +266,13 @@ def _sweep(store: Path, now: float) -> None:
             expires = 0.0
         if expires <= now:
             _remove(meta_path, meta_path.with_suffix(".bin"))
+    for marker in store.glob(f"*{_KEPT_SUFFIX}"):
+        try:
+            stale = marker.stat().st_mtime + _KEPT_MARKER_SECONDS <= now
+        except OSError:
+            continue
+        if stale:
+            _remove(marker)
     for leftover in (*store.glob("*.part"), *store.glob("*.claimed-*")):
         try:
             stale = leftover.stat().st_mtime + 2 * HOLD_TTL_SECONDS <= now
@@ -721,7 +773,7 @@ def redeem(
             bound = str(record["binding"])
             expires = float(record["expires"])
         except (OSError, ValueError, KeyError, TypeError):
-            raise _unavailable() from None
+            raise (_kept_refusal(vault_root, store, key, bindings) or _unavailable()) from None
         if not any(hmac.compare_digest(bound.encode("utf-8"), binding.encode("utf-8")) for binding in bindings):
             raise _unavailable()
         if expires <= _now():

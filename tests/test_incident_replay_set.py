@@ -194,6 +194,56 @@ def test_an_unknown_top_level_key_is_refused(tmp_path: Path) -> None:
         incidents.load_cases(None, base)
 
 
+def test_custom_instructions_are_refused_on_a_client_that_is_not_openai_mcp(tmp_path: Path) -> None:
+    """Only the openai-mcp actor lays a user's custom instructions; on another client the key would sit unread."""
+    base = _cases_dir(tmp_path)
+    document = json.loads((base / "file.json").read_text())
+    document["cases"][0]["client"] = "claude"
+    document["cases"][0]["custom_instructions"] = True
+    (base / "file.json").write_text(json.dumps(document))
+    with pytest.raises(SystemExit, match=r"`custom_instructions`.*set `client` to `openai-mcp`"):
+        incidents.load_cases(None, base)
+
+
+def _lay_instructions(monkeypatch, tmp_path: Path, case: dict) -> tuple[str, dict]:
+    from membench.outcome.incidents import openai_actor
+
+    seen = {}
+
+    async def converse(spec, root, instructions, turns, model, max_turns, record, trace):
+        seen["instructions"] = instructions
+        return ["answer"] * len(turns)
+
+    monkeypatch.setattr(openai_actor, "converse", converse)
+    monkeypatch.setattr(openai_actor, "mcp_server", lambda *args: {})
+    monkeypatch.setattr(openai_actor, "record_spend", lambda model, usage: "not recorded")
+    record: dict = {}
+    # The real arm-side read: the instructions come from the arm's own code, no model is called.
+    incidents.play_openai(
+        case, REPO_ROOT, tmp_path, tmp_path, record, model="m", max_turns=1, skills=False
+    )
+    return seen["instructions"], record
+
+
+def test_a_custom_instructions_case_lays_the_arms_user_instruction_first(monkeypatch, tmp_path: Path) -> None:
+    """A unit that dropped the user's instruction would replay a chat client without its custom instructions."""
+    import hashlib
+
+    from evermatter import prominence
+
+    expected = prominence.user_instruction(prominence.default_for_surface("chatgpt"))
+
+    case = {"id": "c", "prompt": "turn", "pass": {}, "client": "openai-mcp", "custom_instructions": True}
+    laid, record = _lay_instructions(monkeypatch, tmp_path, case)
+    assert laid.startswith("# The user's custom instructions\n\n" + expected)
+    assert "\n\n# Exomem server instructions\n\n" in laid
+    assert record["custom_instructions_sha256"] == hashlib.sha256(expected.encode()).hexdigest()
+
+    plain, record = _lay_instructions(monkeypatch, tmp_path, {**case, "custom_instructions": False})
+    assert not plain.startswith("# The user's custom instructions")
+    assert record["custom_instructions_sha256"] is None
+
+
 def _line(kind: str, **extra) -> dict:
     line = {
         "case": "c",
@@ -428,7 +478,12 @@ def test_a_fix_run_on_another_client_is_refused_before_any_session(tmp_path: Pat
     (arm / "plugins" / "claude-code").mkdir(parents=True)
     cases = incidents.load_cases(None)
     lines = admission.load_admissions(case_ids={case["id"] for case in cases})
-    line = next(line for line in lines if line["run"] == "admission" and line.get("client") == "deferred-skill")
+    current = {case["digest"] for case in cases}
+    # A line for a digest no current case has would let the run go past the preflight.
+    line = next(
+        line for line in lines
+        if line["run"] == "admission" and line.get("client") == "deferred-skill" and line["digest"] in current
+    )
     with pytest.raises(SystemExit, match="admission line's client 'deferred-skill', not 'claude'"):
         incidents.main(
             [
@@ -560,6 +615,142 @@ def test_the_surfaced_check() -> None:
     assert not incidents.surfaced(
         calls, _REFS, _CLASSES, [{"page": "Notes/b.md", "before": "first_write"}]
     )
+
+
+def test_every_seeded_skill_page_is_a_skill_the_server_recognises() -> None:
+    """A fixture skill silently missing from the catalogue: front matter the server's YAML reader drops.
+
+    An unquoted ``: `` in a description makes the page plain text to the server, so a case that seeds it
+    measures a catalogue without it and nothing says so.
+    """
+    from evermatter import vault, vault_skills
+
+    seeds = CASES_DIR / "seeds"
+    pages = sorted(seeds.rglob("SKILL.md"))
+    assert pages
+    unrecognised = []
+    for page in pages:
+        rel = page.relative_to(seeds)
+        frontmatter, _body, _text = vault.parse_frontmatter(page.read_text(encoding="utf-8"))
+        if vault_skills.recognise(Path(*rel.parts[1:]).as_posix(), frontmatter) is None:
+            unrecognised.append(rel.as_posix())
+    assert not unrecognised, f"seeded SKILL.md pages the server would not list: {unrecognised}"
+
+
+_SKILL_PAGE = "Skills/text-voice/SKILL.md"
+_SKILL_REFS = {
+    "pages": [*_REFS["pages"], {"path": _SKILL_PAGE, "memory_id": "uuid-skill"}],
+    "rows": [],
+}
+
+
+_RECALL_CLASSES = {**_CLASSES, "tools": {**_CLASSES["tools"], "recall_context": {"read_only": True}}}
+
+
+def _opened(calls: list[dict], entry: dict) -> bool:
+    return incidents.opened(
+        calls, _SKILL_REFS, _RECALL_CLASSES, [{"page": _SKILL_PAGE, **entry}], {_SKILL_PAGE: "text-voice"}
+    )
+
+
+def _read(name: str, turn: int, arguments: dict, result: str = "page text") -> dict:
+    return {**_call(name, turn, result=result), "input": arguments}
+
+
+def test_a_catalogue_line_surfaces_a_skill_but_does_not_open_it() -> None:
+    catalogue = _call(
+        "recall_context",
+        1,
+        result=json.dumps({"skills": {"items": [{"kind": "skill", "name": "text-voice", "ref": _SKILL_PAGE}]}}),
+    )
+    assert incidents.surfaced([catalogue], _SKILL_REFS, _RECALL_CLASSES, [{"page": _SKILL_PAGE, "by": 1}])
+    assert not _opened([catalogue], {"by": 1})
+
+
+def test_a_read_naming_the_page_opens_it_in_its_turn_only() -> None:
+    by_path = _read("read_page", 2, {"path": "Knowledge Base/Skills/text-voice/SKILL"})
+    assert _opened([by_path], {"turn": 2})
+    assert _opened([by_path], {"by": 2})
+    assert not _opened([by_path], {"turn": 1})
+    assert not _opened([by_path], {"by": 1})
+    assert _opened([_read("read_page", 1, {"path": "[[Skills/text-voice/SKILL.md]]"})], {"turn": 1})
+    assert _opened([_read("read_page", 1, {"page": "uuid-skill"})], {"turn": 1})
+    # A refused read opened nothing, and a write that names the page is not a read of it.
+    assert not _opened([_read("read_page", 1, {"path": _SKILL_PAGE}, result='{"error": {"code": "x"}}')], {"turn": 1})
+    assert not _opened([_read("create_note", 1, {"path": _SKILL_PAGE})], {"turn": 1})
+    # A read before the first write counts for `before: first_write`; one after it does not.
+    write = _read("create_note", 1, {"title": "t"})
+    assert _opened([by_path, write], {"before": "first_write"})
+    assert not _opened([write, by_path], {"before": "first_write"})
+
+
+def test_a_skill_body_read_through_the_skills_extension_opens_it() -> None:
+    # Neither is a tool the arm serves, so the call's name is the client's own.
+    assert _opened([_read("skills/get", 2, {"uri": "skill://text-voice/SKILL.md"})], {"turn": 2})
+    assert _opened(
+        [_read("ReadMcpResourceTool", 2, {"server": "exomem", "uri": "skill://text-voice/SKILL.md"})], {"by": 2}
+    )
+    assert not _opened([_read("skills/get", 2, {"uri": "skill://other-skill/SKILL.md"})], {"turn": 2})
+
+
+def test_skills_by_turn_reports_what_each_recall_result_carried() -> None:
+    def recall(turn: int, reply: dict, **arguments) -> dict:
+        return {**_call("recall_context", turn, result=json.dumps(reply)), "input": {"turn": "t", **arguments}}
+
+    served = {
+        "skills": {"items": [{"kind": "skill", "name": "text-voice", "ref": _SKILL_PAGE}]},
+        "next_action": {"state": "skill_check", "say": "..."},
+        "continuity": "c1",
+    }
+    # A compact reply leaves out an unchanged block exactly as it leaves out an empty one.
+    compact_later = {"continuity": "c2", "task_context": {"methods": {"items": [{"kind": "skill", "ref": _SKILL_PAGE}]}}}
+    full_unchanged = {"continuity": "c3", "diagnostics": {"blocks": {"skills": {"fields": {"state": "unchanged"}}}}}
+    calls = [
+        recall(1, served),
+        recall(2, compact_later, continuity="c1"),
+        recall(2, full_unchanged),
+        {**_call("recall_context", 2, result="not json"), "input": {"continuity": "stale"}},
+    ]
+    assert incidents.skills_by_turn(calls) == [
+        {"turn": 1, "recalls": [
+            {"catalogue": "served", "continuity": "no_previous", "next_action": "skill_check", "skill_methods": []},
+        ]},
+        {"turn": 2, "recalls": [
+            {"catalogue": "unchanged_or_absent", "continuity": "returned", "next_action": None,
+             "skill_methods": [_SKILL_PAGE]},
+            {"catalogue": "unchanged", "continuity": "omitted", "next_action": None, "skill_methods": []},
+            {"catalogue": "unreadable", "continuity": "other", "next_action": None, "skill_methods": []},
+        ]},
+    ]
+
+
+def test_the_openai_mcp_client_is_instructed_by_the_server_alone(monkeypatch, tmp_path: Path) -> None:
+    """An ``openai-mcp`` unit that got the scaffold skill text would measure the ``openai`` client instead."""
+    from membench.outcome.incidents import openai_actor
+
+    seen = {}
+
+    async def converse(spec, root, instructions, turns, model, max_turns, record, trace):
+        seen["instructions"] = instructions
+        return ["answer"] * len(turns)
+
+    monkeypatch.setattr(openai_actor, "converse", converse)
+    monkeypatch.setattr(openai_actor, "mcp_server", lambda *args: {})
+    monkeypatch.setattr(openai_actor, "record_spend", lambda model, usage: "not recorded")
+    record: dict = {}
+    openai_actor.play(
+        {"id": "c", "prompt": "turn", "pass": {}},
+        tmp_path,
+        tmp_path,
+        record,
+        server_instructions="SERVER ONLY",
+        model="m",
+        max_turns=1,
+        timeout=5,
+        skills=incidents.PLAYERS["openai-mcp"].keywords["skills"],
+    )
+    assert seen["instructions"] == "SERVER ONLY"
+    assert record["skill_text"] is False
 
 
 def test_the_first_write_is_the_first_call_the_arm_marks_a_write() -> None:
@@ -919,6 +1110,7 @@ def test_the_openai_actor_attributes_each_call_to_its_user_turn() -> None:
         ("claude", "mcp", False),
         ("claude-hookless", "full", True),
         ("openai", None, False),
+        ("openai-mcp", None, False),
         *((mode, None, False) for mode in skills_client.SKILL_CLIENT_MODES),
     ],
 )

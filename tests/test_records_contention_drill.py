@@ -4,9 +4,9 @@ OpenSpec serve-records-reads-from-the-last-commit, design Proof. One service hol
 size while a synthetic maintenance job runs units back to back, some longer than the mutation timeout. The
 saver targets the vault's rate in the linked collection, which the inspection and the title lookup read again,
 and the report measures the rate it commits; the page's collection keeps its stated size. Several
-clients read without pause, one of them restricted. The owners rotate a filtered page, a title lookup and an
-inspection of link counts: a page
-read joins the outer snapshot and never compares commits, so the other two are the reads that read again.
+clients read without pause, one of them restricted. Owners rotate a filtered page, its SQL equivalent,
+a title lookup and an inspection of link counts. The page joins the outer snapshot. The other reads
+check their contributors again before release.
 Two arms alternate, with readers and without, so that readers' cost to a save shows as a paired difference.
 An idle cell reads the same bars with no job and no saves. The test reports measurements; it asserts none,
 so a bar that a stage has not reached yet reads as its "before". Dispatched through
@@ -53,8 +53,12 @@ def load_rows(root, have, want):
     """Import rows `have`..`want` of the generated collection, and wait for the import to finish."""
     write_source(root, ndjson({"title": f"Drill row {i}", "count": i} for i in range(have, want)), SOURCE)
     job = imported(root, mode="start", source_ref=SOURCE, format="ndjson", mapping=MAPPING)
-    while imported(root, mode="status", continuation=job["continuation"])["state"] == "running":
+    while (status := imported(root, mode="status", continuation=job["continuation"]))["state"] == "running":
         time.sleep(0.5)
+    # A stopped import can leave a smaller collection that makes both filters appear fast.
+    assert status["state"] == "complete", status["state"]
+    assert status["rows"]["imported"] == want - have
+    assert status["rows"]["restated_existing"] == 0
 
 
 def percentile(values, share):
@@ -126,6 +130,10 @@ class Cell:
         return {
             "page": dict(action="query", collection=CID, columns=["title"], limit=100,
                          filters=[{"column": "count", "op": "gte", "value": max(0, self.rows - 90)}]),
+            "sql": dict(action="query", query={
+                "version": 1, "execution_profile": "analytics" if self.rows > 5000 else "interactive",
+                "sql": f'SELECT title FROM "ref:{CID}" WHERE count >= {max(0, self.rows - 90)} LIMIT 100',
+            }),
             "title": dict(action="find_title", title="Lead"),
             "inspect": dict(action="inspect", collection=LINKED),
         }
@@ -379,8 +387,12 @@ def serialised_coordinator(monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
 
 
-def test_records_contention_drill(service, monkeypatch):  # noqa: F811
+@pytest.mark.query_deadline
+def test_records_contention_drill(service, monkeypatch, tmp_path):  # noqa: F811
     serialised_coordinator(monkeypatch)
+    config = tmp_path / "drill-config.json"
+    config.write_text(json.dumps({"collections": {"sql_queries": True}}))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(config))
     report_path = Path(os.environ["EVERMATTER_RECORDS_DRILL_REPORT"])
     sizes = [int(size) for size in os.environ.get("EVERMATTER_RECORDS_DRILL_ROWS", "5000,100000").split(",")]
     options = dict(seconds=setting("SECONDS", 60.0), clients=setting("CLIENTS", 8),
@@ -411,3 +423,5 @@ def test_records_contention_drill(service, monkeypatch):  # noqa: F811
             report["cells"].append(idle.summary())
         report_path.write_text(json.dumps(report, indent=2, default=str))
     assert report["cells"], "the drill measured nothing"
+    # Publishing the final large replica is cleanup. A larger mutation allowance would also change the timed job.
+    service.stop(deadline=time.monotonic() + 120)

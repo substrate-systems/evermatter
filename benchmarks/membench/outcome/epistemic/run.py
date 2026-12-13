@@ -187,6 +187,7 @@ class EpistemicActor(ClaudeActor):
             (self.work / "memory").mkdir(exist_ok=True)
             (self.work / "CLAUDE.md").write_text(folder_instruction() + "\n", encoding="utf-8")
         elif self.spec.shipped:
+            # The learning instruction alone, not setup's text: arm F has no skills, and the arms differ only in the store.
             place_learning_instruction(self.work / "CLAUDE.md", LEARNING_INSTRUCTION)
 
     def snapshot(self, target: Path) -> None:

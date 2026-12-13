@@ -42,7 +42,7 @@ The sandbox follows the read-connection policy of `add-collection-query-engine` 
 - `mmap_size=0`;
 - `temp_store=FILE`.
 
-A reader's memory stays inside that policy because the sandbox is disk-backed. The call copies under one store snapshot, then releases the snapshot and its reader slot before the statement runs.
+A reader's memory stays inside that policy because the sandbox is disk-backed. The call releases the copy reader before the statement runs. The service keeps its outer snapshot to verify the result.
 
 The alternative was an authorizer on the store connection over admitted temporary views. It fails on view-name shadowing and on predicate pushdown into hidden rows, as Context describes.
 
@@ -74,7 +74,7 @@ Two column names of one relation can match case-insensitively, including generat
 
 Names that SQLite cannot represent, such as a field name with a NUL, produce no SQL column. The relation keeps its other columns.
 
-**The text relation.** Each relation has a companion relation named `<name>:text`, keyed by `item_key`. It holds the exact stored text of every typed column. `SELECT *` on a relation therefore never decodes exact text.
+**The text relation.** When the caller can read `item_key`, discovery lists a companion relation named `<name>:text`, keyed by `item_key`. Check the relation's `text_columns` for the values it exposes. The companion omits projected fields. When the key is withheld, discovery and SQL omit the companion entirely. `SELECT *` on the main relation never decodes exact text.
 
 **Resolving names.** Discovery starts from an empty catalogue. Each time SQLite reports a table that it cannot find, the system resolves that one name and compiles again:
 - an alias resolves by its collection id without building the title index;
@@ -146,13 +146,13 @@ A value that SQLite cannot hold exactly reads as NULL in its column. Examples:
 - text in a number field;
 - an object in a scalar field.
 
-The text relation holds its exact text, including an instant's original spelling with its offset.
+For a column listed in `text_columns`, the text relation holds its exact text, including an instant's original spelling with its offset.
 
 The reply reports two counts for each column that the statement read:
 - values replaced by NULL, counted over the copied rows, not over the result;
-- for each `__ref` column, rows whose reference did not resolve.
+- for each `__ref` column, rows with a reference that did not resolve.
 
-An inner join through `__ref` drops those rows. The count is taken over the copied rows, so it is an upper bound on the rows that a filtered statement drops.
+An inner join on that target key also drops rows with no reference. The count excludes those rows and precedes statement filters. To count unmatched source rows, use a left join with the intended predicates and count rows where the target key is NULL.
 
 SQL has one NULL, so a present null and a missing field both read as NULL. Discovery states this. The JSON grammar keeps the distinction.
 
@@ -171,7 +171,34 @@ A progress handler on the sandbox checks the deadline between SQLite virtual-mac
 
 A worker process bounds all three (task 6.1). Each call starts one worker that imports no store code. The process start is a cost on every SQL call, which task 4.4 measures against the latency bounds. The parent keeps every decision: it resolves relations, builds the copies and turns the worker's refusal data into the call's refusal. The worker compiles discovery's statement against empty tables that the parent creates by sending `CREATE TABLE` text. After the copy, the parent closes its connection and the worker opens the sandbox file, seals it, checks it and runs the statement. The worker has no environment of the service. It has its own temporary directory, and file-size and address-space limits where the platform enforces them (Linux); each file of a spill is limited to the profile's temp cap. Messages are JSON lines, never pickle.
 
-The parent waits under the profile's wall-clock backstop plus a 250 ms grace for the worker's own refusal, then kills the worker's process group and waits for it to leave for at most one second, because the call may run on the store thread. A killed or dead worker returns `QUERY_COST_LIMIT`. The `query` argument stays on the store thread's queue, because SQL has no release proof, so that thread waits for the worker, never longer than the backstop plus the grace plus that teardown. That is the bound the JSON grammar's queued `query` argument already has, but one short statement now reaches it, so a reader can hold the store thread for that long on each call. Task 6.3 moves SQL off the store thread; it does not gate the default flip, and this is a decision for the owner to contest. Where the platform has no enforced resource limits (Windows, and macOS until verified; the worker also has no job object or parent-death signal there, so a worker orphaned by a crashed parent runs to the end of its own clock), the wall-clock kill is the only bound on memory and spill, and the default flip leaves the setting off there. The setting ships off in every edition until the default flip (task 4.7).
+The copy and spill files can together exceed the profile's cap. Parent task 6.6 tracks combined storage for both query modes.
+
+The parent waits until the profile's wall-clock backstop plus a 250 ms grace for the worker's own refusal.
+It then kills the worker's process group and waits at most one second for it to leave.
+A killed or dead worker returns `QUERY_COST_LIMIT`.
+
+The service runs SQL beside the store thread where the ordinary snapshot can prove release.
+The service keeps its outer snapshot for release and closes the copy reader before execution.
+When a statement or a spelling suggestion uses the title index, the service verifies the index against current declarations.
+A row append elsewhere leaves those declarations intact. An exact alias needs no title index.
+The service checks row commits for the collections the read consulted.
+It also checks the position of each derived source, which can advance between commits.
+The service checks the caller, access rules, ownership and contributors again before it releases rows or suggestions.
+If a contributor changed, a retry shares the original profile deadline through release.
+When the deadline ends, the service withholds the answer. Worker teardown keeps its separate allowance.
+
+The store admits one SQL worker at a time, as it did on the store thread.
+This keeps concurrent reads from multiplying the worker memory allowance.
+A competing SQL call gets a retryable busy answer. An analytics call holds its analytics slot through worker teardown.
+
+Delegated sessions and vaults with lifecycle markers still need history from the queue.
+Tasks 4.3 and 4.4 of serve-records-reads-from-the-last-commit move those checks to the snapshot.
+Until that change's task 4.6, an unproved policy or Access check also keeps the queue path and the worker's wall bound.
+Task 6.3 remains open until the queue only admits the writer and never waits for SQL execution.
+
+On Linux the worker checks both resource limits before discovery and keeps any stricter inherited limit.
+Where the platform lacks verified limits, including Windows and macOS, one statement can exhaust the service's memory.
+Those platforms keep SQL off by default. Task 4.7 holds the default change elsewhere until the installed checks pass.
 
 ### 7. Copy cache
 
@@ -230,7 +257,20 @@ The generic skill's Records reference gains a short passage on when to use SQL. 
 
 `query_records` takes the statement as `options.query = {"version": 1, "sql": …}`, without `collection`. A request that also gives `collection` or another query-shaping key or argument is refused with `QUERY_ARGUMENT_CONFLICT`. The refusal says that the statement names its own relations.
 
-The setting `collections.sql_queries` turns the SQL mode off. When it is off, a `sql` key returns `QUERY_UNAVAILABLE`, which names the setting and how to turn it on. It ships off, and a later change turns it on after the real-model agent check passes and the hard time bound of task 6.1 is released and verified on the installed release (the parent's rule that capabilities stay default-off until their gates pass).
+The machine's owner can disable SQL with `collections.sql_queries`. When SQL is off, a `sql` key returns `QUERY_UNAVAILABLE` with the setting and how to enable it.
+
+After the installed checks pass, personal Linux installs enable SQL by default when SQLite enforces strict names and the worker enforces both resource limits. Cloud and Hosted keep SQL off unless the operator sets `collections.sql_queries` to true. A missing file uses the default. An unreadable or damaged file might contain an explicit opt-out, so it leaves SQL off. The JSON grammar remains available.
+
+One strict reading of the machine config file decides whether it is readable, for SQL and for every writer of that file. The file is unreadable when it cannot be opened or read, is not UTF-8 text, is not valid JSON, is not a JSON object, repeats a key, holds a non-standard constant or a number out of range, or sits behind a symbolic link (of the file or of a folder above it) whose target is missing. A missing file with no such link is a new install. The reader states the cause, such as the JSON error with its line and column, and never the file's path.
+
+- SQL reads an unreadable file as off. So does a `collections` entry that is not an object; `collections.sql_queries` turns SQL on when it is `true` or `"on"`. SQL keeps the code `QUERY_UNAVAILABLE`; its setting reports the cause under `unreadable` instead of the owner's "off", and the refusal asks the owner to repair the file, not to set a value the file may already hold.
+- A writer of the machine config replaces the whole file, so it refuses to write over an unreadable one, and nothing is written. It writes through a symbolic link to its target, so the owner's file stays the one read. It never writes a value the strict reader refuses, such as `Infinity`.
+- A settings call that names a setting kept in the machine config checks the file while it validates the call, before any write, so a refusal that says nothing changed holds for every setting in the call. Settings kept in vault files (involvement, notices, time zone) do not read the machine config.
+- In the settings tool the refusal has its own code, `SETTINGS_CONFIG_UNREADABLE`, and names the file without its path, because remote agents receive it. The `mode`, `prominence` and `dreamer` commands print the path at the owner's terminal. Setup reports the step as skipped with the cause, the terminal UI shows the cause without the path, and auto-quiet, which runs in the background, logs the refusal as a warning and does not change the mode.
+
+A wrong refusal costs the owner their machine-config writes, and auto-quiet's mode changes, until they repair a file that is already damaged. Writing over it instead would silently drop an opt-out and turn SQL on.
+
+Other readers of the machine config, such as the capture envelope's stored overrides, keep the lenient reading and their own defaults. That predates this change and stays outside it; the next change that touches the envelope gives it the same strict reading.
 
 The sandbox stays SQLite whatever engine holds the store, because it holds copies, so agent SQL keeps one dialect. A Postgres dialect would be a later change with its own governed relations, for example security-barrier views under a role that may only SELECT.
 

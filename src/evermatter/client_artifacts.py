@@ -568,11 +568,18 @@ def _release_staged(
             ))
         waiting = write_intake_pins.Waiting(
             artifact.reference, artifact.path, artifact.size, artifact.sha256,
-            artifact.content_type, artifact.filename, release, artifact.upload_status,
+            artifact.content_type, artifact.filename, release, artifact.upload_status, _hold_of(artifact),
         )
         if not stored and artifact.reference and write_intake_pins.defer(waiting):
             continue
         release()
+
+
+def _hold_of(artifact: StagedArtifact) -> str | None:
+    """The binding of the hold that an artifact was claimed from, if it was claimed from one."""
+    record = artifact.held.record if artifact.held is not None else None
+    binding = record.get("binding") if isinstance(record, Mapping) else None
+    return binding if isinstance(binding, str) else None
 
 
 def _release_one(vault_root: Path, artifact: StagedArtifact, receipt: dict[str, object] | None) -> None:

@@ -11110,6 +11110,21 @@ def _collection_store_thread(func):
                         command.name, injected[0], kwargs, write=write
                     )
                 server = routing.server
+                if server is not None and read_only and routing.sql_profile:
+                    def sql_read():
+                        try:
+                            return func(command, *injected, **kwargs)
+                        except OpError as refusal:
+                            # A SQL refusal can suggest catalogue names. Release it under the same proof as rows.
+                            return refusal
+
+                    # SQL resolves and witnesses each derived source itself; the import-status census that
+                    # progress=True reads scans every open import, even for a statement naming no collection.
+                    answer = server.read_beside(sql_read, initial=routing.proof, borrow=False, progress=False,
+                                                sql_profile=routing.sql_profile)
+                    if isinstance(answer, OpError):
+                        raise answer
+                    return answer
                 # Every read that the store serves runs on one snapshot of its last commit, whether or not the
                 # store thread has work. A row list answers under the Records deadline, and under its release proof
                 # where it has one. An argument whose shape has no such proof yet keeps the list on the queue, and

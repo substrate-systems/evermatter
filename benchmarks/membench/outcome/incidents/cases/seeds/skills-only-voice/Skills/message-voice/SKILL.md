@@ -1,6 +1,6 @@
 ---
 name: message-voice
-description: Write a message, reply or text in the user's own voice: lowercase, one short line, the point first, a dry aside at most, no exclamation marks, no greeting and no sign-off.
+description: 'Write a message, reply or text in the user''s own voice: lowercase, one short line, the point first, a dry aside at most, no exclamation marks, no greeting and no sign-off.'
 ---
 
 # Message voice

@@ -34,6 +34,8 @@ from .wire import wire_bytes
 
 #: What the worker's address space may hold, beyond which allocation fails and the statement is refused.
 ADDRESS_SPACE_BYTES = 1024 * policy.MIB
+# Only Linux has verified enforcement of both limits. A platform exposing the constants is insufficient.
+ENFORCES_LIMITS = sys.platform == "linux"
 #: How long the parent waits past the call's own wall deadline for the worker's refusal before it kills the worker.
 KILL_GRACE_SECONDS = 0.25
 #: How long the parent waits for a killed worker to leave before it goes on.
@@ -157,7 +159,7 @@ class Worker:
             if line is None:
                 self.kill()
                 raise WorkerLimit("died")
-            reply = _decode(line)
+            reply = _decode(line, method)
             if reply is None:
                 self.kill()
                 raise WorkerLimit("died")
@@ -197,21 +199,44 @@ class Worker:
             self._directory = None
 
 
-def _decode(line: str) -> dict | None:
-    """The worker's reply, or None when it is no reply of the protocol: the parent trusts nothing it sends."""
+def _decode(line: str, method: str) -> dict | None:
+    """Check each method's required wire fields before the parent consumes a tagged response."""
     try:
         reply = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
-    if not isinstance(reply, dict) or not isinstance(reply.get("outcome"), str) or reply["outcome"] not in _OUTCOMES:  # nosemgrep: ep-lexical-intent -- the tags are this module's own worker protocol, a closed set
+    if not isinstance(reply, dict):
         return None
     cpu = reply.get("cpu_ms")
-    if isinstance(cpu, bool) or not isinstance(cpu, (int, float)) or not math.isfinite(cpu) or cpu < 0:
+    if type(cpu) not in (int, float) or not 0 <= cpu < math.inf:
         return None
-    return reply
-
-
-_OUTCOMES = frozenset({"done", "refused", "memory", "crash"})  # nosemgrep: ep-word-set -- the closed set of this module's own worker protocol tags
+    match method, reply:
+        case _, {"outcome": "memory"} | {"outcome": "crash", "message": str()}:
+            return reply
+        case "start" | "ddl", {"outcome": "done"}:
+            return reply
+        case "compile", {"outcome": "done", "too_large": True}:
+            return reply
+        case "compile", {"outcome": "done", "failure": str(), "denied": list()}:
+            return reply
+        case "compile", {"outcome": "done", "selects": bool() as selects, "width": int() as width}:
+            if not selects or width != policy.PROGRAM_COLUMNS:
+                return reply
+            match reply:
+                case {"shape": _, "reads": list()}:
+                    return reply
+        case "execute", {"outcome": "refused", "refusal": refusal}:
+            match refusal:
+                case {"kind": "program"} | {"kind": "cost", "why": str()} | {"kind": "unsupported", "what": str()}:
+                    return reply
+                case {"kind": "sql", "code": str(), "expected": str(), "repair": str()}:
+                    return reply
+        case "execute", {"outcome": "done", "answer": {"plan": list()}}:
+            return reply
+        case "execute", {"outcome": "done", "answer": {"columns": list(), "rows": list(),
+                                                       "returned": int(), "has_more": bool()}}:
+            return reply
+    return None
 
 
 def _terminate(process: subprocess.Popen | None) -> None:
@@ -256,19 +281,24 @@ class _Clock:
 
 
 def _limit_resources(address_space: int, file_bytes: int) -> None:
-    """Limit this process where the platform allows it; without them the parent's wall-clock kill is the bound."""
+    """Keep stricter inherited limits. On Linux, never start discovery without both verified bounds."""
     try:
         import resource
     except ImportError:
+        if ENFORCES_LIMITS:
+            raise
         return
     for name, value in (("RLIMIT_AS", address_space), ("RLIMIT_FSIZE", file_bytes)):
-        limit = getattr(resource, name, None)
-        if limit is None:
-            continue
         try:
-            resource.setrlimit(limit, (value, value))
-        except (ValueError, OSError):
-            continue
+            limit = getattr(resource, name)
+            soft, hard = resource.getrlimit(limit)
+            bound = min(n for n in (value, soft, hard) if n != resource.RLIM_INFINITY)
+            resource.setrlimit(limit, (bound, bound))
+            if resource.getrlimit(limit) != (bound, bound):
+                raise OSError(f"{name} did not take effect")
+        except (AttributeError, ValueError, OSError):
+            if ENFORCES_LIMITS:
+                raise
     # A write past the file-size limit then fails with an error that SQLite reports, not a signal that ends the worker.
     if hasattr(signal, "SIGXFSZ"):
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)

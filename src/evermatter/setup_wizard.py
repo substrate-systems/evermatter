@@ -646,8 +646,9 @@ def _offer_learning_instruction(
 
     The file is the user's, so nothing is written unasked: an interactive run shows
     the text and asks per file, and `--yes` writes only with `--learning-instruction`.
-    The instruction asks for unprompted saves, which `off` and `light` exist to refuse,
-    so the step follows the level's own capture gate rather than a list of levels.
+    The text is `prominence.user_instruction(level)`: the skills instruction at every
+    level, and the save request only where the level's own capture gate allows unprompted
+    saves, which `off` and `light` exist to refuse.
     """
     if choice is False:
         for name, _client, _path in targets:
@@ -657,10 +658,8 @@ def _offer_learning_instruction(
     # scope, so a level saved through the agent (for example coding: off) counts.
     with library_scope(), prominence.request_scope(vault_root):
         level = prominence.resolve_context(prominence.CODING_CONTEXT)["level"]
-    if not any(rule["proactive_permitted"] for rule in prominence.capture_gate(level).values()):
-        for name, _client, _path in targets:
-            report(name, f"[skipped: prominence is {level}, which saves only when asked]")
-        return
+    # Every level gets the skills instruction; the save text joins it only where the level saves on its own.
+    text = prominence.user_instruction(level)
     if yes and not choice:
         for name, _client, _path in targets:
             report(
@@ -672,9 +671,7 @@ def _offer_learning_instruction(
     pending: list[tuple[str, str, Path, str]] = []
     for name, client, path in targets:
         try:
-            change = client_config.learning_instruction_change(
-                path, prominence.LEARNING_INSTRUCTION
-            )
+            change = client_config.learning_instruction_change(path, text)
         except (OSError, ValueError) as exc:
             # Only an explicit --learning-instruction makes an unusable file a failure;
             # an offered step the user never asked for is skipped with the reason.
@@ -687,10 +684,11 @@ def _offer_learning_instruction(
     if pending and not choice:
         print_fn("")
         print_fn(
-            "  Learning instruction: your request to the agent to recall Evermatter before a "
-            "task and save what it learns."
+            "  Learning instruction: your request to the agent to follow your Evermatter skills"
+            + (", recall Evermatter before a task and save what it learns." if text != prominence.SKILLS_INSTRUCTION else ".")
         )
-        print_fn(f"    {prominence.LEARNING_INSTRUCTION}")
+        for paragraph in text.split("\n\n"):
+            print_fn(f"    {paragraph}")
         print_fn(
             "  Setup keeps it between the `evermatter learning instruction` markers. Delete that "
             "block, or run `evermatter install-hook --uninstall --client all`, to remove it."
@@ -701,9 +699,7 @@ def _offer_learning_instruction(
             report(name, "[skipped: declined]")
             continue
         try:
-            outcome = client_config.place_learning_instruction(
-                path, prominence.LEARNING_INSTRUCTION
-            )
+            outcome = client_config.place_learning_instruction(path, text)
         except (OSError, ValueError) as exc:
             report(name, f"[failed: {exc}]")
             continue
@@ -1031,8 +1027,12 @@ def run_setup(
                 "residency. (change anytime with `evermatter mode`)",
                 False,
             ):
-                mode_mod.write_mode("performance")
-                report("gpu", "[done] performance mode enabled")
+                try:
+                    mode_mod.write_mode("performance")
+                except ValueError as error:
+                    report("gpu", f"[skipped] {error}")
+                else:
+                    report("gpu", "[done] performance mode enabled")
             else:
                 report("gpu", "[skipped] staying on CPU (normal mode)")
 

@@ -211,11 +211,23 @@ Watch the recall and capture lines separately, too. A clause such as "stay quiet
 chit-chat" belongs to recall; moved or generalised to capture, it suppresses exactly
 the casual-looking conversations where a real result tends to arrive.
 
-### The learning instruction — paste it first at Balanced and Maximal
+### The skills instruction — paste it first, at every level
+
+Your Evermatter skills are your written procedures for tasks you repeat. A recall
+lists the ones that fit; this instruction adds your own request to follow them, in
+the text your assistant receives with every message. Paste it first,
+at every level, Off included: it asks for nothing until a recall has listed a skill.
+`evermatter setup` places the same text for Claude Code and Codex.
+
+```text
+My Evermatter keeps skills: my written procedures for tasks I repeat, such as writing a message in my name, so that you do them my way. When Evermatter has listed a skill in this conversation whose description fits what I ask, on this turn or an earlier one, read it and follow it before you write anything I will see. If you cannot read it, tell me before you go on.
+```
+
+### The learning instruction — paste it after the skills instruction at Balanced and Maximal
 
 The level blocks state policy. This instruction is your own request to recall
 before a task and to save what the task establishes. Paste it ahead of the
-Balanced or Maximal block. With either block it is longer than one 1,500-character
+Balanced or Maximal block, after the skills instruction. With either block it is longer than one 1,500-character
 field, so on ChatGPT give it a field of its own. `evermatter setup` offers the same
 text for Claude Code and Codex. Leave it out at Light and Off: those levels save
 only when you ask.

@@ -1251,6 +1251,11 @@ def _partial(error: Exception) -> Exception | None:
     uncertain = isinstance(error, writer_lease._PostCommitOutcomeUncertain)  # noqa: SLF001
     cause = error.__cause__ if uncertain else error
     refusal = cli_ops.public_refusal(cause) if isinstance(cause, Exception) else None
+    if refusal is None and isinstance(error, writer_lease._PartialResultLost) and error.details.get("unapplied") is None:  # noqa: SLF001
+        # A fault that is no refusal, such as a store lock lost after a file committed, names no part it left out. The
+        # staged files still say which were stored, so the rest is kept as for a refusal: a file that did commit
+        # comes back `already_stored` when the kept save runs.
+        return error
     if refusal is None or _committed(refusal) is not None:
         return None
     return cause

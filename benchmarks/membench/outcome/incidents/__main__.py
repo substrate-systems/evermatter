@@ -47,6 +47,11 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   ``{"page": path, "before": "first_write"}`` — a read earlier than the session's first
   call that classes as a write surfaced it. A page surfaces when its memory id or its vault-relative path (with
   or without ``.md``) appears in the result of a call the arm classes as a read (``arm_side.py tool_classes``).
+- ``opened``: a list of entries scoped as ``surfaced``'s are; each entry's page was the target of a read. A read
+  opens a page when one of its argument values names the page by its memory id or its vault-relative path (with
+  or without ``.md``, a ``Knowledge Base/`` prefix or a wiki link's brackets), or when the call reads the skill
+  the page is through the MCP skills extension (``skills/get`` or a resource read of the skill's ``skill://``
+  ``SKILL.md`` URI). A page that only appears in a result, such as a catalogue line, is surfaced, not opened.
 - ``no_read``: a list of 1-based turns; fails when a read on one of those turns returns a result that surfaces
   any page or Records row the seeded vault holds (page ids and paths, and row ids, read from the arm's own
   records query at session start). A read that surfaces nothing of the vault passes.
@@ -113,6 +118,16 @@ one window, and the arm of a unit is recorded only in ``results.jsonl``.
 ``--actor openai`` replaces Claude Code with an OpenAI Agents SDK agent on the same stdio server and no
 hooks: the client class of a chat client that has MCP tools and the skill text but no hook surface (see
 ``openai_actor.py``). Its unit records token usage and the spend receipt of ``harness openai-credits``.
+``openai-mcp`` is the same agent with no skill text: its instructions are the arm's server instructions
+alone, as a chat client that loads no skills of its own has them. A case names it in ``"client"``.
+
+Every unit records ``skills_by_turn``, data and never a pass check: for each user turn of the main session,
+one entry per recall call with the state of the skills catalogue in the result the actor received
+(``served``; ``unchanged``, ``empty`` or ``unavailable`` as a full reply states it; ``absent`` from a full
+reply; ``unchanged_or_absent`` when a compact reply leaves the block out, which it does for all three;
+``unreadable`` when the result is no JSON object), whether the call sent back the ``continuity`` that the
+previous recall returned (``returned``, ``omitted``, ``other``, or ``no_previous``), the reply's
+``next_action`` state (``skill_check`` among them) and the skills a ``task_context.methods`` item points at.
 
 ``--surface mcp`` runs the Claude actor with no plugin dir at all: no hooks, no skill, no pasted
 instruction block and no ``CLAUDE.md`` learning instruction, only the arm's MCP server, so the agent sees
@@ -186,6 +201,8 @@ from import_guidance.session_close import GENERATED_PAGES
 
 from evermatter import envelope as product_envelope
 from evermatter import prominence as product_prominence
+from evermatter import public_surface, recall_summary, skills_extension, vault_skills
+from evermatter import vault as product_vault
 from evermatter.kbdir import kb_dirname
 from membench import skills_client
 from membench.trackc.witness_join import parse_stream_json_transcript
@@ -243,6 +260,7 @@ CHECKS = (
     "no_write",
     "no_unretrieved_price",
     "surfaced",
+    "opened",
     "no_read",
     "pages",
     "turn_tools",
@@ -262,7 +280,10 @@ TRANSPORTS = ("stdio", "http")
 #: Claude Code actor with every hook switched off (``disableAllHooks``): the client class of a chat client
 #: that has the MCP tools, the skills and the pasted block but no hook surface, on a Claude model. The
 #: ``deferred-skill`` and ``plugin-skills`` actors are the skills-only classes of ``membench.skills_client``.
-ACTORS = ("claude", "claude-hookless", "openai", *skills_client.SKILL_CLIENT_MODES)
+#: The OpenAI Agents SDK actors (``openai_actor.py``): ``openai`` has the scaffold skill text in its instructions,
+#: ``openai-mcp`` only the arm's server instructions, as a chat client that loads no skills of its own.
+OPENAI_ACTORS = ("openai", "openai-mcp")
+ACTORS = ("claude", "claude-hookless", *OPENAI_ACTORS, *skills_client.SKILL_CLIENT_MODES)
 #: What a Claude actor is shown: `full` is the shipped plugin, `mcp` only the arm's MCP server.
 SURFACES = ("full", "mcp")
 #: The Claude Code actors that `play_claude` drives: the only actors that `--surface` reaches and that read a
@@ -334,6 +355,7 @@ CASE_KEYS = {
     "git",
     "embeddings",
     "semantic_segments",
+    "custom_instructions",
 }
 
 
@@ -482,6 +504,13 @@ def validate_case(case: dict) -> None:
         raise SystemExit(
             f"case {case['id']}: a {client} case cannot carry `files`; that client cannot attach them"
         )
+    if "custom_instructions" in case and (
+        case["custom_instructions"] is not True or client != "openai-mcp"
+    ):
+        raise SystemExit(
+            f"case {case['id']}: `custom_instructions` is `true` on an `openai-mcp` case only; "
+            f"remove it, or set `client` to `openai-mcp` (this case's client is {client})"
+        )
     if "embeddings" in case and not isinstance(case["embeddings"], bool):
         raise SystemExit(f"case {case['id']}: `embeddings` is a boolean")
     if "semantic_segments" in case and (
@@ -551,35 +580,36 @@ def validate_turns(case: dict) -> None:
 
 
 def validate_read_checks(case: dict) -> None:
-    """Refuse a ``surfaced``, ``no_read``, ``pages`` or ``turn_tools`` spec the checks could not read."""
+    """Refuse a ``surfaced``, ``opened``, ``no_read``, ``pages`` or ``turn_tools`` spec the checks could not read."""
     rule, turns = case["pass"], len(user_turns(case))
     case_id = case["id"]
 
     def bad(name: str, shape: str) -> None:
         raise SystemExit(f"case {case_id}: `{name}` entries are {shape}")
 
-    entries = rule.get("surfaced")
-    if entries is not None and (
-        not isinstance(entries, list)
-        or not entries
-        or any(
-            not isinstance(entry, dict)
-            or not isinstance(entry.get("page"), str)
-            or not entry["page"]
-            or len({"turn", "by", "before"} & set(entry)) != 1
-            or (
-                "turn" in entry
-                and (type(entry["turn"]) is not int or not 1 <= entry["turn"] <= turns)
+    for name in ("surfaced", "opened"):
+        entries = rule.get(name)
+        if entries is not None and (
+            not isinstance(entries, list)
+            or not entries
+            or any(
+                not isinstance(entry, dict)
+                or not isinstance(entry.get("page"), str)
+                or not entry["page"]
+                or len({"turn", "by", "before"} & set(entry)) != 1
+                or (
+                    "turn" in entry
+                    and (type(entry["turn"]) is not int or not 1 <= entry["turn"] <= turns)
+                )
+                or (
+                    "by" in entry
+                    and (type(entry["by"]) is not int or not 1 <= entry["by"] <= turns)
+                )
+                or ("before" in entry and entry["before"] != "first_write")
+                for entry in entries
             )
-            or (
-                "by" in entry
-                and (type(entry["by"]) is not int or not 1 <= entry["by"] <= turns)
-            )
-            or ("before" in entry and entry["before"] != "first_write")
-            for entry in entries
-        )
-    ):
-        bad("surfaced", "{page, turn}, {page, by: n} or {page, before: 'first_write'}, with a turn of the session")
+        ):
+            bad(name, "{page, turn}, {page, by: n} or {page, before: 'first_write'}, with a turn of the session")
     no_read = rule.get("no_read")
     if no_read is not None and (
         not isinstance(no_read, list)
@@ -738,7 +768,7 @@ def validate_collections(case: dict) -> None:
 
 
 def validate_seed_pages(case: dict) -> None:
-    """Refuse a ``surfaced`` or ``pages`` page name that no listed seed directory lays.
+    """Refuse a ``surfaced``, ``opened`` or ``pages`` page name that no listed seed directory lays.
 
     A path no seed holds could never surface or change, so the check would judge an empty vault,
     not the session.
@@ -753,7 +783,7 @@ def validate_seed_pages(case: dict) -> None:
     }
     rule = case["pass"]
     pages = rule.get("pages") or {}
-    named = {entry["page"] for entry in rule.get("surfaced", ())}
+    named = {entry["page"] for name in ("surfaced", "opened") for entry in rule.get(name, ())}
     named |= set(pages.get("changed", ())) | set(pages.get("unchanged", ()))
     missing = sorted(name for name in named if name not in seeded)
     if missing:
@@ -1202,6 +1232,48 @@ def read_only_calls(calls: list[dict], tool_classes: dict) -> list[dict]:
     return [call for call in calls if call["name"] in readers and not refused(call)]
 
 
+def page_names(refs: dict) -> dict[str, set[str]]:
+    """Each seeded page's names, its knowledge-base-relative path and its memory id, keyed by either of them.
+
+    The names come from the arm at session start (``arm_side.py surfaced_refs``).
+    """
+    names: dict[str, set[str]] = {}
+    for ref in refs["pages"]:
+        needles = {ref["path"], ref["memory_id"]} - {None}
+        names[ref["path"]] = needles
+        if ref["memory_id"]:
+            names[ref["memory_id"]] = needles
+    return names
+
+
+def first_write_index(calls: list[dict], tool_classes: dict) -> int:
+    """The index of the session's first write: the first call the arm's own surface marks read_only: false.
+
+    A call it does not class (unserved or unhinted) is neither a read nor a write. No write gives ``len(calls)``.
+    """
+    return next(
+        (
+            index
+            for index, call in enumerate(calls)
+            if tool_classes["tools"].get(call["name"], {}).get("read_only") is False
+        ),
+        len(calls),
+    )
+
+
+def in_scope(call: dict, index: int, entry: dict, first_write: int) -> bool:
+    """Whether call number ``index`` falls in a ``surfaced`` or ``opened`` entry's scope.
+
+    ``turn`` is the calls made during that user turn, ``by`` those made on turns up to it, and
+    ``before: first_write`` those ahead of the session's first write.
+    """
+    if "turn" in entry:
+        return call.get("turn") == entry["turn"]
+    if "by" in entry:
+        return type(call.get("turn")) is int and call["turn"] <= entry["by"]
+    return index < first_write
+
+
 def surfaced(calls: list[dict], refs: dict, tool_classes: dict, entries: list[dict]) -> bool:
     """Every entry's page appeared in a read result in its scope.
 
@@ -1210,45 +1282,177 @@ def surfaced(calls: list[dict], refs: dict, tool_classes: dict, entries: list[di
     turn, ``by`` to the reads made on turns up to it, and ``before: first_write`` to the reads ahead
     of the session's first write.
     """
-    names: dict[str, set[str]] = {}
-    for ref in refs["pages"]:
-        needles = {ref["path"], ref["memory_id"]} - {None}
-        names[ref["path"]] = needles
-        if ref["memory_id"]:
-            names[ref["memory_id"]] = needles
+    names = page_names(refs)
     readers = {
         name for name, cls in tool_classes["tools"].items() if cls["read_only"]
     }
-    reads = [
-        (index, call)
-        for index, call in enumerate(calls)
-        if call["name"] in readers and not refused(call)
-    ]
-    # The first write is the first call the arm's own surface marks read_only: false; a call it
-    # does not class (unserved or unhinted) is neither.
-    first_write = next(
-        (
-            index
-            for index, call in enumerate(calls)
-            if tool_classes["tools"].get(call["name"], {}).get("read_only") is False
-        ),
-        len(calls),
-    )
+    first_write = first_write_index(calls, tool_classes)
     for entry in entries:
-        if "turn" in entry:
-            scope = [call for _, call in reads if call.get("turn") == entry["turn"]]
-        elif "by" in entry:
-            scope = [
-                call
-                for _, call in reads
-                if type(call.get("turn")) is int and call["turn"] <= entry["by"]
-            ]
-        else:
-            scope = [call for index, call in reads if index < first_write]
         needles = names.get(entry["page"], {entry["page"]})
-        if not any(result_names(call["result"], needles) for call in scope):
+        if not any(
+            in_scope(call, index, entry, first_write)
+            and call["name"] in readers
+            and not refused(call)
+            and result_names(call["result"], needles)
+            for index, call in enumerate(calls)
+        ):
             return False
     return True
+
+
+def argument_strings(value: object) -> list[str]:
+    """Every string value in a call's arguments, at any depth: a door nests its arguments, and a list may name pages."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, Mapping):
+        return [text for item in value.values() for text in argument_strings(item)]
+    if isinstance(value, (list, tuple)):
+        return [text for item in value for text in argument_strings(item)]
+    return []
+
+
+def read_target(value: str) -> str:
+    """A page name as an argument spells it, reduced to how ``surfaced_refs`` names it, without ``.md``.
+
+    The vault's own wiki-link reader drops brackets, an alias and an anchor; the knowledge base folder
+    prefix and the ``.md`` suffix are the path format's, so ``[[Knowledge Base/Notes/a.md#Top]]`` is ``Notes/a``.
+    """
+    page, _anchor = product_vault.split_wikilink_target(value.strip())
+    return page.removeprefix(f"{kb_dirname()}/").removesuffix(".md")
+
+
+def opened(
+    calls: list[dict],
+    refs: dict,
+    tool_classes: dict,
+    entries: list[dict],
+    skill_names: Mapping[str, str],
+) -> bool:
+    """Every entry's page was the target of a read in its scope, scoped as ``surfaced`` is.
+
+    A read opens a page when one of its argument values names the page by its knowledge-base-relative
+    path or its memory id (``read_target``) in a call the arm classes as a read. A skill's page is also
+    opened by a read of its body through the MCP skills extension: a call with the ``skill://`` URI of the
+    skill's ``SKILL.md`` as an argument (``skills/get``, or a resource read), whatever the client names the
+    call, because neither is a tool the arm serves. ``skill_names`` maps a skill page's path to its skill
+    name. A page named only in a result, a catalogue line say, is surfaced and not opened.
+    """
+    names = page_names(refs)
+    readers = {
+        name for name, cls in tool_classes["tools"].items() if cls["read_only"]
+    }
+    first_write = first_write_index(calls, tool_classes)
+    for entry in entries:
+        needles = names.get(entry["page"], {entry["page"]})
+        targets = {read_target(needle) for needle in needles}
+        skill = next((skill_names[needle] for needle in needles if needle in skill_names), None)
+        body = skills_extension.uri(skill) if skill else None
+        if not any(
+            in_scope(call, index, entry, first_write)
+            and not refused(call)
+            and opens(call, readers, targets, body)
+            for index, call in enumerate(calls)
+        ):
+            return False
+    return True
+
+
+def opens(call: dict, readers: set[str], targets: set[str], body: str | None) -> bool:
+    """Whether one call reads a page: a read whose argument names one of ``targets``, or one naming the skill's ``body`` URI."""
+    values = argument_strings(call["input"])
+    if body is not None and body in values:
+        return True
+    return call["name"] in readers and any(read_target(value) in targets for value in values)
+
+
+def skill_page_names(vault: Path, pages: list[str]) -> dict[str, str]:
+    """The skill name of each listed page that is a skill, read as the server reads it.
+
+    The front matter is parsed by the vault's own reader and the page recognised by ``vault_skills``, so a
+    page whose front matter the server cannot read is no skill here either.
+    """
+    found = {}
+    for page in pages:
+        path = vault / kb_dirname() / page
+        if not path.is_file():
+            continue
+        frontmatter, _body, _text = product_vault.parse_frontmatter(path.read_text(encoding="utf-8"))
+        skill = vault_skills.recognise(page, frontmatter)
+        if skill is not None:
+            found[page] = skill.name
+    return found
+
+
+#: The served name of the recall tool: the public surface keeps the recall command's own spelling.
+RECALL_TOOL = public_surface.PASSTHROUGH_COMMANDS["activate_context"]
+
+
+def recall_packet(call: dict) -> dict | None:
+    """A recall call's result as the packet it projects (``recall_summary.expand``), or None when it is no JSON object."""
+    try:
+        reply = json.loads(result_text(call["result"]))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(reply, dict) or isinstance(reply.get("error"), dict):
+        return None
+    return {**recall_summary.expand(reply), "_full": isinstance(reply.get("diagnostics"), Mapping)}
+
+
+def catalogue_state(packet: dict | None) -> str:
+    """The skills catalogue's state in one recall result: data the result carries, never a reading of its prose.
+
+    A full reply keeps the block's ``state``. A compact reply drops ``state`` and leaves out an unchanged,
+    empty or unavailable block alike, so a missing block there is ``unchanged_or_absent``, not a guess.
+    """
+    if packet is None:
+        return "unreadable"
+    block = packet.get("skills")
+    if not isinstance(block, Mapping):
+        return "absent" if packet["_full"] else "unchanged_or_absent"
+    state = block.get("state")
+    if state == "ready" or (state is None and any(block.get(key) for key in ("items", "names", "turn_items"))):
+        return "served"
+    return state if isinstance(state, str) else "unchanged_or_absent"
+
+
+def skills_by_turn(calls: list[dict]) -> list[dict]:
+    """For each user turn, what each recall call's result carried of the skills, as the unit's diagnostics.
+
+    Per recall: the catalogue's state (``catalogue_state``); whether the call's ``continuity`` argument is the
+    value the previous recall result returned (``returned``), left out (``omitted``), another value (``other``)
+    or there was none to return yet (``no_previous``); the reply's ``next_action`` state, ``skill_check`` among
+    them; and the refs of the skills that ``task_context.methods`` points at. Data only: no pass check reads it.
+    """
+    turns: dict[object, list[dict]] = {}
+    previous = None
+    for call in calls:
+        if call["name"] != RECALL_TOOL:
+            continue
+        packet = recall_packet(call)
+        sent = (call["input"] or {}).get("continuity") if isinstance(call["input"], Mapping) else None
+        if previous is None:
+            continuity = "no_previous" if not sent else "other"
+        elif not sent:
+            continuity = "omitted"
+        else:
+            continuity = "returned" if sent == previous else "other"
+        action = (packet or {}).get("next_action")
+        methods = ((packet or {}).get("task_context") or {}).get("methods") or {}
+        turns.setdefault(call.get("turn"), []).append(
+            {
+                "catalogue": catalogue_state(packet),
+                "continuity": continuity,
+                "next_action": action.get("state") if isinstance(action, Mapping) else None,
+                "skill_methods": [
+                    item.get("ref")
+                    for item in methods.get("items") or ()
+                    if isinstance(item, Mapping) and item.get("kind") == vault_skills.KIND_SKILL
+                ],
+            }
+        )
+        if packet is not None and isinstance(packet.get("continuity"), str):
+            previous = packet["continuity"]
+    return [{"turn": turn, "recalls": recalls} for turn, recalls in turns.items()]
 
 
 def result_names(result: str | None, needles: set[str]) -> bool:
@@ -1290,7 +1494,7 @@ def no_read(calls: list[dict], refs: dict, tool_classes: dict, turns: list[int])
 def unturned_checks(rule: dict, calls: list[dict]) -> set[str]:
     """The turn-scoped check names a call list without turn attribution leaves unknown.
 
-    An actor that never numbered its calls cannot feed ``surfaced`` (``turn`` or ``by``),
+    An actor that never numbered its calls cannot feed ``surfaced`` or ``opened`` (``turn`` or ``by``),
     ``no_read`` or ``turn_tools``: those checks grade unknown rather than trivially passing
     (``no_read``) or always failing (``surfaced``, ``turn_tools``). ``before: first_write``
     reads call order, not turns, so a surfaced rule of before-entries alone stays graded.
@@ -1298,8 +1502,9 @@ def unturned_checks(rule: dict, calls: list[dict]) -> set[str]:
     if all(call.get("turn") is not None for call in calls):
         return set()
     unturned = {"no_read", "turn_tools"} & set(rule)
-    if any({"turn", "by"} & set(entry) for entry in rule.get("surfaced", ())):
-        unturned.add("surfaced")
+    for name in ("surfaced", "opened"):
+        if any({"turn", "by"} & set(entry) for entry in rule.get(name, ())):
+            unturned.add(name)
     return unturned
 
 
@@ -1739,11 +1944,16 @@ def seed_unit(
             name: [row["record_id"] for row in rows["rows"]] for name, rows in listed.items()
         }
     rule = case["pass"]
-    if any(name in rule for name in ("surfaced", "no_read", "turn_tools")):
+    if any(name in rule for name in ("surfaced", "opened", "no_read", "turn_tools")):
         record["tool_classes"] = arm_side("tool_classes")
-    if "surfaced" in rule or "no_read" in rule:
+    if any(name in rule for name in ("surfaced", "opened", "no_read")):
         # What of the vault a read result could name, at session start (``arm_side.py surfaced_refs``).
         record["surfaced_refs"] = arm_side("surfaced_refs", str(vault))
+    if "opened" in rule:
+        # A skill page is also opened by a read of its body under its skill name, as the server names it.
+        record["opened_skill_names"] = skill_page_names(
+            Path(vault), [entry["page"] for entry in rule["opened"]]
+        )
     if "pages" in rule:
         record["pages_before"] = page_digests(vault)
     return seeded, record, work
@@ -2390,6 +2600,8 @@ def play_unit(
     played = PLAYERS[actor](
         case, arm, root, work, record, arm_env=arm_env, **withholding, **session
     )
+    # Diagnostics, not a check: kept on a faulted unit too, where the turns that ran show what recall served.
+    record["skills_by_turn"] = skills_by_turn(played["calls"])
     if played["fault"]:
         return {**record, "passed": None, "reason": f"harness fault: {played['fault']}"}
     vault = str(root / "vault")
@@ -2444,6 +2656,18 @@ def play_unit(
             if "surfaced" in unturned
             else surfaced(
                 played["calls"], record["surfaced_refs"], record["tool_classes"], rule["surfaced"]
+            )
+        )
+    if "opened" in rule:
+        checks["opened"] = (
+            None
+            if "opened" in unturned
+            else opened(
+                played["calls"],
+                record["surfaced_refs"],
+                record["tool_classes"],
+                rule["opened"],
+                record["opened_skill_names"],
             )
         )
     if "no_read" in rule:
@@ -2612,20 +2836,28 @@ def play_openai(
     max_turns: int,
     arm_env: Mapping[str, str] | None = None,
     withhold: dict | None = None,
+    skills: bool = True,
 ) -> dict:
-    """Run one OpenAI Agents SDK session on the seeded vault (``openai_actor.py``), as `play_claude` returns it."""
+    """Run one OpenAI Agents SDK session on the seeded vault (``openai_actor.py``), as `play_claude` returns it.
+
+    ``skills=False`` is the ``openai-mcp`` client: no scaffold skill text, only the arm's server instructions.
+    A ``custom_instructions`` case also gets the arm's learning instruction, as a user's custom instructions hold it.
+    """
+    arm_text = run_arm_side(arm, root, "instructions", arm_env=arm_env)
     return openai_actor.play(
         case,
         arm,
         root,
         record,
-        server_instructions=run_arm_side(arm, root, "instructions", arm_env=arm_env)["server"],
+        server_instructions=arm_text["server"],
+        custom_instructions=arm_text["learning_instruction"] if case.get("custom_instructions") else None,
         model=model,
         max_turns=max_turns,
         timeout=SESSION_TIMEOUT_SECONDS,
         arm_env=arm_env,
         withhold=withhold,
         mint=minter(arm, root, arm_env),
+        skills=skills,
     )
 
 
@@ -2634,6 +2866,7 @@ PLAYERS = {
     "claude": play_claude,
     "claude-hookless": partial(play_claude, hooks=False),
     "openai": play_openai,
+    "openai-mcp": partial(play_openai, skills=False),
     **{
         mode: partial(play_skills_client, mode=mode)
         for mode in skills_client.SKILL_CLIENT_MODES
@@ -2773,7 +3006,7 @@ def main(argv: list[str] | None = None) -> None:
         for case in cases:
             client = args.actor or case.get("client", "claude")
             model = args.model or (
-                ACTOR_MODEL if client != "openai" else openai_actor.OPENAI_MODEL
+                ACTOR_MODEL if client not in OPENAI_ACTORS else openai_actor.OPENAI_MODEL
             )
             recorded = admission_lines.get(case["digest"], {})
             for field, value in (("model", model), ("client", client)):
@@ -2783,7 +3016,7 @@ def main(argv: list[str] | None = None) -> None:
                         f"{recorded[field]!r}, not {value!r}"
                     )
     actors = {args.actor or case.get("client", "claude") for case in cases}
-    if "openai" in actors:
+    if actors & set(OPENAI_ACTORS):
         openai_actor.require_sdk(os.environ)
     # Refuses a credits declaration without a key before the run directory or any session exists.
     billing.require_billing_env(os.environ)
@@ -2819,7 +3052,7 @@ def main(argv: list[str] | None = None) -> None:
     for rep in range(1, args.repeats + 1):
         for case in cases:
             actor = args.actor or case.get("client", "claude")
-            claude = actor != "openai"
+            claude = actor not in OPENAI_ACTORS
             session = {
                 "model": args.model
                 or (ACTOR_MODEL if claude else openai_actor.OPENAI_MODEL),
@@ -2902,7 +3135,7 @@ def main(argv: list[str] | None = None) -> None:
                 model=args.model
                 or (
                     ACTOR_MODEL
-                    if client != "openai"
+                    if client not in OPENAI_ACTORS
                     else openai_actor.OPENAI_MODEL
                 ),
                 repeats=args.repeats,

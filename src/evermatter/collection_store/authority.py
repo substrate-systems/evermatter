@@ -116,13 +116,8 @@ def _parsed_marker(root, _kb_dirname, raw, check=None):
             if (not isinstance(source, str) or collections._reference_key(Path(root), source) != source
                     or entry.get("layout") not in ("markdown-items", "markdown-log")):
                 _invalid()
-    if marker["version"] == 2:
-        for index, entry in enumerate(marker["collections"]):
-            if check is not None:
-                check()
-            for other in marker["collections"][:index]:
-                if _overlap(entry, other):
-                    raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "collection ownership namespaces overlap")
+    if marker["version"] == 2 and _namespaces_overlap(marker["collections"], check):
+        raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "collection ownership namespaces overlap")
     return marker
 
 
@@ -193,6 +188,30 @@ def _owns(entry, path):
 
 def _entry_regions(entry):
     return _region_keys(entry["manifest_path"], entry["source_path"], entry["layout"])
+
+
+def _namespaces_overlap(entries, check):
+    """Index the folded roots once, then check only possible owners of each path."""
+    roots = {}
+    for entry in entries:
+        if check is not None:
+            check()
+        regions = _entry_regions(entry)
+        for key in regions[0]:
+            if key in roots:
+                return True
+            roots[key] = regions
+
+    for key, regions in roots.items():
+        if check is not None:
+            check()
+        # A folder or log owns descendants only at these boundaries. _owns_key checks the log item key.
+        for offset, separator in enumerate(key):
+            if separator in "/#":
+                owner = roots.get(key[:offset])
+                if owner is not None and owner is not regions and _owns_key(owner, key):
+                    return True
+    return False
 
 
 # One entry's namespace, folded once: recall asks about thousands of paths per call.

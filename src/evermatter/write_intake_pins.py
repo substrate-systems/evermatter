@@ -75,6 +75,8 @@ class Waiting:
     release: Callable[[], None]
     #: The upload status record of the ticket the file was held from, if any.
     status: str | None = None
+    #: The binding of the hold the file was claimed from, if any: the kept save names itself to a redeem of that hold.
+    hold: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,7 +395,7 @@ def place(vault_root: Path, intake_id: str, scope: str, pinning: Pinning, *, dea
 
 def published(vault_root: Path, intake_id: str, pinning: Pinning) -> None:
     """Finish the pin records and report ticket custody after the row committed."""
-    from . import upload_handoff, write_intake
+    from . import held_uploads, upload_handoff, write_intake
 
     try:
         pending = _store(vault_root) / "pending"
@@ -404,6 +406,16 @@ def published(vault_root: Path, intake_id: str, pinning: Pinning) -> None:
     for kept in pinning.pins:
         if kept.file.status is not None:
             upload_handoff.mark_kept(vault_root, kept.file.status, ref)
+        if kept.file.hold is not None:
+            held_uploads.note_kept(vault_root, kept.file.reference, binding=kept.file.hold, pin=kept.id, ref=ref)
+
+
+def keeps(vault_root: Path, pin_id: str) -> bool:
+    """Whether a kept save still holds the pinned file `pin_id`: its record is there until the save releases it."""
+    try:
+        return (_store(vault_root) / f"{pin_id}.json").is_file()
+    except OSError:
+        return False
 
 
 def _check_deadline(deadline: float) -> None:

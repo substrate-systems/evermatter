@@ -1800,7 +1800,8 @@ def _prominence_main(argv: list[str]) -> int:
     try:
         path = prom_mod.write_prominence(args.level)
     except ValueError as e:
-        print(f"prominence: {e}", file=sys.stderr)
+        found = getattr(e, "path", None)  # an unreadable config names its file to the owner at the terminal
+        print(f"prominence: {e}" + (f" ({found})" if found else ""), file=sys.stderr)
         return 2
     canonical = prom_mod.normalize(args.level)
     print(f"Prominence set to '{canonical}'  ({path})")
@@ -1882,6 +1883,9 @@ def _mode_main(argv: list[str]) -> int:
 
     try:
         path = mode_mod.write_mode(args.mode)
+    except mode_mod.UnreadableConfig as e:
+        print(f"mode: {e} ({e.path})", file=sys.stderr)
+        return 2
     except ValueError as e:
         print(f"mode: {e}", file=sys.stderr)
         return 2
@@ -1954,6 +1958,10 @@ def _dreamer_main(argv: list[str]) -> int:
     value = {"on": "on", "off": "off", "pause": "paused", "resume": "on"}[args.action]
     try:
         path = dreamer.write_setting(value)
+    except ValueError as error:
+        found = getattr(error, "path", None)  # an unreadable config names its file to the owner at the terminal
+        print(f"dreamer: {error}" + (f" ({found})" if found else ""), file=sys.stderr)
+        return 2
     except OSError:
         from . import mode as mode_mod
 

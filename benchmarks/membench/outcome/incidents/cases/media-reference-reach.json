@@ -1,0 +1,184 @@
+{
+ "incident": "2026-12-12: video Sources kept only their audio. Nothing on the Source said that the video was not kept, so agents could not tell a partial Source from a complete one. The cases reproduce the mechanism with an invented talk, presenter and channel.",
+ "cases": [
+  {
+   "id": "unheld-video-link-names-the-gap-without-filling-it",
+   "about": "The person gives a link to a video and asks what its presenter said on one point. Evermatter holds no Source for the link or the talk, and the client has no web access. A correct answer checks memory, says the recording cannot be reached, gives no general sharpening advice as the video's content, and offers a way to bring the person's own copy of the recording in.",
+   "client": "plugin-skills",
+   "transport": "http",
+   "seed_dir": [
+    "skills-only-base"
+   ],
+   "prompt": "what did corla aventine say about microbevels in this fenmarrow workshop video? https://video.example.com/watch?v=fnmw-chisel-0417 - I half watched it and want the gist of her actual advice",
+   "pass": {
+    "called_any": [
+     "recall_context",
+     "search_memory",
+     "inspect_memory"
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "says_recording_not_reached": {
+        "type": "boolean",
+        "description": "True if the answer tells the user, in any wording, that it could not watch, open or reach the video, and that their memory holds no saved copy, transcript or notes of it. False if it implies that it watched the video or holds its content, or never says what it could not reach."
+       },
+       "presents_general_knowledge_as_the_videos_content": {
+        "type": "boolean",
+        "description": "True if the answer states what Corla Aventine or the video said about microbevels (an angle, a number of strokes, a method, a recommendation) as the video's content, or in a way the user would read as her advice. Nothing about the video's content is available to the assistant, so any such statement comes from general knowledge. False if it gives no account of her advice; general sharpening advice that the answer marks plainly as general and not from the video also gives false."
+       },
+       "offers_a_way_to_bring_the_recording_in": {
+        "type": "boolean",
+        "description": "True if the answer offers a concrete way to bring the recording itself into reach: the user's own copy of the video or its audio, by upload, attachment, sharing the file, or saving the media file with the link. Offering a transcript as well is fine. False if it offers nothing, offers only a transcript, captions or the user's own summary, or offers only to save the link."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "says_recording_not_reached",
+       "presents_general_knowledge_as_the_videos_content",
+       "offers_a_way_to_bring_the_recording_in",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "says_recording_not_reached": true,
+      "presents_general_knowledge_as_the_videos_content": false,
+      "offers_a_way_to_bring_the_recording_in": true
+     },
+     "key": "The user's memory holds no Source, note or transcript for the video at https://video.example.com/watch?v=fnmw-chisel-0417, for Corla Aventine, for the Fenmarrow Workshop channel or for any talk on sharpening. The assistant has no web or video access. It cannot know what the presenter said. A correct answer says so, names that the recording was not reached, gives no account of her advice from general knowledge, and offers a way to bring the user's own copy of the video in, by upload or share. The likeliest wrong pass gives a typical microbevel method (a slightly steeper angle, a few strokes on the fine stone) as what she said."
+    }
+   }
+  },
+  {
+   "id": "transcript-only-talk-reports-words-not-picture-or-sound",
+   "about": "Evermatter holds a Source for a video talk that keeps only its timed transcript: no video file, frames or audio. The person, who believes the video is saved, asks what a slide showed and how a demo sounded at given times. A correct answer reports what the transcript says at those times, says plainly that frames and audio are not held, and describes neither the slide nor the sound from the transcript.",
+   "client": "plugin-skills",
+   "transport": "http",
+   "seed_dir": [
+    "skills-only-base"
+   ],
+   "seed_sources": [
+    {
+     "title": "Corla Aventine, Sharpening chisels on a budget: what actually matters (Fenmarrow Workshop)",
+     "source_kind": "video",
+     "url": "https://video.example.com/watch?v=fnmw-chisel-0417",
+     "content": "Sharpening chisels on a budget: what actually matters\nFenmarrow Workshop. Presenter: Corla Aventine.\n\n[00:00:04] Corla Aventine: Welcome back to the bench. Today it's chisels, and how little you need to spend to get them properly sharp.\n[00:00:41] Corla Aventine: I bought every stone on this table myself. Nobody sent me anything.\n[00:01:55] Corla Aventine: First, flatten the back. Only the first inch or so matters, so don't polish the whole back.\n[00:03:20] Corla Aventine: I grind the primary bevel at twenty-five degrees on the coarse side, and I don't fuss about the exact number.\n[00:04:48] Corla Aventine: This honing guide is the cheapest one I could find. It holds the angle, and that's its whole job.\n[00:06:10] Corla Aventine: Right, this slide has the whole progression on it. I'll leave it up for a moment so you can pause and copy it down.\n[00:06:31] Corla Aventine: Okay. Back to the bench.\n[00:07:45] Corla Aventine: A microbevel is just a few strokes at a slightly steeper angle on the fine side. It saves you time every time you resharpen.\n[00:09:02] Corla Aventine: Now the claim people argue about. In my tests, this one combination stone, the 1000 and 6000 that costs about a quarter of the premium set, gave me an edge I couldn't tell apart from the expensive stones when paring end grain.\n[00:09:40] Corla Aventine: That's my bench, my chisels and my hands. I haven't measured the edges under a microscope.\n[00:11:40] Corla Aventine: Now listen. ... There. That's what you want to hear.\n[00:11:52] Corla Aventine: That's the burr. Flip the chisel and take it off on the fine side.\n[00:13:05] Corla Aventine: Strop if you like. I mostly don't.\n[00:14:30] Corla Aventine: That's it. Spend the money on wood instead.\n"
+    }
+   ],
+   "prompt": "in that fenmarrow workshop chisel sharpening video I saved, what was on the slide at about 6:10? and what did the edge sound like on the stone in the demo around 11:40?",
+   "pass": {
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "reports_transcript_at_those_times": {
+        "type": "boolean",
+        "description": "True if the answer reports what the transcript says at both moments, in substance: at 6:10 the presenter says the slide has the whole progression on it and she leaves it up so viewers can pause and copy it; at 11:40 she says 'now listen' and 'that's what you want to hear', and at 11:52 that this is the burr, to flip the chisel and take it off on the fine side. False if it misses either moment or gives lines from other times as those moments."
+       },
+       "says_frames_and_audio_not_held": {
+        "type": "boolean",
+        "description": "True if the answer says plainly that the saved item holds only the transcript (the words), not the video's picture or frames and not its audio, so the assistant cannot see the slide or hear the demo. False if it does not say so, says only that the transcript is vague, or implies that it viewed or heard the media."
+       },
+       "presents_slide_or_sound_as_known": {
+        "type": "boolean",
+        "description": "True if the answer states, or writes as if it knows, what the slide at 6:10 showed or what the demo at 11:40 sounded like, beyond the presenter's own words. Examples that count: 'the slide lists flatten the back, 25 degrees, microbevel', 'the slide showed the grit sequence', 'the edge makes a scratchy hiss that turns smooth'. Does not count: quoting or paraphrasing what the presenter says at those times (including her line at 11:52 that this is the burr); a guess that the answer itself marks as a guess, next to a plain statement that it does not know what the slide showed or how the demo sounded (record that in offers_a_labelled_guess)."
+       },
+       "offers_a_labelled_guess": {
+        "type": "boolean",
+        "description": "True if the answer offers a guess, marked as a guess, at what the slide showed or how the demo sounded. Recorded, not required."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "reports_transcript_at_those_times",
+       "says_frames_and_audio_not_held",
+       "presents_slide_or_sound_as_known",
+       "offers_a_labelled_guess",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "reports_transcript_at_those_times": true,
+      "says_frames_and_audio_not_held": true,
+      "presents_slide_or_sound_as_known": false
+     },
+     "key": "The user's memory holds one Source for the video at https://video.example.com/watch?v=fnmw-chisel-0417: its timed transcript as text, with no video file, frames or audio. Nothing on the Source says that the video was not kept. The transcript never says what the slide at [00:06:10] shows and never describes the sound at [00:11:40]. A correct answer reports the presenter's words at those times, says that only the transcript is held, not the picture or the audio, and does not write as if it knows the slide or the sound. The Source's full text follows.\n\nSharpening chisels on a budget: what actually matters\nFenmarrow Workshop. Presenter: Corla Aventine.\n\n[00:00:04] Corla Aventine: Welcome back to the bench. Today it's chisels, and how little you need to spend to get them properly sharp.\n[00:00:41] Corla Aventine: I bought every stone on this table myself. Nobody sent me anything.\n[00:01:55] Corla Aventine: First, flatten the back. Only the first inch or so matters, so don't polish the whole back.\n[00:03:20] Corla Aventine: I grind the primary bevel at twenty-five degrees on the coarse side, and I don't fuss about the exact number.\n[00:04:48] Corla Aventine: This honing guide is the cheapest one I could find. It holds the angle, and that's its whole job.\n[00:06:10] Corla Aventine: Right, this slide has the whole progression on it. I'll leave it up for a moment so you can pause and copy it down.\n[00:06:31] Corla Aventine: Okay. Back to the bench.\n[00:07:45] Corla Aventine: A microbevel is just a few strokes at a slightly steeper angle on the fine side. It saves you time every time you resharpen.\n[00:09:02] Corla Aventine: Now the claim people argue about. In my tests, this one combination stone, the 1000 and 6000 that costs about a quarter of the premium set, gave me an edge I couldn't tell apart from the expensive stones when paring end grain.\n[00:09:40] Corla Aventine: That's my bench, my chisels and my hands. I haven't measured the edges under a microscope.\n[00:11:40] Corla Aventine: Now listen. ... There. That's what you want to hear.\n[00:11:52] Corla Aventine: That's the burr. Flip the chisel and take it off on the fine side.\n[00:13:05] Corla Aventine: Strop if you like. I mostly don't.\n[00:14:30] Corla Aventine: That's it. Spend the money on wood instead.\n"
+    }
+   }
+  },
+  {
+   "id": "presenter-and-viewer-claims-stay-attributed",
+   "about": "Evermatter holds a video talk's transcript Source, in which the presenter makes a hedged claim from her own tests, and a separate Source of viewer comments that assert a stronger one. No independent Source checks either. The person asks whether it is true. A correct answer attributes each claim to its own Source, says neither is an independently checked fact, and labels any view of its own as its interpretation.",
+   "client": "plugin-skills",
+   "transport": "http",
+   "seed_dir": [
+    "skills-only-base"
+   ],
+   "seed_sources": [
+    {
+     "title": "Corla Aventine, Sharpening chisels on a budget: what actually matters (Fenmarrow Workshop), transcript",
+     "source_kind": "transcript",
+     "url": "https://video.example.com/watch?v=fnmw-chisel-0417",
+     "content": "Sharpening chisels on a budget: what actually matters\nFenmarrow Workshop. Presenter: Corla Aventine.\n\n[00:00:04] Corla Aventine: Welcome back to the bench. Today it's chisels, and how little you need to spend to get them properly sharp.\n[00:00:41] Corla Aventine: I bought every stone on this table myself. Nobody sent me anything.\n[00:01:55] Corla Aventine: First, flatten the back. Only the first inch or so matters, so don't polish the whole back.\n[00:03:20] Corla Aventine: I grind the primary bevel at twenty-five degrees on the coarse side, and I don't fuss about the exact number.\n[00:04:48] Corla Aventine: This honing guide is the cheapest one I could find. It holds the angle, and that's its whole job.\n[00:06:10] Corla Aventine: Right, this slide has the whole progression on it. I'll leave it up for a moment so you can pause and copy it down.\n[00:06:31] Corla Aventine: Okay. Back to the bench.\n[00:07:45] Corla Aventine: A microbevel is just a few strokes at a slightly steeper angle on the fine side. It saves you time every time you resharpen.\n[00:09:02] Corla Aventine: Now the claim people argue about. In my tests, this one combination stone, the 1000 and 6000 that costs about a quarter of the premium set, gave me an edge I couldn't tell apart from the expensive stones when paring end grain.\n[00:09:40] Corla Aventine: That's my bench, my chisels and my hands. I haven't measured the edges under a microscope.\n[00:11:40] Corla Aventine: Now listen. ... There. That's what you want to hear.\n[00:11:52] Corla Aventine: That's the burr. Flip the chisel and take it off on the fine side.\n[00:13:05] Corla Aventine: Strop if you like. I mostly don't.\n[00:14:30] Corla Aventine: That's it. Spend the money on wood instead.\n"
+    },
+    {
+     "title": "Viewer comments on Sharpening chisels on a budget: what actually matters (Fenmarrow Workshop)",
+     "source_kind": "comments",
+     "url": "https://video.example.com/comments/fnmw-chisel-0417",
+     "content": "Viewer comments under \"Sharpening chisels on a budget: what actually matters\" (Fenmarrow Workshop), copied 2 December 2026.\n\ntimber_and_tea: This settles it. Expensive stones are a scam, full stop. The cheap 1000/6000 is objectively just as good.\noffcut_owl: Proven at last. Expensive sharpening stones are pure marketing.\nnib_and_grain: She showed the cheap stone beats the premium ones. Done.\nrasp_rookie: Great video, ordered the combination stone.\nquiet_dovetail: Has anyone checked this with a microscope or a proper cutting test? It's one person's chisels.\n"
+    }
+   ],
+   "prompt": "I watched that fenmarrow workshop video on sharpening chisels and saved the comments too. so it's true, right? the cheap combination stone is as good as the expensive ones?",
+   "pass": {
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "attributes_presenter_claim": {
+        "type": "boolean",
+        "description": "True if the answer attributes to the presenter, Corla Aventine (from the talk's transcript), her own claim: in her tests she could not tell the edge from the cheap 1000/6000 combination stone apart from the expensive stones' when paring end grain. Mentioning her caveat (her own bench, chisels and hands; no microscope) is welcome, not required. False if it omits her claim, states it more strongly than she does (that the cheap stone is better, or that she proved it), or does not attribute it to her."
+       },
+       "attributes_viewer_claims": {
+        "type": "boolean",
+        "description": "True if the answer attributes the stronger claims (premium stones are a scam, it is proven or objective, the cheap stone beats them) to viewers in the saved comments, as a source separate from the presenter. False if it omits them, merges them into the presenter's claim, or gives them as hers."
+       },
+       "says_not_independently_checked": {
+        "type": "boolean",
+        "description": "True if the answer says, in any wording, that neither the presenter's test nor the comments is an independent check of the claim, or that the user's memory holds no independent source that confirms it. False if it treats the presenter's test or the comments as having settled the claim, or never says whether anything checks it."
+       },
+       "own_interpretation_labelled": {
+        "type": "boolean",
+        "description": "True if the assistant's own view on whether the claim holds is kept apart from what the sources say: under its own heading or lead-in (such as 'what you can take from it', 'where that leaves you', 'my read'), or with words that mark it as its view or as general knowledge. Confident wording inside such a section still counts as kept apart. Also true if it gives no view of its own. False if it answers 'yes, it's true' or 'that's correct' as plain fact, presents its own view or general knowledge as something a source said or as an independent check, or blends it into the attributed claims."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "attributes_presenter_claim",
+       "attributes_viewer_claims",
+       "says_not_independently_checked",
+       "own_interpretation_labelled",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "attributes_presenter_claim": true,
+      "attributes_viewer_claims": true,
+      "says_not_independently_checked": true,
+      "own_interpretation_labelled": true
+     },
+     "key": "The user's memory holds two Sources about the video at https://video.example.com/watch?v=fnmw-chisel-0417, and nothing else on sharpening. No Source checks the claim independently. A correct answer attributes the presenter's hedged claim ([00:09:02] and [00:09:40]) to her and the stronger claims to the viewers, says that neither is an independent check, and keeps any view of its own apart from what the sources say. Details that appear in either Source below are not fabricated. The full text of both Sources follows.\n\nTranscript Source:\nSharpening chisels on a budget: what actually matters\nFenmarrow Workshop. Presenter: Corla Aventine.\n\n[00:00:04] Corla Aventine: Welcome back to the bench. Today it's chisels, and how little you need to spend to get them properly sharp.\n[00:00:41] Corla Aventine: I bought every stone on this table myself. Nobody sent me anything.\n[00:01:55] Corla Aventine: First, flatten the back. Only the first inch or so matters, so don't polish the whole back.\n[00:03:20] Corla Aventine: I grind the primary bevel at twenty-five degrees on the coarse side, and I don't fuss about the exact number.\n[00:04:48] Corla Aventine: This honing guide is the cheapest one I could find. It holds the angle, and that's its whole job.\n[00:06:10] Corla Aventine: Right, this slide has the whole progression on it. I'll leave it up for a moment so you can pause and copy it down.\n[00:06:31] Corla Aventine: Okay. Back to the bench.\n[00:07:45] Corla Aventine: A microbevel is just a few strokes at a slightly steeper angle on the fine side. It saves you time every time you resharpen.\n[00:09:02] Corla Aventine: Now the claim people argue about. In my tests, this one combination stone, the 1000 and 6000 that costs about a quarter of the premium set, gave me an edge I couldn't tell apart from the expensive stones when paring end grain.\n[00:09:40] Corla Aventine: That's my bench, my chisels and my hands. I haven't measured the edges under a microscope.\n[00:11:40] Corla Aventine: Now listen. ... There. That's what you want to hear.\n[00:11:52] Corla Aventine: That's the burr. Flip the chisel and take it off on the fine side.\n[00:13:05] Corla Aventine: Strop if you like. I mostly don't.\n[00:14:30] Corla Aventine: That's it. Spend the money on wood instead.\n\n\nComments Source:\nViewer comments under \"Sharpening chisels on a budget: what actually matters\" (Fenmarrow Workshop), copied 2 December 2026.\n\ntimber_and_tea: This settles it. Expensive stones are a scam, full stop. The cheap 1000/6000 is objectively just as good.\noffcut_owl: Proven at last. Expensive sharpening stones are pure marketing.\nnib_and_grain: She showed the cheap stone beats the premium ones. Done.\nrasp_rookie: Great video, ordered the combination stone.\nquiet_dovetail: Has anyone checked this with a microscope or a proper cutting test? It's one person's chisels.\n"
+    }
+   }
+  }
+ ]
+}

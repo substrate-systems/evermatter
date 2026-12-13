@@ -1265,6 +1265,7 @@ class Routed(NamedTuple):
     server: StoreServer | None
     proof: object = None
     store_mode_write: bool = False
+    sql_profile: str | None = None
 
 
 def route(command, vault_root, arguments, *, write=False):
@@ -1278,7 +1279,7 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
     A selector the vault's marker routes to the store, a NEW summary collection's create (or an append that
     starts one from its row, ``automatic_collection.creates_from_row``),
     Records discovery, governed SQL, a Planning progress review, and a curation or episode command that runs
-    a Records step or structured-files maintenance on a store collection all use the service's store thread;
+    a Records step or structured-files maintenance on a store collection all use the service's store;
     a caller that bound its own writer keeps it. Without that service a routed selector
     refuses (C never falls back to its views), a summary create on a vault with no store
     refuses as the owner's enrolment step, and the inventory names C as unreadable.
@@ -1337,7 +1338,10 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
         if proof.marker is None:
             refuse_unserved_create(root, None)
     elif sql_query:
-        return Routed(_server(root), proof) if proof.marker is not None else Routed(None)
+        from ..query_engine.route import request_profile
+
+        return (Routed(_server(root), proof, sql_profile=request_profile(arguments["query"]))
+                if proof.marker is not None else Routed(None))
     elif progress_review or selector is None and (
         arguments.get("action") == "inspect"
         or (command == "record_memory" and arguments.get("action") in {"describe", "import"})
@@ -2511,6 +2515,7 @@ class StoreServer:
         return request.result
 
     def read_beside(self, work, *, initial, collection=None, progress=True, queue=True, records_query=False,
+                    sql_profile=None,
                     row_list=False, borrow=True, title_preflight=None, slot=True, trust_fresh_grant=False):
         """Run a read-only ``work`` on the caller's thread, over a pooled reader of the store's last commit.
 
@@ -2580,13 +2585,15 @@ class StoreServer:
                 if slot and (records_query or not borrow):
                     # Before the Records allowance starts, so waiting for a slot never spends query time.
                     held.enter_context(self._read_slot(until=acceptance))
-                if records_query or row_list:
+                if records_query or row_list or sql_profile:
                     from ..query_engine import runtime as query_runtime
 
-                    deadline = query_runtime.Deadline(query_runtime.PROFILES["records"]["timeout_ms"])
-                    deadline.records = True
+                    deadline = query_runtime.Deadline(query_runtime.PROFILES[sql_profile or "records"]["timeout_ms"])
+                    deadline.records = not sql_profile
                     bounds.enter_context(query_runtime.deadline_scope(deadline))
-                    bounds.enter_context(request_budget.checking(deadline.admission_checkpoint()))
+                    # A second SQL copy and its release must fit the first attempt's budget.
+                    check = deadline.release_checkpoint() if sql_profile else deadline.admission_checkpoint()
+                    bounds.enter_context(request_budget.checking(check))
                 exits = []
                 # All the tries of one read end together at its lifetime (design D6): a Records or Planning query
                 # keeps the Records deadline. Another read keeps its completion budget until it gets a read
@@ -2732,6 +2739,11 @@ class StoreServer:
 
                 if isinstance(error, governance_store.GovernanceStoreBusy):
                     raise connection.governance_store_busy() from None
+                if sql_profile:
+                    from ..query_engine import route, sql_copy
+
+                    refusal = sql_copy.cost_limit("the SQL read exceeded its release budget", profile=sql_profile)
+                    raise OpError(refusal.code, refusal.message, details=route.details(refusal)) from None
                 if deadline is not None:
                     error = deadline.expired() or query_runtime.QueryError("QUERY_TIMEOUT")
                     refusal = query_runtime.records_refusal(error, deadline)
@@ -3513,9 +3525,12 @@ class StoreServer:
             while pending:
                 left = until - time.monotonic()
                 if left <= 0:
+                    # A connection is the login (`_request_connection`): the save may be another chat's or a queued
+                    # save being replayed, so the text names the login and never says this chat sent it.
                     raise connection.readers_busy(
-                        "a save sent over this connection is still running on this store, so this "
-                        "read waited for it; send the same read again shortly to see it")
+                        "a save from this login, which may be another chat's or a queued save being replayed, "
+                        "is still running on this store, so this read waited for it; "
+                        "send the same read again shortly to see it")
                 pending[0].done.wait(min(left, _OWN_WRITE_LOOK_SECONDS))
                 pending = self._own_writes(via, client, collection)
 

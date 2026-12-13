@@ -14,12 +14,13 @@ import difflib
 import functools
 import json
 import sqlite3
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 
-from .. import capabilities, mode, vault
+from .. import capabilities, cloud_cell, mode, vault
 from .. import structured_collections as collections
 from ..collection_store import capability, derived_rows, field_admission, ownership
 from ..collection_store import connection as store_connection
@@ -29,7 +30,6 @@ from .route import Refusal
 from .runtime import MAX_RESULT_BYTES, Deadline, QueryError, QueryLimits, wire_bytes
 from .sql_copy import Column, Need, Relation
 
-#: The setting that turns the SQL mode on; it stays off until the machine's owner sets it.
 SETTING = "collections.sql_queries"
 _SECTION, _KEY = SETTING.split(".")
 #: The rows one reply returns at most: a JSON grammar row page's bound, as the byte cap is the query route's.
@@ -52,24 +52,51 @@ WHEN = ("Use SQL for joins, computed values, windows and set operations. Use the
         "saved views and telling a null from a missing field.")
 
 
+def _default_enabled() -> bool:
+    return sql_policy.STRICT_NAMES and sql_worker.ENFORCES_LIMITS and cloud_cell.store_identity()["kind"] == "personal"
+
+
+def _state() -> tuple[bool, str | None]:
+    """Whether SQL is on, and why the owner's choice cannot be read when it cannot."""
+    config, problem = mode.config_state()
+    if config is None:
+        return False, f"this machine's Evermatter config file cannot be read: {problem}"
+    section = config.get(_SECTION, {})
+    if not isinstance(section, dict):
+        return False, f"the {json.dumps(_SECTION)} entry in this machine's Evermatter config file is not an object"
+    if _KEY not in section:
+        return _default_enabled(), None
+    value = section[_KEY]
+    return value is True or value == "on", None
+
+
 def enabled() -> bool:
-    """Whether the machine's owner turned the SQL mode on: ``{"collections": {"sql_queries": true}}``."""
-    section = mode.read_config().get(_SECTION)
-    value = section.get(_KEY) if isinstance(section, dict) else None
-    return value is True or value == "on"
+    """Honor the owner's choice, including an opt-out that a damaged config could hide."""
+    return _state()[0]
 
 
 def setting() -> dict:
     """The SQL mode's setting as the contract states it: its name, its state and how to turn it on."""
-    return {"name": SETTING, "on": enabled(), "default": "off",
-            "turn_on": f"The machine's owner sets {json.dumps({_SECTION: {_KEY: True}})} in this machine's "
-                       "Evermatter config file."}
+    warning = ("" if sql_worker.ENFORCES_LIMITS else
+               " This platform lacks verified resource limits. One SQL statement can exhaust the service's memory.")
+    on, problem = _state()
+    found = {"name": SETTING, "on": on, "default": "on" if _default_enabled() else "off",
+             "turn_on": f"The machine's owner sets {json.dumps({_SECTION: {_KEY: True}})} in this machine's "
+                        f"Evermatter config file.{warning}"}
+    if problem is not None:
+        # Unknown stays visible: an unreadable file is not an owner's "off", and setting the key cannot repair it.
+        found["unreadable"] = problem
+        found["turn_on"] = (f"SQL stays off because {problem}. The machine's owner repairs that file; the setting "
+                            f"then applies.{warning}")
+    return found
 
 
 def availability_error() -> QueryError | None:
     """Return the SQL setting or runtime refusal without opening a store."""
-    if not enabled():
-        return QueryError("QUERY_UNAVAILABLE", f"the SQL mode is off: the setting {SETTING} turns it on",
+    on, problem = _state()
+    if not on:
+        reason = problem if problem is not None else f"the setting {SETTING} turns it on"
+        return QueryError("QUERY_UNAVAILABLE", f"the SQL mode is off: {reason}",
                           repair=f"Read with the JSON query grammar. {setting()['turn_on']}")
     if not sql_policy.STRICT_NAMES:
         return QueryError("QUERY_UNAVAILABLE", "the SQL mode needs Python 3.12 or later: this Python's SQLite reads "
@@ -123,6 +150,12 @@ class Catalogue:
     def columns(self, name: str) -> tuple[Column, ...]:
         relation, text = self.tables[name]
         return relation.text_columns if text else relation.columns
+
+    def prefetch_manifest_subjects(self, ids: tuple[str, ...]) -> None:
+        marker = self._proof.marker
+        if marker is not None:
+            self._session._authorization.prime_manifest_subjects(
+                ids, store_id=marker["store_id"], check=self._session.check)
 
     def build(self, cid: str) -> _Built | dict | None:
         """The collection as the caller reads it: its columns, an entry saying why it is no relation, or None
@@ -305,7 +338,8 @@ class Catalogue:
 
     def _title_index(self):
         if self._titles is None:
-            self._titles = self._proof.titles_at(self._session.connection, check=self._session.check)
+            current = self._proof
+            self._titles = current.titles_at(self._session.connection, check=self._session.check)
             if self._titles is None:
                 # The queue can inherit an earlier proof after an unrelated write. Refresh against the pinned reader.
                 current = ownership.resolve(self._root, conn=self._session.connection, private=not self._production,
@@ -313,6 +347,8 @@ class Catalogue:
                 if current.binding != self._proof.binding or current.titles is None:
                     raise QueryError("QUERY_BUSY", "collection ownership changed before title resolution")
                 self._titles = current.titles
+            # A rename can introduce a collision without touching the previously selected collection.
+            store_connection.track_release_titles(self._session.connection, current)
         return self._titles
 
 
@@ -513,17 +549,23 @@ def run(writer, raw, *, production: bool) -> dict:
     limits = QueryLimits(profile=request.profile)
     # As in the JSON grammar, the ownership proof precedes the query deadline.
     proof = writer.collection_proof()
-    deadline = Deadline(limits.timeout_ms)
+    # A queue fallback runs on another thread. Its request checkpoint carries the remaining wall allowance,
+    # but its CPU clock must start on that thread.
+    inherited = runtime.current_deadline() if isinstance(writer.handle, store_connection.SnapshotHandle) else None
+    deadline = inherited or Deadline(limits.timeout_ms)
     link_text = LinkText(writer.root)
     cache = sql_copy.CopyCache(writer.handle.path)
     found = None
     phase = _RESOLVING if request.describe is None else (
         _DESCRIBING if request.describe.get("relation") is not None else _LISTING)
     try:
-        with ExitStack() as outer:
+        with ExitStack() as permits, ExitStack() as outer:
             outer.callback(cache.discard)
             worker = outer.enter_context(sql_worker.Worker(limits, deadline))
-            with store_connection.session_at_pin(writer.handle, writer.root, limits=limits, deadline=deadline) as session:
+            with store_connection.session_at_pin(
+                writer.handle, writer.root, limits=limits, deadline=deadline,
+                worker_scope=permits,
+            ) as session:
                 session.link_text = link_text
                 names = Catalogue(session, proof, root=writer.root, production=production)
                 if request.describe is not None:
@@ -540,14 +582,14 @@ def run(writer, raw, *, production: bool) -> dict:
                 sandbox = outer.enter_context(sql_copy.Sandbox(limits, deadline, worker.directory))
                 copied = {cid: sql_copy.copy(session, sandbox, need, root=writer.root, cache=cache)
                           for cid, need in found.needs.items()}
-            # The store snapshot and its reader slot are released here: the statement runs on the copies alone.
+            # Release the copy reader here. The serving snapshot still has to verify the result before disclosure.
             cache.publish(deadline)
             sources = _sources(found, copied)
             # The rows get what the head, the sources and the largest note on links shown as text leave of the
             # cap, so a page cut short says has_more instead of passing the cap once those parts join it.
             beside = wire_bytes({**head, "sources": sources}) + (LINKS_WITHOUT_PAGE_MAX_BYTES if link_text.held else 0)
             reply = {**head, **_statement(worker, sandbox, names, found, request, limits, beside=beside), "sources": sources}
-        shown_links = link_text.shown_in(reply.get("rows", ()))
+        shown_links = _shown_links(link_text, reply)
         reply = {**reply, **({"links_without_page": links_without_page(shown_links)} if shown_links else {})}
         result_size = wire_bytes(reply)
         sandbox.check_deadline()
@@ -567,6 +609,24 @@ def run(writer, raw, *, production: bool) -> dict:
         if fixed is error:
             raise
         raise fixed from error
+
+
+def _shown_links(link_text, reply):
+    if not link_text.held:
+        return ()
+    rows = reply.get("rows", ())
+    # Only declared structured columns carry projected values encoded as JSON. Expressions can be plain text.
+    structured = [i for i, column in enumerate(reply.get("columns", ())) if column["type"] in ("array", "object")]
+    values = [rows]
+    for row in rows:
+        for index in structured:
+            if isinstance(row[index], str):
+                try:
+                    values.append(json.loads(row[index]))
+                except (ValueError, RecursionError):
+                    # A compound SELECT can also return plain text in this column.
+                    continue
+    return link_text.shown_in(values)
 
 
 @dataclass(frozen=True, slots=True)
@@ -673,16 +733,17 @@ def describe(session, found: Catalogue, request: dict, deadline: Deadline) -> di
             "unavailable_relations": [], "has_more": False}
     # The reserve keeps room for the next_cursor a page that ends early adds.
     used, listed, walked = wire_bytes(page) + _RESULT_RESERVE + cursors._MAX_TOKEN_BYTES, 0, None
-    # Only this page's collections are decided and built, walking in id order from the cursor.
-    for cid in found.admitted:
-        if after is not None and cid <= after:
-            continue
+    start = 0 if after is None else bisect_right(found.admitted, after)
+    for index in range(start, len(found.admitted)):
         # A relation's cost varies with its references and the machine, so the page also ends at a share of the
         # budget, even before it lists anything: collections the caller cannot read still cost their decision,
         # and a reader who cannot read many of them gets a continuation instead of a time-limit refusal.
         if walked is not None and deadline.elapsed_ms() >= deadline.cpu_ms * _DESCRIBE_SHARE:
             page["has_more"] = True
             break
+        if (index - start) % DESCRIBE_PAGE == 0:
+            found.prefetch_manifest_subjects(found.admitted[index:index + DESCRIBE_PAGE])
+        cid = found.admitted[index]
         built = found.build(cid)
         if built is None:
             walked = cid
@@ -813,8 +874,9 @@ def sql_contract() -> dict:
         "relations": "Each collection you can read has a stable SQL alias ref:<collection id>. "
                      "A describe page gives display titles and stable aliases. A title can also name a relation. "
                      "Describe one relation to see its usable SQL names and columns. Use execution_profile analytics "
-                     "if that detail exceeds the interactive allowance. <name>:text holds each value's exact stored "
-                     "text, keyed by item_key. A describe page with has_more returns "
+                     "if that detail exceeds the interactive allowance. When you can read item_key, describe lists "
+                     "the <name>:text table and its text_columns for exact stored values. "
+                     "A describe page with has_more returns "
                      'next_cursor; send {"describe": {"after": <next_cursor>}} for the next page.',
         "columns": "item_key; each released field; <field>.<member> for released members of an object; "
                    "<field>__ref, the item_key of the row a single-valued reference names; <field>__day, an "
@@ -823,8 +885,9 @@ def sql_contract() -> dict:
                   "reads NULL and is counted in sources[].inexact. A link reads as its page ref, a list of links "
                   "as a JSON array that json_each can unnest.",
         "null_rule": "A present null and a missing field both read as NULL; the JSON grammar keeps them apart.",
-        "references": "sources[].unresolved counts the copied rows whose reference names no row you can read: "
-                      "an upper bound on the rows an inner join through __ref drops.",
+        "references": "sources[].unresolved counts copied rows with a reference that names no readable row. "
+                      "It excludes absent references and precedes filters. To count unmatched rows, use a left "
+                      "join and count rows where the target item_key is NULL.",
         "results": f"execute returns at most {ROW_CAP} rows and {MAX_RESULT_BYTES // 1024} KiB; has_more says "
                    "more rows exist: narrow the statement, aggregate it or add LIMIT and OFFSET.",
         "when": WHEN,

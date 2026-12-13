@@ -386,6 +386,30 @@ def _sidecar_path(artifact: Path, *, protected: bool) -> Path:
     return artifact.with_name(_sidecar_name(artifact.name, protected=protected))
 
 
+def _taken_companion_reason(
+    vault_root: Path, folder: Path, filename: str, companion: Path, protected: bool,
+) -> str:
+    """Why a capture cannot take its companion's path, and the one change that lets it land.
+
+    Two different files can reach one Evidence folder under one name, such as a download and a camera original
+    of a phone. The refusal names the free filename that the capture's own collision rule (`add.artifact_pair`)
+    picks, so the caller corrects it once. It never says the bytes are saved: the companion that blocks the
+    path says nothing of whether its file is still there.
+    """
+    from .add import AddError, artifact_pair
+
+    shown = companion.relative_to(vault_root).as_posix()
+    name = Path(filename)
+    try:
+        free, _page = artifact_pair(folder, name.stem, name.suffix, vault_root=vault_root, protected=protected)
+    except AddError:
+        return f"{shown!r} already exists. Send these bytes again with a new filename."
+    return (
+        f"{shown!r} already exists, and Evidence capture cannot adopt or overwrite a companion. "
+        f"Send these bytes again with filename={free.name!r}."
+    )
+
+
 def _refuse_reserved_capture(vault_root: Path, paths: tuple[Path, ...]) -> None:
     """Refuse a capture whose artifact or page would take a path a moved page still claims.
 
@@ -928,10 +952,7 @@ def preserve(
             return _raise(
                 "COMPANION_EXISTS",
                 ["filename"],
-                (
-                    f"{sidecar_path.relative_to(vault_root).as_posix()!r} already "
-                    "exists. Evidence capture cannot adopt or overwrite a companion."
-                ),
+                _taken_companion_reason(vault_root, folder, filename_safe, sidecar_path, raw_protection),
             )
         else:
             if text_clean:

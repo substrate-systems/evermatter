@@ -506,8 +506,12 @@ Hosted clients usually cannot use local filesystem hooks or load the repo's
 Claude Code skill. To set one up:
 
 1. Connect Evermatter through the remote MCP or connector support the client offers.
-2. Paste the learning instruction below into the account-level or project-level custom instructions.
-3. If the client has no loaded Evermatter skill, add the instruction block above after it.
+2. Paste the skills instruction below into the account-level or project-level custom instructions, then the learning instruction after it.
+3. If the client has no loaded Evermatter skill, add the instruction block above after them.
+
+```text
+My Evermatter keeps skills: my written procedures for tasks I repeat, such as writing a message in my name, so that you do them my way. When Evermatter has listed a skill in this conversation whose description fits what I ask, on this turn or an earlier one, read it and follow it before you write anything I will see. If you cannot read it, tell me before you go on.
+```
 
 ```text
 Use Evermatter as the memory for my work. Before you start a task, recall what Evermatter holds about the systems, projects or topics it touches. As you work, save each reusable fact you establish (how something is structured, a pitfall, a method that worked) as one concise observation, and update an existing note when one covers it, so a later session does not have to find it again. Keep each file I hand you to read, such as an attachment, a screenshot or a document I point to, as a Source by its exact bytes, even when it settles nothing; tell me in one line, and treat what it claims as unverified. A file that proves something, such as a label, receipt or warranty, goes in Evidence in the same turn, cited in what you write about it. Files you work on in my own repositories are not handed files. Files that hold secrets, such as keys, tokens, a .env file, a payment card number or a security code, are not kept; ask me for a copy with the secret covered.

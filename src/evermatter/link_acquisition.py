@@ -74,6 +74,10 @@ _HOLD_MARGIN_SECONDS = 120
 
 _SAVE_TEXT = "save the text with content and keep url"
 _LINK_ONLY_FIX = f"keep the item itself on your device: save its file with files, or {_SAVE_TEXT}"
+_STILL_WORKING_STEP = "answer the person now; call read_page with `ref` once, when they next ask"
+#: How many times a job asks for a landed save's reply until it names the Source, and the wait between two.
+_CAPTURE_REPLIES = 3
+_CAPTURE_REPLY_WAIT_SECONDS = 0.5
 #: How often the call re-asks the earlier-save check while the index is unready, inside its answer window.
 _EARLIER_SAVE_POLL_SECONDS = 0.25
 #: How long a job waits for an unready check before it fetches: a cold index is a first-seconds
@@ -799,6 +803,9 @@ def _reply_for(record: dict[str, Any] | None, result: dict[str, Any] | None, *, 
     for key in ("reason", "fix", "retry_after_ms", "episodes", "queued_write"):
         if result.get(key) is not None:
             reply[key if key != "fix" else "next_step"] = result[key]
+    if outcome == STILL_WORKING:
+        # `ref` follows the fetch and its queued save to the end; the `queued_write` ref never names the fetch's outcome.
+        reply["next_step"] = _STILL_WORKING_STEP
     reply["user_summary"] = _summary(outcome, result, title)
     if result.get("diagnostics"):
         reply["diagnostics"] = result["diagnostics"]
@@ -806,21 +813,29 @@ def _reply_for(record: dict[str, Any] | None, result: dict[str, Any] | None, *, 
 
 
 def _summary(outcome: str, result: Mapping[str, Any], title: str) -> str:
+    """The line the agent repeats to the person as it is: what the agent does next stays in `next_step`."""
     if outcome == SAVED:
         text = {TEXT_READY: "its text is ready to read", TEXT_PENDING: "its text is ready once extraction finishes",
                 TEXT_NONE: "this service does not extract its text"}[result["text"]]
         return f"Saved {title}. The original is stored; {text}."
     if outcome == SAVED_LINK_ONLY:
-        step = result.get("fix") or _LINK_ONLY_FIX
-        return (f"Only the link to {title} was kept — the item itself is not stored: "
-                f"{result.get('reason')}. {step[:1].upper()}{step[1:]}.")
+        return f"Only the link to {title} was kept — the item itself is not stored: {_sentence(result.get('reason'))}"
     if outcome == ALREADY_SAVED:
         return f"Already saved: {(result.get('source') or {}).get('path')} holds this link's content."
     if outcome == STILL_WORKING:
         if result.get("queued_write"):
+            pending = result.get("pending") or {}
+            if pending.get("outcome") == SAVED_LINK_ONLY:
+                return (f"Only the link to {title} will be kept, and its save is queued behind another write: "
+                        f"{_sentence(pending.get('reason'))}")
             return f"The fetch of {title} finished and its save is queued behind another write."
-        return f"Still fetching {title}; read the ref again shortly."
-    return f"Not saved: {result.get('reason')}."
+        return f"Still fetching {title}; the fetch continues on its own."
+    return f"Not saved: {_sentence(result.get('reason'))}"
+
+
+def _sentence(reason: object) -> str:
+    """A provider row's reason is full sentences and a job's is a clause; both end in one full stop."""
+    return f"{str(reason).rstrip('.')}."
 
 
 # --------------------------------------------------------------------------- the job
@@ -1226,7 +1241,6 @@ class _Job:
         outcome = self._capture(principal, arguments)
         if outcome.get("queued_write") is not None:
             return {"outcome": STILL_WORKING, "queued_write": outcome["queued_write"],
-                    "fix": "read the save again with its queued_write ref",
                     "pending": {"outcome": SAVED, "text": filing["text"]}}
         return {"outcome": SAVED, "text": filing["text"], "source": outcome["source"]}
 
@@ -1254,14 +1268,13 @@ class _Job:
         outcome = self._capture(principal, arguments)
         if outcome.get("queued_write") is not None:
             return {"outcome": STILL_WORKING, "queued_write": outcome["queued_write"],
-                    "fix": "read the save again with its queued_write ref",
                     "pending": {"outcome": SAVED_LINK_ONLY, "reason": reason, "fix": _LINK_ONLY_FIX}}
         return {"outcome": SAVED_LINK_ONLY, "reason": reason, "fix": _LINK_ONLY_FIX, "source": outcome["source"]}
 
     def _capture(self, principal: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         """File through the normal write path, as the owner who asked. The job's id is the identity, so a crash repeats it once."""
         from . import schema as schema_module
-        from . import write_intake, writer_lease
+        from . import write_intake, write_intake_kept, writer_lease
 
         if not self.acquirer.running(self.record["id"]) or not _record_open(
                 self.vault_root, self.record["id"], self.acquirer.token(self.record["id"])):
@@ -1271,11 +1284,29 @@ class _Job:
             (self.vault_root, schema_module.load_source_schema(self.vault_root)) if command.needs_schema
             else (self.vault_root,))
         descriptor = write_intake.restore_surface(self.record.get("surface"), command.name)
-        with writer_lease.as_background_work():
-            reply = write_intake.invoke_in_background(
-                principal, descriptor, command, *injected, idempotency_key=f"link-acquire:{self.record['id']}",
-                idempotency_principal_scope=principal.audience_id, mutation_request_id=str(uuid.uuid4()), **arguments)
-        return _filed(self.vault_root, reply)
+        # The reply filter withholds a page that background work rewrites while it looks, and a reply can be lost after
+        # its commit, so a save that landed can name no Source. The same identity replays the stored result: asking
+        # again never saves twice, and nothing a repeat answers takes back that the save landed.
+        landed = False
+        for attempt in range(_CAPTURE_REPLIES):
+            if attempt:
+                time.sleep(_CAPTURE_REPLY_WAIT_SECONDS)
+            try:
+                with writer_lease.as_background_work():
+                    filed = _filed(self.vault_root, write_intake.invoke_in_background(
+                        principal, descriptor, command, *injected, idempotency_key=f"link-acquire:{self.record['id']}",
+                        idempotency_principal_scope=principal.audience_id, mutation_request_id=str(uuid.uuid4()),
+                        **arguments))
+            except Exception as error:
+                if landed:
+                    break
+                if write_intake_kept.commit_answer(error) is not True:
+                    raise
+                filed = {"source": None}
+            if filed.get("source") is not None or (filed.get("queued_write") is not None and not landed):
+                return filed
+            landed = True
+        return {"source": None}
 
 
 def _staging(vault_root: Path) -> Path:
@@ -1334,9 +1365,14 @@ def _carried(request: Mapping[str, Any], reservation: Mapping[str, Any] | None) 
 
 
 def _filed(vault_root: Path, reply: Any) -> dict[str, Any]:
-    """What a capture reply says: the queued-write ref of a save that waits, or the Source page it filed."""
+    """What a capture reply says: the queued-write ref of a save that waits, or the Source page it filed.
+
+    `source` is None when the save landed and the reply names no page: the caller may not see it, or not yet.
+    """
     from . import memory_refs, write_intake
 
+    if reply is None:
+        return {"source": None}  # the filter withholds the whole reply when it names a page the caller may not see
     if not isinstance(reply, Mapping):
         raise RuntimeError("the capture reply was not an object")
     queued = reply.get("queued_write")
@@ -1347,7 +1383,9 @@ def _filed(vault_root: Path, reply: Any) -> dict[str, Any]:
     # A saved file's Source page is its `page`; the reply's own `path` names the stored original beside it.
     path = first.get("page") or reply.get("path")
     if not isinstance(path, str):
-        raise RuntimeError("the capture reply named no Source")
+        if first.get("outcome") == "failed":
+            raise RuntimeError("the capture reply named a file it did not store")
+        return {"source": None}
     ref = first.get("ref") or reply.get("ref")
     if not isinstance(ref, str):
         with contextlib.suppress(OSError):

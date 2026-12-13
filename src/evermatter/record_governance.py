@@ -2482,17 +2482,18 @@ def _saved_view_filter_links_are_authorized(
     value: Any, spec: collections.FieldSpec, links: _LinkProjector, holder: str | int
 ) -> bool:
     """Check every link-shaped filter value against the field's element type, as a read of `holder` projects it."""
+    if isinstance(value, list | tuple):
+        # A filter can compare a scalar or object against a list of alternatives.
+        element = spec.items if spec.type == "array" and spec.items is not None else spec
+        return all(_saved_view_filter_links_are_authorized(item, element, links, holder) for item in value)
     if spec.type == "link":
-        if isinstance(value, list | tuple):
-            return all(_saved_view_filter_links_are_authorized(item, spec, links, holder) for item in value)
         # A filter value in either scheme is authorized as the value a read of it shows.
         return links._project_value(value, spec, holder) == context_refs.emitted(value)
     if spec.type == "array" and spec.items is not None:
-        if isinstance(value, list | tuple):
-            return all(
-                _saved_view_filter_links_are_authorized(item, spec.items, links, holder) for item in value
-            )
         return _saved_view_filter_links_are_authorized(value, spec.items, links, holder)
+    if spec.type == "object" and isinstance(value, Mapping):
+        return all(_saved_view_filter_links_are_authorized(value[name], member, links, holder)
+                   for name, member in spec.properties.items() if name in value)
     return True
 
 
