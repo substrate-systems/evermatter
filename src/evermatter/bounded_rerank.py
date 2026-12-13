@@ -132,19 +132,19 @@ def _start_load() -> None:
 def admit(budget: request_budget.RequestBudget) -> NotRun | None:
     """None when a budgeted rerank may score now; otherwise why it keeps the fused order.
 
-    A cold model is never loaded inside the request: the call starts one background load and defers. A load
-    that failed less than `LOAD_RETRY_SECONDS` ago is reported instead of retried. A warm model is admitted
-    only when the time left covers the rerank and delivery reserves; a refusal is recorded on the budget.
+    A rerank is admitted only when the time left covers the rerank and delivery reserves; a refusal is
+    recorded on the budget. A cold model is never loaded inside the request: the call starts one background
+    load and defers. A load that failed less than `LOAD_RETRY_SECONDS` ago is reported instead of retried.
     """
+    if not budget.can_afford(request_budget.RERANK_RESERVE_SECONDS + request_budget.DELIVERY_RESERVE_SECONDS):
+        budget.note_skipped(STAGE)
+        return NotRun({"decision": "skipped", "reason": "request_budget"}, "budget")
     if not _resident():
         failure = _recent_failure()
         if failure is not None:
             return NotRun({"decision": "unavailable", "reason": failure[1]}, "degraded")
         _start_load()
         return NotRun({"decision": "deferred", "reason": "model_loading"}, "warming")
-    if not budget.can_afford(request_budget.RERANK_RESERVE_SECONDS + request_budget.DELIVERY_RESERVE_SECONDS):
-        budget.note_skipped(STAGE)
-        return NotRun({"decision": "skipped", "reason": "request_budget"}, "budget")
     return None
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import time
 from pathlib import Path
 
 import pytest
@@ -152,6 +153,29 @@ def test_a_moved_corpus_caption_remains_visible_in_writer_timing(warm_corpus: Pa
     finally:
         call_spans.pop_call_spans(token)
         call_spans.MCP_CALL_TOKEN.reset(handle)
+
+
+def test_a_writer_takes_the_corpus_route_while_a_build_holds_the_resolver_lock(warm_corpus: Path) -> None:
+    """A write waited behind a whole-vault resolver build for as long as the build ran."""
+    token = "writer-lock-busy"
+    handle = call_spans.MCP_CALL_TOKEN.set(token)
+    # A plain lock has no owner: holding it here stands for a build on another thread.
+    assert find._RESOLVER_LOCK.acquire(timeout=5)
+    try:
+        started = time.monotonic()
+        snapshot = find.writer_resolver_snapshot(warm_corpus)
+        waited = time.monotonic() - started
+        rows = call_spans.pop_call_spans(token)
+    finally:
+        find._RESOLVER_LOCK.release()
+        call_spans.pop_call_spans(token)
+        call_spans.MCP_CALL_TOKEN.reset(handle)
+
+    assert "Knowledge Base/Records/record" in snapshot.full_paths
+    fields = next(row["fields"] for row in rows if row["name"] == "writer.resolver_snapshot")
+    assert fields["lock_busy"] == 1 and fields["corpus_entries"] == 1
+    # The peek waits at most its bound before the corpus route; the bound here is loose for a loaded runner.
+    assert waited < 5.0
 
 
 def test_resolver_entries_decline_when_broad_membership_exceeds_semantic_entries(

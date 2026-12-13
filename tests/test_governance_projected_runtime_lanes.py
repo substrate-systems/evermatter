@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+import time
+import zlib
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -9,7 +12,15 @@ from pathlib import Path
 import pytest
 from governance_projection_support import verified_namespace
 
-from evermatter import embeddings, extraction_parts, lifecycle_statuses, readiness, transcript_passages
+from evermatter import (
+    bounded_rerank,
+    embeddings,
+    extraction_parts,
+    lifecycle_statuses,
+    readiness,
+    request_budget,
+    transcript_passages,
+)
 from evermatter.governance import (
     catalog_publication,
     principal,
@@ -1477,3 +1488,211 @@ def test_projected_rerank_still_runs_inside_the_rerankers_coverage(monkeypatch, 
         purpose=None,
     )
     assert scored == ["exponentially growing delay"]
+
+
+def _needles(count: int):
+    """`count` projected candidates that the query matches alike."""
+    return tuple(
+        _item(_variant(f"Knowledge Base/needle-{index:02d}.md", format(index + 1, "064x"), "needle"))
+        for index in range(count)
+    )
+
+
+def _passage_scores(passages: list[str]) -> list[float]:
+    # From the passage alone, so batching cannot change a score.
+    return [float(zlib.crc32(passage.encode("utf-8"))) for passage in passages]
+
+
+def _projected_needles(tmp_path, runtime, *, limit, rerank=True, budget=None):
+    token = request_budget.set_current(budget)
+    try:
+        return projection_runtime.find_projected_hits(
+            tmp_path,
+            runtime,
+            query="needle",
+            limit=limit,
+            mode="hybrid",
+            graph=False,
+            rerank=rerank,
+            principal=principal.owner_principal(surface="library"),
+            purpose=None,
+        )
+    finally:
+        request_budget.reset_current(token)
+
+
+def _paths(result) -> list[str]:
+    return [hit.path for hit in result.hits]
+
+
+def _deadline_as_the_rerank_starts(monkeypatch, budget, seconds: float) -> None:
+    """Leave the budget `seconds` the moment the search asks whether its reranker is warming."""
+    should_defer = readiness.should_defer
+
+    def at_the_rerank(component: str) -> bool:
+        if component == "reranker":
+            budget.deadline = time.monotonic() + seconds
+        return should_defer(component)
+
+    monkeypatch.setattr(readiness, "should_defer", at_the_rerank)
+
+
+def _join(thread_name: str) -> None:
+    for thread in threading.enumerate():
+        if thread.name == thread_name:
+            thread.join(30)
+
+
+def test_a_budgeted_projected_rerank_scores_the_ordinary_prefix_in_the_unbudgeted_order(monkeypatch, tmp_path):
+    """A governed search scored every fused candidate in one call, however little time it had left."""
+    runtime = _runtime(_needles(12))
+    calls: list[int] = []
+
+    def rerank_pairs(_query: str, passages: list[str]) -> list[float]:
+        calls.append(len(passages))
+        return _passage_scores(passages)
+
+    monkeypatch.setattr(embeddings, "rerank_pairs", rerank_pairs)
+    monkeypatch.setattr(embeddings, "_RERANKER", object(), raising=False)
+
+    # A limit of 4 caps the prefix at 12: every candidate, so both calls score the same ones.
+    whole = _projected_needles(tmp_path, runtime, limit=4)
+    assert calls == [12]
+    calls.clear()
+    budgeted = _projected_needles(tmp_path, runtime, limit=4, budget=request_budget.RequestBudget(seconds=3600.0))
+    assert calls == [bounded_rerank.BATCH_PAIRS, 12 - bounded_rerank.BATCH_PAIRS]
+    assert _paths(budgeted) == _paths(whole)
+
+    calls.clear()
+    capped = _projected_needles(tmp_path, runtime, limit=2, budget=request_budget.RequestBudget(seconds=3600.0))
+    assert sum(calls) == 6
+    assert capped.rerank_outcome == {
+        "decision": "ran", "reason": "ran", "scorer_input_count": 6, "candidate_count": 12,
+    }
+    unbudgeted = _projected_needles(tmp_path, runtime, limit=2)
+    assert unbudgeted.rerank_outcome["scorer_input_count"] == 12
+
+
+def test_a_late_projected_scorer_keeps_the_fused_order_and_stops_within_one_batch(monkeypatch, tmp_path):
+    """A governed search waited for its scorer however long it ran, after its client had gone."""
+    runtime = _runtime(_needles(12))
+    fused = _paths(_projected_needles(tmp_path, runtime, limit=4, rerank=False))
+    batches: list[int] = []
+    release = threading.Event()
+
+    def slow_scores(_query: str, passages: list[str]) -> list[float]:
+        batches.append(len(passages))
+        release.wait(30)
+        return _passage_scores(passages)
+
+    monkeypatch.setattr(embeddings, "rerank_pairs", slow_scores)
+    monkeypatch.setattr(embeddings, "_RERANKER", object(), raising=False)
+    # No rerank reserve, so the wait is the short time left before the delivery reserve.
+    monkeypatch.setattr(request_budget, "RERANK_RESERVE_SECONDS", 0.0)
+    budget = request_budget.RequestBudget(seconds=3600.0)
+    _deadline_as_the_rerank_starts(monkeypatch, budget, request_budget.DELIVERY_RESERVE_SECONDS + 0.3)
+    try:
+        cut = _projected_needles(tmp_path, runtime, limit=4, budget=budget)
+    finally:
+        release.set()
+        _join(bounded_rerank.SCORER_THREAD)
+
+    assert batches == [bounded_rerank.BATCH_PAIRS], "the scorer went on after its caller left"
+    assert _paths(cut) == fused
+    assert budget.truncated == ["rerank"]
+    assert cut.degraded_components == ()
+    assert "rerank" not in cut.warming_components
+
+
+def test_a_busy_projected_scorer_marks_rerank_degraded_not_warming(monkeypatch, tmp_path):
+    """A governed search waited behind another search's scoring for as long as that took."""
+    runtime = _runtime(_needles(4))
+    fused = _paths(_projected_needles(tmp_path, runtime, limit=4, rerank=False))
+    holding = threading.Event()
+    release = threading.Event()
+
+    def scores(query: str, passages: list[str]) -> list[float]:
+        if query == "another search":
+            holding.set()
+            release.wait(30)
+        return _passage_scores(passages)
+
+    monkeypatch.setattr(embeddings, "rerank_pairs", scores)
+    monkeypatch.setattr(embeddings, "_RERANKER", object(), raising=False)
+    other = threading.Thread(
+        target=bounded_rerank.score,
+        args=(request_budget.RequestBudget(seconds=60.0), "another search", ["its passage"]),
+    )
+    other.start()
+    budget = request_budget.RequestBudget(seconds=3600.0)
+    _deadline_as_the_rerank_starts(
+        monkeypatch,
+        budget,
+        request_budget.RERANK_RESERVE_SECONDS + request_budget.DELIVERY_RESERVE_SECONDS + 0.3,
+    )
+    try:
+        assert holding.wait(10)
+        busy = _projected_needles(tmp_path, runtime, limit=4, budget=budget)
+    finally:
+        release.set()
+        other.join(30)
+
+    assert _paths(busy) == fused
+    assert busy.degraded_components == ("rerank",)
+    assert "rerank" not in busy.warming_components
+    assert budget.skipped == [] and budget.truncated == []
+    assert busy.rerank_outcome["reason"] == "reranker_busy"
+
+
+def test_a_failed_projected_scorer_is_degraded_not_warming(monkeypatch, tmp_path):
+    """A projected scorer that crashed read as a model still warming, so a broken reranker looked like a
+    wait."""
+    runtime = _runtime(_needles(4))
+    fused = _paths(_projected_needles(tmp_path, runtime, limit=4, rerank=False))
+
+    def broken(_query: str, _passages: list[str]) -> list[float]:
+        raise RuntimeError("scorer crashed")
+
+    monkeypatch.setattr(embeddings, "rerank_pairs", broken)
+    result = _projected_needles(tmp_path, runtime, limit=4)
+
+    assert _paths(result) == fused
+    assert result.degraded_components == ("rerank",)
+    assert "rerank" not in result.warming_components
+
+
+def test_a_cold_projected_reranker_defers_and_loads_in_the_background(monkeypatch, tmp_path):
+    """A budgeted governed search would load a cold cross-encoder inside itself."""
+    runtime = _runtime(_needles(4))
+    fused = _paths(_projected_needles(tmp_path, runtime, limit=4, rerank=False))
+    loads: list[str] = []
+    started = threading.Event()
+    release = threading.Event()
+
+    def get_reranker():
+        loads.append(threading.current_thread().name)
+        started.set()
+        release.wait(30)
+        raise OSError("model files missing")
+
+    def must_not_score(*_args, **_kwargs):
+        raise AssertionError("a cold reranker scored inside the request")
+
+    monkeypatch.setattr(embeddings, "_RERANKER", None, raising=False)
+    monkeypatch.setattr(embeddings, "get_reranker", get_reranker)
+    monkeypatch.setattr(embeddings, "rerank_pairs", must_not_score)
+    monkeypatch.setattr(bounded_rerank, "_failure", None)
+    monkeypatch.setattr(bounded_rerank, "_loader", None)
+    try:
+        deferred = _projected_needles(
+            tmp_path, runtime, limit=4, budget=request_budget.RequestBudget(seconds=3600.0)
+        )
+        assert started.wait(10)
+    finally:
+        release.set()
+        _join(bounded_rerank.LOAD_THREAD)
+
+    assert loads == [bounded_rerank.LOAD_THREAD]
+    assert _paths(deferred) == fused
+    assert "rerank" in deferred.warming_components
+    assert deferred.degraded_components == ()
