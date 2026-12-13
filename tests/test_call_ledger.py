@@ -314,6 +314,90 @@ def test_the_request_size_is_recorded_so_a_slow_call_is_interpretable(
     assert big > 5_000 > small
 
 
+# ------------------------------------------------------- where a slow call's CPU went
+
+
+@pytest.fixture
+def cpu_sampler(monkeypatch):
+    """The service's CPU sampler at five samples a second, with "slow" lowered from two seconds to a third of one."""
+    from evermatter import slow_call
+
+    monkeypatch.delenv("EVERMATTER_DISABLE_CPU_SAMPLER", raising=False)
+    monkeypatch.setattr(slow_call, "SLOW_CALL_MS", 300.0)
+    assert slow_call.start(interval=0.2)
+    try:
+        deadline = time.monotonic() + 10
+        while len(slow_call._sampler.samples) < 3:
+            assert time.monotonic() < deadline, "the sampler took no samples"
+            time.sleep(0.05)
+        yield slow_call
+    finally:
+        slow_call.stop()
+
+
+def _slow_call_row(ledger_dir: Path, work) -> dict:
+    async def call_next(_context):
+        work()
+        return {"ok": True}
+
+    _drive("remember", {"title": "x"}, call_next)
+    return _rows(ledger_dir)[-1]
+
+
+def test_a_slow_call_names_the_thread_that_used_the_cpu_and_the_collector_pause(
+    ledger_dir: Path, cpu_sampler
+) -> None:
+    """A call that was slow because another thread held the CPU, or the collector stopped the process, says so."""
+    import gc
+    import threading
+
+    stop = threading.Event()
+
+    def spin() -> None:
+        while not stop.is_set():
+            pass
+
+    spinner = threading.Thread(target=spin, name="cpu-spinner")
+    spinner.start()
+
+    def work() -> None:
+        time.sleep(0.6)
+        gc.collect()
+        time.sleep(0.3)  # a sample after the collection, which stops the sampler while it runs
+
+    try:
+        row = _slow_call_row(ledger_dir, work)
+    finally:
+        stop.set()
+        spinner.join(10)
+
+    slow = row["slow_call"]
+    assert slow["cpu_by_thread"] is not None, json.dumps(slow)
+    assert [thread["name"] for thread in slow["cpu_by_thread"][:1]] == ["cpu-spinner"]
+    assert slow["cpu_by_thread"][0]["cpu_ms"] > 0 and slow["cpu_window_ms"] >= 300
+    assert slow["gc_pause_ms"] > 0 and slow["gc_collections"][2] >= 1
+    assert "unavailable" not in slow
+
+
+def test_a_fast_call_has_no_slow_call_block(ledger_dir: Path, cpu_sampler) -> None:
+    assert "slow_call" not in _slow_call_row(ledger_dir, lambda: None)
+
+
+def test_a_slow_call_says_when_the_sampler_was_not_running(ledger_dir: Path, monkeypatch) -> None:
+    """No sampler is an unknown reading: the thread list and the pause are null with the reason, never zero."""
+    from evermatter import slow_call
+
+    monkeypatch.setattr(slow_call, "SLOW_CALL_MS", 300.0)
+    slow_call.stop()
+
+    slow = _slow_call_row(ledger_dir, lambda: time.sleep(0.4))["slow_call"]
+
+    assert slow == {
+        "gc_pause_ms": None, "gc_collections": None, "cpu_by_thread": None, "cpu_window_ms": None,
+        "unavailable": "sampler_not_running",
+    }
+
+
 # ------------------------------------------------------------- who is calling
 
 

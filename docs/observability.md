@@ -327,6 +327,21 @@ it with `evermatter logs verify`.
   when the refusal looked. The field holds no stack frame, path, page title or
   argument text. An agent sees the same facts only in a busy reply's `diagnostics`.
   Rows that no busy refusal turned away have no such field.
+- **`slow_call`** is on a call whose `total_ms` is 2,000 or more, and absent on
+  every faster call. It says where the process's CPU went besides the call's
+  own work: `gc_pause_ms` and `gc_collections` (the counts of generation 0, 1
+  and 2) are the garbage collector's pauses across the whole process during the
+  call, and `cpu_by_thread` is the three threads that used the most CPU in
+  `cpu_window_ms`, each as its Python thread name and `cpu_ms`. A sampler thread
+  reads every thread's CPU ticks from `/proc/self/task` once a second and keeps
+  the last three minutes; a slow call's end diffs the two samples nearest its
+  start and end, so the window is up to a second wider or narrower than the
+  call. A null value is a reading that could not be taken, never zero, and
+  `unavailable` names why: `sampler_not_running`, `sampler_started_during_call`,
+  `no_per_thread_cpu` (a platform without `/proc`), `no_samples` or
+  `samples_do_not_cover_the_call`. An empty `cpu_by_thread` is a sampled window
+  in which no thread used a measurable tick. `EVERMATTER_DISABLE_CPU_SAMPLER=1`
+  turns the sampler off.
 
 ### Where a write's time went (`spans`)
 

@@ -1369,6 +1369,9 @@ def _disable_embeddings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     # Don't spawn the mode-config watch daemon from build_server in the suite; mode-watch
     # tests drive it directly.
     monkeypatch.setenv("EVERMATTER_DISABLE_MODE_WATCH", "1")
+    # The CPU sampler is a daemon thread that outlives the server that started it, which the
+    # thread census counts as a leak; the slow-call tests start it themselves and stop it.
+    monkeypatch.setenv("EVERMATTER_DISABLE_CPU_SAMPLER", "1")
     # The corpus-context cache invalidates on filesystem changes, which is
     # complete for production inputs — but tests also monkeypatch
     # corpus-affecting internals (access tiers, registries, walks), which no

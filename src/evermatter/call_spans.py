@@ -477,11 +477,12 @@ def measure_ms(key: str):
         measure(key, (time.perf_counter() - started) * 1000.0)
 
 
-#: Process-wide garbage-collection pauses since the first `gc_window`:
-#: `[collections, pause seconds]`. A collection stops every thread, so a call
-#: is delayed by any pause inside its own wall interval, whichever thread's
-#: allocation triggered it; one global total read at both ends says that.
-_GC_TOTALS = [0, 0.0]
+#: Process-wide garbage-collection totals while a `gc_window` is open or `track_gc` ran:
+#: `(collections, pause seconds, generation 0, 1 and 2 collections)`. A collection stops every
+#: thread, so a call is delayed by any pause inside its own wall interval, whichever thread's
+#: allocation triggered it; one global total read at both ends says that. One immutable tuple,
+#: rebound by the callback, so a reader takes a mark without allocating and without a lock.
+_GC_STATE: tuple[int, float, int, int, int] = (0, 0.0, 0, 0, 0)
 #: When the running collection started. Collections never overlap: one runs
 #: at a time, holding the interpreter.
 _GC_STARTED: list[float | None] = [None]
@@ -489,19 +490,24 @@ _GC_STARTED: list[float | None] = [None]
 #: none open it returns at once: no clock read and no work in a collection
 #: that nothing measures.
 _GC_WINDOWS = [0]
+#: Whether `track_gc` keeps the accounting on for the rest of the process.
+_GC_TRACKED = [False]
 _GC_INSTALL_LOCK = threading.Lock()
 _GC_INSTALLED = False
 
 
-def _on_gc(phase: str, _info: Mapping[str, Any]) -> None:
+def _on_gc(phase: str, info: Mapping[str, Any]) -> None:
+    global _GC_STATE
+
     # Runs inside every collection, so it only stamps and adds.
     if phase == "start":
-        _GC_STARTED[0] = time.perf_counter() if _GC_WINDOWS[0] else None
+        _GC_STARTED[0] = time.perf_counter() if _GC_WINDOWS[0] or _GC_TRACKED[0] else None
         return
     started = _GC_STARTED[0]
     if started is not None:
-        _GC_TOTALS[1] += time.perf_counter() - started
-        _GC_TOTALS[0] += 1
+        collections, paused, *generations = _GC_STATE
+        generations[min(max(int(info.get("generation", 2)), 0), 2)] += 1
+        _GC_STATE = (collections + 1, paused + time.perf_counter() - started, *generations)
         _GC_STARTED[0] = None
 
 
@@ -518,6 +524,17 @@ def _install_gc_callback() -> None:
             _GC_INSTALLED = True
 
 
+def track_gc() -> None:
+    """Keep the collector's pauses accounted for the rest of the process, for `gc_state` readers."""
+    _install_gc_callback()
+    _GC_TRACKED[0] = True
+
+
+def gc_state() -> tuple[int, float, int, int, int]:
+    """The process's collector totals now: `(collections, pause seconds, collections of generation 0, 1, 2)`."""
+    return _GC_STATE
+
+
 @contextmanager
 def gc_window():
     """Record the collector's pauses inside the block as `runtime.gc`.
@@ -529,17 +546,17 @@ def gc_window():
     _install_gc_callback()
     with _GC_INSTALL_LOCK:
         _GC_WINDOWS[0] += 1
-    collections, paused = _GC_TOTALS[0], _GC_TOTALS[1]
+    collections, paused = _GC_STATE[:2]
     try:
         yield
     finally:
         with _GC_INSTALL_LOCK:
             _GC_WINDOWS[0] -= 1
-        ran = _GC_TOTALS[0] - collections
+        ran = _GC_STATE[0] - collections
         if ran > 0:
             record_span(
                 "runtime.gc",
-                (_GC_TOTALS[1] - paused) * 1000.0,
+                (_GC_STATE[1] - paused) * 1000.0,
                 {"collections": ran},
             )
 
