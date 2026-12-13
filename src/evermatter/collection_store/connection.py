@@ -1097,10 +1097,11 @@ def reader_snapshot(path: Path, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS):
         conn.close()
 
 
-# What every schema version keeps unchanged: the store's metadata and the columns of its commit chain.
+# What every schema version keeps unchanged: the store's metadata and the columns of its commit chain,
+# with its key, so a pending create's commit sequence reads by its transaction id.
 _HEAD_COLUMNS = {
     "store_meta": frozenset({"key", "value"}),
-    "txns": frozenset({"commit_seq", "event_hash", "store_head_hash"}),  # nosemgrep: ep-word-set -- chain columns
+    "txns": frozenset({"txn_id", "commit_seq", "event_hash", "store_head_hash"}),  # nosemgrep: ep-word-set -- chain columns
 }
 _HEAD_ACTIONS = frozenset({sqlite3.SQLITE_SELECT, sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_FUNCTION})
 

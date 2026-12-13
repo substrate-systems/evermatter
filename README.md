@@ -607,8 +607,9 @@ The server reads environment variables or a `.env` file. The main ones are:
 | `EVERMATTER_DEVICE` / `EVERMATTER_TORCH_DEVICE` | Force all torch models to `cuda`, `mps`, or `cpu`. Normally leave unset and use `evermatter mode`. |
 | `EVERMATTER_MPS_FP16` | On Apple Silicon, run bge/CLIP in fp16 on the Metal GPU — ~half the memory, faster encodes (default on; set `0` to keep fp32). |
 | `EVERMATTER_VIDEO_SCENE_FRAMES` | Set to enable video scene detection + persisted, OCR'd scene-frame JPEGs (default off). |
-| `EVERMATTER_VIDEO_SCENE_THRESHOLD` | Scene-boundary hash threshold in bits of 64 (default 10). |
-| `EVERMATTER_VIDEO_SCENE_MIN_SECS` | Minimum scene duration in seconds; closer boundaries merge (default 4). |
+| `EVERMATTER_VIDEO_SCENE_THRESHOLD` | Scene-boundary hash threshold in bits, 1 to 64 (default 10). Config file key: `video_scene_threshold`. |
+| `EVERMATTER_VIDEO_SCENE_HIST_THRESHOLD` | Scene-boundary brightness-histogram threshold, 0 to 2 (default 0.35). Config file key: `video_scene_hist_threshold`. |
+| `EVERMATTER_VIDEO_SCENE_MIN_SECS` | Minimum scene duration in seconds; closer boundaries merge (default 4). Config file key: `video_scene_min_secs`. |
 | `EVERMATTER_SEMANTIC_SEGMENTS` | Set to enable timed transcripts + semantic segment retrieval for audio/video (default off). |
 | `EVERMATTER_WHISPER_MODEL` | faster-whisper model size for ASR, such as `base` or `small`. |
 | `EVERMATTER_ASR_BACKEND` | ASR engine: `mlx` (Apple Silicon Metal GPU, needs the `media-mlx` extra) or `faster-whisper` (CUDA/CPU). Default auto-selects MLX on Apple Silicon, else faster-whisper. |

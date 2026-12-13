@@ -6609,8 +6609,11 @@ def _annotate_page(
             physical_relative = reserved_paths.resolve_physical_relative(
                 vault_root, rel_path
             )
+            # A rewrite that replaces the name mid-read is read again, as the floors read; a page whose
+            # bytes then differ from `raw` is still withheld by the comparison below.
             current = reserved_paths.read_generic_bytes(
-                vault_root, physical_relative, physical=True
+                vault_root, physical_relative, physical=True,
+                retries=reserved_paths.FLOOR_READ_RETRIES,
             )
             if current.data != raw:
                 _record_blocked_outcome(who.audience_id)

@@ -45,6 +45,8 @@ class PublicationResult:
     commit_seq: int | None = None
     head_hash: str | None = None
     reason: str | None = None
+    #: A ``retry_pending`` attempt that stopped at its time limit or was cancelled, which a later copy can finish.
+    stopped: bool = False
 
 
 #: Each publication's private workspace beside the replica is this prefix and its intent token.
@@ -87,6 +89,19 @@ def installed_digests(predecessor, pending):
 
 class _Retry(Exception):
     pass
+
+
+class _Stopped(_Retry):
+    """The attempt reached its deadline or its cancellation check before it finished."""
+
+
+def _stopped(error):
+    """Whether ``error`` ended an attempt at its time limit or by cancellation, never judged by its text."""
+    if isinstance(error, held_fs.HeldFsError):
+        return error.code == held_fs.COPY_STOPPED
+    if isinstance(error, connection.CollectionStoreError):
+        return error.code == "COLLECTION_SNAPSHOT_CANCELLED"
+    return isinstance(error, (_Stopped, snapshot.DeadlineElapsed))
 
 
 class _Diverged(Exception):
@@ -236,12 +251,38 @@ def _published_metadata_current(metadata, *, copied_raw=None, raw_marker=None):
             or raw_marker is None or json.loads(metadata[_PUBLISHED]) != _head(metadata)
             or _intent_digest({authority.PENDING_CREATE: copied_raw}) != metadata.get(_INTENT)):
         return False
-    authority.parse_pending_create(copied_raw)
-    from .takeover import replica_adoptability
+    intent = authority.parse_pending_create(copied_raw)
+    # Only a cleanup after the marker named the create leaves the copy current. An adopter's wider acceptance
+    # of a routine create at its expected marker does not apply: such a cleanup abandoned the create.
+    return intent["kind"] != authority.EXPORT and intent["target_marker"].encode() == raw_marker
 
-    return replica_adoptability(
-        {authority.PENDING_CREATE: copied_raw}, raw_marker, intent_only=True,
-    ) is None
+
+def covering_head(conn, intent):
+    """The published head when the installed replica carries ``intent``'s create, else None.
+
+    It reads ``store_meta`` and the create's ``txns`` row only, so the head reader serves it outside the
+    vault boundary, and the cutover rechecks it under the boundary. The replica covers the create when
+    its published head is at or past the create's commit, at the live lease epoch, with the live intent,
+    and no publication has reached its ready phase, which renames the installed replica aside.
+    Malformed bookkeeping is the publisher's to settle, so it covers nothing.
+    """
+    keys = (_PUBLISHED, _EPOCH, _INTENT, _PENDING, _DIGEST, schema.META_LEASE_EPOCH, authority.PENDING_CREATE)
+    metadata = dict(conn.execute(
+        f"SELECT key,value FROM store_meta WHERE key IN ({','.join('?' * len(keys))})", keys))
+    row = conn.execute("SELECT commit_seq FROM txns WHERE txn_id=?", (intent["txn_id"],)).fetchone()
+    try:
+        published = json.loads(metadata[_PUBLISHED])
+        phase = None if metadata.get(_PENDING) is None else json.loads(metadata[_PENDING])["phase"]
+        covered = (row is not None and int(published["commit_seq"]) >= row[0]
+                   and metadata.get(_DIGEST) is not None
+                   and metadata.get(_EPOCH) is not None
+                   and metadata.get(_EPOCH) == metadata.get(schema.META_LEASE_EPOCH)
+                   and _intent_digest(metadata) is not None
+                   and _intent_digest(metadata) == metadata.get(_INTENT)
+                   and (phase is None or phase == "staging"))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    return {**published, "sha256": metadata[_DIGEST]} if covered else None
 
 
 def published_evidence(metadata):
@@ -263,10 +304,11 @@ def published_evidence(metadata):
     return (_json(_head(metadata)), metadata[_DIGEST], metadata.get(_EPOCH), metadata.get(_INTENT))
 
 
-def _private_copy_metadata(filesystem, file, version, *, digest=None, deadline=None, check):
+def _private_copy_metadata(filesystem, file, version, *, digest=None, deadline=None, cancelled=None, check):
     """The ``store_meta`` of a private copy of the held ``file``, which must stay at ``version``.
 
     SQLite opens only the private copy, never a vault name. With ``digest``, the copy must hash to it.
+    A copy that ``deadline`` or ``cancelled`` stops raises ``_Stopped``, so no caller reads it as unproven bytes.
     """
     check()
     with reserved_paths.private_copy_directory() as private:
@@ -274,9 +316,13 @@ def _private_copy_metadata(filesystem, file, version, *, digest=None, deadline=N
             with private_fs.parent(".").require() as parent:
                 if file.version() != version:
                     raise _Retry("held copy changed before private copy")
-                filesystem.copy(
+                copied = filesystem.copy(
                     file, parent, connection.STORE_FILENAME, max_bytes=version.size, deadline=deadline,
-                ).require()
+                    cancelled=cancelled,
+                )
+                if copied.error is not None and copied.error.code == held_fs.COPY_STOPPED:
+                    raise _Stopped("the private verification copy stopped") from copied.error
+                copied.require()
                 check()
                 if file.version() != version:
                     raise _Retry("held copy changed during private copy")
@@ -298,10 +344,10 @@ def _private_copy_metadata(filesystem, file, version, *, digest=None, deadline=N
     return metadata
 
 
-def _read_copied_intent(filesystem, witness, *, digest, head, epoch, deadline=None, progress=None):
+def _read_copied_intent(filesystem, witness, *, digest, head, epoch, deadline=None, cancelled=None, progress=None):
     """Read metadata from a private copy of the authenticated retained descriptor."""
     metadata = _private_copy_metadata(
-        filesystem, witness.file, witness.version, digest=digest, deadline=deadline,
+        filesystem, witness.file, witness.version, digest=digest, deadline=deadline, cancelled=cancelled,
         check=progress if progress is not None else lambda: None,
     )
     try:
@@ -491,9 +537,9 @@ class _Publisher:
         if self.writer.path != connection.store_path(self.root).resolve():
             raise _Retry("live store binding changed")
         if self.cancelled is not None and self.cancelled():
-            raise _Retry("publication was cancelled")
+            raise _Stopped("publication was cancelled")
         if time.monotonic() >= self.deadline:
-            raise _Retry("publication deadline elapsed")
+            raise _Stopped("publication deadline elapsed")
         current = _metadata(self.writer)
         if any(current[key] != self.identity[key] for key in ("store_id", "instance_id")):
             raise _Retry("store identity changed")
@@ -709,9 +755,9 @@ class _Publisher:
 
     def _progress(self):
         if self.cancelled is not None and self.cancelled():
-            raise _Retry("publication was cancelled")
+            raise _Stopped("publication was cancelled")
         if time.monotonic() >= self.deadline:
-            raise _Retry("publication deadline elapsed")
+            raise _Stopped("publication deadline elapsed")
 
     def leaf_relative(self, leaf, parent=None):
         return (
@@ -902,7 +948,8 @@ class _Publisher:
                 # Reading many bytes releases the writer, as hashing does.
                 try:
                     metadata = _private_copy_metadata(
-                        self.filesystem, file, version, deadline=self.deadline, check=self._progress,
+                        self.filesystem, file, version, deadline=self.deadline, cancelled=self.cancelled,
+                        check=self._progress,
                     )
                 except (sqlite3.DatabaseError, connection.CollectionStoreError, held_fs.HeldFsError, OSError):
                     pass
@@ -1125,7 +1172,7 @@ class _Publisher:
                     witness.intent_raw = _read_copied_intent(
                         self.filesystem, witness, digest=pending["sha256"],
                         head={key: pending[key] for key in self.identity}, epoch=pending["lease_epoch"],
-                        deadline=self.deadline, progress=self._progress,
+                        deadline=self.deadline, cancelled=self.cancelled, progress=self._progress,
                     )
                     witness.intent_loaded = True
             return witness.intent_raw
@@ -1680,9 +1727,9 @@ def publish_replica_concurrently(
         if error.code not in {"COLLECTION_STORE_BUSY", "COLLECTION_STORE_LEASE_REQUIRED",
                               "COLLECTION_STORE_CUSTODY_UNVERIFIED", "COLLECTION_SNAPSHOT_CANCELLED"}:
             raise
-        return PublicationResult("retry_pending", reason=error.code)
+        return PublicationResult("retry_pending", reason=error.code, stopped=_stopped(error))
     except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError) as error:
-        return PublicationResult("retry_pending", reason=str(error))
+        return PublicationResult("retry_pending", reason=str(error), stopped=_stopped(error))
     except OpError as error:
         # Either step's authority check: the lease manager fenced this token or could not
         # reach the coordinator. The copy is abandoned like a lost lease; the next window retries.
@@ -1760,8 +1807,8 @@ def _outcome(writer, attempt, *, metadata=None):
             return PublicationResult(
                 "diverged", reason=f"foreign preservation pending: {error.code}"
             )
-        return PublicationResult("retry_pending", reason=error.code)
+        return PublicationResult("retry_pending", reason=error.code, stopped=_stopped(error))
     except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError) as error:
         if schema.META_REPLICA_DIVERGENCE in (metadata() if metadata else _metadata(writer)):
             return PublicationResult("diverged", reason=f"foreign preservation pending: {error}")
-        return PublicationResult("retry_pending", reason=str(error))
+        return PublicationResult("retry_pending", reason=str(error), stopped=_stopped(error))

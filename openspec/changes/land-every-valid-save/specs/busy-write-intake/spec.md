@@ -199,7 +199,7 @@ The service SHALL persist a covered save and its resume inputs before it reports
 
 ### Requirement: Every owner reply carries a save notice
 
-An owner command's reply object from the serving process SHALL carry `save_notice` for unresolved saves, a full kept cap or unreadable counts. Closed schemas, MCP replies with a separate text projection, authorization refusals before dispatch and exact receipt replies SHALL keep their wire shape. It SHALL count its registration's saves only, unknown outcomes apart, record no delivery and name saves only as `name-every-failed-save` says. Delegated sessions, stdio, CLI and disabled Cloud get none.
+An owner command's reply object from the serving process SHALL carry `save_notice` for unresolved saves that failed within seven days (see "A failure stops being announced a week after it failed"), a full kept cap or unreadable counts. Closed schemas, MCP replies with a separate text projection, authorization refusals before dispatch and exact receipt replies SHALL keep their wire shape. It SHALL count its registration's saves only, unknown outcomes apart, record no delivery and name saves only as `name-every-failed-save` says. Delegated sessions, stdio, CLI and disabled Cloud get none.
 
 #### Scenario: A read carries the notice
 
@@ -232,8 +232,44 @@ An owner command's reply object from the serving process SHALL carry `save_notic
 
 #### Scenario: Failed rows from an earlier release count
 
-- **WHEN** a scope holds three failed rows written by an earlier release
-- **THEN** each eligible owner reply carries "3 saves failed; see review." until the owner dismisses them
+- **WHEN** a scope holds three failed rows written by an earlier release, each failed within seven days
+- **THEN** each eligible owner reply carries "3 saves failed; see review." until the owner dismisses them or they pass seven days
+
+### Requirement: A failure stops being announced a week after it failed
+
+The save notice SHALL stop counting and naming a failed or kept save seven days after it failed, and a count that leaves saves out SHALL say "in the last 7 days". Only the notice ends: the save's row, input and review entry stay, and `unsettled_writes` is unchanged. A save whose outcome is unknown SHALL stay in the notice. When the notice's bounded read does not reach every save of the registration, it SHALL retire none.
+
+#### Scenario: A failure a week old is no longer announced
+
+- **WHEN** a login's save failed eight days ago and another failed two days ago
+- **THEN** the login's next owner reply counts and names only the newer one
+
+#### Scenario: A retired failure stays in review
+
+- **WHEN** the notice has stopped announcing a failed save
+- **THEN** the save is still listed in review with its input kept
+- **AND** the owner can redeem or dismiss it
+
+#### Scenario: A failure leaves the notice without a store change
+
+- **WHEN** a failed save turns seven days old while no save is written
+- **THEN** the next owner reply no longer counts or names it
+
+#### Scenario: A count that leaves out retired saves says so
+
+- **WHEN** a login holds one failed save two days old and one eight days old
+- **THEN** the notice reads "1 save failed in the last 7 days; see review."
+
+#### Scenario: A backlog beyond the read retires nothing
+
+- **WHEN** one scope of a registration holds more failed saves than the notice's bounded read covers, all older than seven days
+- **AND** another scope of the registration holds one failed save two days old and one eight days old
+- **THEN** the notice counts every one of them and carries no "in the last 7 days"
+
+#### Scenario: An unconfirmed save is never retired
+
+- **WHEN** a save whose outcome is unknown failed thirty days ago
+- **THEN** the notice still counts it as not confirmed
 
 ### Requirement: A failed save is named on its sender's next owner reply
 

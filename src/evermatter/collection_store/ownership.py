@@ -272,11 +272,15 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
                check=None, empty_only=False):
     if check is not None:
         check()
+    intent = None
     if check is not None or empty_only:
         if conn.execute("SELECT 1 FROM store_meta WHERE key=?", (authority.PENDING_CREATE,)).fetchone():
             if empty_only:
                 return None
-            raise unavailable()
+            intent = authority.pending_create(conn)
+            if intent["kind"] != authority.CREATE:
+                # A migration or an export moves collections between authorities, which a bounded read cannot prove.
+                raise unavailable()
     if empty_only and (private or recorded):
         # A nonempty store keeps per-path admission. It needs no declaration scan for this shortcut.
         if conn.execute("SELECT 1 FROM collections LIMIT 1").fetchone():
@@ -290,7 +294,8 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
     else:
         meta = legacy_originals.metadata(conn)
     sid, instance = meta[schema.META_STORE_ID], meta[schema.META_INSTANCE_ID]
-    intent = authority.pending_create(conn) if check is None and not empty_only else None
+    if check is None and not empty_only:
+        intent = authority.pending_create(conn)
     active = False
     fence = None
     required = None
@@ -365,7 +370,8 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
     if intent is not None:
         authority.require_intent_binding(conn, intent)
         participants = authority.intent_collection_ids(intent)
-        if participants - {entry["collection_id"] for entry in entries}:
+        by_id = {entry["collection_id"]: entry for entry in entries}
+        if participants - by_id.keys():
             raise unavailable()
         if intent["kind"] == authority.EXPORT:
             # Export retires the whole store; structural evidence admits none of its rows.
@@ -375,9 +381,9 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
         if target["store_id"] != sid:
             raise unavailable()
         for entry in target["collections"]:
-            authority.require_selected(conn, target, entry, root=root)
+            authority.require_declaration(target, entry, by_id.get(entry["collection_id"]))
         for item in intent["collections"]:
-            entry = authority.selected_entry(root, marker, item["collection_id"])
+            entry = by_id.get(item["collection_id"])
             if entry is None or (entry["manifest_path"], entry["source_path"]) != (item["manifest_path"], item["source_path"]):
                 raise unavailable()
         status = authority.intent_status(root, conn, intent)

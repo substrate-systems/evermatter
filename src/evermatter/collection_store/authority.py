@@ -358,13 +358,20 @@ def require_selected(conn, marker, entry, *, root):
     if sid is None or sid[0] != marker["store_id"] or row is None or row[0] != entry["manifest_path"]:
         raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "store differs from authority marker")
     manifest = collections.parse_manifest_bytes(root, row[0], row[1].encode())
-    if (row[2:] != (manifest.storage.source, store_layout(manifest.storage.strategy)) or
-            marker["version"] == 2 and row[2:] != (entry["source_path"], entry["layout"])):
+    if row[2:] != (manifest.storage.source, store_layout(manifest.storage.strategy)):
         raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "marker ownership differs from canonical storage")
-    if entry.get("semantic_profile") is not None:
-        if manifest.semantic_profile != entry["semantic_profile"]:
-            # A false refusal costs a marker repair; accepting hides rows from profile sweeps.
-            raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "marker profile differs from canonical manifest")
+    require_declaration(marker, entry, marker_entry(
+        manifest.collection_id, row[0], sid[0], manifest.semantic_profile, *row[2:]))
+
+
+def require_declaration(marker, entry, actual):
+    """Match one route to a verified declaration from this snapshot, including legacy markers."""
+    if actual is None or not routes(entry, actual["collection_id"], actual["manifest_path"], actual["store_id"]):
+        raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "store differs from authority marker")
+    if marker["version"] == 2 and (entry["source_path"], entry["layout"]) != (actual["source_path"], actual["layout"]):
+        raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "marker ownership differs from canonical storage")
+    if entry.get("semantic_profile") is not None and actual["semantic_profile"] != entry["semantic_profile"]:
+        raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "marker profile differs from canonical manifest")
 
 
 def require_marker(conn, marker, *, root):
@@ -607,6 +614,17 @@ def first_import_fence_matches(intent, target, fence):
             fence.enrolled and fence.store_id == predecessor["store_id"]
             and fence.generation == predecessor["generation"]))
     return matching and (not fence.enrolled or fence.capability == target["collection_store_fence"]["capability"])
+
+
+def routine_create(intent):
+    """Whether ``intent`` is a create that adds one collection to a store that a marker already names.
+
+    Such a create neither starts a store instance or lineage nor supersedes one, so a tenure that
+    admitted its store under an enrolled fence keeps that admission while it publishes; the caller
+    checks the tenure and the fence. The intent names no instance, so an adopting tenure inherits it.
+    """
+    return (intent is not None and intent["kind"] == CREATE and intent["expected_marker"] is not None
+            and intent.get("supersedes") is None)
 
 
 def marker_status(writer, intent):

@@ -19,11 +19,14 @@
 
 ## 3. Thresholds as configuration (ships first)
 
-- [ ] 3.1 Test the three threshold settings: environment over file over default, and a bad or out-of-range value
-- [ ] 3.2 Add the float setting reader and read the three threshold settings through it
+- [x] 3.1 Test the three threshold settings: environment over file over default, and a bad or out-of-range value
+- [x] 3.2 Add the float setting reader and read the three threshold settings through it
+- [x] 3.3 Test that a frame shows the time it names, by exact and by whole-millisecond time, in an indexed file at 29.97 frames per second and in a transport stream that starts late; that pictures keep the sound's clock when sound starts first; that a trimmed clip with reordered frames keeps its first shown frame and reads each later keyframe; and that samples on one keyframe yield one frame
+- [x] 3.4 Read every sampled keyframe through one helper on the file's clock, and name each uniform sample by its decoded time (D8)
 
 ## 4. Budget, batches and re-detection (ships when the gate passes)
 
+- [ ] 4.1a Settle how re-detection finds and replaces a frame stored before D8 with a wrong picture or a raw container time, its OCR text and its vector; amend D5, D6 and the `unchanged` scenario before task 4.3
 - [ ] 4.1 Test the budget: the formula, the long presentation, the short video, the default ceiling, the limit and the exact-v4 capacity
 - [ ] 4.2 Add the budget, the frames-per-minute and ceiling settings, and the exact-v4 capacity
 - [ ] 4.3 Test the batches on a real media worker: 120 scenes hold at most one decode batch, commit in 3 holds, and admit a foreground save between holds; a failed later batch keeps the earlier frames; a changed video with 120 stored frames clears in 3 holds; a video with frames and no picture vectors gets vectors at its stored frame times, with no detection and no frame write; after a settings change, `backfill-media` adds frames at the stored vector times, keeps the vectors and removes none; a frame that `drop_reserved` skips causes no removal; exact-v4 commits one batch

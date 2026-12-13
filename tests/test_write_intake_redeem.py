@@ -1202,9 +1202,9 @@ def test_the_sweep_returns_an_unknown_redeem_that_wrote_nothing_and_stops_readin
     reads = []
     read_claim = writer_lease.IdempotencyStore.dead_redeem_claim
 
-    def counted(store, key, evidence):  # noqa: ANN001, ANN202
+    def counted(store, key, evidence, **options):  # noqa: ANN001, ANN003, ANN202
         reads.append(key)
-        return read_claim(store, key, evidence)
+        return read_claim(store, key, evidence, **options)
 
     monkeypatch.setattr(writer_lease.IdempotencyStore, "dead_redeem_claim", counted)
 

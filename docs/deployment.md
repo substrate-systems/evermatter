@@ -1984,8 +1984,12 @@ I-frame-only metrics pass (PyAV `skip_frame NONKEY`, 64×64 grayscale hash +
 histogram) — no new dependency, and it soft-fails back to the uniform sampler.
 The worker budget stays modest: decoding I-frames of an hour-long 1080p video
 takes seconds, plus at most `EVERMATTER_MAX_VIDEO_KEYFRAMES` (40) full-res seeks.
-Tune boundaries with `EVERMATTER_VIDEO_SCENE_THRESHOLD` (hash bits of 64, default 10)
-and `EVERMATTER_VIDEO_SCENE_MIN_SECS` (default 4). To upgrade already-indexed videos,
+Tune boundaries with `EVERMATTER_VIDEO_SCENE_THRESHOLD` (hash bits, 1 to 64, default 10),
+`EVERMATTER_VIDEO_SCENE_HIST_THRESHOLD` (0 to 2, default 0.35) and
+`EVERMATTER_VIDEO_SCENE_MIN_SECS` (default 4). Each can instead be a key in the mode
+config file: `video_scene_threshold`, `video_scene_hist_threshold` and
+`video_scene_min_secs`. The environment wins, and a change applies to videos processed
+after it. To upgrade already-indexed videos,
 run `evermatter backfill-media` with the flag set — idempotent, and it replaces the
 old uniform CLIP rows with scene-aware ones.
 

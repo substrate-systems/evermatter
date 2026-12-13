@@ -84,6 +84,8 @@ class ReaderGate:
     def __init__(self, slots: int, reserve: int) -> None:
         self.slots, self.reserve = max(1, slots), max(0, reserve)
         self._condition = threading.Condition()
+        self._copies = 0
+        self._truncating = False
         self._held: list[ReadSlot] = []
         self._waiting: deque[_Waiter] = deque()
         # The closures in force, oldest first: each one's refusal, what a store read raises when its wait ends at
@@ -169,6 +171,40 @@ class ReaderGate:
             slot.released = True
             self._held.remove(slot)
             self._condition.notify_all()
+
+    @contextmanager
+    def collection_copy(self, check) -> Iterator[None]:
+        """Register before pinning the WAL. Only a truncation that already won the turn can delay a copy."""
+        while True:
+            with self._condition:
+                if not self._truncating:
+                    self._copies += 1
+                    break
+                self._condition.wait(COPY_WAIT_SECONDS)
+            check()
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._copies -= 1
+
+    @contextmanager
+    def checkpoint(self, *, due: bool, refusal) -> Iterator[bool]:
+        """Decide whether to truncate atomically with copy entry. A passive checkpoint leaves the gate open."""
+        with self._condition:
+            truncate = due and not self._copies and not self._truncating
+            if truncate:
+                self._truncating = True
+        if not truncate:
+            yield False
+            return
+        try:
+            with self.closed_for_copy(default_lifetime(), refusal=refusal):
+                yield True
+        finally:
+            with self._condition:
+                self._truncating = False
+                self._condition.notify_all()
 
     @contextmanager
     def closed_for_copy(self, max_wait: float, *, refusal=None) -> Iterator[bool]:

@@ -13,6 +13,7 @@ import re
 import secrets
 import sys
 import threading
+import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Set
 from dataclasses import dataclass, field
@@ -49,6 +50,27 @@ class HeldFsError(Exception):
 
     def __str__(self) -> str:
         return f"{self.code}: {self.detail}"
+
+
+#: The code of a held copy that stopped between chunks at its ``deadline`` or its ``cancelled`` check.
+COPY_STOPPED = "COPY_STOPPED"
+
+
+class CopyStopped(OSError):
+    """A held copy reached its deadline (``errno.ETIMEDOUT``) or its cancellation (``errno.ECANCELED``)."""
+
+
+def require_copy_time(deadline: float | None, cancelled: Callable[[], bool] | None) -> None:
+    """Raise ``CopyStopped`` once a held copy's deadline has passed or its ``cancelled`` check is true."""
+    if deadline is not None and time.monotonic() >= deadline:
+        raise CopyStopped(errno.ETIMEDOUT, "copy deadline expired")
+    if cancelled is not None and cancelled():
+        raise CopyStopped(errno.ECANCELED, "copy was cancelled")
+
+
+def copy_stopped_error(error: CopyStopped) -> HeldFsError:
+    """The refusal of a copy that stopped at its bound, apart from a disk's own ``IO_REFUSED``."""
+    return HeldFsError(COPY_STOPPED, "the copy stopped at its deadline or cancellation", error)
 
 
 class CustodyAcknowledgementPending(RuntimeError):
@@ -417,7 +439,9 @@ class HeldFilesystem:
         destination_parent: HeldDirectory,
         destination_leaf: str,
         *, max_bytes: int | None = None, deadline: float | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> HeldResult[None]:
+        """Copy ``source`` to a new name; between chunks, a passed ``deadline`` or a true ``cancelled`` stops it as ``COPY_STOPPED``."""
         raise NotImplementedError
 
     def children(

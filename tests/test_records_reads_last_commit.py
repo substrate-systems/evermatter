@@ -22,7 +22,16 @@ import pytest
 from test_collection_store_importer import ndjson, write_source
 from test_collection_store_migration import env as env  # noqa: F401  (the pytest fixture)
 from test_collection_store_s1_gate import _until
-from test_collection_store_service import CID, MAPPING, OWNER, SOURCE, call, imported, runtime
+from test_collection_store_service import (
+    CID,
+    MAPPING,
+    OWNER,
+    SOURCE,
+    append_once_served,
+    call,
+    imported,
+    runtime,
+)
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 
 from evermatter import call_spans, commands, writer_lease
@@ -3293,7 +3302,7 @@ def a_collection_with_title_lookup(root):
         "  details: [count]\nitem_schema:")
     call(root, "record_memory", action="create", manifest_path=manifest_path().replace("Work", "Titled"),
          manifest_text=text, why="a collection with title lookup")
-    call(root, "record_memory", action="append", collection=TITLED, item={"title": "Lead"}, why="a first row")
+    append_once_served(root, TITLED, item={"title": "Lead"}, why="a first row")
 
 
 def test_a_title_lookup_reads_again_when_a_commit_lands_before_its_session(service, monkeypatch):

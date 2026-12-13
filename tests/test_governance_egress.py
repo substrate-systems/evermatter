@@ -13,6 +13,7 @@ path.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import sqlite3
@@ -1779,6 +1780,49 @@ def test_direct_read_receipt_is_bound_to_returned_snapshot(vault: Path) -> None:
     assert outcome["content_hash"] == page["content_hash"]
     assert outcome["size"] == len(target.read_bytes())
     assert outcome.get("ref") == page.get("ref")
+
+
+def test_a_page_replaced_by_an_identical_rewrite_while_the_swap_check_reads_it_is_still_released(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a page saved a moment ago and rewritten with the same bytes by a background step lost its reply row,
+    because the swap check read it once and a replaced name failed that read."""
+    from evermatter import reserved_paths
+
+    rel = "Knowledge Base/Notes/Insights/rewritten-while-read.md"
+    target = vault / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "---\ntype: insight\nexomem_id: 00000000-0000-4000-8000-000000000104\n---\n\nrewritten body\n",
+        encoding="utf-8",
+    )
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_FULL)
+    _reset_caches()
+    real = reserved_paths._require_current_generic_directory  # noqa: SLF001 - the one seam between open and read
+    real_read = reserved_paths.read_generic_bytes
+    swaps, armed = [1], []
+
+    def arm_for_the_swap_check(vault_root, value, **kwargs):
+        # Only the swap check inside the release annotation is under test; the page's first read must not use the swap up.
+        armed[:] = [any(frame.function == "_annotate_page" for frame in inspect.stack())]
+        return real_read(vault_root, value, **kwargs)
+
+    def replace_once_then_check(filesystem, parent):
+        if swaps[0] and armed and armed[0]:
+            swaps[0] -= 1
+            staged = target.with_name("rewritten-while-read.next")
+            staged.write_bytes(target.read_bytes())
+            os.replace(staged, target)
+        return real(filesystem, parent)
+
+    monkeypatch.setattr(reserved_paths, "read_generic_bytes", arm_for_the_swap_check)
+    monkeypatch.setattr(reserved_paths, "_require_current_generic_directory", replace_once_then_check)
+    with request_scope(_external()):
+        page = commands.op_get(vault, path=rel)
+
+    assert swaps == [0]
+    assert page["content_hash"] == hashlib.sha256(target.read_bytes()).hexdigest()
 
 
 def test_direct_read_never_attaches_a_replacement_page_ref(

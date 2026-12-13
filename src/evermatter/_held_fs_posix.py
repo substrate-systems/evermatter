@@ -9,7 +9,6 @@ import posix as _native
 import secrets
 import stat
 import sys
-import time
 from collections.abc import Callable, Iterable, Iterator
 from ctypes import Structure, byref, c_char_p, c_int, c_long, c_size_t, c_uint, c_uint64
 from pathlib import Path
@@ -20,6 +19,7 @@ from .held_fs import (
     PROBE_ENTRY_PREFIX,
     Capabilities,
     Chunks,
+    CopyStopped,
     FileRetirementState,
     FileVersion,
     HeldDirectory,
@@ -33,7 +33,9 @@ from .held_fs import (
     StableIdentity,
     _name_retirement_receipt,
     _retirement_before,
+    copy_stopped_error,
     name_variants,
+    require_copy_time,
     write_parts,
 )
 
@@ -175,6 +177,8 @@ def _same_object(left: StableIdentity, right: StableIdentity) -> bool:
 
 
 def _error(error: OSError) -> HeldFsError:
+    if isinstance(error, CopyStopped):
+        return copy_stopped_error(error)
     if isinstance(error, _NoReplaceUnavailable):
         return _no_replace_refusal(error)
     if isinstance(error, _NameVariantError):
@@ -766,6 +770,7 @@ class PosixHeldFilesystem(HeldFilesystem):
     def copy(
         self, source: HeldFile, destination_parent: HeldDirectory, destination_leaf: str,
         *, max_bytes: int | None = None, deadline: float | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> HeldResult[None]:
         temporary = f".exomem-held-{secrets.token_hex(16)}"
         temporary_descriptor: int | None = None
@@ -804,8 +809,7 @@ class PosixHeldFilesystem(HeldFilesystem):
             copied_size = 0
             while True:
                 # Bounds apply between syscalls; an in-progress filesystem syscall cannot be interrupted here.
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise OSError(errno.ETIMEDOUT, "copy deadline expired")
+                require_copy_time(deadline, cancelled)
                 chunk = _read(checked.descriptor, 65536)
                 if not chunk:
                     break

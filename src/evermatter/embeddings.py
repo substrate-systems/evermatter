@@ -41,6 +41,7 @@ from . import (
     call_spans,
     embedding_backend,
     index_paths,
+    mode,
     model_cache,
     recall_policy,
     recall_space,
@@ -630,6 +631,81 @@ def _retain_video_candidate(image, max_edge: int | None, hashes: list[int | None
     return image
 
 
+#: A stored frame names its time in whole milliseconds, so a read by that time can ask up to half a
+#: millisecond before the frame itself.
+_KEYFRAME_TIME_SLACK_SECS = 0.001
+
+
+def _file_start(stream) -> float:
+    """Where the file's own timestamps start, in seconds."""
+    return (stream.container.start_time or 0) / 1_000_000  # libav counts a container in microseconds
+
+
+def _seconds(stream, pts: int | None) -> float | None:
+    """A timestamp from the start of the file, as a player counts.
+
+    Not from the start of the video stream: a clip cut without re-encoding can carry sound for
+    seconds before its first picture.
+    """
+    if pts is None:
+        return None
+    # libav rounds the file's start to a microsecond, so the first frame can come out just below
+    # zero, and a stored frame refuses a negative time.
+    return round(float(pts * stream.time_base) - _file_start(stream), 5)
+
+
+def _keyframe_at(container, stream, seconds: float, *, exact: bool):
+    """The last keyframe at or before `seconds`, or a trimmed clip's first shown frame.
+
+    A seek can land on a neighbour of that keyframe: after it in a transport stream, which has no
+    index, and before it in a trimmed clip with reordered frames. `exact` is for a keyframe's own
+    time: a read that misses it then finds it among the packets. A time between keyframes always
+    misses, and the walk would read the rest of a keyframe interval, so such a caller turns it off
+    and takes an early landing.
+    """
+    limit = seconds + _KEYFRAME_TIME_SLACK_SECS
+
+    def seek(back: float) -> None:
+        # round, not int: a keyframe's own time divided by the time base can fall just under its
+        # whole timestamp, and truncating it seeks to the keyframe before.
+        # AVI refuses a seek to a time below zero, unless the file itself starts there.
+        start = _file_start(stream)
+        target = max(start + limit - back, min(start, 0.0))
+        container.seek(round(target / float(stream.time_base)), stream=stream, backward=True)
+
+    for back in (0.0, 1.0, 10.0):
+        seek(back)
+        shown = next(container.decode(stream), None)
+        at = None if shown is None else _seconds(stream, shown.pts)
+        if shown is None or (at is not None and at > limit):
+            continue
+        if at is None or at >= seconds - _KEYFRAME_TIME_SLACK_SECS or not (exact or back):
+            return shown
+        # Packets, not frames: a decoder can return keyframes out of order when it skips the rest.
+        seek(back)
+        wanted = None
+        for packet in container.demux(stream):
+            decoded_at = _seconds(stream, packet.dts)
+            if decoded_at is not None and decoded_at > limit:
+                break  # a frame never shows before it decodes
+            at = _seconds(stream, packet.pts)
+            if packet.is_keyframe and at is not None and at <= limit:
+                wanted = packet
+        # A trimmed clip's first keyframe lies before the cut and never shows.
+        if wanted is None or _seconds(stream, wanted.pts) < 0:
+            return shown
+        # Decode onward from it, not it alone: an interlaced frame can span two packets.
+        seek(back)
+        started = False
+        for packet in container.demux(stream):
+            started = started or packet.pts == wanted.pts
+            for frame in packet.decode() if started else ():
+                if frame.pts == wanted.pts:
+                    return frame
+        return shown
+    raise ValueError(f"no frame at or before {seconds:g} s")
+
+
 def _sample_video_keyframes(
     path: Path | BinaryIO, *, max_edge: int | None = None,
     hashes: list[int | None] | None = None,
@@ -640,6 +716,8 @@ def _sample_video_keyframes(
     clamped to `[MIN_VIDEO_KEYFRAMES, 2×cap]` so a fast-cut video has headroom for the
     pHash dedup to keep distinct scenes. Seeks to each timestamp (O(1) in length);
     falls back to first-N sequential decode when the duration is unknown.
+    A seek lands on the keyframe at or before the sample time, so each frame reports its
+    own time, and samples that share a keyframe yield one frame.
     When requested, keep original hashes beside resized images.
     """
     try:
@@ -665,16 +743,20 @@ def _sample_video_keyframes(
             for k in range(n):
                 t = total_secs * (k + 0.5) / n  # evenly-spaced midpoints
                 try:
-                    container.seek(int(t / float(stream.time_base)), stream=stream, backward=True)
-                    image = next(container.decode(stream)).to_image()
-                    frames.append((t, _retain_video_candidate(image, max_edge, hashes)))
+                    frame = _keyframe_at(container, stream, t, exact=False)
+                    at = _seconds(stream, frame.pts)
+                    ts = t if at is None else at
+                    if frames and ts <= frames[-1][0]:
+                        continue  # the same keyframe as the sample before
+                    frames.append((ts, _retain_video_candidate(frame.to_image(), max_edge, hashes)))
                 except Exception:  # noqa: BLE001 — best-effort sample; skip a bad seek
                     continue
         if not frames:  # unknown duration or all seeks failed → first-N sequential
             container.seek(0)
             fallback = max(MIN_VIDEO_KEYFRAMES, min(CLIP_VIDEO_FRAMES, cap))
             for i, frame in enumerate(container.decode(stream)):
-                ts = float(frame.time) if frame.time is not None else float(i)
+                at = _seconds(stream, frame.pts)
+                ts = float(i) if at is None else at
                 image = frame.to_image()
                 frames.append((ts, _retain_video_candidate(image, max_edge, hashes)))
                 if len(frames) >= fallback:
@@ -712,9 +794,10 @@ def _dedup_keyframes(
 # Boundary thresholds sit deliberately ABOVE the near-dup band: dedup collapses
 # frames within PHASH_DEDUP_DISTANCE (5), a scene boundary needs a hash change
 # > SCENE_HASH_THRESHOLD (10) — a hysteresis gap so jitter never becomes a scene.
-SCENE_HASH_THRESHOLD = 10  # hamming bits (of 64); EVERMATTER_VIDEO_SCENE_THRESHOLD overrides
-SCENE_HIST_THRESHOLD = 0.35  # L1 distance between normalized 32-bin histograms (max 2.0)
-SCENE_MIN_SECS = 4.0  # boundaries closer than this merge; EVERMATTER_VIDEO_SCENE_MIN_SECS overrides
+# Each is a default: the environment, then the config file, override it (`mode.float_setting`).
+SCENE_HASH_THRESHOLD = 10  # `video_scene_threshold`: hamming bits, 1 to 64
+SCENE_HIST_THRESHOLD = 0.35  # `video_scene_hist_threshold`: L1 distance between normalized histograms, 0 to 2
+SCENE_MIN_SECS = 4.0  # `video_scene_min_secs`: boundaries closer than this merge
 
 
 _FALSY_ENV = {"", "0", "false", "no", "off"}
@@ -724,33 +807,22 @@ def scene_frames_enabled() -> bool:
     """EVERMATTER_VIDEO_SCENE_FRAMES gates scene detection + persisted scene frames.
 
     Default OFF: video keyframe selection stays the uniform sampler and no frame
-    files are written — byte-identical to the pre-feature behavior.
+    files are written.
     """
     return os.environ.get("EVERMATTER_VIDEO_SCENE_FRAMES", "").strip().lower() not in _FALSY_ENV
 
 
 def _scene_hash_threshold() -> int:
-    raw = os.environ.get("EVERMATTER_VIDEO_SCENE_THRESHOLD")
-    if raw:
-        try:
-            v = int(raw)
-            if 0 < v <= 64:
-                return v
-        except ValueError:
-            pass
-    return SCENE_HASH_THRESHOLD
+    bits = mode.int_setting("video_scene_threshold", SCENE_HASH_THRESHOLD)
+    return bits if bits <= 64 else SCENE_HASH_THRESHOLD
+
+
+def _scene_hist_threshold() -> float:
+    return mode.float_setting("video_scene_hist_threshold", SCENE_HIST_THRESHOLD, low=0.0, high=2.0)
 
 
 def _scene_min_secs() -> float:
-    raw = os.environ.get("EVERMATTER_VIDEO_SCENE_MIN_SECS")
-    if raw:
-        try:
-            v = float(raw)
-            if v >= 0:
-                return v
-        except ValueError:
-            pass
-    return SCENE_MIN_SECS
+    return mode.float_setting("video_scene_min_secs", SCENE_MIN_SECS, low=0.0)
 
 
 @dataclass(frozen=True)
@@ -793,7 +865,7 @@ def detect_scenes(
     if hash_threshold is None:
         hash_threshold = _scene_hash_threshold()
     if hist_threshold is None:
-        hist_threshold = SCENE_HIST_THRESHOLD
+        hist_threshold = _scene_hist_threshold()
     if min_scene_secs is None:
         min_scene_secs = _scene_min_secs()
     if max_scenes is None:
@@ -876,9 +948,9 @@ def _iter_iframe_metrics(path: Path) -> list[tuple[float, int, np.ndarray]]:
             min_gap = max(min_gap, total_secs / SCENE_CANDIDATE_CAP)
         last_ts: float | None = None
         for frame in container.decode(stream):
-            if frame.time is None:
+            ts = _seconds(stream, frame.pts)
+            if ts is None:
                 continue
-            ts = float(frame.time)
             if last_ts is not None and ts - last_ts < min_gap:
                 continue
             gray = frame.reformat(width=64, height=64, format="gray8").to_ndarray()
@@ -891,13 +963,14 @@ def _iter_iframe_metrics(path: Path) -> list[tuple[float, int, np.ndarray]]:
 
 def _decode_frames_at(
     path: Path | BinaryIO, ts_list: list[float], *, max_edge: int | None = None,
-    hashes: list[int | None] | None = None,
+    hashes: list[int | None] | None = None, exact: bool = False,
 ) -> list[object]:
     """Pass 2 of scene detection: seek+decode ONE full-res frame per timestamp.
 
-    Same O(1) seek pattern as `_sample_video_keyframes`. Returns one entry per
+    Reads through `_keyframe_at`, as `_sample_video_keyframes` does. Returns one entry per
     requested timestamp; a failed seek/decode yields None at that position.
-    When requested, keep original hashes beside resized images.
+    When requested, keep original hashes beside resized images. Pass `exact=True` when
+    each time is a keyframe's own (`_keyframe_at`).
     """
     try:
         import av
@@ -914,8 +987,7 @@ def _decode_frames_at(
         stream.thread_type = "AUTO"
         for t in ts_list:
             try:
-                container.seek(int(t / float(stream.time_base)), stream=stream, backward=True)
-                image = next(container.decode(stream)).to_image()
+                image = _keyframe_at(container, stream, t, exact=exact).to_image()
                 images.append(_retain_video_candidate(image, max_edge, hashes))
             except Exception:  # noqa: BLE001 — best-effort; a bad seek skips one frame
                 images.append(None)
@@ -951,7 +1023,7 @@ def sample_video_scenes(path: Path) -> list[tuple[Scene, object]]:
         candidates = []
     if len(candidates) >= MIN_VIDEO_KEYFRAMES:
         scenes = detect_scenes(candidates)
-        images = _decode_frames_at(path, [s.rep_ts for s in scenes])
+        images = _decode_frames_at(path, [s.rep_ts for s in scenes], exact=True)
         pairs = [(s, img) for s, img in zip(scenes, images, strict=True) if img is not None]
         if pairs:
             return pairs
@@ -1001,8 +1073,7 @@ def embed_video_frames(
     missing or no frame decodes.
 
     With `EVERMATTER_VIDEO_SCENE_FRAMES` set, keyframes are chosen by visual-change scene
-    detection (`embed_video_scenes`) instead of the uniform sampler; unset keeps this
-    path byte-identical to the pre-feature behavior.
+    detection (`embed_video_scenes`) instead of the uniform sampler.
 
     `keyframes_out`, when given, receives each embedded keyframe as `(timestamp, PIL image)`, so a caller
     that also reads the frames (the face step) needs no second decode.

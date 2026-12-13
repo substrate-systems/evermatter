@@ -978,7 +978,9 @@ def _claim_stands(
     key_digest = hashlib.sha256(claim.encode("utf-8")).hexdigest()
     evidence = partial(manager.exact_commit_evidence, vault_root, key_digest)
     if read_timeout is None:
-        return manager.idempotency.dead_redeem_claim(claim, evidence)
+        # The sweep checks a collection create's head report, so its save ends applied once the coordinator has
+        # acknowledged the head; until then the claim reads "owed", and the row stays for the next pass.
+        return manager.idempotency.dead_redeem_claim(claim, evidence, report_head=manager.report_collection_head)
     return manager.idempotency.dead_redeem_claim(claim, evidence, read_timeout=read_timeout)
 
 

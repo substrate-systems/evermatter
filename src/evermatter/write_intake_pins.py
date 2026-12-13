@@ -412,6 +412,8 @@ def published(vault_root: Path, intake_id: str, pinning: Pinning) -> None:
 
 def keeps(vault_root: Path, pin_id: str) -> bool:
     """Whether a kept save still holds the pinned file `pin_id`: its record is there until the save releases it."""
+    if _ID.fullmatch(pin_id) is None:
+        return False
     try:
         return (_store(vault_root) / f"{pin_id}.json").is_file()
     except OSError:

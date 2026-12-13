@@ -12,6 +12,7 @@ state, as the release would.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import datetime as dt
 import functools
 import hashlib
@@ -22,13 +23,14 @@ import shutil
 import sqlite3
 import threading
 import time
-from contextlib import closing, contextmanager, suppress
+import uuid
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import FIXTURE_VAULT, held_link_index_warm
+from conftest import FIXTURE_VAULT, _drain_background_threads, held_link_index_warm
 from test_collection_row_references import DIARY, SITE_FIELD, SITES, diary_text, sites_text
 from test_collection_store_importer import ndjson, write_source
 from test_collection_store_s1_gate import (
@@ -57,6 +59,7 @@ from evermatter import (
     commands,
     find,
     memory_refs,
+    mutation_lock,
     published_admission,
     record_governance,
     records,
@@ -72,6 +75,7 @@ from evermatter.collection_store import (
     admission,
     authority,
     capability,
+    chain,
     connection,
     custody,
     importer,
@@ -80,6 +84,7 @@ from evermatter.collection_store import (
     replica,
     runtime,
     schema,
+    snapshot,
 )
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.collection_store.query_indexes import folded_index
@@ -107,6 +112,27 @@ def call(root, tool, **arguments):
     command = next(command for command in commands.product_commands_for("mcp") if command.name == tool)
     with request_scope(OWNER):
         return writer_lease.invoke_command(command, root, **arguments)
+
+
+def append_once_served(root, collection, **arguments):
+    """The first append into a collection that a served create just made.
+
+    A loaded host can leave the create `pending`. Until its publication finishes, its collection refuses as busy
+    before any write, so the append retries.
+    """
+    replies = []
+
+    def appended():
+        try:
+            replies.append(call(root, "record_memory", action="append", collection=collection, **arguments))
+        except OpError as error:
+            if error.code != "COLLECTION_STORE_BUSY":
+                raise
+            return False
+        return True
+
+    _until(appended, seconds=60)
+    return replies[0]
 
 
 def operational(reply):
@@ -343,6 +369,9 @@ class Service:
             else:
                 self.manager.close(deadline=deadline)
         finally:
+            # Even a failed flush stops this manager. Never retry its close after fixture teardown.
+            if self.manager._stop.is_set():
+                atexit.unregister(self.manager.close)
             if server is not None:
                 server.thread.join(10)
             writer_lease._MANAGERS.pop(self.manager.config, None)
@@ -385,11 +414,36 @@ def _served_vault(tmp_path, monkeypatch, c_text=None):
     return root
 
 
+def _acknowledged_before_head_checks(monkeypatch):
+    """Hold each head check of a routine create (D11) while it would answer that the head is still owed, until the
+    renewer has had a head acknowledged that covers the commit or its last store renewal failed.
+
+    A create asks the renewer for that renewal and never waits for it, so without this hold a reply that a test reads
+    as confirmed, or as uncertain in an outage, would depend on which thread runs first.
+    """
+    confirm = admission.confirm_pending_create
+
+    def acknowledged(runtime, binding, **options):
+        if runtime is not None:
+            manager = runtime.manager
+
+            def settled():
+                return manager._store_renewal_failed or admission._head_standing(
+                    runtime, binding, manager.acknowledged_store_head()) != "owed"
+
+            # Under the per-test timeout: the renewer's own schedule renews within one interval.
+            _until(settled, seconds=30)
+        return confirm(runtime, binding, **options)
+
+    monkeypatch.setattr(admission, "confirm_pending_create", acknowledged)
+
+
 @pytest.fixture
 def service(tmp_path, monkeypatch, request):
     """A/B in files, summary C enrolled offline by the owner, then the service started without the operator
     credential, all under a release that enables records-summary-v1. A test replaces C's manifest by
     parametrizing `service` indirectly with the text."""
+    _acknowledged_before_head_checks(monkeypatch)
     root = _served_vault(tmp_path, monkeypatch, getattr(request, "param", None))
     with coordinator(tmp_path / "coordinator.sqlite"):
         assert offline_create(root, tmp_path / "c.md", manifest_path(), why="new store collection") == 0
@@ -407,7 +461,6 @@ def service(tmp_path, monkeypatch, request):
 @pytest.fixture
 def original_service(vault, source_schema, selected_store, tmp_path, monkeypatch):  # noqa: F811
     """Serve a selected collection beside an enrolled Source with an evicted encrypted original."""
-    import atexit
     import shutil
 
     from test_media_store import _offload
@@ -1126,6 +1179,8 @@ def test_vault_rollback_survives_restart_and_keeps_file_collections_usable(servi
 def test_rollback_preserves_a_pending_later_create_without_recovering_it(service, monkeypatch):
     """A stopped producer must not require create recovery before the owner can disable it."""
     root = service.root
+    # The store thread would otherwise finish the create once the publisher's copy carries it.
+    monkeypatch.setattr(admission, "cut_over_local", lambda *args, **kwargs: None, raising=False)
     with monkeypatch.context() as deadline:
         deadline.setattr(admission, "time", SimpleNamespace(
             monotonic=lambda: time.monotonic() - 31, time=time.time, sleep=time.sleep))
@@ -1133,9 +1188,7 @@ def test_rollback_preserves_a_pending_later_create_without_recovering_it(service
                        manifest_text=DAILY_TEXT, why="summary", idempotency_key="pending-create",
                        response_detail="full")
         assert operational(created)["status"] == "committed"
-        refused(service.stop, "COLLECTION_STORE_FLUSH_PENDING")
-    # The close test proves renewal stops; surrender the stopped holder instead of waiting its TTL here.
-    service.manager.client.release_holder(service.manager.config.replica_id, service.manager._fencing_token)
+    service.stop()  # a routine create keeps the tenure, so the stop's flush hands off with the create pending
     marker = authority.read_marker(root)
     before = store_meta(root)[authority.PENDING_CREATE]
     monkeypatch.setenv(OPERATOR, "operator")
@@ -1163,7 +1216,7 @@ def test_rollback_preserves_a_pending_later_create_without_recovering_it(service
 
 
 def test_a_served_create_that_misses_its_publication_deadline_recovers_without_an_owner_step(
-        service, monkeypatch):
+        service, monkeypatch, quick_retry):
     """Defect: a served create whose replica publication misses its deadline answers with an
     uncertain acknowledgement, and the store refuses that create's retry, every later write and
     the service stop until an owner resumes the create, which nothing lets the owner do."""
@@ -1175,98 +1228,59 @@ def test_a_served_create_that_misses_its_publication_deadline_recovers_without_a
     late = [True]  # every publication deadline has already passed when it starts, until reset
     monkeypatch.setattr(admission, "time", SimpleNamespace(
         monotonic=lambda: time.monotonic() - (31 if late[0] else 0), time=time.time, sleep=time.sleep))
+    waiting = [True]  # the store thread does not cut over until the test lets it
+    cut_over = getattr(admission, "cut_over_local", None)
+    monkeypatch.setattr(admission, "cut_over_local",
+                        lambda *args, **kwargs: None if waiting[0] else cut_over(*args, **kwargs), raising=False)
 
     def create():
         return call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
                     why="summary", idempotency_key="daily-create", response_detail="full")
 
-    def append():
-        return call(root, "record_memory", action="append", collection=DAILY, item={"title": "Daily row"},
+    def append(collection, title):
+        return call(root, "record_memory", action="append", collection=collection, item={"title": title},
                     why="summary write")
 
     created = create()
     assert operational(created)["status"] == "committed"
     assert created["warnings"][0].startswith("collection_publication_pending")
-    refused(append, "COLLECTION_STORE_BUSY")  # retryable while the service keeps resuming the create
-    # A restart while the create is still pending: the stop cannot hand off, so a new
-    # process's service starts beside it, and its requests for the create stay busy.
-    refused(service.stop, "COLLECTION_STORE_FLUSH_PENDING")
+    assert append(CID, "Other row")["outcome"] == "committed"  # only the new collection waits
+    refused(lambda: append(DAILY, "Daily row"), "COLLECTION_STORE_BUSY")
+    late[0] = False
+    # A restart while the create is still pending: the stop's flush publishes a replica that
+    # carries the create, so it hands off, and the next service finishes the create.
+    service.stop()
     runtime._SERVERS.pop(root, None)
     runtime._SERVED.pop(root, None)
     service = Service(root, writer_lease.start_server_lifecycle())
-    codes = []
-
-    def busy():
-        try:
-            call(root, "record_memory", action="inspect", collection=DAILY)
-        except OpError as error:
-            codes.append(error.code)
-        return codes[-1:] == ["COLLECTION_STORE_BUSY"]
-
-    _until(busy)
-    assert "COLLECTION_NOT_FOUND" not in codes, codes
+    _until(lambda: service.manager.status().get("collection_store", {}).get("status") == "admitted")
     marker = authority.marker_path(root)
     agreed = marker.read_bytes()
     marker.write_bytes(agreed + b"\n")  # a marker changed under the create never resolves by retrying
-    refused(append, "COLLECTION_STORE_LEASE_REQUIRED")
+    waiting[0] = False
+
+    def conflict():
+        try:
+            append(DAILY, "Daily row")
+        except (OpError, CollectionStoreError) as error:
+            assert error.code in {"COLLECTION_STORE_BUSY", "COLLECTION_STORE_MARKER_CONFLICT"}, error
+            return error.code == "COLLECTION_STORE_MARKER_CONFLICT"
+        raise AssertionError("the new collection took a write while its marker conflicts")
+
+    _until(conflict)
+    assert append(CID, "Another row")["outcome"] == "committed"
     marker.write_bytes(agreed)
-    late[0] = False
 
     def written():
         try:
-            return append()["outcome"] == "committed"
-        except OpError as error:
-            assert error.code == "COLLECTION_STORE_BUSY"
+            return append(DAILY, "Daily row")["outcome"] == "committed"
+        except (OpError, CollectionStoreError) as error:
+            assert error.code in {"COLLECTION_STORE_BUSY", "COLLECTION_STORE_MARKER_CONFLICT"}, error
             return False
 
-    _until(written)
+    _until(written, seconds=30)  # the store thread's next cutover tick, after any copy in flight
     assert operational(create())["status"] == "committed" and titles(root, DAILY) == ["Daily row"]
     service.stop()  # the handoff publishes; a pending create would refuse it as FLUSH_PENDING
-
-
-def test_a_served_create_whose_copy_misses_its_deadline_backs_off_and_keeps_reads_going(service, monkeypatch):
-    """Defect: a pending create's resume whose replica copy misses its deadline is tried again a second later,
-    so the service holds the vault boundary back to back, and every read and save refuses as busy meanwhile.
-    On a host too loaded to copy the store within the fixed deadline, no resume ever finishes the create."""
-    root = service.root
-    monkeypatch.setattr(capability, "RELEASED", ON)
-    monkeypatch.setattr(runtime, "IMPORT_RETRY_SECONDS", 2.0)
-    copying = [runtime.CREATE_RETRY_CAP_SECONDS + 1]  # the seconds a copy takes: longer than any deadline, for now
-    monkeypatch.setattr(admission, "time", SimpleNamespace(
-        monotonic=lambda: time.monotonic() - copying[0], time=time.time, sleep=time.sleep))
-    resumes = []  # each resume of the create; each holds the vault boundary
-    resume = admission.resume_local
-    monkeypatch.setattr(admission, "resume_local",
-                        lambda *args, **kwargs: resumes.append(None) or resume(*args, **kwargs))
-
-    created = call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
-                   why="summary", idempotency_key="daily-create", response_detail="full")
-
-    assert operational(created)["status"] == "committed"
-    assert created["warnings"][0].startswith("collection_publication_pending")
-    _until(lambda: len(resumes) >= 1, seconds=30)
-    assert titles(root, CID) == ["Canonical"]
-    with pytest.raises((OpError, CollectionStoreError)) as write:
-        call(root, "record_memory", action="append", collection=CID, item={"title": "While it waits"},
-             why="row")
-    assert write.value.code == "COLLECTION_STORE_BUSY" and "retries it in" in str(write.value)
-    with pytest.raises((OpError, CollectionStoreError)) as created_write:
-        call(root, "record_memory", action="append", collection=DAILY, item={"title": "While it waits"},
-             why="summary write")
-    assert created_write.value.code == "COLLECTION_STORE_BUSY" and "retries it in" in str(created_write.value)
-    copying[0] = admission.PUBLICATION_SECONDS + 1  # too long for the request's deadline, not for a later resume's
-
-    def written():
-        try:
-            return call(root, "record_memory", action="append", collection=DAILY, item={"title": "Daily row"},
-                        why="summary write")["outcome"] == "committed"
-        except (OpError, CollectionStoreError) as error:
-            assert error.code == "COLLECTION_STORE_BUSY", error
-            return False
-
-    _until(written, seconds=60)
-    assert authority.PENDING_CREATE not in store_meta(root)
-    assert titles(root, DAILY) == ["Daily row"]
 
 
 def test_a_served_create_refuses_before_it_writes_while_kept_entries_hold_publication(service, monkeypatch):
@@ -1297,34 +1311,38 @@ def test_a_served_create_refuses_before_it_writes_while_kept_entries_hold_public
         shutil.rmtree(workspace)
 
 
-def test_a_hold_that_begins_during_a_served_create_keeps_reads_going_and_names_the_owner_step(service):
+def test_a_hold_that_begins_during_a_served_create_keeps_reads_going_and_names_the_owner_step(service, monkeypatch):
     """Defect: when kept entries hold the publication of a create whose intent already committed, every read
     and save of the vault refuses as busy, "retry shortly", for as long as the owner leaves the entries."""
     root = service.root
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.5)  # a held publication retries after this interval
     # No publication runs between these folders and the create, so the create's own publication holds first.
     kept = [replica.replica_path(root).parent / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
     for workspace in kept:
         workspace.mkdir()
         (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
 
-    created = call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
-                   why="summary", idempotency_key="daily-create", response_detail="full")
+    # A resend that reaches the store carries the request identity under another key (see the resend test).
+    request = {"mutation_request_id": str(uuid.uuid4())}
+    created = create_daily(root, **request)
 
     assert operational(created)["status"] == "committed"
     assert created["warnings"][-1].startswith("collection_publication_held")
     assert "retry" not in created["warnings"][-1]
     assert authority.PENDING_CREATE in store_meta(root)
     assert titles(root, CID) == ["Canonical"]
-    with pytest.raises((OpError, CollectionStoreError)) as write:
-        call(root, "record_memory", action="append", collection=CID, item={"title": "During the hold"},
-             why="row")
-    assert write.value.code == replica.HELD_CODE
-    assert "owner deletes" in str(write.value) and "retry" not in str(write.value)
+    # Only the new collection waits for the owner: other writes go on.
+    assert call(root, "record_memory", action="append", collection=CID, item={"title": "During the hold"},
+                why="row")["outcome"] == "committed"
     with pytest.raises((OpError, CollectionStoreError)) as created_write:
         call(root, "record_memory", action="append", collection=DAILY, item={"title": "During the hold"},
              why="summary write")
     assert created_write.value.code == replica.HELD_CODE
     assert "delete them" in str(created_write.value) and "retry" not in str(created_write.value).lower()
+    # A resend names the hold that its collection refuses with, not a wait that a retry ends.
+    resent = create_daily(root, "daily-create-resent", **request)
+    assert resent["warnings"][-1].startswith("collection_publication_held")
+    assert names_its_refusal(resent["warnings"][-1], created_write.value)
     for workspace in kept:
         shutil.rmtree(workspace)
 
@@ -1333,13 +1351,775 @@ def test_a_hold_that_begins_during_a_served_create_keeps_reads_going_and_names_t
             return call(root, "record_memory", action="append", collection=DAILY, item={"title": "Daily row"},
                         why="summary write")["outcome"] == "committed"
         except (OpError, CollectionStoreError) as error:
-            # The create finishes within a tick of the deletion; until then its collection is busy or still held.
-            assert error.code in {"COLLECTION_STORE_BUSY", replica.HELD_CODE}, error
+            # The create finishes within a tick of the deletion; until then its collection is not routed yet.
+            assert error.code in {"COLLECTION_STORE_BUSY", "COLLECTION_STORE_UNAVAILABLE", replica.HELD_CODE}, error
             return False
 
     _until(written, seconds=30)
     assert authority.PENDING_CREATE not in store_meta(root)
     assert titles(root, DAILY) == ["Daily row"]
+
+
+WEEKLY = "77777777-7777-4777-8777-777777777777"
+
+
+def create_weekly(root, key="weekly-create"):
+    weekly = sqlite_text(manifest_text().replace(CID, WEEKLY).replace("title: Work", "title: Weekly"))
+    return call(root, "record_memory", action="create", manifest_path=manifest_path().replace("Work", "Weekly"),
+                manifest_text=weekly, why="summary", idempotency_key=key, response_detail="full")
+
+
+def late_clock(late):
+    """The clock that ``admission`` reads, 31 s behind while ``late[0]``: each publication deadline it sets has passed."""
+    return SimpleNamespace(monotonic=lambda: time.monotonic() - (31 if late[0] else 0), time=time.time, sleep=time.sleep)
+
+
+class HeldCopies:
+    """Holds each replica copy part way through its fill, with its snapshot pinned, until the test lets it go.
+
+    A held copy keeps calling its own check, so its deadline, a stop or an orderly waiter still ends it.
+    """
+
+    def __init__(self, monkeypatch):
+        self.started = self.stopped = 0
+        self._holding = []
+        self._passing = threading.Event()
+        self._lock = threading.Lock()
+        fill_for = snapshot._collection_fill
+
+        def held_fill_for(source_path):
+            fill = fill_for(source_path)
+
+            def held(destination, check, paced_check):
+                first = [True]
+
+                def checked():
+                    check()
+                    if first[0]:
+                        first[0] = False
+                        self._hold(check)
+
+                return fill(destination, checked, paced_check)
+            return held
+
+        monkeypatch.setattr(snapshot, "_collection_fill", held_fill_for)
+
+    def _hold(self, check):
+        gate = threading.Event()
+        with self._lock:
+            self._holding.append(gate)
+            self.started += 1
+        try:
+            while not (gate.is_set() or self._passing.is_set()):
+                try:
+                    check()
+                except BaseException:
+                    self.stopped += 1  # a deadline, a stop or an orderly waiter ended this copy
+                    raise
+                gate.wait(0.05)
+        finally:
+            with self._lock:
+                self._holding.remove(gate)
+
+    def held(self):
+        with self._lock:
+            return len(self._holding)
+
+    def release_first(self):
+        with self._lock:
+            self._holding[0].set()
+
+    def release(self):
+        self._passing.set()
+
+
+def routed(root):
+    """The collections that the vault's marker routes to the store."""
+    return {entry["collection_id"] for entry in json.loads(authority.read_marker(root))["collections"]}
+
+
+def installed(root, sql):
+    """Rows of the installed vault replica, read without writing beside it."""
+    with closing(sqlite3.connect(f"{replica.replica_path(root).as_uri()}?mode=ro&immutable=1", uri=True)) as copy:
+        return copy.execute(sql).fetchall()
+
+
+def published(root):
+    """Whether the installed replica carries the live head, with no publication under way."""
+    meta = store_meta(root)
+    head = json.loads(meta.get(schema.META_PUBLISHED_REPLICA_HEAD) or "null")
+    return (schema.META_PENDING_REPLICA_PUBLICATION not in meta and head is not None
+            and str(head["commit_seq"]) == meta[schema.META_COMMIT_SEQ])
+
+
+def create_daily(root, key="daily-create", **request):
+    return call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
+                why="summary", idempotency_key=key, response_detail="full", **request)
+
+
+def append(root, collection, title):
+    return call(root, "record_memory", action="append", collection=collection, item={"title": title}, why="row")
+
+
+def cutovers_wait(monkeypatch):
+    """Make the store thread's cutover wait while ``[0]`` is true; the request's own cutover is unaffected."""
+    waiting = [True]
+    cut_over = getattr(admission, "cut_over_local", None)
+    monkeypatch.setattr(admission, "cut_over_local",
+                        lambda *args, **kwargs: None if waiting[0] else cut_over(*args, **kwargs), raising=False)
+    return waiting
+
+
+def test_a_routine_create_holds_only_its_own_collection(service, monkeypatch):
+    """Defect: a served create whose replica copy outlasts its request holds the whole vault, so every save
+    waits behind the copy, and its collection refuses as unavailable until the copy finishes."""
+    from test_records_reads_last_commit import a_collection_with_title_lookup
+
+    root = service.root
+    a_collection_with_title_lookup(root)
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)
+    monkeypatch.setattr(admission, "ATTEMPT_MARGIN_SECONDS", 4.5, raising=False)  # the request's attempt ends at once
+    copies = HeldCopies(monkeypatch)
+    waiting = cutovers_wait(monkeypatch)
+    at_marker = []
+    replace_marker = admission._replace_marker
+
+    def replacing(session, token, expected, raw):
+        at_marker.append({txn_id for (txn_id,) in installed(root, "SELECT txn_id FROM txns")})
+        return replace_marker(session, token, expected, raw)
+
+    monkeypatch.setattr(admission, "_replace_marker", replacing)
+
+    created = create_daily(root)
+
+    assert operational(created)["status"] == "committed"
+    assert created["warnings"][0].startswith("collection_publication_pending")
+    assert "need not be sent again" in created["warnings"][0]
+    create_txn = json.loads(store_meta(root)[authority.PENDING_CREATE])["txn_id"]
+    _until(lambda: copies.held() == 1)  # the outside copy holds its snapshot
+    assert append(root, CID, "During the copy")["outcome"] == "committed"
+    page = call(root, "remember", title="During the copy", slug="during-the-copy", suggestions=False,
+                content="# During the copy\n\n- [operating constraint] Pages save while a copy runs.\n")
+    assert "Pages save while a copy runs." in call(root, "read_memory", path=page["path"], include_raw=True)["content"]
+    assert [match["title"] for match in call(root, "record_memory", action="find_title", title="Lead")["matches"]] == ["Lead"]
+    refused(lambda: append(root, DAILY, "Too early"), "COLLECTION_STORE_BUSY")
+    views = (root / DAILY_PATH, root / DAILY_PATH.replace("_collection.md", "Items/_summary.md"))
+    assert not any(view.exists() for view in views)
+
+    before = copies.started
+    copies.release_first()
+    # The write during the copy moved the head, so the next copy starts and holds while the store thread cuts over.
+    _until(lambda: copies.started > before and copies.held() == 1)
+    waiting[0] = False
+    _until(lambda: authority.PENDING_CREATE not in store_meta(root))
+
+    assert DAILY in routed(root)
+    assert copies.held() == 1
+    assert schema.META_REPLICA_DIVERGENCE not in store_meta(root)
+    assert len(at_marker) == 1 and create_txn in at_marker[0]
+    copies.release()
+    assert append(root, DAILY, "Daily row")["outcome"] == "committed"
+    _until(lambda: all(view.exists() for view in views))
+
+
+def test_a_routine_create_cuts_over_while_requests_never_stop(service, monkeypatch):
+    """Defect: the store thread ran a pending create's tick only when no request was queued. While a job held
+    the thread back to back and saves kept arriving, the create's covering copy published, but the cutover
+    never ran, so its collection stayed pending."""
+    root = service.root
+    server = runtime._server(root)
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)
+    monkeypatch.setattr(admission, "ATTEMPT_MARGIN_SECONDS", 4.5, raising=False)  # the request's attempt ends at once
+    copies = HeldCopies(monkeypatch)
+    assert operational(create_daily(root))["status"] == "committed"
+    create_txn = json.loads(store_meta(root)[authority.PENDING_CREATE])["txn_id"]
+    _until(lambda: copies.held() == 1)
+    stop, turns, saves = threading.Event(), [], []
+
+    def hold():
+        """One job turn on the store thread. It ends only once the other job's next turn is queued, so the
+        thread never finds its queue empty while the job runs."""
+        with server._condition:
+            server._condition.wait_for(lambda: stop.is_set() or any(queued.work is hold for queued in server._requests))
+        turns.append(None)
+
+    def job():
+        while not stop.is_set():
+            with suppress(OpError, CollectionStoreError):  # a turn that the queue refuses as busy is sent again
+                server.call(hold, wake_maintenance=False)
+
+    def saver():
+        while not stop.is_set():
+            try:
+                saves.append(append(root, CID, f"Save {len(saves)}")["outcome"])
+            except (OpError, CollectionStoreError) as error:
+                saves.append(error.code)
+
+    def covered():
+        with suppress(sqlite3.Error):  # the publisher may be swapping the installed replica
+            return create_txn in {txn_id for (txn_id,) in installed(root, "SELECT txn_id FROM txns")}
+        return False
+
+    load = [threading.Thread(target=work, daemon=True) for work in (job, job, saver)]
+    for thread in load:
+        thread.start()
+    try:
+        _until(lambda: len(turns) > 1 and "committed" in saves)
+        copies.release()
+        _until(covered, seconds=60)
+        # A starved tick waits out another thread's hold of the vault boundary for one mutation timeout at most;
+        # the bound leaves a loaded host room past that.
+        _until(lambda: DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root), seconds=60)
+        assert append(root, DAILY, "Daily row")["outcome"] == "committed"
+    finally:
+        stop.set()
+        with server._condition:
+            server._condition.notify_all()
+        for thread in load:
+            thread.join(60)
+    assert not any(thread.is_alive() for thread in load)
+
+
+def test_a_pending_collection_does_not_disclose_its_publication_to_a_denied_reader(service, monkeypatch):
+    from test_collection_field_admission import GUEST
+    from test_governance_egress import write_rule, write_scope
+
+    root = service.root
+    late = [True]
+    monkeypatch.setattr(admission, "time", late_clock(late))
+    waiting = cutovers_wait(monkeypatch)
+    assert operational(create_daily(root))["status"] == "committed"
+    write_scope(root, paths="Records/**", default_deny=True)
+    write_rule(root, ceiling=0, audience=GUEST.audience_id)
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == "record_memory")
+    replies = []
+    with request_scope(GUEST):
+        for selector in (DAILY, "99999999-9999-4999-8999-999999999999"):
+            with pytest.raises(OpError) as error:
+                writer_lease.invoke_command(command, root, action="query", collection=selector, columns=["title"])
+            replies.append(error.value.as_public_dict())
+    late[0] = waiting[0] = False
+    assert replies[0] == replies[1] and replies[0]["code"] == "COLLECTION_NOT_FOUND"
+
+
+def test_a_visible_marker_still_needs_a_durable_directory_before_cleanup(service, monkeypatch):
+    """A crash after rename can lose the marker if the retry deletes the intent without flushing the directory."""
+    root = service.root
+    replace_marker = admission._replace_marker
+    durable = threading.Event()
+    interrupted = threading.Event()
+    allow_flush = threading.Event()
+
+    def interrupt(session, token, expected, raw):
+        if not interrupted.is_set():
+            flush = session.fs.flush_directory
+
+            def unavailable(directory):
+                if directory is session.namespace and authority.read_marker(root) == raw:
+                    interrupted.set()
+                    if not allow_flush.is_set():
+                        raise OSError("the marker directory could not be flushed")
+                    result = flush(directory)
+                    result.require()
+                    durable.set()
+                    return result
+                return flush(directory)
+
+            monkeypatch.setattr(session.fs, "flush_directory", unavailable)
+        replace_marker(session, token, expected, raw)
+
+    monkeypatch.setattr(admission, "_replace_marker", interrupt)
+    assert operational(create_daily(root))["status"] == "committed"
+    assert interrupted.wait(60)
+    assert DAILY in routed(root) and authority.PENDING_CREATE in store_meta(root)
+    # A later publication can displace the old replica between rename and retry.
+    installed = runtime.installed_replica_sha256
+    displaced = threading.Event()
+
+    def absent(path):
+        displaced.set()
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(runtime, "installed_replica_sha256", absent)
+    allow_flush.set()
+    _until(lambda: displaced.is_set() or authority.PENDING_CREATE not in store_meta(root), seconds=60)
+    assert authority.PENDING_CREATE in store_meta(root)
+    monkeypatch.setattr(runtime, "installed_replica_sha256", installed)
+    _until(lambda: authority.PENDING_CREATE not in store_meta(root), seconds=60)
+    assert durable.is_set()
+
+
+def test_a_create_on_a_small_store_finishes_in_its_request(service):
+    """Defect: a create whose copy fits in its request still answers pending, so its collection refuses
+    requests that it could already serve."""
+    root = service.root
+
+    created = create_daily(root)
+
+    assert operational(created)["status"] == "committed" and not created.get("warnings")
+    assert DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root)
+    assert append(root, DAILY, "Daily row")["outcome"] == "committed"
+
+
+def test_a_late_attempt_is_skipped(service, monkeypatch):
+    """Defect: a create request that had already held the vault boundary for the whole mutation timeout began
+    a publication attempt anyway, so every write of the vault waited longer still."""
+    root = service.root
+    monkeypatch.setattr(mutation_lock.VaultMutationCoordinator, "held_seconds", lambda self: 6.0, raising=False)
+    attempts = []
+    publish = admission._publish_current_epoch
+    monkeypatch.setattr(admission, "_publish_current_epoch",
+                        lambda *args, **kwargs: attempts.append(kwargs) or publish(*args, **kwargs))
+
+    created = create_daily(root)
+
+    assert operational(created)["status"] == "committed"
+    assert created["warnings"][0].startswith("collection_publication_pending")
+    assert attempts == []
+    _until(lambda: DAILY in routed(root))  # the publisher and the store thread finish it
+
+
+def test_a_second_create_waits_for_the_first(service, monkeypatch):
+    """Defect: a second create while a routine create is pending fails as a create conflict that no resend
+    clears, although the store takes it once the first create finishes. It then told the agent that its own
+    collection, which was never created, was finishing its publication."""
+    root = service.root
+    monkeypatch.setattr(admission, "ATTEMPT_MARGIN_SECONDS", 4.5, raising=False)
+    copies = HeldCopies(monkeypatch)
+    assert operational(create_daily(root))["status"] == "committed"
+    intent, head = store_meta(root)[authority.PENDING_CREATE], store_meta(root)[schema.META_COMMIT_SEQ]
+
+    with pytest.raises(OpError) as other:
+        create_weekly(root)
+
+    assert other.value.code == "COLLECTION_STORE_BUSY"
+    assert "another collection" in str(other.value).lower() and "this collection" not in str(other.value).lower()
+    assert store_meta(root)[authority.PENDING_CREATE] == intent
+    assert store_meta(root)[schema.META_COMMIT_SEQ] == head
+    copies.release()
+    _until(lambda: DAILY in routed(root))
+
+
+def wait_warning(answer):
+    """The warning in which a pending create's answer says what its new collection waits for."""
+    return next(warning for warning in answer["warnings"] if warning.startswith("collection_publication_"))
+
+
+def names_its_refusal(warning, refusal):
+    """Whether ``warning`` names the code of ``refusal`` and ends with its cause, which a replayed answer may cut."""
+    cause = getattr(refusal, "reason", None) or refusal.message
+    told = warning.partition("requests refuse: ")[2]
+    return refusal.code in warning and "retry" not in warning and told != "" and cause.startswith(told)
+
+
+def test_a_pending_create_names_the_wait_that_its_collection_refuses_with(service, monkeypatch):
+    """Defect: a create whose marker check failed answered that its collection refuses as busy, and so did its
+    resend, while that collection refused every request with the marker conflict that only the owner repairs."""
+    root = service.root
+    waiting = cutovers_wait(monkeypatch)
+    check = admission._require_create_file_ownership
+
+    def conflicting(writer, intent):
+        raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "create marker preimage changed")
+
+    monkeypatch.setattr(admission, "_require_create_file_ownership", conflicting)
+    request = {"mutation_request_id": str(uuid.uuid4())}
+
+    created = create_daily(root, **request)
+    resent = create_daily(root, "daily-create-resent", **request)
+    with pytest.raises((OpError, CollectionStoreError)) as refusal:
+        append(root, DAILY, "Daily row")
+
+    assert operational(created)["status"] == "committed"
+    assert refusal.value.code == "COLLECTION_STORE_MARKER_CONFLICT"
+    for answer in (created, resent):
+        assert names_its_refusal(wait_warning(answer), refusal.value)
+    monkeypatch.setattr(admission, "_require_create_file_ownership", check)
+    waiting[0] = False
+    _until(lambda: DAILY in routed(root), seconds=60)
+
+
+def test_a_cutover_failure_after_its_create_finished_does_not_reach_the_next_create(service, monkeypatch):
+    """Defect: a check that failed after the store thread's cutover had ended the create stayed recorded, so the
+    next create's collection refused with that earlier create's reason while its own copy could still finish."""
+    root = service.root
+    late = [True]
+    monkeypatch.setattr(admission, "time", late_clock(late))  # each request's own attempt misses its deadline
+    waiting = cutovers_wait(monkeypatch)
+    assert operational(create_daily(root))["status"] == "committed"
+    upgrade, failed = admission._upgrade_marker, []
+
+    def failing_once(session, writer, token):
+        if not failed:
+            failed.append(True)
+            raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "the first create's marker check")
+        return upgrade(session, writer, token)
+
+    monkeypatch.setattr(admission, "_upgrade_marker", failing_once)
+    waiting[0] = False
+    _until(lambda: failed and authority.PENDING_CREATE not in store_meta(root), seconds=60)
+    waiting[0] = True
+
+    created = create_weekly(root)
+
+    assert operational(created)["status"] == "committed"
+    assert "COLLECTION_STORE_BUSY" in wait_warning(created)
+    refused(lambda: append(root, WEEKLY, "Weekly row"), "COLLECTION_STORE_BUSY")
+    late[0] = waiting[0] = False
+    _until(lambda: WEEKLY in routed(root), seconds=60)
+
+
+def test_a_large_store_publishes_past_the_request_deadline(service, monkeypatch):
+    """Defect: the outside copy kept the 30 s deadline of a request, so on a store whose copy takes longer
+    the create never finished and its collection refused every request."""
+    root = service.root
+    late = [True]
+    monkeypatch.setattr(admission, "time", late_clock(late))
+    skew = [0.0]
+
+    class Skewed:
+        """The copy's clock: ``skew[0]`` seconds ahead, as if the copy had already run that long."""
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def monotonic(self):
+            return time.monotonic() + skew[0]
+
+    for module in (snapshot, replica):
+        monkeypatch.setattr(module, "time", Skewed())
+    created = create_daily(root)
+    assert operational(created)["status"] == "committed" and authority.PENDING_CREATE in store_meta(root)
+    late[0] = False
+    skew[0] = 31.0
+
+    # The cutover names the collection in the marker, then clears the intent in its next transaction.
+    _until(lambda: DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root))
+
+    skew[0] = 0.0
+    assert append(root, DAILY, "Daily row")["outcome"] == "committed"
+
+
+def test_a_replica_that_does_not_cover_the_create_leaves_the_marker(service, monkeypatch, quick_retry):
+    """Defect: a cutover that trusted the recorded publication named the new collection in the marker while
+    the installed replica lacked it, so a restore from that replica lost a collection that the marker routes."""
+    root = service.root
+    late = [True]
+    monkeypatch.setattr(admission, "time", late_clock(late))
+    waiting = cutovers_wait(monkeypatch)
+    marker = authority.read_marker(root)
+    assert operational(create_daily(root))["status"] == "committed"
+    late[0] = False
+    _until(lambda: published(root))
+    # The cutover reads the installed replica's digest. A real file swap would also start a takeover, whose own
+    # divergence handling this test does not cover, so only the digest that the cutover reads changes.
+    installed = [runtime.installed_replica_sha256(root)]
+    monkeypatch.setattr(runtime, "installed_replica_sha256", lambda _root: installed[0])
+    covering, installed[0] = installed[0], "0" * 64
+    waiting[0] = False
+    refused_codes = []
+
+    def refusing():
+        with pytest.raises((OpError, CollectionStoreError)) as error:
+            append(root, DAILY, "Too early")
+        refused_codes.append(error.value.code)
+        return error.value.code == "COLLECTION_STORE_SYNC_PENDING"
+
+    _until(refusing)
+
+    assert authority.read_marker(root) == marker
+    assert authority.PENDING_CREATE in store_meta(root)
+    assert schema.META_REPLICA_DIVERGENCE not in store_meta(root)
+    installed[0] = covering
+    _until(lambda: DAILY in routed(root))
+
+
+def test_a_restart_with_a_pending_create_readmits_and_finishes(service, monkeypatch):
+    """Defect: a restart while a create's copy still ran refused every collection write of the vault until a
+    copy finished inside the restarted service's admission, which a large store's copy never did."""
+    root = service.root
+    late = [True]  # the request's attempt, the stop's flush and the re-admission's copy each reach their limit
+    monkeypatch.setattr(admission, "time", late_clock(late))
+    copies = HeldCopies(monkeypatch)
+    assert operational(create_daily(root))["status"] == "committed"
+    _until(lambda: copies.held() == 1)
+    refused(lambda: service.stop(deadline=time.monotonic() + 1), "COLLECTION_STORE_FLUSH_PENDING")
+    runtime._SERVERS.pop(root, None)
+    runtime._SERVED.pop(root, None)
+
+    restarted = Service(root, writer_lease.start_server_lifecycle())
+    try:
+        _until(lambda: restarted.manager.status().get("collection_store", {}).get("status") == "admitted")
+        _until(lambda: copies.held() == 1)
+        assert append(root, CID, "During the copy")["outcome"] == "committed"
+        assert DAILY not in routed(root)
+        late[0] = False
+        copies.release()
+        _until(lambda: DAILY in routed(root))
+        assert append(root, DAILY, "Daily row")["outcome"] == "committed"
+    finally:
+        copies.release()
+        restarted.stop()
+
+
+def test_repeated_stopped_copies_leave_no_kept_workspace(service, monkeypatch):
+    """Defect: a copy stopped part way through its fill left a stage that no proof covered, and those kept
+    entries held every later publication, and so the create, until the owner deleted them."""
+    root = service.root
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)
+    # The attempt must run, so it keeps 3 s after the create's commit: a request with no time left skips it.
+    monkeypatch.setattr(admission, "ATTEMPT_MARGIN_SECONDS", 2.0, raising=False)
+    copies = HeldCopies(monkeypatch)
+    assert append(root, CID, "Before the create")["outcome"] == "committed"
+    _until(lambda: copies.held() == 1)
+    # The create's own attempt is an orderly publication: it stops the outside copy, then stops at its own limit.
+    created = create_daily(root)
+    assert operational(created)["status"] == "committed"
+    _until(lambda: copies.stopped >= 1 and copies.held() == 1)
+    refused(lambda: service.stop(deadline=time.monotonic() + 1), "COLLECTION_STORE_FLUSH_PENDING")
+    assert copies.stopped >= 2
+    runtime._SERVERS.pop(root, None)
+    runtime._SERVED.pop(root, None)
+    stopped = []
+    private_copy = replica._private_copy_metadata
+
+    def stopping(*args, **kwargs):
+        stopped.append(1)
+        return private_copy(*args, **{**kwargs, "cancelled": lambda: True})
+
+    with ExitStack() as cleanup:
+        # Restore verification before shutdown even when the wait for admission fails.
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(replica, "_private_copy_metadata", stopping)
+            copies.release()
+            restarted = Service(root, writer_lease.start_server_lifecycle())
+            cleanup.callback(restarted.stop)
+            _until(lambda: stopped, seconds=60)
+        _until(lambda: DAILY in routed(root), seconds=30)
+        workspace = replica.replica_path(root).parent
+        assert not [entry.name for entry in workspace.iterdir() if entry.name.startswith(replica.WORKSPACE_PREFIX)]
+        assert schema.META_REPLICA_PUBLICATION_HELD not in store_meta(root)
+        assert append(root, DAILY, "Daily row")["outcome"] == "committed"
+
+
+def use_adopter_state(monkeypatch, tmp_path):
+    # The first host's graph rebuild could otherwise create a deferred index in the adopter's empty state.
+    _drain_background_threads()
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "adopter-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "adopter")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease-adopter"))
+
+
+def test_a_copy_failure_other_than_time_still_waits(service, monkeypatch, tmp_path):
+    """Defect: a re-admission or an adoption admitted after any failed copy, so acknowledged writes piled up
+    behind a replica that a full disk or an I/O error kept from ever being written."""
+    import errno
+
+    root = service.root
+    copies = HeldCopies(monkeypatch)
+    assert append(root, CID, "Not yet published")["outcome"] == "committed"
+    _until(lambda: copies.held() == 1)
+    refused(lambda: service.stop(deadline=time.monotonic() + 1), "COLLECTION_STORE_FLUSH_PENDING")
+    copies.release()
+
+    def failing_fill_for(source_path):
+        def failing(destination, check, paced_check):
+            raise OSError(errno.EIO, "injected input/output error")
+        return failing
+
+    def restart():
+        runtime._SERVERS.pop(root, None)
+        runtime._SERVED.pop(root, None)
+        return Service(root, writer_lease.start_server_lifecycle())
+
+    def settled(found):
+        return found.manager.status().get("collection_store", {}).get("status") not in {None, "unadmitted"}
+
+    with monkeypatch.context() as failing:
+        failing.setattr(snapshot, "_collection_fill", failing_fill_for)
+        readmitted = restart()
+        try:
+            _until(lambda: settled(readmitted))
+            assert readmitted.manager.status()["collection_store"]["code"] == "COLLECTION_STORE_FLUSH_PENDING"
+        finally:
+            with suppress(OpError):
+                readmitted.stop()
+    healthy = restart()
+    _until(lambda: healthy.manager.status().get("collection_store", {}).get("status") == "admitted")
+    healthy.stop()  # hands off at a replica that carries the head
+
+    monkeypatch.setattr(admission, "time", late_clock([True]))
+    use_adopter_state(monkeypatch, tmp_path)
+    adopter = restart()
+    try:
+        _until(lambda: settled(adopter))
+        assert adopter.manager.status()["collection_store"]["code"] == "COLLECTION_STORE_FLUSH_PENDING"
+    finally:
+        with suppress(OpError):
+            adopter.stop()
+
+
+def test_a_routine_create_never_waits_under_the_vault_for_the_renewal_it_requests(service, monkeypatch):
+    """Defect: a create asked the renewer for an early renewal when its intent committed, then waited under the vault
+    boundary for that renewal's coordinator call, because its later steps took the report lock that the renewal holds
+    across the call."""
+    root, manager = service.root, service.manager
+    renew, request, confirm = manager.client.renew, manager.request_store_renewal, admission.confirm_pending_create
+    in_call, left = threading.Event(), threading.Event()
+    began, held = [], []
+
+    def slow_coordinator(token, **claims):
+        if authority.PENDING_CREATE in store_meta(root) and not left.is_set():
+            in_call.set()
+            # The renewal holds the report lock until the create has left the vault boundary. The bound breaks a hang
+            # and stays under the lease's time to live, which the held renewal cannot extend.
+            held.append(left.wait(15))
+        return renew(token, **claims)
+
+    def requesting():
+        request()
+        if not in_call.is_set():
+            # The create goes on under the vault boundary only once its renewal is in the coordinator call.
+            began.append(in_call.wait(30))
+
+    def leaving(runtime, binding, **options):
+        # The create's head check runs after the vault boundary ends.
+        left.set()
+        return confirm(runtime, binding, **options)
+
+    monkeypatch.setattr(manager.client, "renew", slow_coordinator)
+    monkeypatch.setattr(manager, "request_store_renewal", requesting)
+    monkeypatch.setattr(admission, "confirm_pending_create", leaving)
+
+    try:
+        created = create_daily(root)
+    except OpError as error:
+        created = error
+
+    assert began == [True] and held == [True]
+    assert not isinstance(created, OpError) and operational(created)["status"] == "committed"
+
+
+def test_a_resent_create_does_not_hold_the_vault(service, monkeypatch):
+    """Defect: each resend of a pending create walked the store's chain and made a whole publication attempt
+    under the vault boundary, so a resend held every write of the vault for as long as the copy."""
+    root = service.root
+    monkeypatch.setattr(admission, "ATTEMPT_MARGIN_SECONDS", 4.5, raising=False)
+    copies = HeldCopies(monkeypatch)
+    cutovers_wait(monkeypatch)  # only the resend finishes this create
+    # The writer lease answers a resend under the same idempotency key from its stored terminal; a resend that
+    # reaches the store carries the request identity, under another key.
+    request = {"mutation_request_id": str(uuid.uuid4())}
+    assert operational(create_daily(root, **request))["status"] == "committed"
+    _until(lambda: copies.held() == 1)
+    attempts, walks = [], []
+    publish, walk = admission._publish_current_epoch, chain.verify_store_chain
+    monkeypatch.setattr(admission, "_publish_current_epoch",
+                        lambda *args, **kwargs: attempts.append(1) or publish(*args, **kwargs))
+    monkeypatch.setattr(chain, "verify_store_chain", lambda *args, **kwargs: walks.append(1) or walk(*args, **kwargs))
+
+    resent = create_daily(root, "daily-create-resent", **request)
+
+    # It commits nothing: the answer replays the create's commit and says the collection still waits.
+    assert operational(resent)["status"] == "replayed"
+    assert resent["warnings"][0].startswith("collection_publication_pending")
+    assert attempts == [] and walks == []
+    assert append(root, CID, "During the copy")["outcome"] == "committed"
+    copies.release()
+    _until(lambda: published(root), seconds=60)
+    assert DAILY not in routed(root)
+
+    finished = create_daily(root, "daily-create-finished", **request)
+
+    assert operational(finished)["status"] == "replayed" and not finished.get("warnings")
+    assert DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root)
+    assert attempts == []
+
+
+@pytest.mark.parametrize("lost_after", ["install", "displace", "publish"])
+def test_an_adopter_finishes_a_routine_create(service, monkeypatch, tmp_path, lost_after):
+    """Defect: a replica published while a create was pending carries its intent, so an adopter or a restore
+    refused it, or cleared the intent and admitted the collection without ever routing it."""
+    root = service.root
+    late = [True]
+    monkeypatch.setattr(admission, "time", late_clock(late))
+    waiting = cutovers_wait(monkeypatch)  # the first host stops before it cuts over
+    assert operational(create_daily(root))["status"] == "committed"
+    late[0] = False
+    _until(lambda: published(root), seconds=60)
+    # The flush hands off at a replica that carries the create and its intent. A loaded host can need more than the
+    # default stop budget for it, which this test does not cover.
+    service.stop(deadline=time.monotonic() + 60)
+    assert installed(root, f"SELECT 1 FROM store_meta WHERE key = '{authority.PENDING_CREATE}'")
+    assert DAILY not in routed(root)
+    waiting[0] = False
+    marker = authority.marker_path(root)
+    agreed = marker.read_bytes()
+    use_adopter_state(monkeypatch, tmp_path)
+
+    def adopt():
+        runtime._SERVERS.pop(root, None)
+        runtime._SERVED.pop(root, None)
+        return Service(root, writer_lease.start_server_lifecycle())
+
+    marker.write_bytes(agreed + b"\n")  # neither the create's expected marker nor its target
+    unrelated = adopt()
+    try:
+        _until(lambda: unrelated.manager.status().get("collection_store", {}).get("code")
+               == "COLLECTION_STORE_SYNC_PENDING", seconds=60)  # a loaded host takes long to start the adopter
+    finally:
+        with suppress(OpError):
+            unrelated.stop()
+    marker.write_bytes(agreed)
+
+    # Lose the first adopter after installation, while the coordinator still names the previous instance.
+    with monkeypatch.context() as interrupted:
+        installed_copy = threading.Event()
+
+        publish = replica.publish_replica
+
+        if lost_after == "displace":
+            rename = replica._Publisher.rename
+
+            def lose_target(publisher, file, leaf, **kwargs):
+                if leaf == connection.STORE_FILENAME:
+                    raise OSError("the interrupted process cannot finish the swap")
+                result = rename(publisher, file, leaf, **kwargs)
+                if "replica-aside" in leaf:
+                    raise OSError("the previous replica has moved aside")
+                return result
+
+            interrupted.setattr(replica._Publisher, "rename", lose_target)
+
+        def no_report(*args, **kwargs):
+            if not installed_copy.is_set() and lost_after != "install":
+                result = publish(*args, **kwargs)
+                if lost_after == "displace":
+                    assert result.status == "retry_pending" and not replica.replica_path(root).exists()
+                else:
+                    assert result.status == "published"
+            installed_copy.set()
+            return replica.PublicationResult("retry_pending", reason="publication interrupted", stopped=True)
+
+        interrupted.setattr(replica, "publish_replica", no_report)
+        first = adopt()
+        try:
+            assert installed_copy.wait(60)
+            assert authority.PENDING_CREATE in store_meta(root) and DAILY not in routed(root)
+        finally:
+            with suppress(OpError):
+                first.stop()
+    if lost_after == "displace":
+        assert not replica.replica_path(root).exists()
+
+    adopter = adopt()
+    try:
+        _until(lambda: adopter.manager.status().get("collection_store", {}).get("status") == "admitted", seconds=60)
+        # The cutover names the collection in the marker before it clears the intent.
+        _until(lambda: DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root))
+        assert append(root, DAILY, "Daily row")["outcome"] == "committed"
+    finally:
+        adopter.stop(deadline=time.monotonic() + 60)
 
 
 def test_unresolved_ownership_withholds_ambiguous_records_but_keeps_disjoint_notes_usable(service, tmp_path):
@@ -3813,6 +4593,9 @@ def test_pending_create_cannot_publish_over_an_arriving_file_declaration(service
             # The create's missed copy deadline sets one short back-off; the conflict refusals after it stay brief.
             deadline.setattr(runtime, "IMPORT_RETRY_SECONDS", 0.1)
         else:
+            # The create's own attempt must publish before the file arrives; a loaded host can take past the usual timeout.
+            deadline.setattr(service.manager, "_mutation_timeout_seconds", 60.0)
+            monkeypatch.setattr(runtime, "IMPORT_RETRY_SECONDS", 0.2)  # the failed cutover checks again soon
             original = admission._publish_current_epoch
 
             def publish(*args, **kwargs):
@@ -3830,7 +4613,10 @@ def test_pending_create_cannot_publish_over_an_arriving_file_declaration(service
             arrive()
         else:
             assert "COLLECTION_STORE_MARKER_CONFLICT" in created["warnings"][0]
-            assert not service.manager._collection_store.reporting_ready(service.manager._fencing_token)
+            # A routine create keeps the tenure admitted: only its own collection refuses, with the cutover's cause.
+            assert service.manager._collection_store.reporting_ready(service.manager._fencing_token)
+            refused(lambda: call(root, "record_memory", action="append", collection=DAILY, item={"title": "Early"},
+                                 why="before the cutover"), "COLLECTION_STORE_MARKER_CONFLICT")
         intent = store_meta(root)[authority.PENDING_CREATE]
     assert call(root, "record_memory", action="append", collection=late_id, item={"title": "File during interruption"},
                 item_key=ROW, why="file still authoritative")["outcome"] == "committed"
