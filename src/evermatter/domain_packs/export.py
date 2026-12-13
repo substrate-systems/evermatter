@@ -19,6 +19,7 @@ from .. import (
     record_memory,
     relation_registry,
     reserved_paths,
+    save_answer,
     structured_collections,
     vault,
     vault_skills,
@@ -173,6 +174,8 @@ def _collections(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]
             root, [ref for ref, _ in selected], proof=collisions.Inventory(root).proof, limit=pack_format.MAX_PART_BYTES,
         )
     except (structured_collections.CollectionError, OpError) as error:
+        if error.code == save_answer.BUSY_CODE:
+            raise  # A new collection still being set up is no selection fault: the caller retries shortly.
         # Echoing the selector lets terminal redaction reopen the refused manifest.
         subject = "The manifest for collection 1" if len(selected) == 1 else "A selected collection manifest"
         if error.code == structured_collections.MANIFEST_READ_REFUSED:

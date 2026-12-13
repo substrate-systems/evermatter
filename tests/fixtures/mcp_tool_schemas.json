@@ -849,7 +849,7 @@
         },
         "continuation": {
           "type": "string",
-          "description": "Held packs only. Pass meta.continuation."
+          "description": "Held packs only. Pass the continuation from the last reply's meta."
         },
         "limit": {
           "type": "integer"

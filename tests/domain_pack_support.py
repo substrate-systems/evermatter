@@ -20,7 +20,7 @@ import pytest
 from test_collection_store_service import OWNER, store_meta
 
 from evermatter import commands, writer_lease
-from evermatter.collection_store import schema
+from evermatter.collection_store import authority, schema
 from evermatter.governance.principal import request_scope
 
 FIXTURES = Path(__file__).parent / "pack_fixtures/reading-list"
@@ -76,6 +76,10 @@ def in_store(service: Any, work: Callable[[], T]) -> T:
         writer_lease.invoke_command(replace(command, leaf=leaf), service.root, action="create",
                                     manifest_path="Knowledge Base/Records/Routing/_collection.md",
                                     manifest_text=STORE_ROUTING_MANIFEST, why="pack test")
+    # A collection that ``work`` created finishes its setup in the background; the next step reads it as a later request would.
+    deadline = time.monotonic() + 60
+    while authority.PENDING_CREATE in store_meta(service.root) and time.monotonic() < deadline:
+        time.sleep(0.1)
     return produced[0]
 
 

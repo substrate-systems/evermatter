@@ -25,6 +25,7 @@ from evermatter import (
     epistemic_graph,
     find,
     freshness,
+    record_memory,
     semantic_contract,
     server,
     structured_collections,
@@ -585,6 +586,25 @@ def test_export_refuses_an_oversized_skill_before_parsing_its_text(vault):
 
     assert withheld.value.code == "PACK_EXPORT_SELECTION_UNAVAILABLE"
     assert str(oversized.value) == str(withheld.value)
+    assert not (vault / EXPORT_ZIP).exists()
+
+
+def test_a_collection_still_being_set_up_refuses_export_as_busy_not_as_a_wrong_selection(vault, tmp_path, monkeypatch):
+    # A new collection answers busy until its setup finishes; an agent told to fix its selection would drop a valid path.
+    installed_notes(vault, tmp_path)
+    _drain_background_threads()
+
+    def still_publishing(*_args, **_kwargs):
+        raise OpError("COLLECTION_STORE_BUSY", "this collection's create is finishing its publication", "Retry shortly.")
+
+    monkeypatch.setattr(record_memory, "collection_manifests_for_export", still_publishing)
+    command = next(item for item in commands.product_commands_for("mcp") if item.name == "manage_packs")
+    selection = {"version": "1.0.0", "title": "Note pack", "description": "Keep small notes.",
+                 "collections": [{"ref": NOTES_PAGE, "id": "notes"}]}
+    with request_scope(owner_principal(surface="mcp")), pytest.raises(OpError) as error:
+        writer_lease.invoke_command(command, vault, action="export", pack="note-pack", selection=selection)
+
+    assert error.value.code == "COLLECTION_STORE_BUSY", error.value
     assert not (vault / EXPORT_ZIP).exists()
 
 
