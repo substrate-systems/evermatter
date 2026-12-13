@@ -195,6 +195,8 @@ def _busy_diagnostics(refusal: Mapping[str, Any]) -> dict[str, Any]:
         diagnostics["holder_operation"] = operation
     if (kind := holder.get("holder_kind") or occupant.get("execution")) and kind != mutation_lock.UNKNOWN_LABEL:
         diagnostics["holder_kind"] = kind
+    if command := occupant.get("command"):
+        diagnostics["holder_command"] = command
     if isinstance(queued := thread.get("queued_requests"), int) and not isinstance(queued, bool):
         diagnostics["queued_requests"] = queued
     held_ms = occupant.get("held_ms")

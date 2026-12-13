@@ -2005,15 +2005,16 @@ def _call_site(frame):
 
 
 @contextmanager
-def _store_thread_occupancy(server, execution, site, request_id=None):
+def _store_thread_occupancy(server, execution, site, request_id=None, command=None):
     from .. import metrics
     from ..log_events import log_event
 
     started = time.perf_counter()
     cpu_started = time.thread_time()
     # The occupant is what a refusal names as the holder (`StoreServer._queue_refusal_state`). One tuple of
-    # fixed labels and a start, read once by any thread; a nested occupancy restores the outer one.
-    outer, server._occupant = server._occupant, (execution, site, started)
+    # fixed labels and a start, read once by any thread; a nested occupancy restores the outer one. The
+    # command is the closed registry name of the save that sent the turn, for the many saves that share one site.
+    outer, server._occupant = server._occupant, (execution, site, started, command)
     try:
         yield
     finally:
@@ -3674,10 +3675,10 @@ class StoreServer:
         """Observe the worker at refusal, without paths, source text or frame locals."""
         from ..stack_sites import package_frames
 
-        # The holder, by its fixed labels: which kind of turn and which call site, and for how long.
+        # The holder, by its fixed labels: which kind of turn, which call site and which command, and for how long.
         occupant = self._occupant
         held = None if occupant is None else {
-            "execution": occupant[0], "site": occupant[1],
+            "execution": occupant[0], "site": occupant[1], "command": occupant[3],
             "held_ms": round((time.perf_counter() - occupant[2]) * 1000, 1)}
         state = {"alive": self.thread.is_alive(), "queued_requests": len(self._requests), "occupant": held,
                  "stack_status": "unavailable", "frames": [], "frames_truncated": None}
@@ -3695,7 +3696,7 @@ class StoreServer:
     def _run(self):
         from .. import thread_roles
         from ..command_surface import canonical_request_id, peek_request_id
-        from ..writer_lease import active_mutation_request_id
+        from ..writer_lease import active_mutation_request_id, active_mutation_trace
 
         thread_roles.mark_shared()
         try:
@@ -3723,7 +3724,9 @@ class StoreServer:
                     request_id = canonical_request_id(request.context.run(active_mutation_request_id))
                     if request_id is None:
                         request_id = canonical_request_id(request.context.run(peek_request_id))
-                    with _store_thread_occupancy(self, request.execution, request.site, request_id):
+                    trace = request.context.run(active_mutation_trace)
+                    command = trace[1] if trace is not None else None
+                    with _store_thread_occupancy(self, request.execution, request.site, request_id, command):
                         if request.execution == "record":
                             self._start_record_request(request)
                             continue

@@ -229,7 +229,8 @@ def test_a_busy_store_refusal_names_its_holder_in_diagnostics_and_not_in_the_mes
         "code": "COLLECTION_STORE_BUSY", "status": "retryable", "committed": False,
         "store_thread": {
             "alive": True, "queued_requests": 2, "stack_status": "captured", "frames": [],
-            "occupant": {"execution": "unit", "site": "maintenance_jobs:store_unit:1684", "held_ms": 41234.56},
+            "occupant": {"execution": "unit", "site": "maintenance_jobs:store_unit:1684",
+                         "command": "edit_memory", "held_ms": 41234.56},
         },
     }
     reply = agent_refusal.reply(
@@ -240,7 +241,7 @@ def test_a_busy_store_refusal_names_its_holder_in_diagnostics_and_not_in_the_mes
         "Records are busy with other work right now. Try again in about 5 seconds. Nothing was saved."
     )
     assert reply["error"]["diagnostics"] == {
-        "holder_operation": "maintenance_jobs:store_unit:1684", "holder_kind": "unit",
+        "holder_operation": "maintenance_jobs:store_unit:1684", "holder_kind": "unit", "holder_command": "edit_memory",
         "queued_requests": 2, "holder_age_seconds": 41.2,
     }
 

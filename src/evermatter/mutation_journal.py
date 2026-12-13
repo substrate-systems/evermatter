@@ -168,6 +168,8 @@ def refusal_holder(error: BaseException) -> dict[str, Any] | None:
                 "source": "store_thread",
                 "holder_kind": _holder_label(occupant.get("execution")),
                 "operation": _holder_label(occupant.get("site")),
+                # The command that sent the turn: a closed registry name, which tells apart the saves that share a site.
+                "command": _holder_label(occupant.get("command")),
                 "held_ms": _holder_number(occupant.get("held_ms")),
                 "queued_requests": _holder_number(thread.get("queued_requests")),
             }

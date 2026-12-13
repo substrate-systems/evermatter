@@ -5304,9 +5304,17 @@ def test_a_busy_refusal_names_what_held_the_store_thread(service, monkeypatch, t
         entered.set()
         assert release.wait(10)
 
+    def sent_by_a_save():
+        # The save's command rides the context that the store thread runs the turn in.
+        trace = writer_lease._ACTIVE_MUTATION_TRACE.set(("request-under-test", "edit_memory", "none"))
+        try:
+            return store_unit(server, occupy)
+        finally:
+            writer_lease._ACTIVE_MUTATION_TRACE.reset(trace)
+
     with ThreadPoolExecutor(max_workers=1) as executor:
         # A unit sent from an evermatter module, so that its call site is a real label, not "unknown".
-        occupied = executor.submit(store_unit, server, occupy)
+        occupied = executor.submit(sent_by_a_save)
         try:
             assert entered.wait(5)
             token = request_budget.set_current(request_budget.RequestBudget(
@@ -5323,12 +5331,12 @@ def test_a_busy_refusal_names_what_held_the_store_thread(service, monkeypatch, t
             occupied.result(timeout=5)
     assert busy.value.code == "COLLECTION_STORE_BUSY"
     occupant = busy.value.details["store_thread"]["occupant"]
-    assert (occupant["execution"], occupant["held_ms"] > 0) == ("unit", True)
+    assert (occupant["execution"], occupant["command"], occupant["held_ms"] > 0) == ("unit", "edit_memory", True)
     assert occupant["site"].startswith("collection_store.source_dependencies:store_unit:")
     (refusal,) = journal_rows(tmp_path)
     holder = refusal["refusal_holder"]
     assert holder == {"source": "store_thread", "holder_kind": "unit", "operation": occupant["site"],
-                      "held_ms": holder["held_ms"], "queued_requests": 0}
+                      "command": "edit_memory", "held_ms": holder["held_ms"], "queued_requests": 0}
     assert holder["held_ms"] >= occupant["held_ms"]
     # The journal row keeps the labels, never the stack frames, a path or the refused item's text.
     assert "Never accepted" not in str(holder) and str(service.root) not in str(holder)

@@ -234,6 +234,24 @@ def test_a_refusal_still_reports_how_long_the_caller_waited(ledger_dir: Path) ->
     assert row["total_ms"] >= 50
 
 
+def _drive_refused(error: Exception, monkeypatch) -> None:
+    """One write call through the command wrapper and the middleware, which the writer refuses with `error`."""
+    from evermatter.governance import principal as principal_module
+
+    def leaf(_vault):
+        raise AssertionError("invoke seam should replace the leaf")
+
+    command = SimpleNamespace(name="remember", leaf=leaf, read_only=False, executor="cell")
+    bound = command_surface.bind_vault(leaf, object(), command=command)
+    monkeypatch.setattr("evermatter.writer_lease.invoke_command", lambda *a, **k: (_ for _ in ()).throw(error))
+
+    async def call_next(_context):
+        return bound()
+
+    with principal_module.request_scope(principal_module.owner_principal(surface="mcp")):
+        _drive("remember", {"title": "x"}, call_next)
+
+
 def test_a_busy_refusal_names_what_held_the_lock_in_its_ledger_row_and_journal_row(
     ledger_dir: Path, tmp_path: Path, monkeypatch
 ) -> None:
@@ -242,7 +260,6 @@ def test_a_busy_refusal_names_what_held_the_lock_in_its_ledger_row_and_journal_r
 
     from evermatter import writer_lease
     from evermatter.cli_ops import OpError
-    from evermatter.governance import principal as principal_module
     from evermatter.mutation_lock import VaultMutationCoordinator
 
     monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "journal"))
@@ -267,20 +284,7 @@ def test_a_busy_refusal_names_what_held_the_lock_in_its_ledger_row_and_journal_r
         release.set()
         thread.join(timeout=30)
 
-    def leaf(_vault):
-        raise AssertionError("invoke seam should replace the leaf")
-
-    command = SimpleNamespace(name="remember", leaf=leaf, read_only=False, executor="cell")
-    bound = command_surface.bind_vault(leaf, object(), command=command)
-    monkeypatch.setattr(
-        "evermatter.writer_lease.invoke_command", lambda *a, **k: (_ for _ in ()).throw(busy.value)
-    )
-
-    async def call_next(_context):
-        return bound()
-
-    with principal_module.request_scope(principal_module.owner_principal(surface="mcp")):
-        _drive("remember", {"title": "x"}, call_next)
+    _drive_refused(busy.value, monkeypatch)
     writer_lease.record_caller_refusal(busy.value, tool="remember", targets=[str(vault)])
 
     (row,) = _rows(ledger_dir)
@@ -292,6 +296,26 @@ def test_a_busy_refusal_names_what_held_the_lock_in_its_ledger_row_and_journal_r
         }
         assert holder_row["held_ms"] >= 0
     assert (row["outcome"], row["error_code"]) == ("refused", "MUTATION_BUSY")
+
+
+def test_a_busy_store_refusal_names_the_command_that_held_the_store_in_its_ledger_row(
+    ledger_dir: Path, monkeypatch
+) -> None:
+    """Many saves share one store call site, so the holder's command is what makes the refusal provable."""
+    from evermatter.cli_ops import OpError
+
+    occupant = {"execution": "store", "site": "writer_lease:call_server:1", "command": "edit_memory", "held_ms": 1234.5}
+    busy = OpError(
+        "COLLECTION_STORE_BUSY", "the store is busy", details={"store_thread": {"queued_requests": 1, "occupant": occupant}}
+    )
+
+    _drive_refused(busy, monkeypatch)
+
+    (row,) = _rows(ledger_dir)
+    assert row["refusal_holder"] == {
+        "source": "store_thread", "holder_kind": "store", "operation": "writer_lease:call_server:1",
+        "command": "edit_memory", "held_ms": 1234.5, "queued_requests": 1,
+    }
 
 
 def test_a_row_of_a_call_that_was_not_refused_busy_has_no_refusal_holder(ledger_dir: Path) -> None:

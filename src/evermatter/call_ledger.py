@@ -795,6 +795,7 @@ def _clip_refusal_holder(holder: Mapping[str, Any] | None) -> dict[str, Any] | N
         "holder_kind": label("holder_kind"),
         "operation": label("operation"),
         "held_ms": number("held_ms"),
+        **({"command": label("command")} if "command" in holder else {}),
         **({"queued_requests": number("queued_requests")} if "queued_requests" in holder else {}),
     }
 
