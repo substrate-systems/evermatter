@@ -1,0 +1,270 @@
+"""A slow command's ledger row names the threads that used CPU while it ran.
+
+Real threads and the real /proc, so the claim is about what Linux reports. A fake task directory
+stands in only where the real one cannot be made to reuse a thread id or refuse a read.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from evermatter import call_ledger, call_spans, thread_cpu, thread_roles
+from evermatter import server as server_module
+
+pytestmark = pytest.mark.skipif(not os.path.isdir("/proc/self/task"), reason="needs Linux /proc")
+
+TICK_MS = 1000 // os.sysconf("SC_CLK_TCK")
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "logs"))
+    for name in ("EVERMATTER_DISABLE_CALL_LEDGER", "EVERMATTER_HOSTED_CELL", "EVERMATTER_CLOUD_CELL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(thread_cpu, "_shared", None)
+    monkeypatch.setattr(thread_cpu, "SLOW_COMMAND_SECONDS", 0.0)
+    call_ledger.reset_chain_cache()
+    yield
+    call_ledger.reset_chain_cache()
+
+
+def run_command(body):
+    """Run `body` as one MCP command on its own worker thread; return its value and its call facts."""
+    outcome: dict = {}
+
+    def command():
+        token = f"call-{threading.get_native_id()}"
+        call_spans.MCP_CALL_TOKEN.set(token)
+        try:
+            outcome["value"] = thread_cpu.sampled(body)()
+        except BaseException as error:  # noqa: BLE001 - the test asserts on what the command raised
+            outcome["error"] = error
+        outcome["sample"] = call_ledger.pop_call_facts(token)["cpu_sample"]
+
+    worker = threading.Thread(target=command, name="command-under-test")
+    worker.start()
+    worker.join(30)
+    return outcome
+
+
+def spin(stop: threading.Event, shared: bool = False) -> None:
+    if shared:
+        thread_roles.mark_shared()
+    while not stop.is_set():
+        sum(range(1000))
+
+
+def test_another_busy_thread_is_named_apart_from_the_command_thread():
+    stop = threading.Event()
+    busy = threading.Thread(target=spin, args=(stop,), name="rerank-scorer-42_7")
+    sharing = threading.Thread(target=spin, args=(stop, True), name="store-reader-9")
+    busy.start()
+    sharing.start()
+    try:
+        outcome = run_command(lambda: stop.wait(0.8) or "answer")
+    finally:
+        stop.set()
+        busy.join()
+        sharing.join()
+
+    sample = outcome["sample"]
+    assert sample["coverage"] == "complete"
+    by_label = {entry["label"]: entry for entry in sample["threads"]}
+    assert by_label["rerank-scorer"]["cpu_ms"] >= 100
+    assert "shared" not in by_label["rerank-scorer"]
+    assert by_label["store-reader"]["shared"] is True
+    # The command waited; the busy threads are not its CPU.
+    assert sample["command_cpu_ms"] < by_label["rerank-scorer"]["cpu_ms"]
+    assert sample["process_cpu_ms"] >= sample["command_cpu_ms"]
+    assert not any(char.isdigit() for entry in sample["threads"] for char in entry["label"])
+
+
+def test_a_helper_that_exits_before_the_command_ends_is_left_in_the_residual():
+    leave = threading.Event()
+    helper = threading.Thread(target=spin, args=(leave,), name="exited-helper")
+    helper.start()  # alive at the start snapshot, gone before the exit snapshot
+
+    def body():
+        time.sleep(0.5)
+        leave.set()
+        helper.join()
+        return "answer"
+
+    outcome = run_command(body)
+
+    sample = outcome["sample"]
+    assert outcome["value"] == "answer"
+    assert all(entry["label"] != "exited-helper" for entry in sample["threads"])
+    assert sample["residual_cpu_ms"] >= 100
+
+
+def test_a_fast_command_leaves_no_sample(monkeypatch):
+    monkeypatch.setattr(thread_cpu, "SLOW_COMMAND_SECONDS", 60.0)
+
+    outcome = run_command(lambda: "answer")
+
+    assert outcome["value"] == "answer"
+    assert outcome["sample"] is None
+
+
+def test_fast_commands_across_threads_share_one_snapshot_a_second(monkeypatch):
+    monkeypatch.setattr(thread_cpu, "SLOW_COMMAND_SECONDS", 60.0)
+    reads = []
+    real_listdir = os.listdir
+
+    def counting_listdir(path="."):
+        if str(path) == "/proc/self/task":
+            reads.append(path)
+        return real_listdir(path)
+
+    monkeypatch.setattr(thread_cpu.os, "listdir", counting_listdir)
+
+    callers = [threading.Thread(target=run_command, args=(lambda: None,)) for _ in range(8)]
+    for caller in callers:
+        caller.start()
+    for caller in callers:
+        caller.join()
+    assert len(reads) == 1
+
+    monkeypatch.setattr(thread_cpu, "SHARE_SECONDS", 0.05)
+    time.sleep(0.1)
+    run_command(lambda: None)
+    assert len(reads) == 2
+
+
+# A fake task directory: one `stat` file per thread id, in the layout Linux writes.
+def write_task(root: Path, native_id: int, *, started: int, ticks: int, name: str = "worker") -> None:
+    fields = ["S"] + ["0"] * 50
+    fields[11], fields[12], fields[19] = str(ticks), "0", str(started)
+    directory = root / str(native_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "stat").write_text(f"{native_id} ({name}) " + " ".join(fields), encoding="utf-8")
+
+
+def test_a_reused_native_id_with_a_new_start_time_is_not_attributed(tmp_path, monkeypatch):
+    tasks = tmp_path / "task"
+    write_task(tasks, 111, started=100, ticks=10, name="old-thread")
+    write_task(tasks, 222, started=100, ticks=10, name="steady-thread")
+    monkeypatch.setattr(thread_cpu, "_TASK_DIR", str(tasks))
+
+    def body():
+        write_task(tasks, 111, started=900, ticks=5000, name="new-thread")  # a different thread, same id
+        write_task(tasks, 222, started=100, ticks=60, name="steady-thread")
+        return "answer"
+
+    sample = run_command(body)["sample"]
+
+    assert [entry["label"] for entry in sample["threads"]] == ["steady-thread"]
+    assert sample["threads"][0]["cpu_ms"] == 50 * TICK_MS
+
+
+def test_the_tail_beyond_six_threads_is_counted(tmp_path, monkeypatch):
+    tasks = tmp_path / "task"
+    for native_id in range(1, 10):
+        write_task(tasks, native_id, started=100, ticks=0, name=f"worker-{native_id}")
+    monkeypatch.setattr(thread_cpu, "_TASK_DIR", str(tasks))
+
+    def body():
+        for native_id in range(1, 10):
+            write_task(tasks, native_id, started=100, ticks=native_id * 10, name=f"worker-{native_id}")
+
+    sample = run_command(body)["sample"]
+
+    assert len(sample["threads"]) == 6
+    assert sample["omitted_threads"] == 3
+    assert sample["threads"][0]["cpu_ms"] == 90 * TICK_MS
+
+
+def test_unreadable_counters_say_unavailable_and_leave_the_result_alone(tmp_path, monkeypatch):
+    monkeypatch.setattr(thread_cpu, "_TASK_DIR", str(tmp_path / "missing"))
+
+    outcome = run_command(lambda: "answer")
+
+    assert outcome["value"] == "answer"
+    assert outcome["sample"]["coverage"] == "unavailable"
+    assert "threads" not in outcome["sample"]
+
+
+def test_one_unreadable_task_makes_coverage_partial(tmp_path, monkeypatch):
+    tasks = tmp_path / "task"
+    write_task(tasks, 111, started=100, ticks=1)
+    (tasks / "333").mkdir()
+    (tasks / "333" / "stat").write_text("garbage", encoding="utf-8")
+    monkeypatch.setattr(thread_cpu, "_TASK_DIR", str(tasks))
+
+    sample = run_command(lambda: "answer")["sample"]
+
+    assert sample["coverage"] == "partial"
+
+
+def test_a_failing_command_still_raises_its_own_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(thread_cpu, "_TASK_DIR", str(tmp_path / "missing"))
+
+    def body():
+        raise KeyError("the command's own failure")
+
+    outcome = run_command(body)
+
+    assert isinstance(outcome["error"], KeyError)
+    assert outcome["sample"]["coverage"] == "unavailable"
+
+
+@pytest.mark.parametrize("flag", ["EVERMATTER_HOSTED_CELL", "EVERMATTER_CLOUD_CELL"])
+def test_content_private_logging_records_no_sample(monkeypatch, flag):
+    monkeypatch.setenv(flag, "1")
+    reads = []
+    monkeypatch.setattr(thread_cpu, "_snapshot", lambda: reads.append(1))
+
+    outcome = run_command(lambda: "answer")
+
+    assert outcome["value"] == "answer"
+    assert outcome["sample"] is None
+    assert reads == []
+    row = call_ledger.build_row(
+        sequence=1, prev_hash="", request_id="r", tool="t", outcome="ok", duration_ms=1.0,
+        cpu_sample={"source": "proc_task", "coverage": "complete", "threads": [{"label": "x", "cpu_ms": 1}]},
+    )
+    assert "cpu_sample" not in row
+
+
+def test_labels_hold_no_digits_and_stay_short():
+    assert thread_cpu.label("rerank-scorer-42") == "rerank-scorer"
+    assert thread_cpu.label("ThreadPoolExecutor-0_1") == "ThreadPoolExecutor"
+    assert thread_cpu.label("9") == "thread"
+    assert len(thread_cpu.label("x" * 80)) == 32
+
+
+def test_a_slow_command_row_carries_the_sample_and_the_chain_still_verifies(tmp_path):
+    async def slow(_context):
+        await asyncio.to_thread(run_inside_the_call)
+        return {"ok": True}
+
+    def run_inside_the_call():
+        thread_cpu.sampled(lambda: time.sleep(0.3))()
+
+    async def fast(_context):
+        return {"ok": True}
+
+    def drive(call_next):
+        context = SimpleNamespace(message={"params": {"name": "ask_memory", "arguments": {}}})
+        return asyncio.run(server_module.CallTraceMiddleware().on_call_tool(context, call_next))
+
+    drive(slow)
+    drive(fast)
+
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / "logs" / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert rows[0]["cpu_sample"]["coverage"] == "complete"
+    assert rows[0]["cpu_sample"]["window_ms"] >= 300
+    assert "cpu_sample" not in rows[1]
+    assert call_ledger.verify() == []

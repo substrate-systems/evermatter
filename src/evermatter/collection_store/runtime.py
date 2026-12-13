@@ -3679,9 +3679,11 @@ class StoreServer:
         return _closed(self.manager)
 
     def _run(self):
+        from .. import thread_roles
         from ..command_surface import canonical_request_id, peek_request_id
         from ..writer_lease import active_mutation_request_id
 
+        thread_roles.mark_shared()
         try:
             while not self._stopping():
                 # Routing demand can precede queue insertion; yield outside every checkout before checking the queue.
