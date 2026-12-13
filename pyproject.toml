@@ -268,6 +268,7 @@ dev = [
     # The tenant lock vector generator and its drift test derive Argon2id through it;
     # 44 is the first release with Argon2id.
     "cryptography>=44",
+    "pytest-rerunfailures>=16.7,<17",
 ]
 # TUI snapshot/interaction testing. Separate group: the lean dev matrix must
 # not require the TUI stack; CI opts in explicitly alongside `--extra tui`.
