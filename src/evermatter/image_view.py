@@ -61,18 +61,26 @@ _JPEG_QUALITY = 85
 _SHRINK_ATTEMPTS = 4
 # A larger original is read into memory to decode; past this, the person downloads it instead.
 MAX_ORIGINAL_BYTES = 128 * 1024 * 1024
-# Decoded pixels, after JPEG's reduced-scale decode, for a view of a whole image: 50 mebipixels, which cover
-# the 8192 x 6144 sensors that cameras call 50 MP and 48 MP phone HEIF photos. A whole image is turned,
-# converted and encoded after the decode, so it holds several full-size copies at once, and the decode child's
-# memory budget (`media_brakes.IMAGES_VMDATA_MIB`) bounds this ceiling. A larger JPEG asked for at a smaller
-# size decodes at a reduced scale, and a 13,000 px PNG is refused.
-MAX_DECODE_PIXELS = 50 * 2**20
-# The same ceiling for a region of an image. A region is cut out of the decoded pixels before anything
-# else copies them, so the decode alone sets its peak: three bytes a pixel. Pillow's own
-# decompression-bomb limit (its documented bound on one decode) is the ceiling, so a region of any
-# camera original under it can be read at the original's resolution. A camera raw is refused at the
-# whole-image ceiling before it is demosaiced (`image_codecs.open_image`), because that costs more than a decode.
-MAX_REGION_DECODE_PIXELS = 89_478_485
+# What one view may hold in memory: the decode child's budget (`media_brakes.IMAGES_VMDATA_MIB`, which a test
+# keeps equal to `_BUDGET_MIB`) less a fifth for the interpreter and the allocator.
+_BUDGET_MIB = 1024
+_BUDGET_BYTES = _BUDGET_MIB * 2**20 * 4 // 5
+# Pillow keeps RGB and RGBA pixels at four bytes, and a view holds the decoded image, then three more copies of
+# what it shows: the region cut (or the whole image), the turn, the conversion and the shrink each copy it in turn
+# while the one before is still held.
+_PIXEL_BYTES = 4
+_COPIES = 3
+
+
+def _view_bytes(decoded_pixels: int, shown_pixels: int) -> int:
+    """The memory one view holds at its peak, from the pixels decoded and the pixels it cuts out of them."""
+    return _PIXEL_BYTES * (decoded_pixels + _COPIES * shown_pixels)
+
+
+# Decoded pixels, after JPEG's reduced-scale decode, for a view of a whole image: what the budget holds. It is
+# 8192 x 6144 and a little more, so the sensors that cameras call 50 MP, and 48 MP phone HEIF photos, view whole.
+# A larger JPEG asked for at a smaller size decodes at a reduced scale, and a 13,000 px PNG is refused.
+MAX_DECODE_PIXELS = _BUDGET_BYTES // _view_bytes(1, 1)
 # One decode at a time bounds the memory that concurrent image reads can take. On Cloud it
 # serialises the decode children a cell runs.
 _DECODE = threading.Lock()
@@ -224,6 +232,13 @@ def _rgb(image):
     return image if image.mode == "RGB" else image.convert("RGB")
 
 
+def _region_decode_ceiling() -> int:
+    """The decoded pixels a region read accepts: Pillow's own bound on one decode, else what the budget holds."""
+    from PIL import Image
+
+    return Image.MAX_IMAGE_PIXELS or _BUDGET_BYTES // _PIXEL_BYTES
+
+
 # What turns a stored image upright, by EXIF orientation: the table Pillow's `exif_transpose` uses.
 _UPRIGHT = {
     2: "FLIP_LEFT_RIGHT", 3: "ROTATE_180", 4: "FLIP_TOP_BOTTOM", 5: "TRANSPOSE",
@@ -271,10 +286,20 @@ def _render(
                     opened.draft("RGB", (math.ceil(stored[0] * scale), math.ceil(stored[1] * scale)))
         # The header names the decode size. Check it before anything that loads pixels:
         # Pillow decodes a whole PNG to read EXIF that follows the image data.
-        ceiling = MAX_DECODE_PIXELS if region is None else MAX_REGION_DECODE_PIXELS
-        if opened.size[0] * opened.size[1] > ceiling:
-            # Only JPEG decodes at a reduced scale, so only there does a smaller request help.
-            raise _TooLarge(smaller_helps=opened.format == "JPEG")
+        decoded = opened.size[0] * opened.size[1]
+        smaller_helps = opened.format == "JPEG"  # Only JPEG decodes at a reduced scale.
+        if region is None:
+            over = decoded > MAX_DECODE_PIXELS
+        else:
+            # A region is cut out of the decoded pixels before anything else copies them, so the decode may be
+            # larger than a whole view could hold, up to Pillow's own bound on one decode (no warning below it).
+            # The cut is counted from the region's fractions, which turning leaves alone.
+            ceiling = _region_decode_ceiling()
+            cut = math.ceil(region.width * opened.size[0] + 1) * math.ceil(region.height * opened.size[1] + 1)
+            over = decoded > ceiling or _view_bytes(decoded, cut) > _BUDGET_BYTES
+            smaller_helps = smaller_helps or decoded <= ceiling  # a smaller region fits what whole could not
+        if over:
+            raise _TooLarge(smaller_helps=smaller_helps)
         exif = opened.getexif()
         orientation = exif.get(_ORIENTATION)
         original = stored if orientation not in _QUARTER_TURNS else stored[::-1]
@@ -284,6 +309,10 @@ def _render(
         else:
             # Cut the region out in the stored orientation, then turn only the cut: turning first would copy
             # the whole decoded image.
+            # Some decoders (TIFF) turn the image upright as they load it and drop its orientation, so read the
+            # orientation after the load, or the cut is turned twice.
+            opened.load()
+            orientation = opened.getexif().get(_ORIENTATION)
             image = opened.crop(_stored_box(region, opened.size, orientation))
             transpose = _UPRIGHT.get(orientation)
             if transpose is not None:
