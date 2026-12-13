@@ -11,7 +11,7 @@ The merge queue (`scripts/merge_queue.py`) tests queued pull requests together i
 - A failure caused by state that an earlier test left behind fails its rerun too, as long as that state persists. A failing test that cleans the state up itself, in its own teardown, passes its rerun and appears in the flake list.
 - A crashed worker fails the shard because the shards distribute tests with `--dist loadfile`. pytest-rerunfailures reschedules a crashed test only where xdist can move it to another worker; under `loadfile` it cannot, so the crash counts as a failure. Under `--dist load` or `worksteal` a crash would pass. `tests/test_ci_reruns.py` reads the distribution mode from ci.yml, so a change of mode fails that test.
 
-A rerun costs the test's own time. Under xdist the plugin also exchanges two messages per test with the controller over a local socket, and Nagle's algorithm holds the second for a delayed ACK on every test. `tests/ci_reruns.py` sets `TCP_NODELAY` on that socket, which brings the cost back to near zero. A whole-job rerun costs a new runner, its setup and the whole shard, after the rest of the run has finished.
+A rerun costs the test's own time. Under xdist the plugin also exchanges two messages per test with the controller over a local socket, and Nagle's algorithm holds the second for a delayed ACK on every test. `tests/ci_reruns.py` sets `TCP_NODELAY` on that socket, which removed the per-test wait in a local probe. A whole-job rerun costs a new runner, its setup and the whole shard, after the rest of the run has finished.
 
 This reverses the decision of 2026-11-08 to decline in-job retry. That decision rested on the find-recall-efficiency requirement "Structural Scaling Is The CI Gate" and on fixing causes instead of retrying. The rerun adds no timing threshold, and with the fresh-process check below it keeps the queue's existing rule that a flake fails nothing and a breakage fails twice; it only moves that rule from the job to the test.
 
@@ -21,7 +21,7 @@ A whole-job rerun starts a fresh process; the in-worker rerun does not. A test t
 
 ### First run attempt only
 
-On attempt 2 and later no test reruns, so the queue's whole-job rerun behaves as today. A test gets at most three runs on one tree, where today it gets two. A deterministic breakage fails all three.
+On attempt 2 and later no test reruns, so the queue's whole-job rerun behaves as today. A test gets at most four runs on one tree, where today it gets two: its run, its rerun and its fresh-process run on attempt 1, and one run on attempt 2. A deterministic breakage fails the shard on its rerun, or the fresh-process check, and then attempt 2.
 
 ### Not on pull requests
 

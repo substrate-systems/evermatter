@@ -82,15 +82,18 @@ def test_b_passes():
 """
 
 
-def _distribution_flags(job: str) -> list[str]:
-    """The shard's own -n, --dist and --max-worker-restart, read from ci.yml.
+def _shard_flags(job: str) -> list[str]:
+    """The shard's own -n, --dist, --max-worker-restart and rerun flags, read from ci.yml.
 
     pytest-rerunfailures moves a crashed test to another worker when xdist can; only
     file-scoped distribution keeps a crash failing, so these flags are part of the gate.
+    The rerun flags sit in a quoted string of a GitHub expression, which shlex keeps whole.
     """
     steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][job]["steps"]
     command = next(step["run"] for step in steps if step.get("name", "").startswith("Run tests"))
     words = shlex.split(command.replace("\\\n", " "))
+    reruns = [word.split() for word in words if word.startswith("--reruns ")]
+    assert len(reruns) == 1, f"{job}: the test step no longer names its rerun flags once"
     flags: list[str] = []
     for at, word in enumerate(words):
         if word in ("-n", "--dist"):
@@ -98,7 +101,7 @@ def _distribution_flags(job: str) -> list[str]:
         elif word.startswith("--max-worker-restart="):
             flags.append(word)
     assert len(flags) == 5, f"{job}: the test step no longer names -n, --dist and --max-worker-restart once each"
-    return flags
+    return flags + reruns[0]
 
 
 def _project(tmp_path: Path, module: str) -> tuple[Path, dict[str, str]]:
@@ -118,17 +121,23 @@ def _shard(tmp_path: Path, module: str, job: str = "core-tests") -> int:
     project, env = _project(tmp_path, module)
     command = [
         sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-        *_distribution_flags(job), "-o", "timeout=60",
-        "--reruns", "1", "--reran-tests-file=reran.txt",
+        *_shard_flags(job), "-o", "timeout=60",
     ]
     return subprocess.run(command, cwd=project, env=env, capture_output=True, timeout=120).returncode
+
+
+def _check_paths() -> list[str]:
+    """The reran-tests file that ci.yml's fresh-process step reads."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["core-tests"]["steps"]
+    command = next(step["run"] for step in steps if "new process" in step.get("name", ""))
+    return [shlex.split(command)[2]]
 
 
 def _fresh_check(tmp_path: Path) -> subprocess.CompletedProcess[str]:
     project, env = tmp_path / "project", {**os.environ, "FLAKE_FLAG": str(tmp_path / "flag")}
     env.pop("GITHUB_STEP_SUMMARY", None)
     command = [
-        sys.executable, str(REPOSITORY / "scripts" / "ci_rerun_check.py"), "reran.txt", "junit",
+        sys.executable, str(REPOSITORY / "scripts" / "ci_rerun_check.py"), *_check_paths(), "junit",
         "--", sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
     ]
     return subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=120)

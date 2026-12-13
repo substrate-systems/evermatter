@@ -37,7 +37,7 @@ CI SHALL run, for each pull request, draft or ready, the partial-tier jobs other
 
 #### Scenario: Long jobs keep their cases
 - **WHEN** CI divides long-running Full work using measured case durations
-- **THEN** every collected case runs exactly once, apart from the single rerun of a failed case that the shard rerun requirement allows, and the receipt retains observed timing, including queue time
+- **THEN** every collected case runs exactly once, apart from the single rerun of a failed case and the new-process run of a test that passed only on that rerun, which the rerun requirements allow, and the receipt retains observed timing, including queue time
 
 #### Scenario: Paired sampling spans runners
 - **WHEN** CI partitions paired recall cases across runners

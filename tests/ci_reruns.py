@@ -29,6 +29,8 @@ class RerunRecorder:
         # The xdist controller receives every worker's reports; only it writes the file. The
         # environment cannot tell: a pytest run nested inside a worker inherits PYTEST_XDIST_WORKER.
         if report.outcome == "rerun" and self.controller:
+            # CI points it into test-results/, which the junit writer creates only at session end.
+            self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("a", encoding="utf-8") as reran:
                 reran.write(report.nodeid + "\n")
 
