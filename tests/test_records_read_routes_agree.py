@@ -870,7 +870,7 @@ def test_a_session_store_lock_that_outlasts_a_delegated_read_names_the_governanc
 def test_a_delegated_session_with_more_grants_than_its_stamp_holds_still_queues(service, monkeypatch, tmp_path):
     """More active grants than a release stamp holds raise the session's unavailable error from the grant read. Such a
     session never gives the fixed part of an expired one, which would hide a grant revocation: the read cannot prove
-    its stamp, so it queues (`release_policy_unproven`) until task 4.6 (task 4.3)."""
+    its stamp, so it queues (`release_policy_unproven`) until task 4.7 (task 4.3)."""
     import hashlib
 
     from test_authorization_session_authority import NOW
