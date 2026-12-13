@@ -108,6 +108,8 @@ def _shard_flags(job: str) -> list[str]:
         elif word.startswith("--max-worker-restart="):
             flags.append(word)
     assert len(flags) == 5, f"{job}: the test step no longer names -n, --dist and --max-worker-restart once each"
+    # In CI an undefined variable expands to nothing, which turns the recorder off without failing.
+    assert not any("$" in word for word in reruns[0]), f"{job}: the workflow env no longer defines the reran-tests path"
     return flags + reruns[0]
 
 
@@ -137,7 +139,9 @@ def _shard(tmp_path: Path, module: str, job: str = "core-tests") -> int:
 
 def _check_path(job: str) -> str:
     """The reran-tests file that the job's fresh-process step reads."""
-    return _words(job, "new process")[2]
+    path = _words(job, "new process")[2]
+    assert "$" not in path, f"{job}: the workflow env no longer defines the reran-tests path"
+    return path
 
 
 def _fresh_check(tmp_path: Path, job: str) -> subprocess.CompletedProcess[str]:
