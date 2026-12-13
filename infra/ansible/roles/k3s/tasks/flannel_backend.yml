@@ -18,6 +18,21 @@
       k3s_flannel_backend must be one of {{ k3s_flannel_backends | join(', ') }}.
       It is {{ k3s_flannel_backend | to_json }}.
 
+# validate.yml ends a removed agent's run on this result. The backend guard and
+# the module check read it too: a removed agent runs no K3s and keeps its
+# flannel file until its server is destroyed, and must not block runs on the
+# rest of the fleet.
+- name: Look for the removal marker on the agent
+  ansible.builtin.stat:
+    path: /etc/rancher/k3s/removed
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: k3s_removed_marker
+  when: k3s_node_role == 'agent'
+  # A tagged run, such as --tags cellctl_seccomp, must still skip a removed agent.
+  tags: [always]
+
 # Each read prints only what its guard needs, never the file: the role reads
 # no node file back to the controller (test_hosted_ansible_contract.py). Both
 # run in check mode too, so a --check run refuses as well. The deploy gate
@@ -39,6 +54,7 @@
   register: k3s_flannel_type_running
   changed_when: false
   check_mode: false
+  when: k3s_node_role != 'agent' or not k3s_removed_marker.stat.exists
 
 # Prevents: a run from a checkout older than the switch or the rollback, which
 # moves every firewall back to the other backend and restarts K3s on it outside
@@ -56,11 +72,14 @@
     fail_msg: >-
       {{ inventory_hostname }} runs the {{ k3s_flannel_backend_running }} flannel backend
       ({{ k3s_flannel_conf_path }}), but this checkout requests {{ k3s_flannel_backend }}.
-      Nothing was changed. Run from a checkout at or after the commit that set
-      {{ k3s_flannel_backend_running }}, such as current main. Pass
-      --k3s-flannel-backend-change to infra/scripts/ansible_with_sops.sh only in the
-      operator window that changes the backend.
-  when: k3s_flannel_type_running.stdout | length > 0
+      Nothing was changed. If this checkout is older than the commit that set
+      {{ k3s_flannel_backend_running }}, run from current main. If a backend window
+      stopped part-way, finish it from its selected checkout with
+      --k3s-flannel-backend-change to infra/scripts/ansible_with_sops.sh, which only
+      that window passes.
+  when:
+    - k3s_node_role != 'agent' or not k3s_removed_marker.stat.exists
+    - k3s_flannel_type_running.stdout | length > 0
 
 - name: Look for the K3s configuration the server runs
   ansible.builtin.stat:
@@ -135,7 +154,9 @@
   register: k3s_flannel_wireguard_module
   changed_when: false
   failed_when: false
-  when: k3s_flannel_backend == 'wireguard-native'
+  when:
+    - k3s_flannel_backend == 'wireguard-native'
+    - k3s_node_role != 'agent' or not k3s_removed_marker.stat.exists
 
 # Prevents: K3s restarting on a kernel that cannot create flannel's WireGuard
 # device, which leaves the node without a pod network. Fires wrongly: never
@@ -150,4 +171,6 @@
       {{ k3s_flannel_wireguard_module.stderr | default('', true) | trim
          or k3s_flannel_wireguard_module.msg | default('no output', true) }}.
       Nothing was changed on this node. Install the module for the running kernel, then run again.
-  when: k3s_flannel_backend == 'wireguard-native'
+  when:
+    - k3s_flannel_backend == 'wireguard-native'
+    - k3s_node_role != 'agent' or not k3s_removed_marker.stat.exists

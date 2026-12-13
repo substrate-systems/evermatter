@@ -4,7 +4,7 @@ locals {
 
 # Public exposure of an agent is 443, plus administrator SSH only during a
 # break-glass window; routine administration uses the company NetBird. Cluster
-# traffic (K3s API, Flannel VXLAN, kubelet) uses the private network, which
+# traffic (K3s API, Flannel, kubelet) uses the private network, which
 # Hetzner firewalls do not filter; the k3s role's host firewall admits it only
 # from the other K3s nodes' declared private addresses. The base role forbids
 # TCP forwarding, so the server cannot act as a jump host.

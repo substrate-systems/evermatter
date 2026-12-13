@@ -181,17 +181,8 @@
       setting k3s_flannel_mtu to {{ k3s_cloud_network_mtu }}, never by unsetting it.
   when: k3s_flannel_mtu is none
 
-- name: Look for the removal marker on the agent
-  ansible.builtin.stat:
-    path: /etc/rancher/k3s/removed
-    get_checksum: false
-    get_mime: false
-    get_attributes: false
-  register: k3s_removed_marker
-  when: k3s_node_role == 'agent'
-  # A tagged run, such as --tags cellctl_seccomp, must still skip a removed agent.
-  tags: [always]
-
+# "Look for the removal marker on the agent" runs in flannel_backend.yml, which
+# this file imports above, so the backend guard can skip a removed agent too.
 - name: Report that a removed agent is not rejoined
   ansible.builtin.debug:
     msg: >-

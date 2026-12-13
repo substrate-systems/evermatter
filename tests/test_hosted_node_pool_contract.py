@@ -837,7 +837,7 @@ def test_the_pod_network_and_flannel_mtu_render_from_one_place(tmp_path: Path) -
     play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
         {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
         {"ansible.builtin.set_fact": {
-            "k3s_cluster_cidr": "10.44.0.0/16", "k3s_flannel_mtu": 1380,
+            "k3s_cluster_cidr": "10.44.0.0/16", "k3s_flannel_mtu": 1380, "k3s_flannel_backend": "vxlan",
             "k3s_server_token": "s" * 32, "k3s_agent_token": "a" * 32, "k3s_agent_join_token": "test-token",
             "private_node_ip": "10.0.0.2", "k3s_server_private_ip": "10.0.0.1",
             "k3s_resolved_private_interface": "eth0",
@@ -957,22 +957,26 @@ def test_the_role_refuses_to_unset_a_flannel_mtu_it_applied(tmp_path: Path, inst
 
 
 @pytest.mark.parametrize(
-    "installed,requested,change,refused",
+    "installed,requested,change,refused,removed",
     [
         # A checkout older than the switch: every firewall and the server would
         # go back to VXLAN outside a window, and pod traffic to clear text.
-        ("wireguard", "vxlan", False, True),
+        ("wireguard", "vxlan", False, True, False),
         # A checkout older than a rollback would switch the fleet unreviewed.
-        ("vxlan", "wireguard-native", False, True),
+        ("vxlan", "wireguard-native", False, True, False),
         # The rollback window's own run.
-        ("wireguard", "vxlan", True, False),
-        ("wireguard", "wireguard-native", False, False),
+        ("wireguard", "vxlan", True, False, False),
+        ("wireguard", "wireguard-native", False, False, False),
         # A node before the MTU rollout, or a fresh agent, has no file yet.
-        (None, "wireguard-native", False, False),
+        (None, "wireguard-native", False, False, False),
+        # An agent that remove-agent.yml stopped keeps its VXLAN file until its
+        # server is destroyed; after the switch neither that file nor a kernel
+        # without the module may block every run.
+        ("vxlan", "wireguard-native", False, False, True),
     ],
 )
 def test_the_role_refuses_to_change_the_installed_flannel_backend_outside_a_window(
-    tmp_path: Path, installed: str | None, requested: str, change: bool, refused: bool
+    tmp_path: Path, installed: str | None, requested: str, change: bool, refused: bool, removed: bool
 ) -> None:
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
@@ -980,16 +984,26 @@ def test_the_role_refuses_to_change_the_installed_flannel_backend_outside_a_wind
     if installed is not None:
         conf.write_text(json.dumps({"Network": "10.42.0.0/16", "EnableIPv4": True,
                                     "Backend": {"Type": installed, "MTU": 1400}}), encoding="utf-8")
+    marker = tmp_path / "removed"
+    if removed:
+        marker.write_text("", encoding="utf-8")
     checks = [task for task in _yaml(K3S_ROLE / "tasks/flannel_backend.yml") if task["name"] in (
+        "Look for the removal marker on the agent",
         "Read the flannel backend the node runs",
         "Refuse a run that would change the flannel backend outside a window",
+        "Load the WireGuard kernel module",
+        "Refuse a node whose kernel cannot load the WireGuard module",
     )]
-    assert len(checks) == 2
+    assert len(checks) == 5
+    # The real marker check, pointed at this test's directory instead of /etc.
+    checks[0]["ansible.builtin.stat"]["path"] = str(marker)
     play = tmp_path / "backend-change.yml"
     play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
         {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
         {"ansible.builtin.set_fact": {"k3s_flannel_conf_path": str(conf), "k3s_flannel_backend": requested,
-                                      "k3s_flannel_backend_change": change}},
+                                      "k3s_flannel_backend_change": change, "k3s_node_role": "agent",
+                                      "k3s_flannel_wireguard_modprobe": [
+                                          "/usr/bin/false" if removed else "/usr/bin/true"]}},
         *checks,
     ]}]))
     result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
@@ -1474,6 +1488,7 @@ def test_the_flannel_handler_refuses_a_node_left_on_the_old_mtu_or_backend(
         # and the other backend's device.
         "vars": {"k3s_flannel_observed": {"rc": 0, "stdout_lines": [
                      device, "FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_SUBNET=10.42.1.1/24", subnet_env]},
+                 "k3s_flannel_observed_device": {"stat": {"exists": True}},
                  "k3s_flannel_observed_leftover": {"results": [{"item": "other-device",
                                                                 "stat": {"exists": leftover}}]}},
         "tasks": [{"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
@@ -1488,11 +1503,45 @@ def test_the_flannel_handler_refuses_a_node_left_on_the_old_mtu_or_backend(
         assert f"did not take the {backend} backend at k3s_flannel_mtu 1400" in result.stdout, result.stdout
 
 
+@pytest.mark.parametrize(
+    "device_exists,advice",
+    [
+        # Neither device: only a K3s restart creates one; a rerun skips the recreation.
+        (False, "Neither device exists: restart k3s"),
+        # The device exists but /run/flannel/subnet.env is missing: a rerun repairs it, no restart.
+        (True, "Run site.yml again: it recreates a device"),
+    ],
+)
+def test_the_flannel_handler_advises_a_restart_only_when_no_device_exists(
+    tmp_path: Path, device_exists: bool, advice: str
+) -> None:
+    if ANSIBLE_PLAYBOOK is None:
+        pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
+    check = next(handler for handler in _yaml(K3S_ROLE / "handlers/main.yml")
+                 if handler["name"] == "Require the flannel device and new pods at the configured MTU")
+    play = tmp_path / "advice.yml"
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False,
+        # The combined read fails either way: the device or subnet.env is missing.
+        "vars": {"k3s_flannel_observed": {"rc": 1, "stdout_lines": [], "stderr": "No such file or directory"},
+                 "k3s_flannel_observed_device": {"stat": {"exists": device_exists}},
+                 "k3s_flannel_observed_leftover": {"results": [{"item": "other-device",
+                                                                "stat": {"exists": False}}]}},
+        "tasks": [{"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+                  {"ansible.builtin.set_fact": {"k3s_flannel_mtu": 1400, "k3s_flannel_backend": "wireguard-native"}},
+                  {key: value for key, value in check.items() if key != "listen"}]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    assert result.returncode != 0, result.stdout
+    assert advice in result.stdout, result.stdout
+
+
 def test_join_playbook_skips_a_host_that_removal_marked() -> None:
     validate = _read(K3S_ROLE / "tasks/validate.yml")
     stop = _read(K3S_ROLE / "tasks/remove_stop.yml")
     site = _yaml(ANSIBLE / "site.yml")
-    assert "path: /etc/rancher/k3s/removed" in validate
+    # validate.yml imports flannel_backend.yml, which looks for the marker.
+    assert "path: /etc/rancher/k3s/removed" in _read(K3S_ROLE / "tasks/flannel_backend.yml")
+    assert "ansible.builtin.import_tasks: flannel_backend.yml" in validate
     assert "ansible.builtin.meta: end_host" in validate
     assert "dest: /etc/rancher/k3s/removed" in stop
     harden = next(play for play in site if play["name"].startswith("Harden"))["pre_tasks"]

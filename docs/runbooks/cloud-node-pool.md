@@ -85,6 +85,9 @@ selects, including the Tang keys and each dedicated host's passphrase once they
 are selected. Escrowing a new version changes nothing until a reviewed commit
 selects it.
 
+Once the cluster runs flannel's `wireguard-native` backend, check each join with
+[Check an agent's join after the switch](cloud-dedicated-host.md#check-an-agents-join-after-the-switch).
+
 ## Reserve an agent for one selected cell
 
 Before any reserved agent joins, deploy the signed reservation-aware cellctl
