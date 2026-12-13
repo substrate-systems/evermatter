@@ -161,6 +161,10 @@ The platform can unwrap that root in standard mode.
 In tenant-locked mode, the tenant holds the root; media work reports `locked` until the tenant unlocks it.
 This contract does not imply that tenant lock or its delivery channel is implemented.
 
+**Operator-blind vaults (B-M1).** The operator-blind mode (M2) runs each vault in its own confidential VM, and keys reach only an attested VM. It binds this change:
+"For M2 vaults, every decryption of an original, including export packing of evicted originals, runs inside the cell. The media edge never holds a media key for an M2 vault."
+So for an M2 vault, hydration and the export pack (D8) run inside that vault's confidential VM, not in a separate Job pod. The edge serves only ciphertext, as in every mode.
+
 ### Who can read an original
 
 | Where the original is | Who can read the plaintext |

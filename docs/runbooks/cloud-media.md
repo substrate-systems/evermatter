@@ -15,7 +15,7 @@ Media extraction makes uploaded files searchable. The Cloud image carries these 
 - `speech` transcribes audio and video through ONNX Runtime Whisper `large-v3-turbo`, using the published int8 weights.
 
 Plain text, email and calendar files need no engine and are always read.
-The Cloud image does not ship the CLIP image encoder.
+The Cloud image ships the CLIP image tower and its multilingual query tower as pinned ONNX builds. Image search stays off until a cell enables it; see [Speech and image query artifacts](#speech-and-image-query-artifacts).
 
 HEIC images use the maintained Pillow decoder shared by OCR and personal image embeddings.
 The Cloud image gate includes a real HEIC sample with known text and runs without networking.
