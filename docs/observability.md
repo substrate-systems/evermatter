@@ -333,7 +333,9 @@ it with `evermatter logs verify`.
   own work: `gc_pause_ms` and `gc_collections` (the counts of generation 0, 1
   and 2) are the garbage collector's pauses across the whole process during the
   call, and `cpu_by_thread` is the three threads that used the most CPU in
-  `cpu_window_ms`, each as its Python thread name and `cpu_ms`. A sampler thread
+  `cpu_window_ms`, each as its Python thread name, native thread id `tid`, `cpu_ms`
+  and `same_name_threads`, the count of threads alive at the window's end with that
+  name (pool workers share one name, so "1 of 40" reads apart from "the only one"). A sampler thread
   reads every thread's CPU ticks from `/proc/self/task` once a second and keeps
   the last three minutes; a slow call's end diffs the two samples nearest its
   start and end, so the window is up to a second wider or narrower than the

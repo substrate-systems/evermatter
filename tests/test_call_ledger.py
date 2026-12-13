@@ -403,6 +403,31 @@ def test_a_slow_call_names_the_thread_that_used_the_cpu_and_the_collector_pause(
     assert "unavailable" not in slow
 
 
+def test_threads_that_share_a_name_are_told_apart_by_id_and_counted(ledger_dir: Path, cpu_sampler) -> None:
+    """Pool workers share one thread name, so each entry names its thread id and how many threads share its name."""
+    import threading
+
+    stop = threading.Event()
+
+    def spin() -> None:
+        while not stop.is_set():
+            pass
+
+    spinners = [threading.Thread(target=spin, name="pool-worker") for _ in range(2)]
+    for spinner in spinners:
+        spinner.start()
+    try:
+        row = _slow_call_row(ledger_dir, lambda: time.sleep(0.8))
+    finally:
+        stop.set()
+        for spinner in spinners:
+            spinner.join(10)
+
+    entries = [thread for thread in row["slow_call"]["cpu_by_thread"] or [] if thread["name"] == "pool-worker"]
+    assert sorted(entry["tid"] for entry in entries) == sorted(spinner.native_id for spinner in spinners), row["slow_call"]
+    assert [entry["same_name_threads"] for entry in entries] == [2, 2]
+
+
 def test_a_fast_call_has_no_slow_call_block(ledger_dir: Path, cpu_sampler) -> None:
     assert "slow_call" not in _slow_call_row(ledger_dir, lambda: None)
 

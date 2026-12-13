@@ -805,6 +805,19 @@ _MAX_SLOW_THREADS = 3
 _SLOW_THREAD_NAME_CHARS = 64
 
 
+def _clip_slow_thread(thread: Mapping[str, Any]) -> dict[str, Any]:
+    """One busy thread of a slow call: its name, native thread id, CPU and how many threads share the name."""
+
+    def count(key: str) -> int | None:
+        value = thread.get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    return {
+        "name": str(thread.get("name", ""))[:_SLOW_THREAD_NAME_CHARS], "tid": count("tid"),
+        "cpu_ms": thread.get("cpu_ms"), "same_name_threads": count("same_name_threads"),
+    }
+
+
 def _clip_slow_call(slow: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """The slow-call block as a bounded, canonical shape, rebuilt key by key like `_clip_budget`.
 
@@ -829,7 +842,7 @@ def _clip_slow_call(slow: Mapping[str, Any] | None) -> dict[str, Any] | None:
         ),
         "cpu_by_thread": (
             [
-                {"name": str(thread.get("name", ""))[:_SLOW_THREAD_NAME_CHARS], "cpu_ms": thread.get("cpu_ms")}
+                _clip_slow_thread(thread)
                 for thread in threads[:_MAX_SLOW_THREADS]
                 if isinstance(thread, Mapping) and isinstance(thread.get("cpu_ms"), (int, float))
             ]

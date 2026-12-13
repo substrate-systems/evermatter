@@ -18,7 +18,7 @@ import logging
 import os
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from typing import Any
 
 from . import call_spans
@@ -154,12 +154,18 @@ def _busiest_threads(sampler: _Sampler, began: float, ended: float) -> tuple[lis
         # The call is older than the retained samples, or the sampler stalled around it.
         return None, None, "samples_do_not_cover_the_call"
     tick_ms = 1000.0 / os.sysconf("SC_CLK_TCK")
+    # Pool workers share one name ("AnyIO worker thread"), so a name alone cannot say which thread or how
+    # many: each entry also carries its thread id and the count of threads alive at the window's end with its name.
+    same_name = Counter(name for _, name in last[1].values())
     spent = []
     for tid, (ticks, name) in last[1].items():
         # A thread that began inside the window had no CPU before it.
         used = ticks - first[1].get(tid, (0, ""))[0]
         if used > 0:
-            spent.append((used, name))
+            spent.append((used, tid, name))
     spent.sort(key=lambda item: item[0], reverse=True)
-    top = [{"name": name, "cpu_ms": round(used * tick_ms)} for used, name in spent[:TOP_THREADS]]
+    top = [
+        {"name": name, "tid": tid, "cpu_ms": round(used * tick_ms), "same_name_threads": same_name[name]}
+        for used, tid, name in spent[:TOP_THREADS]
+    ]
     return top, round((last[0] - first[0]) * 1000.0), None
