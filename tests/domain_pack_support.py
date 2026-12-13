@@ -20,7 +20,7 @@ import pytest
 from test_collection_store_service import OWNER, store_meta
 
 from evermatter import commands, writer_lease
-from evermatter.collection_store import authority, schema
+from evermatter.collection_store import schema
 from evermatter.governance.principal import request_scope
 
 FIXTURES = Path(__file__).parent / "pack_fixtures/reading-list"
@@ -76,11 +76,15 @@ def in_store(service: Any, work: Callable[[], T]) -> T:
         writer_lease.invoke_command(replace(command, leaf=leaf), service.root, action="create",
                                     manifest_path="Knowledge Base/Records/Routing/_collection.md",
                                     manifest_text=STORE_ROUTING_MANIFEST, why="pack test")
-    # A collection that ``work`` created finishes its setup in the background; the next step reads it as a later request would.
-    deadline = time.monotonic() + 60
-    while authority.PENDING_CREATE in store_meta(service.root) and time.monotonic() < deadline:
-        time.sleep(0.1)
     return produced[0]
+
+
+def rendered(service: Any, *pages: str) -> None:
+    """Wait until the store has rendered each collection page: a create writes its page a moment after it answers."""
+    deadline = time.monotonic() + 30
+    while not all((service.root / page).exists() for page in pages):
+        assert time.monotonic() < deadline, f"the store did not render {[page for page in pages if not (service.root / page).exists()]}"
+        time.sleep(0.1)
 
 
 @pytest.fixture(autouse=True)

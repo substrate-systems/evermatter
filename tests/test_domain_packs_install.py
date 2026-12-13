@@ -8,7 +8,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from domain_pack_support import edited, files_of, in_store, settled, write_folder  # noqa: F401
+from domain_pack_support import (  # noqa: F401
+    edited,
+    files_of,
+    in_store,
+    rendered,
+    settled,
+    write_folder,
+)
 from test_collection_store_service import service as service  # noqa: F401
 
 from evermatter import record_memory, vault, writer_lease
@@ -53,7 +60,9 @@ def install(service, source, resolutions=None, plan_id=None):  # noqa: F811
 def confirmed_install(service, source, resolutions=None, *, plan_id=None):  # noqa: F811
     if plan_id is None:
         plan_id = preview(service, source, resolutions)["plan_id"]
-    for _ in range(5):
+    # The store sets up one new collection at a time, so a pack with several takes one rerun for each.
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
         result = install(service, source, resolutions, plan_id)
         if not result.get("paused"):
             return result
@@ -88,7 +97,10 @@ def create_collection(service, page: str, title: str, fields: str, key: str) -> 
         with writer_lease.mutation_step("test:own collection"):
             return record_memory.record_memory(service.root, action="create", why="test", manifest_path=page, manifest_text=manifest)
 
-    return in_store(service, create)["collection_id"]
+    created = in_store(service, create)["collection_id"]
+    # A preview that maps onto the collection reads it, and a new one answers busy until the store has set it up.
+    rendered(service, page)
+    return created
 
 
 @contextmanager
@@ -196,8 +208,10 @@ def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates
     source = write_folder(tmp_path, files_of("v1"))
     plan_id = preview(service, source)["plan_id"]
     with second_create_refused():
-        paused_install(service, source, plan_id)
+        paused = paused_install(service, source, plan_id)
 
+    # A store sets up one new collection at a time, so the pause shows how far the reruns have got.
+    assert "1 of 3 new collections are set up" in paused["outcome"]
     unfinished = pack_record.read(service.root, "reading-list").entry
     assert unfinished.state == "installing" and unfinished.plan_id == plan_id
     assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()

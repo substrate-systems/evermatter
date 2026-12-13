@@ -1342,7 +1342,7 @@ REVIEW_QUEUES: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed queue
 class ListReviewItems(Wire):
     queue: Literal[*REVIEW_QUEUES] | None = Field(default=None, description="One queue; due items by default.")
     categories: list[str] | None = Field(default=None, description="Keep only these kinds of item.")
-    continuation: str | None = Field(default=None, description="Held packs only. Pass the continuation from the last reply's meta.")
+    continuation: str | None = Field(default=None, description="Held packs: last reply's continuation.")
     limit: int | None = None
 
 

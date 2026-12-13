@@ -12,10 +12,11 @@ from pathlib import Path
 
 import pytest
 from conftest import _drain_background_threads
-from domain_pack_support import files_of, in_store, settled, write_folder  # noqa: F401
+from domain_pack_support import files_of, in_store, rendered, settled, write_folder  # noqa: F401
 from starlette.testclient import TestClient
 from test_collection_store_service import service as service  # noqa: F401
 from test_collection_store_writer import CID, KEY, create, manifest_path, store  # noqa: F401
+from test_domain_packs_install import confirmed_install
 from test_latency_gate import _seed_freshness_live
 
 from evermatter import (
@@ -834,7 +835,10 @@ def test_a_collection_that_references_another_and_a_vault_relation_exports_only_
     from evermatter.domain_packs import record
 
     source = write_folder(tmp_path, files_of("v1"))
-    in_store(service, lambda: pack_install.install(service.root, source, None, pack_plan.preview(service.root, source, None, surface="local")["plan_id"], surface="local"))
+    confirmed_install(service, source)
+    rendered(service, *READING_PAGES.values())
+    # Finish indexing from the install, so both exports see one name index and list the same ids.
+    _drain_background_threads()
     reading = {"pack_id": "reading-copy", "version": "1.0.0", "title": "Reading list", "description": "Track the books you read.", "surface": "local"}
 
     def run(**selection):

@@ -373,8 +373,13 @@ class _Run:
         self._reload()
 
     def paused(self) -> dict[str, Any]:
-        outcome = (f"{self.NOUN} of {self.pack.title} {self.pack.version} paused while the collection store finishes its last write. "
-                   f"Run {self.CALL} again with the same source and plan_id in a few seconds. Skill changes may be incomplete.")
+        # The store sets up one new collection at a time, so each run lands the next; the count shows a rerun progressing.
+        planned = [item.id for item in self.plan.parts if item.kind == KIND_COLLECTION and item.action == CREATE]
+        landed = sum(1 for part_id in planned
+                     if part_id in self.entry.parts and self.entry.parts[part_id].disposition == record_mod.CREATED)
+        outcome = (f"{self.NOUN} of {self.pack.title} {self.pack.version} paused: {landed} of {len(planned)} new collections are set up, "
+                   f"and the collection store is still setting up the last one. Run {self.CALL} again with the same source and "
+                   f"plan_id shortly; each run sets up the next collection. Skill changes may be incomplete.")
         return {"outcome": outcome, "paused": True, "held": [],
                 "parts": [{"part": part.id, "kind": part.kind, "disposition": part.disposition, "target": part.target}
                           for part in self.entry.parts.values()],
