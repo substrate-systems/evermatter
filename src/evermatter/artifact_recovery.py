@@ -336,7 +336,8 @@ def stage(
                 path, metadata = binding()
                 if materialize:
                     fetching = time.monotonic()
-                    stack.enter_context(media_store.local_originals(root, (path,), read=True))
+                    # One original, never a folder walk: a path that became a folder must not fetch what is below it.
+                    stack.enter_context(media_store.local_originals(root, (path,), read=True, walk=False))
                     # The deadline bounds reading the file. Time spent fetching an evicted one back does not count:
                     # a deadline spent on the fetch refused a file that had just arrived.
                     deadline += time.monotonic() - fetching
