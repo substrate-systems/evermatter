@@ -35,7 +35,17 @@ from functools import partial, wraps
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Annotated, Any, Literal, NamedTuple, NotRequired, TypeVar, cast, get_args
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    Literal,
+    NamedTuple,
+    NotRequired,
+    TypeVar,
+    cast,
+    get_args,
+)
 
 from pydantic import ConfigDict, Field, StrictInt, StringConstraints, WithJsonSchema
 from typing_extensions import TypedDict
@@ -118,7 +128,6 @@ from . import link_summary as link_summary_module
 from . import list_directory as list_directory_module
 from . import list_inbound_links as list_inbound_links_module
 from . import list_trash as list_trash_module
-from . import media_readings as media_readings_module
 from . import memory_context as memory_context_module
 from . import memory_refs as memory_refs_module
 from . import memory_schema as memory_schema_module
@@ -242,6 +251,9 @@ from .vault import (
     resolve_under_vault,
 )
 from .viewer_map import op_viewer_map
+
+if TYPE_CHECKING:
+    from . import media_readings
 
 log = logging.getLogger(__name__)
 
@@ -9135,10 +9147,13 @@ def _without_readings(result: dict) -> dict:
     of each part it shows. Without the block the body is part of the page, so the read drops what names the whole
     page, as a window does: a whole-body edit from it would otherwise delete the readings.
     """
+    # Imported here: the readings reader loads the media stack, which a bare import of this module must not.
+    from . import media_readings
+
     body, frontmatter = result.get("body"), result.get("frontmatter")
-    if not (isinstance(body, str) and isinstance(frontmatter, dict) and media_readings_module.on_page_of_original(frontmatter)):
+    if not (isinstance(body, str) and isinstance(frontmatter, dict) and media_readings.on_page_of_original(frontmatter)):
         return result
-    kept = media_readings_module.without_block(body)
+    kept = media_readings.without_block(body)
     if kept == body:
         return result
     return {
@@ -12345,7 +12360,7 @@ def _show_images(
         # The custody refusal stays content-free: missing, changed and withheld look the same.
         raise ValueError(f"ORIGINAL_UNAVAILABLE: {selected[0] if len(selected) == 1 else 'an image'} cannot be shown; check the path, or retry if the server was busy") from error
     shown = result.images
-    pages: dict[str, media_readings_module.PageReadings | None] = {}
+    pages: dict[str, media_readings.PageReadings | None] = {}
     images = [_shown_image_entry(vault_root, item, pages) for item in shown]
     cause = "ran out of request time" if result.not_shown_reason == "time" else "did not fit in this call"
     # A tile call names one image; the time can run out before its first tile, so name it from the request.
@@ -12395,7 +12410,7 @@ def _show_images(
     )
 
 
-def _shown_image_entry(vault_root: Path, item, pages: dict[str, media_readings_module.PageReadings | None]) -> dict:
+def _shown_image_entry(vault_root: Path, item, pages: dict[str, media_readings.PageReadings | None]) -> dict:
     """What one shown image is of: its original, the box and scale, its codecs, whether it is exact, and its readings.
 
     `pages` holds each Source page this call has read, so the tiles of one image read their page once.
@@ -12435,11 +12450,11 @@ def _shown_image_entry(vault_root: Path, item, pages: dict[str, media_readings_m
     return entry
 
 
-def _shown_readings(vault_root: Path, item, pages: dict[str, media_readings_module.PageReadings | None]) -> dict:
+def _shown_readings(vault_root: Path, item, pages: dict[str, media_readings.PageReadings | None]) -> dict:
     """The readings of the original that overlap the shown part; an unreadable page says so, never 'no readings'.
 
     `pages` keeps each page's readings, read once for every tile of its image that the call shows."""
-    from . import media_processing, originals
+    from . import media_processing, media_readings, originals
 
     if item.path not in pages:
         try:
@@ -12448,7 +12463,7 @@ def _shown_readings(vault_root: Path, item, pages: dict[str, media_readings_modu
         except (OSError, ValueError, media_processing.MediaProcessingError):
             pages[item.path] = None
         else:
-            pages[item.path] = media_readings_module.PageReadings(content)
+            pages[item.path] = media_readings.PageReadings(content)
     readings = pages[item.path]
     if readings is None:
         return {"readings": [], "readings_state": "unavailable"}
