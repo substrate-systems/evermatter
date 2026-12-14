@@ -2599,6 +2599,7 @@ class CollectionWriter:
         records._refuse_excluded_manifest_fields(manifest)
         collections.require_valid_subject(manifest)
         collections.require_valid_dated(manifest)
+        collections.require_valid_follow_up(manifest)
         record_formats.validate_storage_contract(manifest)
         if manifest.storage.strategy == "dataset":
             raise collections.CollectionError("READ_ONLY_COLLECTION", "datasets remain file-canonical")
@@ -3795,6 +3796,7 @@ class CollectionWriter:
         )
         collections.require_valid_subject(proposed)
         collections.require_valid_dated(proposed)
+        collections.require_valid_follow_up(proposed)
         if (
             proposed.collection_id,
             proposed.semantic_profile,

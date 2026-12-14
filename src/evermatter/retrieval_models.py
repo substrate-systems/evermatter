@@ -34,6 +34,8 @@ class RerankProfile(TypedDict):
     ran: bool
     decision: str
     reason: str
+    #: On a busy scorer: how long another search had held the scoring slot, or None when unknown.
+    slot_held_seconds: NotRequired[float | None]
     model: NotRequired[str]
     backend: NotRequired[str]
     metric: NotRequired[MetricProfile]

@@ -31,6 +31,7 @@ from . import (
     operation_entries,
     request_budget,
     reserved_paths,
+    thread_cpu,
     wire_headers,
 )
 from .call_spans import (  # noqa: F401 - re-exported for existing importers
@@ -1119,6 +1120,7 @@ def bind_vault(
             if key in selectors or key not in defaults or value != defaults[key]
         }
 
+    @thread_cpu.sampled
     def wrapper(**kwargs):
         from .governance import authorization_request
         from .governance import principal as principal_module

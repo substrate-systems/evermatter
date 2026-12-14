@@ -1965,7 +1965,7 @@ def _render_pending_sidecar(
     if original is not None:
         rendered = preserve.set_diarize_pin(rendered, preserve.diarize_pin(original))
         # The tracks are a declaration, not an extraction fact: new bytes keep them, as an upload does.
-        rendered = preserve.set_speech_tracks_pin(rendered, preserve.declared_speech_tracks(original))
+        rendered = preserve.keep_speech_tracks_pin(rendered, original)
         from . import transcript_links
 
         rendered = transcript_links.with_kept_links(rendered, original)

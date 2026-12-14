@@ -479,6 +479,21 @@ Nested stage measurements overlap; do not add them. These fields do not change
 public wall-time diagnostics. Outside MCP, recall does not sample this CPU clock.
 Missing CPU fields leave consumption unknown.
 
+On Linux, a command whose wall time reaches 10 seconds adds a `cpu_sample` to its ledger row.
+It names the window and its source (`proc_task`), the command thread's CPU during the command, the
+process CPU and up to six other threads with the largest positive CPU deltas. A thread that serves many
+requests, such as the collection store's, carries `shared`. `residual_cpu_ms` is the process CPU less
+every matched thread's delta over the window, the command thread's included; it holds threads that
+exited or that no earlier snapshot matched, such as a finished `rerank-scorer`. Threads match on native
+id and start time, so a reused id is never attributed or marked `shared`. A label is the thread name
+cut at its first dash-, underscore- or dot-separated part that holds a digit, at most 32 characters,
+so `maintenance-job-ab12cd` reads `maintenance-job`. `omitted_threads`
+counts the tail beyond six. `coverage` is `complete`, `partial` or `unavailable`; a missing figure is
+never a zero. Counters tick at `resolution_ms`. The window starts at the shared task snapshot, taken at most once a second
+across the process, so it can begin up to a second before the command. The sample shows CPU that
+overlapped the command; it does not prove that another thread delayed it. A hosted or
+content-private worker records no sample, and neither does a ledger that is off.
+
 The existing retrieval-refusal log names its validated site and the bound MCP
 `request_id`. Direct calls and invalid request IDs report `unbound`; they do not
 mint an ID. Match a valid ID to the call ledger before attributing a refusal site.

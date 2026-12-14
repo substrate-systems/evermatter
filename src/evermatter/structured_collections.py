@@ -132,6 +132,12 @@ _DATED_DATE_TYPES = ("date", "datetime")
 # nosemgrep: ep-word-set -- the item schema's closed field type tokens whose value is one exact string.
 _DATED_STATE_TYPES = ("enum", "string")
 MAX_DATED_CLOSED_STATES = 32
+#: The manifest key that names who acts on a row and until when the owner put it off (`parse_follow_up`).
+FOLLOW_UP_KEY = "follow_up"
+#: A reader serves the owner value as stored, so the owner role takes the same one-string types as `dated.state`.
+#: A link is left out: its value names a page that a reader would have to resolve.
+_FOLLOW_UP_OWNER_TYPES = _DATED_STATE_TYPES
+_FOLLOW_UP_NOTE_TYPES = ("string",)
 # A link is left out: its value names a page the caller may not be able to read, and the row's own ref rides with it.
 _SUBJECT_SHOW_TYPES = tuple(sorted(_NON_LINK_SCALAR_TYPES))
 _MUTABLE_FILENAME_FIELDS = frozenset(
@@ -435,6 +441,7 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
             "recurrence": {"type": "object"},
             SUBJECT_KEY: _subject_json_schema(),
             DATED_KEY: _dated_json_schema(),
+            FOLLOW_UP_KEY: _follow_up_json_schema(),
             "title_lookup": _title_lookup_json_schema(),
         },
         "additionalProperties": True,
@@ -554,6 +561,16 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
                 "names a field that titles it. Recall's agenda lists the rows that start, end or fall due "
                 "today or in the next seven days. A Planning collection with a window_start field needs no "
                 "declaration. A Records collection joins the agenda only when it declares this"
+            ),
+        },
+        FOLLOW_UP_KEY: {
+            "keys": list(_FOLLOW_UP_KEYS),
+            "required": ["owner"],
+            "purpose": (
+                "who acts on a row and until when the owner put it off. owner names a declared string or enum "
+                "field; deferred_until names an optional declared date or datetime field; deferral_note names an "
+                "optional declared string field and needs deferred_until. The agenda census serves these values "
+                "with each row. No collection type supplies a default: each collection declares its own"
             ),
         },
         SUBJECT_KEY: {
@@ -1056,6 +1073,25 @@ def _dated_json_schema() -> dict[str, Any]:
 _DATED_KEYS = tuple(_dated_json_schema()["properties"])
 
 
+def _follow_up_json_schema() -> dict[str, Any]:
+    name = {"type": "string", "minLength": 1, "maxLength": 128}
+    return {
+        "type": "object",
+        "properties": {"owner": name, "deferred_until": name, "deferral_note": name},
+        "required": ["owner"],
+        "additionalProperties": False,
+        "description": (
+            "Declares who acts on a row and until when the owner put it off. owner names a declared string or "
+            "enum field; deferred_until a declared date or datetime field; deferral_note a declared string field, "
+            "and it needs deferred_until."
+        ),
+    }
+
+
+#: `follow_up` keys. The published schema holds them, so the parser and the schema cannot disagree.
+_FOLLOW_UP_KEYS = tuple(_follow_up_json_schema()["properties"])
+
+
 def _title_lookup_json_schema() -> dict[str, Any]:
     from .query_engine.ir import ITEM_KEY_FIELD
 
@@ -1427,6 +1463,18 @@ class DatedDeclaration:
 
 
 @dataclass(frozen=True, slots=True)
+class FollowUpDeclaration:
+    """`follow_up`: which fields of a collection name who acts on a row and until when the owner put it off.
+
+    `owner` names a string or enum field; `deferred_until` a date or datetime field; `deferral_note` a string field.
+    """
+
+    owner: str
+    deferred_until: str | None = None
+    deferral_note: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class SubjectDeclaration:
     """`subject`: how the rows that cite one page through a link field add up for that page.
 
@@ -1495,6 +1543,10 @@ class CollectionManifest:
     dated: DatedDeclaration | None = None
     #: Why the manifest's `dated` value was ignored, for a create or revise to refuse (`require_valid_dated`).
     dated_refusal: CollectionError | None = field(default=None, compare=False, repr=False)
+    #: `follow_up`: who acts on a row and until when it is put off, as declared; None when undeclared.
+    follow_up: FollowUpDeclaration | None = None
+    #: Why the manifest's `follow_up` value was ignored, for a create or revise to refuse (`require_valid_follow_up`).
+    follow_up_refusal: CollectionError | None = field(default=None, compare=False, repr=False)
     title_lookup: TitleLookup | None = None
     #: The sensitivity classes the definition declares as a floor for every row. Only a store collection can
     #: carry it, in its rows' governance metadata, so a file collection refuses it.
@@ -2627,6 +2679,13 @@ def _manifest_from_frontmatter(
         # create or a revise refuses it.
         log.debug("collection %s: dated ignored: %s", collection_id, error.reason)
         dated, dated_refusal = None, error
+    try:
+        follow_up, follow_up_refusal = parse_follow_up(frontmatter.get(FOLLOW_UP_KEY), schema, derived=derived), None
+    except CollectionError as error:
+        # As `dated`: a stored invalid declaration keeps the collection readable with no owner values, and a
+        # reader that reports coverage names it; only a create or a revise refuses it.
+        log.debug("collection %s: follow_up ignored: %s", collection_id, error.reason)
+        follow_up, follow_up_refusal = None, error
     if derived and (found := declared_references(schema)):
         raise CollectionError(
             "INVALID_FIELD_REFERENCE",
@@ -2668,6 +2727,8 @@ def _manifest_from_frontmatter(
         subject_refusal=subject_refusal,
         dated=dated,
         dated_refusal=dated_refusal,
+        follow_up=follow_up,
+        follow_up_refusal=follow_up_refusal,
         title_lookup=title_lookup,
         view_mode=view_mode,
         derived=derived,
@@ -4168,14 +4229,24 @@ def require_valid_dated(manifest: CollectionManifest) -> None:
         raise CollectionError(refused.code, refused.reason, refused.details)
 
 
-def _dated_error(key: str, message: str, received: object, expected: str, example: str) -> CollectionError:
-    return CollectionError("INVALID_COLLECTION_DATED", f"dated.{key} {message}",
-                           {"field": f"dated.{key}", "received": received, "expected": expected,
-                            "example": f"dated: {{{example}}}"})
+def require_valid_follow_up(manifest: CollectionManifest) -> None:
+    """Refuse a manifest being created or revised whose `follow_up` every reader ignores, naming what to change."""
+    refused = manifest.follow_up_refusal
+    if refused is not None:
+        raise CollectionError(refused.code, refused.reason, refused.details)
 
 
-def _dated_field(value: object, key: str, schema: ItemSchema, kinds: tuple[str, ...], example: str) -> str:
-    """One `dated` role's field: a declared top-level field of one of `kinds`, named exactly."""
+def _dated_error(key: str, message: str, received: object, expected: str, example: str, *,
+                 declaration: str = DATED_KEY, code: str = "INVALID_COLLECTION_DATED") -> CollectionError:
+    """A refusal of one role of a field declaration (`dated`, `follow_up`), naming what to change."""
+    return CollectionError(code, f"{declaration}.{key} {message}",
+                           {"field": f"{declaration}.{key}", "received": received, "expected": expected,
+                            "example": f"{declaration}: {{{example}}}"})
+
+
+def _dated_field(value: object, key: str, schema: ItemSchema, kinds: tuple[str, ...], example: str, *,
+                 declaration: str = DATED_KEY, code: str = "INVALID_COLLECTION_DATED") -> str:
+    """One role's field in a field declaration: a declared top-level field of one of `kinds`, named exactly."""
     candidates = sorted(name for name, spec in schema.fields.items() if spec.type in kinds)
     if type(value) is not str or value not in schema.fields or schema.fields[value].type not in kinds:
         found = schema.fields.get(value) if type(value) is str else None
@@ -4183,8 +4254,55 @@ def _dated_field(value: object, key: str, schema: ItemSchema, kinds: tuple[str, 
         expected = f"a declared {' or '.join(kinds)} field"
         if candidates:
             expected += f", one of: {', '.join(candidates)}"
-        raise _dated_error(key, f"{problem}; it must name {expected}", value, expected, example)
+        raise _dated_error(key, f"{problem}; it must name {expected}", value, expected, example,
+                           declaration=declaration, code=code)
     return value
+
+
+def parse_follow_up(value: object, schema: ItemSchema, *, derived: bool = False) -> FollowUpDeclaration | None:
+    """Parse `follow_up` against the collection's own fields; every name it holds must be declared and of its kind.
+
+    Nothing here knows a field name or a value: the declaration names the fields, and the schema types them.
+    """
+    if value is None:
+        return None
+    code = "INVALID_COLLECTION_FOLLOW_UP"
+    example = "owner: assignee, deferred_until: snooze_until, deferral_note: why"
+    if not isinstance(value, Mapping):
+        raise CollectionError(
+            code, f"follow_up must be a mapping of {', '.join(_FOLLOW_UP_KEYS)}; offending entry: {value!r}",
+            {"field": FOLLOW_UP_KEY, "received": value, "expected": "a mapping",
+             "example": f"follow_up: {{{example}}}"},
+        )
+    unknown = sorted(str(key) for key in value if key not in _FOLLOW_UP_KEYS)
+    if unknown:
+        raise CollectionError(
+            code,
+            f"follow_up has unknown key {unknown[0]}; remove it (follow_up takes only {', '.join(_FOLLOW_UP_KEYS)})",
+            {"field": f"follow_up.{unknown[0]}", "received": unknown[0], "allowed": list(_FOLLOW_UP_KEYS),
+             "example": f"follow_up: {{{example}}}"},
+        )
+    if derived:
+        raise CollectionError(
+            code, "a derived collection keeps its rows outside the store, so no reader serves its owner values; "
+            "remove follow_up",
+            {"field": FOLLOW_UP_KEY, "received": "derived: true", "expected": "a collection whose rows live in the store",
+             "example": "remove the follow_up declaration"},
+        )
+    role = functools.partial(_dated_field, schema=schema, example=example, declaration=FOLLOW_UP_KEY, code=code)
+    if value.get("owner") is None:
+        raise _dated_error("owner", "is required: name the field that holds who acts on a row", None,
+                           "a declared string or enum field", example, declaration=FOLLOW_UP_KEY, code=code)
+    owner = role(value["owner"], "owner", kinds=_FOLLOW_UP_OWNER_TYPES)
+    until = (role(value["deferred_until"], "deferred_until", kinds=_DATED_DATE_TYPES)
+             if value.get("deferred_until") is not None else None)
+    note = (role(value["deferral_note"], "deferral_note", kinds=_FOLLOW_UP_NOTE_TYPES)
+            if value.get("deferral_note") is not None else None)
+    if note is not None and until is None:
+        raise _dated_error("deferral_note", "needs follow_up.deferred_until: a note with no date says nothing about "
+                           "when to come back", note, "follow_up.deferred_until naming a declared date or datetime "
+                           "field", example, declaration=FOLLOW_UP_KEY, code=code)
+    return FollowUpDeclaration(owner, until, note)
 
 
 def parse_dated(value: object, schema: ItemSchema, *, derived: bool = False) -> DatedDeclaration | None:

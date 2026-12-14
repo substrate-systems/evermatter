@@ -9,6 +9,8 @@ import pytest
 from test_media_processing import _handle_stat
 
 from evermatter import backfill, embeddings, extract, preserve, speech_tracks
+from evermatter.asr_facts import AsrFacts
+from evermatter.vault import parse_frontmatter
 
 REL = "Knowledge Base/Evidence/Old/photos/legacy.jpg"
 
@@ -196,6 +198,41 @@ def test_rediarize_reads_a_recording_with_declared_tracks_by_those_tracks(vault,
     assert asked == [declared]
     assert stats.rediarized == 1
     assert preserve.speech_tracks_pin(sidecar.read_text("utf-8")) == declared
+
+
+def test_retime_reads_a_recording_in_its_pinned_language_and_records_what_the_engine_decided(
+    vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    _, sidecar = _drop_audio_with_plain_transcript(vault)
+    first = AsrFacts(
+        language="et", language_source="requested", language_requested="et", language_mode="single",
+        duration_seconds=60.0, policy="policy-1",
+    )
+    sidecar.write_text(
+        preserve.render_sidecar_extraction(sidecar.read_text("utf-8"), text="tere", engine="faster-whisper:large-v3", asr=first),
+        "utf-8",
+    )
+    asked = []
+
+    def timed(*a, language=None, **k):
+        asked.append(language)
+        facts = AsrFacts(
+            language=language, language_source="requested", language_requested=language, language_mode="single",
+            duration_seconds=60.0, policy="policy-2",
+        )
+        return extract.ExtractResult(
+            text="[0:00] tere", media_type="audio", engine="faster-whisper:large-v3+timed", asr=facts
+        )
+
+    monkeypatch.setattr(extract, "extract_text", timed)
+    stats = backfill.backfill_media(vault, do_clip=False, retime=True, log_fn=_quiet)
+
+    page = sidecar.read_text("utf-8")
+    fields = parse_frontmatter(page)[0]
+    assert stats.retimed == 1 and asked == ["et"]
+    assert preserve.asr_language_pin(page) == ("et", False)
+    assert (fields["asr_language"], fields["asr_duration_seconds"], fields["asr_policy"]) == ("et", 60.0, "policy-2")
 
 
 def test_rediarize_second_run_is_noop(vault, monkeypatch: pytest.MonkeyPatch) -> None:

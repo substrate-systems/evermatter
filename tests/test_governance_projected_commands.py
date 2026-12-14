@@ -328,6 +328,43 @@ def test_projected_warming_marker_omits_process_age(
     }
 
 
+def test_a_projected_rerank_that_did_not_run_reaches_the_degraded_marker(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """A governed search whose reranker failed or was busy answered as if fully ranked."""
+    runtime = SimpleNamespace(
+        snapshot=SimpleNamespace(policy=Policy(fingerprint="f" * 64, scopes={}))
+    )
+    monkeypatch.setattr(
+        commands.projection_runtime_module,
+        "load_active_projection_runtime",
+        lambda _root: runtime,
+    )
+    monkeypatch.setattr(
+        commands.projection_runtime_module,
+        "find_projected_hits",
+        lambda *_args, **_kwargs: projection_runtime.ProjectedFindResult(
+            hits=(),
+            withheld_paths=frozenset(),
+            degraded_components=("rerank",),
+        ),
+    )
+
+    with principal.request_scope(principal.owner_principal(surface="library")):
+        response = commands.op_find(
+            tmp_path,
+            query="projection-only term",
+            scope="vault",
+            mode="hybrid",
+            graph=False,
+            rerank=True,
+        )
+
+    assert response["degraded"] == ["rerank"]
+    assert "warming" not in response
+
+
 def test_low_projection_never_enters_path_bearing_query_log(monkeypatch, tmp_path) -> None:
     decision = Decision(
         level=2,

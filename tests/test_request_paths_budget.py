@@ -380,6 +380,8 @@ def test_an_unmanaged_search_past_its_deadline_reads_no_files_in_place_of_the_ca
     assert held, "the search never read the parents of its candidates"
     _ends_within(budget, time.monotonic() - started)
     assert resolved == []
+    # The lane whose gate stopped, not the whole search.
+    assert budget.truncated == ["recall_projection"]
 
 
 def test_an_unmanaged_keyword_search_whose_legacy_query_is_held_stops_at_the_deadline(

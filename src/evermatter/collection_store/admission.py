@@ -153,8 +153,10 @@ class _ProducerSession:
             raise CollectionStoreError("COLLECTION_STORE_CUSTODY_REQUIRED", "session already has a writer")
         self.manager = manager
 
-    def runtime(self, *, retire=True):
+    def runtime(self, *, retire=True, drain_seconds=0.0):
         """This session's runtime; ``retire`` closes its idle writer so a direct writer can open.
+
+        ``drain_seconds`` waits up to that long for the reads that borrow the store to return first.
 
         The first live session in this process that binds a vault serves it: the export
         flush and the in-service owner route find its runtime through ``_SERVING``.
@@ -174,7 +176,7 @@ class _ProducerSession:
         if self.fence_client is not None and runtime._resolver is None:
             runtime._resolver = lambda: _resolve(self)
         runtime._publication_custody = lambda token: _publication_custody(self, token)
-        if retire and not runtime.retire_idle_handle():
+        if retire and not runtime.retire_idle_handle(drain_seconds=drain_seconds):
             raise CollectionStoreError("COLLECTION_STORE_BUSY", "runtime is still borrowed")
         return runtime
 
@@ -243,7 +245,7 @@ def create_new(session, manager, manifest_path, manifest_text, *, why, request_i
                 if replayed is not None:
                     replay, owed = replayed
                     return replay
-                session.runtime()
+                _retire_for_create(session, manager)
             with manager.writer_authority_guard(vault_root=session.root):
                 token = manager._fencing_token
                 state_migration._require_collection_store_recovery(session, token)
@@ -1671,11 +1673,26 @@ def _creates_sqlite(writer, intent):
     return manifest.storage.strategy == collections.SQLITE_STORAGE
 
 
+def _boundary_rest(manager, root):
+    """What remains of the mutation timeout since this thread took the vault boundary (design D2)."""
+    held = manager._mutation_coordinator_for(root).held_seconds() or 0.0
+    return max(0.0, manager._mutation_timeout_seconds - held)
+
+
 def _attempt_deadline(manager, root):
     """When a routine create request's publication attempt ends: a margin before the mutation timeout,
     counted from when this thread took the vault boundary (design D2)."""
-    held = manager._mutation_coordinator_for(root).held_seconds() or 0.0
-    return time.monotonic() + manager._mutation_timeout_seconds - ATTEMPT_MARGIN_SECONDS - held
+    return time.monotonic() + _boundary_rest(manager, root) - ATTEMPT_MARGIN_SECONDS
+
+
+def _retire_for_create(session, manager):
+    """The session's runtime with its idle writer retired, for a create's request under the vault boundary.
+
+    A read beside the store thread borrows the store briefly without the boundary. Retiring at once would refuse
+    the create whenever one is out, so steady reads starve it; it waits for them within the request's mutation
+    timeout, as source metadata does, and new borrows wait for that drain.
+    """
+    return session.runtime(drain_seconds=_boundary_rest(manager, session.root))
 
 
 def create_wait(root, conn, runtime):
@@ -1832,7 +1849,7 @@ def _finish_routine(session, fence_client, fence, token):
     timeout (D2): the coalesced publisher copies the store outside the boundary when it does not finish.
     """
     manager = session.manager
-    runtime = session.runtime()
+    runtime = _retire_for_create(session, manager)
     with closing(connection.open_head_reader(session.path)) as reader:
         intent = authority.pending_create(reader)
     target = authority.parse_marker(session.root, intent["target_marker"])
@@ -1899,7 +1916,7 @@ def _routine_replay(session, fence_client, manifest_path, request_id, arguments)
               "receipt": receipt, "head": {"commit_seq": head[0], "head_hash": head[1]}}
     if not due:
         return _replayed(_routine_pending(runtime, result, "the vault replica does not carry the create yet")), binding
-    session.runtime()
+    _retire_for_create(session, session.manager)
     with manager.writer_authority_guard(vault_root=session.root):
         state_migration._require_collection_store_recovery(session, token)
         with session.writer(token) as writer:

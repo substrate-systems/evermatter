@@ -141,3 +141,31 @@ def test_the_harness_times_a_short_common_turn_warm_and_cold(
     assert bounded["cold_p95_ms"] is not None and bounded["cold_p95_ms"] > 0
     assert bounded["mean_units_kept"] == working_set_runtime.ACTIVATION_LEXICAL_MAX_TERMS
     assert report["unbounded"]["cold_p95_ms"] is None
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs the kernel's view of open files")
+def test_the_held_file_check_names_a_file_held_outside_scratch_by_its_resolved_path(tmp_path: Path) -> None:
+    """Native code opens files that the Python audit never sees. The kernel's view of the process
+    still names a file held outside scratch, through a symlink, while the scratch's own files and the
+    listing of the directories above it stay quiet."""
+    scratch, outside = tmp_path / "scratch", tmp_path / "outside"
+    scratch.mkdir()
+    outside.mkdir()
+    (outside / "held.db").write_bytes(b"x")
+    (scratch / "link.db").symlink_to(outside / "held.db")
+    (scratch / "own.db").write_bytes(b"x")
+    audit = harness.ReadAudit()
+    audit.confine(scratch)
+    try:
+        os.listdir(scratch.parent)
+        descriptors = [os.open(scratch / name, os.O_RDONLY) for name in ("link.db", "own.db")]
+        audit.sample_held()
+        for descriptor in descriptors:
+            os.close(descriptor)
+    finally:
+        audit.release()
+
+    held = audit.report_held()
+    assert {"path": str((outside / "held.db").resolve()), "kind": "descriptor"} in held
+    assert not [item for item in held if item["path"].startswith(str(scratch.resolve()))]
+    assert audit.report() == []

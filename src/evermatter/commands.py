@@ -2552,6 +2552,7 @@ def op_bootstrap(
     # so the release plane has to decide every path before anything is counted.
     due_stage = "bootstrap.due_state"
     due_block: dict | None = None
+    due_unavailable = False
     budget = request_budget_module.current()
     check = request_budget_module.current_checkpoint()
     if check is None and budget is not None:
@@ -2578,6 +2579,8 @@ def op_bootstrap(
         budget.note_truncated(due_stage)
     except Exception:  # noqa: BLE001 — a due-state count never breaks a bootstrap
         log.debug("due-state projection unavailable for bootstrap", exc_info=True)
+        # Said, so a lost list never reads as a vault with nothing due.
+        due_unavailable = True
     try:
         from . import owner_identity as owner_identity_module
 
@@ -2649,6 +2652,9 @@ def op_bootstrap(
             log.debug("due-state emission not recorded for bootstrap", exc_info=True)
     if budget is not None and (budget_block := budget.as_response_block()) is not None:
         result = {**result, "budget": budget_block}
+    if due_unavailable:
+        # Beside the budget block, on every profile and section, as a budget stop of the same read is.
+        result = {**result, "due_state_unavailable": "read_failed"}
     if section is None:
         from . import client_tool_lists
 
@@ -3256,6 +3262,7 @@ def op_find(
         projected_continuation = projected.continuation
         projected_hits = list(projected.hits)
         degraded.extend(projected.warming_components)
+        failed.extend(projected.degraded_components)
         if projected.incomplete_source_passages:
             failed.append("source_passages")
         release = egress_module.annotate_projected_hits(
@@ -10984,6 +10991,16 @@ def op_approve_procedure(
     )
 
 
+def op_read_agenda(vault_root: Path) -> dict:
+    """Read the whole agenda of the owner's store collections in one reply, for a script.
+
+    Owner only. It serves every open item by part, with exact counts, and names what it could not check.
+    """
+    from . import agenda_census
+
+    return agenda_census.census(vault_root)
+
+
 def op_manage_faces(
     vault_root: Path,
     action: Literal["status", "set", "name", "delete"],
@@ -18275,6 +18292,8 @@ _RC = frozenset({"rest", "cli"})
 # `get_video_frames` returns MCP image content blocks (a FastMCP ToolResult) —
 # meaningless through the REST/CLI JSON envelopes, so it is mcp-only.
 _M = frozenset({"mcp"})
+# `read_agenda` serves a script through the running service; no agent or registry CLI route offers it.
+_R = frozenset({"rest"})
 _SPEC: tuple[tuple, ...] = (
     ("served_context", op_served_context, 2, False, False, None, _RC),
     ("configure_memory", op_configure_memory, 1, True, False, None, _RC),
@@ -18327,6 +18346,8 @@ _SPEC: tuple[tuple, ...] = (
     ("episode_memory", op_episode_memory, 1, True, True, None, _MCRC),
     # MCP only: REST and the CLI keep `configure_memory` and triage with their revision arguments.
     ("memory_settings", memory_settings_module.op_memory_settings, 1, True, False, None, _M),
+    # A leaf, as `record_memory` is: its rows take the content commands' projector and receipt outcome.
+    ("read_agenda", op_read_agenda, 1, False, False, None, _R),
 )
 
 
@@ -18799,6 +18820,17 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         _MCRC,
         (),
         {"public_title": "List, preview, install, upgrade, disable, enable or export a domain pack", "surface": "advanced", "actions": ("review", "update"), "first_run_safe": False},
+    ),
+    (
+        "read_agenda",
+        op_read_agenda,
+        1,
+        False,
+        False,
+        None,
+        _R,
+        ("read_agenda",),
+        {"public_title": "Read the whole agenda for a script", "surface": "service", "actions": (), "first_run_safe": True},
     ),
     (
         "manage_memory_file",

@@ -1800,11 +1800,15 @@ def served_create(vault_root, arguments, facade_profile=None):
                     f"entries; until then reads go on and collection writes refuse as {replica.HELD_CODE}")
             elif result.get("publication") == "retry_pending":
                 # The tick keys its back-off on the intent it reads from the head, so read it the same way. This
-                # runs after the commit, so a server without a runtime answers too; its tick then has nothing to hold.
+                # runs after the commit, so the answer stays committed without that read: a server without a runtime,
+                # or a read that fails, keys the back-off on no intent, and the tick then holds nothing back.
                 intent = None
                 if server.runtime is not None:
-                    with connection.head_reader(server.runtime.path, server.runtime.reader_pool()) as reader:
-                        intent = authority.pending_create(reader)
+                    try:
+                        with connection.head_reader(server.runtime.path, server.runtime.reader_pool()) as reader:
+                            intent = authority.pending_create(reader)
+                    except Exception:  # noqa: BLE001 - the create is saved, so its answer must still say so
+                        logger.warning("a committed create could not read its pending intent", exc_info=True)
                 warning = (
                     f"collection_publication_pending ({reason}): the collection is created and the service "
                     f"retries its publication in {server.create_failed(intent):g} s; until then reads go on and "
@@ -3052,16 +3056,16 @@ class StoreServer:
                     return ordinary(scope, "access_policy_unproven",
                                     rules_changed="the Access rules changed while this read ran")
                 who = effective_principal()
-                if (queued := self.queued_reason(who)) is not None:
-                    return ordinary(scope, queued,
-                                    rules_changed="the release rules for this caller changed while this read ran")
                 wire = current_records_release() if records_query else None
                 # A release that can differ by row, by path or by connector reads by the ordinary release path,
                 # on the read's own snapshot (design D5): the Records snapshot proof covers only the owner's
-                # uniform release. The read first takes the owner's admission and collection check below.
+                # uniform release. A delegated session and a lifecycle marker read there too. The read first takes
+                # the owner's admission and collection check below.
                 restricted = records_query and (empty_policy is False or access_state[1]["excluded"]
-                                                or not self.permits_records_snapshot(unqueued=True)
-                                                or wire is not None and not wire.before[1])
+                                                or not self.permits_records_snapshot()
+                                                or wire is not None and not wire.before[1]
+                                                or not lifecycle.receipt_markers_absent(self.root,
+                                                                                        request_budget.checkpoint))
                 scope.enter_context(access.bind_bounded_policy(self.root, access_state))
                 if snapshot_release:
                     connector_stamp = connector_boundary.release_stamp(self.root)
@@ -3072,6 +3076,7 @@ class StoreServer:
                     if empty_policy is False and policy_stamp is None:
                         return ordinary(scope, "release_policy_unproven",
                                         rules_changed="the release policy changed while this read ran")
+                    session_decisions = scope.enter_context(policy.recording_session_decisions())
             checkout = scope.enter_context(ExitStack())
             handle = None
             # A runtime that is not yet reporting resolves its takeover in a checkout on the store
@@ -3317,9 +3322,10 @@ class StoreServer:
                         return bool(empty)
                 from ..governance import store as governance_store
 
-                return policy.disclosure_authority_stamp(
+                stamp = policy.disclosure_authority_stamp(
                     self.root, who, connection=governance_store.receipt_policy_connection(self.root),
-                ) == policy_stamp
+                )
+                return stamp == policy_stamp and policy.session_decisions_current(stamp, session_decisions)
 
             def recheck_snapshot_release():
                 with (state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
@@ -3328,7 +3334,7 @@ class StoreServer:
                         else None
                     if (current_access is None or current_access.fingerprint != access_state[0]
                             or connector_boundary.release_stamp(self.root) != connector_stamp
-                            or not lifecycle.receipt_markers_absent(self.root, request_budget.checkpoint)):
+                            or not lifecycle.pinned_tombstones_current(self.root, tombstones)):
                         raise _StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
                     with connection.store_reader(runtime.path) as fresh:
                         fresh.execute("BEGIN")
@@ -3387,6 +3393,14 @@ class StoreServer:
                         raise
                     refreshed.append(True)
                     return _StaleSnapshot(True)
+            if snapshot_release:
+                # Every read of the vault's tombstones in the body answers from this one snapshot, which the release
+                # compares again under the receipt (design D4).
+                tombstones = scope.enter_context(lifecycle.pinned_tombstones(self.root))
+                if tombstones.marker_revision is None and lifecycle.FAIL_CLOSED_TOMBSTONE not in tombstones.paths:
+                    # Markers whose revision cannot be named, such as below a reparse point on Windows, would fail
+                    # every release's recheck; the store thread reads them as it did before task 4.4.
+                    return ordinary(scope, "lifecycle_markers_unproven")
             # One read transaction, so the job row and every check of it read the same commit.
             reader.execute("BEGIN")
             if not borrow:
@@ -3625,32 +3639,15 @@ class StoreServer:
         with self._condition:
             return bool(self._requests)
 
-    def permits_records_snapshot(self, *, unqueued=False):
-        """Whether this caller's release is the owner's whole release, which the Records snapshot proof covers.
-
-        A read that has already found no ``queued_reason`` for this caller passes ``unqueued``, so it checks that once.
-        """
+    def permits_records_snapshot(self):
+        """Whether this caller's release is the owner's whole release, which the Records snapshot proof covers."""
         from ..governance.authorization_request import records_snapshot_principal
         from ..governance.egress import unrestricted_source_access
         from ..governance.principal import effective_principal
 
         principal = effective_principal()
-        return (records_snapshot_principal(principal) and (unqueued or self.queued_reason(principal) is None)
+        return (records_snapshot_principal(principal)
                 and unrestricted_source_access(self.root, purpose=principal.purpose, principal=principal))
-
-    def queued_reason(self, principal):
-        """The fixed label of what still keeps this caller's read on the store thread's queue, else None.
-
-        A delegated session can need import history during field resolution, and lifecycle evidence
-        can need receipt history (tasks 4.3 and 4.4); ordinary dispatch owns both checks.
-        """
-        from ..governance.lifecycle import receipt_markers_absent
-
-        if principal.authorization_session_id is not None or principal.verified_authorization_session is not None:
-            return "delegated_session"
-        if not receipt_markers_absent(self.root, request_budget.checkpoint):
-            return "lifecycle_markers"
-        return None
 
     def _busy_refusal(self, message):
         """The retryable refusal for a request this store thread did not serve in time."""
@@ -3679,9 +3676,11 @@ class StoreServer:
         return _closed(self.manager)
 
     def _run(self):
+        from .. import thread_roles
         from ..command_surface import canonical_request_id, peek_request_id
         from ..writer_lease import active_mutation_request_id
 
+        thread_roles.mark_shared()
         try:
             while not self._stopping():
                 # Routing demand can precede queue insertion; yield outside every checkout before checking the queue.
