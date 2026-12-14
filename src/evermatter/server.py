@@ -703,7 +703,7 @@ class CallTraceMiddleware(Middleware):
         self.traffic_monitor = traffic_monitor
 
     async def on_call_tool(self, context: MiddlewareContext, call_next):
-        from . import call_ledger, call_spans, request_budget, slow_call, write_intake
+        from . import call_ledger, request_budget, write_intake
         from .command_surface import (
             _emit_tool_diagnostics,
             current_activation_result,
@@ -744,8 +744,6 @@ class CallTraceMiddleware(Middleware):
         # outside it. The ledger carries both, and the gap between them is
         # itself the diagnostic.
         call_started = time.perf_counter()
-        # The collector's totals at the call's start, for a slow call's own share of its pauses.
-        gc_before = call_spans.gc_state()
         tool_name = _extract_tool_name(context.message)
         request_id = mcp_request_id()
         receipt_trace = _EXACT_RECEIPT_TRACE.get()
@@ -912,7 +910,6 @@ class CallTraceMiddleware(Middleware):
                 # raising, so inferring the outcome from control flow alone is
                 # what recorded refusals as successes; the breadcrumb above is
                 # the only thing that can tell them apart.
-                total_ms = round((time.perf_counter() - call_started) * 1000, 2)
                 observation = current_activation_result()
                 outcome = (
                     "refused" if failure is not None
@@ -926,18 +923,16 @@ class CallTraceMiddleware(Middleware):
                     outcome=outcome,
                     activation_result=observation.result if observation is not None else None,
                     duration_ms=dur,
-                    total_ms=total_ms,
+                    total_ms=round((time.perf_counter() - call_started) * 1000, 2),
                     error_code=failure.get("code") if failure is not None else None,
                     arguments=ledger_args,
                     spans=pop_call_spans(call_token),
                     refusal_holder=failure.get("refusal_holder") if failure is not None else None,
-                    slow_call=slow_call.attribution(total_ms, gc_before),
                 )
                 return result
             except Exception as exc:
                 pop_tool_failure(call_token)
                 dur = round((time.perf_counter() - t0) * 1000, 2)
-                total_ms = round((time.perf_counter() - call_started) * 1000, 2)
                 await trace(
                     _emit_tool_diagnostics,
                     _call_log.error,
@@ -951,11 +946,10 @@ class CallTraceMiddleware(Middleware):
                     tool=tool_name,
                     outcome="error",
                     duration_ms=dur,
-                    total_ms=total_ms,
+                    total_ms=round((time.perf_counter() - call_started) * 1000, 2),
                     error_code=type(exc).__name__,
                     arguments=ledger_args,
                     spans=pop_call_spans(call_token),
-                    slow_call=slow_call.attribution(total_ms, gc_before),
                 )
                 raise
 
@@ -986,7 +980,6 @@ def _record_ledger_row(
     spans: list[dict] | None = None,
     activation_result: dict[str, object] | None = None,
     refusal_holder: dict[str, object] | None = None,
-    slow_call: dict[str, object] | None = None,
     background: bool = False,
 ) -> None:
     """Append one call-ledger row. Never raises into the call path."""
@@ -1044,7 +1037,6 @@ def _record_ledger_row(
             spans=spans,
             activation_result=activation_result,
             refusal_holder=refusal_holder,
-            slow_call=slow_call,
             budget=(
                 active_budget.as_ledger_block() if active_budget is not None else None
             ),

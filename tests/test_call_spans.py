@@ -91,17 +91,6 @@ def test_a_phase_that_raised_is_still_recorded(token) -> None:
     assert [s["name"] for s in call_spans.pop_call_spans(token)] == ["phase.explodes"]
 
 
-def test_a_collection_inside_a_call_is_recorded_as_its_collector_pause(token) -> None:
-    """The collector's pauses are one shared total; a call's `runtime.gc` span is its change."""
-    import gc
-
-    with call_spans.gc_window():
-        gc.collect()
-
-    (span,) = [s for s in call_spans.pop_call_spans(token) if s["name"] == "runtime.gc"]
-    assert span["ms"] > 0 and span["fields"]["collections"] >= 1
-
-
 def test_span_distinguishes_thread_cpu_from_elapsed_wait(token, monkeypatch) -> None:
     """A long wall interval must not be reported as CPU consumed by its thread."""
     ticks = iter((1_000_000, 3_500_000))

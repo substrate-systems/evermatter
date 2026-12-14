@@ -469,7 +469,6 @@ def build_row(
     client_extensions: Sequence[str] | None = None,
     cpu_sample: Mapping[str, Any] | None = None,
     refusal_holder: Mapping[str, Any] | None = None,
-    slow_call: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble one complete, self-hashing ledger row."""
     from .cloud_cell import canonical_app_id
@@ -596,11 +595,6 @@ def build_row(
         # What held the store when a busy refusal fired. Absent on every other row, so a row from
         # before this field keeps the shape it was hashed with.
         row["refusal_holder"] = holder
-    if (slow := _clip_slow_call(slow_call)) is not None:
-        # A call of two seconds or more says where the process's time went besides the call's own
-        # work. Absent on every faster call, so a row from before this field keeps the shape it was
-        # hashed with.
-        row["slow_call"] = slow
     from .activation_result import project_block
 
     observation = project_block(activation_result)
@@ -807,71 +801,6 @@ def _clip_refusal_holder(holder: Mapping[str, Any] | None) -> dict[str, Any] | N
     }
 
 
-#: Threads kept in one row's `slow_call`, which the producer names three of; this is the
-#: independent bound.
-_MAX_SLOW_THREADS = 3
-_SLOW_THREAD_NAME_CHARS = 64
-
-
-def _clip_slow_thread(thread: Mapping[str, Any]) -> dict[str, Any]:
-    """One busy thread of a slow call: name, native id, CPU, and how many threads share its name."""
-
-    def count(key: str) -> int | None:
-        value = thread.get(key)
-        return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-    return {
-        "name": str(thread.get("name", ""))[:_SLOW_THREAD_NAME_CHARS], "tid": count("tid"),
-        "cpu_ms": thread.get("cpu_ms"), "same_name_threads": count("same_name_threads"),
-    }
-
-
-def _clip_slow_call(slow: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """The slow-call block as a bounded, canonical shape, rebuilt key by key like `_clip_budget`.
-
-    A null field is a reading the process could not take, with the reason in `unavailable`; it is
-    never written as zero. Thread names are labels that code gives its threads, kept to a fixed
-    length.
-    """
-    if not slow:
-        return None
-
-    def number(key: str) -> float | int | None:
-        value = slow.get(key)
-        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-
-    collections = slow.get("gc_collections")
-    threads = slow.get("cpu_by_thread")
-    shaped: dict[str, Any] = {
-        "gc_pause_ms": number("gc_pause_ms"),
-        "gc_collections": (
-            [int(count) for count in collections[:3]]
-            if isinstance(collections, (list, tuple))
-            and all(isinstance(count, int) for count in collections[:3])
-            else None
-        ),
-        # An empty list would read as "no CPU", so a list with no usable thread is a null reading.
-        "cpu_by_thread": (
-            [
-                _clip_slow_thread(thread)
-                for thread in threads[:_MAX_SLOW_THREADS]
-                if isinstance(thread, Mapping) and isinstance(thread.get("cpu_ms"), (int, float))
-            ] or None
-            if isinstance(threads, (list, tuple))
-            else None
-        ),
-        "cpu_window_ms": number("cpu_window_ms"),
-    }
-    exited = slow.get("threads_exited")
-    if isinstance(exited, int) and not isinstance(exited, bool):
-        shaped["threads_exited"] = exited
-    if slow.get("partial") is True:
-        shaped["partial"] = True
-    if isinstance(reason := slow.get("unavailable"), str) and reason:
-        shaped["unavailable"] = _clip(reason)
-    return shaped
-
-
 def _read_chain_head(path: Path) -> tuple[int, str]:
     """Resume the chain from the live file's last row.
 
@@ -985,7 +914,6 @@ def record_call(
     client_capabilities: Sequence[str] | None = None,
     client_extensions: Sequence[str] | None = None,
     refusal_holder: Mapping[str, Any] | None = None,
-    slow_call: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Append exactly one ledger row. Never raises into the call path.
 
@@ -1037,7 +965,6 @@ def record_call(
                 client_extensions=client_extensions,
                 cpu_sample=facts["cpu_sample"],
                 refusal_holder=refusal_holder,
-                slow_call=slow_call,
             )
             append_row(row, path=path)
             _state.update(sequence=row["sequence"], prev_hash=row["row_hash"])

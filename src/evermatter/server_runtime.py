@@ -1512,11 +1512,9 @@ def _start_compute_runtime(
 
     mode.start_config_watch()
 
-    from . import auto_quiet, slow_call
+    from . import auto_quiet
 
     auto_quiet.start_if_enabled()
-    # A slow call's ledger row names the threads that used the CPU, from the samples this keeps.
-    slow_call.start()
 
 
 def _start_media_worker(vault_root: Path) -> Any | None:

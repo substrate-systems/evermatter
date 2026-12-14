@@ -317,9 +317,12 @@ it with `evermatter logs verify`.
   unknown, never zero. Both fields carry no content, so a cloud cell keeps
   them. A version 1 row lacks both; readers treat them as unknown, and
   `evermatter logs verify` accepts a chain that runs from version 1 into version 2.
-- **`refusal_holder`** is on a call that a busy refusal turned away, and on the
-  matching `mutations.jsonl` row: what held the store at that moment, as fixed
-  labels and numbers. `source` is `store_thread` or `mutation_lock`.
+- **`refusal_holder`** is on a call that the store queue, its intake wait or the
+  vault boundary turned away busy (`COLLECTION_STORE_BUSY` from those waits, and
+  `MUTATION_BUSY`), and on the matching `mutations.jsonl` row: what held the
+  store at that moment, as fixed labels and numbers. Other busy refusals carry
+  no such field yet: a create refused while reads still borrow the store, and a
+  read refused while that create waits. `source` is `store_thread` or `mutation_lock`.
   A `store_thread` holder carries `wait`, the wait that ended. After `queue` or
   `intake` the request was never taken, so the store thread's current turn is
   the cause and the holder names it: `holder_kind` is its kind of turn,
@@ -338,30 +341,6 @@ it with `evermatter logs verify`.
   agent sees the same facts in a busy reply's `diagnostics`, and the operator
   reads them in the call ledger and `mutations.jsonl`. Rows that no busy
   refusal turned away have no such field.
-- **`slow_call`** is on a call whose `total_ms` is 2,000 or more, and absent on
-  every faster call. It says where the process's CPU went besides the call's
-  own work: `gc_pause_ms` and `gc_collections` (the counts of generation 0, 1
-  and 2) are the garbage collector's pauses across the whole process during the
-  call, and `cpu_by_thread` is the three threads that used the most CPU in
-  `cpu_window_ms`, each as its Python thread name, native thread id `tid`, `cpu_ms`
-  and `same_name_threads`, the count of threads seen in the window with that
-  name (pool workers share one name, so "1 of 40" reads apart from "the only one").
-  A sampler thread reads every thread's CPU ticks from `/proc/self/task` once a
-  second and keeps the last three minutes; a slow call's end diffs the two
-  samples nearest its start and end, so the window is up to a second wider or
-  narrower than the call. A thread that ended inside the window counts, with the
-  CPU it had used at the last sample that saw it: `threads_exited` is how many
-  threads the window saw that were gone at its end. `partial` is true when the
-  figures are lower bounds that the samples can show: a thread ended inside the
-  window, so its last stretch is unseen, or the sampler missed a beat. A thread
-  that began and ended between two samples is never seen, so a missing `partial`
-  does not prove the list is complete. A null value is a reading that could not
-  be taken, never zero, and `unavailable` names why: `sampler_not_running`,
-  `sampler_started_during_call`, `no_per_thread_cpu` (a platform without `/proc`,
-  where the sampler never starts), `no_samples`, `samples_do_not_cover_the_call`,
-  `no_thread_cpu_seen` (the samples show no thread using a tick, so
-  `cpu_by_thread` is null, not an empty list) or `attribution_failed`.
-  `EVERMATTER_DISABLE_CPU_SAMPLER=1` turns the sampler off; `0` leaves it on.
 
 ### Where a write's time went (`spans`)
 
