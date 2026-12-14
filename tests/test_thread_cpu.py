@@ -36,23 +36,35 @@ def isolated(tmp_path, monkeypatch):
     call_ledger.reset_chain_cache()
 
 
+def run_here(body):
+    """Run `body` as one MCP command on the calling thread; return its value and its call facts."""
+    outcome: dict = {}
+    token = f"call-{threading.get_native_id()}"
+    handle = call_spans.MCP_CALL_TOKEN.set(token)
+    try:
+        outcome["value"] = thread_cpu.sampled(body)()
+    except BaseException as error:  # noqa: BLE001 - the test asserts on what the command raised
+        outcome["error"] = error
+    finally:
+        call_spans.MCP_CALL_TOKEN.reset(handle)
+    outcome["sample"] = call_ledger.pop_call_facts(token)["cpu_sample"]
+    return outcome
+
+
 def run_command(body):
     """Run `body` as one MCP command on its own worker thread; return its value and its call facts."""
     outcome: dict = {}
-
-    def command():
-        token = f"call-{threading.get_native_id()}"
-        call_spans.MCP_CALL_TOKEN.set(token)
-        try:
-            outcome["value"] = thread_cpu.sampled(body)()
-        except BaseException as error:  # noqa: BLE001 - the test asserts on what the command raised
-            outcome["error"] = error
-        outcome["sample"] = call_ledger.pop_call_facts(token)["cpu_sample"]
-
-    worker = threading.Thread(target=command, name="command-under-test")
+    worker = threading.Thread(target=lambda: outcome.update(run_here(body)), name="command-under-test")
     worker.start()
     worker.join(30)
     return outcome
+
+
+def burn(cpu_seconds: float) -> None:
+    # The thread's own CPU, not wall time, decides when it stops, so a busy runner cannot starve the proof.
+    until = time.thread_time() + cpu_seconds
+    while time.thread_time() < until:
+        sum(range(1000))
 
 
 def spin(stop: threading.Event, shared: bool = False) -> None:
@@ -90,13 +102,11 @@ def test_another_busy_thread_is_named_apart_from_the_command_thread():
 def test_a_helper_that_exits_before_the_command_ends_is_left_in_the_residual():
     started = threading.Event()
 
-    def burn() -> None:
-        # Its own CPU, not wall time, decides when it exits, so a busy runner cannot starve the proof.
+    def work() -> None:
         started.set()
-        while time.thread_time() < 0.3:
-            sum(range(1000))
+        burn(0.3)
 
-    helper = threading.Thread(target=burn, name="exited-helper")
+    helper = threading.Thread(target=work, name="exited-helper")
 
     def body():
         helper.start()
@@ -110,6 +120,32 @@ def test_a_helper_that_exits_before_the_command_ends_is_left_in_the_residual():
     assert outcome["value"] == "answer"
     assert all(entry["label"] != "exited-helper" for entry in sample["threads"])
     assert sample["residual_cpu_ms"] >= 100
+
+
+@pytest.mark.parametrize("command_thread", ["took-the-snapshot", "born-after-the-snapshot"])
+def test_cpu_the_command_thread_spent_before_its_command_began_is_not_residual(monkeypatch, command_thread):
+    """One start snapshot serves every command for a second, so a worker's CPU between that snapshot and its
+    command's start read as residual: unexplained CPU on an idle command."""
+    monkeypatch.setattr(thread_cpu, "SHARE_SECONDS", 3600.0)
+    outcome: dict = {}
+
+    def worker() -> None:
+        if command_thread == "took-the-snapshot":
+            run_here(lambda: None)  # an earlier command on this pool thread took the shared snapshot
+        burn(0.3)
+        outcome.update(run_here(lambda: "answer"))
+
+    if command_thread == "born-after-the-snapshot":
+        run_here(lambda: None)
+    pool_thread = threading.Thread(target=worker, name="command-under-test")
+    pool_thread.start()
+    pool_thread.join(30)
+
+    sample = outcome["sample"]
+    assert outcome["value"] == "answer"
+    assert sample["window_ms"] >= 300, "the command did not reuse the earlier snapshot"
+    assert sample["command_cpu_ms"] < 100
+    assert sample["residual_cpu_ms"] < 100
 
 
 def test_a_fast_command_leaves_no_sample(monkeypatch):
@@ -153,6 +189,25 @@ def write_task(root: Path, native_id: int, *, started: int, ticks: int, name: st
     directory = root / str(native_id)
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "stat").write_text(f"{native_id} ({name}) " + " ".join(fields), encoding="utf-8")
+
+
+def test_a_thread_that_reuses_a_shared_threads_id_is_not_shared():
+    """Linux gives an exited thread's native id to a new thread, which then read as serving many requests."""
+    marked: dict = {}
+
+    def serve() -> None:
+        thread_roles.mark_shared()
+        marked["id"] = threading.get_native_id()
+        marked["started"] = thread_roles.parse_task_stat(
+            Path(f"/proc/self/task/{marked['id']}/stat").read_text(encoding="utf-8")
+        ).started_ticks
+
+    server = threading.Thread(target=serve)
+    server.start()
+    server.join()
+
+    assert thread_roles.is_shared(marked["id"], marked["started"])
+    assert not thread_roles.is_shared(marked["id"], marked["started"] + 1)
 
 
 def test_a_reused_native_id_with_a_new_start_time_is_not_attributed(tmp_path, monkeypatch):
@@ -241,9 +296,11 @@ def test_content_private_logging_records_no_sample(monkeypatch, flag):
     assert "cpu_sample" not in row
 
 
-def test_labels_hold_no_digits_and_stay_short():
+def test_labels_hold_no_per_run_id_and_stay_short():
     assert thread_cpu.label("rerank-scorer-42") == "rerank-scorer"
     assert thread_cpu.label("ThreadPoolExecutor-0_1") == "ThreadPoolExecutor"
+    # A job hash's letters before its first digit are the id too.
+    assert thread_cpu.label("maintenance-job-ab12cd") == "maintenance-job"
     assert thread_cpu.label("9") == "thread"
     assert len(thread_cpu.label("x" * 80)) == 32
 

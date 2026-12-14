@@ -685,10 +685,6 @@ def _clip_span_fields(fields: object) -> dict[str, int]:
     return shaped
 
 
-#: Other threads kept in one row's CPU sample, and the characters of each label. The sample is
-#: hash-chained like every field, so it carries its own bound beside the producer's.
-_MAX_SAMPLE_THREADS = 6
-_MAX_SAMPLE_LABEL = 32
 _SAMPLE_COVERAGE = (thread_cpu.COMPLETE, thread_cpu.PARTIAL, thread_cpu.UNAVAILABLE)
 
 
@@ -697,7 +693,8 @@ def _clip_cpu_sample(sample: Mapping[str, Any] | None) -> dict[str, Any] | None:
 
     Keeps closed keys and numbers only; a label is clipped, and a count that is not a whole number
     is dropped rather than read as zero. A malformed sample reads as `unavailable`, never as a
-    measured zero.
+    measured zero. The sample is hash-chained like every field, so the row applies the producer's
+    thread and label bounds again to whatever it is given.
     """
     if not isinstance(sample, Mapping):
         return None
@@ -717,10 +714,10 @@ def _clip_cpu_sample(sample: Mapping[str, Any] | None) -> dict[str, Any] | None:
         if (value := count(key)) is not None:
             shaped[key] = value
     threads = []
-    for entry in (sample.get("threads") or [])[:_MAX_SAMPLE_THREADS]:
+    for entry in (sample.get("threads") or [])[:thread_cpu.MAX_OTHER_THREADS]:
         if not isinstance(entry, Mapping) or (cpu := count("cpu_ms", entry)) is None:
             continue
-        label = str(entry.get("label", ""))[:_MAX_SAMPLE_LABEL]
+        label = str(entry.get("label", ""))[:thread_cpu.LABEL_CHARS]
         item: dict[str, Any] = {"label": label, "cpu_ms": cpu}
         if entry.get("shared") is True:
             item["shared"] = True

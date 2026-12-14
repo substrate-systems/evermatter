@@ -46,17 +46,11 @@ _ON_LINUX = sys.platform.startswith("linux")
 _TICKS_PER_SECOND = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
 
-class _Task(NamedTuple):
-    started_ticks: int
-    cpu_ticks: int
-    os_name: str
-
-
 class _Snapshot(NamedTuple):
     taken: float  # time.monotonic()
     process_ns: int  # time.process_time_ns() at the same moment
     #: None when the task directory could not be listed. Tasks exist only when they could be read.
-    tasks: dict[int, _Task] | None
+    tasks: dict[int, thread_roles.TaskStat] | None
     #: True when a task that is still there could not be read, so its CPU is not counted.
     incomplete: bool
 
@@ -71,16 +65,10 @@ _lock = threading.Lock()
 _shared: _Snapshot | None = None
 
 
-def _read_task(native_id: str) -> _Task:
-    """One task's start time, CPU ticks and OS-level name; raises OSError or ValueError."""
+def _read_task(native_id: str) -> thread_roles.TaskStat:
+    """One task's start time, CPU ticks and OS-level name; raises OSError, ValueError or IndexError."""
     with open(f"{_TASK_DIR}/{native_id}/stat", encoding="utf-8") as handle:
-        text = handle.read()
-    # The name sits in parentheses and may itself hold spaces or parentheses, so split on the last one.
-    name = text[text.index("(") + 1 : text.rindex(")")]
-    fields = text[text.rindex(")") + 1 :].split()
-    return _Task(
-        started_ticks=int(fields[19]), cpu_ticks=int(fields[11]) + int(fields[12]), os_name=name
-    )
+        return thread_roles.parse_task_stat(handle.read())
 
 
 def _snapshot() -> _Snapshot:
@@ -90,7 +78,7 @@ def _snapshot() -> _Snapshot:
         entries = os.listdir(_TASK_DIR)
     except OSError:
         return _Snapshot(taken, process_ns, None, True)
-    tasks: dict[int, _Task] = {}
+    tasks: dict[int, thread_roles.TaskStat] = {}
     incomplete = False
     for entry in entries:
         try:
@@ -122,10 +110,17 @@ def _wanted() -> bool:
 
 
 def label(name: str) -> str:
-    """A thread name cut before its first digit and capped at 32 characters."""
-    # A shape rule, not a vocabulary: per-run ids such as pool indexes sit after the first digit, so cutting
-    # there keeps them out of the ledger without listing any thread name.
-    cut = next((index for index, char in enumerate(name) if char.isdigit()), len(name))
+    """A thread name cut at its first segment that holds a digit, at most 32 characters."""
+    # A shape rule, not a vocabulary: segments are split at a dash, underscore or dot, and per-run ids such as
+    # pool indexes or job hashes hold a digit, so cutting at their segment keeps them out of the ledger without
+    # listing any thread name.
+    cut, segment = len(name), 0
+    for index, char in enumerate(name):
+        if char in "-_.":
+            segment = index + 1
+        elif char.isdigit():
+            cut = segment
+            break
     return name[:cut].rstrip("-_. :")[:LABEL_CHARS] or "thread"
 
 
@@ -153,24 +148,29 @@ def _sample(start: _Start, end: _Snapshot, command_native_id: int, command_ns: i
         thread.native_id: thread.name for thread in threading.enumerate() if thread.native_id is not None
     }
     deltas: list[tuple[int, str, bool]] = []
-    matched_ticks = 0
+    counted_ticks = 0
     for native_id, task in end.tasks.items():
-        if native_id == command_native_id:
-            continue
         earlier = start.snapshot.tasks.get(native_id)
         # A native id can be reused by a new thread: only the same id with the same start time is one thread.
-        if earlier is None or earlier.started_ticks != task.started_ticks:
+        matched = earlier is not None and earlier.started_ticks == task.started_ticks
+        if native_id == command_native_id:
+            # Counted over the process figure's window, not the command's: the shared start snapshot can predate
+            # the command, and a command thread born since that snapshot spent all its CPU inside the window.
+            counted_ticks += max(task.cpu_ticks - (earlier.cpu_ticks if matched else 0), 0)
+            continue
+        if not matched:
             continue
         ticks = task.cpu_ticks - earlier.cpu_ticks
-        matched_ticks += max(ticks, 0)
+        counted_ticks += max(ticks, 0)
         if ticks > 0:
-            deltas.append((ticks, label(names.get(native_id) or task.os_name), thread_roles.is_shared(native_id)))
+            thread_label = label(names.get(native_id) or task.os_name)
+            deltas.append((ticks, thread_label, thread_roles.is_shared(native_id, task.started_ticks)))
     deltas.sort(key=lambda item: item[0], reverse=True)
     command_ms = (command_ns - start.thread_ns) // 1_000_000
     process_ms = (end.process_ns - start.snapshot.process_ns) // 1_000_000
-    # Exited and unmatched threads are in the process total and in no matched delta. Ticks round, so the
+    # Exited and unmatched threads are in the process total and in no counted delta. Ticks round, so the
     # residual can fall a tick below zero; it is clamped there, never reported negative.
-    residual_ms = max(0, process_ms - _ms(matched_ticks) - command_ms)
+    residual_ms = max(0, process_ms - _ms(counted_ticks))
     threads = []
     for ticks, name, shared in deltas[:MAX_OTHER_THREADS]:
         entry: dict[str, Any] = {"label": name, "cpu_ms": _ms(ticks)}
