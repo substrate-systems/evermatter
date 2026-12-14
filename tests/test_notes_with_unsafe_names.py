@@ -194,6 +194,25 @@ def test_the_rescue_skips_a_name_that_a_bare_link_reaches(
     _rescue_keeps_the_bare_link(vault, INSIGHTS, holder)
 
 
+def test_a_restricted_callers_rescue_takes_a_suffix_that_no_withheld_page_decides(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rescue numbered ` (2)` told a caller who cannot see every page that a withheld page holds the name."""
+    from evermatter.governance import egress
+
+    _write_old_note(vault)
+    taken = vault / INSIGHTS / "rrf-fusion-beats-score-normalization.md"
+    (vault / SAFE).write_bytes(taken.read_bytes())
+    monkeypatch.setattr(egress, "caller_restricted", lambda _root, **_kw: True)
+
+    with library_scope():
+        moved = commands.op_move_file(vault, old_path=OLD, new_path=OLD)
+
+    name = Path(moved["new_path"]).name
+    assert name != "Plan notes (2).md", moved
+    assert name.startswith("Plan notes (") and name.endswith(").md"), moved
+
+
 @pytest.mark.parametrize("style", ["title", "slug"])
 def test_the_rescue_in_a_root_vault_skips_a_name_that_an_unmanaged_page_holds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, style: str

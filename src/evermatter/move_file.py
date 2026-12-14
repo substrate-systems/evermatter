@@ -20,6 +20,7 @@ import hashlib
 import logging
 import time
 import unicodedata
+import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
@@ -1112,8 +1113,14 @@ def _safe_leaf(vault_root: Path, destination: PurePosixPath, *, replacing: str |
     _admit_destination(vault_root, destination.with_name(f"{stem}{suffix}").as_posix())
     # Links already reach the page, so titles count in a slug vault too and the name is unique across a nested
     # vault as well. The writer snapshot, as a link-bearing write takes it, always answers.
+    # A restricted caller's suffix comes from a fresh identity, as a restricted create's does:
+    # a number counted over pages it cannot see would say that a withheld page holds the name.
     titles = title_occupancy.TitleCheck(
-        vault_root, None, resolver=lambda: find.writer_resolver_snapshot(vault_root), rename=True,
+        vault_root,
+        None,
+        resolver=lambda: find.writer_resolver_snapshot(vault_root),
+        rename=True,
+        identity=uuid.uuid4().hex,
     )
     return titles.unique_page_path(vault_root / destination.parent, stem, suffix, excluding=replacing).name
 
