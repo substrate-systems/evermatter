@@ -103,7 +103,7 @@ def execute(root: Path, opened: OpenedSource, plan: Plan, record: record_mod.Rec
         # It never waits and retries: a wait inside a store-thread command would stall the store's own thread.
         if refusal.code != BUSY_CODE:
             raise
-        return run.paused(refusal)
+        return run.paused()
     return run.result()
 
 
@@ -372,7 +372,7 @@ class _Run:
         self.record = record_mod.write(self.root, self.record)
         self._reload()
 
-    def paused(self, refusal: OpError | CollectionStoreError) -> dict[str, Any]:
+    def paused(self) -> dict[str, Any]:
         """End a run that the busy store stopped, as a pause that the same call resumes; the record names the parts that landed."""
         # The store sets up one new collection at a time, so a plan that creates collections shows how far the reruns have got.
         planned = [item.id for item in self.plan.parts if item.kind == KIND_COLLECTION and item.action == CREATE]

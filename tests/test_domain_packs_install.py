@@ -209,7 +209,9 @@ def test_a_preview_after_a_pause_reports_a_busy_store_as_busy_not_as_a_changed_p
     source = write_folder(tmp_path, files_of("v1"))
     plan_id = preview(service, source)["plan_id"]
     with second_create_refused():
-        paused_install(service, source, plan_id)
+        paused = paused_install(service, source, plan_id)
+    # One collection landed before the pause, so the re-preview below reads a part the run already created.
+    assert "1 of 3 new collections are set up" in paused["outcome"]
 
     def busy(*_args, **_kwargs):
         raise OpError(BUSY_CODE, "collection store handoff is in progress")

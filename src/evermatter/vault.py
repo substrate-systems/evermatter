@@ -195,6 +195,8 @@ EXCLUDED_FIELD_CODE = "EXCLUDED_FIELD"
 #: stamps with its instant. The page schema fixes both; they are protocol keys, not vocabulary.
 TYPE_FIELD = "type"
 UPDATED_FIELD = "updated"
+#: The frontmatter key that a new page stamps once with its creation instant.
+CREATED_FIELD = "created"
 
 # The broader `auto_*` exclusion documented in
 # `_scaffold/_Schema/references/frontmatter.md` is deliberately deferred: it is

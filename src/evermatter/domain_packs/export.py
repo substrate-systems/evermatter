@@ -179,7 +179,7 @@ def _collections(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]
         # The refusal's own text can name a collection, and terminal redaction could reopen it, so only its code goes in the details.
         raise PackError("PACK_EXPORT_STORE_REFUSED", "The collection store could not read the selected collections, so nothing was exported.",
                         "Your selection was not refused. Run pack.export again with the same selection once the collection store has finished; "
-                        "if the same store code returns, run the doctor command, which reports what holds the collection store.", store_code=refusal.code) from refusal
+                        "if the same store code returns, run `evermatter doctor`, which reports what holds the collection store.", store_code=refusal.code) from refusal
     except structured_collections.CollectionError as error:
         # Echoing the selector lets terminal redaction reopen the refused manifest.
         subject = "The manifest for collection 1" if len(selected) == 1 else "A selected collection manifest"

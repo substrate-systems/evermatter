@@ -27,6 +27,7 @@ from .. import (
     knowledge_packs,
     memory_refs,
     page_lineage,
+    record_formats,
     reserved_paths,
     vault,
     vault_skills,
@@ -67,16 +68,16 @@ KINDS = (KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY)  # nosemgrep: ep-word-set
 UPSERT = "upsert"
 
 # Keys the system writes into a page or a manifest: identity (both spellings `memory_refs` reads), page lineage, the
-# updated time and each profile's audit head, all read from their owners. A pack never carries them, because the target
-# vault assigns them. The view stamp and the created time have no named constant in their owners, which spell them as literals.
-SYSTEM_KEYS = frozenset({*memory_refs.IDENTITY_KEYS, *page_lineage.FIELDS, vault.UPDATED_FIELD,
+# created and updated times, each profile's audit head and the view stamp, all read from their owners. A pack never
+# carries them, because the target vault assigns them.
+SYSTEM_KEYS = frozenset({*memory_refs.IDENTITY_KEYS, *page_lineage.FIELDS, vault.CREATED_FIELD, vault.UPDATED_FIELD,
                          *(profile.manifest_audit_property for profile in collection_profiles.PROFILES.values()),
-                         "exomem_view", "created"})  # nosemgrep: ep-word-set -- the two keys that no owner module names.
+                         record_formats.VIEW_STAMP_FIELD})
 #: The key a collection manifest uses for storage: the target vault decides it, so a pack never declares it.
 STORAGE_KEY = "storage"
 #: Keys only a stored row carries, so a part file that holds one is a row and no manifest. The record format fixes them.
 ROW_KEYS = frozenset({collection_profiles.RECORDS_PROFILE.item_id_property, collection_refs.ITEM_VERSION_COLUMN,
-                      "collection_id"})  # nosemgrep: ep-word-set -- the row's collection key, which no owner module names.
+                      record_formats.COLLECTION_ID_FIELD})
 SKILL_FILE_NAME = vault_skills.SKILL_FILE
 STATUS_KEY = "status"
 
