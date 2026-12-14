@@ -4262,5 +4262,24 @@ def test_receipts_return_the_store_to_wal_once_a_refused_switch_passes(vault: Pa
     leaving.start()
     receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
     leaving.join()
+    cached = receipts._RECEIPT_CONNECTIONS[store.sidecar_path(vault).resolve()]
+    assert cached.state[-1] == "delete"  # the reader refused the switch, so the cached open is in rollback mode
     receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+    reopened = receipts._RECEIPT_CONNECTIONS[store.sidecar_path(vault).resolve()]
+    assert reopened is not cached and reopened.state[-1] == "wal"
+    with pytest.raises(sqlite3.ProgrammingError):
+        cached.connection.execute("SELECT 1")
     assert mode() == "wal"
+
+
+def test_a_receipt_connection_dropped_while_in_use_stays_open_until_its_last_user_leaves(vault: Path) -> None:
+    # A nested receipt that finds the cached open stale drops it from the cache; closing it then would break the
+    # outer caller, which is still using it.
+    receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+    with receipts._receipt_connection(vault) as outer:
+        assert outer.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+        with receipts._receipt_connection(vault) as inner:
+            assert inner is not outer
+        assert outer.execute("SELECT 1").fetchone()[0] == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        outer.execute("SELECT 1")
