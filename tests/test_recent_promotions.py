@@ -265,8 +265,8 @@ def test_serving_open_edge_notices_stops_at_the_request_deadline_while_the_resol
 def test_the_settings_count_of_review_items_stops_at_the_request_deadline_while_the_resolver_is_busy(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The settings reply counts the same notices. Fails when that count waits on a busy link index past the
-    call's budget, or reports a partial count as whole."""
+    """The settings reply counts the same notices. Fails when that count waits on a busy link index into the
+    reserve the reply needs, reports a partial count as whole, or calls the uncounted part an item."""
     from evermatter import memory_settings
 
     _as(monkeypatch, "session-a")
@@ -275,7 +275,7 @@ def test_the_settings_count_of_review_items_stops_at_the_request_deadline_while_
     _add_relation(vault, source, f"- supports [[{target.removesuffix('.md')}]]")
     _as(monkeypatch, "session-b")
     # Built once first, so the stall is the notice proofs the installed call spent its time in, not a first build.
-    memory_settings._state_sentences(vault)
+    memory_settings._state(vault)[0]
 
     held, release = threading.Event(), threading.Event()
 
@@ -291,15 +291,21 @@ def test_the_settings_count_of_review_items_stops_at_the_request_deadline_while_
     try:
         started = time.monotonic()
         with request_budget.bound_to(request_budget.DELIVERY_RESERVE_SECONDS + 1):
-            sentences = memory_settings._state_sentences(vault)
+            sentences = memory_settings._state(vault)[0]
         elapsed = time.monotonic() - started
+        with request_budget.bound_to(request_budget.DELIVERY_RESERVE_SECONDS + 1):
+            reply = memory_settings._show(vault, None)
     finally:
         release.set()
         holder.join(5)
 
-    assert elapsed < 12
+    # The count had one second before the reserve; running into the reserve takes longer than the reserve itself.
+    assert elapsed < request_budget.DELIVERY_RESERVE_SECONDS
     assert any("could not all be counted in time" in sentence for sentence in sentences)
     assert not any("for the person's review" in sentence for sentence in sentences)
+    # Other state, such as a warming notice, may still need attention; the uncounted part is not one of those.
+    assert "1 part could not be checked" in reply["user_summary"]
+    assert f"{len(reply['state'])} thing" not in reply["user_summary"]
 
 
 def test_serving_open_edge_notices_builds_the_vault_link_index_once(
