@@ -27,13 +27,30 @@ _STACK_DEPTH = 18
 _PREFIX = "thread-dump-"
 
 
-def _cpu_seconds(native_id: int) -> float | None:
-    """User plus system CPU of one OS thread, or None where /proc does not say."""
+#: Where Linux keeps one stat file for each thread of this process.
+TASKS = "/proc/self/task"
+
+
+def task_cpu(native_id: int) -> tuple[int, str] | None:
+    """One OS thread's cumulative CPU ticks (user plus system) and its kernel name, or None where /proc does not say.
+
+    The one reader of a thread's CPU: the dump below and the slow-call sampler (`slow_call`) both take it from here.
+    """
     try:
-        fields = Path(f"/proc/self/task/{native_id}/stat").read_text().rsplit(")", 1)[1].split()
-        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+        with open(f"{TASKS}/{native_id}/stat", "rb") as stat:
+            raw = stat.read()
+        # The name sits in parentheses and may hold spaces or parentheses: split at the last one.
+        head, _, tail = raw.rpartition(b")")
+        fields = tail.split()
+        return int(fields[11]) + int(fields[12]), head.partition(b"(")[2].decode("utf-8", "replace")
     except (OSError, IndexError, ValueError):
         return None
+
+
+def _cpu_seconds(native_id: int) -> float | None:
+    """User plus system CPU of one OS thread, or None where /proc does not say."""
+    task = task_cpu(native_id)
+    return None if task is None else task[0] / os.sysconf("SC_CLK_TCK")
 
 
 def _set_os_name(native_id: int | None, name: str) -> None:

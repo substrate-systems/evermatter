@@ -593,12 +593,13 @@ def build_row(
         # Thread names are runtime text, so a hosted or cloud row never carries them.
         row["cpu_sample"] = sample
     if (holder := _clip_refusal_holder(refusal_holder)) is not None:
-        # What held the store when a busy refusal fired. Absent on every other row, so a row from before
-        # this field keeps the shape it was hashed with.
+        # What held the store when a busy refusal fired. Absent on every other row, so a row from
+        # before this field keeps the shape it was hashed with.
         row["refusal_holder"] = holder
     if (slow := _clip_slow_call(slow_call)) is not None:
-        # A call of two seconds or more says where the process's time went besides the call's own work.
-        # Absent on every faster call, so a row from before this field keeps the shape it was hashed with.
+        # A call of two seconds or more says where the process's time went besides the call's own
+        # work. Absent on every faster call, so a row from before this field keeps the shape it was
+        # hashed with.
         row["slow_call"] = slow
     from .activation_result import project_block
 
@@ -806,13 +807,14 @@ def _clip_refusal_holder(holder: Mapping[str, Any] | None) -> dict[str, Any] | N
     }
 
 
-#: Threads kept in one row's `slow_call`, which the producer names three of; this is the independent bound.
+#: Threads kept in one row's `slow_call`, which the producer names three of; this is the
+#: independent bound.
 _MAX_SLOW_THREADS = 3
 _SLOW_THREAD_NAME_CHARS = 64
 
 
 def _clip_slow_thread(thread: Mapping[str, Any]) -> dict[str, Any]:
-    """One busy thread of a slow call: its name, native thread id, CPU and how many threads share the name."""
+    """One busy thread of a slow call: name, native id, CPU, and how many threads share its name."""
 
     def count(key: str) -> int | None:
         value = thread.get(key)
@@ -827,8 +829,9 @@ def _clip_slow_thread(thread: Mapping[str, Any]) -> dict[str, Any]:
 def _clip_slow_call(slow: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """The slow-call block as a bounded, canonical shape, rebuilt key by key like `_clip_budget`.
 
-    A null field is a reading the process could not take, with the reason in `unavailable`; it is never
-    written as zero. Thread names are labels that code gives its threads, kept to a fixed length.
+    A null field is a reading the process could not take, with the reason in `unavailable`; it is
+    never written as zero. Thread names are labels that code gives its threads, kept to a fixed
+    length.
     """
     if not slow:
         return None
@@ -843,20 +846,27 @@ def _clip_slow_call(slow: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "gc_pause_ms": number("gc_pause_ms"),
         "gc_collections": (
             [int(count) for count in collections[:3]]
-            if isinstance(collections, (list, tuple)) and all(isinstance(count, int) for count in collections[:3])
+            if isinstance(collections, (list, tuple))
+            and all(isinstance(count, int) for count in collections[:3])
             else None
         ),
+        # An empty list would read as "no CPU", so a list with no usable thread is a null reading.
         "cpu_by_thread": (
             [
                 _clip_slow_thread(thread)
                 for thread in threads[:_MAX_SLOW_THREADS]
                 if isinstance(thread, Mapping) and isinstance(thread.get("cpu_ms"), (int, float))
-            ]
+            ] or None
             if isinstance(threads, (list, tuple))
             else None
         ),
         "cpu_window_ms": number("cpu_window_ms"),
     }
+    exited = slow.get("threads_exited")
+    if isinstance(exited, int) and not isinstance(exited, bool):
+        shaped["threads_exited"] = exited
+    if slow.get("partial") is True:
+        shaped["partial"] = True
     if isinstance(reason := slow.get("unavailable"), str) and reason:
         shaped["unavailable"] = _clip(reason)
     return shaped

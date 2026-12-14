@@ -344,17 +344,24 @@ it with `evermatter logs verify`.
   and 2) are the garbage collector's pauses across the whole process during the
   call, and `cpu_by_thread` is the three threads that used the most CPU in
   `cpu_window_ms`, each as its Python thread name, native thread id `tid`, `cpu_ms`
-  and `same_name_threads`, the count of threads alive at the window's end with that
-  name (pool workers share one name, so "1 of 40" reads apart from "the only one"). A sampler thread
-  reads every thread's CPU ticks from `/proc/self/task` once a second and keeps
-  the last three minutes; a slow call's end diffs the two samples nearest its
-  start and end, so the window is up to a second wider or narrower than the
-  call. A null value is a reading that could not be taken, never zero, and
-  `unavailable` names why: `sampler_not_running`, `sampler_started_during_call`,
-  `no_per_thread_cpu` (a platform without `/proc`), `no_samples` or
-  `samples_do_not_cover_the_call`. An empty `cpu_by_thread` is a sampled window
-  in which no thread used a measurable tick. `EVERMATTER_DISABLE_CPU_SAMPLER=1`
-  turns the sampler off.
+  and `same_name_threads`, the count of threads seen in the window with that
+  name (pool workers share one name, so "1 of 40" reads apart from "the only one").
+  A sampler thread reads every thread's CPU ticks from `/proc/self/task` once a
+  second and keeps the last three minutes; a slow call's end diffs the two
+  samples nearest its start and end, so the window is up to a second wider or
+  narrower than the call. A thread that ended inside the window counts, with the
+  CPU it had used at the last sample that saw it: `threads_exited` is how many
+  threads the window saw that were gone at its end. `partial` is true when the
+  figures are lower bounds that the samples can show: a thread ended inside the
+  window, so its last stretch is unseen, or the sampler missed a beat. A thread
+  that began and ended between two samples is never seen, so a missing `partial`
+  does not prove the list is complete. A null value is a reading that could not
+  be taken, never zero, and `unavailable` names why: `sampler_not_running`,
+  `sampler_started_during_call`, `no_per_thread_cpu` (a platform without `/proc`,
+  where the sampler never starts), `no_samples`, `samples_do_not_cover_the_call`,
+  `no_thread_cpu_seen` (the samples show no thread using a tick, so
+  `cpu_by_thread` is null, not an empty list) or `attribution_failed`.
+  `EVERMATTER_DISABLE_CPU_SAMPLER=1` turns the sampler off; `0` leaves it on.
 
 ### Where a write's time went (`spans`)
 

@@ -10,6 +10,11 @@ ticks from `/proc/self/task` once a second and keeps the last `RETENTION_S` seco
 the two samples nearest its start and its end, so no call reads `/proc` and a fast call does nothing. The
 sampler cannot read a CPU that it does not run beside: where `/proc` has no per-thread table, or the sampler
 does not run, the thread list is `None` with the reason in `unavailable`, never an empty list or a zero.
+
+A thread that ended inside the window counts: each thread's CPU is read at the last sample that saw it.
+Its CPU after that sample is unseen, so `partial` says so, and so does a sampler that missed a beat inside
+the window. A thread that began and ended between two samples is never seen. `partial` is absent when
+nothing shows that, which never proves that the list is complete.
 """
 
 from __future__ import annotations
@@ -19,9 +24,11 @@ import os
 import threading
 import time
 from collections import Counter, deque
+from itertools import pairwise
 from typing import Any
 
-from . import call_spans
+from . import call_spans, thread_dump
+from .mode import _truthy
 
 log = logging.getLogger(__name__)
 
@@ -33,7 +40,6 @@ RETENTION_SECONDS = 180.0
 #: Threads named per call, and the characters kept of a name. Thread names are labels that code gives them.
 TOP_THREADS = 3
 _NAME_CHARS = 64
-_TASKS = "/proc/self/task"
 
 _lock = threading.Lock()
 _sampler: _Sampler | None = None
@@ -47,7 +53,7 @@ class _Sampler:
         self.samples: deque[tuple[float, dict[int, tuple[int, str]]]] = deque(
             maxlen=int(RETENTION_SECONDS / interval) + 2
         )
-        self.has_proc = os.path.isdir(_TASKS)
+        self.has_proc = os.path.isdir(thread_dump.TASKS)
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self._run, name="exomem-cpu-sampler", daemon=True)
 
@@ -68,18 +74,12 @@ def _read_threads() -> dict[int, tuple[int, str]]:
     """Every thread's cumulative CPU ticks (user plus system) and its Python name, or the kernel's for a native one."""
     python_names = {thread.native_id: thread.name for thread in threading.enumerate()}
     threads: dict[int, tuple[int, str]] = {}
-    for entry in os.listdir(_TASKS):
-        try:
-            with open(f"{_TASKS}/{entry}/stat", "rb") as stat:
-                raw = stat.read()
-        except OSError:
-            continue  # the thread ended between the listing and the read
-        # The name sits in parentheses and may hold spaces or parentheses: split at the last one.
-        head, _, tail = raw.rpartition(b")")
-        fields = tail.split()
+    for entry in os.listdir(thread_dump.TASKS):
         tid = int(entry)
-        name = python_names.get(tid) or "native:" + head.partition(b"(")[2].decode("utf-8", "replace")
-        threads[tid] = (int(fields[11]) + int(fields[12]), name[:_NAME_CHARS])
+        if (task := thread_dump.task_cpu(tid)) is None:
+            continue  # the thread ended between the listing and the read
+        ticks, kernel_name = task
+        threads[tid] = (ticks, (python_names.get(tid) or f"native:{kernel_name}")[:_NAME_CHARS])
     return threads
 
 
@@ -87,18 +87,20 @@ def start(interval: float = SAMPLE_INTERVAL_SECONDS) -> bool:
     """Start the process's one sampler and keep collector accounting on; whether this call started it.
 
     Off with `EVERMATTER_DISABLE_CPU_SAMPLER`, which the test suite sets: a daemon thread that outlives
-    the test that started it breaks the thread census.
+    the test that started it breaks the thread census. Without a per-thread `/proc` table there is nothing
+    to sample, so the thread never starts, and a slow call reports the collector alone.
     """
     global _sampler
 
-    if os.environ.get("EVERMATTER_DISABLE_CPU_SAMPLER"):
+    if _truthy(os.environ.get("EVERMATTER_DISABLE_CPU_SAMPLER")):
         return False
     with _lock:
-        if _sampler is not None and _sampler.thread.is_alive():
+        if _sampler is not None and (not _sampler.has_proc or _sampler.thread.is_alive()):
             return False
         call_spans.track_gc()
         _sampler = _Sampler(interval)
-        _sampler.thread.start()
+        if _sampler.has_proc:
+            _sampler.thread.start()
         return True
 
 
@@ -108,13 +110,29 @@ def stop(timeout: float = 5.0) -> None:
 
     with _lock:
         sampler, _sampler = _sampler, None
-    if sampler is not None:
+    if sampler is not None and sampler.has_proc:
         sampler.stopped.set()
         sampler.thread.join(timeout)
 
 
 def attribution(total_ms: float, gc_before: tuple[int, float, int, int, int]) -> dict[str, Any] | None:
-    """The `slow_call` block for a call of `total_ms` that began with `gc_before` (`call_spans.gc_state()`), else None."""
+    """The `slow_call` block for a call of `total_ms` that began with `gc_before` (`call_spans.gc_state()`), else None.
+
+    Never raises: it runs as an argument of the ledger row, outside the ledger's own guard, and a fault in
+    a diagnostic must not fail the call that it describes. It must read at the call's end, not later in the
+    ledger's worker, so the guard lives here and not around the row.
+    """
+    try:
+        return _attribution(total_ms, gc_before)
+    except Exception:  # noqa: BLE001 - a diagnostic must never fail a call
+        log.debug("slow-call attribution failed", exc_info=True)
+        return {
+            "gc_pause_ms": None, "gc_collections": None, "cpu_by_thread": None, "cpu_window_ms": None,
+            "unavailable": "attribution_failed",
+        }
+
+
+def _attribution(total_ms: float, gc_before: tuple[int, float, int, int, int]) -> dict[str, Any] | None:
     if total_ms < SLOW_CALL_MS:
         return None
     ended = time.monotonic()
@@ -123,7 +141,7 @@ def attribution(total_ms: float, gc_before: tuple[int, float, int, int, int]) ->
         "gc_pause_ms": None, "gc_collections": None, "cpu_by_thread": None, "cpu_window_ms": None,
     }
     sampler = _sampler
-    if sampler is None or not sampler.thread.is_alive():
+    if sampler is None or (sampler.has_proc and not sampler.thread.is_alive()):
         block["unavailable"] = "sampler_not_running"
         return block
     if began < sampler.started_at:
@@ -136,36 +154,50 @@ def attribution(total_ms: float, gc_before: tuple[int, float, int, int, int]) ->
     if not sampler.has_proc:
         block["unavailable"] = "no_per_thread_cpu"
         return block
-    threads, window_ms, unavailable = _busiest_threads(sampler, began, ended)
-    block.update(cpu_by_thread=threads, cpu_window_ms=window_ms)
-    if unavailable is not None:
-        block["unavailable"] = unavailable
+    block.update(_thread_cpu(sampler, began, ended))
     return block
 
 
-def _busiest_threads(sampler: _Sampler, began: float, ended: float) -> tuple[list | None, float | None, str | None]:
+def _thread_cpu(sampler: _Sampler, began: float, ended: float) -> dict[str, Any]:
+    """The block's thread fields for a call from `began` to `ended`, or the one `unavailable` reason."""
     samples = list(sampler.samples)
     if len(samples) < 2:
-        return None, None, "no_samples"
+        return {"unavailable": "no_samples"}
     first = min(samples, key=lambda sample: abs(sample[0] - began))
     last = min(samples, key=lambda sample: abs(sample[0] - ended))
     tolerance = 2 * sampler.interval
     if last[0] <= first[0] or abs(first[0] - began) > tolerance or abs(last[0] - ended) > tolerance:
         # The call is older than the retained samples, or the sampler stalled around it.
-        return None, None, "samples_do_not_cover_the_call"
-    tick_ms = 1000.0 / os.sysconf("SC_CLK_TCK")
+        return {"unavailable": "samples_do_not_cover_the_call"}
+    window = [sample for sample in samples if first[0] <= sample[0] <= last[0]]
+    # Each thread at the last sample of the window that saw it, so a thread that ended inside the window still
+    # shows the CPU it had used by then (a thread seen only at the end would hide a spinner that exited).
+    latest: dict[int, tuple[int, str]] = {}
+    for _, threads in window:
+        latest.update(threads)
+    exited = sum(1 for tid in latest if tid not in last[1])
     # Pool workers share one name ("AnyIO worker thread"), so a name alone cannot say which thread or how
-    # many: each entry also carries its thread id and the count of threads alive at the window's end with its name.
-    same_name = Counter(name for _, name in last[1].values())
+    # many: each entry also carries its thread id and the count of threads seen in the window with its name.
+    same_name = Counter(name for _, name in latest.values())
+    tick_ms = 1000.0 / os.sysconf("SC_CLK_TCK")
     spent = []
-    for tid, (ticks, name) in last[1].items():
+    for tid, (ticks, name) in latest.items():
         # A thread that began inside the window had no CPU before it.
         used = ticks - first[1].get(tid, (0, ""))[0]
         if used > 0:
             spent.append((used, tid, name))
     spent.sort(key=lambda item: item[0], reverse=True)
-    top = [
-        {"name": name, "tid": tid, "cpu_ms": round(used * tick_ms), "same_name_threads": same_name[name]}
-        for used, tid, name in spent[:TOP_THREADS]
-    ]
-    return top, round((last[0] - first[0]) * 1000.0), None
+    fields: dict[str, Any] = {
+        "cpu_by_thread": [
+            {"name": name, "tid": tid, "cpu_ms": round(used * tick_ms), "same_name_threads": same_name[name]}
+            for used, tid, name in spent[:TOP_THREADS]
+        ] or None,
+        "cpu_window_ms": round((last[0] - first[0]) * 1000.0),
+        "threads_exited": exited,
+    }
+    if not spent:
+        # No tick in the window: an empty list would read as "no CPU", which a window this coarse cannot say.
+        fields["unavailable"] = "no_thread_cpu_seen"
+    if exited or any(after - before > 1.5 * sampler.interval for before, after in pairwise(s[0] for s in window)):
+        fields["partial"] = True
+    return fields

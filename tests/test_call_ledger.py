@@ -447,6 +447,85 @@ def test_a_slow_call_says_when_the_sampler_was_not_running(ledger_dir: Path, mon
     }
 
 
+def test_a_thread_that_spun_and_exited_inside_a_slow_call_is_still_named(
+    ledger_dir: Path, cpu_sampler
+) -> None:
+    """A spinner that exited before the call's end is still named, not only the survivors."""
+    import threading
+
+    def spin() -> None:
+        end = time.monotonic() + 0.8
+        while time.monotonic() < end:
+            pass
+
+    def work() -> None:
+        spinner = threading.Thread(target=spin, name="short-lived-spinner")
+        spinner.start()
+        spinner.join()
+        time.sleep(0.7)  # samples after it ended, so the last sample of the window no longer has it
+
+    slow = _slow_call_row(ledger_dir, work)["slow_call"]
+
+    assert "short-lived-spinner" in [thread["name"] for thread in slow["cpu_by_thread"] or []], slow
+    assert slow["threads_exited"] >= 1 and slow["partial"] is True
+
+
+def test_a_window_with_no_cpu_tick_is_a_null_reading_and_a_missed_beat_makes_it_partial() -> None:
+    from evermatter import slow_call
+
+    sampler = slow_call._Sampler(0.2)  # not started: the samples below stand in for its reads
+    now = time.monotonic()
+    quiet = {1: (5, "main")}
+
+    sampler.samples.extend((now - 1.0 + 0.2 * step, quiet) for step in range(6))
+    idle = slow_call._thread_cpu(sampler, now - 1.0, now)
+    # An empty list would read as "no CPU", which a window of ten-millisecond ticks cannot say.
+    assert idle == {
+        "cpu_by_thread": None, "cpu_window_ms": 1000, "threads_exited": 0,
+        "unavailable": "no_thread_cpu_seen",
+    }
+
+    sampler.samples.clear()
+    sampler.samples.extend((now - 1.0 + at, quiet) for at in (0.0, 0.2, 0.8, 1.0))
+    assert slow_call._thread_cpu(sampler, now - 1.0, now)["partial"] is True
+
+
+def test_a_fault_in_the_slow_call_diagnostic_never_fails_the_call(
+    ledger_dir: Path, cpu_sampler, monkeypatch
+) -> None:
+    from evermatter import slow_call
+
+    def broken(*_args):
+        raise RuntimeError("a diagnostics bug")
+
+    monkeypatch.setattr(slow_call, "_thread_cpu", broken)
+
+    slow = _slow_call_row(ledger_dir, lambda: time.sleep(0.4))["slow_call"]
+
+    assert slow["unavailable"] == "attribution_failed" and slow["cpu_by_thread"] is None
+
+
+def test_the_cpu_sampler_switch_reads_zero_as_on_and_a_platform_without_proc_starts_no_thread(
+    ledger_dir: Path, monkeypatch, tmp_path: Path
+) -> None:
+    from evermatter import slow_call, thread_dump
+
+    monkeypatch.setattr(slow_call, "SLOW_CALL_MS", 300.0)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CPU_SAMPLER", "1")
+    assert slow_call.start(interval=0.2) is False
+    monkeypatch.setenv("EVERMATTER_DISABLE_CPU_SAMPLER", "0")
+    monkeypatch.setattr(thread_dump, "TASKS", str(tmp_path / "no-proc"))
+    try:
+        assert slow_call.start(interval=0.2) is True
+        assert slow_call._sampler.thread.ident is None  # never started
+        slow = _slow_call_row(ledger_dir, lambda: time.sleep(0.4))["slow_call"]
+    finally:
+        slow_call.stop()
+
+    assert slow["unavailable"] == "no_per_thread_cpu"
+    assert slow["cpu_by_thread"] is None and slow["gc_pause_ms"] is not None
+
+
 # ------------------------------------------------------------- who is calling
 
 
