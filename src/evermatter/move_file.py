@@ -57,7 +57,6 @@ from .vault import (
     ContentHashMismatchError,
     FrontmatterError,
     InboundLink,
-    InvalidSlugError,
     LogWritePlan,
     PathGuard,
     PathGuardError,
@@ -1108,18 +1107,14 @@ def _safe_leaf(vault_root: Path, destination: PurePosixPath, *, replacing: str |
         )
     from . import find, title_occupancy
 
-    # A caller that may not create here hears so before a name is allocated, as for any destination.
+    # A caller that may not create here hears so first; `unique_page_path` asks the boundary for this same name.
     _admit_destination(vault_root, destination.with_name(f"{stem}{suffix}").as_posix())
-    try:
-        # The writer snapshot, as a link-bearing write takes it, always answers: the resident index may be absent.
-        titles = title_occupancy.TitleCheck(vault_root, None, resolver=lambda: find.writer_resolver_snapshot(vault_root))
-        return titles.unique_page_path(vault_root / destination.parent, stem, suffix, excluding=replacing).name
-    except InvalidSlugError as error:
-        # The vault's file-name style cannot be read, and the message names the fix.
-        raise MoveFileError("INVALID_PATH", f"no safe name can be chosen for {leaf}: {error}") from error
-    except ValueError:
-        # The connector boundary refused a numbered name, as `_admit_destination` refuses any destination.
-        raise MoveFileError("WRITE_REFUSED", "target is unavailable") from None
+    # The name is title-shaped in every style, so titles count in a slug vault too. The writer snapshot, as a
+    # link-bearing write takes it, always answers: the resident index may be absent.
+    titles = title_occupancy.TitleCheck(
+        vault_root, None, resolver=lambda: find.writer_resolver_snapshot(vault_root), titled=True,
+    )
+    return titles.unique_page_path(vault_root / destination.parent, stem, suffix, excluding=replacing).name
 
 
 def _refuse_taken_destination(vault_root: Path, new_rel: str, replacing: str) -> None:

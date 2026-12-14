@@ -141,8 +141,11 @@ def test_the_rescue_never_takes_a_name_another_page_holds_and_writers_keep_refus
     assert sorted(path.name for path in (vault / INSIGHTS).glob("Launch*")) == []
 
 
-def test_the_rescue_skips_a_name_that_another_page_title_holds(vault: Path) -> None:
-    """A rescue that named the file after another page's title, so every bare link to that page reached this one."""
+@pytest.mark.parametrize("style", ["title", "slug"])
+def test_the_rescue_skips_a_name_that_another_page_title_holds(vault: Path, monkeypatch: pytest.MonkeyPatch, style: str) -> None:
+    """A rescue that named the file after another page's title, so every bare link to that page reached this one.
+    The safe name is title-shaped in a slug-style vault too, where a new page's name counts no title."""
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", style)
     _write_old_note(vault)
     other = "Knowledge Base/Notes/Insights/planning-guide.md"
     (vault / other).write_text(

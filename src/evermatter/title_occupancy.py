@@ -108,7 +108,8 @@ class TitleCheck:
 
     `held(stem)` says whether the stem is a live page's title. It is False, and asks nothing, when no
     title-derived name is being chosen: an explicit `slug`, a slug-style vault, or a `frozen` name (a
-    draft token or an import plan fixed its target, so no live title may move it).
+    draft token or an import plan fixed its target, so no live title may move it). `titled` says that
+    the name is title-shaped whatever the vault's style, as the safe name of a rename is, so titles count.
 
     The answer comes from the first source that has one, and never from a new vault scan:
     1. `resolver`, a callable for the writer snapshot that this write builds anyway for its own links.
@@ -135,11 +136,12 @@ class TitleCheck:
         resolver: Callable[[], WikilinkResolver] | None = None,
         dated: bool = False,
         title: str | None = None,
+        titled: bool = False,
     ) -> None:
         self._root = Path(vault_root)
         # A name derived under `title` style. `title` says whether it gave a file name: a title with none
         # takes a slug name. A `frozen` target skips the title rule but still needs a unique name.
-        derived = derives_title_name(slug, vault_root, dated=dated)
+        derived = titled or derives_title_name(slug, vault_root, dated=dated)
         self._applies = not frozen and derived
         self._derived = derived and (title is None or title_filename(title) is not None)
         self._source = resolver or (page_index_source(self._root) if self.vault_wide else None)
