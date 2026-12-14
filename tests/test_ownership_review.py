@@ -621,9 +621,10 @@ def test_a_page_created_with_a_projects_list_hands_out_a_keep_call_that_decides_
 
 
 @pytest.mark.parametrize(
-    ("value", "named"), [("no", set()), ("false", set()), ("0", set()), ("[no, travel]", {"travel"})]
+    ("value", "named"),
+    [("no", set()), ("yes", set()), ("0", set()), ("[no, travel]", {"travel"})],
 )
-def test_a_false_project_value_names_no_project(value: str, named: set[str]) -> None:
+def test_a_yes_no_or_zero_project_value_names_no_project(value: str, named: set[str]) -> None:
     # YAML reads `project: no` as False; naming a project "False" would ask the owner about it.
     fm = parse_frontmatter(f"---\nproject: {value}\n---\nBody.\n")[0]
     assert find_corpus.all_projects(fm) == named
