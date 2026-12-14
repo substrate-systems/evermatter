@@ -116,26 +116,20 @@ A snapshot read SHALL keep a writer that refuses every write bound for the whole
 
 #### Scenario: The rules change during the read
 
-- **WHEN** a governed change to a release policy that the bounded check proves, or an edit that changes the content of the Access rules, lands after the read decided and before it returns
+- **WHEN** a stat or fingerprint that the read's decision read of its release policy or Access rules differs at the read's last comparison of it
 - **THEN** the read withholds the page
 - **AND** it can read one fresh snapshot within its original budget
 - **AND** a second change answers `QUERY_RELEASE_CHANGED`
 
-#### Scenario: A policy that the bounded check cannot prove changes after its last walk
-
-- **WHEN** the bounded check cannot prove the release policy
-- **AND** a policy file changes after the read's second walk of the policy files and before its receipt
-- **THEN** the read's last comparison of that file's own stat was that walk, and the read MAY release the page it decided, as the queue route did
-
 #### Scenario: A lifecycle marker is made after the decision
 
-- **WHEN** a governed deletion of a page that the read reads writes its lifecycle marker after the read decided and before it returns
+- **WHEN** a governed deletion of a page that the read reads writes its lifecycle marker after the read decided and before the read's last recheck
 - **THEN** the read withholds the page
 - **AND** its one fresh snapshot withholds the deleted page, as a read that starts after the deletion does
 
 #### Scenario: A delegated session expires after the decision
 
-- **WHEN** the delegated authorization session of a read expires after the read decided and before it returns
+- **WHEN** the delegated authorization session of a read expires after the read decided and before the read's last recheck
 - **THEN** the read withholds the page
 - **AND** its one fresh snapshot answers as a read that starts after the expiry does
 
