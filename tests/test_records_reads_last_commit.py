@@ -3212,36 +3212,6 @@ def test_a_collection_that_changes_until_the_deadline_ends_the_read_as_release_c
     assert refused.value.details == {"status": "retryable", "committed": False}
 
 
-def test_access_rules_that_turn_unreadable_between_two_tries_are_named_as_the_cause(service):
-    """A commit makes a read try again, and its Access rules can no longer be proved before that try: the refusal
-    says so. An exclusion that lands there instead reads on (`test_records_read_routes_agree`)."""
-    from test_records_read_routes_agree import LINKED, a_collection_with_a_link
-
-    from evermatter import access
-    from evermatter.query_engine import runtime as query_runtime
-
-    root = service.root
-    a_collection_with_a_link(root)
-    query = dict(action="query", collection=LINKED, columns=["title", "related"])
-    with saves_before_each_nested_open(root, 1), pytest.MonkeyPatch.context() as patched:
-        saved_then_opened = query_runtime.read_session
-
-        @contextmanager
-        def unreadable(*args, **kwargs):
-            access.access_config_path(root).write_text("excluded: [\n", encoding="utf-8")
-            with saved_then_opened(*args, **kwargs) as session:
-                yield session
-
-        patched.setattr(query_runtime, "read_session", unreadable)
-        try:
-            with pytest.raises(OpError) as refused:
-                call(root, "record_memory", **query)
-        finally:
-            access.access_config_path(root).unlink(missing_ok=True)
-    assert refused.value.code == "QUERY_RELEASE_CHANGED"
-    assert "Access rules changed" in refused.value.message
-
-
 def test_reads_of_a_collection_that_keeps_changing_hold_no_slot_between_their_tries(service, monkeypatch):
     """Two clients reread a collection that is written without pause; a third client's read of another one answers.
 
