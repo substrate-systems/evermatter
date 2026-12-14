@@ -4015,7 +4015,21 @@ def kept_as_written(value: str) -> bool:
 def name_key(name: str) -> str:
     """The key under which a door finds one file name in its folder: `open_spelling` of one component."""
     folded = unicodedata.normalize("NFKC", name)
-    if folded != name and not changes_path_boundaries(name, folded) and _refused_name(folded):
+    # A folder lookup keys every entry, so the grammar runs only where the NFC form could win: never for a
+    # decomposed (NFD) name, whose NFC form is its NFKC form, and once per compatibility-character name.
+    if folded == name or unicodedata.normalize("NFC", name) == folded:
+        return folded
+    return _compatibility_name_key(name)
+
+
+@functools.lru_cache(maxsize=16_384)
+def _compatibility_name_key(name: str) -> str:
+    """`name_key` of a name whose NFC and NFKC forms differ.
+
+    The cache holds because the grammar refuses one component by its fixed spelling rules (`_classify_spelling`).
+    """
+    folded = unicodedata.normalize("NFKC", name)
+    if not changes_path_boundaries(name, folded) and _refused_name(folded):
         composed = unicodedata.normalize("NFC", name)
         if not _refused_name(composed):
             return composed

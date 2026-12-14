@@ -4,7 +4,7 @@
 
 ### Requirement: An existing name that NFKC makes unsafe stays reachable
 
-When the NFKC form of an existing file name breaks the path rules without adding a path separator, and its NFC form is a valid name, such as a full-width colon that folds to a colon, Evermatter SHALL find the file by the name's NFC form. It SHALL read, find, edit and list the page by its path, id and title, in a file vault and a store vault, and a migration SHALL carry it. A write that takes a path SHALL refuse such a name for a new file or folder, a recovery to a chosen path included.
+When the NFKC form of an existing file name breaks the path rules without adding a separator, and its NFC form is a valid name, such as a full-width colon, Evermatter SHALL find the file by its NFC form. It SHALL read, find, edit and list the page by path, id and title in either vault mode, and a migration and the governed catalog SHALL carry it. Every writer that takes a path, except the evidence writer, SHALL refuse such a name for a new file or folder, a recovery to a chosen path included.
 
 #### Scenario: An older page named with a full-width colon is reached by every route
 
@@ -25,6 +25,12 @@ When the NFKC form of an existing file name breaks the path rules without adding
 - **WHEN** the vault migrates to a store vault
 - **THEN** the store holds the page at `Plan：notes.md`
 - **AND** a read and a listing in the store vault return it
+
+#### Scenario: The governed catalog carries the page
+
+- **GIVEN** a vault that holds a page `Plan：notes.md` under the managed folder
+- **WHEN** the owner migrates its governance to the catalog, edits the page, and prepares a policy change
+- **THEN** the migration catalogs the page, and the policy change reads it with no unhandled error
 
 #### Scenario: A writer still refuses a new name with such a character
 

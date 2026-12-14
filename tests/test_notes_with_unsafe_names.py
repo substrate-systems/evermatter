@@ -310,15 +310,18 @@ def test_a_listing_counts_the_names_no_door_opens_and_a_folder_that_folds_to_a_t
     assert not (vault / INSIGHTS / "Phase ⒈" / "next.md").exists()
 
 
-def test_custody_refuses_moving_or_deleting_a_held_source_with_a_kept_name(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("name", ["Draft：held.md", unicodedata.normalize("NFD", "Café held.md")], ids=["kept", "decomposed"])
+def test_custody_refuses_moving_or_deleting_a_held_source_with_a_kept_or_decomposed_name(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    """Custody read the page by a spelling that no door opens, answered "not held", and let a self-move rename a held
-    Source. Custody is simulated: the cell holds the page, so its refusal must come before any name rule."""
+    """Custody read the page by a spelling that no file on disk has, answered "not held", and let a self-move rename
+    a held Source. Custody is simulated: the cell holds the page, so its refusal must come before any name rule."""
     from evermatter import source_custody
 
-    source = "Knowledge Base/Sources/Articles/Draft：held.md"
-    (vault / source).write_text("---\ntype: source\n---\n\n# Draft\n\nThe held capture.\n", encoding="utf-8")
+    folder = "Knowledge Base/Sources/Articles"
+    (vault / folder / name).write_text("---\ntype: source\n---\n\n# Draft\n\nThe held capture.\n", encoding="utf-8")
+    names = sorted(path.name for path in (vault / folder).iterdir())
+    source = unicodedata.normalize("NFC", f"{folder}/{name}")  # as a person types it
     read: list[str] = []
 
     def held(_root: Path, markdown: str) -> tuple[str, str]:
@@ -333,7 +336,7 @@ def test_custody_refuses_moving_or_deleting_a_held_source_with_a_kept_name(
         with pytest.raises(ValueError, match=source_custody.ERASE_REQUIRED):
             commands.op_delete(vault, path=source, confirm=True)
 
-    assert (vault / source).is_file() and not (vault / "Knowledge Base/Sources/Articles/Draft held.md").exists()
+    assert sorted(path.name for path in (vault / folder).iterdir()) == names
     assert len(read) == 2 and all("The held capture." in markdown for markdown in read)
 
 
@@ -381,3 +384,88 @@ def test_a_container_claim_on_a_page_with_a_kept_name_is_read_in_any_spelling(va
     (vault / INSIGHTS / name).write_bytes(b"---\ncontainer_member: forged\n---\n\n# Cafe\n")
 
     assert not egress.content_permits(vault, f"{INSIGHTS}/{name}", owner_principal())
+
+
+def test_the_governed_catalog_takes_a_page_with_a_kept_name_and_a_policy_change_reads_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The catalog read such a page by a spelling that no door opens: the schema migration failed naming no page, and
+    an owner's policy change over a catalog that held the page failed with an unhandled error."""
+    import time
+    from contextlib import contextmanager
+
+    import test_governance_schema_migration_plan as migration_tests
+
+    from evermatter.governance import catalog_publication, schema_migration
+    from evermatter.governance import tool as governance_tool
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    for name in ("EVERMATTER_DISABLE_EMBEDDINGS", "EVERMATTER_DISABLE_CLIP", "EVERMATTER_DISABLE_RANKING"):
+        monkeypatch.setenv(name, "1")
+    page = "Knowledge Base/Notes/Plan：notes.md"
+    with contextmanager(migration_tests._offline_state.__wrapped__)(tmp_path, monkeypatch):
+        vault = migration_tests._vault(tmp_path)
+        (vault / page).write_text("---\ntype: insight\n---\n\n# Plan：notes\n\nThe quokka rollout.\n", encoding="utf-8")
+        now = int(time.time()) - 10  # custody refuses a control record issued in the future
+        plan = migration_tests._stage_reviewed_migration(vault, now=now)
+        schema_migration.commit_forward_migration(vault, expected_plan_digest=plan.plan_digest, now=now + 2)
+        # An edit in place publishes the page's new bytes into the active catalog under the same name.
+        with request_scope(owner_principal(surface="mcp")):
+            commands.op_edit(vault, path=page, why="Tag the plan", tags=["planning"])
+        snapshot = governance_tool._v4_active_policy_snapshot(vault, now=now + 3)
+        prepared = catalog_publication.prepare_policy_projection(
+            vault, active_snapshot=snapshot, target_policy=snapshot.policy, ready_at=now + 3
+        )
+
+    assert plan.item_count == 2
+    assert page in {item.item_identity for item in prepared.items}
+
+
+def test_the_media_census_counts_a_vault_that_holds_a_page_with_a_kept_name(vault: Path) -> None:
+    """The census of originals read each page by a spelling that no door opens, so one such page failed the whole
+    census and left every original's count incomplete."""
+    from evermatter import media_bindings
+
+    _write_old_note(vault)
+
+    assert media_bindings.rebuild(vault)
+
+
+def test_removing_an_original_with_a_kept_name_from_the_indexes_publishes_the_removal(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With an originals store bound, the eviction check refused the old name and so did its fallback, so the index
+    removal after a rescue of such an original failed. The binding is simulated."""
+    from evermatter import index_sync, originals
+
+    monkeypatch.setattr(originals, "binding_for", lambda _vault: originals.StoreBinding("store"))
+
+    report = index_sync.delete_after_remove(vault, ["Knowledge Base/Evidence/Plan：scan.pdf"])
+
+    assert report.requested_paths == ("Knowledge Base/Evidence/Plan：scan.pdf",), report
+
+
+def test_a_folder_lookup_never_runs_the_name_grammar_for_a_decomposed_name_and_once_for_a_full_width_one(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finding a page by its name ran the whole path grammar on every decomposed accented name in the folder on every
+    lookup, which made each read in a large folder of such names several times slower."""
+    from evermatter import reserved_paths
+
+    folder = vault / INSIGHTS / "Cafés"
+    folder.mkdir()
+    for index in range(20):
+        (folder / unicodedata.normalize("NFD", f"Café {index}.md")).write_text("# Café\n", encoding="utf-8")
+        (folder / f"Plan（{index}）.md").write_text("# Plan\n", encoding="utf-8")
+    graded: list[str] = []
+    grammar = reserved_paths._refused_name
+    monkeypatch.setattr(reserved_paths, "_refused_name", lambda name: graded.append(name) or grammar(name))
+    target = f"{INSIGHTS}/Cafés/Café 7.md"
+
+    first = reserved_paths.resolve_physical_relative(vault, target)
+    after_first = len(graded)
+    second = reserved_paths.resolve_physical_relative(vault, target)
+
+    assert first == second == f"{INSIGHTS}/Cafés/" + unicodedata.normalize("NFD", "Café 7.md")
+    assert not [name for name in graded if "Caf" in name], graded
+    assert len(graded) == after_first, graded[after_first:]

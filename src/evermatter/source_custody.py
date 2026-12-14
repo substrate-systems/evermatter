@@ -455,10 +455,11 @@ def erase_refusal_at(root: Path, relative: str) -> tuple[str, str] | None:
         try:
             data = reserved_paths.read_generic_bytes(root, page).data
         except reserved_paths.ReservedPathLeafError as error:
-            if error.code != "UNSAFE_PATH":
+            if error.code not in ("UNSAFE_PATH", "MISSING"):
                 raise
-            # A name that only its spelling on disk opens (`kept_as_written`): the move and delete doors
-            # act on that file, so custody reads it too. Answering "not held" here let a held page move.
+            # A name that only its spelling on disk opens (`kept_as_written`), or a decomposed (NFD) name
+            # that its NFKC form misses: the move and delete doors act on that file, so custody reads it
+            # too. Answering "not held" here let a held page move. A miss alone pays for the folder scan.
             physical = reserved_paths.resolve_physical_relative(root, page)
             data = reserved_paths.read_generic_bytes(root, physical, physical=True).data
         markdown = data.decode("utf-8")
