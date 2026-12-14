@@ -625,7 +625,7 @@ def test_a_page_created_with_a_projects_list_hands_out_a_keep_call_that_decides_
 )
 def test_a_false_project_value_names_no_project(value: str, named: set[str]) -> None:
     # YAML reads `project: no` as False; naming a project "False" would ask the owner about it.
-    fm, _ = parse_frontmatter(f"---\nproject: {value}\n---\nBody.\n")
+    fm = parse_frontmatter(f"---\nproject: {value}\n---\nBody.\n")[0]
     assert find_corpus.all_projects(fm) == named
 
 
