@@ -189,10 +189,11 @@ def read(text: str, frontmatter: Mapping[str, object]) -> Block | None:
     """The readings of a page: `text` is its content or body, `frontmatter` its parsed front matter.
 
     None when the page declares no readings and holds no block. A block that does not read, that sits after the
-    extracted text, or whose count differs from the front matter's, comes back damaged with no batches.
+    extracted text, whose count differs from the front matter's, or whose server words run past the text they name,
+    comes back damaged with no batches.
     """
     text = with_newline(text, "\n")
-    found = _find(text)
+    found = _find(text, frontmatter)
     count = frontmatter.get(COUNT_FIELD)
     if found is None and count is None:
         return None
@@ -210,25 +211,39 @@ def read(text: str, frontmatter: Mapping[str, object]) -> Block | None:
     units = sum(batch.count for batch in batches)
     if type(count) is not int or count != units:
         return Block((), span, f"the readings block holds {units} units but `{COUNT_FIELD}` says {count!r}")
+    if any(batch.kind == SERVER and _past_text(text, batch) for batch in batches):
+        return Block((), span, "a server word's span runs past the extracted text its batch names")
     return Block(batches, span)
 
 
-def _find(text: str) -> tuple[tuple[int, int], str | None, bool] | None:
+def _past_text(text: str, batch: Batch) -> bool:
+    """Whether a server batch bound to the page's extracted text names a span past that text's end.
+
+    Rows follow each other, so the last one ends furthest. Only a hand edit makes one: a span past the text would
+    point into the notes after it. A batch for an earlier text names no place in this one and is never read.
+    """
+    extracted = preserve.extracted_text(text)
+    return batch.words[-1][6] > len(extracted) and _digest(extracted) == batch.text_sha256
+
+
+def _find(text: str, frontmatter: Mapping[str, object]) -> tuple[tuple[int, int], str | None, bool] | None:
     """The block's span, its JSON (None without a closing fence), and whether it sits after `## Extracted text`.
 
-    The block is looked for on the whole page, so a block that a hand edit moved is still found, and withheld.
+    The writer puts the block before the extracted text, so a block-shaped snippet after it is the page's own text,
+    as an OCR'd page of Markdown holds. Only a page whose front matter counts readings and that holds no block in
+    its place has lost one: the first such snippet after the heading is then the block a hand edit moved, found so
+    that it is withheld.
     """
-    if text.startswith(_OPEN):
-        start = 0
-    else:
-        at = text.find("\n" + _OPEN)
-        if at == -1:
-            return None
-        start = at + 1
     limit = text.find(preserve._EXTRACTED_HEADING)
-    displaced = limit != -1 and start > limit
     # In its place, the fence closes before the extracted text: a fence in that text never closes the block.
-    head = text if limit == -1 or displaced else text[:limit]
+    head = text if limit == -1 else text[:limit]
+    start, displaced = _opening(head, 0), False
+    if start == -1:
+        if limit == -1 or frontmatter.get(COUNT_FIELD) is None:
+            return None
+        start, head, displaced = _opening(text, limit), text, True
+        if start == -1:
+            return None
     opened = start + len(_OPEN)
     close = head.find(_CLOSE, opened - 1)
     if close == -1:
@@ -237,6 +252,14 @@ def _find(text: str) -> tuple[tuple[int, int], str | None, bool] | None:
     if text.startswith("\n", end):
         end += 1
     return (start, end), text[opened:close], displaced
+
+
+def _opening(text: str, begin: int) -> int:
+    """Where the first line at or after `begin` that opens a block starts, or -1."""
+    if begin == 0 and text.startswith(_OPEN):
+        return 0
+    at = text.find("\n" + _OPEN, max(begin - 1, 0))
+    return -1 if at == -1 else at + 1
 
 
 def render(batches: Sequence[Batch]) -> str:
@@ -273,7 +296,7 @@ def with_block(content: str, batches: Sequence[Batch]) -> str:
     """`content` holding `batches` as its readings block and their count; with neither when there are none."""
     newline = document_newline(content)
     text = with_newline(content, "\n")
-    found = _find(text)
+    found = _find(text, parse_frontmatter(text)[0])
     block = render(batches) if batches else ""
     if found is not None:
         start, end = found[0]
@@ -500,7 +523,9 @@ def carried(rendered: str, original: str) -> str:
     The block's text and count move unchanged, a damaged block included: a re-render never rewrites readings.
     """
     source = with_newline(original, "\n")
-    found = _find(source)
+    frontmatter = parse_frontmatter(source)[0]
+    count = frontmatter.get(COUNT_FIELD)
+    found = _find(source, frontmatter)
     if found is None:
         return rendered
     start, end = found[0]
@@ -509,17 +534,34 @@ def carried(rendered: str, original: str) -> str:
     text = with_newline(rendered, "\n")
     heading = text.find("\n" + preserve._EXTRACTED_HEADING)
     text = text[: heading + 1] + raw + text[heading + 1 :] if heading != -1 else text.rstrip("\n") + "\n\n" + raw
-    count = parse_frontmatter(source)[0].get(COUNT_FIELD)
     if type(count) is int:
         text = preserve._set_frontmatter_field(text, COUNT_FIELD, str(count))
     return with_newline(text, newline)
 
 
-def without_block(body: str) -> str:
-    """`body` without its readings block, wherever on the page it stands."""
+def without_block(body: str, frontmatter: Mapping[str, object]) -> str | None:
+    """`body` without its readings block, wherever `_find` finds it; None when it holds none."""
     text = with_newline(body, "\n")
-    found = _find(text)
-    return body if found is None else text[: found[0][0]] + text[found[0][1] :]
+    found = _find(text, frontmatter)
+    return None if found is None else text[: found[0][0]] + text[found[0][1] :]
+
+
+#: What a read says when it served a page's text without the readings block.
+LEFT_OUT = (
+    "This text leaves out the page's readings block, so it carries no version to write the page with. Read the page "
+    "with include_raw for the whole page, or view the image for the readings of each part."
+)
+
+
+def served_body(body: str, frontmatter: Mapping[str, object]) -> str | None:
+    """`body` as a read serves it to an agent: without its readings block; None when the page holds none.
+
+    Every read that serves a page's text to an agent takes it from here (a read, a fetch, a context, a review's
+    context). The block is JSON that stands before the extracted text, so a capped read would otherwise serve the
+    block and none of the text. A caller that gets a body says so with `LEFT_OUT`, and serves no content hash or id
+    for it: an edit of the whole page made from that body would delete the readings.
+    """
+    return without_block(body, frontmatter) if on_page_of_original(frontmatter) else None
 
 
 def attached_region(value: object) -> tuple[float, float, float, float] | None:

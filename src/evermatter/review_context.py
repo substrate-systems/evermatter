@@ -114,7 +114,7 @@ def assemble(
     parsed = find_module._CACHE.get(vault_root / page_result.path, vault_root)
     if parsed is None:
         raise ValueError(f"NOT_FOUND: no readable page at {page_result.path}")
-    parsed = _prose_page(vault_root, page_result, parsed)
+    parsed, readings_note = _prose_page(vault_root, page_result, parsed)
 
     ref_resolver = _ReferenceResolver(vault_root)
     truncation: list[str] = []
@@ -140,6 +140,10 @@ def assemble(
         "content_hash": page_result.content_hash,
         "mtime": page_result.mtime,
     }
+    if readings_note is not None:
+        # As a plain read: the body is part of the page, so no hash may guard a whole-body edit made from it.
+        del target["content_hash"]
+        target["readings_note"] = readings_note
 
     graph = _graph_section(
         vault_root,
@@ -363,14 +367,23 @@ def _unavailable_graph(reason: str) -> dict[str, Any]:
 
 def _prose_page(
     vault_root: Path, result: get_page.GetResult, parsed: find_module.ParsedPage
-) -> find_module.ParsedPage:
-    """Project complete held text for this caller before bounding; keep snapshot identity."""
+) -> tuple[find_module.ParsedPage, str | None]:
+    """Project complete held text for this caller before bounding; keep snapshot identity.
+
+    The body leaves out the page's readings block (`media_readings.served_body`), with the note that says so.
+    """
+    # Imported here: the readings reader loads the media stack, which a bare import of the commands must not.
+    from . import media_readings
+
     source = egress.prose_for_caller(vault_root, result.content, owner_path=result.path)
     if source == result.content:
         frontmatter, body = result.frontmatter, result.body
     else:
         frontmatter, body, _ = vault.parse_frontmatter(source)
-    return replace(parsed, frontmatter=frontmatter, body=body)
+    served = media_readings.served_body(body, frontmatter)
+    if served is None:
+        return replace(parsed, frontmatter=frontmatter, body=body), None
+    return replace(parsed, frontmatter=frontmatter, body=served), media_readings.LEFT_OUT
 
 
 def _related_section(
@@ -415,7 +428,7 @@ def _related_section(
         parsed = find_module._CACHE.get(vault_root / result.path, vault_root)
         if parsed is None:
             continue
-        parsed = _prose_page(vault_root, result, parsed)
+        parsed, _note = _prose_page(vault_root, result, parsed)
         excerpt = " ".join(parsed.body.split())[:320]
         rows.append(
             {

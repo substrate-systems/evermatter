@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from evermatter import (
+    attention,
     commands,
     extract,
     media_jobs,
@@ -24,6 +25,7 @@ from evermatter import (
     ocr_models,
     preserve,
     prior_extraction,
+    review_context,
     state_migration,
     vault_portability,
 )
@@ -209,6 +211,64 @@ def test_a_plain_read_of_the_source_page_holds_the_text_and_the_page_stores_no_s
     assert not any(word in content[start:end] for word in ("harbour", "lanturn", "repaired"))
 
 
+def test_every_read_that_serves_the_page_text_serves_the_text_without_the_readings(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a fetch, context or review read whose capped text is the readings JSON and none of the image's text."""
+    path, page, data = _read_label(vault)
+    sidecar = page.relative_to(vault).as_posix()
+    _attach(vault, path, data, readings=[{"region": MISREAD, "text": "lantern", "alternatives": ["lanterns"]}])
+    # No review queue flags an image's Source page here, so the review item names it directly.
+    item = attention.AttentionItem(
+        path=sidecar, score=1.0, severity="low", categories=["orphan"], reasons=[], proposed_fix="Link the image.",
+        ref="evermatter://review/0123456789abcdef01234567",
+    )
+    monkeypatch.setattr(attention, "item_by_ref", lambda *_args, **_kwargs: item)
+
+    fetched = commands.op_fetch(vault, id=sidecar, max_chars=500)
+    context = commands.op_connect_memory(vault, operation="context", path=sidecar, max_body_chars=500)
+    reviewed = review_context.assemble(vault, ref=item.ref, max_body_chars=500)["target"]
+    plain = commands.op_read_memory(vault, path=sidecar, include_history=True)
+    whole = commands.op_read_memory(vault, path=sidecar, include_raw=True)
+
+    [document] = [entry for entry in context["documents"] if entry["path"] == sidecar]
+    served = {
+        "fetch": (fetched["text"], fetched["metadata"].get("readings_note")),
+        "context": (document["body"], document.get("readings_note")),
+        "review": (reviewed["body"], reviewed.get("readings_note")),
+        "read": (plain["body"], plain.get("readings_note")),
+    }
+    for surface, (text, note) in served.items():
+        assert "harbour lanturn was repaired" in text and "lanterns" not in text, surface
+        assert media_readings.HEADING not in text and note and "include_raw" in note, surface
+    assert "content_hash" not in reviewed and "content_hash" not in plain and "id" not in plain
+    assert "revision_history" in plain, "leaving the block out keeps the page's history"
+    assert media_readings.HEADING in whole["content"] and "lanterns" in whole["content"]
+
+
+def test_extracted_text_that_looks_like_a_block_stays_text_and_a_reading_goes_in_its_own_place(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a scanned page of Markdown whose own `## Readings` fence is withheld from reads and search."""
+    scanned = "harbour lanturn was repaired\n\n## Readings\n\n```json\n[\"glintwick\"]\n```\n\nsigned by the keeper"
+    monkeypatch.setattr(extract, "extract_text", lambda *_a, **_k: extract.ExtractResult(
+        text=scanned, media_type="image", engine="example-second-reader",
+        ocr=OcrFacts(confidence=90.0, low_confidence_text="", text_available=True),
+    ))
+    path, page, data = _read_label(vault)
+    sidecar = page.relative_to(vault).as_posix()
+    assert _found(vault, "glintwick") == [sidecar]
+    assert "glintwick" in commands.op_fetch(vault, id=sidecar)["text"]
+
+    _attach(vault, path, data, readings=[{"region": MISREAD, "text": "lantern"}])
+
+    content = page.read_text(encoding="utf-8")
+    start, end = _block(page).span
+    assert end <= content.index("## Extracted text") < content.index("glintwick")
+    assert _found(vault, "glintwick") == [sidecar] and _found(vault, "lantern") == [sidecar]
+    assert "glintwick" in commands.op_read_memory(vault, path=sidecar)["body"]
+
+
 def test_readings_stay_current_after_a_reprocess_and_the_old_server_words_stay_with_the_old_text(
     vault: Path,
 ) -> None:
@@ -345,7 +405,7 @@ def test_a_reading_that_holds_markup_is_searched_as_plain_words(vault: Path) -> 
     content = page.read_text(encoding="utf-8")
     frontmatter, body, _ = parse_frontmatter(content)
     searched = media_readings.searched_body(body, frontmatter)
-    page_alone = media_readings.without_block(body)
+    page_alone = media_readings.without_block(body, frontmatter)
     assert "glintwick" in searched and "Elsewhere" in searched
     # The page's own comments and headings stay; the reading adds none.
     assert all(searched.count(mark) == page_alone.count(mark) for mark in ("<!--", "[[", "```", "\n#"))
@@ -436,6 +496,26 @@ def test_a_block_without_its_count_or_below_the_text_is_withheld_from_search_and
             _attach(vault, path, data, readings=[{"region": MISREAD, "text": "beacon"}])
         assert damaged.value.code == "READINGS_DAMAGED"
         assert page.read_text(encoding="utf-8") == edited
+
+
+def test_a_server_word_that_a_hand_edit_points_past_the_extracted_text_damages_the_block(vault: Path) -> None:
+    """Catches a hand-edited row, under a valid text hash, that would cut the notes after the text out of search."""
+    path, page, data = _read_label(vault)
+    sidecar = page.relative_to(vault).as_posix()
+    content = page.read_text(encoding="utf-8")
+    [server] = _block(page).batches
+    last = server.words[-1]
+    row = "[" + ",".join(str(value) for value in last) + "]"
+    assert content.count(row) == 1
+    page.write_text(content.replace(row, row[: row.rindex(",") + 1] + f"{last[6] + 40}]"), encoding="utf-8")
+
+    edited = page.read_text(encoding="utf-8")
+    block = media_readings.read(edited, parse_frontmatter(edited)[0])
+    assert block is not None and block.damaged is not None and "past the extracted text" in block.damaged
+    with pytest.raises(OpError) as damaged:
+        _attach(vault, path, data, readings=[{"region": [0.7, 0.25, 0.3, 0.5], "text": "restored"}])
+    assert damaged.value.code == "READINGS_DAMAGED"
+    assert _found(vault, "repaired") == [sidecar]
 
 
 def test_the_first_reading_records_its_format_so_an_older_runtime_refuses_the_vault(

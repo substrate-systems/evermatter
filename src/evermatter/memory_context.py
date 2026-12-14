@@ -110,9 +110,13 @@ def assemble_context(
     supersession: list[dict[str, Any]] = []
     history: dict[str, list[dict[str, str]]] = {}
     truncation = list(pack.get("truncation", []))
+    # Imported here: the readings reader loads the media stack, which a bare import of the commands must not.
+    from . import media_readings
+
     for page in pages:
         prose = egress.prose_for_caller(vault_root, page.body, owner_path=page.rel_path)
-        body, truncated = _bounded(prose, max_body_chars)
+        served = media_readings.served_body(prose, page.frontmatter)
+        body, truncated = _bounded(prose if served is None else served, max_body_chars)
         document: dict[str, Any] = {
             "path": page.rel_path,
             "title": page.title,
@@ -120,6 +124,8 @@ def assemble_context(
             "status": page.status,
             "body": body,
         }
+        if served is not None:
+            document["readings_note"] = media_readings.LEFT_OUT
         if ref := ref_index.ref_for_path(page.rel_path):
             document["ref"] = ref
         if truncated:

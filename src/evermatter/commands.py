@@ -3939,12 +3939,19 @@ def op_fetch(
         # As in `op_get`: the absent branch's own NOT_FOUND, or the owner's notice that an import is finishing.
         raise _withheld_page_refusal(vault_root, id, page.path)
     body_for_text = str(released.get("body", ""))
+    released_frontmatter = released.get("frontmatter") or {}
+    # Imported here: the readings reader loads the media stack, which a bare import of this module must not.
+    from . import media_readings
+
+    served = media_readings.served_body(body_for_text, released_frontmatter)
     # Below full disclosure the ladder caps what may be rendered: `annotate_page`
     # has already bounded the body at L5, so honour that ceiling rather than
     # re-expanding it from `page.body`.
-    text_out, truncated = _bounded_text(body_for_text, max_chars)
-    metadata = _frontmatter_metadata(page.path, released.get("frontmatter") or {})
-    metadata.update(_string_metadata(truncated=truncated))
+    text_out, truncated = _bounded_text(body_for_text if served is None else served, max_chars)
+    metadata = _frontmatter_metadata(page.path, released_frontmatter)
+    metadata.update(_string_metadata(
+        truncated=truncated, readings_note=None if served is None else media_readings.LEFT_OUT,
+    ))
     query_log.log_get_call(
         read_path=page.path,
         frontmatter_only=False,
@@ -9134,32 +9141,30 @@ def _source_of_part(vault_root: Path, path: str) -> str:
 #: The fields of a read that name the whole stored page; a read that serves part of it drops them, so it can
 #: never guard a write of the whole body.
 _WHOLE_PAGE_ONLY = ("content_hash", "evidence_version")
-_READINGS_LEFT_OUT = (
-    "This read leaves out the page's readings block. Read with include_raw for the whole page, or view the image "
-    "for the readings of each part."
-)
+#: A read without the readings block also drops the page's id, which names the version read (`page_ids.page_id`).
+_WHOLE_PAGE_NAMES = (*_WHOLE_PAGE_ONLY, "id")
 
 
 def _without_readings(result: dict) -> dict:
-    """A default read of a media Source page, without its readings block.
+    """A default read of a media Source page, without its readings block (`media_readings.served_body`).
 
-    The reader sees the extracted text; `include_raw` returns the block, and a view of the image lists the readings
-    of each part it shows. Without the block the body is part of the page, so the read drops what names the whole
-    page, as a window does: a whole-body edit from it would otherwise delete the readings.
+    `include_raw` returns the block, and a view of the image lists the readings of each part it shows. Without the
+    block the body is part of the page, so the read drops what names the whole page, as a window does.
     """
+    body, frontmatter = result.get("body"), result.get("frontmatter")
+    # A window holds only extracted text, where a block-shaped snippet is that text.
+    if not (isinstance(body, str) and isinstance(frontmatter, dict)) or "window" in result:
+        return result
     # Imported here: the readings reader loads the media stack, which a bare import of this module must not.
     from . import media_readings
 
-    body, frontmatter = result.get("body"), result.get("frontmatter")
-    if not (isinstance(body, str) and isinstance(frontmatter, dict) and media_readings.on_page_of_original(frontmatter)):
-        return result
-    kept = media_readings.without_block(body)
-    if kept == body:
+    kept = media_readings.served_body(body, frontmatter)
+    if kept is None:
         return result
     return {
-        **{key: value for key, value in result.items() if key not in _WHOLE_PAGE_ONLY},
+        **{key: value for key, value in result.items() if key not in _WHOLE_PAGE_NAMES},
         "body": kept,
-        "readings_note": _READINGS_LEFT_OUT,
+        "readings_note": media_readings.LEFT_OUT,
     }
 
 
@@ -9510,7 +9515,7 @@ def read_memory_stored(
 
             result["embeds"] = unit_embeds.expand(vault_root, result["path"], result["body"])
     if not (frontmatter_only or include_raw):
-        result = _without_readings(_window_extracted_text(vault_root, result, offset))
+        result = _window_extracted_text(vault_root, result, offset)
     elif offset is not None:
         raise ValueError("INVALID_OFFSET: offset applies to the extracted text, which this read does not return")
     if include_history and "content_hash" in result:
@@ -9544,6 +9549,9 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
         # An acquisition ref names a fetch job, not a page: the read reports its state and never waits for it.
         return link_acquisition.read_reply(vault_root, path, principal_module.effective_principal())
     result = read_memory_stored(vault_root, *args, **kwargs)
+    if not (options.get("frontmatter_only") or options.get("include_raw")):
+        # Here, not in `read_memory_stored`: its internal readers, as compiled history, need the whole page's hash.
+        result = _without_readings(result)
     # The citations are decided under the purpose the read declared, as the page itself was.
     with principal_module.declared_purpose_scope(options.get("purpose")):
         result = _with_cited_by(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))

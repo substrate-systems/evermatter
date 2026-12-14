@@ -66,8 +66,13 @@ The image's Source page SHALL hold its readings in one fenced JSON block under `
 
 #### Scenario: A hand edit breaks the block
 
-- **WHEN** the block's JSON, shape or count no longer reads, the `reading_units` field is gone, or the block stands after the extracted text
+- **WHEN** the block's JSON, shape or count no longer reads, the `reading_units` field is gone, the block stands after the extracted text, or a server word's span runs past the extracted text that its batch names
 - **THEN** search withholds the block whole and reads the extracted text whole, no writer changes the block, and an attach is refused with `READINGS_DAMAGED` until the block is restored
+
+#### Scenario: Extracted text that looks like a block
+
+- **WHEN** the extracted text of an image holds a `## Readings` heading and a JSON fence, and the page holds its own block before the text or counts no readings
+- **THEN** reads and search treat that fence as the image's text, and an attach writes the page's block before the extracted text
 
 #### Scenario: A page is full
 
@@ -81,12 +86,12 @@ The image's Source page SHALL hold its readings in one fenced JSON block under `
 
 ### Requirement: A plain read of the Source page leaves the readings out
 
-A read of an image's Source page without `include_raw` SHALL return the page's text without its readings block, SHALL say that it left them out, and SHALL carry no content hash, so that no whole-body edit made from it deletes the readings. `include_raw` SHALL return the whole page, and a view of the image SHALL list the readings that overlap each part it shows.
+Every read that serves an image's Source page text to an agent (a read without `include_raw`, a fetch, a context and a review's context) SHALL serve it without the readings block, SHALL say that it left them out, and SHALL carry no content hash or page id, so that no whole-body edit made from it deletes the readings. `include_raw` SHALL return the whole page, and a view of the image SHALL list the readings that overlap each part it shows.
 
 #### Scenario: An agent reads an OCR'd image's Source page
 
-- **WHEN** an agent reads the Source page of an image that OCR read
-- **THEN** the body holds the extracted text and no readings block, and the reply says the readings were left out
+- **WHEN** an agent reads, fetches, or takes the context or review context of the Source page of an image that OCR read
+- **THEN** the text holds the extracted text and no readings block, a capped text keeps the extracted text, and the reply says the readings were left out
 
 ### Requirement: The readings format is recorded before its first block
 

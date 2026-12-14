@@ -1941,9 +1941,9 @@ def _render_pending_sidecar(
                     return unread
             return render(provenance)
         # The readings block moves as it stands (`media_readings.carried`); as notes, its history would be searched.
-        preserved_notes = _preservable_notes(
-            media_readings.without_block(body if raw_frontmatter is not None else original)
-        )
+        page_text = body if raw_frontmatter is not None else original
+        kept = media_readings.without_block(page_text, frontmatter)
+        preserved_notes = _preservable_notes(page_text if kept is None else kept)
 
     tree, scope, category = preserve.artifact_location(provenance.relative_path)
     rendered = preserve._render_sidecar(
