@@ -34,8 +34,8 @@ from .vocabulary import instances
 # v11 reads a fence behind repeated byte-order marks as ambiguous metadata, so a store that kept the
 # empty metadata of the earlier reading derives its page rows again.
 # v12 counts a rich body of unreserved `Label: text` rows as content, so such units index again.
-# v13 reads a list, nested list or set of projects item by item (`find_corpus.all_projects`), so
-# a store derives its page-admission facts again at the new facts version.
+# v13 derives page-admission facts again at facts version 3, whose project subjects
+# `find_corpus.all_projects` now reads item by item; this file's own `page_projects` is unchanged.
 PARSER_VERSION = 13
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _GENERATION_SCHEMA = "exomem.semantic-unit.parent-generation.v5"

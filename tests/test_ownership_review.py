@@ -24,6 +24,7 @@ from evermatter import (
     curation,
     due_state,
     due_state_queue,
+    find_corpus,
     mutation_terminal,
     operation_entries,
     ownership_review,
@@ -617,6 +618,15 @@ def test_a_page_created_with_a_projects_list_hands_out_a_keep_call_that_decides_
 
     created = _create(vault)
     _keeps_only_the_ownership_row(vault, created)
+
+
+@pytest.mark.parametrize(
+    ("value", "named"), [("no", set()), ("false", set()), ("0", set()), ("[no, travel]", {"travel"})]
+)
+def test_a_false_project_value_names_no_project(value: str, named: set[str]) -> None:
+    # YAML reads `project: no` as False; naming a project "False" would ask the owner about it.
+    fm, _ = parse_frontmatter(f"---\nproject: {value}\n---\nBody.\n")
+    assert find_corpus.all_projects(fm) == named
 
 
 def test_a_page_whose_project_is_an_unquoted_wikilink_hands_out_a_keep_call_that_decides_it(
