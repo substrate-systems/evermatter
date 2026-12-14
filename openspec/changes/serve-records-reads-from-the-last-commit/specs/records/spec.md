@@ -106,7 +106,7 @@ A read-only invocation routed to a collection store, such as a Records, Planning
 
 ### Requirement: A Snapshot Read Releases Only What The Rules Permit At Its Commit
 
-A snapshot read SHALL keep a writer that refuses every write bound for the whole read, and SHALL apply the caller's Access rules, release policy, delegated authorization and lifecycle checks at the commit it read, within the Records row-visit allowance. Before returning a page it SHALL recheck writer authority, its contributors and a stat or fingerprint of each of those inputs, and commit any disclosure receipt. A change to one before its last comparison MUST withhold the page.
+A snapshot read SHALL keep a writer that refuses every write bound for the whole read, and SHALL apply the caller's Access rules, release policy, delegated authorization and lifecycle checks at the commit it read, within the Records row-visit allowance. Before returning a page it SHALL recheck writer authority, its contributors and a stat or fingerprint of each of those inputs, and commit any disclosure receipt. A compared value that differs at its last comparison MUST withhold the page.
 
 #### Scenario: A restricted caller reads while the store thread is held
 

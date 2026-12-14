@@ -1559,7 +1559,8 @@ def _bounded_policy_signature(root: Path, *, max_entries: int = _RELEASE_POLICY_
                 if directory == root and entry.name in pruned:
                     continue
                 if directory == root and entry.name in _DOCUMENT_KINDS and entry.is_symlink():
-                    # The compiler follows a linked document directory that this walk cannot prove.
+                    # The policy fingerprint reads a linked document directory that this walk, like the compiler's, never
+                    # enters, so the walk cannot prove it.
                     return None
                 path = Path(entry.path)
                 if entry.is_dir(follow_symlinks=False):
