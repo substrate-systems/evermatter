@@ -23,9 +23,11 @@ from test_collection_store_service import KEY, OWNER, call, runtime
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 from test_governance_egress import SCOPE_ID
 from test_records_read_routes_agree import (
+    a_delegated_session,
     a_rule_that_withholds_one_row,
     another_thread,
     change_before_disclosure,
+    compare_routes,
     disclosure_outcomes,
     normalised,
     read_on,
@@ -157,6 +159,31 @@ def test_a_read_in_a_guarded_policy_state_answers_what_the_queue_answers(service
         assert disclosures[1] == disclosures[0]
         # A refusal never marks the snapshot read served, so only the exits and inside labels name its route.
         assert route[1:] == ([], ["restricted_release"]), route
+
+
+def test_a_delegated_session_in_a_blocked_enrolled_vault_answers_what_the_queue_answers(service, monkeypatch, tmp_path):
+    """Defect: in an enrolled vault whose custody control names another activation than the store pointer, the policy
+    stamp holds no session part, while the session's decisions record one. Every release failed its recheck, so the
+    read refused `QUERY_RELEASE_CHANGED` where the queue answers. It queues (`release_policy_unproven`) until task 4.7.
+    """
+    from dataclasses import replace
+
+    from evermatter.governance import authorization_custody
+
+    root, server = service.root, runtime._server(service.root)
+    who = a_delegated_session(service, monkeypatch, tmp_path)
+    custody = authorization_custody.load_authorization_custody(root, now=0)
+    another_activation = replace(custody.control, activation_epoch=custody.control.activation_epoch + 1)
+    monkeypatch.setattr(authorization_custody, "_load_authorization_custody_once",
+                        lambda *_, **__: replace(custody, control=another_activation))
+    assert policy.disclosure_authority_stamp(root, who) is None, "the control names the pointer's activation"
+    queued, beside, route, disclosures = compare_routes(
+        root, server, monkeypatch, reply_or_refusal(lambda: read_as(root, who, QUERY)))
+
+    assert queued.get("refused") == "COLLECTION_NOT_FOUND", queued
+    assert normalised(beside) == normalised(queued)
+    assert disclosures[1] == disclosures[0]
+    assert route == ("queue", ["release_policy_unproven"], ["restricted_release"])
 
 
 def test_a_read_under_an_unreadable_access_file_answers_what_the_queue_answers(service, monkeypatch):

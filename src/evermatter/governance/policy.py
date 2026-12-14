@@ -1608,8 +1608,9 @@ def bounded_empty_release_policy(vault_root: Path) -> Iterator[bool | None]:
 
 class SessionReleaseUnproven(Exception):
     """A delegated session whose release part no fixed value can name: a failed read of the session store, more
-    active grants than a stamp holds, or a stored purpose or grant that fails validation
-    (`_session_release_authority`). Its read queues until task 4.7."""
+    active grants than a stamp holds, a stored purpose or grant that fails validation
+    (`_session_release_authority`), or a vault whose stamp holds no session part, such as an enrolled vault whose
+    custody names another activation (`unproven_release_policy`). Its read queues until task 4.7."""
 
 
 @dataclass(frozen=True)
@@ -1677,6 +1678,10 @@ def unproven_release_policy(vault_root: Path, who) -> Iterator[UnprovenReleasePo
     """
     vault_root = Path(vault_root)
     inputs = _release_inputs(vault_root, who)
+    if who.verified_authorization_session is not None and not _holds_session_part(inputs[-1]):
+        # A session's decisions record its part whatever the vault's state (`note_session_decision`), and only a stamp
+        # with a session part can match them: such a release would fail its recheck on every try.
+        raise SessionReleaseUnproven()
     walked: list[tuple[Policy, _Signature]] = []
     token = _WALKED.set(walked)
     try:
@@ -1804,8 +1809,12 @@ def session_decisions_current(stamp, decided: list) -> bool:
     """Whether every recorded decision read the session part of ``stamp``, a stamp read at the release."""
     if not decided:
         return True
+    return _holds_session_part(stamp) and all(part == stamp[2] for part in decided)
+
+
+def _holds_session_part(stamp) -> bool:
     # Only an enrolled vault's stamp, (control, pointer, session part), holds a session part.
-    return isinstance(stamp, tuple) and len(stamp) == 3 and all(part == stamp[2] for part in decided)
+    return isinstance(stamp, tuple) and len(stamp) == 3
 
 
 def disclosure_authority_stamp(
