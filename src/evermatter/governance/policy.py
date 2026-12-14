@@ -1606,8 +1606,9 @@ def bounded_empty_release_policy(vault_root: Path) -> Iterator[bool | None]:
 
 
 class SessionReleaseUnproven(Exception):
-    """A delegated session whose release part no fixed value can name: a failed read of the session store, or
-    more active grants than a stamp holds (`_session_release_authority`). Its read queues until task 4.7."""
+    """A delegated session whose release part no fixed value can name: a failed read of the session store, more
+    active grants than a stamp holds, or a stored purpose or grant that fails validation
+    (`_session_release_authority`). Its read queues until task 4.7."""
 
 
 @dataclass(frozen=True)

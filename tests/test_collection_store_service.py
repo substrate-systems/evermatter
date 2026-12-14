@@ -3959,7 +3959,7 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
     emit = egress.emit_boundary_receipt
     append_event = receipts.append_event
     reader_thread = None
-    appended = []
+    appended, admitted = [], []
 
     def read():
         nonlocal reader_thread
@@ -3971,9 +3971,11 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
         assert free_store.wait(10)
 
     def pause_emission(collector, **kwargs):
-        if kwargs.get("admit") is not None and threading.get_ident() == reader_thread and not prepared.is_set():
-            prepared.set()
-            assert deliver.wait(5)
+        if kwargs.get("admit") is not None and threading.get_ident() == reader_thread:
+            admitted.append(True)
+            if not prepared.is_set():
+                prepared.set()
+                assert deliver.wait(5)
         return emit(collector, **kwargs)
 
     def record_release(*args, **kwargs):
@@ -4072,8 +4074,9 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
             fresh = reading.result(timeout=5)
             assert len(appended) == 1
     if change in {"withhold-off-page", "access-after-proof", "access-unreadable"}:
-        # Only the fresh snapshot's page has a receipt: the page decided under the earlier rules is withheld.
-        assert len(appended) == 1
+        # Only the fresh snapshot's page has a receipt: the page decided under the earlier rules reached its
+        # release and was withheld, so a second release was prepared.
+        assert len(admitted) == 2 and len(appended) == 1, "the page decided before the change was released"
         after = call(root, "record_memory", **query)
         assert (fresh["total_matched"], fresh["rows"]) == (after["total_matched"], after["rows"])
         if change == "withhold-off-page":
