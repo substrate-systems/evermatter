@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from evermatter import extract, speech_tracks
+from evermatter import backfill, extract, preserve, speech_tracks
 from evermatter.asr_facts import AsrFacts
 from evermatter.speaker_names import MAX_NAME_CHARS
 
@@ -208,6 +208,62 @@ def test_a_room_track_is_diarised_inside_its_own_track_and_a_single_voice_track_
         "[0:05] [Room: Speaker B]: Glad to be here.",
     ]
     assert result.speaker_verification == "anonymous" and result.engine.endswith("+diarized")
+
+
+SOLO = [{**HOST, "single_voice": True}, {**GUEST, "single_voice": True}]
+
+
+def solo_page(vault: Path, name: str, **result) -> Path:
+    """A stored recording whose page declares two single-voice tracks and holds `result`."""
+    binary = vault / "Knowledge Base" / "Evidence" / "Panel" / name
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_bytes(b"RIFFfakewav")
+    page, _ = preserve.ensure_media_sidecar(vault, binary)
+    preserve.update_sidecar_extraction(vault, page, **result)
+    page.write_text(preserve.set_speech_tracks_pin(page.read_text("utf-8"), speech_tracks.declaration(SOLO)), "utf-8")
+    return page
+
+
+def rediarize(vault: Path) -> backfill.BackfillStats:
+    return backfill.backfill_media(vault, do_clip=False, rediarize=True, log_fn=lambda *_: None)
+
+
+def test_rediarize_reads_single_voice_tracks_once_and_goes_on_past_a_silent_recording(vault, hear, monkeypatch) -> None:
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
+    silent, spoken = (solo_page(vault, name, text="plain transcript", engine="stand-in") for name in ("a.wav", "b.wav"))
+    silence: dict[str, list[Said]] = {"Host": [], "Guest": []}
+    words = {"Host": [Said("Welcome.", 0.0, 1.0)], "Guest": [Said("Hello.", 2.0, 3.0)]}
+    model = hear(silence, {"Host": level(4), "Guest": level(4)})
+    read = model.transcribe
+
+    def transcribe(path, **options):
+        model.heard = words if Path(path).name == "b.wav" else silence
+        return read(path, **options)
+
+    monkeypatch.setattr(model, "transcribe", transcribe)
+
+    first = rediarize(vault)
+    transcribed = len(model.asked)
+    second = rediarize(vault)
+
+    assert first.rediarized == 2 and transcribed == 4
+    assert "[Guest]: Hello." in spoken.read_text("utf-8") and "plain transcript" not in silent.read_text("utf-8")
+    assert second.rediarized == 0 and len(model.asked) == transcribed
+
+
+@pytest.mark.parametrize("engine", ["stand-in+tracks+timed", "attached-engine"])
+def test_rediarize_leaves_single_voice_tracks_that_already_hold_their_speakers(vault, hear, monkeypatch, engine) -> None:
+    # A person may have named these speakers; reading the recording again would put the track names back.
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
+    page = solo_page(
+        vault, "named.wav", text="[0:00] [Alex Example]: Welcome.", engine=engine,
+        speakers=[{"speaker": "Alex Example"}], speaker_verification="human-verified",
+    )
+    model = hear({"Host": [Said("Welcome.", 0.0, 1.0)], "Guest": []}, {"Host": level(4, (0, 1, 0.5)), "Guest": level(4)})
+    before = page.read_bytes()
+
+    assert rediarize(vault).rediarized == 0
+    assert page.read_bytes() == before and not model.asked
 
 
 def test_no_track_audio_is_written_out_where_the_diarizer_is_not_installed(recording, hear, monkeypatch) -> None:

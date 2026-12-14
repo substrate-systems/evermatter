@@ -7846,6 +7846,8 @@ _COMMAND_PROJECTOR_KIND: dict[str, str] = {
     # inspection/query/mutation projectors before it returns.
     "record_memory": "structure",
     "plan_memory": "structure",
+    # The agenda census serves rows of the owner's collections, as the Records queries do.
+    "read_agenda": "structure",
     # The context packet has its own guard (`guard_working_set`, design D7) and
     # the dispatcher cross-check behind it. It is declared `structure` because
     # what it emits is refs and short provenance-bearing excerpts naming vault
@@ -7883,6 +7885,7 @@ _COMMAND_OUTCOME_ADAPTER: dict[str, str] = {
     },
     "record_memory": "structure",
     "plan_memory": "structure",
+    "read_agenda": "structure",
     "inspect_captured_sources": "structure",
     "inspect_name_drift": "structure",
     "inspect_source_url": "structure",

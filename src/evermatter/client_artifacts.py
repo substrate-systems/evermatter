@@ -41,7 +41,6 @@ from .preserve import (
     DESTINATION_ACCEPTED_FORM,
     DuplicateArtifact,
     PreserveError,
-    declared_speech_tracks,
     destination_segment_refusal,
     diarize_pin,
     disclose_retained_speaker_choice,
@@ -2366,6 +2365,9 @@ def _commit_staged_sources(
                                 content_type=artifact.content_type,
                                 diarize=diarize,
                                 tracks=tracks,
+                                tracks_page=(
+                                    source_fields["correction"].old_source if correction_speech_original is not None else None
+                                ),
                             ),
                             identity_check=identity.frontmatter() if identity is not None else None,
                             import_capture=import_capture,
@@ -2558,7 +2560,6 @@ def capture_source_correction(
         "stored-original", staged_path, size, digest.hexdigest(),
         str(metadata["original_content_type"]) if metadata.get("original_content_type") else None, str(filename),
         diarize=diarize_pin(plan.old_source),
-        tracks=declared_speech_tracks(plan.old_source),
     )
     original_path = vault_root.resolve() / stored
     speech_original = (

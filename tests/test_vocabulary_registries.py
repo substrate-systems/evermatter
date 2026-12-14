@@ -476,6 +476,37 @@ def test_a_saved_waiting_status_with_the_shipped_class_gains_the_shipped_awaits(
     assert codes == {"redundant_planning_value": "warning"}
 
 
+@pytest.mark.usefixtures("owner_scope")
+def test_agreed_marks_commitment_values_only_and_takes_a_boolean(vault: Path) -> None:
+    """A census reads `agreed` to tell agreed work from a candidate; a mistyped or misplaced one would mislead it."""
+    from evermatter import planning_values
+    from evermatter.vocabulary import registry
+
+    values = planning_values.PlanningValues(vault, server_side=True)
+    assert values.find("commitment", "committed").attributes == {"agreed": True}
+    assert values.find("commitment", "considering").attributes == {"agreed": False}
+    assert values.find("commitment", "uncommitted").attributes == {"agreed": False}
+
+    def save(upsert: dict) -> None:
+        before = commands.op_schema_memory(vault, subject="planning-values", operation="inspect")
+        commands.op_schema_memory(
+            vault, subject="planning-values", operation="save", proposal={"upsert": upsert},
+            expected_hash=before["content_hash"], why="mark agreed work",
+        )
+
+    for refused in (
+        {"horizon.someday": {"attributes": {"agreed": True}}},
+        {"commitment.promised": {"attributes": {"agreed": "yes"}}},
+    ):
+        with pytest.raises(registry.RegistryError, match="INVALID_PLANNING_AGREED"):
+            save(refused)
+    save({"commitment.promised": {"attributes": {"agreed": True}}})
+    # A saved value stays editable: `agreed` decides no stored rule.
+    save({"commitment.promised": {"attributes": {"agreed": False}}})
+    values = planning_values.PlanningValues(vault, server_side=True)
+    assert values.find("commitment", "promised").attributes == {"agreed": False}
+
+
 @pytest.mark.parametrize("alias", ["hardlink", "parent-symlink"])
 @pytest.mark.parametrize("overlay_present", [False, True])
 def test_warm_registry_cache_does_not_admit_a_new_alias(

@@ -3233,6 +3233,7 @@ def _validate_revision_manifest(
     _refuse_excluded_manifest_fields(proposed)
     collections.require_valid_subject(proposed)
     collections.require_valid_dated(proposed)
+    collections.require_valid_follow_up(proposed)
     if proposed.view_diagnostics:
         diagnostic = proposed.view_diagnostics[0]
         raise collections.CollectionError(diagnostic.code, diagnostic.reason)
@@ -3685,6 +3686,7 @@ def require_valid_manifest(
     _refuse_excluded_manifest_fields(manifest)
     collections.require_valid_subject(manifest)
     collections.require_valid_dated(manifest)
+    collections.require_valid_follow_up(manifest)
     if manifest.view_diagnostics:
         diagnostic = manifest.view_diagnostics[0]
         raise collections.CollectionError(diagnostic.code, diagnostic.reason)

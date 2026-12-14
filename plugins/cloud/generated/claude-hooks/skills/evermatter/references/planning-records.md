@@ -110,6 +110,14 @@ has no agenda: read them with `query_plan_items` and `query_records`. The agenda
 - A plan item whose `status` the registry marks `awaits` (shipped: `waiting`). Anything awaited from someone else is
   a plan item in `waiting`, and it shows whatever its date.
 
+**Who follows up a row.** A plan or Records collection may declare `follow_up` in its manifest, beside `dated`.
+`owner` names the `string` or `enum` field that says who acts on a row; it is required. `deferred_until` names a
+`date` or `datetime` field that says until when the row is put off. `deferral_note` names a `string` field that
+says why, and needs `deferred_until`. For example: `follow_up: {owner: assignee, deferred_until: snooze_until}`.
+A derived collection declares none, and no collection type supplies one. Add it with `plans.revise` or
+`records.revise`; the revise rewrites no row. A create or revise that names a missing field, a `link` field or a
+field of the wrong type is refused, naming what to change.
+
 Update the item or row in the turn where the person says they did, dropped or moved it. When the agenda lists
 overdue or ended items, ask once per conversation whether they happened. The date prompts the question and the
 person gives the fact: never infer a completion from the clock.
@@ -133,7 +141,11 @@ guards, and never replay an obsolete intent blindly.
 `examples.planning_work`. A Planning manifest declares `semantic_profile: planning` and eight core
 `item_schema.fields`: a required `title` plus `kind`, `status`, `lifecycle`, `priority`, `commitment`,
 `horizon`, and `health`, each `type: string`. The vault's planning-values registry governs the values of
-all but `title` and `lifecycle`, a fixed `active`/`archived` set. `scaffold: true`, the create and validate
+all but `title` and `lifecycle`, a fixed `active`/`archived` set. A `commitment` value may carry the attribute
+`agreed`, `true` or `false`, which marks work agreed with someone; no other value takes it. The shipped `committed`
+is agreed, and `considering` and `uncommitted` are not. Planning validation still checks the literal `committed`,
+so an item whose commitment is a vault value marked `agreed: true` can hold only the status `waiting`,
+`cancelled` or a status the vault adds. `scaffold: true`, the create and validate
 default, supplies any of the eight a draft omits and lists them in a warning; it rebuilds the frontmatter, so
 comments in it are not kept. Validate it with `plans.validate`, create it with `plans.create`, never the
 `records.*` route.
