@@ -607,8 +607,8 @@ def test_the_spelled_keep_call_dismisses_by_reading_only_its_own_page(vault: Pat
 def test_a_page_created_with_a_projects_list_hands_out_a_keep_call_that_decides_it(
     vault: Path, monkeypatch: pytest.MonkeyPatch, projection: str
 ) -> None:
-    """The write path holds `projects:` as a frozen tuple. Its project key then named no project,
-    so the keep call's id carried another fingerprint than the item and triage refused it."""
+    """The write path holds `projects:` as a frozen tuple. Its project key became the tuple's
+    text, so the keep call's id carried another fingerprint than the item and triage refused it."""
     if projection != "missing":
         due_state.reconcile(vault, today=TODAY)
     if projection == "behind":
@@ -616,11 +616,26 @@ def test_a_page_created_with_a_projects_list_hands_out_a_keep_call_that_decides_
         monkeypatch.setattr(due_state_queue, "offer", lambda root, apply, **kw: True)
 
     created = _create(vault)
-    asked = _suggestion(created)
+    _keeps_only_the_ownership_row(vault, created)
+
+
+def test_a_page_whose_project_is_an_unquoted_wikilink_hands_out_a_keep_call_that_decides_it(
+    vault: Path,
+) -> None:
+    """YAML reads `project: [[travel]]` as a nested list, which the write path freezes one level
+    deeper than the audit reads it, so the two fingerprints differed again."""
+    _put(vault, PAGE, _text(project="[[travel]]"))
+    _ask(vault, PAGE)
+    due_state.reconcile(vault, today=TODAY)
+    _keeps_only_the_ownership_row(vault, _grow(vault, PAGE, 2), PAGE)
+
+
+def _keeps_only_the_ownership_row(vault: Path, written: dict, page: str | None = None) -> None:
+    asked = _suggestion(written)
+    page = page or written["path"]
 
     def open_rows() -> list[list[str]]:
         listing = commands.op_attention(vault, state="open", limit=0)
-        page = created["path"]
         return sorted(item["categories"] for item in listing["items"] if item["path"] == page)
 
     before = open_rows()

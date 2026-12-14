@@ -379,7 +379,7 @@ def test_normalized_subject_has_a_versioned_stable_format(tmp_path):
         frontmatter={"exomem_id": "12345678-1234-4abc-8def-123456789abc", "type": "Note",
                      "project": "Coast", "projects": ["Harbour"], "tags": ["Sea"], "classes": ["Internal"]},
     )
-    assert page_admission.FACTS_VERSION == 2
+    assert page_admission.FACTS_VERSION == 3
     assert asdict(membership.markdown_subject(page)) == {
         "path": "Knowledge Base/Notes/Example.md",
         "refs": ("exomem://memory/12345678-1234-4abc-8def-123456789abc",),
