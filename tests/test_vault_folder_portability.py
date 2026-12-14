@@ -230,6 +230,51 @@ def test_one_apply_moves_files_that_share_a_linking_page(vault: Path) -> None:
     assert "Evidence/Garden/d" in text and "Evidence/Garden/e" in text
 
 
+def test_a_merge_whose_next_preview_finds_the_vault_busy_ends_with_what_it_moved(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure caught: in a file-mode vault a preview that found the vault busy skipped only its own unit, so
+    each unit left waited out the busy wait in turn. The merge ends partial after what moved, names every unit
+    left as not attempted, and says that the folder clean-up was not attempted."""
+    from contextlib import ExitStack
+
+    from test_vault_store_write_path import held_elsewhere
+
+    from evermatter import maintenance_jobs, path_variants
+
+    # A manager reads its wait for the boundary when it is built, so this is set before the first one.
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "0.1")
+    monkeypatch.setattr(maintenance_jobs, "BUSY_BUDGET_SECONDS", 0.0)
+    evidence = vault / "Knowledge Base" / "Evidence"
+    for name in ("a", "b", "c", "d"):
+        _page(evidence / "Garden" / f"{name}.md")
+    for name in ("e", "f", "g"):
+        _page(evidence / "garden" / f"{name}.md")
+    preview = path_variants.preview(vault)
+    first, *left = (unit["from"] for unit in preview["moves"])
+    assert len(left) == 2
+    moving, holders = path_variants._move, []
+
+    with ExitStack() as stack:
+
+        def move_then_hold_the_boundary(root, unit):
+            outcome = moving(root, unit)
+            if not holders:
+                # Taken after the first move committed: the next unit's preview takes the boundary and finds it held.
+                holders.append(stack.enter_context(held_elsewhere(root)))
+            return outcome
+
+        monkeypatch.setattr(path_variants, "_move", move_then_hold_the_boundary)
+        result = path_variants.apply(vault, plan_id=preview["plan_id"], why="merge the garden split")
+
+    assert (result["outcome"], result["moved_count"], result["skipped_count"]) == ("partial", 1, 2)
+    assert [(row["path"], row["code"]) for row in result["skipped"]] == [(path, "MUTATION_BUSY") for path in left]
+    assert all("not attempted" in row["reason"] for row in result["skipped"])
+    assert result["stopped"]["code"] == "MUTATION_BUSY"
+    assert "folder clean-up was not attempted" in result["stopped"]["reason"]
+    assert (vault / first.replace("garden", "Garden")).is_file() and all((vault / path).is_file() for path in left)
+
+
 def test_a_merge_receipt_names_where_each_file_landed(vault: Path) -> None:
     """Defect: the receipt names the planned path, though a nested split sent the file elsewhere."""
     from evermatter import path_variants

@@ -1195,6 +1195,16 @@ def _source_preview_error_code(code: str | None) -> str:
     return code if code is not None and code in _SOURCE_PREVIEW_PUBLIC_ERRORS else _SOURCE_PREVIEW_FAILED
 
 
+def may_leave_store_thread() -> bool:
+    """Whether a store-mode call may run beside the store thread and visit it for each hold (``in_hold``).
+
+    Not under ``EVERMATTER_WIDE_MUTATION_BOUNDARY``: the dispatch then holds the boundary for the whole call on
+    its own thread, which a hold on another thread could not take (``HopUnderBoundary``). One answer for
+    every route that leaves the store thread, so that none can drift from the switch.
+    """
+    return not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
+
+
 @contextmanager
 def _beside_store_thread(live: _Live, command: Any, kwargs: Mapping[str, Any]) -> Iterator[None]:
     """Keep a job's committing dispatch on the job's own thread in a store-mode vault.
@@ -1204,9 +1214,8 @@ def _beside_store_thread(live: _Live, command: Any, kwargs: Mapping[str, Any]) -
     run: every other request would be refused as busy, and a cancel would wait behind the job that
     it stops. Under ``request_execution`` the dispatcher runs the leaf on this thread, and each
     hold of the leaf visits the store thread as one request (``in_hold``). A preview writes
-    nothing and keeps its route. Under ``EVERMATTER_WIDE_MUTATION_BOUNDARY`` the dispatch holds the
-    boundary for its whole run, which a hold on another thread could not take, so it keeps its
-    route too.
+    nothing and keeps its route, as does a call that may not leave the store thread
+    (``may_leave_store_thread``).
     """
     from .collection_store import runtime as store_runtime
     from .collection_store.source_dependencies import request_execution
@@ -1215,7 +1224,7 @@ def _beside_store_thread(live: _Live, command: Any, kwargs: Mapping[str, Any]) -
     root = Path(live.vault_root).resolve()
     if (
         not is_job_write(kwargs)
-        or os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
+        or not may_leave_store_thread()
         or not store_mode.store_mode_active(root)
     ):
         yield

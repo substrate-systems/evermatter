@@ -166,8 +166,9 @@ def propose(
 
 
 #: The preparations that a call of this process is running now, by vault and key, with when each
-#: began (`time.monotonic`). A call whose caller stopped waiting keeps running on its worker.
-_RUNNING: dict[tuple[Path, str], float] = {}
+#: began (`time.monotonic`) and the token of the call that holds it. A call whose caller stopped
+#: waiting keeps running on its worker.
+_RUNNING: dict[tuple[Path, str], tuple[float, object]] = {}
 _RUNNING_LOCK = threading.Lock()
 
 
@@ -176,24 +177,28 @@ def _claimed(root: Path, key: str | None) -> Iterator[bool]:
     """Claim a preparation's key for this call: yields whether it is free, and releases it on exit.
 
     A key still held after `PREPARATION_TTL_SECONDS` belongs to a call that no longer runs, so it is
-    taken over. A call with no key keeps nothing and so claims nothing.
+    taken over, and the call that was taken over then releases nothing: its exit must not drop the
+    claim of the call that holds the key now. A call with no key keeps nothing and so claims nothing.
     """
     if key is None:
         yield True
         return
     claim = (Path(root), key)
+    mine = object()
     now = time.monotonic()
     with _RUNNING_LOCK:
-        began = _RUNNING.get(claim)
-        free = began is None or now - began > PREPARATION_TTL_SECONDS
+        held = _RUNNING.get(claim)
+        free = held is None or now - held[0] > PREPARATION_TTL_SECONDS
         if free:
-            _RUNNING[claim] = now
+            _RUNNING[claim] = (now, mine)
     try:
         yield free
     finally:
         if free:
             with _RUNNING_LOCK:
-                _RUNNING.pop(claim, None)
+                current = _RUNNING.get(claim)
+                if current is not None and current[1] is mine:
+                    del _RUNNING[claim]
 
 
 def _still_preparing() -> dict[str, Any]:
@@ -206,6 +211,8 @@ def _still_preparing() -> dict[str, Any]:
         # What the running call has prepared is its own to report; none of it is this call's.
         "progress": {"pages": None, "steps": None, "prepared": None, "this_call": 0},
         "next_action": "relocate",
+        # The other call is working now, so the same call at once only answers this again.
+        "retry_after_ms": curation.RUN_BUSY_RETRY_AFTER_MS,
     }
 
 
@@ -472,15 +479,20 @@ def _propose(
                 ),
             )
             # The plan seals the summary it is approved by, so a later preview shows the same groups.
+            keeps = preparation_key is not None
             try:
-                sealed = _seal(root, dataclasses.replace(prepared, summary=summary), answered_by)
+                sealed = _seal(
+                    root, dataclasses.replace(prepared, summary=summary), answered_by, keeps=keeps
+                )
             except curation.CurationError as error:
                 if shrink(error):
                     continue
                 raise
             except maintenance_jobs.HoldUnavailable:
                 # Nothing was sealed and every step is prepared: keep them, so the repeat seals at once.
-                pause(derived)
+                # A caller with no key keeps nothing: the kept file holds each step's page text.
+                if keeps:
+                    pause(derived)
                 raise
             response = {key: value for key, value in sealed.items() if key != "plan"}
             result = {
@@ -614,13 +626,20 @@ def _ended_late(answered_by: Callable[[], float]) -> bool:
     return time.monotonic() > answered_by()
 
 
-def _seal(root: Path, prepared: curation.PreparedProposal, answered_by: Callable[[], float]) -> dict[str, Any]:
+def _seal(
+    root: Path,
+    prepared: curation.PreparedProposal,
+    answered_by: Callable[[], float],
+    *,
+    keeps: bool,
+) -> dict[str, Any]:
     """Seal a prepared plan. In a store-mode vault the seal is one short visit to the store thread.
 
     The preparation ran on this request's worker. The seal takes the vault boundary, which on any thread but
     the store thread's would hold it while saves wait at it (`curation._step_boundary`, left as it is for the
     steps that run on the store thread). The visit runs in turn with the saves, and stops asking for that turn
-    when this call's own caller stops waiting. Elsewhere the seal runs here as it always has.
+    when this call's own caller stops waiting. Elsewhere the seal runs here as it always has. A busy refusal
+    promises the steps kept only when `keeps`: a call with no preparation key keeps nothing.
     """
     if not maintenance_jobs.visits_store_thread(root):
         return curation.seal_proposal(root, prepared)
@@ -632,11 +651,17 @@ def _seal(root: Path, prepared: curation.PreparedProposal, answered_by: Callable
             until=answered_by(),
         )
     except maintenance_jobs.HoldUnavailable as busy:
+        if keeps:
+            message = (
+                "other requests kept this vault's store busy until this call's wait ended; "
+                "the steps it prepared are kept"
+            )
+            remediation = "Make the same call again: it goes on from the steps it prepared."
+        else:
+            message = "other requests kept this vault's store busy until this call's wait ended; nothing was sealed"
+            remediation = "Make the same call again when the vault is less busy: it prepares the plan afresh."
         raise maintenance_jobs.HoldUnavailable(
-            busy.code,
-            "other requests kept this vault's store busy until this call's wait ended; the steps it prepared are kept",
-            "Make the same call again: it goes on from the steps it prepared.",
-            details=busy.details,
+            busy.code, message, remediation, details=busy.details
         ) from busy
 
 

@@ -31,6 +31,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import logging
 import os
 import re
 from collections.abc import Callable, Iterable, Iterator
@@ -39,6 +40,9 @@ from pathlib import Path
 from typing import Any
 
 from . import access, held_fs, kbdir, maintenance_jobs, request_budget, vault
+from .cli_ops import OpError
+
+log = logging.getLogger(__name__)
 
 MODE = "path-variants"
 #: The splits, moves and other rows one answer lists; the counts cover all of them, and a job's
@@ -438,8 +442,9 @@ def apply(vault_root: Path, *, plan_id: str, why: str) -> dict[str, Any]:
         except maintenance_jobs.HoldUnavailable as busy:
             # The vault stayed busy for the whole wait, so the units left would each wait as long: end with
             # what moved and name every unit not attempted. Raised past the moves, the busy refusal would end the
-            # job with its committed moves unreported (an uncertain terminal).
-            stopped = {"code": busy.code, "reason": busy.message}
+            # job with its committed moves unreported (an uncertain terminal). The folder clean-up that follows the
+            # moves is not attempted either, which empty removed and kept folder lists alone would not say.
+            stopped = {"code": busy.code, "reason": f"{busy.message}; folder clean-up was not attempted"}
             for left in plan["moves"][index:]:
                 skip(left, _skipped(left, busy.code, f"not attempted: {busy.message}"))
             break
@@ -583,13 +588,21 @@ def _previewed(root: Path, unit: dict) -> dict:
         result = move_file(
             root, old_path=unit["from"], new_path=unit["to"], update_wikilinks=True, preview=True
         )
-    except MoveFileError as error:
-        return {**unit, **error.as_dict()}
-    except Exception as error:  # noqa: BLE001 - a preview writes nothing, so any failure skips only this unit
-        # A busy boundary (MUTATION_BUSY) or a derived store that lags (DERIVED_BEHIND) is one of them; a job's
-        # stop (JobStop, BulkCancelled) is a BaseException and still ends the job.
-        reason = getattr(error, "reason", None) or getattr(error, "message", None) or str(error)
-        return {**unit, "code": getattr(error, "code", None) or "MOVE_PREVIEW_FAILED", "reason": reason}
+    except (MoveFileError, OpError) as error:
+        # A preview writes nothing, so a refusal skips only this unit; a programming error is neither and
+        # keeps its traceback. A derived store that lags (DERIVED_BEHIND) is one such refusal; a job's stop
+        # (JobStop, BulkCancelled) is a BaseException and still ends the job.
+        if isinstance(error, OpError) and error.code == "MUTATION_BUSY":
+            # The vault stayed busy for the whole wait of the preview, as for a commit hold that never began: the
+            # units left would each wait as long, so `apply` ends with what moved and names them not attempted.
+            raise maintenance_jobs.HoldUnavailable(
+                error.code, error.message, error.remediation, details=error.details
+            ) from error
+        # Names the refusal without the page text its reason may carry; the unit's row has the reason.
+        log.warning("path-variants preview skipped a unit: code=%s error=%s", error.code, type(error).__name__)
+        if isinstance(error, MoveFileError):
+            return {**unit, **error.as_dict()}
+        return {**unit, "code": error.code, "reason": error.message}
     refused = [row for row in result.referrers if row.get("outcome") == "refused"]
     if refused or result.preview_digest is None:
         first = refused[0] if refused else {"code": "MOVE_REFUSED", "cause": "the move cannot commit"}

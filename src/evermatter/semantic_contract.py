@@ -5534,9 +5534,10 @@ def build_corpus_context_with_census(
 
     with egress.disclosure_boundary(root, "semantic_corpus_admission", sink=True):
         # `restricted_release_filter` hands a bound store's owner a filter too, to keep collection views
-        # current, which costs a store-thread write minutes; the owner is withheld nothing here. The explicit
-        # principal keeps a caller that no surface bound restricted: `caller_restricted(root)` reads that
-        # caller as unrestricted wherever no connector boundary is armed.
+        # current, which costs a store-thread write minutes and also withheld tombstoned pages and views whose
+        # bytes are not the current render. The owner gets the corpus that file mode gives, built off the
+        # store thread. The explicit principal keeps a caller that no surface bound restricted:
+        # `caller_restricted(root)` reads that caller as unrestricted wherever no connector boundary is armed.
         visible = (
             egress.restricted_release_filter(root)
             if egress.caller_restricted(root, principal=effective_principal())

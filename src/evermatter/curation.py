@@ -495,8 +495,9 @@ def _write_refusal(error: Exception, what: str) -> CurationError:
     return _error("CURATION_STORE_WRITE_FAILED", f"{what} was not written: {cause}")
 
 
-#: How long a caller refused by `_run_claim` waits before it retries: one step's short work.
-_RUN_BUSY_RETRY_AFTER_MS: Final[int] = 1000
+#: How long a caller refused by `_run_claim`, or told that another call of its arguments still prepares
+#: (`relocate`), waits before it retries: one step's short work.
+RUN_BUSY_RETRY_AFTER_MS: Final[int] = 1000
 
 
 @dataclass
@@ -521,7 +522,7 @@ class CurationRunBusy(CurationError):
             "error_code": self.code,
             "status": "retryable",
             "committed": self.leaf_committed,
-            "retry_after_ms": _RUN_BUSY_RETRY_AFTER_MS,
+            "retry_after_ms": RUN_BUSY_RETRY_AFTER_MS,
         }
 
 

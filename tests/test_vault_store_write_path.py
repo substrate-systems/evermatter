@@ -1278,11 +1278,12 @@ def test_a_merge_whose_next_commit_finds_the_vault_busy_ends_with_what_it_moved(
     [left] = result["skipped"]
     assert (left["path"], left["code"]) == (second, "MUTATION_BUSY") and "not attempted" in left["reason"]
     assert result["stopped"]["code"] == "MUTATION_BUSY" and result["next"]["args"]["mode"] == "path-variants"
+    assert "folder clean-up was not attempted" in result["stopped"]["reason"]
     assert _stored_paths(served, "Knowledge Base/Notes/stored only/Trip/") == [second]
 
 
 @pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
-def test_a_merge_whose_next_preview_finds_the_derived_store_behind_skips_only_that_move(served, writer, monkeypatch):  # noqa: F811
+def test_a_merge_whose_next_preview_finds_the_derived_store_behind_skips_only_that_move(served, writer, monkeypatch, caplog):  # noqa: F811
     """Failure caught: the preview of a merge's second move refused as derived-behind, which was not a
     move refusal, so it ended the whole job past the first move's commit. It skips that move with the
     refusal's own code, and the merge ends partial."""
@@ -1303,6 +1304,10 @@ def test_a_merge_whose_next_preview_finds_the_derived_store_behind_skips_only_th
     [left] = result["skipped"]
     assert (left["path"], left["code"]) == (second, read.DERIVED_BEHIND)
     assert _stored_paths(served, "Knowledge Base/Notes/stored only/Trip/") == [second]
+    # The skip is logged with its code and the refusal's class, so a vault that keeps skipping is visible.
+    assert any(
+        read.DERIVED_BEHIND in record.getMessage() and "OpError" in record.getMessage() for record in caplog.records
+    )
 
 
 @pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")

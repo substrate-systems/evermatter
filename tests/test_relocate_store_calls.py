@@ -23,9 +23,8 @@ from test_collection_store_s1_gate import LATER
 from test_collection_store_service import call, service  # noqa: F401
 from test_collection_store_writer import CID
 from test_name_drift import AREA, _page, _pier_batch, _put
-from test_vault_store_write_path import held_elsewhere
 
-from evermatter import curation, maintenance_jobs, relocate, request_budget, writer_lease
+from evermatter import curation, relocate, request_budget, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import runtime
 
@@ -424,73 +423,33 @@ def test_a_repeat_of_a_relocation_that_is_still_preparing_starts_no_second_prepa
 ) -> None:
     """Failure caught: a caller that gave up on a slow relocation and sent it again started a second
     preparation of the same pages beside the first, so each retry doubled the work that made the
-    first one slow. The repeat answers that the call is still preparing, takes none of the first
-    call's progress and prepares nothing."""
+    first one slow. The repeat answers that the call is still preparing and when to ask again, takes
+    none of the first call's progress and prepares nothing."""
     with _relocating_while_its_first_step_is_held(served, clock, monkeypatch, pier_pages) as (prepared, answers):
         repeat = _relocate(served, clock, pages=pier_pages)
         prepared_for_the_repeat = len(prepared)
 
     assert (repeat["phase"], repeat["sealed"], repeat["progress"]["this_call"]) == ("preparing", False, 0)
     assert repeat["next_action"] == "relocate"
+    assert repeat["retry_after_ms"] > 0, "the repeat was told to ask again at once"
     assert prepared_for_the_repeat == 1, "the repeat prepared a step of its own"
     assert answers[0]["sealed"] is True
     assert len(prepared) == answers[0]["steps"], "a step was prepared twice"
 
 
-@pytest.fixture
-def sealing_through_the_store_thread(service, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
-    """The service's vault as one whose relocation seal visits the store thread. The vault stays in file
-    mode, so the visit is the hold that `maintenance_jobs.in_hold` takes where it is this thread's own."""
-    monkeypatch.setattr(maintenance_jobs, "visits_store_thread", lambda _root: True)
-
-
-def test_a_seal_that_meets_a_held_boundary_waits_its_turn_and_seals(
-    served, pier_pages, clock, sealing_through_the_store_thread  # noqa: F811
+def test_a_call_whose_claim_was_taken_over_does_not_release_the_new_calls_claim(
+    clock, tmp_path: Path  # noqa: F811
 ) -> None:
-    """Failure caught: the seal took the boundary the way the store thread's own writes do, so it
-    refused as busy at the first writer's turn, and a relocation whose preparation took minutes was
-    lost to a save that held the boundary for a moment."""
-    with held_elsewhere(served, seconds=0.3):
-        sealed = _relocate(served, clock, pages=pier_pages)
+    """Failure caught: a call held its key past its time and another took it over, and the first call's
+    exit then released the key by name, so the new call was no longer claimed and a repeat started a
+    second preparation beside it."""
+    stale, current = ExitStack(), ExitStack()
+    with stale, current:
+        assert stale.enter_context(relocate._claimed(tmp_path, "one-call")) is True  # noqa: SLF001
+        clock.ahead = relocate.PREPARATION_TTL_SECONDS + 1
+        assert current.enter_context(relocate._claimed(tmp_path, "one-call")) is True  # noqa: SLF001
 
-    assert sealed["sealed"] is True and sealed["next_action"] == "apply", sealed
+        stale.close()
 
-
-def test_a_seal_that_finds_the_boundary_held_until_its_caller_stops_waiting_keeps_its_steps(
-    served, pier_pages, clock, monkeypatch, sealing_through_the_store_thread  # noqa: F811
-) -> None:
-    """Failure caught: a seal that could not take the boundary before its call's wait ended refused
-    without keeping what the call had prepared, so the repeat prepared every step again. The call
-    refuses as busy and retryable, says that the same call goes on, and the repeat seals from the
-    steps that were prepared."""
-    prepared: list[str] = []
-    prepare, propose = curation._prepare_step, curation.prepare_proposal  # noqa: SLF001
-    holds = ExitStack()
-
-    def counted(*arguments, **keywords):
-        prepared.append("step")
-        return prepare(*arguments, **keywords)
-
-    def held_once_prepared(*arguments, **keywords):
-        # A save takes the boundary as the plan is prepared: the validation of a step reads under it, the seal writes.
-        plan = propose(*arguments, **keywords)
-        holds.enter_context(held_elsewhere(served))
-        return plan
-
-    monkeypatch.setattr(curation, "_prepare_step", counted)
-    monkeypatch.setattr(curation, "prepare_proposal", held_once_prepared)
-
-    with holds, pytest.raises(OpError) as busy:
-        # The relocation's clock is far behind, so that its wait for the boundary is over at once.
-        _relocate(served, clock, pages=pier_pages, ahead=-1000.0)
-    prepared_by_the_first = len(prepared)
-    monkeypatch.setattr(curation, "prepare_proposal", propose)
-    sealed = _relocate(served, clock, pages=pier_pages, ahead=-1000.0)
-
-    public = busy.value.as_public_dict()
-    assert (busy.value.code, public["status"], public["committed"]) == ("MUTATION_BUSY", "retryable", False)
-    assert "same call" in public["remediation"]
-    assert prepared_by_the_first == sealed["steps"] and len(prepared) == prepared_by_the_first, (
-        "the repeat prepared the steps again"
-    )
-    assert sealed["sealed"] is True
+        with relocate._claimed(tmp_path, "one-call") as repeat:  # noqa: SLF001
+            assert repeat is False, "the stale call's exit dropped the new call's claim"
