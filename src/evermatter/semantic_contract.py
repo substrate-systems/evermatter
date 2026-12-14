@@ -5700,6 +5700,7 @@ def build_corpus_context_with_census(
                 writer_visibility=view,
                 resolver_source=context,
                 activation_census=context.activation_census,
+                withheld=withheld,
             )
             if patched is not None:
                 return patched
@@ -6684,29 +6685,38 @@ def _context_with_page_delta(
     resolver_source: SemanticCorpusContext | None = None,
     activation_census: activation_manifest.ActivationCensus | None = None,
     prior_claims: Any = None,
+    withheld: frozenset[str] = frozenset(),
 ) -> SemanticCorpusContext | None:
     """The corpus of `pages` from `base` by re-deriving only what `delta` reaches.
 
     `delta` lists the paths whose state was added, replaced or removed.
     `resolver_source` is a context that already holds the resolver of `pages`;
     without it the resolver is patched from `base`. `prior_claims`, when given,
-    are the claims the links of `pages` resolve prior paths by. Returns None, and
-    the caller derives the whole corpus, whenever locality is not provable.
+    are the claims the links of `pages` resolve prior paths by. `withheld` names the
+    paths that `pages` holds as raw states, which a restricted caller's build keeps
+    for pages it may not see. Returns None, and the caller derives the whole corpus,
+    whenever locality is not provable; the reason goes to the debug log.
     """
     old = base.pages
     delta = tuple(path for path in delta if old.get(path) is not pages.get(path))
     if len(delta) > _PAGE_DELTA_LIMIT:
+        log.debug("page delta declined: %d changed pages exceed the limit", len(delta))
         return None
     if (registry.core_version, registry.extension_hash) != (
         base.registry.core_version, base.registry.extension_hash,
     ):
+        log.debug("page delta declined: the registry differs from the base's")
         return None
     for path in delta:
         before, after = old.get(path), pages.get(path)
-        if before is not None and after is not None and (
+        # A withheld page's raw state carries the structural parse's registry hashes, never the selection's that
+        # its enriched state has. The delta re-derives the page and every fact that targets it with `registry`
+        # below, so the hash difference cannot make a stale fact survive.
+        if path not in withheld and before is not None and after is not None and (
             before.relation_registry_hash != after.relation_registry_hash
             or before.language_registry_hash != after.language_registry_hash
         ):
+            log.debug("page delta declined: a changed page was parsed under other registries")
             return None
 
     ordered = pages if all(path in old for path in delta) and all(
@@ -6808,6 +6818,7 @@ def _context_with_page_delta(
                 affected.add(page.path)
                 stale_authors.add(page.path)
     if len(affected) > max(_PAGE_DELTA_LIMIT, len(pages) // 2):
+        log.debug("page delta declined: %d re-derived pages exceed the limit", len(affected))
         return None
     candidate_facts = _derive_relation_facts(
         base.vault_root,
