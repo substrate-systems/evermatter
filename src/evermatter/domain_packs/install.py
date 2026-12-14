@@ -6,7 +6,6 @@ switched off until the last step applies the switch rule. A second run of the sa
 
 from __future__ import annotations
 
-import math
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -380,10 +379,8 @@ class _Run:
         landed = sum(1 for part_id in planned
                      if part_id in self.entry.parts and self.entry.parts[part_id].disposition == record_mod.CREATED)
         progress = f" {landed} of {len(planned)} new collections are set up." if planned else ""
-        wait = _store_wait_seconds(refusal)
-        when = f" in about {wait} second(s)" if wait is not None else ""
         outcome = (f"{self.NOUN} of {self.pack.title} {self.pack.version} paused because the collection store is busy.{progress} "
-                   f"Run {self.CALL} again{when} with the same source and plan_id to continue. Skill changes may be incomplete.")
+                   f"Run {self.CALL} again with the same source and plan_id to continue. Skill changes may be incomplete.")
         return {"outcome": outcome, "paused": True, "held": [],
                 "parts": [{"part": part.id, "kind": part.kind, "disposition": part.disposition, "target": part.target}
                           for part in self.entry.parts.values()],
@@ -401,14 +398,6 @@ class _Run:
                 "parts": [{"part": part.id, "kind": part.kind, "disposition": part.disposition, "target": part.target}
                           for part in self.entry.parts.values()],
                 "diagnostics": {"plan_id": self.entry.plan_id, "state": self.entry.state, "source": self.entry.source, "switch": summary}}
-
-
-def _store_wait_seconds(refusal: OpError | CollectionStoreError) -> int | None:
-    """The wait that the store itself reports for a busy refusal; None when it names none, and the caller reruns the same plan_id."""
-    wait_ms = refusal.details.get("retry_after_ms") if isinstance(refusal, OpError) else None
-    if isinstance(wait_ms, bool) or not isinstance(wait_ms, (int, float)) or not math.isfinite(wait_ms):
-        return None
-    return max(1, round(wait_ms / 1000))
 
 
 def _unexpected(part_id: str, why: str) -> PackError:

@@ -204,6 +204,25 @@ def test_installing_the_installed_version_again_changes_nothing(service, tmp_pat
     assert titles(service) == sorted(THE_TITLES)
 
 
+def test_a_preview_after_a_pause_reports_a_busy_store_as_busy_not_as_a_changed_part(service, tmp_path):  # noqa: F811
+    # The pause sends the agent back to preview; a store still busy there is no edit of the part that already landed.
+    source = write_folder(tmp_path, files_of("v1"))
+    plan_id = preview(service, source)["plan_id"]
+    with second_create_refused():
+        paused_install(service, source, plan_id)
+
+    def busy(*_args, **_kwargs):
+        raise OpError(BUSY_CODE, "collection store handoff is in progress")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(record_memory, "collection_manifest", busy)
+        with pytest.raises(OpError) as refusal:
+            preview(service, source)
+
+    assert refusal.value.code == BUSY_CODE
+    assert preview(service, source)["plan_id"] == plan_id
+
+
 def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates_no_duplicate(service, tmp_path):  # noqa: F811
     source = write_folder(tmp_path, files_of("v1"))
     plan_id = preview(service, source)["plan_id"]

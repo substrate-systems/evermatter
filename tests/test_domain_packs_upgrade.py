@@ -91,14 +91,14 @@ def add_book(service, collection_id: str) -> None:  # noqa: F811
 
 
 @contextmanager
-def second_revise_busy(**details):
+def second_revise_busy():
     """Make the store refuse the second collection revise of one upgrade as busy, as it does while it publishes the first."""
     real, calls = pack_apply.revise_collection, []
 
     def revise(*args, **kwargs):
         calls.append(args[1])
         if len(calls) == 2:
-            raise OpError(BUSY_CODE, "collection store handoff is in progress", details=details)
+            raise OpError(BUSY_CODE, "collection store handoff is in progress")
         return real(*args, **kwargs)
 
     with pytest.MonkeyPatch.context() as patch:
@@ -381,9 +381,9 @@ def test_a_stop_between_two_collection_revisions_resumes_without_redoing_the_fir
     source = write_folder(tmp_path, both, "v2")
     plan_id = preview_upgrade(service, source)["plan_id"]
 
-    with second_revise_busy(retry_after_ms=4000) as calls:
+    with second_revise_busy() as calls:
         paused = upgrade(service, source, None, plan_id)
-    assert paused["paused"] is True and "pack.upgrade again in about 4 second(s)" in paused["outcome"] and len(calls) == 2
+    assert paused["paused"] is True and "pack.upgrade again with the same source and plan_id" in paused["outcome"] and len(calls) == 2
     # An upgrade that creates no collection has no count of new collections to show.
     assert "new collections" not in paused["outcome"] and "busy" in paused["outcome"]
 

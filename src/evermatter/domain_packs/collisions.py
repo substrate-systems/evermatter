@@ -157,8 +157,9 @@ def live_skill_names(root: Path, names: list[str]) -> SkillNames:
         return SkillNames({}, True)
     found, complete = context_catalogue.ContextCatalogue(root).skills_named(names, limit=_MAX_MATCHES)
     # A catalogue that is not built, or lags, says nothing about the pages it has not seen. A vault that holds no skill page
-    # has no name to clash with, and the vault itself proves that, so a fresh vault is not reported as unchecked.
-    if not complete and all(paths == [] for paths in found.values()) and _holds_no_skill_page(root):
+    # has no name to clash with, and the vault itself proves that, so a fresh vault is not reported as unchecked. A store-mode
+    # vault holds pages that are not on disk yet, so only a file-mode vault's walk can prove the absence.
+    if not complete and all(paths == [] for paths in found.values()) and not find_corpus.store_serves(root) and _holds_no_skill_page(root):
         return SkillNames(dict.fromkeys(names, []), True)
     return SkillNames(found, complete)
 

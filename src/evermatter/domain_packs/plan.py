@@ -276,7 +276,8 @@ def _matches_landed(root: Path, landed: record_mod.PartRecord, page: str) -> boo
             return False
     try:
         manifest, text = record_memory.collection_manifest(root, page)
-    except (CollectionError, OpError):
+    except (CollectionError, OpError) as error:
+        raise_if_busy(error)
         return False
     return manifest.collection_id == landed.target and canonical.collection(*build.page_parts(text)) in (
         landed.base_hash, landed.closing_hash,
@@ -574,6 +575,7 @@ def validate_collections(root: Path, plan: Plan) -> None:
                     try:
                         target = inventory.resolve(item_target.target, recorded_page=item_target.page)[0]
                     except (CollectionError, OpError) as error:
+                        raise_if_busy(error)
                         raise PackError(error.code, f"The reference target {target_id!r} of {part.id!r} could not be verified.",
                                         "Restore the referenced collection or remove the reference, then preview again.",
                                         part=part.id, target=target_id) from error
