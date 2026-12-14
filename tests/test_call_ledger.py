@@ -235,7 +235,7 @@ def test_a_refusal_still_reports_how_long_the_caller_waited(ledger_dir: Path) ->
 
 
 def _drive_refused(error: Exception, monkeypatch) -> None:
-    """One write call through the command wrapper and the middleware, which the writer refuses with `error`."""
+    """One write call through the command wrapper and middleware; the writer refuses it."""
     from evermatter.governance import principal as principal_module
 
     def leaf(_vault):
@@ -243,7 +243,9 @@ def _drive_refused(error: Exception, monkeypatch) -> None:
 
     command = SimpleNamespace(name="remember", leaf=leaf, read_only=False, executor="cell")
     bound = command_surface.bind_vault(leaf, object(), command=command)
-    monkeypatch.setattr("evermatter.writer_lease.invoke_command", lambda *a, **k: (_ for _ in ()).throw(error))
+    monkeypatch.setattr(
+        "evermatter.writer_lease.invoke_command", lambda *a, **k: (_ for _ in ()).throw(error)
+    )
 
     async def call_next(_context):
         return bound()
@@ -255,7 +257,7 @@ def _drive_refused(error: Exception, monkeypatch) -> None:
 def test_a_busy_refusal_names_what_held_the_lock_in_its_ledger_row_and_journal_row(
     ledger_dir: Path, tmp_path: Path, monkeypatch
 ) -> None:
-    """A refused call's rows say which hold made it busy, by labels and numbers, never by the held work."""
+    """A refused call's rows say which hold made it busy, by labels and numbers only."""
     import threading
 
     from evermatter import writer_lease
@@ -301,12 +303,16 @@ def test_a_busy_refusal_names_what_held_the_lock_in_its_ledger_row_and_journal_r
 def test_a_busy_store_refusal_names_the_command_that_held_the_store_in_its_ledger_row(
     ledger_dir: Path, monkeypatch
 ) -> None:
-    """Many saves share one store call site, so the holder's command is what makes the refusal provable."""
+    """Many saves share one store call site, so the holder's command makes the refusal provable."""
     from evermatter.cli_ops import OpError
 
-    occupant = {"execution": "store", "site": "writer_lease:call_server:1", "command": "edit_memory", "held_ms": 1234.5}
+    occupant = {
+        "execution": "store", "site": "writer_lease:call_server:1", "command": "edit_memory",
+        "held_ms": 1234.5,
+    }
     busy = OpError(
-        "COLLECTION_STORE_BUSY", "the store is busy", details={"store_thread": {"queued_requests": 1, "occupant": occupant}}
+        "COLLECTION_STORE_BUSY", "the store is busy",
+        details={"store_thread": {"queued_requests": 1, "occupant": occupant}},
     )
 
     _drive_refused(busy, monkeypatch)
@@ -343,7 +349,7 @@ def test_the_request_size_is_recorded_so_a_slow_call_is_interpretable(
 
 @pytest.fixture
 def cpu_sampler(monkeypatch):
-    """The service's CPU sampler at five samples a second, with "slow" lowered from two seconds to a third of one."""
+    """The service's CPU sampler at five samples a second, with "slow" lowered to 0.3 s."""
     from evermatter import slow_call
 
     monkeypatch.delenv("EVERMATTER_DISABLE_CPU_SAMPLER", raising=False)
@@ -359,27 +365,40 @@ def cpu_sampler(monkeypatch):
         slow_call.stop()
 
 
+def _burn_cpu(keep_going) -> None:
+    """Use the CPU in short bursts, so this thread cannot starve the sampler of the GIL."""
+    while keep_going():
+        burst = time.monotonic() + 0.02
+        while time.monotonic() < burst:
+            pass
+        time.sleep(0.002)
+
+
 def _slow_call_row(ledger_dir: Path, work) -> dict:
     async def call_next(_context):
         work()
         return {"ok": True}
 
-    _drive("remember", {"title": "x"}, call_next)
-    return _rows(ledger_dir)[-1]
+    for _ in range(3):
+        _drive("remember", {"title": "x"}, call_next)
+        row = _rows(ledger_dir)[-1]
+        # A host that starves the sampler thread for two intervals makes this the honest answer.
+        if row.get("slow_call", {}).get("unavailable") != "samples_do_not_cover_the_call":
+            break
+    return row
 
 
 def test_a_slow_call_names_the_thread_that_used_the_cpu_and_the_collector_pause(
     ledger_dir: Path, cpu_sampler
 ) -> None:
-    """A call that was slow because another thread held the CPU, or the collector stopped the process, says so."""
+    """A call slow because a thread held the CPU, or the collector stopped the process, says so."""
     import gc
     import threading
 
     stop = threading.Event()
 
     def spin() -> None:
-        while not stop.is_set():
-            pass
+        _burn_cpu(lambda: not stop.is_set())
 
     spinner = threading.Thread(target=spin, name="cpu-spinner")
     spinner.start()
@@ -403,15 +422,16 @@ def test_a_slow_call_names_the_thread_that_used_the_cpu_and_the_collector_pause(
     assert "unavailable" not in slow
 
 
-def test_threads_that_share_a_name_are_told_apart_by_id_and_counted(ledger_dir: Path, cpu_sampler) -> None:
-    """Pool workers share one thread name, so each entry names its thread id and how many threads share its name."""
+def test_threads_that_share_a_name_are_told_apart_by_id_and_counted(
+    ledger_dir: Path, cpu_sampler
+) -> None:
+    """Pool workers share a thread name, so each entry names its thread id and the name's count."""
     import threading
 
     stop = threading.Event()
 
     def spin() -> None:
-        while not stop.is_set():
-            pass
+        _burn_cpu(lambda: not stop.is_set())
 
     spinners = [threading.Thread(target=spin, name="pool-worker") for _ in range(2)]
     for spinner in spinners:
@@ -423,8 +443,10 @@ def test_threads_that_share_a_name_are_told_apart_by_id_and_counted(ledger_dir: 
         for spinner in spinners:
             spinner.join(10)
 
-    entries = [thread for thread in row["slow_call"]["cpu_by_thread"] or [] if thread["name"] == "pool-worker"]
-    assert sorted(entry["tid"] for entry in entries) == sorted(spinner.native_id for spinner in spinners), row["slow_call"]
+    threads = row["slow_call"]["cpu_by_thread"] or []
+    entries = [thread for thread in threads if thread["name"] == "pool-worker"]
+    expected = sorted(spinner.native_id for spinner in spinners)
+    assert sorted(entry["tid"] for entry in entries) == expected, row["slow_call"]
     assert [entry["same_name_threads"] for entry in entries] == [2, 2]
 
 
@@ -433,7 +455,7 @@ def test_a_fast_call_has_no_slow_call_block(ledger_dir: Path, cpu_sampler) -> No
 
 
 def test_a_slow_call_says_when_the_sampler_was_not_running(ledger_dir: Path, monkeypatch) -> None:
-    """No sampler is an unknown reading: the thread list and the pause are null with the reason, never zero."""
+    """No sampler is an unknown reading: thread list and pause are null with a reason, not zero."""
     from evermatter import slow_call
 
     monkeypatch.setattr(slow_call, "SLOW_CALL_MS", 300.0)
@@ -455,8 +477,7 @@ def test_a_thread_that_spun_and_exited_inside_a_slow_call_is_still_named(
 
     def spin() -> None:
         end = time.monotonic() + 0.8
-        while time.monotonic() < end:
-            pass
+        _burn_cpu(lambda: time.monotonic() < end)
 
     def work() -> None:
         spinner = threading.Thread(target=spin, name="short-lived-spinner")

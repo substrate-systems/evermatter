@@ -531,7 +531,7 @@ def track_gc() -> None:
 
 
 def gc_state() -> tuple[int, float, int, int, int]:
-    """The process's collector totals now: `(collections, pause seconds, collections of generation 0, 1, 2)`."""
+    """The collector totals now: `(collections, pause seconds, per generation 0, 1, 2)`."""
     return _GC_STATE
 
 

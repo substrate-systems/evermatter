@@ -92,7 +92,7 @@ def test_a_phase_that_raised_is_still_recorded(token) -> None:
 
 
 def test_a_collection_inside_a_call_is_recorded_as_its_collector_pause(token) -> None:
-    """The collector's pauses are one shared total; a call's own `runtime.gc` span is that total's change."""
+    """The collector's pauses are one shared total; a call's `runtime.gc` span is its change."""
     import gc
 
     with call_spans.gc_window():
