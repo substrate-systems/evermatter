@@ -20,13 +20,13 @@ from test_collection_store_writer import CID, OTHER
 from test_connector_boundary import PRIVATE, PUBLIC, RESIDUAL, configured_boundary  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_admission_batches import apply_case, exception_corpus
-from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
+from test_vault_store_migration import DIAGRAM, build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_served import store_thread
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import call_spans, context_refs, semantic_contract, writer_lease
+from evermatter import call_spans, context_refs, move_file, semantic_contract, writer_lease
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, export, preview, replica, runtime, schema
@@ -386,7 +386,7 @@ def test_a_record_write_to_one_collection_decides_no_view_of_another_again(serve
 @pytest.mark.timeout(300)
 def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_again(served, writer, monkeypatch):  # noqa: F811
     """Defect: the store thread's own bookkeeping of the vault store (the importer's sweep record, the projector's
-    record of a held edit, a move or a removal, the scope pass, the replica publisher's record of a step) wrote the
+    record of a held edit, a move or a removal, the writer's drop of a binary move's record, the scope pass, the replica publisher's record of a step) wrote the
     writer connection with no accounting.
     The release cache read each as an unrecorded write and dropped every kept view decision, so the next save
     decided every collection view again while other work waited for the store.
@@ -435,6 +435,11 @@ def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_ag
         projecting.run_pass()
         assert not (served / archived).exists()
 
+    def move_a_binary():
+        # The writer's own rename and its record's drop, after a binary's move commits.
+        move_file.move_file(served, old_path=DIAGRAM, new_path="Knowledge Base/Notes/Archive/diagram.bin")
+        assert (served / "Knowledge Base/Notes/Archive/diagram.bin").is_file()
+
     def record_replica_bookkeeping():
         # The replica publisher's own record of a publication step, which writes only `store_meta`.
         publisher = replica._Publisher(served, writer.handle, lambda: True, time.monotonic() + 600, None)
@@ -451,6 +456,7 @@ def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_ag
         "the projector moves a file": move_a_page,
         "the projector removes a file": remove_a_page,
         "the scope pass": scope_pass_to_the_end,
+        "the writer moves a binary": move_a_binary,
         "the replica publisher's bookkeeping": record_replica_bookkeeping,
     }
 
