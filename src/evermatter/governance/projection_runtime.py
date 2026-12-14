@@ -288,9 +288,6 @@ class ProjectedFindResult:
     warming_components: tuple[str, ...] = ()
     #: Lanes that were due and did not run, such as a busy or failed reranker: a weaker ranking, not warming.
     degraded_components: tuple[str, ...] = ()
-    #: Why the rerank ran or not, and over how many candidates. No response carries it: a governed projection
-    #: suppresses timings.
-    rerank_outcome: Mapping[str, object] | None = None
     declared_purpose: str | None = None
     continuation: str | None = None
     incomplete_source_passages: bool = False
@@ -2015,14 +2012,11 @@ def _find_projected_hits_pinned(
     if do_rerank and readiness.should_defer("reranker"):
         warming.add("rerank")
         do_rerank = False
-    rerank_outcome: dict[str, object] | None = None
     active_budget = request_budget.current()
 
-    def rerank_not_run(refused: bounded_rerank.NotRun, counts: Mapping[str, int] | None = None) -> None:
+    def rerank_not_run(refused: bounded_rerank.NotRun) -> None:
         # A model still loading reads as warming, a busy or failed scorer as degraded; a budget outcome is
-        # already on the budget.
-        nonlocal rerank_outcome
-        rerank_outcome = {**refused.outcome, **(counts or {})}
+        # already on the budget. No response carries the outcome itself: a governed projection has no timings.
         if refused.marker == "warming":
             warming.add("rerank")
         elif refused.marker == "degraded":
@@ -2041,7 +2035,6 @@ def _find_projected_hits_pinned(
             if active_budget is None
             else ordered_identities[:bounded_rerank.candidate_limit(limit)]
         )
-        candidate_count = len(ordered_identities)
 
         def score_projected_passages(
             scorer_query: str,
@@ -2083,7 +2076,6 @@ def _find_projected_hits_pinned(
             rerank_raw_scores.update(pending_raw)
             return adjusted
 
-        counts = {"scorer_input_count": len(scored), "candidate_count": candidate_count}
         try:
             reranked = runtime.reranker.rerank_batch(
                 retrieval_authorization,
@@ -2098,13 +2090,11 @@ def _find_projected_hits_pinned(
             ordered_identities = (
                 tuple(hit.item_identity for hit in reranked) + ordered_identities[len(scored):]
             )
-            rerank_outcome = {"decision": "ran", "reason": "ran", **counts}
         except request_budget.BlockingCallTimeout as timeout:
-            rerank_not_run(bounded_rerank.not_run(timeout, active_budget), counts)
-        except projected_retrieval.ProjectedLaneUnavailable as error:
+            rerank_not_run(bounded_rerank.not_run(timeout, active_budget))
+        except projected_retrieval.ProjectedLaneUnavailable:
             # The scorer failed: a weaker ranking, not a model still loading.
             degraded.add("rerank")
-            rerank_outcome = {**bounded_rerank.failed(error.__cause__ or error), **counts}
         except projected_retrieval.ProjectedRetrievalUnavailable as error:
             raise ProjectionRuntimeUnavailable(
                 "governed projected retrieval is unavailable"
@@ -2240,7 +2230,6 @@ def _find_projected_hits_pinned(
             lane for lane in ("vector", "clip", "graph", "rerank") if lane in warming
         ),
         degraded_components=tuple(sorted(degraded)),
-        rerank_outcome=rerank_outcome,
         declared_purpose=declared_purpose,
         continuation=next_continuation,
         incomplete_source_passages=incomplete_passages,

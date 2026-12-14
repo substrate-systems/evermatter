@@ -10279,7 +10279,7 @@ def writer_resolver_snapshot(
     return resolver
 
 
-#: How long a writer waits to peek at the resolver cache before it takes another route.
+#: How long a writer under a request budget waits to peek at the resolver cache before it takes another route.
 _WRITER_RESOLVER_PEEK_SECONDS = 0.1
 
 
@@ -10299,15 +10299,18 @@ def _writer_resolver_snapshot(
     # disk build (on 2026-11-01, 9 of 11 disk builds were this race). A
     # caller-supplied key names one exact state, so it gets one attempt.
     attempts = 2 if freshness_key is None else 1
+    # Under a request budget, a short hold by another cache peek still serves the cache; a whole-vault build
+    # holds the lock for far longer, and the store or corpus route below answers without waiting behind it.
+    # Without a budget the writer waits: in file mode its next route is a disk build, a second whole-vault
+    # resolver beside the one that holds the lock.
+    peek_seconds = _WRITER_RESOLVER_PEEK_SECONDS if request_budget.current() is not None else -1
     # A fixed phase label; its one field names the route taken, a count.
     with call_spans.span("writer.resolver_snapshot", {}) as measured:
         for _attempt in range(attempts):
             current_freshness = (
                 freshness_key if freshness_key is not None else FreshnessSnapshot(root).vault()
             )
-            # A short hold by another cache peek still serves the cache; a whole-vault build holds the lock
-            # for far longer, and the store or corpus route below answers without waiting behind it.
-            if _RESOLVER_LOCK.acquire(timeout=_WRITER_RESOLVER_PEEK_SECONDS):
+            if _RESOLVER_LOCK.acquire(timeout=peek_seconds):
                 try:
                     cached = _RESOLVER_CACHE.get(root)
                     if cached and cached[0] == current_freshness:

@@ -26,7 +26,7 @@ The system SHALL create a request-scoped deadline for every MCP tool call at the
 - **THEN** no budget applies and no stage is skipped or truncated
 
 ### Requirement: Heavy Recall Stages Yield To The Remaining Budget
-When a budget applies, the recall path SHALL check the remaining budget against a fixed reserve before starting each heavy stage (`rerank`, the `deep` context pack, `graph_enrich`) and SHALL skip a stage it cannot afford rather than exceed the deadline; the pack assembly SHALL stop adding items at the deadline. Yielding SHALL never reorder the hits that were produced: the ranking equals the unbudgeted call's ranking for the stages that ran. The reranker's reserve SHALL account for a cold model load when the reranker is not resident.
+When a budget applies, the recall path SHALL check the remaining budget against a fixed reserve before starting each heavy stage (`rerank`, the `deep` context pack, `graph_enrich`) and SHALL skip a stage it cannot afford rather than exceed the deadline; the pack assembly SHALL stop adding items at the deadline. Yielding SHALL never reorder the hits that were produced: the ranking equals the unbudgeted call's ranking for the stages that ran. One exception: a budgeted projected search reranks only the ordinary search's capped candidate prefix, so below that prefix its ranking can differ from an unbudgeted search's, even when every stage fits.
 
 #### Scenario: Rerank is skipped under a tight budget
 - **WHEN** `ask_memory` is called with `rerank=true` and the remaining budget is below the rerank reserve
@@ -37,10 +37,6 @@ When a budget applies, the recall path SHALL check the remaining budget against 
 - **WHEN** `ask_memory` is called with `deep=true` and the deadline arrives while the pack is being assembled
 - **THEN** the pack returned is a prefix of the pack the unbudgeted call assembles
 - **AND** the response names `pack` as truncated
-
-#### Scenario: A cold reranker needs a larger reserve
-- **WHEN** the reranker singleton is not resident and `rerank=true` is requested
-- **THEN** the reserve applied is the cold-load reserve, and the stage is skipped if the remaining budget is below it
 
 #### Scenario: A call that fits the budget is unchanged
 - **WHEN** every requested stage fits inside the remaining budget
@@ -245,11 +241,12 @@ A bootstrap due list lost to an error other than a budget stop SHALL be reported
 - **WHEN** reading the due list raises an error that is not a budget stop, before or after the deadline
 - **THEN** the bootstrap answer reports the due list as unavailable
 
-### Requirement: A writer waits only briefly on the resolver cache lock
+### Requirement: A writer under a request budget waits only briefly on the resolver cache lock
 
-A writer's resolver snapshot SHALL wait at most 100 ms for the shared resolver lock to peek the cache. When the lock stays held, it SHALL take its next route.
+A writer under a request budget SHALL wait at most 100 ms for the shared resolver lock to peek the cache. When the lock stays held, it SHALL take its next route.
+A writer without a request budget SHALL wait for the lock and then read the cache, so it does not build a second whole-vault resolver while another build holds the lock.
 
 #### Scenario: A whole-vault build holds the resolver lock
 
-- **WHEN** a write needs a resolver snapshot while another thread holds the resolver lock
+- **WHEN** a budgeted write needs a resolver snapshot while another thread holds the resolver lock
 - **THEN** the write resolves through the store or corpus route after at most 100 ms, and its span records that the lock was busy

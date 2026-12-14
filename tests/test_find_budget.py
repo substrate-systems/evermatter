@@ -16,7 +16,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from evermatter import bounded_rerank, commands, embeddings, lexstore, readiness, request_budget
+from evermatter import (
+    bounded_rerank,
+    commands,
+    embeddings,
+    lexstore,
+    readiness,
+    request_budget,
+    runtime_resources,
+)
 from evermatter import context_pack as context_pack_module
 from evermatter import find as find_module
 from evermatter.governance.principal import library_scope
@@ -224,6 +232,27 @@ def test_a_failed_background_load_is_reported_for_a_minute_without_a_new_load(
     commands.op_find(vault, query=QUERY, rerank=True, limit=5)
     _join(bounded_rerank.LOAD_THREAD)
     assert len(cold_reranker.threads) == 2
+
+
+@library_scope()
+def test_a_load_refused_by_a_busy_model_gate_is_not_a_failed_load(
+    vault: Path, bind_budget, cold_reranker
+) -> None:
+    """A busy model gate is not a failed load. Fails when it starts the failed-load back-off, which would
+    report the reranker unavailable and start no new load until the back-off ends."""
+    cold_reranker.error = runtime_resources.ModelBusyError("model compute is at its admitted capacity")
+    cold_reranker.release.set()
+    budget = bind_budget(3600.0)
+    commands.op_find(vault, query=QUERY, rerank=True, limit=5)
+    _join(bounded_rerank.LOAD_THREAD)
+
+    again = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
+    _join(bounded_rerank.LOAD_THREAD)
+
+    assert "reranker" in again["warming"]["components"]
+    assert "rerank" not in again.get("degraded", [])
+    assert budget.skipped == [] and budget.truncated == []
+    assert cold_reranker.threads == [bounded_rerank.LOAD_THREAD, bounded_rerank.LOAD_THREAD]
 
 
 @library_scope()

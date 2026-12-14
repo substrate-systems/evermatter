@@ -1563,14 +1563,14 @@ def test_a_budgeted_projected_rerank_scores_the_ordinary_prefix_in_the_unbudgete
     assert calls == [bounded_rerank.BATCH_PAIRS, 12 - bounded_rerank.BATCH_PAIRS]
     assert _paths(budgeted) == _paths(whole)
 
+    # A limit of 2 caps the budgeted prefix at 6 of the 12; the unbudgeted call still scores all 12.
     calls.clear()
     capped = _projected_needles(tmp_path, runtime, limit=2, budget=request_budget.RequestBudget(seconds=3600.0))
     assert sum(calls) == 6
-    assert capped.rerank_outcome == {
-        "decision": "ran", "reason": "ran", "scorer_input_count": 6, "candidate_count": 12,
-    }
-    unbudgeted = _projected_needles(tmp_path, runtime, limit=2)
-    assert unbudgeted.rerank_outcome["scorer_input_count"] == 12
+    assert capped.degraded_components == () and "rerank" not in capped.warming_components
+    calls.clear()
+    _projected_needles(tmp_path, runtime, limit=2)
+    assert calls == [12]
 
 
 def test_a_late_projected_scorer_keeps_the_fused_order_and_stops_within_one_batch(monkeypatch, tmp_path):
@@ -1641,7 +1641,6 @@ def test_a_busy_projected_scorer_marks_rerank_degraded_not_warming(monkeypatch, 
     assert busy.degraded_components == ("rerank",)
     assert "rerank" not in busy.warming_components
     assert budget.skipped == [] and budget.truncated == []
-    assert busy.rerank_outcome["reason"] == "reranker_busy"
 
 
 def test_a_failed_projected_scorer_is_degraded_not_warming(monkeypatch, tmp_path):

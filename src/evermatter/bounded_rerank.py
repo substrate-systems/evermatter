@@ -98,10 +98,15 @@ def _failure_reason(error: BaseException) -> str:
 
 def _load() -> None:
     global _failure
-    from . import embeddings
+    from . import embeddings, runtime_resources
 
     try:
         embeddings.get_reranker()
+    except runtime_resources.ModelBusyError:
+        # The model gate was full, so the load never started: nothing failed, and the next budgeted call
+        # may start another load.
+        log.info("background reranker load deferred: model compute is busy")
+        return
     except Exception as error:  # noqa: BLE001 - a failed load is recorded and reported, never raised
         log.warning("background reranker load failed: %s", type(error).__name__)
         with _LOAD_LOCK:

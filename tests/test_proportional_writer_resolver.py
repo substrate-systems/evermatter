@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import dataclasses
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from evermatter import call_spans, find, freshness, semantic_contract, vault
+from evermatter import call_spans, find, freshness, request_budget, semantic_contract, vault
 from evermatter.vault import WikilinkResolver
 
 
@@ -155,10 +156,13 @@ def test_a_moved_corpus_caption_remains_visible_in_writer_timing(warm_corpus: Pa
         call_spans.MCP_CALL_TOKEN.reset(handle)
 
 
-def test_a_writer_takes_the_corpus_route_while_a_build_holds_the_resolver_lock(warm_corpus: Path) -> None:
-    """A write waited behind a whole-vault resolver build for as long as the build ran."""
+def test_a_budgeted_writer_takes_the_corpus_route_while_a_build_holds_the_resolver_lock(
+    warm_corpus: Path,
+) -> None:
+    """A budgeted write waited behind a whole-vault resolver build for as long as the build ran."""
     token = "writer-lock-busy"
     handle = call_spans.MCP_CALL_TOKEN.set(token)
+    budget = request_budget.set_current(request_budget.RequestBudget(seconds=50))
     # A plain lock has no owner: holding it here stands for a build on another thread.
     assert find._RESOLVER_LOCK.acquire(timeout=5)
     try:
@@ -168,6 +172,7 @@ def test_a_writer_takes_the_corpus_route_while_a_build_holds_the_resolver_lock(w
         rows = call_spans.pop_call_spans(token)
     finally:
         find._RESOLVER_LOCK.release()
+        request_budget.reset_current(budget)
         call_spans.pop_call_spans(token)
         call_spans.MCP_CALL_TOKEN.reset(handle)
 
@@ -176,6 +181,36 @@ def test_a_writer_takes_the_corpus_route_while_a_build_holds_the_resolver_lock(w
     assert fields["lock_busy"] == 1 and fields["corpus_entries"] == 1
     # The peek waits at most its bound before the corpus route; the bound here is loose for a loaded runner.
     assert waited < 5.0
+
+
+def test_an_unbudgeted_writer_waits_for_the_resolver_lock(warm_corpus: Path) -> None:
+    """An unbudgeted file-mode write built a second whole-vault resolver beside the one holding the lock."""
+    token = "writer-lock-wait"
+    done: dict[str, object] = {}
+
+    def write() -> None:
+        handle = call_spans.MCP_CALL_TOKEN.set(token)
+        try:
+            done["snapshot"] = find.writer_resolver_snapshot(warm_corpus)
+            done["rows"] = call_spans.pop_call_spans(token)
+        finally:
+            call_spans.MCP_CALL_TOKEN.reset(handle)
+
+    assert find._RESOLVER_LOCK.acquire(timeout=5)
+    writer = threading.Thread(target=write, daemon=True)
+    try:
+        writer.start()
+        # Many times the budgeted peek's bound: a writer that only peeked has taken another route by now.
+        writer.join(timeout=1.0)
+        still_waiting = writer.is_alive()
+    finally:
+        find._RESOLVER_LOCK.release()
+    writer.join(timeout=30)
+
+    assert still_waiting and not writer.is_alive()
+    assert "Knowledge Base/Records/record" in done["snapshot"].full_paths
+    fields = next(row["fields"] for row in done["rows"] if row["name"] == "writer.resolver_snapshot")
+    assert "lock_busy" not in fields
 
 
 def test_resolver_entries_decline_when_broad_membership_exceeds_semantic_entries(
