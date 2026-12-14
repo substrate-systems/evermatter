@@ -325,3 +325,19 @@ def test_a_revise_of_who_the_owner_is_changes_the_next_recall_without_a_rebuild(
     assert writer.handle.connection.execute("SELECT ready FROM item_date_state WHERE collection_id=?",
                                             (CID,)).fetchone() == (1,)
 
+
+
+def test_a_busy_day_cuts_dated_rows_before_the_owner_ask(vault):
+    """Cut first, the ask would never show on a busy day, and an undeclared plan's items would never come up."""
+    root, writer = vault
+    other_plan(writer, "5a5a0000-0000-4000-8000-000000000001", "Garage", "{owner: who}")
+    item(writer, "5a5a0000-0000-4000-8000-000000000001", 1, "Sort the tools", who="me", **AGREED)
+    follow_work(writer)
+    for number in range(2, 14):
+        item(writer, CID, number, f"Errand number {number} for the afternoon", who="me",
+             window_start="2026-12-11", **AGREED)
+
+    block = agenda.prepare(root, 6000)  # the default recall budget; the agenda gets its reserved share
+
+    assert block["cut"]["rows"] > 0, block  # dated rows went first
+    assert block[agenda.AGREED_UNDATED]["declare"] == agenda.declare_line(["Garage"])

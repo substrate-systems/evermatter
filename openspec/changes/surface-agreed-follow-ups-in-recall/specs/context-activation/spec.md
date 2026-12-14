@@ -267,8 +267,8 @@ Because the agenda shows only a plan's dated and waiting items and up to three a
 ### Requirement: Hook sessions carry the agenda
 A client whose hook gives it recall context, and that skips `recall_context`, SHALL still receive the agenda's
 counts line and rows, within the hook's size ceiling. The hook SHALL order its lines so its end-first cut
-equals the block's cut order: heading, the part's header (count and gap counts), `move`, the part's first row, the
-dated lines, then its second and third rows. `move` SHALL show whenever a part row shows, and not without one. Its
+equals the block's cut order: heading, part header, `move`, first row, `declare`, dated lines, then the second and
+third rows. `move` SHALL show whenever a part row shows, and not without one. Its
 part list SHALL name each part that recall names.
 
 #### Scenario: A hook session asks what is on today
@@ -287,7 +287,8 @@ part list SHALL name each part that recall names.
 
 #### Scenario: A hook session with a short ceiling
 - **WHEN** the hook's ceiling leaves room for fewer lines than the agenda holds
-- **THEN** the context drops the third and second rows, then dated lines from the end, then the first row with `move`
+- **THEN** the context drops the third and second rows, then dated lines from the end, then `declare`, then the
+  first row with `move`
 
 ### Requirement: The agenda states what it could not check
 The agenda SHALL state the time zone it used, or that it used the UTC date. It SHALL name each declaring collection

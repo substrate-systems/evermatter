@@ -253,9 +253,9 @@ With several plans, `"read": {"plans": {"Household": 2, "Garage": 1}}`.
   measures serialized JSON, the hook rendered lines) (decision 9; the hook renders no
   `read` line): the heading; the part's header line with the part's count and the gap counts folded in (for example
   "follow-ups for you: 5; not checked: 3 agreed items in plans that do not say whose items they are"); the `move` line; the part's first row;
-  the dated lines; then the part's second and third rows. The hook's cut keeps lines from the first and drops from
-  the end (`_cut_whole_lines`), so it drops the third and second rows, then dated lines from the end, then the first
-  row, and it drops `move` with that row. `move` shows whenever a follow-up row shows, and not without one. A hook
+  `declare`; the dated lines; then the part's second and third rows. The hook's cut keeps lines from the first and
+  drops from the end (`_cut_whole_lines`), so it drops the third and second rows, then dated lines from the end,
+  then `declare`, then the first row, and it drops `move` with that row. `move` shows whenever a follow-up row shows, and not without one. A hook
   client skips `recall_context` when a hook injected the turn's context (`SERVER_INSTRUCTIONS` in `server.py`), so
   the header is where it sees a gap. The hook's not-shown counts, in the cut's marker line and in `no_rows_shown`,
   count row lines only, so the header and `move` lines are never items, and they name follow-ups apart from dated
@@ -432,8 +432,9 @@ above states the plans. A review names scale and C4 (vocabulary fixed in code): 
   sees the same three rows on one day, coding sessions included. The replays tune the volume after they run.
 - **A conversation that never recalls.** It gets no reminder through the connector. A hook client does. Case 6
   measures how often this happens.
-- **The agent-only-session rule is unproven.** The `move` line and the guidance state it, and no replay case tests
-  it.
+- **The agent-only-session rule is unproven.** The `move` and `declare` lines and the guidance state it. For
+  `declare` a misread costs most: an agent-only session that follows the line would write an owner declaration
+  into a plan's manifest without the person. Case 7 tests this only if the harness can play an agent-only session.
 
 ## Debt (reported, not changed here)
 
