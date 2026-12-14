@@ -31,7 +31,7 @@ class ClientImageLimits:
     source_read: str
     #: True only where a measurement showed the client hands an image within these limits to its model as sent.
     passes_unchanged: bool = False
-    #: The measurement behind a measured row: the client, its version, transport and day; None for a documented row.
+    #: The measurement behind a measured row: the client, its release as of that day, transport and day; None for a documented row.
     source_measured: str | None = None
 
 

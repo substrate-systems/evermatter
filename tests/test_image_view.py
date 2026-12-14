@@ -1093,16 +1093,18 @@ def test_readings_in_a_call_s_entries_leave_tiles_out_so_the_whole_reply_stays_w
         SimpleNamespace(data=b"x" * 1_000_000, path="p.png", part=SimpleNamespace(tile=tile, box=(0, 0, 1, 1)))
         for tile in tiles
     ]
-    entries = [{"tile": list(tile), "readings": ["r" * 400_000]} for tile in tiles]
+    # Quotes and backslashes weigh more in the text block, which holds the entry's JSON as an escaped string.
+    entries = [{"tile": list(tile), "readings": ['"\\' * 200_000]} for tile in tiles]
     result = image_view.Shown(items, [], None, (image_view.SkippedTile((9, 9), (0, 0, 1, 1), 5, False),))
 
     fitted, kept = commands._fit_reply_text(result, entries, call_bytes)  # noqa: SLF001 - the reply fit has no other door
 
     assert 1 <= len(kept) < len(tiles) and len(fitted.images) == len(kept)
-    total = sum(image_view.wire_bytes(item.data) for item in fitted.images) + 2 * sum(
-        len(json.dumps(entry).encode()) for entry in kept
-    )
-    assert total < call_bytes
+    # The reply as the client receives it: the text block and the structured content, serialized together.
+    sent = json.dumps({
+        "content": [{"type": "text", "text": json.dumps({"images": kept})}], "structuredContent": {"images": kept},
+    })
+    assert sum(image_view.wire_bytes(item.data) for item in fitted.images) + len(sent) < call_bytes
     # The left-out tiles come back in request order, before the one that was already left out.
     assert [skipped.tile for skipped in fitted.tiles_not_shown] == tiles[len(kept):] + [(9, 9)]
     assert fitted.not_shown_reason == "size"

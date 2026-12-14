@@ -12489,7 +12489,7 @@ _REPLY_TEXT_ALLOWANCE = 65_536
 
 
 def _fit_reply_text(result, images: list[dict], call_bytes: int):
-    """Leave out the last images until the whole reply, its text counted twice, is within the call's bytes.
+    """Leave out the last images until the whole reply, its text counted as it is sent twice, is within the call's bytes.
 
     The call fills its bytes with images alone, but each image entry carries the readings that overlap it, and the
     reply sends its text as content and as structured content. A page with many readings would otherwise push a call
@@ -12499,8 +12499,12 @@ def _fit_reply_text(result, images: list[dict], call_bytes: int):
 
     kept = len(images)
     wire = [image_view.wire_bytes(item.data) for item in result.images]
-    text = [len(json.dumps(entry, ensure_ascii=False).encode()) for entry in images]
-    while kept > 1 and sum(wire[:kept]) + 2 * (sum(text[:kept]) + _REPLY_TEXT_ALLOWANCE) > call_bytes:
+    # The structured copy is the entry's JSON; the text block holds that JSON as a string, which the wire escapes again.
+    text = [
+        len((once := json.dumps(entry, ensure_ascii=False)).encode()) + len(json.dumps(once, ensure_ascii=False).encode())
+        for entry in images
+    ]
+    while kept > 1 and sum(wire[:kept]) + sum(text[:kept]) + 2 * _REPLY_TEXT_ALLOWANCE > call_bytes:
         kept -= 1
     if kept == len(images):
         return result, images
