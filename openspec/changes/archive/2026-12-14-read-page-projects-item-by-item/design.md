@@ -1,6 +1,6 @@
 ## Invariants
 
-1. `all_projects` changes only how containers are read. Every single value keeps the reading it had before this change, with one exception: a boolean names no project.
+1. `all_projects` changes only how containers are read. Every single value keeps the reading it had before this change, with two exceptions: a boolean and a mapping name no project.
    - Containers: a list, a tuple, a set and a frozenset are read item by item, at any depth. `str()` of a container is never a project key.
    - A mapping names no project.
    - A boolean names no project. YAML 1.1 reads `no`, `yes`, `on`, `off`, `false` and `true` as booleans, so a page author who wrote `project: no` names no project, and never a project called `False` or `True`.
@@ -8,7 +8,7 @@
    - An alias cycle (`&p [*p]`) is skipped by an identity guard instead of recursing without end. Freezing such frontmatter on the write path still recurses, before and after this change; that is outside it.
 2. A release decision never uses a page-admission row whose project subject the current `all_projects` would not produce. Old rows exist until the rederive pass rewrites them; every release-decision reader filters on the facts version.
    - `page_admission.FACTS_VERSION` goes from 2 to 3. A row at an older facts version is never used for a release decision.
-   - A facts-version bump alone rebuilds nothing: the store's rederive pass starts only on an owner-schema or parser-version change. `semantic_index.PARSER_VERSION` therefore goes from 12 to 13 in the same change, and a comment at `FACTS_VERSION` says so. Recording the facts version in the store's own metadata, so that a facts bump starts its own pass, is a later change.
+   - A facts-version bump alone rebuilds nothing: the store's rederive pass starts only on an owner-schema, parser-version or overlay-revision change. `semantic_index.PARSER_VERSION` therefore goes from 12 to 13 in the same change, and a comment at `FACTS_VERSION` says so. Recording the facts version in the store's own metadata, so that a facts bump starts its own pass, is a later change.
 3. The keep call that an ownership question hands out decides it, whether the due-state projection is current, missing or behind, and it closes only the ownership row.
 
 ## Verification

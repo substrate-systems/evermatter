@@ -12,7 +12,7 @@ The ownership review family and governance page membership SHALL read a page's `
 
 #### Scenario: A page's project is an unquoted wikilink
 
-- **WHEN** an agent creates a compiled page with `project: [[project-alpha]]`
+- **WHEN** a compiled page's file carries `project: [[project-alpha]]` and the page is asked
 - **THEN** its `ownership_review` item asks whether the page belongs in `project-alpha`
 - **AND** the keep call that the item hands out decides it
 
