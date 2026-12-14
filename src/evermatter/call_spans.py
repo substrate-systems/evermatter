@@ -89,9 +89,10 @@ PROCESS_CPU_US = "process_cpu_us"
 #: platform does not count a thread's own waits.
 THREAD_WAITS = "thread_waits"
 CPU_FIELDS = frozenset({THREAD_CPU_US, PROCESS_CPU_US, THREAD_WAITS})
-#: Milliseconds of the span that ran after its call's request deadline had passed. Absent when the
-#: span ended in time or the call has no budget. A call that overran shows its overrun on
-#: `command.body`; the innermost span with the largest value names the stage that kept running.
+#: Milliseconds of the span that ran after its call's request deadline had passed. Only spans timed
+#: by `span()`, recall stage spans and intervals closed by `record_span_since` measure it; on those,
+#: absence means the span ended in time or the call had no budget. Other recorded spans never
+#: carry it, so there its absence says nothing. `command.leaf` shows the command's whole overrun.
 PAST_DEADLINE_MS = "past_deadline_ms"
 #: Fixed fields every timed span may carry, outside the caller's five measurements.
 METADATA_FIELDS = CPU_FIELDS | {PAST_DEADLINE_MS}
@@ -264,7 +265,7 @@ def thread_waits() -> int | None:
 
 
 def cpu_started() -> tuple[int, int, int | None, float] | None:
-    """The thread and process CPU clocks, the thread's waits and the monotonic clock at a span's start.
+    """The thread and process CPU clocks, the thread's waits and the monotonic time at span start.
 
     None outside an MCP call.
     """
@@ -274,7 +275,7 @@ def cpu_started() -> tuple[int, int, int | None, float] | None:
 
 
 def cpu_fields(started: tuple[int, int, int | None, float]) -> dict[str, int]:
-    """The metadata fields for a span that began at `started`: CPU, waits and time past the deadline."""
+    """The metadata fields for a span that began at `started`: CPU, waits, past deadline."""
     thread_ns, process_ns, waits, began = started
     fields = {
         THREAD_CPU_US: (time.thread_time_ns() - thread_ns) // 1000,
@@ -282,14 +283,19 @@ def cpu_fields(started: tuple[int, int, int | None, float]) -> dict[str, int]:
     }
     if waits is not None and (now := thread_waits()) is not None:
         fields[THREAD_WAITS] = now - waits
-    budget = request_budget.current()
-    if budget is not None:
-        # The call's own deadline, not a part's nearer one (`leaving`, `capped`): the row asks
-        # which stage kept the caller waiting past the request budget.
-        past = time.monotonic() - max(began, budget.request.deadline)
-        if past > 0:
-            fields[PAST_DEADLINE_MS] = int(past * 1000)
+    fields.update(past_deadline_fields(began))
     return fields
+
+
+def past_deadline_fields(began: float) -> dict[str, int]:
+    """`past_deadline_ms` for an interval from `began` (monotonic) to now; empty if in time."""
+    budget = request_budget.current()
+    if budget is None:
+        return {}
+    # The call's own deadline, not a part's nearer one (`leaving`, `capped`): the row asks
+    # which stage kept the caller waiting past the request budget.
+    past = time.monotonic() - max(began, budget.request.deadline)
+    return {PAST_DEADLINE_MS: int(past * 1000)} if past > 0 else {}
 
 
 @recall_timing.collect_span
@@ -398,7 +404,9 @@ def record_span_since(name: str, mark_name: str) -> None:
             started = (entry or {}).get("marks", {}).get(str(mark_name)[:NAME_MAX_CHARS])
         if started is None:
             return
-        record_span(name, (time.monotonic() - float(started)) * 1000.0)
+        record_span(
+            name, (time.monotonic() - float(started)) * 1000.0, past_deadline_fields(float(started))
+        )
     except Exception:  # noqa: BLE001 - instrumentation must never break a call
         pass
 

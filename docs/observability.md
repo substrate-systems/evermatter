@@ -476,10 +476,13 @@ milliseconds divided by 5, or above it, points to GIL contention. A count far be
 it means a few long waits: a lock, a SQLite busy wait (about 10 per second) or
 another process. Each disk read also counts once, so check I/O pressure before you
 blame the GIL for a high count.
-When a span ends after its call's request deadline, it also carries
-`past_deadline_ms`: the milliseconds it ran after that deadline. A call that
-overran shows its whole overrun on `command.body`. The innermost span with the
-largest value names the stage that kept running.
+Spans opened with `call_spans.span`, recall stage spans and intervals closed by
+`record_span_since` also carry `past_deadline_ms` when they end after their
+call's request deadline: the milliseconds they ran after that deadline.
+`command.leaf` shows the command's whole overrun. The innermost span with the
+largest value names the stage that kept running. Other recorded spans, such as
+`lexical.publication_wait`, never carry the field, so its absence there says
+nothing about the deadline.
 Nested stage measurements overlap; do not add them. These fields do not change
 public wall-time diagnostics. Outside MCP, recall does not sample this CPU clock.
 Missing CPU fields leave consumption unknown.
