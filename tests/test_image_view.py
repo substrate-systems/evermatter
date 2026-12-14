@@ -1052,7 +1052,7 @@ def test_every_tile_call_for_claude_code_fits_its_measured_limits(served, vault)
         for entry, block in zip(meta["images"], result.content[1:], strict=True):
             assert block.mime_type == "image/png" and len(base64.b64decode(block.data)) <= reencoded_above
             seen.append(entry["tile"])
-        assert "measured to pass every image of this reply to the model unchanged" in meta["note"]
+        assert "is measured, over stdio, to pass an image within these limits to the model unchanged" in meta["note"]
         if not meta.get("tiles_not_shown"):
             if len(seen) < grid["columns"] * grid["rows"]:
                 # The refusal's first listed call is done; the agent asks for the rest of the grid at once.
@@ -1065,6 +1065,53 @@ def test_every_tile_call_for_claude_code_fits_its_measured_limits(served, vault)
     assert sorted(map(tuple, seen)) == sorted((c, r) for r in range(grid["rows"]) for c in range(grid["columns"]))
 
 
+def test_the_longest_matching_prefix_picks_the_row_whatever_the_file_order(monkeypatch):
+    """`claude` is a prefix of `claude-code`: with the shorter row listed first, a first-match lookup would size
+    Claude Code's images by the claude.ai row."""
+    from evermatter import image_client_limits
+
+    claude_first = tuple(sorted(image_client_limits.rows(), key=lambda row: row.name != "claude"))
+    monkeypatch.setattr(image_client_limits, "rows", lambda: claude_first)
+
+    assert claude_first[0].name == "claude"
+    assert image_client_limits.for_client("claude-code").name == "claude-code"
+    assert image_client_limits.for_client("Claude-Code-Desktop").name == "claude-code"
+    assert image_client_limits.for_client("claude-ai").name == "claude"
+
+
+def test_readings_in_a_call_s_entries_leave_tiles_out_so_the_whole_reply_stays_within_the_ceiling():
+    """The incident class: a call full of tiles stayed under `call_bytes` by its images alone, but every tile entry
+    carried the page's readings, sent twice (as text and as structured content), and the reply passed the client's
+    ceiling and dropped its connection."""
+    from types import SimpleNamespace
+
+    from evermatter import commands, image_view
+
+    call_bytes = 8_000_000
+    tiles = [(column, 0) for column in range(5)]
+    items = [
+        SimpleNamespace(data=b"x" * 1_000_000, path="p.png", part=SimpleNamespace(tile=tile, box=(0, 0, 1, 1)))
+        for tile in tiles
+    ]
+    entries = [{"tile": list(tile), "readings": ["r" * 400_000]} for tile in tiles]
+    result = image_view.Shown(items, [], None, (image_view.SkippedTile((9, 9), (0, 0, 1, 1), 5, False),))
+
+    fitted, kept = commands._fit_reply_text(result, entries, call_bytes)  # noqa: SLF001 - the reply fit has no other door
+
+    assert 1 <= len(kept) < len(tiles) and len(fitted.images) == len(kept)
+    total = sum(image_view.wire_bytes(item.data) for item in fitted.images) + 2 * sum(
+        len(json.dumps(entry).encode()) for entry in kept
+    )
+    assert total < call_bytes
+    # The left-out tiles come back in request order, before the one that was already left out.
+    assert [skipped.tile for skipped in fitted.tiles_not_shown] == tiles[len(kept):] + [(9, 9)]
+    assert fitted.not_shown_reason == "size"
+    # A call with no readings to carry keeps every tile it filled.
+    bare = [{"tile": list(tile)} for tile in tiles[:3]]
+    whole, same = commands._fit_reply_text(image_view.Shown(items[:3], []), bare, call_bytes)  # noqa: SLF001
+    assert len(whole.images) == 3 and same == bare
+
+
 @pytest.mark.parametrize("tile", [[0, 0], [1.5, 0], [[1.5, 0]]])
 def test_a_malformed_tile_is_told_the_tile_form_not_a_bare_type_error(served, tile):
     """An agent that sent a flat pair or a fractional tile read only "Input should be a valid list" and gave up."""
@@ -1073,6 +1120,29 @@ def test_a_malformed_tile_is_told_the_tile_form_not_a_bare_type_error(served, ti
     error = _call(mcp, {"kind": "image", "path": "Photos/any.png", "tile": tile}).structured_content["error"]
 
     assert "[column, row] pairs of whole numbers" in error["message"] and "tile_grid" in error["message"]
+
+
+def test_a_refusal_mints_its_link_after_it_frees_the_decode_slot(tiling, vault, monkeypatch):
+    """On a Cloud cell the link stages the original; made while the decode slot was held, it made every other image
+    read on the cell wait behind that staging."""
+    from evermatter import image_view, preserve
+
+    _path_kind, mcp = tiling
+    path = preserve.preserve(
+        vault, scope="Test", category="photo", filename="slot.png", content_stream=io.BytesIO(_noise_png(1000, 700)),
+        text="A generated image.",
+    ).path
+    held_while_linking: list[bool] = []
+    real = image_view.original_link
+    monkeypatch.setattr(
+        image_view, "original_link",
+        lambda *args, **kwargs: (held_while_linking.append(image_view._DECODE.locked()), real(*args, **kwargs))[1],  # noqa: SLF001 - the slot is the subject
+    )
+
+    refused = _call(mcp, {"kind": "image", "path": path, "max_side": "original"}).structured_content["error"]
+
+    assert refused["code"] == "IMAGE_NEEDS_TILES"
+    assert held_while_linking == [False]
 
 
 def test_an_original_scale_refusal_past_one_call_offers_the_link_a_tile_reply_offers(tiling, vault):

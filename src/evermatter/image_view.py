@@ -396,7 +396,7 @@ def delivery_note(bounds: Limits, path: str) -> str:
     without one may re-encode a large image after this server sends it, which no `lossy` flag here can see.
     """
     if bounds.passes_unchanged:
-        delivered = ", and this client is measured to pass every image of this reply to the model unchanged"
+        delivered = ", and a client of this name is measured, over stdio, to pass an image within these limits to the model unchanged"
     else:
         delivered = (
             " as this server sends it, but this client is not measured, and a client may re-encode or shrink a "
@@ -1397,8 +1397,22 @@ def _skipped_of(item: object) -> SkippedTile:
     return SkippedTile(_ints(item.get("tile"), 2), _ints(item.get("box"), 4), size, item["measured"])
 
 
-def _read_frame(output, path: str, request: ViewRequest, vault_root: Path | None = None) -> Rendered:
-    """The child's bounded, validated answer; a malformed or oversized frame refuses."""
+class _FrameRefused(Exception):
+    """The child's failure frame, handed up so that the caller builds the refusal after it frees the decode slot."""
+
+    def __init__(self, frame: dict) -> None:
+        super().__init__(frame.get("error"))
+        self.frame = frame
+
+
+def _read_frame(
+    output, path: str, request: ViewRequest, vault_root: Path | None = None, *, refuse_later: bool = False,
+) -> Rendered:
+    """The child's bounded, validated answer; a malformed or oversized frame refuses.
+
+    `refuse_later` raises the child's failure frame as `_FrameRefused` instead of its refusal: a refusal can mint
+    a link, which must not happen while the caller holds the decode slot.
+    """
     raw = output.read(4)
     if len(raw) != 4:
         raise _undecodable(path)
@@ -1412,6 +1426,8 @@ def _read_frame(output, path: str, request: ViewRequest, vault_root: Path | None
     if not isinstance(meta, dict):
         raise _undecodable(path)
     if meta.get("error") is not None:
+        if refuse_later:
+            raise _FrameRefused(meta)
         raise _refusal(path, meta, request, vault_root)
     try:
         items = meta["parts"]
@@ -1528,13 +1544,17 @@ def _decode_in_child(
             if child.returncode != 0:
                 raise _undecodable(path)
             output.seek(0)
-            return _read_frame(output, path, request, vault_root)
+            return _read_frame(output, path, request, refuse_later=True)
+    except _FrameRefused as refused:
+        frame = refused.frame
     finally:
         # A still-running child is killed before the decode slot releases, or the next
         # decode could run beside it and double the memory the slot exists to bound.
         if child is not None and child.poll() is None:
             _stop_child(child)
         _DECODE.release()
+    # The refusal can mint a download link; the decode slot is free by now, as on the personal path.
+    raise _refusal(path, frame, request, vault_root) from None
 
 
 def _show_one_cloud(vault_root: Path, path: str, who, request: ViewRequest) -> tuple[str, str, str, Rendered]:

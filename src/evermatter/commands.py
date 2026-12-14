@@ -12432,9 +12432,11 @@ def _show_images(
     except artifact_recovery.RecoveryUnavailable as error:
         # The custody refusal stays content-free: missing, changed and withheld look the same.
         raise ValueError(f"ORIGINAL_UNAVAILABLE: {selected[0] if len(selected) == 1 else 'an image'} cannot be shown; check the path, or retry if the server was busy") from error
-    shown = result.images
     pages: dict[str, media_readings.PageReadings | None] = {}
-    images = [_shown_image_entry(vault_root, item, pages) for item in shown]
+    result, images = _fit_reply_text(
+        result, [_shown_image_entry(vault_root, item, pages) for item in result.images], image_view.limits().call_bytes,
+    )
+    shown = result.images
     cause = "ran out of request time" if result.not_shown_reason == "time" else "did not fit in this call"
     # A tile call names one image; the time can run out before its first tile, so name it from the request.
     shown_path = shown[0].path if shown else selected[0]
@@ -12480,6 +12482,41 @@ def _show_images(
         + [fastmcp_types.Image(data=item.data, format=item.part.format).to_image_content() for item in shown],
         structured_content=meta,
     )
+
+
+# The reply's other text: the outcome, the note, the grid and the lists of what was left out.
+_REPLY_TEXT_ALLOWANCE = 65_536
+
+
+def _fit_reply_text(result, images: list[dict], call_bytes: int):
+    """Leave out the last images until the whole reply, its text counted twice, is within the call's bytes.
+
+    The call fills its bytes with images alone, but each image entry carries the readings that overlap it, and the
+    reply sends its text as content and as structured content. A page with many readings would otherwise push a call
+    that was full of images past the client's ceiling and drop its connection. One image always stays.
+    """
+    from . import image_view
+
+    kept = len(images)
+    wire = [image_view.wire_bytes(item.data) for item in result.images]
+    text = [len(json.dumps(entry, ensure_ascii=False).encode()) for entry in images]
+    while kept > 1 and sum(wire[:kept]) + 2 * (sum(text[:kept]) + _REPLY_TEXT_ALLOWANCE) > call_bytes:
+        kept -= 1
+    if kept == len(images):
+        return result, images
+    left = result.images[kept:]
+    if left[0].part.tile is not None:
+        skipped = tuple(
+            image_view.SkippedTile(item.part.tile, item.part.box, image_view.wire_bytes(item.data), True) for item in left
+        )
+        return replace(
+            result, images=result.images[:kept], tiles_not_shown=skipped + result.tiles_not_shown,
+            not_shown_reason=result.not_shown_reason or "size",
+        ), images[:kept]
+    return replace(
+        result, images=result.images[:kept], not_shown=[item.path for item in left] + result.not_shown,
+        not_shown_reason=result.not_shown_reason or "size",
+    ), images[:kept]
 
 
 def _shown_image_entry(vault_root: Path, item, pages: dict[str, media_readings.PageReadings | None]) -> dict:
