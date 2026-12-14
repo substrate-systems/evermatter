@@ -4,7 +4,7 @@
 
 ### Requirement: An existing name that NFKC makes unsafe stays reachable
 
-When the NFKC form of an existing file name breaks the path rules without adding a path separator, and its NFC form is a valid name, such as a full-width colon that folds to a colon, Evermatter SHALL find the file by the name's NFC form. It SHALL read, find, edit and list the page by its path, id and title, in a file vault and a store vault, and a migration SHALL carry it. A write that takes a path SHALL refuse such a name for a new file or folder.
+When the NFKC form of an existing file name breaks the path rules without adding a path separator, and its NFC form is a valid name, such as a full-width colon that folds to a colon, Evermatter SHALL find the file by the name's NFC form. It SHALL read, find, edit and list the page by its path, id and title, in a file vault and a store vault, and a migration SHALL carry it. A write that takes a path SHALL refuse such a name for a new file or folder, a recovery to a chosen path included.
 
 #### Scenario: An older page named with a full-width colon is reached by every route
 
@@ -31,6 +31,13 @@ When the NFKC form of an existing file name breaks the path rules without adding
 - **WHEN** a caller creates a file at a new path whose name holds a full-width colon, or creates a folder `Fold：x`
 - **THEN** the write is refused, and the refusal names the safe name, such as `Fold x`
 - **AND** no file or folder with that name or its NFKC form appears
+
+#### Scenario: A recovery to a new name with such a character is refused
+
+- **GIVEN** a page in the Trash
+- **WHEN** a caller recovers it to `Launch：notes.md`, or into a new folder `Stage ⒉`
+- **THEN** the recovery is refused with `UNSAFE_PATH`, naming `Launch notes.md` or the folder
+- **AND** a recovery to the page's own former path restores it
 
 ### Requirement: Moving such a page onto its own path gives it a safe name
 
@@ -89,7 +96,7 @@ A move of such a page onto its own path SHALL rename it by the new-note name rul
 
 ### Requirement: A write on such a page names the rescue
 
-An overwrite of such a page SHALL be refused with `UNSAFE_PATH`, naming the move onto its own path, and so SHALL an append in a file vault. A delete SHALL be refused so only when the path rules refuse its Trash name, as for `Plan：notes.md` or a folder `Phase ⒈`; a folder's refusal says to rename it on disk. Source custody and the append-only trees SHALL refuse before the name does.
+An overwrite or a supersession of such a page SHALL be refused with `UNSAFE_PATH`, naming the move onto its own path, and so SHALL an append in a file vault. A delete SHALL be refused so only when the path rules refuse its Trash name, as for `Plan：notes.md` or a folder `Phase ⒈`; a folder's refusal says to rename it on disk. Source custody and the append-only trees SHALL refuse before the name does.
 
 #### Scenario: A delete, an append and an overwrite name the rescue
 
@@ -98,6 +105,20 @@ An overwrite of such a page SHALL be refused with `UNSAFE_PATH`, naming the move
 - **THEN** each write is refused with `UNSAFE_PATH`
 - **AND** the refusal says to move the page onto its own path
 - **AND** the page keeps its bytes
+
+#### Scenario: A supersession names the rescue
+
+- **GIVEN** a file vault that holds a page `Plan：notes.md`
+- **WHEN** a caller supersedes it
+- **THEN** the supersession is refused with `UNSAFE_PATH`, saying to move the page onto its own path
+- **AND** after that move, the supersession of `Plan notes.md` lands
+
+#### Scenario: Custody answers before the name
+
+- **GIVEN** a page `Draft：held.md` in `Sources/` that capture custody holds
+- **WHEN** a caller moves it onto its own path or deletes it
+- **THEN** each write is refused with `SOURCE_ERASE_REQUIRED`
+- **AND** the page keeps its name and its bytes
 
 #### Scenario: A delete in such a folder goes to the Trash
 

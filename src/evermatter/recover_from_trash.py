@@ -61,6 +61,7 @@ from .vault import (
     content_hash,
     in_append_only_tree,
     in_curated_tree,
+    kept_name_refusal,
     parse_frontmatter,
     plan_log_entry,
     read_guarded_text,
@@ -216,6 +217,7 @@ def _recover_from_trash_local(
         allow_curated=allow_curated,
         fold=_fold,
         page=trash_kind == "file" and entry_rel is None,
+        folder=trash_kind == "directory",
     )
     if entry_rel is not None:
         restored_original, restore_rel = _addressed_restore(vault_root, meta, entry_rel, restore_rel)
@@ -1054,13 +1056,14 @@ def _restore_destination(
     allow_curated: bool,
     fold: bool,
     page: bool = False,
+    folder: bool = False,
 ) -> tuple[Path, str, str | None]:
     """Where a recovery puts the entry, with the curated tree it lands in, after every path rule.
 
     ``page`` is a lone Markdown page. In a `root` vault, where a page's name is unique across the vault,
     a page that returns to the sidecar's own path takes ` (2)`, ` (3)` and so on when another page holds
     its name, by the rule that names a new page. A `restore_path` the caller gave is their choice of name
-    and keeps `DEST_EXISTS`.
+    and keeps `DEST_EXISTS`. ``folder`` says that the entry is a folder.
     """
     chosen = restore_path is not None and bool(str(restore_path).strip())
     if restore_path is None or not str(restore_path).strip():
@@ -1116,6 +1119,13 @@ def _restore_destination(
                 f"append-only. Sources/Evidence can't receive recovered files."
             ),
         )
+    # A chosen name is a new name, so it meets the writers' rule. The sidecar's own path, chosen or not, and a fold's
+    # undo put a page back where it was and keep its name. The classifier above answers that such a name is ordinary.
+    if (
+        chosen and not fold and restore_rel != meta.get("original_path")
+        and (kept := kept_name_refusal(restore_rel, action=None, leaf_is_folder=folder)) is not None
+    ):
+        raise RecoverError(code="UNSAFE_PATH", reason=kept)
     curated = in_curated_tree(restore_rel)
     if curated and not allow_curated:
         raise RecoverError(
@@ -1324,6 +1334,7 @@ def _recover_in_store(
             allow_curated=allow_curated,
             fold=fold,
             page=trash_kind == "file" and entry_rel is None,
+            folder=trash_kind == "directory",
         )
         if entry_rel is not None:
             restored_original, restore_rel = _addressed_restore(root, meta, entry_rel, restore_rel)

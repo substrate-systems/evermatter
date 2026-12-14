@@ -377,6 +377,11 @@ def _managed_path(part_id: str, value: object) -> str:
             or any(piece.casefold() in skipped or not find_corpus.walk_name_admits(piece, directory=True) for piece in pieces)
             or reserved_paths.classify_logical(kbdir.managed_join(path)).blocked):
         raise PackError("PACK_PART_INVALID", f"part {part_id!r} has the path {path!r}, which is a protected place.", fix, part=part_id, path=path)
+    # The classifier above answers that a name only an existing file may hold is ordinary; an install creates the
+    # part's folder, so the new-name rule refuses it here.
+    if reserved_paths.kept_as_written(path):
+        raise PackError("PACK_PART_INVALID", f"part {part_id!r} has the path {path!r}, which holds a character, such as a "
+                        "full-width colon, that a new folder name may not hold.", fix, part=part_id, path=path)
     return path
 
 

@@ -452,7 +452,16 @@ def erase_refusal_at(root: Path, relative: str) -> tuple[str, str] | None:
         return None
     page = relative if relative.lower().endswith(".md") else f"{relative}.md"
     try:
-        markdown = reserved_paths.read_generic_bytes(root, page).data.decode("utf-8")
+        try:
+            data = reserved_paths.read_generic_bytes(root, page).data
+        except reserved_paths.ReservedPathLeafError as error:
+            if error.code != "UNSAFE_PATH":
+                raise
+            # A name that only its spelling on disk opens (`kept_as_written`): the move and delete doors
+            # act on that file, so custody reads it too. Answering "not held" here let a held page move.
+            physical = reserved_paths.resolve_physical_relative(root, page)
+            data = reserved_paths.read_generic_bytes(root, physical, physical=True).data
+        markdown = data.decode("utf-8")
     except (reserved_paths.ReservedPathLeafError, UnicodeDecodeError):
         return None  # The caller's own read reports a missing, held or unreadable page.
     return erase_refusal(root, markdown)

@@ -1767,6 +1767,16 @@ def test_a_page_named_with_a_fullwidth_colon_migrates_reads_and_takes_a_safe_nam
     assert read["body"].startswith("# Plan：notes")
     listed = commands.op_list_directory(vault, path="Knowledge Base/Notes")
     assert "Plan：notes.md" in [entry["name"] for entry in listed["entries"]], listed
+    # The store holds the page under its name as written, so a file move that no store commit routes is refused,
+    # even to another name of the same kind, which the store does not hold.
+    from evermatter import reserved_paths
+    from evermatter.cli_ops import OpError
+    from evermatter.vault_store import availability
+
+    with pytest.raises(OpError) as unrouted:
+        reserved_paths.move_generic_path(vault, page, "Knowledge Base/Notes/Plan：other.md", source_kind="file", physical=True)
+    assert unrouted.value.code == availability.WRITER_UNROUTED
+    assert not (vault / "Knowledge Base/Notes/Plan：other.md").exists()
 
     with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
         token = preview._BOUND.set((vault.resolve(), CollectionWriter(vault, handle), False))

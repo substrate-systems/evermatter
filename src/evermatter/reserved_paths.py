@@ -2623,8 +2623,15 @@ def _refuse_stored_pages(
     for value in values:
         try:
             parent, leaf = _leaf_spelling(value)
-        except ReservedPathLeafError:
-            continue
+        except ReservedPathLeafError as error:
+            # A kept name (`kept_as_written`) refuses only the non-physical open, and a physical move still
+            # reaches it, so the store decides on the name as written; skipping it let that move change a page.
+            if error.code != "UNSAFE_PATH":
+                continue
+            try:
+                parent, leaf = _leaf_spelling(value, physical=True)
+            except ReservedPathLeafError:
+                continue
         rel = leaf if parent == "." else f"{parent}/{leaf}"
         owned = (
             ownership.owns_folder(rel)

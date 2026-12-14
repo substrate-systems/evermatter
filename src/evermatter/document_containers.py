@@ -572,18 +572,26 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
         # A page that the store serves has no file to probe: the store says whether it exists, so no
         # projection (absent, damaged or linked elsewhere) can clear or change its claim.
         stored = vault_store_read.serves(root, page_path)
+        # Read-only: a kept name opens by the name found in its folder, so a Mac (NFD) spelling of it is read too;
+        # opening `page_path` as written missed that file and served it as making no claim. A writer refuses the name.
+        kept = reserved_paths.kept_as_written(page_path)
+        disk_path = page_path
+        if kept:
+            try:
+                disk_path = reserved_paths.resolve_physical_relative(root, page_path)
+            except reserved_paths.ReservedPathLeafError as error:
+                if error.code != "MISSING":
+                    raise
         # A cold inventory cannot classify an absent ordinary companion.
         if not stored and not in_subtree and not reserved_paths.identity_catalogue_ready(root):
             try:
-                (root / page_path).lstat()
+                (root / disk_path).lstat()
             except FileNotFoundError:
                 return None
         try:
             started_ns = time.time_ns()
-            # Read-only: a kept name opens as written here. A write door must not copy this; it refuses the name.
             read = reserved_paths.read_generic_bytes(
-                root, page_path, retries=reserved_paths.FLOOR_READ_RETRIES,
-                physical=reserved_paths.kept_as_written(page_path),
+                root, disk_path, retries=reserved_paths.FLOOR_READ_RETRIES, physical=kept,
             )
             raw = read.data
             remembered_read = (read, started_ns) if memoable else None
@@ -601,7 +609,7 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
             # Inventory loss can precede a typed read error; only physical absence clears an ordinary claim.
             if not in_subtree:
                 try:
-                    (root / page_path).lstat()
+                    (root / disk_path).lstat()
                 except FileNotFoundError:
                     return None
             raise

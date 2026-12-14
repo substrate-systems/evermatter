@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -307,3 +308,76 @@ def test_a_listing_counts_the_names_no_door_opens_and_a_folder_that_folds_to_a_t
     assert "wombat pilot" in page["body"], page
     assert not (vault / brief).exists() and "wombat pilot" in (vault / deleted["trash_path"]).read_text(encoding="utf-8")
     assert not (vault / INSIGHTS / "Phase ⒈" / "next.md").exists()
+
+
+def test_custody_refuses_moving_or_deleting_a_held_source_with_a_kept_name(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Custody read the page by a spelling that no door opens, answered "not held", and let a self-move rename a held
+    Source. Custody is simulated: the cell holds the page, so its refusal must come before any name rule."""
+    from evermatter import source_custody
+
+    source = "Knowledge Base/Sources/Articles/Draft：held.md"
+    (vault / source).write_text("---\ntype: source\n---\n\n# Draft\n\nThe held capture.\n", encoding="utf-8")
+    read: list[str] = []
+
+    def held(_root: Path, markdown: str) -> tuple[str, str]:
+        read.append(markdown)
+        return source_custody.ERASE_REQUIRED, "this captured Source is held under capture custody"
+
+    monkeypatch.setattr(source_custody, "available", lambda: True)
+    monkeypatch.setattr(source_custody, "erase_refusal", held)
+    with library_scope():
+        with pytest.raises(ValueError, match=source_custody.ERASE_REQUIRED):
+            commands.op_move_file(vault, old_path=source, new_path=source)
+        with pytest.raises(ValueError, match=source_custody.ERASE_REQUIRED):
+            commands.op_delete(vault, path=source, confirm=True)
+
+    assert (vault / source).is_file() and not (vault / "Knowledge Base/Sources/Articles/Draft held.md").exists()
+    assert len(read) == 2 and all("The held capture." in markdown for markdown in read)
+
+
+def test_a_recovery_and_a_supersession_refuse_a_kept_name_and_name_the_way_out(vault: Path) -> None:
+    """A recovery that restored a page under a new name that every writer refuses, and a supersession of such a page
+    that called it reserved for a subsystem, which named no way out."""
+    note = _write_old_note(vault)
+    page = f"{INSIGHTS}/launch-brief.md"
+    _write_page(vault, page, "Launch brief", "percentage-based-feature-flag-rollout")
+    # A page in a folder with such a name goes back to its own former path, even when the caller names that path.
+    phase = f"{INSIGHTS}/Phase ⒈/brief.md"
+    _write_page(vault, phase, "Phase brief", "percentage-based-feature-flag-rollout")
+    replacement = "## Observations\n\n- [finding] The rollout waits for the third review.\n"
+
+    with library_scope():
+        trashed = commands.op_delete(vault, path=page, confirm=True)
+        with pytest.raises(ValueError, match=r"UNSAFE_PATH: Launch：notes\.md holds .*: use Launch notes\.md"):
+            commands.op_recover_from_trash(vault, trash_path=trashed["trash_path"], restore_path=f"{INSIGHTS}/Launch：notes.md")
+        with pytest.raises(ValueError, match=r"UNSAFE_PATH: the folder Stage ⒉ holds"):
+            commands.op_recover_from_trash(vault, trash_path=trashed["trash_path"], restore_path=f"{INSIGHTS}/Stage ⒉/brief.md")
+        restored = commands.op_recover_from_trash(vault, trash_path=trashed["trash_path"])
+        phase_trashed = commands.op_delete(vault, path=phase, confirm=True)
+        phase_restored = commands.op_recover_from_trash(vault, trash_path=phase_trashed["trash_path"], restore_path=phase)
+        with pytest.raises(ValueError, match=r"UNSAFE_PATH: .*cannot be superseded under that name; move it onto its own "
+                                             r"path to rename it Plan notes\.md"):
+            commands.op_replace(vault, OLD, content=replacement, note_type="insight", title="Plan review")
+        moved = commands.op_move_file(vault, old_path=OLD, new_path=OLD)
+        replaced = commands.op_replace(vault, moved["new_path"], content=replacement, note_type="insight", title="Plan review")
+
+    assert restored["restored_path"] == page, restored
+    assert phase_restored["restored_path"] == phase and (vault / phase).is_file(), phase_restored
+    assert not (vault / INSIGHTS / "Launch：notes.md").exists() and not (vault / INSIGHTS / "Stage ⒉").exists()
+    assert moved["new_path"] == SAFE and (vault / SAFE).read_bytes() != note
+    assert "status: superseded" in (vault / SAFE).read_text(encoding="utf-8"), replaced
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+def test_a_container_claim_on_a_page_with_a_kept_name_is_read_in_any_spelling(vault: Path, form: str) -> None:
+    """The claim check opened the composed spelling as written, missed the decomposed file that a Mac saves, and
+    served the page as one that makes no claim, though its forged claim must withhold it."""
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal
+
+    name = unicodedata.normalize(form, "Café：notes.md")
+    (vault / INSIGHTS / name).write_bytes(b"---\ncontainer_member: forged\n---\n\n# Cafe\n")
+
+    assert not egress.content_permits(vault, f"{INSIGHTS}/{name}", owner_principal())

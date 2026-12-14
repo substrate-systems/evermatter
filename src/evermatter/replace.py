@@ -63,6 +63,7 @@ from .vault import (
     document_newline,
     find_body_wikilinks,
     kb_root,
+    kept_name_refusal,
     parse_frontmatter,
     plan_log_writes,
     render_frontmatter_document,
@@ -103,6 +104,10 @@ def _read_replace_source(
                 missing=["old_path"],
                 reason=f"file does not exist: {relative}",
             ) from None
+        # Supersession rewrites the old page, and a write opens a path as the writers do, so a kept
+        # name is refused here with the move that renames the page, not as a reserved path.
+        if error.code == "UNSAFE_PATH" and (kept := kept_name_refusal(relative, action="superseded")) is not None:
+            raise ReplaceError(code="UNSAFE_PATH", missing=["old_path"], reason=kept) from None
         if error.code in {
             "CAPABILITY_UNAVAILABLE",
             "IDENTITY_CHANGED",
