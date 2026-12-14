@@ -1253,14 +1253,14 @@ def unique_vault_path(
     name_held: Callable[[str], bool],
     title_held: Callable[[str], bool] | None = None,
 ) -> Path:
-    """The path for a derived name in a `root` vault: a name no owned page holds anywhere in the vault.
+    """The path for a derived name in a `root` vault, or a rename's safe name: a name no page holds anywhere in the vault.
 
     A `root` vault calls this for a name derived under `title` style, whether `stem` is the plain
     name or the plain name with a number a plan froze; a rename's safe name calls it in any vault
     (`title_occupancy.TitleCheck`). On a collision it appends ` (2)`, ` (3)` and so
     on, taking the lowest number that no page holds. The number counts toward the 200-byte cap, so the
-    title part shrinks first (`fit_filename`). `name_held` says whether any owned page in the vault has
-    a file name, under `vault_name_key`. The folder rules of `unique_path` still apply: a file on the
+    title part shrinks first (`fit_filename`). `name_held` says whether a page elsewhere in the vault has
+    a file name (`TitleCheck.name_held`). The folder rules of `unique_path` still apply: a file on the
     folder's listing, a name that a live page's lineage claims (`prior_claims`), and `title_held`, which
     says whether a stem is another live page's title.
     """

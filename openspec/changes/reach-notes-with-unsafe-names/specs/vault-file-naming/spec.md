@@ -34,7 +34,7 @@ When the NFKC form of an existing file name breaks the path rules without adding
 
 ### Requirement: Moving such a page onto its own path gives it a safe name
 
-A move of such a page onto its own path SHALL rename it by the new-note name rule applied to its file name's stem, keeping the suffix. In every vault it SHALL number that name by the vault-wide rule, as `Plan notes (2).md`, when an owned page's file name, a prior claim or a live title that the caller can see holds it. It SHALL keep the page id, rewrite its links and report both names. Another move to such a name SHALL be refused, naming the safe name. Evermatter SHALL NOT rename a folder.
+A move of such a page onto its own path SHALL rename it by the new-note name rule applied to its file name's stem, keeping the suffix. It SHALL number that name by the vault-wide rule, as `Plan notes (2).md`, when a bare link to it reaches another page by a file name or prior name anywhere, or a title the caller can see. It SHALL keep the page id, rewrite its links and report both names. Another move to such a name SHALL be refused, naming the safe name. Evermatter SHALL NOT rename a folder.
 
 #### Scenario: The move renames the page and keeps its links
 
@@ -61,10 +61,18 @@ A move of such a page onto its own path SHALL rename it by the new-note name rul
 
 #### Scenario: A page in another folder holds the safe name
 
-- **GIVEN** a page `Insights/Plan：notes.md` and a page `Patterns/Plan notes.md` that a link `[[Plan notes]]` reaches
+- **GIVEN** a page `Insights/Plan：notes.md` and a page `Plan notes.md` in another folder that a link `[[Plan notes]]` reaches
+- **AND** that folder is in the managed folder, outside it, such as `Reference/`, or unmanaged in a `root` vault
 - **WHEN** a caller moves `Plan：notes.md` onto its own path
 - **THEN** the page is named `Insights/Plan notes (2).md`
-- **AND** `[[Plan notes]]` still reaches `Patterns/Plan notes.md`
+- **AND** `[[Plan notes]]` still reaches the other page
+
+#### Scenario: A page that left the safe name still answers to it
+
+- **GIVEN** a page `Insights/Plan：notes.md`, and a page moved from `Patterns/Plan notes.md` that `[[Plan notes]]` still reaches
+- **WHEN** a caller moves `Plan：notes.md` onto its own path
+- **THEN** the page is named `Insights/Plan notes (2).md`
+- **AND** `[[Plan notes]]` still reaches the moved page
 
 #### Scenario: A move to a new name with such a character is refused
 

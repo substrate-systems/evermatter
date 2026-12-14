@@ -9,6 +9,7 @@ end-to-end test drives the real MCP server over a temporary vault holding such a
 from __future__ import annotations
 
 import asyncio
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -16,10 +17,11 @@ import pytest
 from _public_call import public_call
 from fastmcp import Client
 
-from evermatter import call_ledger, commands, page_ids, writer_lease
+from evermatter import call_ledger, commands, layout, page_ids, title_occupancy, writer_lease
 from evermatter import server as server_module
 from evermatter.governance.principal import library_scope
 from evermatter.vault import normalize_wikilink
+from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
 OLD_NAME = "Plan：notes.md"
@@ -30,15 +32,15 @@ LINKING = f"{INSIGHTS}/rollout-review.md"
 ROLLOUT = f"{INSIGHTS}/percentage-based-feature-flag-rollout.md"
 
 
-def _write_old_note(vault: Path) -> bytes:
+def _write_old_note(vault: Path, folder: str = INSIGHTS) -> bytes:
     """Write the note as a release before the NFKC name rule saved it, with a page that links to it."""
     note = (
         "---\ntype: insight\nstatus: active\ntitle: Plan：notes\n"
         f"evermatter_id: {IDENTITY}\ncreated: 2026-06-14\nupdated: 2026-06-14\ntags: [planning]\n---\n\n"
         "# Plan：notes\n\n## Observations\n\n- [finding] The quokka rollout waits for the second review.\n"
     ).encode()
-    (vault / OLD).write_bytes(note)
-    (vault / LINKING).write_text(
+    (vault / folder / OLD_NAME).write_bytes(note)
+    (vault / folder / "rollout-review.md").write_text(
         "---\ntype: insight\nstatus: active\ncreated: 2026-06-14\nupdated: 2026-06-14\ntags: [planning]\n---\n\n"
         "# Rollout review\n\n## Relations\n\n- supports [[Plan：notes]]\n",
         encoding="utf-8",
@@ -141,43 +143,85 @@ def test_the_rescue_never_takes_a_name_another_page_holds_and_writers_keep_refus
     assert sorted(path.name for path in (vault / INSIGHTS).glob("Launch*")) == []
 
 
-@pytest.mark.parametrize("style", ["title", "slug"])
-@pytest.mark.parametrize(
-    ("holder", "title"),
-    [(f"{INSIGHTS}/planning-guide.md", "Plan notes"), ("Knowledge Base/Notes/Patterns/Plan notes.md", "Pattern guide")],
-    ids=["title", "file-in-another-folder"],
-)
-def test_the_rescue_skips_a_name_that_a_bare_link_reaches(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, style: str, holder: str, title: str
-) -> None:
-    """A rescue that took another page's title, or the file name of a page in another folder, so a bare link to that
-    page reached the rescued page or became ambiguous. The safe name is title-shaped in a slug-style vault too."""
-    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", style)
-    _write_old_note(vault)
-    (vault / holder).parent.mkdir(parents=True, exist_ok=True)
-    (vault / holder).write_text(
+def _write_page(vault: Path, rel: str, title: str, relation: str) -> None:
+    (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+    (vault / rel).write_text(
         f"---\ntype: insight\nstatus: active\ntitle: {title}\ncreated: 2026-06-14\nupdated: 2026-06-14\n"
         f"tags: [planning]\n---\n\n# {title}\n\n## Observations\n\n- [finding] The guide covers the pilot.\n\n"
-        "## Relations\n\n- supports [[percentage-based-feature-flag-rollout]]\n",
+        f"## Relations\n\n- supports [[{relation}]]\n",
         encoding="utf-8",
     )
-    citing = f"{INSIGHTS}/pilot-review.md"
-    (vault / citing).write_text(
-        "---\ntype: insight\nstatus: active\ncreated: 2026-06-14\nupdated: 2026-06-14\ntags: [planning]\n---\n\n"
-        "# Pilot review\n\n## Relations\n\n- supports [[Plan notes]]\n",
-        encoding="utf-8",
-    )
+
+
+def _rescue_keeps_the_bare_link(vault: Path, folder: str, holder: str) -> None:
+    """Rescue the old note in `folder` while a bare link `[[Plan notes]]` reaches `holder`, and check it still does."""
+    citing = f"{folder}/pilot-review.md"
+    _write_page(vault, citing, "Pilot review", "Plan notes")
+    assert normalize_wikilink("Plan notes", vault, strict=True)[0] == holder.removesuffix(".md")
 
     with library_scope():
-        moved = commands.op_move_file(vault, old_path=OLD, new_path=OLD)
+        moved = commands.op_move_file(vault, old_path=f"{folder}/{OLD_NAME}", new_path=f"{folder}/{OLD_NAME}")
 
-    assert moved["new_path"] == f"{INSIGHTS}/Plan notes (2).md", moved
-    assert not (vault / SAFE).exists()
+    assert moved["new_path"] == f"{folder}/Plan notes (2).md", moved
+    assert not (vault / folder / "Plan notes.md").exists()
     assert "title: Plan：notes" in (vault / moved["new_path"]).read_text(encoding="utf-8")
     # The bare link still reaches the page it reached before, and the rescued page keeps its own link.
     assert normalize_wikilink("Plan notes", vault, strict=True)[0] == holder.removesuffix(".md")
     assert "- supports [[Plan notes]]" in (vault / citing).read_text(encoding="utf-8")
-    assert "[[Plan notes (2)]]" in (vault / LINKING).read_text(encoding="utf-8")
+    assert "[[Plan notes (2)]]" in (vault / folder / "rollout-review.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("style", ["title", "slug"])
+@pytest.mark.parametrize(
+    ("holder", "title"),
+    [
+        (f"{INSIGHTS}/planning-guide.md", "Plan notes"),
+        ("Knowledge Base/Notes/Patterns/Plan notes.md", "Pattern guide"),
+        ("Reference/Plan notes.md", "Pattern guide"),
+    ],
+    ids=["title", "file-in-another-folder", "file-outside-the-managed-folder"],
+)
+def test_the_rescue_skips_a_name_that_a_bare_link_reaches(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, style: str, holder: str, title: str
+) -> None:
+    """A rescue that took another page's title, or the file name of a page in another folder or outside the managed
+    folder, so a bare link to that page reached the rescued page or became ambiguous. The safe name is title-shaped in
+    a slug-style vault too."""
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", style)
+    _write_old_note(vault)
+    _write_page(vault, holder, title, "percentage-based-feature-flag-rollout")
+    _rescue_keeps_the_bare_link(vault, INSIGHTS, holder)
+
+
+@pytest.mark.parametrize("style", ["title", "slug"])
+def test_the_rescue_in_a_root_vault_skips_a_name_that_an_unmanaged_page_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, style: str
+) -> None:
+    """A `root` vault counted only its owned pages, so a rescue took the file name of a page in a folder that the
+    layout record leaves unmanaged, and a bare link to that page became ambiguous."""
+    root = tmp_path / "rootvault"
+    shutil.copytree(FIXTURE_VAULT / "Knowledge Base", root)
+    bind_root_vault(root, monkeypatch)
+    (root / "_Schema" / layout.RECORD_NAME).write_text("layout: root\nunmanaged: [Archive]\n", encoding="utf-8")
+    initialize_vault_state_offline(root, source="root layout fixture")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", style)
+    folder, holder = "Notes/Insights", "Archive/Plan notes.md"
+    _write_old_note(root, folder)
+    _write_page(root, holder, "Pattern guide", "percentage-based-feature-flag-rollout")
+    assert not title_occupancy.owned_pages(root)(holder)
+    _rescue_keeps_the_bare_link(root, folder, holder)
+
+
+def test_the_rescue_skips_a_name_that_a_moved_page_still_answers_to(vault: Path) -> None:
+    """A rescue that took the file name a page left: a bare link to that old name reached the moved page through its
+    prior name, and then reached the rescued page instead, because a live name beats a prior one."""
+    _write_old_note(vault)
+    left = "Knowledge Base/Notes/Patterns/Plan notes.md"
+    holder = "Knowledge Base/Notes/Patterns/pattern-guide.md"
+    _write_page(vault, left, "Pattern guide", "percentage-based-feature-flag-rollout")
+    with library_scope():
+        commands.op_move_file(vault, old_path=left, new_path=holder)
+    _rescue_keeps_the_bare_link(vault, INSIGHTS, holder)
 
 
 def test_a_kept_name_in_sources_or_evidence_meets_the_tree_rule_first_and_no_folder_takes_a_kept_name(

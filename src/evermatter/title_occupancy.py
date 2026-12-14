@@ -2,9 +2,9 @@
 
 A stem match beats a title match when a bare wikilink resolves, so a page named by another page's
 title would take over every bare link to it. `unique_path` numbers such a name when it is given
-`TitleCheck.held`. In a `root` vault a derived name is also unique across the vault, and so is the safe
-name that a rename gives an existing page in any vault, so `TitleCheck.unique_page_path` asks `name_held`
-for the file names of every owned page.
+`TitleCheck.held`. In a `root` vault a derived name is also unique across the vault, so
+`TitleCheck.unique_page_path` asks `name_held` for the file names of every owned page. The safe name that a
+rename gives an existing page is unique across the vault in any vault, over every page a bare link reaches.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from .vault import (
     WikilinkResolver,
     derives_title_name,
     in_excluded_scan_dir,
+    prior_stem_pages,
     title_filename,
     title_key,
     unique_path,
@@ -112,7 +113,8 @@ class TitleCheck:
     draft token or an import plan fixed its target, so no live title may move it). `rename` says that
     the name is the title-shaped safe name that `move_file` gives an existing page, which links already
     reach: titles count whatever the vault's style, and the name is unique across the vault in every
-    layout, so that no bare link that reaches another page reaches this one or becomes ambiguous.
+    layout, over every page that a bare link resolves over, owned or not (`name_held`), so that no bare
+    link that reaches another page reaches this one or becomes ambiguous.
 
     The answer comes from the first source that has one, and never from a new vault scan:
     1. `resolver`, a callable for the writer snapshot that this write builds anyway for its own links.
@@ -127,7 +129,7 @@ class TitleCheck:
     links resolve over (`writer_link_visibility`), so a restricted writer names its page as if the
     withheld pages were absent. A title anywhere in the vault is a wider answer than a same-folder
     file name, and a numbered name must not tell a restricted writer that a withheld title exists. In a `root`
-    vault a title also counts only when its page is owned (`owned_pages`), as a file name does.
+    vault a new name's title also counts only when its page is owned (`owned_pages`), as a file name does.
     """
 
     def __init__(
@@ -186,11 +188,13 @@ class TitleCheck:
         )
 
     def _counted(self) -> Callable[[str], bool] | None:
-        """The filter for the pages whose titles count: the writer's view, and in a `root` vault the owned pages too.
+        """The filter for the pages whose titles count: the writer's view, and for a new name in a `root` vault the
+        owned pages too.
 
-        A `nested` vault keeps counting a title that any page of the resolver holds.
+        A `nested` vault and a rename keep counting a title that any page of the resolver holds, as a bare link
+        resolves over every one of them.
         """
-        if layout.of(self._root) is not layout.Layout.ROOT:
+        if self._rename or layout.of(self._root) is not layout.Layout.ROOT:
             return self._visible
         if self._owned is None:
             self._owned = owned_pages(self._root)
@@ -203,8 +207,26 @@ class TitleCheck:
         and a rename's safe name in any vault."""
         return self._derived and (self._rename or layout.of(self._root) is layout.Layout.ROOT)
 
-    def name_held(self, file_name: str) -> bool:
-        """Whether an owned page anywhere in the vault has this file name; see `name_holder`."""
+    def name_held(self, file_name: str, *, excluding: str | None = None) -> bool:
+        """Whether a page anywhere in the vault has this file name.
+
+        A new name asks about the owned pages (`name_holder`). A rename's safe name asks about every page that a
+        bare link to its stem resolves over: each page the resolver indexes, inside the managed root or not, by
+        the exact stem or by Obsidian's file-name key, and each live page whose lineage holds that stem. The
+        writer's view filters none of them, as `name_holder` explains. `excluding` names the page being renamed.
+        """
+        if self._rename:
+            resolver = self._resolver()
+            if resolver is None:
+                return False
+            stem = file_name.removesuffix(".md")
+            pages = {f"{path}.md" for path in resolver.stems.get(stem, ())}
+            pages.update(resolver.link_index.get(vault_name_key(stem), ()))
+            pages.discard(excluding)
+            # A prior stem answers a bare link only when no live stem or title does, so it is asked last.
+            return bool(pages) or any(
+                page != excluding for page in prior_stem_pages(self._root, stem, resolver, visible=None)
+            )
         if self._name_holder is None:
             self._name_holder = name_holder(self._root, self._resolver)
         return self._name_holder(file_name)
@@ -218,7 +240,7 @@ class TitleCheck:
         date_prefix: str = "",
         excluding: str | None = None,
     ) -> Path:
-        """The path for a new page's name: `unique_path`'s, or in a `root` vault the vault-wide rule's.
+        """The path for a new page's name: `unique_path`'s, or the vault-wide rule's (`vault_wide`).
 
         `date_prefix` is the part of `stem` that comes before the name, which the byte cap counts.
         `excluding` names the vault path of a page being renamed: its own title and its own name in
@@ -226,13 +248,16 @@ class TitleCheck:
         """
         title_held = self.held if excluding is None else functools.partial(self.held, excluding=excluding)
         if self.vault_wide:
+            # `unique_vault_path` checks the folder without `excluding`: only a rename passes it, and the renamed
+            # page's kept name folds under NFKC, the folder check's key, to a name the path rules refuse, which no
+            # safe name equals.
             return unique_vault_path(
                 directory,
                 stem,
                 suffix,
                 vault_root=self._root,
                 date_prefix=date_prefix,
-                name_held=self.name_held,
+                name_held=functools.partial(self.name_held, excluding=excluding),
                 title_held=title_held,
             )
         return unique_path(
