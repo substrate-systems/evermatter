@@ -478,7 +478,7 @@ def test_preload_leaves_the_reranker_to_its_first_use_off_macos(
 
     assert loaded == ["embeddings"]
     assert readiness.is_ready("reranker") is True
-    assert mode_module.resolved()["preload_reranker"] is False
+    assert mode_module.preload_reranker() is False
 
     monkeypatch.setattr(mode_module.sys, "platform", "darwin")
     assert mode_module.preload_reranker() is True

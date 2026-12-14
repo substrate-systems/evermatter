@@ -1210,15 +1210,16 @@ evermatter_release_lock_probe() {
 }
 
 # Install a release, then the lock its artifact carries ($3; empty for a release without locks).
+# A release without locks installs once with the caller's flags, so `--upgrade` still refreshes its dependencies.
 evermatter_install_release() {
     local python="$1" requirement="$2" lock="$3"
     shift 3
-    uv pip install "$@" --python "$python" --no-deps "$requirement" --compile-bytecode || return 1
-    if [[ -n "$lock" ]]; then
-        evermatter_install_lock "$python" "$lock"
-    else
-        uv pip install --python "$python" "$requirement" --compile-bytecode
+    if [[ -z "$lock" ]]; then
+        uv pip install "$@" --python "$python" "$requirement" --compile-bytecode
+        return
     fi
+    uv pip install "$@" --python "$python" --no-deps "$requirement" --compile-bytecode || return 1
+    evermatter_install_lock "$python" "$lock"
 }
 
 # Install a release with the lock its own artifact carries. The lock is read before the target changes.
