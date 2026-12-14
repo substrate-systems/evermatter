@@ -1756,3 +1756,46 @@ def test_an_owner_with_an_invalid_overlay_refuses_after_an_unbound_call(vault: P
         semantic_contract.canonical_compiled_destination(
             semantic_contract.build_corpus_context(vault).pages[_MEETING_REL]
         )
+
+
+def test_a_restricted_build_cuts_its_corpus_from_the_owners_memo_by_the_delta(vault: Path) -> None:
+    """A restricted caller keeps each page it may not see at its raw state, whose registry hashes are the
+    structural parse's, while the owner's memo holds that page enriched under the vault's overlay. A delta that
+    declines a page with another hash derives the caller's whole corpus on every save.
+
+    With a relation overlay saved, the delta from the memo to a corpus holding one page raw takes that page as
+    withheld, and its corpus holds the pages and facts that a build of the same states gives.
+    """
+    from evermatter import commands
+    from evermatter.governance.principal import library_scope
+
+    (vault / _PAGE_REL).write_text(
+        _page(title="One", body="- vault.hosts [[Knowledge Base/Notes/Insights/two]]\n"), encoding="utf-8"
+    )
+    with library_scope():
+        inspected = commands.op_schema_memory(vault, subject="relations", operation="inspect")
+        commands.op_schema_memory(
+            vault, subject="relations", operation="save",
+            proposal={"upsert": {"vault.hosts": {"parent": "relates_to", "description": "A venue hosts an event."}}},
+            expected_hash=inspected["content_hash"], why="a vault relation",
+        )
+        owners = semantic_contract.build_corpus_context_with_census(vault)[0]
+    raw = _shared_context(vault).pages[_PAGE_REL]
+    assert raw.relation_registry_hash != owners.pages[_PAGE_REL].relation_registry_hash, "the overlay moves the hash"
+    pages = {**owners.pages, _PAGE_REL: raw}
+    census = owners.identity_census
+
+    def delta(withheld: frozenset[str]):
+        return semantic_contract._context_with_page_delta(
+            owners, pages, (_PAGE_REL,), registry=owners.registry, identity_census=census,
+            writer_visibility=owners.writer_visibility, withheld=withheld,
+        )
+
+    assert delta(frozenset()) is None, "a page with another hash is a delta that cannot be proven local"
+    patched = delta(frozenset({_PAGE_REL}))
+    assert patched is not None
+    built = semantic_contract._context_from_state_map(
+        vault, pages, owners.registry, census, writer_visibility=owners.writer_visibility
+    )
+    assert patched.relation_facts == built.relation_facts
+    assert patched.as_dict() == built.as_dict()

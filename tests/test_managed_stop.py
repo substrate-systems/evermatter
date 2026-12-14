@@ -6,6 +6,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from dataclasses import replace
@@ -964,3 +965,65 @@ def test_a_loaded_runtime_override_cannot_rebind_a_stopped_bootstrap(tmp_path: P
             dropin.rmdir()
         unit_file.unlink(missing_ok=True)
         reload_units()
+
+
+def _serving_reservation(directory: Path) -> managed_stop.WorkerReservation:
+    worker = managed_stop.register_worker(directory / managed_stop.WORKER_SOCKET_NAME)
+    return managed_stop.WorkerReservation(
+        directory, worker, managed_stop.boot_identity(), managed_stop.control_group(worker.pid),
+    )
+
+
+def test_a_stop_that_waits_out_its_bound_names_the_work_and_lets_it_resume(tmp_path: Path) -> None:
+    """Fails when a timed-out stop leaves new background work held back, or reports no holder it could name, or
+    when the shutdown's repair record cannot get past the marker and the queued repair is lost."""
+    reservation = _serving_reservation(tmp_path)
+    finish = threading.Event()
+    long_unit = reservation.claim()
+    assert long_unit is not None
+    running = long_unit.start_thread(finish.wait, name="example-long-unit")
+    drain = managed_stop.StopDrain(tmp_path, reservation.identity, seconds=0.5)
+    refused = []
+
+    def claim_while_the_stop_waits() -> None:
+        time.sleep(0.1)
+        refused.append(reservation.claim())
+        shutdown = reservation.claim(past_stop_marker=True)
+        refused.append(shutdown is not None)
+        if shutdown is not None:
+            shutdown.close()
+
+    newcomer = threading.Thread(target=claim_while_the_stop_waits)
+    newcomer.start()
+    try:
+        with pytest.raises(managed_stop.BackgroundWorkBusy) as busy:
+            drain.wait()
+    finally:
+        newcomer.join()
+        finish.set()
+        running.join()
+
+    assert refused == [None, True], "new work waits while the stop does; the shutdown's record write does not"
+    assert "example-long-unit" in busy.value.holders
+    assert "example-long-unit" in str(busy.value)
+    assert not (tmp_path / managed_stop.STOP_WANTED_NAME).exists()
+    resumed = reservation.claim()
+    assert resumed is not None, "background work claims again once the stop gives up"
+    resumed.close()
+
+
+def test_a_marker_left_by_a_stop_that_died_holds_no_work_back(tmp_path: Path) -> None:
+    """Fails when a stop that crashed mid-wait leaves background work refused until the next boot."""
+    reservation = _serving_reservation(tmp_path)
+    finished = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"],
+                              capture_output=True, text=True, check=True)
+    dead = int(finished.stdout)
+    worker = reservation.identity
+    managed_stop.write_record(tmp_path / managed_stop.STOP_WANTED_NAME, {
+        "protocol": managed_stop.PROTOCOL, "token": "abandoned", "boot": reservation.boot,
+        "worker": [worker.pid, worker.started], "stopper": [dead, 1], "expires": time.clock_gettime(time.CLOCK_BOOTTIME) + 600,
+    })
+
+    permit = reservation.claim()
+    assert permit is not None
+    permit.close()

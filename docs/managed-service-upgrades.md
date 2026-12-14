@@ -385,14 +385,27 @@ job must read them.
   <name>-unattended-upgrade-<service id>.service` shows it, and its journal holds the run's
   output. The report's `run_unit` names it.
 - The report, `unattended-install.json` in the managed runtime directory, is an owner-only
-  file (0600) in an owner-only directory. It names the outcome (`running`, `completed` or
-  `failed`), the step that the run reached or failed at, the state of the unit (`unchanged`,
+  file (0600) in an owner-only directory. It names the outcome (`running`, `completed`,
+  `deferred` or `failed`), the step that the run reached or failed at, the state of the unit (`unchanged`,
   `serving`, `serving_new_release`, `stopped` or `unknown`), the next step and the warm
   state. A later successful run replaces the failure report. A run that finds a bound
   recovery receipt preserves the earlier report and gives the explicit resume command.
 - `evermatter doctor` shows the report as `upgrade.unattended`: `fail` while a run has left
   the service stopped or could not confirm that it runs, `warn` for a refusal that changed
   nothing, a failure after the switch or a run that never wrote its end, `pass` otherwise.
+
+### A busy service defers the run
+
+Before a stop, the stopper holds new background work back and waits up to 60 s for the
+running units to end. If the work still runs after the wait, the stopper lets it resume
+and changes nothing. An unattended run then ends with exit status 75, and its report
+says `deferred` with `unit_state` `unchanged` or `serving`. The run is not broken: the
+next scheduled run retries, systemd records the transient unit as succeeded, and
+`evermatter doctor` reports `pass`. The report's `deferred_since` keeps the start of a
+run of deferrals. After 24 hours of deferrals, doctor reports `warn`: run the install at
+a quiet time. A failed handoff
+names the work that held the stop, where the worker can name it, under
+`last_transition.handoff.background_work` in `--status`.
 
 A report with `unit_state: stopped` means the service is down. Read the journal of the
 service id named in the report, then follow `next_step`.

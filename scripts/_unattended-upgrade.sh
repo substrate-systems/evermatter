@@ -35,6 +35,10 @@ UNATT_DETAIL=""            # what went wrong, for the report
 UNATT_STEP=""              # the step the run is in
 UNATT_UNIT_STATE="unchanged"   # unchanged, serving, serving_new_release, stopped or unknown
 UNATT_NEXT=""              # the operator's next step; empty takes the default of unattended_report
+UNATT_DEFERRED=0           # 1 when the run waited for a busy service and changed nothing (unattended_defer)
+UNATT_DEFERRED_SINCE=""    # when the deferrals in a row began, carried from the previous report so doctor can age them
+# The exit status of a deferred run, here and from the caller's `upgrade.sh --unattended`: EX_TEMPFAIL.
+UNATTENDED_DEFER_STATUS=75
 
 # Whether a lexical repair phase is a running full repair.
 unattended_full_repair() {
@@ -206,7 +210,9 @@ unattended_in_transient_unit() {
         exec {MANAGED_UNIT_LOCK_FD}>&-
         MANAGED_UNIT_LOCK_FD=""
     fi
+    # A deferral is not a failure, so `systemctl --user --failed` must not list it.
     systemd-run --user --quiet --unit="$unit" --service-type=exec \
+        --property=SuccessExitStatus="$UNATTENDED_DEFER_STATUS" \
         --description="Unattended Evermatter upgrade of $SERVICE_ID" \
         --working-directory="$REPO_ROOT" "${setenv[@]}" \
         -- bash "$SCRIPT_DIR/upgrade.sh" "$@" \
@@ -226,6 +232,10 @@ unattended_in_transient_unit() {
     evermatter_print_unattended_report "$VENV_PYTHON" "$RUNTIME_DIR" || true
     outcome="$(json_get "$(cat "$RUNTIME_DIR/$EXOMEM_UNATTENDED_REPORT_NAME" 2>/dev/null || echo '{}')" 'print(s.get("outcome", ""))' 2>/dev/null || true)"
     [[ "$state" != "failed" && "$outcome" == "completed" ]] && exit 0
+    if [[ "$outcome" == "deferred" ]]; then
+        echo "upgrade: the unattended install waited for the busy service and changed nothing; run it again later." >&2
+        exit "$UNATTENDED_DEFER_STATUS"
+    fi
     echo "upgrade: the unattended install did not complete; the transient unit $unit stays failed until the next run." >&2
     exit 1
 }
@@ -259,7 +269,26 @@ unattended_report() {
         "journal_unit=$SERVICE_ID" "run_unit=$(unattended_unit_name)" "next_step=$next" \
         "refreshed=$([[ "$UNATT_REFRESHED" == 1 ]] && echo true || echo false)" "triggers=$UNATT_TRIGGERS" \
         "rollback_version=$UNATT_ROLLBACK_VERSION" "restored_version=$UNATT_RESTORED_VERSION" \
-        "warm_state=$UNATT_WARM" "started_at=$UNATT_STARTED" "finished_at=$finished"
+        "warm_state=$UNATT_WARM" "started_at=$UNATT_STARTED" "finished_at=$finished" \
+        "deferred_since=$([[ "$outcome" != deferred ]] || echo "$UNATT_DEFERRED_SINCE")"
+}
+
+# When the previous run's deferral chain began, or nothing when the previous run did not defer.
+unattended_previous_deferral() {
+    "$VENV_PYTHON" -I - "$RUNTIME_DIR/$EXOMEM_UNATTENDED_REPORT_NAME" <<'PY' 2>/dev/null || true
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        report = json.load(handle)
+except (OSError, ValueError):
+    raise SystemExit(0)
+if isinstance(report, dict) and report.get("outcome") == "deferred":
+    since = report.get("deferred_since") or report.get("started_at")
+    if isinstance(since, str):
+        print(since)
+PY
 }
 
 # The run's one exit path keeps recovery authority and reports the state it can prove.
@@ -286,7 +315,9 @@ unattended_exit() {
     fi
     unattended_unlock_stop
     unattended_unlock_operator
-    if [[ "$status" != 0 ]]; then
+    if [[ "$status" == "$UNATTENDED_DEFER_STATUS" && "$UNATT_DEFERRED" == 1 ]]; then
+        unattended_report deferred || echo "upgrade: the unattended report could not be written to $RUNTIME_DIR" >&2
+    elif [[ "$status" != 0 ]]; then
         [[ -n "$UNATT_DETAIL" ]] || UNATT_DETAIL="the script ended with status $status"
         unattended_report failed || echo "upgrade: the unattended report could not be written to $RUNTIME_DIR" >&2
     fi
@@ -302,6 +333,19 @@ unattended_signalled() {
     UNATT_DETAIL="the run was ended by SIG$1 at step $UNATT_STEP"
     echo "upgrade: $UNATT_DETAIL" >&2
     exit "$2"
+}
+
+# End a run that changed nothing because the service stayed busy for the whole wait. It reports `deferred`,
+# not `failed`, and exits with UNATTENDED_DEFER_STATUS, so a scheduled caller retries on its next run.
+# $1 is the reason, $2 the unit's state (default unchanged).
+unattended_defer() {
+    UNATT_DEFERRED=1
+    UNATT_DEFERRED_SINCE="${UNATT_DEFERRED_SINCE:-$UNATT_STARTED}"
+    UNATT_UNIT_STATE="${2:-unchanged}"
+    UNATT_NEXT="nothing to do: the next unattended install retries; to retry now, run bash scripts/upgrade.sh --unattended"
+    unattended_detail "$1"
+    echo "upgrade: deferred: $1; the service still serves and the next run retries" >&2
+    exit "$UNATTENDED_DEFER_STATUS"
 }
 
 # Stop and report. $1 is the unit's state, $2 the next step for the operator, the rest the message.
@@ -735,10 +779,28 @@ unattended_unlock_operator() {
     fi
 }
 
-unattended_lock_stop() {
+unattended_open_stop_lock() {
     [[ -f "$RUNTIME_DIR/stop-reservation.lock" && ! -L "$RUNTIME_DIR/stop-reservation.lock" ]] || return 1
-    exec {UNATT_STOP_FD}<>"$RUNTIME_DIR/stop-reservation.lock" || return 1
+    exec {UNATT_STOP_FD}<>"$RUNTIME_DIR/stop-reservation.lock"
+}
+
+unattended_lock_stop() {
+    unattended_open_stop_lock || return 1
     flock -xn "$UNATT_STOP_FD"
+}
+
+# Take the stop lock for a serving worker. A plain flock never wins while background work keeps taking new
+# shared claims, so the tool holds new work back and waits, within its bound, for the running units to end.
+# Returns 2 when the bound passed with work still running, 1 on any other failure. $1 is the worker PID.
+unattended_drain_stop() {
+    local status=0
+    unattended_open_stop_lock || return 1
+    unattended_stop_tool drain-unit "$RUNTIME_DIR" "$UNATT_STOP_FD" "$1" || status=$?
+    case "$status" in
+        0) return 0 ;;
+        3) return 2 ;;
+        *) return 1 ;;
+    esac
 }
 
 unattended_unit_binding() {
@@ -753,7 +815,7 @@ unattended_prepare_protected_stop() {
     unattended_verify_unit_binding "$supervisor" "$status" || return 1
     worker_pid="$(json_get "$status" 'print(s.get("worker_pid") or "")')" || return 1
     UNATT_STOP_BINDING="$(unattended_unit_binding)" || return 1
-    unattended_lock_stop || return 2
+    unattended_drain_stop "$worker_pid" || return
     attempt="$(unattended_stop_tool prepare-unit "$RUNTIME_DIR" "$SERVICE_ID" "$UNATT_STOP_BINDING" \
         "$UNATT_STOP_FD" "$worker_pid" "$group" "$UNATTENDED_TERM_WAIT" "$@")" || return 1
     UNATT_STOP_ATTEMPT="$attempt"
@@ -1200,10 +1262,7 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
         # The preconditions proved that the serving worker supports stop reservation.
         unattended_step precondition:stop_reservation
         unattended_prepare_protected_stop "$group" "$UNATT_MAIN_PID" "$STATUS" || preparation=$?
-        if [[ "$preparation" == 2 ]]; then
-            unattended_die unchanged "wait for the serving worker's background work to finish, then run again" \
-                "the serving worker has background work in progress"
-        fi
+        [[ "$preparation" != 2 ]] || unattended_defer "the serving worker's background work did not pause within the wait"
         [[ "$preparation" == 0 ]] || unattended_die unchanged "check the loaded stop helper and serving worker, then run again" \
             "could not verify stop reservation for the serving unit"
     fi
@@ -1347,6 +1406,7 @@ unattended_run() {
         || die "could not resolve launcher recovery in the managed runtime"
     LEGACY_TRANSITION_RECEIPT="$(evermatter_transition_receipt_path "$SERVICE_ID" || true)"
     ROLLBACK_SET="$RUNTIME_DIR/unattended-rollback.txt"
+    UNATT_DEFERRED_SINCE="$(unattended_previous_deferral)"
     trap unattended_exit EXIT
     trap 'unattended_signalled TERM 143' TERM
     trap 'unattended_signalled INT 130' INT

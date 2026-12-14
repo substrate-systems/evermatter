@@ -26,6 +26,7 @@ from . import (
     state_paths,
 )
 from .derived_receipts import DerivedComponentStatus, RecoveryOutcome
+from .governance.principal import owner_local_thread
 
 if TYPE_CHECKING:
     from .mutation_lock import VaultMutationCoordinator
@@ -933,7 +934,7 @@ class DerivedDrain:
             self._wake.set()
             self._cadence = DrainCadence()
             self._thread = threading.Thread(
-                target=self._run,
+                target=owner_local_thread(self._run),
                 name="exomem-derived-drain",
                 daemon=True,
             )

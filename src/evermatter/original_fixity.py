@@ -49,6 +49,7 @@ from . import (
     trash_metadata,
 )
 from .cli_ops import OpError
+from .governance.principal import owner_local_thread
 from .import_stage import Identity
 
 log = logging.getLogger(__name__)
@@ -1836,7 +1837,8 @@ def start(vault_root: Path) -> threading.Thread | None:
                 raise RuntimeError("original fixity is stopping")
             return _thread
         _stop.clear()
-        thread = threading.Thread(target=_run, args=(Path(vault_root).resolve(),), name="exomem-original-fixity",
+        thread = threading.Thread(target=owner_local_thread(_run), args=(Path(vault_root).resolve(),),
+                                  name="exomem-original-fixity",
                                   daemon=True)
         _thread = thread
         thread.start()

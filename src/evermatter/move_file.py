@@ -20,6 +20,7 @@ import hashlib
 import logging
 import time
 import unicodedata
+import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
@@ -71,11 +72,13 @@ from .vault import (
     folder_split_warnings,
     in_append_only_tree,
     in_curated_tree,
+    kept_name_refusal,
     parse_frontmatter,
     plan_log_entry,
     read_guarded_text,
     resolve_under_vault,
     respell_new_path,
+    safe_name_parts,
     sibling_name_variants,
     walk_vault_md,
     wikilink_keys,
@@ -1013,6 +1016,127 @@ def _refuse_reserved_destination(
         raise MoveFileError(code=code, reason=error.reason) from None
 
 
+def _refuse_held_move(vault_root: Path, old_rel: str, new_rel: str, promotion_reason: str | None) -> bool:
+    """Refuse a move that source custody or the append-only trees hold, whatever the destination's file name.
+
+    It returns whether the move promotes a Source into Evidence, which the log entry records.
+    """
+    if (held := source_custody.erase_refusal_at(vault_root, old_rel)) is not None:
+        raise MoveFileError(*held)
+
+    # Append-only guards. Rule 2 protects content *immutability*, not file
+    # *location*: a move that stays WITHIN the same append-only tree
+    # (Sources/ -> Sources/, Evidence/ -> Evidence/) carries the bytes
+    # verbatim and only relocates them, so it is permitted — this is the
+    # sanctioned way to organize Sources/ into themed sub-folders. Crossing
+    # the boundary is still forbidden in both directions: moving OUT of an
+    # append-only tree, or INTO one from elsewhere (those go via `add` /
+    # `preserve`).
+    src_append = in_append_only_tree(old_rel)
+    dst_append = in_append_only_tree(new_rel)
+    intra_append = bool(src_append) and src_append == dst_append
+    # Sources -> Evidence is a *promotion*: the same raw item, reclassified once
+    # it becomes proof-bearing. Whether an item is a Source or Evidence is a
+    # judgement about purpose, made at capture time when the answer is often
+    # unknowable — a receipt is reference material until the appliance fails.
+    # The move carries bytes verbatim, exactly like a sanctioned intra-tree
+    # relocation, so content immutability is untouched.
+    #
+    # The reverse is refused, and the asymmetry is the point. `Evidence/<scope>/`
+    # claims to hold everything preserved for that case; handing over a case
+    # means handing over that folder. Removing an item alters what the folder
+    # claims to contain — bytes unchanged, integrity broken. `Sources/` carries
+    # no such completeness property, so promoting out of it subtracts from
+    # nothing.
+    promotion = src_append == "Sources" and dst_append == "Evidence"
+    if promotion and not (promotion_reason or "").strip():
+        raise MoveFileError(
+            code="PROMOTION_REASON_REQUIRED",
+            reason=(
+                f"promoting {old_rel} into {dst_append}/ reclassifies it as "
+                f"proof-bearing; supply `promotion_reason` naming the claim, "
+                f"case, dispute, or record it is being preserved for."
+            ),
+        )
+    if not intra_append and not promotion:
+        if src_append == "Evidence":
+            raise MoveFileError(
+                code="APPEND_ONLY",
+                reason=(
+                    f"{old_rel} is in Evidence/ and cannot be moved out. A case "
+                    f"scope must stay complete: handing over a case means "
+                    f"handing over its folder, so removing an item changes what "
+                    f"that folder claims to contain. Relocation WITHIN "
+                    f"Evidence/ is allowed."
+                ),
+            )
+        if src_append:
+            raise MoveFileError(
+                code="APPEND_ONLY",
+                reason=(
+                    f"{old_rel} is in {src_append}/ which is append-only "
+                    f"(SKILL.md rule 2). Moves OUT of {src_append}/ are "
+                    f"forbidden; relocation WITHIN {src_append}/ is allowed, "
+                    f"and Sources/ may be promoted into Evidence/."
+                ),
+            )
+        if dst_append:
+            raise MoveFileError(
+                code="APPEND_ONLY",
+                reason=(
+                    f"destination {new_rel} is in {dst_append}/. "
+                    f"Use `add` (sources) or `preserve` (evidence) to land "
+                    f"content there from outside {dst_append}/."
+                ),
+            )
+    return promotion
+
+
+def _safe_leaf(vault_root: Path, destination: PurePosixPath, *, replacing: str | None) -> str:
+    """`destination`'s file name, unless its NFKC form is a name no vault file may hold, such as a full-width
+    colon's colon.
+
+    A write that takes a path never creates such a name, but an older release, an outside editor or the
+    evidence writer may have made one. Moving that page onto its own path (`replacing`) renames it to
+    `vault.safe_name_parts` of its file name, numbered by the vault-wide rule of a `root` vault's new page name in
+    every vault (`title_occupancy.TitleCheck`): a file or a prior claim in its folder, another live page's title,
+    or an owned page's file name anywhere holds a name. Any other move to such a name is refused, naming that
+    safe name.
+    """
+    leaf = destination.name
+    if not reserved_paths.kept_as_written(leaf):
+        return leaf
+    stem, suffix = safe_name_parts(leaf)
+    if replacing is None:
+        hint = f": use {stem}{suffix}" if stem else ""
+        raise MoveFileError(
+            "INVALID_PATH",
+            f"{leaf} holds a character that no file name may hold once normalised, such as a full-width colon; "
+            f"choose a name without it{hint}",
+        )
+    if not stem:
+        raise MoveFileError(
+            "INVALID_PATH", f"no file name is left of {leaf} once unsafe characters are removed; move it to a new name",
+        )
+    from . import find, title_occupancy
+
+    # A caller that may not create here hears so first. `unique_page_path` asks the boundary again for each
+    # numbered name in the same folder; a refusal there raises the boundary's own `WRITE_REFUSED` ValueError.
+    _admit_destination(vault_root, destination.with_name(f"{stem}{suffix}").as_posix())
+    # Links already reach the page, so titles count in a slug vault too and the name is unique across a nested
+    # vault as well. The writer snapshot, as a link-bearing write takes it, always answers.
+    # A restricted caller's suffix comes from a fresh identity, as a restricted create's does:
+    # a number counted over pages it cannot see would say that a withheld page holds the name.
+    titles = title_occupancy.TitleCheck(
+        vault_root,
+        None,
+        resolver=lambda: find.writer_resolver_snapshot(vault_root),
+        rename=True,
+        identity=uuid.uuid4().hex,
+    )
+    return titles.unique_page_path(vault_root / destination.parent, stem, suffix, excluding=replacing).name
+
+
 def _refuse_taken_destination(vault_root: Path, new_rel: str, replacing: str) -> None:
     """Refuse a file-mode destination that a file, a folder or an original holds, or that is reserved."""
     try:
@@ -1038,6 +1162,9 @@ def _refuse_taken_destination(vault_root: Path, new_rel: str, replacing: str) ->
         if (all(destination.with_name(name).as_posix() == replacing for name in variants)
                 and (originals.is_note_path(new_rel) or not originals.available(vault_root, new_rel))):
             return
+    if new_rel == replacing:
+        # A repeated rescue (a move onto its own path) of a page whose name is already safe.
+        raise MoveFileError(code="DEST_EXISTS", reason=f"{new_rel} already has this name and a safe one; nothing to move.")
     raise MoveFileError(
         code="DEST_EXISTS",
         reason=(
@@ -1232,6 +1359,9 @@ def _move_file_local(
     except VaultPathError as e:
         raise MoveFileError(code=e.code, reason=e.reason) from e
     destination = PurePosixPath(new_rel)
+    if new_rel != old_rel and reserved_paths.kept_as_written(destination.name):
+        # Such a name is refused below; a refusal that a retry under the safe name would meet answers first.
+        _refuse_held_move(vault_root, old_rel, new_rel, promotion_reason)
     same_folder = destination.parent == PurePosixPath(old_rel).parent
     keep_parent_spelling = False
     if not store_read.serves(vault_root, new_rel):
@@ -1250,8 +1380,21 @@ def _move_file_local(
                     "INVALID_PATH", "choose a destination folder whose spelling stays the same when normalised",
                 )
             keep_parent_spelling = True
-        new_rel = destination.with_name(PurePosixPath(folded).name).as_posix()
+        leaf = _safe_leaf(vault_root, destination, replacing=old_rel if new_rel == old_rel else None)
+        new_rel = destination.with_name(unicodedata.normalize("NFKC", leaf)).as_posix()
         new_abs = vault_root / new_rel
+    elif reserved_paths.kept_as_written(new_rel):
+        # The store keeps a name as written, so only a name that NFKC turns into one no file may hold changes.
+        leaf = _safe_leaf(vault_root, destination, replacing=old_rel if new_rel == old_rel else None)
+        if not same_folder and reserved_paths.kept_as_written(destination.parent.as_posix()):
+            raise MoveFileError(
+                "INVALID_PATH", "choose a destination folder whose spelling stays the same when normalised",
+            )
+        new_rel = destination.with_name(leaf).as_posix()
+        new_abs = vault_root / new_rel
+    if new_rel == old_rel and (kept := kept_name_refusal(new_rel, action=None)) is not None:
+        # A kept file name was renamed above, so the name that still holds the character is a folder's.
+        raise MoveFileError("INVALID_PATH", f"{destination.name} already has a safe name, but {kept}")
     respelled = new_rel if keep_parent_spelling else respell_new_path(vault_root, new_rel, replacing=old_rel)
     if respelled == old_rel != new_rel:
         # Re-spelling led back to the file's own folder: only moving that
@@ -1488,74 +1631,8 @@ def _move_file_local(
                 vault_root, tuple(start for start, _end in page_moves), end, validate_only=validate_only
             )
 
-    if (held := source_custody.erase_refusal_at(vault_root, old_rel)) is not None:
-        raise MoveFileError(*held)
-
-    # Append-only guards. Rule 2 protects content *immutability*, not file
-    # *location*: a move that stays WITHIN the same append-only tree
-    # (Sources/ -> Sources/, Evidence/ -> Evidence/) carries the bytes
-    # verbatim and only relocates them, so it is permitted — this is the
-    # sanctioned way to organize Sources/ into themed sub-folders. Crossing
-    # the boundary is still forbidden in both directions: moving OUT of an
-    # append-only tree, or INTO one from elsewhere (those go via `add` /
-    # `preserve`).
+    promotion = _refuse_held_move(vault_root, old_rel, new_rel, promotion_reason)
     src_append = in_append_only_tree(old_rel)
-    dst_append = in_append_only_tree(new_rel)
-    intra_append = bool(src_append) and src_append == dst_append
-    # Sources -> Evidence is a *promotion*: the same raw item, reclassified once
-    # it becomes proof-bearing. Whether an item is a Source or Evidence is a
-    # judgement about purpose, made at capture time when the answer is often
-    # unknowable — a receipt is reference material until the appliance fails.
-    # The move carries bytes verbatim, exactly like a sanctioned intra-tree
-    # relocation, so content immutability is untouched.
-    #
-    # The reverse is refused, and the asymmetry is the point. `Evidence/<scope>/`
-    # claims to hold everything preserved for that case; handing over a case
-    # means handing over that folder. Removing an item alters what the folder
-    # claims to contain — bytes unchanged, integrity broken. `Sources/` carries
-    # no such completeness property, so promoting out of it subtracts from
-    # nothing.
-    promotion = src_append == "Sources" and dst_append == "Evidence"
-    if promotion and not (promotion_reason or "").strip():
-        raise MoveFileError(
-            code="PROMOTION_REASON_REQUIRED",
-            reason=(
-                f"promoting {old_rel} into {dst_append}/ reclassifies it as "
-                f"proof-bearing; supply `promotion_reason` naming the claim, "
-                f"case, dispute, or record it is being preserved for."
-            ),
-        )
-    if not intra_append and not promotion:
-        if src_append == "Evidence":
-            raise MoveFileError(
-                code="APPEND_ONLY",
-                reason=(
-                    f"{old_rel} is in Evidence/ and cannot be moved out. A case "
-                    f"scope must stay complete: handing over a case means "
-                    f"handing over its folder, so removing an item changes what "
-                    f"that folder claims to contain. Relocation WITHIN "
-                    f"Evidence/ is allowed."
-                ),
-            )
-        if src_append:
-            raise MoveFileError(
-                code="APPEND_ONLY",
-                reason=(
-                    f"{old_rel} is in {src_append}/ which is append-only "
-                    f"(SKILL.md rule 2). Moves OUT of {src_append}/ are "
-                    f"forbidden; relocation WITHIN {src_append}/ is allowed, "
-                    f"and Sources/ may be promoted into Evidence/."
-                ),
-            )
-        if dst_append:
-            raise MoveFileError(
-                code="APPEND_ONLY",
-                reason=(
-                    f"destination {new_rel} is in {dst_append}/. "
-                    f"Use `add` (sources) or `preserve` (evidence) to land "
-                    f"content there from outside {dst_append}/."
-                ),
-            )
 
     # Curated-tree guards on EITHER end.
     src_curated = in_curated_tree(old_rel)

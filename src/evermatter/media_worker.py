@@ -72,6 +72,7 @@ from .backfill import iter_kb_files
 from .capture_metadata import CaptureFacts
 from .cli_ops import OpError
 from .governance import projected_retrieval
+from .governance.principal import owner_local_thread
 from .kbdir import managed_root
 from .media_jobs import (
     BLOCKED,
@@ -764,7 +765,7 @@ class MediaWorker:
                 target = self._run
                 name = "exomem-media-inline"
             self._thread = threading.Thread(
-                target=target, name=name, daemon=True
+                target=owner_local_thread(target), name=name, daemon=True
             )
             self._thread.start()
             log.info("media extraction %s runtime started", self._execution_mode)

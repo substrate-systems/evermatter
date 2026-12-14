@@ -2322,6 +2322,8 @@ class CollectionWriter:
                 timeline_index.backfill(accounted, manifest, limit=limit)
             if dates:
                 date_index.backfill(accounted, manifest, limit=limit)
+            # The batches write this collection's index rows alone: name it, or the commit drops every kept decision.
+            self.handle.release_cache.wrote_views(manifest.collection_id)
             self._precommit(manifest)
         return published, ready
 

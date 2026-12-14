@@ -742,6 +742,70 @@ def sanitize_title_filename(title: str, max_length: int = SLUG_MAX_LENGTH) -> st
     return collapsed
 
 
+def safe_name_parts(name: str) -> tuple[str, str]:
+    """The stem and suffix that the new-note rule (`sanitize_title_filename`) makes of an existing file name.
+
+    It reads the file name, not the page title: the stem goes through the rule and the suffix stays. The stem
+    is "" when the rule leaves no character of it.
+    """
+    folded = unicodedata.normalize("NFKC", name)
+    suffix = PurePosixPath(folded).suffix
+    # A suffix that the rule would change, such as the lone dot of `Phase 1.`, is part of the stem.
+    if suffix and sanitize_title_filename(suffix) != suffix:
+        suffix = ""
+    return sanitize_title_filename(folded[: len(folded) - len(suffix)]), suffix
+
+
+def safe_file_name(name: str) -> str:
+    """`safe_name_parts` joined into one file name, or "" when no stem is left."""
+    stem, suffix = safe_name_parts(name)
+    return f"{stem}{suffix}" if stem else ""
+
+
+def kept_name_refusal(path: str, *, action: str | None, leaf_is_folder: bool = False) -> str | None:
+    """Why a write door cannot use `path`, and what to do, when a name in it is one that only an existing file
+    may hold (`reserved_paths.kept_as_written`); None for any other path.
+
+    `action` says what the door does to an existing page ("deleted"); None for a door that may create the file.
+    `leaf_is_folder` says that `path` names a folder, which a door creates or acts on. Evermatter renames only
+    pages, so a folder of such a name is renamed on disk.
+    """
+    parts = path.replace("\\", "/").split("/")
+    index = next((index for index, part in enumerate(parts) if reserved_paths.kept_as_written(part)), None)
+    if index is None:
+        return None
+    kept = parts[index]
+    safe = safe_file_name(kept)
+    if index < len(parts) - 1:
+        return (
+            f"the folder {kept} holds a character, such as a full-width colon, that a new name may not hold; "
+            "Evermatter cannot rename a folder, so rename it on disk or move its pages to another folder"
+        )
+    if leaf_is_folder and action is not None:
+        return (
+            f"the folder {kept} holds a character, such as a full-width colon, that today's file names may not "
+            f"hold, so it cannot be {action} under that name; Evermatter cannot rename a folder, so rename it on "
+            "disk, then retry"
+        )
+    if leaf_is_folder:
+        use = f": use {safe}" if safe else ""
+        return (
+            f"{kept} holds a character, such as a full-width colon, that a new folder name may not hold{use}; "
+            "rename a folder that already has this name on disk"
+        )
+    rename = f"rename it {safe}" if safe else "give it a new name"
+    if action is not None:
+        return (
+            f"{kept} holds a character, such as a full-width colon, that today's file names may not hold, so it "
+            f"cannot be {action} under that name; move it onto its own path to {rename}, then retry"
+        )
+    use = f": use {safe}" if safe else ""
+    return (
+        f"{kept} holds a character, such as a full-width colon, that a new file name may not hold{use}; if a page "
+        f"already has this name, move it onto its own path to {rename} first"
+    )
+
+
 #: A filename holds at most this many UTF-8 bytes, extension and collision suffix included.
 #: ext4 and APFS allow 255 bytes per name; the margin keeps room for a temporary name beside it.
 MAX_FILENAME_BYTES = 200
@@ -1188,13 +1252,14 @@ def unique_vault_path(
     name_held: Callable[[str], bool],
     title_held: Callable[[str], bool] | None = None,
 ) -> Path:
-    """The path for a derived name in a `root` vault: a name no owned page holds anywhere in the vault.
+    """The path for a derived name in a `root` vault, or a rename's safe name: a name no page holds anywhere in the vault.
 
-    Only a `root` vault calls this, for a name derived under `title` style, whether `stem` is the plain
-    name or the plain name with a number a plan froze. On a collision it appends ` (2)`, ` (3)` and so
+    A `root` vault calls this for a name derived under `title` style, whether `stem` is the plain
+    name or the plain name with a number a plan froze; a rename's safe name calls it in any vault
+    (`title_occupancy.TitleCheck`). On a collision it appends ` (2)`, ` (3)` and so
     on, taking the lowest number that no page holds. The number counts toward the 200-byte cap, so the
-    title part shrinks first (`fit_filename`). `name_held` says whether any owned page in the vault has
-    a file name, under `vault_name_key`. The folder rules of `unique_path` still apply: a file on the
+    title part shrinks first (`fit_filename`). `name_held` says whether a page elsewhere in the vault has
+    a file name (`TitleCheck.name_held`). The folder rules of `unique_path` still apply: a file on the
     folder's listing, a name that a live page's lineage claims (`prior_claims`), and `title_held`, which
     says whether a stem is another live page's title.
     """

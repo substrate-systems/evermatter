@@ -178,6 +178,35 @@ def test_same_owner_clients_have_different_nonbypassable_content(configured_boun
         "available": False, "reason": "audience_restricted"}
 
 
+def test_an_owner_local_background_worker_reads_what_the_owner_reads(configured_boundary, vault, monkeypatch):
+    """A background worker starts a thread with no principal bound, and under an armed boundary an unbound caller
+    reads as the default connector context, so a drain would build over fewer pages than the owner holds."""
+    from evermatter import derived_drain
+
+    seen: list[bool] = []
+    probed = threading.Event()
+
+    def probe(*_args, **_options) -> int:
+        seen.append(egress.quick_page_visible(vault, PRIVATE))
+        probed.set()
+        return 0
+
+    monkeypatch.setattr(derived_drain, "drain_once", probe)
+    assert not egress.quick_page_visible(vault, PRIVATE, principal=principal.owner_principal(surface="rest"))
+    drain = derived_drain.DerivedDrain(
+        vault,
+        dispatch=lambda _root, _status: True,
+        observe_current_generation=lambda _root: "generation-1",
+        visibility_publisher=lambda _root, _receipt: True,
+        retire_visibility=lambda _root, _batches: (),
+    ).start()
+    try:
+        assert probed.wait(10), "the drain never ran a pass"
+    finally:
+        drain.stop(timeout=5)
+    assert seen[0] is True
+
+
 @pytest.mark.parametrize("surface", ["rest", "transfer"])
 def test_shared_and_legacy_owner_ingress_gets_restricted_default(configured_boundary, vault, surface):
     who = principal.owner_principal(surface=surface)

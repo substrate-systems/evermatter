@@ -15,6 +15,7 @@ from pathlib import Path
 from .. import billing
 from ..isolation import ACTOR_EFFORT, ACTOR_MODEL
 from ..judging import DEFAULT_MODELS, JudgeSpec
+from ..workspace import admit_disk
 from . import judge, report, run, seed, suite, trace
 
 
@@ -36,6 +37,7 @@ def cmd_select(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    admit_disk()
     run_dir = run.run(
         args.run_id,
         codes=args.arms,
@@ -114,6 +116,7 @@ def cmd_seed(args: argparse.Namespace) -> int:
     the_suite = suite.load()
     if args.inputs not in the_suite.inputs:
         raise SystemExit(f"the configuration has no inputs {args.inputs!r}")
+    admit_disk()
     arm_env = {"EVERMATTER_DISABLE_EMBEDDINGS": ""}
     if args.threads:
         arm_env["EVERMATTER_CPU_THREADS"] = str(args.threads)

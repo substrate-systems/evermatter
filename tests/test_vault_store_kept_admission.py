@@ -20,13 +20,13 @@ from test_collection_store_writer import CID, OTHER
 from test_connector_boundary import PRIVATE, PUBLIC, RESIDUAL, configured_boundary  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_admission_batches import apply_case, exception_corpus
-from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
+from test_vault_store_migration import DIAGRAM, build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_served import store_thread
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import call_spans, context_refs, semantic_contract, writer_lease
+from evermatter import call_spans, context_refs, move_file, semantic_contract, writer_lease
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, export, preview, replica, runtime, schema
@@ -386,7 +386,7 @@ def test_a_record_write_to_one_collection_decides_no_view_of_another_again(serve
 @pytest.mark.timeout(300)
 def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_again(served, writer, monkeypatch):  # noqa: F811
     """Defect: the store thread's own bookkeeping of the vault store (the importer's sweep record, the projector's
-    record of a held edit, a move or a removal, the scope pass, the replica publisher's record of a step) wrote the
+    record of a held edit, a move or a removal, the writer's drop of a binary move's record, the scope pass, the replica publisher's record of a step) wrote the
     writer connection with no accounting.
     The release cache read each as an unrecorded write and dropped every kept view decision, so the next save
     decided every collection view again while other work waited for the store.
@@ -394,8 +394,8 @@ def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_ag
     Each caller's admission is warm. Each job runs through its production path. The next admission decides no
     view again and the cache drops nothing; each caller's admission is the one that an empty release cache
     gives. The views tick, which does change one collection's views, decides that collection's views again
-    and says which it wrote. A write that changes a collection's rows, made inside a collection-free
-    transaction, still drops the kept decisions of every collection.
+    and says which it wrote; so does a batch of the derived index backfill, which writes one collection's
+    index rows. A write that changes a collection's rows, made inside a collection-free transaction, still drops the kept decisions of every collection.
     """
     grow_rows(writer, 100, 3)
     settle_views(writer)
@@ -435,6 +435,11 @@ def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_ag
         projecting.run_pass()
         assert not (served / archived).exists()
 
+    def move_a_binary():
+        # The writer's own rename and its record's drop, after a binary's move commits.
+        move_file.move_file(served, old_path=DIAGRAM, new_path="Knowledge Base/Notes/Archive/diagram.bin")
+        assert (served / "Knowledge Base/Notes/Archive/diagram.bin").is_file()
+
     def record_replica_bookkeeping():
         # The replica publisher's own record of a publication step, which writes only `store_meta`.
         publisher = replica._Publisher(served, writer.handle, lambda: True, time.monotonic() + 600, None)
@@ -451,6 +456,7 @@ def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_ag
         "the projector moves a file": move_a_page,
         "the projector removes a file": remove_a_page,
         "the scope pass": scope_pass_to_the_end,
+        "the writer moves a binary": move_a_binary,
         "the replica publisher's bookkeeping": record_replica_bookkeeping,
     }
 
@@ -459,9 +465,16 @@ def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_ag
         writer.invalidate_history_pages()
         settle_views(writer)
 
+    def backfill_derived_rows_of_one_collection():
+        writer.backfill_derived(CID, limit=1)
+
+    # The first batch of a build creates its tables, a schema change that drops every decision; later batches write rows.
+    writer.backfill_derived(CID, limit=1)
     wrong = []
+    scoped = ("the views tick", "the derived index backfill")
     named = {
         "the views tick": publish_views_of_one_collection,
+        "the derived index backfill": backfill_derived_rows_of_one_collection,
         "a collection write in a collection-free transaction": write_a_row_in_a_free_transaction,
     }
     for event, action in {**background, **named}.items():
@@ -479,7 +492,9 @@ def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_ag
             wrong.append((event, "decided again", len(decided_again), "dropped by", dropped))
         elif event == "the views tick" and not (0 < len(decided_again) < len(paths) and dropped.startswith("view write ")):
             wrong.append((event, "decided again", len(decided_again), "of", len(paths), "dropped by", dropped))
-        elif event not in background and event != "the views tick" and not set(decided_again) >= set(paths):
+        elif event == "the derived index backfill" and not (len(decided_again) < len(paths) and str(dropped).startswith("view write ")):
+            wrong.append((event, "decided again", len(decided_again), "of", len(paths), "dropped by", dropped))
+        elif event not in background and event not in scoped and not set(decided_again) >= set(paths):
             wrong.append((event, "decided again", len(decided_again), "of", len(paths)))
     assert not wrong, "\n".join(map(str, wrong))
 

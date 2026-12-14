@@ -24,7 +24,7 @@ from . import billing, gate, record
 from .faults import HELDOUT_RUN_INDEXES, REPLACEMENT_RUN, LimitRejected, park, replayed, run_pool
 from .isolation import ACTOR_EFFORT, ACTOR_MODEL
 from .judging import DECISION_JUDGE, DEFAULT_MODELS, JudgeSpec, read_rows, write_sample
-from .workspace import RUN_ROOT, require_pinned_checkout
+from .workspace import RUN_ROOT, admit_disk, require_pinned_checkout
 
 SUITES = ("clbench", "lab", "planted", "epistemic")
 PLANTED_ARMS = ("E", "P")
@@ -685,11 +685,13 @@ def _estimated_cost_usd(value: str | float) -> float:
 def _cmd_fetch(args: argparse.Namespace) -> int:
     from .fetch import fetch
 
+    admit_disk()
     fetch(RUN_ROOT)
     return 0
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
+    admit_disk()
     with waits_for_room():
         run_dir = run_suite(
             args.suite,

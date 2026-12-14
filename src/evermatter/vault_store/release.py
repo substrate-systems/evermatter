@@ -152,7 +152,8 @@ def apply_route(vault_root: Path, *, claim: str, why: str) -> dict:
 
 
 def _release(root: Path, writer, *, claim: str, why: str) -> dict:
-    with writer.handle.transaction() as tx:
+    # The marker lives in `store_meta`, the vault store's own table.
+    with writer.handle.transaction(collection_free=True) as tx:
         found = marker.merge_replica(tx, root)
         held = _require_releasable(marker.standing(marker.read_meta(tx)), found, claim)
         decision = marker.release(tx, found)

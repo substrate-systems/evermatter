@@ -1070,7 +1070,8 @@ def prepare_delta(vault: Path, paths: Iterable[str], *, images: Mapping[str, byt
             data = images[rel]
         else:
             try:
-                data = reserved_paths.read_generic_bytes(vault, rel).data
+                # A write or a census row names the spelling on disk, so open exactly it.
+                data = reserved_paths.read_generic_bytes(vault, rel, physical=True).data
             except reserved_paths.ReservedPathLeafError as error:
                 if error.code != "MISSING":
                     raise
@@ -1675,7 +1676,8 @@ def _pages(
                     rel = managed_join(entry.relative_path)
                     if not read.serves(vault, rel):
                         if not headers_only:
-                            yield rel, reserved_paths.read_generic_bytes(vault, rel).data
+                            # The walk found this spelling on disk, so open exactly it.
+                            yield rel, reserved_paths.read_generic_bytes(vault, rel, physical=True).data
                         elif entry.markdown is None:
                             raise ValueError("a companion header cannot be read")
                         else:
@@ -1960,7 +1962,7 @@ def _rebuild_files(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
                                     "AND NOT EXISTS(SELECT 1 FROM retired_census r "
                                     "WHERE r.companion_rel = b.companion_rel AND r.binary_rel = b.binary_rel)"):
                 try:
-                    reserved_paths.read_generic_bytes(vault, row[0])
+                    reserved_paths.read_generic_bytes(vault, row[0], physical=True)
                 except reserved_paths.ReservedPathLeafError as error:
                     if error.code != "MISSING":
                         raise
@@ -2583,7 +2585,8 @@ def _page_bytes(vault: Path, rel: str) -> bytes:
         if data is None:
             raise reserved_paths.ReservedPathLeafError("MISSING")
         return data
-    return reserved_paths.read_generic_bytes(vault, rel).data
+    # A census row names the spelling on disk, so open exactly it.
+    return reserved_paths.read_generic_bytes(vault, rel, physical=True).data
 
 
 def _page_exists(vault: Path, rel: str) -> bool:
