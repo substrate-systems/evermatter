@@ -110,7 +110,7 @@ def assemble_context(
     supersession: list[dict[str, Any]] = []
     history: dict[str, list[dict[str, str]]] = {}
     truncation = list(pack.get("truncation", []))
-    # Imported here: the readings reader loads the media stack, which a bare import of the commands must not.
+    # Imported here: the readings reader loads the media stack, which a bare import must not.
     from . import media_readings
 
     for page in pages:
