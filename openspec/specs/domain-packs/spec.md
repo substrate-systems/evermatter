@@ -1,4 +1,10 @@
-## ADDED Requirements
+# domain-packs Specification
+
+## Purpose
+
+A domain pack is a versioned bundle of collections, skills and vocabulary that an owner previews, installs, upgrades, disables and exports. Install copies ordinary parts into the vault under a confirmed plan, maps or holds anything that differs from the vault, and records provenance so that an upgrade never overwrites the owner's edits.
+
+## Requirements
 
 ### Requirement: A pack is a folder or zip with a pack manifest
 
@@ -14,7 +20,7 @@ A pack SHALL be a folder or a zip whose root holds `pack.yaml` with `pack_format
 
 ### Requirement: A pack part declares its kind, file and target
 
-Each part SHALL declare a unique `id`, a `kind` of `collection`, `skill` or `vocabulary`, and the `file` inside the pack that holds it. A collection or skill part SHALL declare a `path` relative to the managed root that stays inside it and outside Sources, Evidence and reserved paths. A vocabulary part SHALL name its `registry` and SHALL hold only `upsert` entries. A collection part SHALL be a manifest's text without rows, system-written keys or a `storage` block.
+Each part SHALL declare a unique `id`, a `kind` of `collection`, `skill` or `vocabulary`, and the `file` inside the pack that holds it. A collection or skill part SHALL declare a `path` relative to the managed root that stays inside it and outside Sources, Evidence, reserved paths and the pack folder `_Packs`. A vocabulary part SHALL name its `registry` and SHALL hold only `upsert` entries. A collection part SHALL be a manifest's text without rows, system-written keys or a `storage` block.
 
 #### Scenario: A part outside the managed root is refused
 - **WHEN** a skill part's `path` leaves the managed root or names a folder under Evidence
@@ -27,6 +33,14 @@ Each part SHALL declare a unique `id`, a `kind` of `collection`, `skill` or `voc
 #### Scenario: An unrecognisable skill is refused
 - **WHEN** a pack skill's name or description fails the catalogue's skill recognition
 - **THEN** preview refuses the part and says how to make it a skill
+
+### Requirement: A pack part never targets a folder the content walk skips
+
+A collection or skill part's `path` SHALL NOT name any folder that the content walk never enters, such as the schema overlay, trash, archive, attachments or operational-state folders. Folder names SHALL compare case-folded.
+
+#### Scenario: A part in a folder the content walk skips is refused
+- **WHEN** a collection part's `path` lies under the schema overlay or trash, in any letter case
+- **THEN** preview refuses, names the part and calls the path a protected place
 
 ### Requirement: Symbols stand for what the target vault assigns
 
@@ -633,7 +647,6 @@ Export SHALL list, each with an id: a URL in prose or a YAML string value; a lit
 ### Requirement: Export's name check reads prose and YAML values
 
 Export SHALL run the existing name-mention matcher over prose and over every string value in frontmatter and manifest YAML, a skill's `description` included. It SHALL select the pages whose names it matches by the `self_identity` entity-type attribute, never by entry keys.
-
 
 #### Scenario: The owner's name in a folder path refuses the export
 - **WHEN** a selected skill sits in a folder named for the owner, or its id is a slug of the owner's name

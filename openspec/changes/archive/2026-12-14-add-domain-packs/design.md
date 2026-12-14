@@ -80,7 +80,7 @@ Rules:
 1. `pack_format`, `id`, `version`, `title`, `description` and `parts` are required. Unknown keys are refused, as for knowledge packs, so a pack never relies on a field that this release ignores.
 2. `id` is a lowercase slug. `version` is a semantic version.
 3. A part's `kind` is one of `collection`, `skill` or `vocabulary`. The pack format fixes this closed set, and code implements each kind.
-4. `path` is relative to the managed root. It must stay inside it, outside Sources, Evidence and reserved paths.
+4. `path` is relative to the managed root. It must stay inside it, outside Sources, Evidence, reserved paths and the pack folder `_Packs`. It must also avoid every folder that the content walk never enters: the schema overlay, trash, archive, attachments and operational-state folders, as the walk's exclusion list names them. A part there would hold text that nothing reads. Folder names compare case-folded.
 5. A symbol is `@<part id>` and must name a part of a fitting kind. A manifest field that the manifest schema types as a collection identity, and `capture.method`, take only a symbol: a literal identity or link there is refused. In skill and manifest prose, a wiki link to another part of the pack must be a symbol: a literal link to another part's `path` is refused. Install leaves any other prose link as written. Export refuses a prose link that leaves the pack (D9).
 6. A vocabulary part holds only `upsert` entries for one registry.
 7. A capability is declared text: `id`, `description`, `optional`, `used_by` and `without_it`. No code reads a capability's meaning.
@@ -379,18 +379,3 @@ The change is additive. `_Packs/installed/` and `_Packs/sources/` are new, and t
 - Kept sources add one zip per installed version, bounded at 1 MiB each.
 - A pack's install paths are the author's choice. A vault that keeps collections elsewhere moves them after install, or maps.
 - A pack that declares references installs only where a collection store is enrolled, which excludes Cloud cells for now.
-
-## Delivery scope
-
-This batch ships the reviewed content: the pack machinery above, with two corrections. A held `take_pack` on a mapped collection writes the resolved field definitions that preview showed. A part path in a folder that the content walk never enters, such as the schema overlay or trash, is refused with the other protected places (D2, rule 4). A later correction folded non-blocking findings from an approving review into the batch and introduced a new defect, so those changes are withdrawn from this batch.
-
-These follow-ups leave this change's requirements as they are. They are routine fixes under its contract, so the programme's next batch carries them, not a task of this change:
-
-- Export's name check stops at a fixed number of name prefixes, so a long skill lists `names_unchecked` and the owner reads the text before accepting. The gap is visible, not silent. Size the bound to a pack of full-length skills.
-- A preview of the installed version with nothing to resolve asks for approval of a plan that changes nothing. Say that nothing changes, and name any part that is still held.
-- The tools reference row for `pack.list` has two cells in a three-column table.
-- `_parsed` in `plan.py` takes an unused `relations` parameter.
-- `vocab.py` reads a registry refusal's code from its message text. `RegistryError` documents that its message starts with the code, so the reading is correct; a code attribute would make it explicit.
-- `SYSTEM_KEYS` and `ROW_KEYS`, and the collection revise checks beside `require_valid_manifest`, are copies with nothing that keeps them in step.
-
-Decision: until this batch merges, a correction fixes only a blocking finding, with a test that fails first. Every non-blocking finding joins the next batch, also from a review that asks for changes. This narrows the usual rule, which puts a requesting review's non-blocking fixes into its correction round, so that review rounds on this batch converge. The checks against a hostile pack author that the batch already carries (D2, D14) stay; no further hardening joins it.
