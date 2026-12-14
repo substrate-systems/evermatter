@@ -2148,12 +2148,17 @@ session, remote ones included. Nothing enforces who runs it, so a wrapper for
 agents should never offer `--all`; leave it to the operator.
 
 A client then points at `http://127.0.0.1:8764/mcp` with
-`Authorization: Bearer <token file contents>`. Two helpers use the token file:
+`Authorization: Bearer <token file contents>`. Three helpers use the token file:
 
 - The retrieve hook's REST rung tries the local listener first when
   `EVERMATTER_LOCAL_TOKEN_FILE` names the file and `EVERMATTER_LOCAL_PORT` is set (in the
   hook's environment or `service.env`). For one release it still falls back to
   the key it lifts from `service.env` when the local request fails.
+- `evermatter agenda` prints the owner's whole agenda as one JSON object, for
+  a script: every open item by part, exact counts, and what the service could
+  not check. It reads `EVERMATTER_LOCAL_TOKEN_FILE`, and `EVERMATTER_LOCAL_PORT`
+  from its environment or `service.env`. It opens no vault. `--deadline SECONDS`
+  ends the call sooner; the default and the maximum is 18 seconds.
 - `evermatter attach <file> --scope <scope> --category <category>` sends a file's
   bytes to the local `/upload` and prints the handle the service returns. It
   reads `EVERMATTER_LOCAL_TOKEN_FILE` and `EVERMATTER_LOCAL_PORT`, or `--token-file` and

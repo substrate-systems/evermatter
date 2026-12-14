@@ -15,6 +15,7 @@ Subcommands:
 - `tui` — launch the interactive terminal UI over the same product commands
   (requires the optional `tui` extra; needs an interactive terminal)
 - `doctor` — read-only local install/setup preflight
+- `agenda` — print the owner's whole agenda from the running service as one JSON object; reads no vault
 - `auth sessions|revoke` — durable MCP session administration
 - `governance-schema status|plan-migration|stage-migration|commit-migration|restore-migration-backup|downmigrate` — offline schema control
 - `cell-init` — idempotent Evermatter Cloud cell init-container entrypoint: vault
@@ -45,21 +46,26 @@ Subcommands:
 
 from __future__ import annotations
 
-import argparse
-import asyncio
-import importlib.util
-import json
-import math
-import os
-import re
-import sys
 import time
-from collections.abc import Callable
-from dataclasses import replace
-from pathlib import Path
 
-from . import env_compat, semantic_authoring
-from .kbdir import Layout, managed_join, managed_root_label, managed_root_rel
+#: When this process reached the package's own code: `evermatter agenda` counts its deadline from here, so the
+#: imports below are inside it (`agenda_client`). The imports after this clock are why E402 is waived on them.
+STARTED = time.monotonic()
+
+import argparse  # noqa: E402
+import asyncio  # noqa: E402
+import importlib.util  # noqa: E402
+import json  # noqa: E402
+import math  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import sys  # noqa: E402
+from collections.abc import Callable  # noqa: E402
+from dataclasses import replace  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from . import env_compat, semantic_authoring  # noqa: E402
+from .kbdir import Layout, managed_join, managed_root_label, managed_root_rel  # noqa: E402
 
 
 def _module_available(name: str) -> bool:
@@ -129,6 +135,12 @@ def main(argv: list[str] | None = None) -> int:
 
 def _main(argv: list[str] | None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ["agenda"]:
+        # Ahead of the lean commands: `_run_command` imports vault code, and this command opens no vault. It reads
+        # no placement setting either, so a placement conflict does not stop it.
+        from . import agenda_client
+
+        return agenda_client.run(raw[1:], started=STARTED)
     if raw[:1] and raw[0] in _LEAN_COMMANDS:
         env_compat.refuse_process_conflicts()
         return _run_command(raw[0], raw[1:])
@@ -1410,7 +1422,9 @@ def _serve_main(argv: list[str]) -> int:
             "Inspect the bootstrap arguments:\n"
             "  evermatter bootstrap --help\n\n"
             "Inspect any product command's arguments:\n"
-            "  evermatter <command> --help"
+            "  evermatter <command> --help\n\n"
+            "Print the owner's whole agenda from the running service, as one JSON object for a script:\n"
+            "  evermatter agenda"
         ),
     )
     parser.add_argument(

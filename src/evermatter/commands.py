@@ -11037,6 +11037,16 @@ def op_approve_procedure(
     )
 
 
+def op_read_agenda(vault_root: Path) -> dict:
+    """Read the whole agenda of the owner's store collections in one reply, for a script.
+
+    Owner only. It serves every open item by part, with exact counts, and names what it could not check.
+    """
+    from . import agenda_census
+
+    return agenda_census.census(vault_root)
+
+
 def op_manage_faces(
     vault_root: Path,
     action: Literal["status", "set", "name", "delete"],
@@ -18418,6 +18428,8 @@ _RC = frozenset({"rest", "cli"})
 # `get_video_frames` returns MCP image content blocks (a FastMCP ToolResult) —
 # meaningless through the REST/CLI JSON envelopes, so it is mcp-only.
 _M = frozenset({"mcp"})
+# `read_agenda` serves a script through the running service; no agent or registry CLI route offers it.
+_R = frozenset({"rest"})
 _SPEC: tuple[tuple, ...] = (
     ("served_context", op_served_context, 2, False, False, None, _RC),
     ("configure_memory", op_configure_memory, 1, True, False, None, _RC),
@@ -18470,6 +18482,8 @@ _SPEC: tuple[tuple, ...] = (
     ("episode_memory", op_episode_memory, 1, True, True, None, _MCRC),
     # MCP only: REST and the CLI keep `configure_memory` and triage with their revision arguments.
     ("memory_settings", memory_settings_module.op_memory_settings, 1, True, False, None, _M),
+    # A leaf, as `record_memory` is: its rows take the content commands' projector and receipt outcome.
+    ("read_agenda", op_read_agenda, 1, False, False, None, _R),
 )
 
 
@@ -18942,6 +18956,17 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         _MCRC,
         (),
         {"public_title": "List, preview, install, upgrade, disable, enable or export a domain pack", "surface": "advanced", "actions": ("review", "update"), "first_run_safe": False},
+    ),
+    (
+        "read_agenda",
+        op_read_agenda,
+        1,
+        False,
+        False,
+        None,
+        _R,
+        ("read_agenda",),
+        {"public_title": "Read the whole agenda for a script", "surface": "service", "actions": (), "first_run_safe": True},
     ),
     (
         "manage_memory_file",

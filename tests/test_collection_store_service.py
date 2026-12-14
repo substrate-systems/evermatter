@@ -3006,10 +3006,10 @@ def test_contended_records_queries_without_a_qualified_reader_keep_the_store_ref
             busy.result(timeout=5)
 
 
-def test_optional_delegated_authority_keeps_records_on_ordinary_dispatch(service, monkeypatch):
+def test_optional_delegated_authority_never_takes_the_owners_records_snapshot_proof(service, monkeypatch):
+    """A delegated session reads by the ordinary release path (task 4.3), which decides its session first."""
     from dataclasses import replace
 
-    from evermatter import request_budget
     from evermatter.governance.authorization_session_lifecycle import AuthorizationSessionContext
     from evermatter.governance.egress import AuthorizationSessionDecisionUnavailable
 
@@ -3026,16 +3026,6 @@ def test_optional_delegated_authority_keeps_records_on_ordinary_dispatch(service
         def query():
             return writer_lease.invoke_command(command, service.root, action="query", collection=CID, columns=["title"])
 
-        with pytest.raises(AuthorizationSessionDecisionUnavailable):
-            query()
-        admit = server.runtime._admit
-
-        def detached_reader_is_busy(token, *, reads=False):
-            if reads and request_budget.store_read_checkpoint() is not None:
-                raise OpError("QUERY_TIMEOUT", "detached coordinator admission is busy")
-            return admit(token, reads=reads)
-
-        monkeypatch.setattr(server.runtime, "_admit", detached_reader_is_busy)
         with pytest.raises(AuthorizationSessionDecisionUnavailable):
             query()
 
@@ -4098,8 +4088,11 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
             finally:
                 if change in {"lifecycle-marker", "lifecycle-after-proof"}:
                     marker.unlink(missing_ok=True)
-            # A host requirement that the reader sees but cannot read withholds the collection on that snapshot.
-            assert held.value.code == ("COLLECTION_NOT_FOUND" if change == "host-ceiling" else "QUERY_RELEASE_CHANGED")
+            # A host requirement that the reader sees but cannot read withholds the collection on that snapshot. A
+            # marker that appears sends the read to the ordinary release path on its one fresh snapshot (task 4.4),
+            # where the fixture's unverifiable marker fails the vault closed, as on the queue.
+            assert held.value.code == ("COLLECTION_NOT_FOUND" if change in {
+                "host-ceiling", "lifecycle-marker", "lifecycle-after-proof"} else "QUERY_RELEASE_CHANGED")
         else:
             # A publication step keeps the lease, so it never refuses the fresh snapshot.
             fresh = reading.result(timeout=5)

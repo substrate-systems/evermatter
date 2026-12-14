@@ -74,6 +74,7 @@ PLANNING = manifest_path("planning")
 # operational status and lookups of absent control-plane state may legitimately refuse.
 SAMPLES = {
     "served_context": {},
+    "read_agenda": {},
     "configure_memory:inspect": {"action": "inspect"},
     "coordination_status": {},
     "inspect_captured_sources": {"system": "archive"},
@@ -592,6 +593,9 @@ def prepare_sample(root, monkeypatch, request, sample):
     if sample == "schema_memory:census":
         from evermatter import relation_census
         monkeypatch.setattr(relation_census, "_cohort_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
+    if sample == "read_agenda":
+        from evermatter import agenda_census
+        monkeypatch.setattr(agenda_census, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
     if sample == "maintain_memory:fix":
         # The fix plan backfills a missing date with today, and its audit ages sources from today.
         # Both answers read one today, so a run that crosses midnight compares them.

@@ -34,12 +34,15 @@ import os
 import re
 import sqlite3
 import stat
+import sys
 import tempfile
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
+
+import yaml
 
 from . import (
     capture_dates,
@@ -2077,6 +2080,7 @@ def update_sidecar_extraction(
     speakers: list[dict] | None = None,
     speaker_verification: str | None = None,
     attempts: int | None = None,
+    asr: AsrFacts | None = None,
     ocr: OcrFacts | None = None,
     binary_hints: tuple[int, int] | None = None,
     defer_index_fanout: bool = False,
@@ -2111,6 +2115,7 @@ def update_sidecar_extraction(
         speakers=speakers,
         speaker_verification=speaker_verification,
         attempts=attempts,
+        asr=asr,
         ocr=ocr,
         binary_hints=binary_hints,
     )
@@ -2264,6 +2269,34 @@ def set_speech_tracks_pin(content: str, tracks: Sequence[Track] | None) -> str:
     from .speech_tracks import as_data
 
     return _set_frontmatter_field(content, _SPEECH_TRACKS_FIELD, json.dumps(as_data(tracks), ensure_ascii=False))
+
+
+class _OneLineDumper(yaml.SafeDumper):
+    """Write a hand-edited value on one line, which is all that `_set_frontmatter_field` replaces later.
+
+    JSON cannot hold every value that YAML reads, such as a date as a key. Plain YAML style spreads a text
+    with a line break over several lines, so every text is double-quoted, with its line breaks escaped.
+    """
+
+
+_OneLineDumper.add_representer(
+    str, lambda dumper, text: dumper.represent_scalar("tag:yaml.org,2002:str", text, style='"')
+)
+
+
+def keep_speech_tracks_pin(content: str, page: str) -> str:
+    """`content` with the declaration of tracks that `page` holds, as written.
+
+    It is not read here: a hand-edited declaration that cannot be read must reach the next extraction,
+    which says what is wrong with it. Without it the recording would be read as one mix, and nobody told.
+    """
+    pinned = speech_tracks_pin(page)
+    if pinned is None:
+        return content
+    written = yaml.dump(
+        pinned, Dumper=_OneLineDumper, default_flow_style=True, allow_unicode=True, sort_keys=False, width=sys.maxsize
+    )
+    return _set_frontmatter_field(content, _SPEECH_TRACKS_FIELD, written.removesuffix("...\n").strip())
 
 
 def set_diarize_pin(content: str, diarize: bool | None) -> str:

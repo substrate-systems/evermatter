@@ -2,7 +2,7 @@
 name: evermatter-media
 description: 'Find, view, cite and keep media in Evermatter: PDFs, images, audio and video, with their transcripts, pages and frames. Use when the user asks about a recording, photo, scan or video, wants to look inside one, or shares media to keep.'
 metadata:
-  skill_contract: d26de53bfd51749866aa7454989b5eea953ea149b0c3e9241f06ab9d80a80627
+  skill_contract: 450617febb9d0468aae15123dc60b9a635901d6ad469b0b2d1a2ca52cf8cc34f
   version: "0.2.0"
 ---
 
@@ -46,9 +46,6 @@ When each audio stream or channel of a recording holds one microphone, as in man
 Check the sidecar's `asr_language`, `asr_language_probability`, `asr_language_source`, `asr_language_mode` and `asr_speech_seconds` before trusting a transcript. A transcript in the wrong language, or one that repeats a line, is a processing fault, not content: fix it with `manage_memory(operation="media.reprocess", arguments={"path": ..., "language": <code>})`, or `"multilingual": true`. The old extraction stays on a linked prior page.
 ## Speech results from the owner's machine
 An owner's agent that transcribed or diarised a recording on its own machine attaches the result with `manage_memory(operation="media.attach_speech", arguments={"path": ..., "binary_sha256": ..., "binary_size": ..., "segments": [...], "turns": [...], "engine": ...})`. The call binds to the original by SHA-256 and size, fills a pending or failed Source, and replaces an unlabelled result while it keeps the old one on a linked prior page. A labelled or named result is replaced only with `"replace_labelled": true`, which the person asks for. A repeat writes nothing. Rename the labels afterwards with `manage_memory(operation="media.rename_speakers", arguments={"path": ..., "renames": {"Speaker A": ...}})`; it enrols no voice, which is the owner's `enroll-speaker` action. Process a page whose turns are merged, with no timestamps, again with speaker labels before an attach, because names carry only by timed lines.
-
-## Readings of an image
-When you or the person read text in a region of an image, save it with `manage_memory(operation="media.attach_readings", arguments={"path": ..., "binary_sha256": ..., "binary_size": ..., "engine": ..., "reader": "client" or "person", "readings": [{"region": [left, top, width, height], "text": ..., "confidence": ..., "alternatives": [...]}]})`. The region is in fractions of the upright image. Search then finds the reading's text and no longer finds the OCR words inside its region; the reading stands beside the image's text, so a phrase that runs across a corrected word does not match. The reply says when the image's text has no word boxes, so the old words stay searchable too. Correct a reading with `"revises": <id>` and withdraw it with `"retract": [<id>]`; the page keeps every earlier reading, and attaching the same reading again restores a withdrawn one. Save what the person read as `"reader": "person"`. A plain read of the Source page leaves the readings out; a `media.image` view lists the readings that overlap the part it shows, with their boxes in pixels, and `include_raw` returns the whole page.
 
 ## Discussing a recording
 Keep four kinds of statement apart: what the presenter claims, what viewers say in comments, facts you checked against an independent Source, and your own interpretation. Attribute each claim to the Source it came from, follow the rule "Distinguish attributed accounts from established facts" in [semantic authoring](references/semantic-authoring.md), and give a checked claim its unit `verdict`. When the user asks or the capture disposition allows, record the discussion's conclusions with `save_episode`, so a later session can answer from them.

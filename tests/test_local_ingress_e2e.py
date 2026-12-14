@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import datetime as dt
 import hashlib
+import json
 import os
 import re
 import signal
@@ -55,14 +57,8 @@ INITIALIZE = {
 }
 
 
-def test_threat_scenarios_hold_through_a_real_worker_behind_the_real_ingress(
-    vault, tmp_path
-) -> None:
-    from evermatter.service_manager import private_directory
-
-    directory = private_directory(tmp_path / "private")
-    socket_path = directory / "worker.sock"
-    home = tmp_path / "auth-home"
+def _worker_environment(tmp_path, home) -> dict[str, str]:
+    """The environment a manager with a local listener gives its worker, with synthetic credentials."""
     env = dict(os.environ)
     env.update(
         {
@@ -86,49 +82,84 @@ def test_threat_scenarios_hold_through_a_real_worker_behind_the_real_ingress(
     )
     for name in ("EVERMATTER_OAUTH_STORAGE_URL", "EVERMATTER_WRITER_LEASE_URL"):
         env.pop(name, None)
+    return env
+
+
+def _start_worker(socket_path, env: dict[str, str], log) -> subprocess.Popen:
+    """The shipped worker on its private socket, as the manager starts it."""
+    return subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-m",
+            "evermatter.service_manager",
+            "worker",
+            "--socket",
+            str(socket_path),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8765",
+        ],
+        env=env,
+        stdout=log,
+        stderr=log,
+        start_new_session=True,
+    )
+
+
+def _stop(worker: subprocess.Popen) -> None:
+    if worker.poll() is None:
+        worker.terminate()
+        try:
+            worker.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(worker.pid, signal.SIGKILL)
+            worker.wait()
+
+
+async def _healthy(upstream: httpx.AsyncClient, worker: subprocess.Popen, log_path) -> None:
+    async with asyncio.timeout(60):
+        while True:
+            if worker.poll() is not None:
+                pytest.fail(log_path.read_text()[-5000:])
+            try:
+                if (await upstream.get("/health", timeout=0.5)).status_code == 200:
+                    return
+            except httpx.HTTPError:
+                pass
+            await asyncio.sleep(0.05)
+
+
+def _local_authority(home) -> SessionAuthority:
+    return SessionAuthority.local(
+        directory=home / "oauth-sessions",
+        signing_root=ROOT,
+        issuer=local_ingress.LOCAL_ISSUER,
+        audience=local_ingress.LOCAL_AUDIENCE,
+    )
+
+
+def test_threat_scenarios_hold_through_a_real_worker_behind_the_real_ingress(
+    vault, tmp_path
+) -> None:
+    from evermatter.service_manager import private_directory
+
+    directory = private_directory(tmp_path / "private")
+    socket_path = directory / "worker.sock"
+    home = tmp_path / "auth-home"
+    env = _worker_environment(tmp_path, home)
     log = (tmp_path / "worker.log").open("w")
 
     def start_worker() -> subprocess.Popen:
-        return subprocess.Popen(
-            [
-                sys.executable,
-                "-I",
-                "-m",
-                "evermatter.service_manager",
-                "worker",
-                "--socket",
-                str(socket_path),
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "8765",
-            ],
-            env=env,
-            stdout=log,
-            stderr=log,
-            start_new_session=True,
-        )
-
-    def stop(worker: subprocess.Popen) -> None:
-        if worker.poll() is None:
-            worker.terminate()
-            try:
-                worker.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                os.killpg(worker.pid, signal.SIGKILL)
-                worker.wait()
+        return _start_worker(socket_path, env, log)
 
     workers = [start_worker()]
     identity = SessionIdentity(github_user_id=OWNER_ID, github_login="fixture-owner")
     session_secrets: list[str] = []
 
     async def scenario() -> None:
-        local_authority = SessionAuthority.local(
-            directory=home / "oauth-sessions",
-            signing_root=ROOT,
-            issuer=local_ingress.LOCAL_ISSUER,
-            audience=local_ingress.LOCAL_AUDIENCE,
-        )
+        local_authority = _local_authority(home)
         public_authority = SessionAuthority.local(
             directory=home / "oauth-sessions",
             signing_root=ROOT,
@@ -149,16 +180,7 @@ def test_threat_scenarios_hold_through_a_real_worker_behind_the_real_ingress(
         ) as upstream:
 
             async def healthy() -> None:
-                async with asyncio.timeout(60):
-                    while True:
-                        if workers[-1].poll() is not None:
-                            pytest.fail((tmp_path / "worker.log").read_text()[-5000:])
-                        try:
-                            if (await upstream.get("/health", timeout=0.5)).status_code == 200:
-                                return
-                        except httpx.HTTPError:
-                            pass
-                        await asyncio.sleep(0.05)
+                await _healthy(upstream, workers[-1], tmp_path / "worker.log")
 
             await healthy()
             ingress = ServiceIngress(ingress_key=KEY)
@@ -339,7 +361,7 @@ def test_threat_scenarios_hold_through_a_real_worker_behind_the_real_ingress(
                 # The service restarts before the client returns: the new worker
                 # re-reads the session and re-hashes the bytes it holds.
                 ingress.pause()
-                stop(workers[-1])
+                _stop(workers[-1])
                 workers.append(start_worker())
                 await healthy()
                 ingress.resume()
@@ -376,7 +398,7 @@ def test_threat_scenarios_hold_through_a_real_worker_behind_the_real_ingress(
         asyncio.run(scenario())
     finally:
         for worker in workers:
-            stop(worker)
+            _stop(worker)
         log.close()
     logs = [(tmp_path / "worker.log").read_text()] + [
         path.read_text(errors="replace")
@@ -387,3 +409,188 @@ def test_threat_scenarios_hold_through_a_real_worker_behind_the_real_ingress(
     for secret in (KEY, "e2e-owner-rest-key", "exo_s1.", *session_secrets):
         assert all(secret not in text for text in logs)
     assert any(re.search(r'ingress"?\s*[:=]\s*"?local', text) for text in logs)
+
+
+def _agenda(env: dict[str, str]) -> tuple[int, dict]:
+    """Run the shipped `evermatter agenda` as a scheduled script would, and read its one JSON line."""
+    done = subprocess.run(
+        [sys.executable, "-I", "-m", "evermatter", "agenda"],
+        env=env, capture_output=True, text=True, timeout=60,
+    )
+    lines = done.stdout.splitlines()
+    assert len(lines) == 1, (done.returncode, done.stdout, done.stderr[-3000:])
+    return done.returncode, json.loads(lines[0])
+
+
+def test_a_script_reads_the_whole_agenda_from_the_running_service(vault, tmp_path) -> None:
+    """A script on the owner's computer gets the whole agenda from the running service and nowhere else.
+
+    Failures caught: a census that opens the vault named in the script's environment, a route the local token
+    cannot reach, a row id that changes with each edit, a warming collection read as empty, and a stopped
+    service reported as an empty agenda.
+    """
+    import sqlite3
+
+    from test_agenda import VISITS, visits
+    from test_agenda_census import CHORES, CHORES_PATH, chores, followed_plan
+    from test_collection_store_summary import sqlite_text
+    from test_collection_store_writer import CID as WORK
+    from test_collection_store_writer import manifest_path
+    from test_local_ingress_listener import _Supervisor
+
+    from evermatter import agenda, agenda_census
+    from evermatter import service_manager as manager
+    from evermatter.collection_store import connection
+    from evermatter.lease_coordinator import start_embedded
+
+    directory = manager.private_directory(tmp_path / "private")
+    socket_path = directory / "worker.sock"
+    home = tmp_path / "auth-home"
+    # A store needs the single-host writer-lease coordinator; this one listens on a loopback port of its own.
+    coordinator = start_embedded(tmp_path / "leases.sqlite", bearer_token="lease", operator_token="operator")
+    env = _worker_environment(tmp_path, home)
+    env.update({
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host", "EVERMATTER_WRITER_LEASE_URL": coordinator.url,
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": "main", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "local",
+        "EVERMATTER_WRITER_LEASE_TOKEN": "lease",
+    })
+    # The owner enrols the store offline with the first plan, as the product requires; the rest goes through REST.
+    work = tmp_path / "work.md"
+    work.write_text(sqlite_text(followed_plan()), encoding="utf-8")
+    enrolled = subprocess.run(
+        [sys.executable, "-I", "-m", "evermatter", "collections", "create", "--vault", str(vault),
+         "--manifest-path", manifest_path("planning"), "--manifest-file", str(work), "--why", "plan the week"],
+        env={**env, "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN": "operator"},
+        capture_output=True, text=True, timeout=120,
+    )
+    assert enrolled.returncode == 0, (enrolled.stdout[-2000:], enrolled.stderr[-3000:])
+    log = (tmp_path / "worker.log").open("w")
+    worker = _start_worker(socket_path, env, log)
+    identity = SessionIdentity(github_user_id=OWNER_ID, github_login="fixture-owner")
+    sentinel = tmp_path / "no-vault-here"
+    today = agenda.local_day(vault, dt.datetime.now(dt.UTC)).today
+
+    async def scenario() -> None:
+        token, _ = await _local_authority(home).issue(
+            client_id="home", scopes=list(local_ingress.LOCAL_SCOPES), identity=identity
+        )
+        token_file = tmp_path / "local-token"
+        token_file.write_text(token + "\n", encoding="ascii")
+        token_file.chmod(0o600)
+        async with httpx.AsyncClient(
+            transport=httpx.AsyncHTTPTransport(uds=str(socket_path), retries=0),
+            base_url="http://localhost", trust_env=False, timeout=None,
+        ) as upstream:
+            await _healthy(upstream, worker, tmp_path / "worker.log")
+            ingress = ServiceIngress(ingress_key=KEY)
+            ingress.resume(upstream)
+            supervisor = _Supervisor(manager.private_directory(tmp_path / "manager"), ingress)
+            public = manager.bind_local_listener(0)
+            public_port = public.getsockname()[1]
+            public.close()
+            local = manager.bind_local_listener(0)
+            local_port = local.getsockname()[1]
+            serving = asyncio.create_task(
+                manager.serve(supervisor, host="127.0.0.1", port=public_port, local_socket=local)
+            )
+            # The script's environment names only the token and the port, and a vault path that does not exist.
+            script = {
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": str(tmp_path / "script-home"),
+                "XDG_CONFIG_HOME": str(tmp_path / "script-config"),
+                "EVERMATTER_LOCAL_TOKEN_FILE": str(token_file),
+                "EVERMATTER_LOCAL_PORT": str(local_port),
+                "EVERMATTER_VAULT_PATH": str(sentinel),
+            }
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{local_port}", trust_env=False, timeout=120,
+                headers={"authorization": f"Bearer {token}"},
+            ) as client:
+                async with asyncio.timeout(10):
+                    while supervisor.local_port != local_port:
+                        await asyncio.sleep(0.02)
+
+                async def rest(command: str, **arguments) -> dict:
+                    reply = await client.post(f"/api/{command}", json=arguments)
+                    assert reply.headers.get("content-type", "").startswith("application/json"), (
+                        reply.status_code, reply.text[:2000])
+                    body = reply.json()
+                    assert reply.status_code == 200 and body["success"] is True, body
+                    return body["data"]
+
+                async def census() -> tuple[int, dict]:
+                    return await asyncio.to_thread(_agenda, script)
+
+                # 1. Two plans, one with a follow-up declaration and one area, and one dated Records collection.
+                await rest("plan_memory", action="create", manifest_path=CHORES_PATH,
+                           manifest_text=sqlite_text(chores()), why="plan the chores")
+                await rest("record_memory", action="create",
+                           manifest_path="Knowledge Base/Records/Visits/_collection.md",
+                           manifest_text=visits(), why="book visits")
+                await rest("plan_memory", action="add", collection="Work", why="plan it", item={
+                    "title": "Await the quote", "kind": "outcome", "status": "waiting",
+                    "commitment": "committed", "horizon": "week", "window_start": today.isoformat(),
+                    "assignee": "builder"})
+                await rest("plan_memory", action="add", collection="Work", why="plan it",
+                           item={"title": "Garden", "kind": "area"})
+                await rest("plan_memory", action="add", collection="Chores", why="plan it",
+                           item={"title": "Sweep the yard", "status": "candidate"})
+                await rest("record_memory", action="append", collection="Visits", why="book it", item={
+                    "title": "Dentist", "phase": "booked",
+                    "begins": f"{today + dt.timedelta(days=1)}T08:00:00Z"})
+
+                # 2-4. The census, through the lean CLI, with every part and the declared values.
+                code, answer = await census()
+                assert code == 0 and answer["success"] is True, answer
+                first = answer["data"]
+                assert first["complete"] is True, first["unchecked"]
+                print("census:", json.dumps({key: first[key] for key in ("complete", "counts", "unchecked")}))
+                assert list(first["counts"]) == list(agenda_census.PARTS)
+                assert first["counts"] == {"today": 1, "waiting": 0, "overdue": 0, "next_days": 1,
+                                           "ended_open": 0, "open": 1}
+                rows = {row["title"]: row for row in first["rows"]}
+                assert set(rows) == {"Await the quote", "Dentist", "Sweep the yard"}
+                quote = rows["Await the quote"]
+                assert quote["owner_key"] == "builder"
+                assert quote["commitment"] == {"value": "committed", "attributes": {"agreed": True}}
+                coverage = {(entry["entry"], entry["collection_id"]): entry for entry in first["coverage"]}
+                assert coverage[("no_delivery_state", WORK)]["rows"] == 1
+                assert ("no_owner_role", CHORES) in coverage and ("no_owner_role", WORK) not in coverage
+                assert not sentinel.exists()
+
+                # 5. An edit keeps the row's id and gives it a new part id.
+                view = await rest("plan_memory", action="query", collection="Work")
+                (planned,) = [row for row in view["rows"] if row["title"] == "Await the quote"]
+                await rest("plan_memory", action="update", collection="Work", item_id=planned["id"],
+                           changes={"title": "Await the signed quote"}, why="rename it")
+                code, answer = await census()
+                assert code == 0, answer
+                (edited,) = [row for row in answer["data"]["rows"] if row["id"] == quote["id"]]
+                assert edited["title"] == "Await the signed quote" and edited["part_id"] != quote["part_id"]
+
+                # 6. A collection whose date index is warming is named, and the census says it is incomplete.
+                # Delete the state row, not clear its ready flag: the serving backfill rebuilds a row that is not
+                # ready at once, but seeds a collection with no row only when its writer handle changes.
+                with contextlib.closing(sqlite3.connect(connection.store_path(vault))) as store, store:
+                    store.execute("DELETE FROM item_date_state WHERE collection_id=?", (VISITS,))
+                code, answer = await census()
+                assert code == 0 and answer["data"]["complete"] is False, answer
+                warming = [entry for entry in answer["data"]["unchecked"] if entry["reason"] == "warming"]
+                assert [entry["collection_id"] for entry in warming] == [VISITS]
+                assert not sentinel.exists()
+
+                # 7. A stopped service is an error, never an empty agenda.
+                supervisor.runtime.pid = 0
+                with pytest.raises(RuntimeError):
+                    await asyncio.wait_for(serving, 30)
+                code, answer = await census()
+                assert code == 1 and answer["error"]["code"] == "LOCAL_SERVICE_UNREACHABLE", answer
+            await ingress.aclose()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        _stop(worker)
+        log.close()
+        coordinator.close()
+    assert not sentinel.exists()
