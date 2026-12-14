@@ -331,11 +331,12 @@ def release_lock(profile: str, uv: str = "uv") -> Path | None:
     if hashed is not None and _reads_beyond_pypi(uv):
         if _resolves(uv, hashed):
             return hashed
-        # uv's own message can carry an index URL with credentials, so name the check, not its output.
+        # uv's own message can carry an index URL with credentials, and the lock lives in a scratch venv
+        # that is gone by the time anyone reads this, so name what to change, not a command to run.
         print(
             "the release's hashed lock does not resolve through the configured package sources; installing"
-            f" with direct download URLs. To see the missing pin, run: uv pip install --dry-run --require-hashes"
-            f" -r {hashed}",
+            " with direct download URLs. To install from the hashed lock, make those sources serve every"
+            " file that the release pins.",
             file=sys.stderr,
         )
     return found.get("toml")

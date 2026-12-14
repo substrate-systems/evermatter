@@ -530,7 +530,7 @@ macOS unless `EVERMATTER_PRELOAD_RERANKER` is set truthy. Without that load, war
 - **WHEN** a Linux or Windows service starts with model preload on and `EVERMATTER_PRELOAD_RERANKER` unset
 - **THEN** warm-up loads no reranker model and imports no torch for it
 - **AND** the `reranker` readiness component becomes ready after `embeddings` and before `clip`
-- **AND** the resolved resource policy reports `preload_reranker: false`
+- **AND** `evermatter mode` reports `preload_reranker: false`
 
 #### Scenario: A worker with no visible CUDA device checks whether to rerank
 

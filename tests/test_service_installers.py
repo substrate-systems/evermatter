@@ -1370,9 +1370,13 @@ def test_seamless_install_installs_the_lock_its_release_carries(tmp_path: Path) 
     )
 
     assert seamless.returncode == 0, seamless.stderr
-    installs = [line for line in trace.read_text(encoding="utf-8").splitlines() if line.startswith("uv pip install")]
+    steps = trace.read_text(encoding="utf-8").splitlines()
+    installs = [line for line in steps if line.startswith("uv pip install")]
     assert any("--no-deps exomem" in line for line in installs), installs
     assert any(f"--requirements {env['FAKE_RELEASE_LOCK']}" in line for line in installs), installs
+    # The lock is read while the old service still serves: the stopped unit waits on no probe.
+    probe = next(i for i, line in enumerate(steps) if line.startswith("uv venv") and "lock-probe" in line)
+    assert probe < steps.index("systemctl --user stop evermatter"), steps
 
 
 @pytest.mark.parametrize("failure", ["preflight-helper", "install-helper"])
