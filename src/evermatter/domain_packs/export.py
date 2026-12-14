@@ -19,7 +19,6 @@ from .. import (
     record_memory,
     relation_registry,
     reserved_paths,
-    save_answer,
     structured_collections,
     vault,
     vault_skills,
@@ -27,13 +26,14 @@ from .. import (
 )
 from .. import vocabulary as vocabularies
 from ..cli_ops import OpError
+from ..collection_store.connection import CollectionStoreError
 from ..governance import egress
 from ..vault_store import read
 from ..vocabulary import registry
 from . import build, collisions, export_checks, source, symbols, yaml_text
 from . import format as pack_format
 from . import record as record_mod
-from .errors import PackError
+from .errors import PackError, raise_if_busy
 from .export_checks import LISTED, REFUSED, Finding, Text
 
 WRITTEN, NEEDS_ACCEPTANCE, REFUSED_STATUS = "written", "needs_acceptance", "refused"
@@ -173,9 +173,14 @@ def _collections(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]
         manifests = record_memory.collection_manifests_for_export(
             root, [ref for ref, _ in selected], proof=collisions.Inventory(root).proof, limit=pack_format.MAX_PART_BYTES,
         )
-    except (structured_collections.CollectionError, OpError) as error:
-        if error.code == save_answer.BUSY_CODE:
-            raise  # A new collection still being set up is no selection fault: the caller retries shortly.
+    except (OpError, CollectionStoreError) as refusal:
+        raise_if_busy(refusal)  # A new collection still being set up is no selection fault: the caller retries shortly.
+        # The store itself refused (publication held, ownership unavailable, a cutover that failed), so no selection is to blame.
+        # The refusal's own text can name a collection, and terminal redaction could reopen it, so only its code goes in the details.
+        raise PackError("PACK_EXPORT_STORE_REFUSED", "The collection store could not read the selected collections, so nothing was exported.",
+                        "Your selection was not refused. Wait for the collection store to finish or fix the problem that the code in diagnostics names, "
+                        "then run pack.export again with the same selection.", store_code=refusal.code) from refusal
+    except structured_collections.CollectionError as error:
         # Echoing the selector lets terminal redaction reopen the refused manifest.
         subject = "The manifest for collection 1" if len(selected) == 1 else "A selected collection manifest"
         if error.code == structured_collections.MANIFEST_READ_REFUSED:

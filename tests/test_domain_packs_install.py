@@ -210,8 +210,8 @@ def test_a_stop_between_two_collections_leaves_the_skill_off_and_a_rerun_creates
     with second_create_refused():
         paused = paused_install(service, source, plan_id)
 
-    # A store sets up one new collection at a time, so the pause shows how far the reruns have got.
-    assert "1 of 3 new collections are set up" in paused["outcome"]
+    # A store sets up one new collection at a time, so the pause shows how far the reruns have got. This store names no wait.
+    assert "1 of 3 new collections are set up" in paused["outcome"] and "again with the same source and plan_id" in paused["outcome"]
     unfinished = pack_record.read(service.root, "reading-list").entry
     assert unfinished.state == "installing" and unfinished.plan_id == plan_id
     assert front_of(service.root, SKILL_PAGE)["status"] == switch.off_status()

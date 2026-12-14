@@ -9,14 +9,25 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from .. import context_catalogue, find, memory_refs, record_memory, vault
+from .. import (
+    context_catalogue,
+    find,
+    find_corpus,
+    kbdir,
+    memory_refs,
+    record_memory,
+    vault,
+    vault_skills,
+)
 from .. import structured_collections as collections
 from ..cli_ops import OpError
 from ..collection_store import ownership, preview
-from .errors import PackError
+from .errors import PackError, raise_if_busy
 
 # These are hints for preview. An explicit path or identity still resolves a named collection directly.
 _MAX_MATCHES = 8
+# A vault with more pages than this is left to its catalogue: the walk exists to recognise a fresh vault, not to replace the catalogue.
+_SKILL_WALK_PAGES = 200
 COLLECTION_UNCHECKED = "PACK_COLLECTION_UNCHECKED"
 
 
@@ -56,7 +67,8 @@ class Inventory:
             manifests = record_memory.collection_manifests_for_export(
                 self.root, selected, proof=self.proof, limit=collections._MAX_MANIFEST_BYTES,
             )
-        except (collections.CollectionError, OpError):
+        except (collections.CollectionError, OpError) as error:
+            raise_if_busy(error)
             return dict.fromkeys(selected)
         return {target: text for target, (_, text) in zip(selected, manifests, strict=True)}
 
@@ -143,4 +155,17 @@ class SkillNames:
 def live_skill_names(root: Path, names: list[str]) -> SkillNames:
     if not names:
         return SkillNames({}, True)
-    return SkillNames(*context_catalogue.ContextCatalogue(root).skills_named(names, limit=_MAX_MATCHES))
+    found, complete = context_catalogue.ContextCatalogue(root).skills_named(names, limit=_MAX_MATCHES)
+    # A catalogue that is not built, or lags, says nothing about the pages it has not seen. A vault that holds no skill page
+    # has no name to clash with, and the vault itself proves that, so a fresh vault is not reported as unchecked.
+    if not complete and all(paths == [] for paths in found.values()) and _holds_no_skill_page(root):
+        return SkillNames(dict.fromkeys(names, []), True)
+    return SkillNames(found, complete)
+
+
+def _holds_no_skill_page(root: Path) -> bool:
+    """Whether the managed pages, all read within a small bound and without an unreadable folder, include no skill page."""
+    unreadable: list[OSError] = []
+    pages = list(islice(find_corpus.walk_md(kbdir.managed_root(root), on_error=unreadable.append), _SKILL_WALK_PAGES + 1))
+    return (len(pages) <= _SKILL_WALK_PAGES and not unreadable
+            and not any(vault_skills.is_skill_file(vault.relative_posix(page, root)) for page in pages))

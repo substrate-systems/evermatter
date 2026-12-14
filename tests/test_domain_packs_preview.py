@@ -40,6 +40,10 @@ def test_a_fresh_vault_preview_lists_the_whole_install_and_writes_nothing(servic
     assert parts["relations"]["adds"] == ["vault.reading_note"]
     assert result["vocabulary"][0]["entries"]["vault.reading_note"]["parent"] == "supports"
     assert result["skills"][0]["text"].startswith("---\nname: reading")
+    # The owner approves the collections' fields and views as they approve a skill's text, so the preview carries each manifest.
+    shown = {item["part"]: item for item in result["collections"]}
+    assert sorted(shown) == ["books", "opinions", "sessions"]
+    assert "book_key" in shown["books"]["text"] and shown["books"]["frontmatter"]["item_schema"]["natural_key"] == ["book_key"]
     assert result["capabilities"][0]["without_it"].startswith("Reading sessions come only")
     assert result["plan_id"] and result["preconditions"] == [] and result["needs"] == []
 
@@ -54,6 +58,20 @@ def test_a_skill_the_page_writer_refuses_fails_at_preview_before_install_can_sta
 
     assert refused.value.code == "PACK_SKILL_REFUSED" and "reading" in str(refused.value)
     assert tree(service.root) == before
+
+
+def test_a_skill_path_that_the_vault_would_file_under_a_look_alike_folder_is_stopped_at_preview(vault, tmp_path):
+    from test_domain_packs_switch import NOTES_PACK
+
+    (vault / "Knowledge Base/Skills/_trash").mkdir(parents=True)
+    source = write_folder(tmp_path, edited(NOTES_PACK, "pack.yaml", "path: Skills/note-keeper}", "path: Skills/_tra-sh/note-keeper}"))
+    before = tree(vault)
+
+    result = pack_plan.preview(vault, source, surface="local")
+
+    keeper = parts_by_id(result)["keeper"]
+    assert keeper["action"] == "collision" and "Skills/_trash/note-keeper/SKILL.md" in keeper["collision"]["why"]
+    assert result["plan_id"] is None and "keeper" in result["needs"][0]["problem"] and tree(vault) == before
 
 
 def test_a_skill_written_on_disk_is_a_collision_found_by_its_path(service, tmp_path):  # noqa: F811
@@ -97,19 +115,32 @@ def test_skill_only_preview_finds_a_live_name_elsewhere_without_a_collection_cen
     assert result["diagnostics"]["skill_name_check"] == "checked" and NAME_CHECK_INCOMPLETE not in result["outcome"]
 
 
-def test_preview_tells_the_owner_when_the_catalogue_could_not_check_skill_names(vault, tmp_path):
-    files = {
-        "pack.yaml": (
-            b"pack_format: 1\nid: reading\nversion: 1.0.0\ntitle: Reading\ndescription: Helps with a reading log.\n"
-            b"parts:\n  - {id: reading, kind: skill, file: SKILL.md, path: Skills/reading-list}\n"
-        ),
-        "SKILL.md": b"---\nname: reading\ndescription: Help log reading.\n---\n\nLog a session.\n",
-    }
+READING_SKILL_PACK = {
+    "pack.yaml": (
+        b"pack_format: 1\nid: reading\nversion: 1.0.0\ntitle: Reading\ndescription: Helps with a reading log.\n"
+        b"parts:\n  - {id: reading, kind: skill, file: SKILL.md, path: Skills/reading-list}\n"
+    ),
+    "SKILL.md": b"---\nname: reading\ndescription: Help log reading.\n---\n\nLog a session.\n",
+}
 
-    result = pack_plan.preview(vault, write_folder(tmp_path, files), surface="local")
+
+def test_preview_tells_the_owner_when_the_catalogue_could_not_check_skill_names(vault, tmp_path):
+    # Another skill page exists and no catalogue was built, so nothing proves that its name differs.
+    other = vault / "Knowledge Base/Skills/another-reading/SKILL.md"
+    other.parent.mkdir(parents=True)
+    other.write_text("---\nname: another-reading\ndescription: Help with another log.\n---\n\nLog it.\n")
+
+    result = pack_plan.preview(vault, write_folder(tmp_path, READING_SKILL_PACK), surface="local")
 
     assert result["diagnostics"]["skill_name_check"] == "not checked"
     assert NAME_CHECK_INCOMPLETE in result["outcome"]
+
+
+def test_preview_on_a_vault_with_no_skill_page_says_nothing_about_an_unbuilt_catalogue(vault, tmp_path):
+    result = pack_plan.preview(vault, write_folder(tmp_path, READING_SKILL_PACK), surface="local")
+
+    assert result["diagnostics"]["skill_name_check"] == "checked" and NAME_CHECK_INCOMPLETE not in result["outcome"]
+    assert result["plan_id"]
 
 
 def test_a_mapped_or_skipped_skill_resolves_its_collision(service, tmp_path):  # noqa: F811

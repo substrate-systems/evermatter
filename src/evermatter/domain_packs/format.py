@@ -22,6 +22,8 @@ import yaml
 
 from .. import (
     archive_members,
+    collection_profiles,
+    collection_refs,
     knowledge_packs,
     memory_refs,
     page_lineage,
@@ -64,13 +66,17 @@ KINDS = (KIND_COLLECTION, KIND_SKILL, KIND_VOCABULARY)  # nosemgrep: ep-word-set
 #: The one verb a vocabulary part holds; the registry's delta grammar fixes the name.
 UPSERT = "upsert"
 
-# Keys the system writes into a page or a manifest: identity (both spellings `memory_refs` reads), the store's view
-# stamp, timestamps and the audit heads. A pack never carries them, because the target vault assigns them.
-SYSTEM_KEYS = frozenset({*memory_refs.IDENTITY_KEYS, *page_lineage.FIELDS, "exomem_view", "created", "updated", "record_audit", "plan_audit"})  # nosemgrep: ep-word-set -- system keys fixed by the page and manifest formats.
+# Keys the system writes into a page or a manifest: identity (both spellings `memory_refs` reads), page lineage, the
+# updated time and each profile's audit head, all read from their owners. A pack never carries them, because the target
+# vault assigns them. The view stamp and the created time have no named constant in their owners, which spell them as literals.
+SYSTEM_KEYS = frozenset({*memory_refs.IDENTITY_KEYS, *page_lineage.FIELDS, vault.UPDATED_FIELD,
+                         *(profile.manifest_audit_property for profile in collection_profiles.PROFILES.values()),
+                         "exomem_view", "created"})  # nosemgrep: ep-word-set -- the two keys that no owner module names.
 #: The key a collection manifest uses for storage: the target vault decides it, so a pack never declares it.
 STORAGE_KEY = "storage"
 #: Keys only a stored row carries, so a part file that holds one is a row and no manifest. The record format fixes them.
-ROW_KEYS = frozenset({"record_id", "collection_id", "item_version"})  # nosemgrep: ep-word-set -- row keys fixed by the record format.
+ROW_KEYS = frozenset({collection_profiles.RECORDS_PROFILE.item_id_property, collection_refs.ITEM_VERSION_COLUMN,
+                      "collection_id"})  # nosemgrep: ep-word-set -- the row's collection key, which no owner module names.
 SKILL_FILE_NAME = vault_skills.SKILL_FILE
 STATUS_KEY = "status"
 
