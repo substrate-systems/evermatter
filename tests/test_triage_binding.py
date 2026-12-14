@@ -246,6 +246,27 @@ def test_a_busy_store_refusal_names_its_holder_in_diagnostics_and_not_in_the_mes
     }
 
 
+def test_a_busy_refusal_wrapped_from_the_store_still_names_the_store_thread_holder() -> None:
+    # The maintenance job re-raises the store's busy as a lock busy with no holder: the cause chain keeps it.
+    from evermatter.cli_ops import OpError
+
+    store = OpError("COLLECTION_STORE_BUSY", "busy", details={"store_thread": {
+        "queued_requests": 1, "occupant": {"execution": "unit", "site": "maintenance_jobs:store_unit:1684",
+                                           "command": None, "held_ms": 2000.0},
+    }})
+    wrapper = OpError("MUTATION_BUSY", "busy", details={"status": "retryable", "committed": False})
+    wrapper.__cause__ = store
+    reply = agent_refusal.reply(
+        wrapper.as_public_dict(), wrapper, command="triage_memory", called={}, parameters=(),
+        write=True, full=False, envelope={},
+    )
+    diagnostics = {k: v for k, v in reply["error"]["diagnostics"].items() if not k.startswith("producer_")}
+    assert diagnostics == {
+        "holder_operation": "maintenance_jobs:store_unit:1684", "holder_kind": "unit",
+        "queued_requests": 1, "holder_age_seconds": 2.0,
+    }
+
+
 def test_busy_refusal_omits_the_placeholder_for_another_process_holder() -> None:
     # Another process's hold that left no record reads as the lock's placeholder: no operation, no measured age.
     refusal = {

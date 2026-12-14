@@ -1738,3 +1738,20 @@ def test_a_span_with_every_field_slot_used_keeps_both_cpu_readings(
     # thread_waits is counted only where the platform counts a thread's own waits.
     cpu = {"thread_cpu_us", "process_cpu_us"}
     assert measured | cpu <= set(fields) <= measured | call_spans.CPU_FIELDS
+
+
+def test_a_busy_refusal_that_the_lock_did_not_cause_keeps_its_cause_in_its_ledger_row(
+    ledger_dir: Path, monkeypatch
+) -> None:
+    """A spent budget names no holder: without its cause the row would read as an idle lock."""
+    from evermatter.cli_ops import OpError
+
+    spent = OpError("MUTATION_BUSY", "the budget was spent", details={"cause": "request_budget"})
+
+    _drive_refused(spent, monkeypatch)
+
+    (row,) = _rows(ledger_dir)
+    assert row["refusal_holder"] == {
+        "source": "mutation_lock", "holder_kind": None, "operation": None, "held_ms": None,
+        "cause": "request_budget",
+    }

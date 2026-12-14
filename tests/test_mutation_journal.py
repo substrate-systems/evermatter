@@ -356,3 +356,43 @@ def test_bug_raised_inside_except_semanticwriteerror_handler_is_not_laundered_in
     assert len(records) == 1
     assert records[0]["outcome"] == "failed"
     assert records[0]["error_code"] == "TypeError"
+
+
+def _store_busy(*, occupant: dict | None, wait: str | None = None, queued: object = 2) -> OpError:
+    thread = {"alive": True, "queued_requests": queued, "occupant": occupant}
+    return OpError("COLLECTION_STORE_BUSY", "the store is busy", details={
+        "store_thread": {**thread, **({"wait": wait} if wait else {})},
+    })
+
+
+_OCCUPANT = {"execution": "unit", "site": "maintenance_jobs:store_unit:1", "command": "edit_memory", "held_ms": 1500.0}
+
+
+def test_a_refusal_wrapper_that_kept_no_holder_gives_the_holder_of_the_refusal_it_came_from() -> None:
+    """The maintenance job turns the store's busy into a lock busy with no holder: the occupant must survive."""
+    wrapper = OpError("MUTATION_BUSY", "busy", details={"status": "retryable", "committed": False})
+    wrapper.__cause__ = _store_busy(occupant=_OCCUPANT, queued=3)
+
+    assert mutation_journal.refusal_holder(wrapper) == {
+        "source": "store_thread", "holder_kind": "unit", "operation": "maintenance_jobs:store_unit:1",
+        "command": "edit_memory", "held_ms": 1500.0, "queued_requests": 3,
+    }
+
+
+def test_an_unverified_lock_holder_has_no_age_and_a_refusal_that_is_not_the_lock_keeps_its_cause() -> None:
+    placeholder = {"operation": "unknown", "holder_kind": "external", "age_seconds": 0.0, "verified": False}
+    unverified = OpError("MUTATION_BUSY", "busy", details={"holder": placeholder})
+    spent = OpError("MUTATION_BUSY", "busy", details={"cause": "request_budget"})
+
+    assert mutation_journal.refusal_holder(unverified) == {
+        "source": "mutation_lock", "holder_kind": "external", "operation": "unknown", "held_ms": None,
+    }
+    # No holder and no age, so only the cause tells this from an idle lock.
+    assert mutation_journal.refusal_holder(spent) == {
+        "source": "mutation_lock", "holder_kind": None, "operation": None, "held_ms": None, "cause": "request_budget",
+    }
+
+
+def test_the_queue_depth_of_a_refusal_is_an_integer_or_absent() -> None:
+    assert mutation_journal.refusal_holder(_store_busy(occupant=None, queued=4))["queued_requests"] == 4
+    assert mutation_journal.refusal_holder(_store_busy(occupant=None, queued=2.7))["queued_requests"] is None

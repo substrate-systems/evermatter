@@ -774,10 +774,10 @@ def _clip_budget(budget: Mapping[str, Any] | None) -> dict[str, Any] | None:
 
 
 def _clip_refusal_holder(holder: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """The holder of a busy refusal as a bounded, canonical shape: labels and numbers, rebuilt key by key.
+    """The holder of a busy refusal (`mutation_journal.refusal_holder`), rebuilt key by key.
 
-    Like `_clip_budget`, a row is hashed, so an unexpected key from a caller cannot reach it. A label is
-    a name of a store turn, a call site or a lock operation, never a path or an argument.
+    Like `_clip_budget`, a row is hashed, so an unexpected key from a caller cannot reach it.
+    A label is a name of a store turn, a call site or a lock operation, never a path or an argument.
     """
     if not holder:
         return None
@@ -790,13 +790,19 @@ def _clip_refusal_holder(holder: Mapping[str, Any] | None) -> dict[str, Any] | N
         value = holder.get(key)
         return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
+    def count(key: str) -> int | None:
+        value = holder.get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
     return {
         "source": label("source"),
         "holder_kind": label("holder_kind"),
         "operation": label("operation"),
         "held_ms": number("held_ms"),
         **({"command": label("command")} if "command" in holder else {}),
-        **({"queued_requests": number("queued_requests")} if "queued_requests" in holder else {}),
+        **({"queued_requests": count("queued_requests")} if "queued_requests" in holder else {}),
+        **({"wait": label("wait")} if "wait" in holder else {}),
+        **({"cause": label("cause")} if "cause" in holder else {}),
     }
 
 
