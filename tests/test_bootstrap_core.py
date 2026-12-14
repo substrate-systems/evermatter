@@ -68,7 +68,9 @@ SECTION_BYTE_CEILINGS = {
     "adoption": 7_200,
     "envelope": 2_200,
     "epistemics": 5_800,
-    "diagnostics_reading": 2_200,
+    # Raised from 2,200 to 2,300 for the mode block's `preload_reranker` flag: an operator reads
+    # it to tell a deferred reranker load from a failed one.
+    "diagnostics_reading": 2_300,
 }
 
 #: `cloud` is the reduced surface an Evermatter Cloud cell serves: the product surface

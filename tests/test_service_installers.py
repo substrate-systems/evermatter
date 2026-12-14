@@ -295,9 +295,26 @@ def _fixture(tmp_path: Path, *, os_name: str = "Linux", arch: str = "x86_64") ->
             grep -Fx "$expected" "$FAKE_SERVICE_ENV_FILE" >/dev/null || exit 1
         fi
         printf 'uv %s\n' "$*" >> "$TRACE_FILE"
-        if [ "$1" = "venv" ] && [ -n "${FAKE_NEW_VENV_PYTHON:-}" ]; then
-            mkdir -p "$2/bin"
-            cp "$FAKE_NEW_VENV_PYTHON" "$2/bin/python"
+        if [ "$1" = "venv" ]; then
+            venv=""
+            shift
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --python) shift 2 ;;
+                    -*) shift ;;
+                    *) venv="$1"; shift ;;
+                esac
+            done
+            if [ -n "${FAKE_NEW_VENV_PYTHON:-}" ]; then
+                mkdir -p "$venv/bin"
+                cp "$FAKE_NEW_VENV_PYTHON" "$venv/bin/python"
+            elif [ "$(basename "$venv")" = "lock-probe" ]; then
+                # The managed install reads the release's lock from a scratch venv. A probe
+                # that prints nothing is a release without locks, so the install resolves.
+                mkdir -p "$venv/bin"
+                printf '#!/bin/sh\nexit 0\n' > "$venv/bin/python"
+                chmod +x "$venv/bin/python"
+            fi
         fi
         if [ -n "${FAKE_UV_FAIL_ONCE_MARKER:-}" ] \
             && [ ! -e "$FAKE_UV_FAIL_ONCE_MARKER" ]; then
