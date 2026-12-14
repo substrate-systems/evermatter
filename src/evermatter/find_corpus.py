@@ -1403,12 +1403,15 @@ def passes_filters(
 
 
 def all_projects(fm: dict) -> set[str]:
+    """Every project a page's `project` and `projects` keys name.
+
+    Frozen frontmatter holds a YAML list as a tuple (`semantic_contract`), so both sequence
+    types are read item by item: `str()` of a tuple is one wrong key that no page names.
+    """
     out: set[str] = set()
-    if p := fm.get("project"):
-        out.add(str(p))
-    if ps := fm.get("projects"):
-        if isinstance(ps, list):
-            out.update(str(x) for x in ps)
-        else:
-            out.add(str(ps))
+    for value in (fm.get("project"), fm.get("projects")):
+        if isinstance(value, (list, tuple)):
+            out.update(str(x) for x in value if x)
+        elif value:
+            out.add(str(value))
     return out

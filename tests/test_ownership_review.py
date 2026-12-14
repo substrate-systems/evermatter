@@ -23,6 +23,7 @@ from evermatter import (
     context_refs,
     curation,
     due_state,
+    due_state_queue,
     mutation_terminal,
     operation_entries,
     ownership_review,
@@ -600,6 +601,34 @@ def test_the_spelled_keep_call_dismisses_by_reading_only_its_own_page(vault: Pat
 
     assert opened <= {PAGE}
     assert _suggestion(_grow(vault, PAGE, 3)) is None
+
+
+@pytest.mark.parametrize("projection", ["current", "missing", "behind"])
+def test_a_page_created_with_a_projects_list_hands_out_a_keep_call_that_decides_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, projection: str
+) -> None:
+    """The write path holds `projects:` as a frozen tuple. Its project key then named no project,
+    so the keep call's id carried another fingerprint than the item and triage refused it."""
+    if projection != "missing":
+        due_state.reconcile(vault, today=TODAY)
+    if projection == "behind":
+        # A drain that has not applied the creation's due-state items yet.
+        monkeypatch.setattr(due_state_queue, "offer", lambda root, apply, **kw: True)
+
+    created = _create(vault)
+    asked = _suggestion(created)
+
+    def open_rows() -> list[list[str]]:
+        listing = commands.op_attention(vault, state="open", limit=0)
+        page = created["path"]
+        return sorted(item["categories"] for item in listing["items"] if item["path"] == page)
+
+    before = open_rows()
+    kept = _keep(vault, asked)
+
+    assert kept["state"] == "dismissed"
+    # The keep answers the ownership question only; the page's other rows stay open.
+    assert open_rows() == [row for row in before if row != ["ownership_review"]]
 
 
 def test_a_restricted_caller_cannot_tell_a_withheld_page_id_from_no_id(vault: Path) -> None:
