@@ -89,6 +89,7 @@ def append_to_file(
 
     from .vault_store import read as store_read
 
+    kept: str | None = None
     try:
         # A stored page's bytes come from the store: its projection's file identity decides nothing.
         if not store_read.serves(vault_root, rel_path):
@@ -96,7 +97,8 @@ def append_to_file(
     except ReservedPathLeafError as error:
         code = "RESERVED_PATH" if error.code == "RESERVED_PATH" else "UNSAFE_PATH"
         kept = kept_name_refusal(rel_path, action="appended to") if code == "UNSAFE_PATH" else None
-        raise AppendError(code=code, reason=kept or "generic source is unavailable") from error
+        if kept is None:
+            raise AppendError(code=code, reason="generic source is unavailable") from error
 
     # Sources/ is fully immutable. Evidence/ allows appends to sidecars and
     # description files (description.md style); the raw artifacts there are
@@ -112,6 +114,9 @@ def append_to_file(
                 f"downstream note instead."
             ),
         )
+    # After the refusals no caller can override, so the rename it names never meets one; before curated's override.
+    if kept is not None:
+        raise AppendError(code="UNSAFE_PATH", reason=kept)
 
     curated = in_curated_tree(rel_path)
     if curated and not allow_curated:

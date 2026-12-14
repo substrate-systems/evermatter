@@ -4,7 +4,7 @@
 
 ### Requirement: An existing name that NFKC makes unsafe stays reachable
 
-When the NFKC form of an existing file name breaks the path rules without adding a path separator, such as a full-width colon that folds to a colon, Evermatter SHALL find the file by the name's NFC form. It SHALL read, find, edit and list the page by its path, id and title, in a file vault and a store vault, and a migration SHALL carry it. A write that takes a path SHALL refuse such a name for a new file.
+When the NFKC form of an existing file name breaks the path rules without adding a path separator, such as a full-width colon that folds to a colon, Evermatter SHALL find the file by the name's NFC form. It SHALL read, find, edit and list the page by its path, id and title, in a file vault and a store vault, and a migration SHALL carry it. A write that takes a path SHALL refuse such a name for a new file or folder.
 
 #### Scenario: An older page named with a full-width colon is reached by every route
 
@@ -28,13 +28,13 @@ When the NFKC form of an existing file name breaks the path rules without adding
 
 #### Scenario: A writer still refuses a new name with such a character
 
-- **WHEN** a caller creates a file at a new path whose name holds a full-width colon
-- **THEN** the write is refused, and the refusal names the safe name
-- **AND** no file with that name or its NFKC form appears
+- **WHEN** a caller creates a file at a new path whose name holds a full-width colon, or creates a folder `Fold：x`
+- **THEN** the write is refused, and the refusal names the safe name, such as `Fold x`
+- **AND** no file or folder with that name or its NFKC form appears
 
 ### Requirement: Moving such a page onto its own path gives it a safe name
 
-A move of such a page onto its own path SHALL rename it to the new-note name rule applied to its file name's stem, with the suffix kept. The move SHALL keep the page id, rewrite links to the page, and report both names. A taken name SHALL refuse it with `DEST_EXISTS`. A move to another path named with such a character SHALL be refused with `INVALID_PATH` naming the safe name. A delete, append or overwrite of such a page SHALL be refused, naming this move.
+A move of such a page onto its own path SHALL rename it to the new-note name rule applied to its file name's stem, with the suffix kept. The move SHALL keep the page id, rewrite links to the page, and report both names. A taken name SHALL refuse it with `DEST_EXISTS`. A move to another path named with such a character SHALL be refused with `INVALID_PATH` naming the safe name. Evermatter SHALL NOT rename a folder of such a name.
 
 #### Scenario: The move renames the page and keeps its links
 
@@ -57,24 +57,55 @@ A move of such a page onto its own path SHALL rename it to the new-note name rul
 - **THEN** the move is refused with `INVALID_PATH`
 - **AND** the refusal names `Rollout plan.md`
 
+#### Scenario: A page in such a folder names the folder
+
+- **GIVEN** a page `brief.md` in a folder `Phase ⒈`
+- **WHEN** a caller moves the page onto its own path
+- **THEN** the move is refused with `INVALID_PATH`
+- **AND** the refusal names `Phase ⒈` and says to rename it on disk or move the page to another folder
+
+### Requirement: A write on such a page names the rescue
+
+A delete or an overwrite of such a page SHALL be refused with `UNSAFE_PATH`, naming the move onto its own path, and so SHALL an append in a file vault. A refusal that no caller can override, such as `APPEND_ONLY`, SHALL come first.
+
 #### Scenario: A delete, an append and an overwrite name the rescue
 
-- **GIVEN** a page `Plan：notes.md`
+- **GIVEN** a file vault that holds a page `Plan：notes.md`
 - **WHEN** a caller deletes it, appends to it or overwrites it
 - **THEN** each write is refused with `UNSAFE_PATH`
 - **AND** the refusal says to move the page onto its own path
 - **AND** the page keeps its bytes
 
+#### Scenario: A store vault appends to the page under its name
+
+- **GIVEN** a store vault that holds a page `Plan：notes.md`
+- **WHEN** a caller appends to it
+- **THEN** the append lands in `Plan：notes.md`
+
+#### Scenario: The tree rule answers before the name
+
+- **GIVEN** a page `Receipt：scan.md` in `Evidence/` and a page `Draft：copy.md` in `Sources/`
+- **WHEN** a caller deletes or overwrites either page, or appends to `Draft：copy.md`
+- **THEN** each write is refused with `APPEND_ONLY`
+- **AND** an append to `Receipt：scan.md` names the move, which renames it `Receipt scan.md` within `Evidence/`
+
 ### Requirement: A listing and a migration count the names that no door opens
 
-A listing that leaves out an entry whose name the path rules refuse as written, such as a literal colon or a trailing dot or space, SHALL say in its outcome how many entries it left out and why, and SHALL NOT name them. It SHALL NOT count a name that may spell a protected path as Windows reads it. A migration to a store vault SHALL count each such file or folder in its report as an `unsafe-name` skip.
+A listing that leaves out an entry whose name the path rules refuse as written, such as a literal colon or a trailing dot or space, SHALL say how many it left out and why, beside its other omissions, without naming them. A paged listing SHALL count each on one page. It SHALL NOT count a name that may spell a protected path as Windows reads it. A migration to a store vault SHALL count each such file or folder as an `unsafe-name` skip.
 
 #### Scenario: A listing counts the names it leaves out
 
-- **GIVEN** a folder that holds a file `Ratio:draft.md` and a folder `Old drafts.`
+- **GIVEN** a folder that holds a file `Ratio:draft.md`, a folder `Old drafts.` and a file `Split＼name.md`
 - **WHEN** an agent lists the folder
 - **THEN** the outcome says that the listing leaves out 2 entries whose names break the file-name rules
-- **AND** neither name appears in the reply
+- **AND** the outcome also says that 1 entry could not be opened
+- **AND** neither `Ratio:draft.md` nor `Old drafts.` appears in the reply
+
+#### Scenario: A paged listing counts a name once
+
+- **GIVEN** a folder that holds a file `b:draft.md` among other pages
+- **WHEN** an agent lists the folder page by page with a cursor
+- **THEN** exactly one page says that the listing leaves out 1 entry
 
 #### Scenario: A listing does not count an alias of a protected folder
 
@@ -87,3 +118,32 @@ A listing that leaves out an entry whose name the path rules refuse as written, 
 - **GIVEN** a file vault that holds a file `Ratio:draft.md`
 - **WHEN** the vault migrates to a store vault
 - **THEN** the migration report counts 1 `unsafe-name` skip
+
+## MODIFIED Requirements
+
+### Requirement: Existing note paths keep their identity
+
+File reads, edits, and deletes SHALL resolve one NFKC filename match within the requested folder. When a name's NFKC form breaks the path rules without adding a path separator, they SHALL resolve its NFC match instead, and a delete SHALL refuse that match, naming the move that renames it. They SHALL refuse ambiguous matches. An in-place rename SHALL fold the new filename and retain the existing folder's spelling.
+
+#### Scenario: An existing note in a compatibility-spelled folder is trashed
+
+- **GIVEN** two folders whose names have the same NFKC form
+- **WHEN** a caller trashes a note from one of those folders
+- **THEN** the note travels to the Trash path in the preview and receipt
+- **AND** recovery puts the note back at the original path
+- **AND** the other folder and its files stay intact
+
+#### Scenario: A filename gains a path separator when it folds
+
+- **WHEN** a permitted listing encounters a filename whose NFKC form adds a path separator
+- **THEN** the listing gives a partial outcome
+- **AND** it reports the skipped name in `diagnostics.skipped_entries` when it can disclose that name
+- **AND** overview reports that such omissions made its counts partial
+- **AND** attempts to read or edit the name ask the caller to rename it on disk
+
+#### Scenario: A name that NFKC makes unsafe resolves by its NFC form
+
+- **GIVEN** a page `Plan：notes.md`, whose NFKC form holds a colon
+- **WHEN** a caller reads, edits or deletes `Plan：notes.md`
+- **THEN** the read and the edit resolve `Plan：notes.md`
+- **AND** the delete is refused with `UNSAFE_PATH`, naming the move onto its own path

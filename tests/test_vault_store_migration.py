@@ -1745,7 +1745,7 @@ def test_a_page_named_with_a_fullwidth_colon_migrates_reads_and_takes_a_safe_nam
 
     A literal colon is a name no door opens: the migration leaves that file out, and its report says so.
     """
-    from evermatter import commands, move_file
+    from evermatter import append_to_file, commands, move_file
     from evermatter.collection_store import preview
 
     page, safe = "Knowledge Base/Notes/Plan：notes.md", "Knowledge Base/Notes/Plan notes.md"
@@ -1771,6 +1771,8 @@ def test_a_page_named_with_a_fullwidth_colon_migrates_reads_and_takes_a_safe_nam
     with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
         token = preview._BOUND.set((vault.resolve(), CollectionWriter(vault, handle), False))
         try:
+            # The store keeps the name as written, so an append lands where a file vault refuses it.
+            append_to_file.append_to_file(vault, path=page, content="The review is booked for May.\n")
             with pytest.raises(move_file.MoveFileError, match=r"use Plan notes\.md"):
                 move_file.move_file(vault, old_path=page, new_path="Knowledge Base/Plan：notes.md", update_wikilinks=False)
             moved = move_file.move_file(vault, old_path=page, new_path=page, update_wikilinks=False)
@@ -1778,7 +1780,8 @@ def test_a_page_named_with_a_fullwidth_colon_migrates_reads_and_takes_a_safe_nam
             preview._BOUND.reset(token)
     assert (moved.old_path, moved.new_path) == (page, safe)
     after = commands.op_read_memory(vault, path=safe)
-    assert after["body"] == read["body"] and after["ref"] == read["ref"]
+    assert after["body"].startswith(read["body"].rstrip("\n")) and after["ref"] == read["ref"]
+    assert after["body"].rstrip("\n").endswith("The review is booked for May.")
 
 
 def test_an_interrupted_rollback_shows_as_its_own_state_and_the_command_finishes_it(

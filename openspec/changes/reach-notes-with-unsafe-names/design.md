@@ -19,13 +19,17 @@ The class is every component whose NFKC form the grammar refuses while its NFC f
 
 Whitespace that folds to a trailing space never qualifies: the grammar refuses the NFC form too. A fold that adds a separator, such as `＼`, keeps its own outcome. A Markdown name such as `Plan．md` is not in the class, because its fold `Plan.md` is valid; it keeps the existing NFKC lookup.
 
-A non-physical open of such a path refuses with `UNSAFE_PATH`. Only a lookup of a name found in the folder (`physical=True`) opens the file. So `create_file` and every other writer that takes a path still refuse a new name with such a character, and the refusal names the safe name. The evidence writer names its files by another rule and can still create such a name; that is outside this change.
+A non-physical open of such a path refuses with `UNSAFE_PATH`. Only a lookup of a name found in the folder (`physical=True`) opens the file. So `create_file` and every other writer that takes a path still refuse a new name with such a character, and the refusal names the safe name. The folder writer (`files.create` with `kind=dir`) checks the same rule itself, because it opens no file. The evidence writer names its files by another rule and can still create such a name; that is outside this change.
 
-A delete, an append and an overwrite of such a page refuse with `UNSAFE_PATH`, and the refusal says to move the page onto its own path first. The Trash name is the page's path folded to NFKC, which no file may hold, and an append or an overwrite opens the path as the writers do. Making these work would need a second spelling rule in the Trash and the writers; the rename is one move.
+A delete, an append and an overwrite of such a page refuse with `UNSAFE_PATH`, and the refusal says to move the page onto its own path first. The Trash name is the page's path folded to NFKC, which no file may hold, and an append or an overwrite opens the path as the writers do. Making these work would need a second spelling rule in the Trash and the writers; the rename is one move. A store vault keeps the name as written and does not open the file, so an append there lands in the page; a delete and an overwrite refuse in both modes.
+
+Each write door raises this refusal after the refusals that no caller can override (custody, `APPEND_ONLY`, read-only trees) and before the ones a caller can (`allow_curated`, `force_orphan`). So the move that the refusal names never meets a hard refusal on retry, and an override never leads to a refusal that only a rename resolves. A page in `Evidence/` still gets the rename refusal on an append, because `Evidence/` allows appends and a move within itself.
 
 ### D2: The rescue is a move onto the page's own path
 
 Once D1 holds, an ordinary move to a valid name works. `files.move` with the same old and new path gives such a page its canonical safe name: `vault.safe_file_name`, the new-note name rule (`sanitize_title_filename`) applied to the file name's stem, with the suffix kept. The move path already keeps the page id, history and receipts, rewrites wikilinks and path mentions, refuses a taken target with `DEST_EXISTS`, and reports both names. The gap was that the move refused its own destination, as the classifier did. A move to another path whose name holds such a character is refused with `INVALID_PATH`, and the refusal names the safe name. In a store vault, which keeps a name as written, the destination name is checked the same way; a destination folder that holds such a character is refused.
+
+Evermatter renames only pages. A move onto its own path of a page whose folder holds such a character refuses with `INVALID_PATH`, naming the folder and the two ways out: rename the folder on disk, or move the page to another folder.
 
 Rejected: a new rename operation, or renaming such pages in the name-drift curation batch. Each adds a second rename path with its own receipts and recovery, and the curation batch derives names for every drifted page, so it would rename pages that nobody asked to change.
 
@@ -33,7 +37,7 @@ Rejected: opening the NFKC spelling as a literal name. On Windows the fold `Plan
 
 ### D3: A listing and a migration count the names that no door opens
 
-A name that the grammar refuses as written, such as a literal colon or a trailing dot or space, stays closed: it may spell an alias of a protected path. A tree walk reports it as `REFUSED_NAME` (`reserved_paths.omission_code`), and a listing counts such entries in its outcome without naming them; the browse overview adds its rename warning. A name that Windows would read as a protected path, once it drops a trailing dot or space or reads a colon as a stream, is not counted. The rule that already silences such aliases of a fold now covers these names too, so a listing never hints at a protected path. Ownership reports such a file or folder as an `unsafe-name` skip, so the migration report, which only the operator reads, counts it, and an importer sweep never judges the rows below it missing.
+A name that the grammar refuses as written, such as a literal colon or a trailing dot or space, stays closed: it may spell an alias of a protected path. A tree walk reports it as `REFUSED_NAME` (`reserved_paths.omission_code`), and a listing counts such entries in its outcome without naming them, beside any other omission in the same outcome; the browse overview adds its rename warning. A paged listing counts an entry on the page whose cursor passes it, so the next page never counts it again. A name that Windows would read as a protected path, once it drops a trailing dot or space or reads a colon as a stream, is not counted. The rule that already silences such aliases of a fold now covers these names too, so a listing never hints at a protected path. Ownership reports such a file or folder as an `unsafe-name` skip, so the migration report, which only the operator reads, counts it, and an importer sweep never judges the rows below it missing.
 
 ### Store importer sweep
 
@@ -43,4 +47,6 @@ The importer sweep walks the vault through ownership, which now classifies a D1 
 
 - A literal colon and a trailing dot or space on disk stay closed. A listing counts them; it never names them.
 - Preserving evidence keeps a full-width colon in a new file name. The evidence writer applies no NFKC name rule today; that is a separate change.
-- A delete, an append or an overwrite of such a page under its kept name.
+- A delete, an append or an overwrite of such a page under its kept name in a file vault.
+- A folder rescue. Evermatter renames no folder; the operator renames such a folder on disk.
+- A literal colon in a new folder name. The folder writer still creates `Lit:dir`, which a listing then counts as left out. This is older debt: a check on the whole resolved path would also refuse a trailing slash, which callers send today.

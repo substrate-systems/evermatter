@@ -69,6 +69,7 @@ from .vault import (
     folder_split_warnings,
     in_append_only_tree,
     in_curated_tree,
+    kept_name_refusal,
     parse_frontmatter,
     plan_log_entry,
     read_guarded_text,
@@ -1278,6 +1279,9 @@ def _move_file_local(
             )
         new_rel = destination.with_name(leaf).as_posix()
         new_abs = vault_root / new_rel
+    if new_rel == old_rel and (kept := kept_name_refusal(new_rel, action=None)) is not None:
+        # A kept file name was renamed above, so the name that still holds the character is a folder's.
+        raise MoveFileError("INVALID_PATH", f"{destination.name} already has a safe name, but {kept}")
     respelled = new_rel if keep_parent_spelling else respell_new_path(vault_root, new_rel, replacing=old_rel)
     if respelled == old_rel != new_rel:
         # Re-spelling led back to the file's own folder: only moving that

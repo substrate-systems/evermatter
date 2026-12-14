@@ -757,23 +757,31 @@ def safe_file_name(name: str) -> str:
     return f"{stem}{suffix}" if stem else ""
 
 
-def kept_name_refusal(path: str, *, action: str | None) -> str | None:
+def kept_name_refusal(path: str, *, action: str | None, leaf_is_folder: bool = False) -> str | None:
     """Why a write door cannot use `path`, and what to do, when a name in it is one that only an existing file
     may hold (`reserved_paths.kept_as_written`); None for any other path.
 
     `action` says what the door does to an existing page ("deleted"); None for a door that may create the file.
+    `leaf_is_folder` is for the door that creates a folder. Evermatter renames only pages, so a folder of such a
+    name is renamed on disk.
     """
     parts = path.replace("\\", "/").split("/")
     index = next((index for index, part in enumerate(parts) if reserved_paths.kept_as_written(part)), None)
     if index is None:
         return None
     kept = parts[index]
+    safe = safe_file_name(kept)
     if index < len(parts) - 1:
         return (
             f"the folder {kept} holds a character, such as a full-width colon, that a new name may not hold; "
-            "move its pages to another folder or rename the folder on disk, then retry"
+            "Evermatter cannot rename a folder, so rename it on disk or move its pages to another folder"
         )
-    safe = safe_file_name(kept)
+    if leaf_is_folder:
+        use = f": use {safe}" if safe else ""
+        return (
+            f"{kept} holds a character, such as a full-width colon, that a new folder name may not hold{use}; "
+            "rename a folder that already has this name on disk"
+        )
     rename = f"rename it {safe}" if safe else "give it a new name"
     if action is not None:
         return (

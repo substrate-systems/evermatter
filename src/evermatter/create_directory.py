@@ -19,6 +19,7 @@ from .vault import (
     VaultPathError,
     folder_split_warnings,
     in_curated_tree,
+    kept_name_refusal,
     resolve_under_vault,
     respell_new_path,
     write_log_entry,
@@ -67,6 +68,9 @@ def create_directory(
     except VaultPathError as e:
         raise CreateDirectoryError(code=e.code, reason=e.reason) from e
     rel_path = respell_new_path(vault_root, rel_path, leaf_is_folder=True)
+    # Reads open such a name as written, so a folder created under one would hold pages no writer reaches.
+    if (kept := kept_name_refusal(rel_path, action=None, leaf_is_folder=True)) is not None:
+        raise CreateDirectoryError(code="UNSAFE_PATH", reason=kept)
 
     # Read-only protection: a subtree marked `readonly`/`excluded` in
     # _access.yaml is a hard refusal (no override). create_directory does a

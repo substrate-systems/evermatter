@@ -131,6 +131,7 @@ def create_file(
     except ValueError as error:
         raise CreateFileError(code="WRITE_REFUSED", reason="target is unavailable") from error
 
+    kept: str | None = None
     try:
         inspect_generic_path(vault_root, rel_path)
     except ReservedPathLeafError as error:
@@ -138,7 +139,8 @@ def create_file(
             code = "RESERVED_PATH" if error.code == "RESERVED_PATH" else "UNSAFE_PATH"
             # Whether a page already holds the name is not probed: one text serves a new file and an existing page.
             kept = kept_name_refusal(rel_path, action=None) if code == "UNSAFE_PATH" else None
-            raise CreateFileError(code=code, reason=kept or "generic destination is unavailable") from error
+            if kept is None:
+                raise CreateFileError(code=code, reason="generic destination is unavailable") from error
 
     append_only = in_append_only_tree(rel_path)
     if append_only:
@@ -156,6 +158,9 @@ def create_file(
     access_reason = access.writable_reason(vault_root, rel_path)
     if access_reason is not None:
         raise CreateFileError(code="READONLY_PROTECTED", reason=access_reason)
+    # After the refusals no caller can override, so the rename it names never meets one; before curated's override.
+    if kept is not None:
+        raise CreateFileError(code="UNSAFE_PATH", reason=kept)
 
     curated = in_curated_tree(rel_path)
     if curated and not allow_curated:

@@ -87,29 +87,31 @@ class ListDirectoryResult:
             "path": self.path,
             "entries": [e.as_dict() for e in self.entries],
         }
+        sentences: list[str] = []
         if self.unnamed_failure or self.skipped:
             count = len(self.skipped)
             if self.unnamed_failure:
-                outcome = "This listing is partial. Some entries could not be opened."
+                sentences.append("This listing is partial. Some entries could not be opened.")
             else:
-                outcome = (
+                sentences.append(
                     f"This listing is partial: {count} {'entry' if count == 1 else 'entries'} "
                     f"could not be opened, so {'it is' if count == 1 else 'they are'} missing from it."
                 )
             if self.unnamed_unsafe_name or any(entry.code == "UNSAFE_NAME" for entry in self.skipped):
-                outcome += " Rename files with unsafe names on disk before opening them."
-            payload = {"outcome": outcome, **payload}
-            if self.skipped:
-                payload["diagnostics"] = {"skipped_entries": [entry.as_dict() for entry in self.skipped]}
+                sentences.append("Rename files with unsafe names on disk before opening them.")
         if self.refused_names:
             count = self.refused_names
-            notice = (
+            them = "it" if count == 1 else "them"
+            sentences.append(
                 f"This listing leaves out {count} {'entry' if count == 1 else 'entries'} whose "
                 f"{'name breaks' if count == 1 else 'names break'} the vault's file-name rules, such as a colon "
-                "or a trailing dot or space. Rename them on disk to open them."
+                f"or a trailing dot or space. Rename {them} on disk to open {them}."
             )
-            outcome = payload.get("outcome")
-            payload = {"outcome": notice if outcome is None else f"{outcome} {notice}", **payload}
+        if sentences:
+            # One outcome holds every omission; the key comes first so an agent reads it before the entries.
+            payload = {"outcome": " ".join(sentences), **payload}
+        if self.skipped:
+            payload["diagnostics"] = {"skipped_entries": [entry.as_dict() for entry in self.skipped]}
         return payload
 
 
@@ -419,7 +421,6 @@ def _list_directory(
     last_selected = entry_sort_key(selected[-1][1], child_path(selected[-1][0])) if selected else None
     omissions_here = {unsafe for unsafe, first in first_omissions.items()
                       if not truncated or (last_selected is not None and first <= last_selected)}
-    refused_here = sum(1 for key in refused_names if not truncated or (last_selected is not None and key <= last_selected))
     skipped.sort(key=lambda entry: entry.path)
     resume_after = None
     if truncated:
@@ -430,18 +431,22 @@ def _list_directory(
              if child_path(relative) in visible),
             None,
         )
-        if resume_after is None and selected and refill:
-            # The entire cut lost release. Seek past it within this request, without publishing its path.
-            relative, kind = selected[-1]
-            later = _list_directory(
-                vault_root, path=path, recursive=recursive, include_hidden=include_hidden, limit=limit,
-                after=entry_sort_key(kind, child_path(relative)), exclude=exclude, release_pass=release_pass,
-                refill=False,
-            )
-            later.unnamed_failure |= bool(omissions_here)
-            later.unnamed_unsafe_name |= True in omissions_here
-            later.refused_names += refused_here
-            return later
+    # The next page starts after its cursor, or after the cut that the refill below seeks past, and counts from there.
+    counted_through = resume_after if resume_after is not None else last_selected
+    refused_here = sum(1 for key in refused_names
+                       if not truncated or (counted_through is not None and key <= counted_through))
+    if truncated and resume_after is None and selected and refill:
+        # The entire cut lost release. Seek past it within this request, without publishing its path.
+        relative, kind = selected[-1]
+        later = _list_directory(
+            vault_root, path=path, recursive=recursive, include_hidden=include_hidden, limit=limit,
+            after=entry_sort_key(kind, child_path(relative)), exclude=exclude, release_pass=release_pass,
+            refill=False,
+        )
+        later.unnamed_failure |= bool(omissions_here)
+        later.unnamed_unsafe_name |= True in omissions_here
+        later.refused_names += refused_here
+        return later
     return ListDirectoryResult(
         path=rel_path, entries=entries, truncated=truncated, skipped=skipped,
         unnamed_failure=bool(omissions_here), unnamed_unsafe_name=True in omissions_here, refused_names=refused_here,

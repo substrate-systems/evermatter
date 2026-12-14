@@ -136,11 +136,47 @@ def test_the_rescue_never_takes_a_name_another_page_holds_and_writers_keep_refus
     assert sorted(path.name for path in (vault / INSIGHTS).glob("Launch*")) == []
 
 
+def test_a_kept_name_in_sources_or_evidence_meets_the_tree_rule_first_and_no_folder_takes_a_kept_name(
+    vault: Path,
+) -> None:
+    """A refusal that named a rename where the retry then failed APPEND_ONLY, or a folder writer that still made a
+    name no write door then reached. Evidence allows appends and a move within itself, so only there the rescue holds."""
+    evidence = "Knowledge Base/Evidence/warranty-claim"
+    (vault / evidence).mkdir(parents=True)
+    receipt = f"{evidence}/Receipt：scan.md"
+    (vault / receipt).write_text("# Receipt\n\nThe receipt for the kettle.\n", encoding="utf-8")
+    source = "Knowledge Base/Sources/Articles/Draft：copy.md"
+    (vault / source).write_text("---\ntype: source\n---\n\n# Draft\n\nBody.\n", encoding="utf-8")
+
+    with library_scope():
+        for page in (receipt, source):
+            with pytest.raises(ValueError, match=r"APPEND_ONLY: .*Deletions are forbidden"):
+                commands.op_delete(vault, path=page, confirm=True)
+            with pytest.raises(ValueError, match=r"APPEND_ONLY: .*Use `add` for sources or `preserve` for evidence"):
+                commands.op_create_file(vault, path=page, content="# Receipt\n\nBody.\n", overwrite=True)
+        with pytest.raises(ValueError, match=r"APPEND_ONLY: .*Sources/ which is immutable"):
+            commands.op_append_to_file(vault, path=source, content="More.\n")
+        with pytest.raises(ValueError, match=r"UNSAFE_PATH: .*move it onto its own path to rename it Receipt scan\.md"):
+            commands.op_append_to_file(vault, path=receipt, content="The kettle failed in May.\n")
+        moved = commands.op_move_file(vault, old_path=receipt, new_path=receipt)
+        commands.op_append_to_file(vault, path=moved["new_path"], content="The kettle failed in May.\n")
+        for folder, safe in (("Fold：x", "Fold x"), ("Stage ⒉", "Stage 2")):
+            with pytest.raises(ValueError, match=rf"UNSAFE_PATH: {folder} holds .* new folder name may not hold: use {safe}"):
+                commands.op_create_file(vault, path=f"{INSIGHTS}/{folder}", kind="dir")
+
+    assert moved["new_path"] == f"{evidence}/Receipt scan.md"
+    assert "failed in May" in (vault / evidence / "Receipt scan.md").read_text(encoding="utf-8")
+    assert (vault / source).is_file()
+    assert not (vault / INSIGHTS / "Fold：x").exists() and not (vault / INSIGHTS / "Stage ⒉").exists()
+
+
 def test_a_listing_counts_the_names_no_door_opens_and_a_folder_that_folds_to_a_trailing_dot_opens(vault: Path) -> None:
     """A listing that left out a literal colon or trailing-dot name without saying so, counted one that aliases a
     protected folder, or a kept folder name that no door opened. `Phase ⒈` folds to `Phase 1.`, a trailing dot,
     so only its name as written is a path."""
     (vault / INSIGHTS / "Ratio:draft.md").write_text("# Ratio\n\nA draft.\n", encoding="utf-8")
+    # A full-width backslash becomes a separator: an unsafe name that the listing reports as unreadable.
+    (vault / INSIGHTS / "Split＼name.md").write_text("# Split\n\nA draft.\n", encoding="utf-8")
     (vault / INSIGHTS / "Old drafts.").mkdir()
     # A trailing dot that Windows drops makes this name an alias of the governance folder: never counted.
     (vault / "Knowledge Base" / "_Governance.").mkdir()
@@ -158,7 +194,13 @@ def test_a_listing_counts_the_names_no_door_opens_and_a_folder_that_folds_to_a_t
         page = commands.op_read_memory(vault, path=f"{INSIGHTS}/Phase ⒈/brief.md")
         with pytest.raises(ValueError, match=r"UNSAFE_PATH: the folder Phase ⒈ holds .* move its pages to another folder"):
             commands.op_create_file(vault, path=f"{INSIGHTS}/Phase ⒈/next.md", content="# Next\n\nBody.\n")
+        brief = f"{INSIGHTS}/Phase ⒈/brief.md"
+        with pytest.raises(ValueError, match=r"INVALID_PATH: brief\.md already has a safe name, but the folder Phase ⒈ "
+                                             r"holds .* rename it on disk"):
+            commands.op_move_file(vault, old_path=brief, new_path=brief)
 
+    # One outcome carries both omissions: the name no door opens and the name counted as breaking the rules.
+    assert "1 entry could not be opened" in listed["outcome"], listed
     assert "leaves out 2 entries whose names break the vault's file-name rules" in listed["outcome"], listed
     assert "Ratio" not in str(listed) and "Old drafts" not in str(listed)
     assert any("must be renamed" in warning for warning in overview["warnings"]), overview
