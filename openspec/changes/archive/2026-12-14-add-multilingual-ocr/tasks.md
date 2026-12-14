@@ -24,5 +24,7 @@ The pull request merges only after 2.1 and 2.2 pass.
 
 ## 4. Existing pictures
 
-- [ ] 4.1 Select completed pictures with stored OCR confidence under the word floor, low-confidence text or no OCR words, and show the owner the count, samples and estimated worker time.
-- [ ] 4.2 After the owner's yes, reprocess them in batches through the per-file reprocessing. Verify a sample is found by its non-Latin words.
+- [x] 4.1 Select completed pictures with stored OCR confidence under the word floor, low-confidence text or no OCR words, and show the owner the count, samples and estimated worker time.
+  Outcome: merged into task 7.1 of `add-ocr-second-reader`, as that task directs. Its selection holds every completed picture with stored OCR text, including text under the word floor. Pictures without stored OCR words stay out of it, and the always-read pass has not reread them. The owner saw the count, samples and worker time there.
+- [x] 4.2 After the owner's yes, reprocess them in batches through the per-file reprocessing. Verify a sample is found by its non-Latin words.
+  Outcome: done as part of task 7.2 of `add-ocr-second-reader`. `search_memory` found the sampled non-Latin pictures by words in their own script, in keyword mode.

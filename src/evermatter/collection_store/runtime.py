@@ -1800,11 +1800,15 @@ def served_create(vault_root, arguments, facade_profile=None):
                     f"entries; until then reads go on and collection writes refuse as {replica.HELD_CODE}")
             elif result.get("publication") == "retry_pending":
                 # The tick keys its back-off on the intent it reads from the head, so read it the same way. This
-                # runs after the commit, so a server without a runtime answers too; its tick then has nothing to hold.
+                # runs after the commit, so the answer stays committed without that read: a server without a runtime,
+                # or a read that fails, keys the back-off on no intent, and the tick then holds nothing back.
                 intent = None
                 if server.runtime is not None:
-                    with connection.head_reader(server.runtime.path, server.runtime.reader_pool()) as reader:
-                        intent = authority.pending_create(reader)
+                    try:
+                        with connection.head_reader(server.runtime.path, server.runtime.reader_pool()) as reader:
+                            intent = authority.pending_create(reader)
+                    except Exception:  # noqa: BLE001 - the create is saved, so its answer must still say so
+                        logger.warning("a committed create could not read its pending intent", exc_info=True)
                 warning = (
                     f"collection_publication_pending ({reason}): the collection is created and the service "
                     f"retries its publication in {server.create_failed(intent):g} s; until then reads go on and "

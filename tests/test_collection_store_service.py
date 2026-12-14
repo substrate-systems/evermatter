@@ -1282,16 +1282,36 @@ def test_a_served_create_that_misses_its_publication_deadline_recovers_without_a
     service.stop()  # the handoff publishes; a pending create would refuse it as FLUSH_PENDING
 
 
+@pytest.mark.parametrize("head", ["readable", "unreadable"])
 def test_a_create_that_is_not_routine_answers_committed_when_its_publication_must_retry(
-        service, monkeypatch, quick_retry):
+        service, monkeypatch, quick_retry, head):
     """Defect: a create that is not routine and whose publication must retry raised after its commit, so its
-    caller heard an uncertain outcome for a saved collection and the store thread never set the back-off."""
+    caller heard an uncertain outcome for a saved collection and the store thread never set the back-off.
+    A failed read of the pending intent after that commit must not make the answer uncertain either."""
     root = service.root
     monkeypatch.setattr(capability, "RELEASED", ON)
     with monkeypatch.context() as fault:
         fault.setattr(authority, "routine_create", lambda intent: False)
         fault.setattr(admission, "_publish_current_epoch", lambda *args, **kwargs: replica.PublicationResult(
             "retry_pending", reason="publication interrupted", stopped=True))
+        if head == "unreadable":
+            create_new, pending_create, returned = admission.create_new, authority.pending_create, threading.Event()
+
+            def flagged_create(*args, **kwargs):
+                try:
+                    return create_new(*args, **kwargs)
+                finally:
+                    returned.set()
+
+            def unreadable(reader):
+                # The store thread runs the request, so its next read after the create returns is the request's own.
+                if returned.is_set():
+                    returned.clear()
+                    raise sqlite3.OperationalError("disk I/O error")
+                return pending_create(reader)
+
+            fault.setattr(admission, "create_new", flagged_create)
+            fault.setattr(authority, "pending_create", unreadable)
         created = call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
                        why="summary", idempotency_key="daily-create", response_detail="full")
         assert operational(created)["status"] == "committed"
@@ -1735,6 +1755,42 @@ def test_a_create_on_a_small_store_finishes_in_its_request(service):
     assert operational(created)["status"] == "committed" and not created.get("warnings")
     assert DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root)
     assert append(root, DAILY, "Daily row")["outcome"] == "committed"
+
+
+@pytest.mark.parametrize("turn", [1, 2], ids=["before its commit", "after its commit"])
+def test_a_create_waits_for_a_read_that_borrows_the_store(service, monkeypatch, turn):
+    """Defect: a create retired the store's writer without waiting, so a read that borrowed the store at that
+    instant refused it as busy, and steady reads kept it from ever committing."""
+    manager, original, retires = service.manager, admission._ProducerSession.runtime, []
+
+    def runtime_beside_a_read(self, *, retire=True, **kwargs):
+        retires.extend([None] if retire else [])
+        if not retire or len(retires) != turn:
+            return original(self, retire=retire, **kwargs)
+        borrowed, leave = threading.Event(), threading.Event()
+
+        def read():
+            with manager._collection_store_checkout():
+                borrowed.set()
+                leave.wait(10)
+
+        reader = threading.Thread(target=read)
+        reader.start()
+        assert borrowed.wait(5)
+        # The read is out when the create retires the writer, and returns while the create may still wait.
+        threading.Timer(0.2, leave.set).start()
+        try:
+            return original(self, retire=retire, **kwargs)
+        finally:
+            leave.set()
+            reader.join(10)
+
+    monkeypatch.setattr(admission._ProducerSession, "runtime", runtime_beside_a_read)
+
+    created = create_daily(service.root)
+
+    assert len(retires) >= turn
+    assert operational(created)["status"] == "committed"
 
 
 def test_a_late_attempt_is_skipped(service, monkeypatch):
