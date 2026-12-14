@@ -43,7 +43,10 @@ from . import (
 from .cli_ops import OpError
 from .kbdir import (
     Layout,
+    bound,
+    is_managed_root_name,
     managed_join,
+    managed_root_key,
     managed_root_parts,
     managed_root_rel,
     managed_split_parts,
@@ -85,10 +88,12 @@ FACE_DELETION_DIRNAME = "face-deletion"
 # `vault.SCHEMA_OVERLAY_DIRNAME`, which this module cannot import; a test keeps the two in step.
 LAYOUT_RECORD_DESCRIPTOR_ID = "layout-record"
 LAYOUT_RECORD_NAME = "vault-layout.yaml"
+RELAYOUT_RECORD_NAME = "relayout-record.yaml"
 LAYOUT_RECORD_PATH = f"_schema/{LAYOUT_RECORD_NAME}"
 # The wrapper's record, as a `root` vault's managed root (the vault root) spells it: with no vault-root record it
 # decides the layout, so a generic write must not create it either. Read once, at import, like the registry below.
 LAYOUT_WRAPPER_RECORD_PATH = managed_join(LAYOUT_RECORD_PATH, layout=Layout.NESTED).casefold()
+_RELAYOUT_RECORD_PATH = f"_schema/{RELAYOUT_RECORD_NAME}"
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 #: A recall sidecar named for the vector space it holds (`index_paths.space_sidecar_name`).
@@ -796,9 +801,10 @@ _REGISTRY = (
     ),
     InternalStateDescriptor(
         LAYOUT_RECORD_DESCRIPTOR_ID, "layout", StatePlacement.VAULT_CANONICAL,
-        # Store mode holds the record as a page, so the store keeps owning it.
+        # Both records belong to layout. The bulk prior-path map contains every moved page's name.
         vault_store=True,
-        exact=(LAYOUT_RECORD_PATH, LAYOUT_WRAPPER_RECORD_PATH),
+        exact=(LAYOUT_RECORD_PATH, LAYOUT_WRAPPER_RECORD_PATH, _RELAYOUT_RECORD_PATH,
+               managed_join(_RELAYOUT_RECORD_PATH, layout=Layout.NESTED).casefold()),
     ),
     InternalStateDescriptor(
         CONNECTOR_BOUNDARY_DESCRIPTOR_ID,
@@ -1299,6 +1305,13 @@ _COMMAND_PATH_ROLES = MappingProxyType(
             ("old_path", "source", "path"),
             ("sources", "source", "path-or-ref-list"),
         ),
+        "read_guarded_note": _roles(("path", "source", "path-or-ref")),
+        "create_guarded_note": _roles(("sources", "source", "path-or-ref-list")),
+        "supersede_guarded_note": _roles(
+            ("path", "source", "path-or-ref"),
+            ("sources", "source", "path-or-ref-list"),
+        ),
+        "set_guarded_note_status": _roles(("path", "source-destination", "path-or-ref")),
         "compile_source": _roles(("sources", "source", "path-or-ref-list")),
         "preserve_artifacts": _roles(("files", "external-source", "external-artifacts")),
         "process_media": _roles(
@@ -1757,6 +1770,10 @@ def _leaf_spelling(value: object, *, physical: bool = False) -> tuple[str, str]:
     assert isinstance(value, (str, os.PathLike))
     spelling = os.fspath(value)
     if not physical:
+        if kept_as_written(spelling):
+            # Only the name found on disk (`physical=True`) opens such a file. A path the caller spelled never
+            # opens or creates one, so no writer makes a name that today's naming rule refuses.
+            raise ReservedPathLeafError("UNSAFE_PATH")
         spelling = unicodedata.normalize("NFKC", spelling)
     relative = spelling.replace("\\", "/")
     parent, separator, leaf = relative.rpartition("/")
@@ -1896,7 +1913,7 @@ def _scoped_leaf_names(
                 # fill attempt while calls use the full path at this version.
                 listings.add(_FolderListing(version, None, 1))
                 return None
-            grouped.setdefault(unicodedata.normalize("NFKC", name), []).append(name)
+            grouped.setdefault(name_key(name), []).append(name)
     except held_fs.HeldFsError:
         return None
     after = filesystem.directory_version(parent)
@@ -1912,7 +1929,7 @@ def _physical_leaf_candidates(
     parent: held_fs.HeldDirectory,
     leaf: str,
 ) -> tuple[held_fs.SagaRecord, ...]:
-    """Every stable child under `parent` whose NFKC form is `leaf`.
+    """Every stable child under `parent` whose `name_key` is `leaf`.
 
     A byte-exact filesystem (Linux ext4) stores a macOS-origin NFD name and its
     NFKC form as different names, so the exact logical spelling and the actual
@@ -1933,7 +1950,7 @@ def _physical_leaf_candidates(
             children = selected
     if children is None:
         children = filesystem.children(
-            parent, name_filter=lambda name: unicodedata.normalize("NFKC", name) == leaf,
+            parent, name_filter=lambda name: name_key(name) == leaf,
         )
     if not children.ok:
         code = children.error.code if children.error is not None else "IO_REFUSED"
@@ -1968,7 +1985,7 @@ def resolve_physical_relative(
 
     # Only the leaf participates in this lookup. Normalising a parent could select another folder.
     parent_path, exact_leaf = _leaf_spelling(value, physical=True)
-    leaf = unicodedata.normalize("NFKC", exact_leaf)
+    leaf = name_key(exact_leaf)
     stored = _stored_key(vault_root, parent_path, leaf)
     if stored is not None:
         return stored
@@ -2619,8 +2636,15 @@ def _refuse_stored_pages(
     for value in values:
         try:
             parent, leaf = _leaf_spelling(value)
-        except ReservedPathLeafError:
-            continue
+        except ReservedPathLeafError as error:
+            # A kept name (`kept_as_written`) refuses only the non-physical open, and a physical move still
+            # reaches it, so the store decides on the name as written; skipping it let that move change a page.
+            if error.code != "UNSAFE_PATH":
+                continue
+            try:
+                parent, leaf = _leaf_spelling(value, physical=True)
+            except ReservedPathLeafError:
+                continue
         rel = leaf if parent == "." else f"{parent}/{leaf}"
         owned = (
             ownership.owns_folder(rel)
@@ -3093,7 +3117,7 @@ def _read_generic_tree_held(
     if classified.disposition is PathDisposition.INVALID:
         raise ReservedPathLeafError("UNSAFE_PATH")
     assert isinstance(value, (str, os.PathLike))
-    relative = unicodedata.normalize("NFKC", os.fspath(value)).replace("\\", "/")
+    relative = open_spelling(os.fspath(value))
     acquired = held_fs.acquire(Path(vault_root))
     if not acquired.ok:
         raise ReservedPathLeafError("CAPABILITY_UNAVAILABLE")
@@ -3672,9 +3696,10 @@ def _iter_generic_tree_held(
                     if (on_unsafe_file is not None and record.identity.kind == "file"
                             and child_classification.invalid_code == "UNSAFE_NAME"):
                         on_unsafe_file(record.relative_path)
-                    if entry_failed is not None and child_classification.invalid_code == "UNSAFE_NAME":
+                    if (entry_failed is not None and child_classification.disposition is PathDisposition.INVALID
+                            and (code := omission_code(child)) is not None):
                         # The directory supplied an identity, but the path parser cannot open this name.
-                        candidates.append((record, child, child_classification.invalid_code))
+                        candidates.append((record, child, code))
                     continue
                 candidates.append((record, child, None))
             chosen = None if select is None else frozenset(
@@ -3887,6 +3912,10 @@ UNSAFE_NAME_REASON = (
     "Rename the file on disk if it has this name, or use the note's vault path."
 )
 
+#: The code that a tree walk reports for a name the path rules refuse without UNSAFE_NAME (`omission_code`).
+#: A listing counts such names and never names them: a literal colon or trailing dot is close to an alias.
+REFUSED_NAME = "REFUSED_NAME"
+
 
 def _classify_logical(value: object, *, allow_colon: bool = False) -> PathClassification:
     if not isinstance(value, (str, os.PathLike)):
@@ -3896,29 +3925,60 @@ def _classify_logical(value: object, *, allow_colon: bool = False) -> PathClassi
         return _invalid("path spelling is invalid")
     normal = unicodedata.normalize("NFKC", raw)
     classified = _classify_spelling(normal, allow_colon=allow_colon)
-    if (classified.disposition is PathDisposition.RESERVED
-            or raw == normal or not changes_path_boundaries(raw, normal)):
+    if classified.disposition is PathDisposition.RESERVED or raw == normal:
+        return classified
+    if not changes_path_boundaries(raw, normal):
+        if classified.disposition is PathDisposition.INVALID and kept_as_written(raw):
+            # The fold made a name the grammar refuses, such as a full-width colon's colon. The name as
+            # written is a plain file name on every platform, so it names the file that holds it.
+            kept = _classify_spelling(open_spelling(raw), allow_colon=allow_colon)
+            if kept.disposition is not PathDisposition.INVALID:
+                return kept
         return classified
     literal = _classify_spelling(raw, allow_colon=allow_colon)
     if literal.blocked:
         return literal
-    if classified.blocked:
-        # Inspect folded aliases only to suppress diagnostics for protected paths. Empty
-        # components and Windows' ignored trailing dots and spaces do not prove a name is safe.
-        parts: list[str] = []
-        for token in normal.replace("\\", "/").split("/"):
-            if token.rstrip(" ") == "..":
-                parts.append("..")
-            elif part := token.rstrip(" ."):
-                parts.append(part)
-        if (not allow_colon and any(":" in part for part in parts)) or _classify_vault_parts(tuple(parts)).blocked:
-            return classified
-        if ".." in parts:
-            # The lexical rewrite is a refusal check and cannot authorize an open.
-            collapsed = posixpath.normpath("/" + "/".join(parts)).lstrip("/")
-            if collapsed and _classify_vault_parts(tuple(collapsed.split("/"))).blocked:
-                return classified
+    if classified.blocked and ((not allow_colon and ":" in normal) or _protected_alias(normal, streams=False)):
+        return classified
     return _invalid(UNSAFE_NAME_REASON, code="UNSAFE_NAME")
+
+
+def _protected_alias(normal: str, *, streams: bool) -> bool:
+    """Whether `normal` may name a protected path as Windows reads it, which suppresses its diagnostics.
+
+    Empty components and Windows' ignored trailing dots and spaces do not prove a name is safe. With `streams`,
+    a colon starts a stream name, so a component names the file before its colon.
+    """
+    parts: list[str] = []
+    for token in normal.replace("\\", "/").split("/"):
+        if streams:
+            token = token.split(":", 1)[0]
+        if token.rstrip(" ") == "..":
+            parts.append("..")
+        elif part := token.rstrip(" ."):
+            parts.append(part)
+    if _classify_vault_parts(tuple(parts)).blocked:
+        return True
+    if ".." in parts:
+        # The lexical rewrite is a refusal check and cannot authorize an open.
+        collapsed = posixpath.normpath("/" + "/".join(parts)).lstrip("/")
+        return bool(collapsed) and _classify_vault_parts(tuple(collapsed.split("/"))).blocked
+    return False
+
+
+def omission_code(value: str) -> str | None:
+    """The code under which a listing reports that it left out `value`, without naming it, or None.
+
+    UNSAFE_NAME for a fold that adds a separator, as `classify_logical` decides. REFUSED_NAME for another name
+    that the path rules refuse, such as a literal colon or a trailing dot or space. None for a name that the
+    rules accept, and for a refused name that may spell a protected path: a listing never hints at one.
+    """
+    classification = classify_logical(value)
+    if classification.disposition is not PathDisposition.INVALID:
+        return None
+    if classification.invalid_code is not None:
+        return classification.invalid_code
+    return None if _protected_alias(unicodedata.normalize("NFKC", value), streams=True) else REFUSED_NAME
 
 
 def _classify_spelling(text: str, *, allow_colon: bool) -> PathClassification:
@@ -3939,6 +3999,61 @@ def _classify_spelling(text: str, *, allow_colon: bool) -> PathClassification:
     return _classify_vault_parts(parts)
 
 
+def open_spelling(value: str) -> str:
+    """The spelling a door opens for an existing path, one component at a time.
+
+    Each component opens as its NFKC form, the form every door compares names by. A component
+    whose NFKC form the grammar refuses, though the fold adds no separator, opens as its NFC
+    form instead: a full-width colon folds to a colon, which no vault name may hold, while the
+    name as written is a plain file name on every platform. Canonical composition adds no
+    character that the grammar reads, so the NFC form never becomes a colon or a separator.
+    A component whose NFC form the grammar refuses too keeps its NFKC form, which the
+    classifier then refuses.
+    """
+    return "/".join(name_key(component) for component in value.replace("\\", "/").split("/"))
+
+
+def kept_as_written(value: str) -> bool:
+    """Whether a component of `value` opens as written, not as its NFKC form (`open_spelling`).
+
+    Such a path names an existing file only through `physical=True`: a door never opens or creates its fold.
+    """
+    # Per component: a fold that adds a separator (`＼`) keeps its NFKC key, so it is not kept as written.
+    return any(
+        name_key(component) != unicodedata.normalize("NFKC", component)
+        for component in value.replace("\\", "/").split("/")
+    )
+
+
+def name_key(name: str) -> str:
+    """The key under which a door finds one file name in its folder: `open_spelling` of one component."""
+    folded = unicodedata.normalize("NFKC", name)
+    # A folder lookup keys every entry, so the grammar runs only where the NFC form could win: never for a
+    # decomposed (NFD) name, whose NFC form is its NFKC form, and once per compatibility-character name.
+    if folded == name or unicodedata.normalize("NFC", name) == folded:
+        return folded
+    return _compatibility_name_key(name)
+
+
+@functools.lru_cache(maxsize=16_384)
+def _compatibility_name_key(name: str) -> str:
+    """`name_key` of a name whose NFC and NFKC forms differ.
+
+    The cache holds because the grammar refuses one component by its fixed spelling rules (`_classify_spelling`).
+    """
+    folded = unicodedata.normalize("NFKC", name)
+    if not changes_path_boundaries(name, folded) and _refused_name(folded):
+        composed = unicodedata.normalize("NFC", name)
+        if not _refused_name(composed):
+            return composed
+    return folded
+
+
+def _refused_name(name: str) -> bool:
+    """Whether the path grammar (`_classify_spelling`) refuses `name` as one path component."""
+    return _classify_spelling(name, allow_colon=False).disposition is PathDisposition.INVALID
+
+
 def _classify_vault_parts(parts: tuple[str, ...]) -> PathClassification:
     below = managed_split_parts(parts, key=_fold)
     return _classify_parts(tuple(_fold(part) for part in (parts if below is None else below)))
@@ -3948,15 +4063,21 @@ def classify_logical(value: object) -> PathClassification:
     """Classify one KB-relative or vault-prefixed spelling without touching disk."""
 
     if type(value) is str:
-        return _classify_logical_text(value, managed_state(), id(_REGISTRY))
+        return _classify_logical_text(value, classification_state(), id(_REGISTRY))
     return _classify_logical(value)
 
 
+def classification_state() -> tuple[str, tuple[str, ...], str]:
+    """The naming rules used by the reserved-path caches, including the legacy wrapper."""
+    root, unmanaged = managed_state()
+    return root, unmanaged, managed_root_key(layout=Layout.NESTED) if bound().layout is Layout.ROOT else root
+
+
 # A whole-vault walk classifies every entry, and the answer depends only on the
-# spelling, the managed root's name and unmanaged entries and the registry, which the key carries.
+# spelling, the layout naming rules and the registry, which the key carries.
 @functools.lru_cache(maxsize=65_536)
 def _classify_logical_text(
-    value: str, _managed: tuple[str, tuple[str, ...]], _registry_id: int
+    value: str, _managed: tuple[str, tuple[str, ...], str], _registry_id: int
 ) -> PathClassification:
     return _classify_logical(value)
 
@@ -4031,10 +4152,16 @@ def _prefilter() -> _Prefilter:
 
 def _classify_parts(parts: tuple[str, ...]) -> PathClassification:
     canonical = managed_root_rel() if not parts else managed_join("/".join(parts))
-    if not _prefilter().may_match(parts):
-        return PathClassification(PathDisposition.ORDINARY, canonical=canonical)
     replica = _DESCRIPTOR_BY_ID[REPLICA_DESCRIPTOR_ID]
-    if replica.matches(parts):
+    # A relayout keeps a private replica for older readers at this one previous spelling.
+    legacy_replica = (
+        len(parts) > 1 and parts[1] in replica.trees and bound().layout is Layout.ROOT
+        and is_managed_root_name(parts[0], layout=Layout.NESTED, key=_fold)
+        and not outside_managed_root(parts[0], key=_fold)
+    )
+    if not legacy_replica and not _prefilter().may_match(parts):
+        return PathClassification(PathDisposition.ORDINARY, canonical=canonical)
+    if legacy_replica or replica.matches(parts):
         return PathClassification(
             PathDisposition.RESERVED,
             descriptor_id=replica.id,
@@ -6380,7 +6507,7 @@ def classify_physical(
         return logical
     root = Path(vault_root)
     assert isinstance(value, (str, os.PathLike))
-    physical_text = unicodedata.normalize("NFKC", os.fspath(value)).replace("\\", "/")
+    physical_text = open_spelling(os.fspath(value))
     physical_parts = tuple(physical_text.split("/"))
     below = managed_split_parts(physical_parts, key=_fold)
     physical_parts = (*managed_root_parts(), *(physical_parts if below is None else below))

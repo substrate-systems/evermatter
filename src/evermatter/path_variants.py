@@ -243,7 +243,12 @@ def _candidates(root: Path, view: Any, folder: str, projection: _Projection) -> 
             if pair is not None:
                 page, original = pair
                 if rel == page and ownership.is_markdown(original) and original not in present:
-                    hidden.append({"path": rel, "code": "MISSING_ORIGINAL", "reason": f"restore {original} before merging"})
+                    if vault.folder_entries(root, view, original) is not None:
+                        # The move refuses such an original as it does here: no restore can clear it.
+                        code, reason = "MOVE_FAILED", f"{original} is not one ordinary file; make it one before merging"
+                    else:
+                        code, reason = "MISSING_ORIGINAL", f"restore {original} before merging"
+                    hidden.append({"path": rel, "code": code, "reason": reason})
                     continue
                 sibling = original if rel == page else page
                 if sibling > rel and sibling in present:
@@ -557,7 +562,7 @@ def _previewed(root: Path, unit: dict) -> dict:
             root, old_path=unit["from"], new_path=unit["to"], update_wikilinks=True, preview=True
         )
     except MoveFileError as error:
-        return {**unit, "code": error.code, "reason": error.reason}
+        return {**unit, **error.as_dict()}
     refused = [row for row in result.referrers if row.get("outcome") == "refused"]
     if refused or result.preview_digest is None:
         first = refused[0] if refused else {"code": "MOVE_REFUSED", "cause": "the move cannot commit"}
@@ -573,7 +578,7 @@ def _move(root: Path, unit: dict) -> dict:
     for _attempt in (1, 2):
         previewed = _previewed(root, unit)
         if "digest" not in previewed:
-            return _skipped(unit, previewed["code"], previewed["reason"])
+            return _skipped(unit, previewed["code"], previewed["reason"], previewed.get("diagnostics", ""))
         try:
             # The hold waits out another writer's turn instead of failing the move.
             result = maintenance_jobs.in_hold(
@@ -593,7 +598,7 @@ def _move(root: Path, unit: dict) -> dict:
             if error.code == PREVIEW_REQUIRED:
                 # A page this move rewrites changed between its preview and its commit.
                 continue
-            return _skipped(unit, error.code, error.reason)
+            return _skipped(unit, error.code, error.reason, error.diagnostics)
         moved = {"from": result.old_path, "to": result.new_path}
         if result.paired_original is not None:
             original, destination = result.paired_original
@@ -602,9 +607,11 @@ def _move(root: Path, unit: dict) -> dict:
     return _skipped(unit, PREVIEW_REQUIRED, "its referrers kept changing; preview again")
 
 
-def _skipped(unit: dict, code: str, reason: str) -> dict:
+def _skipped(unit: dict, code: str, reason: str, diagnostics: str = "") -> dict:
     """A unit that did not move, and why: a capture names its original beside its note."""
     row = {"path": unit["from"], "code": code, "reason": reason}
+    if diagnostics:
+        row["diagnostics"] = diagnostics
     if "original" in unit:
         row["original"] = unit["original"]["from"]
     return row

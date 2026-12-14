@@ -907,3 +907,31 @@ def test_the_rehearsal_loaded_scrub_clears_every_setting_prefix():
     from evermatter.env_compat import SETTING_PREFIXES
 
     assert rehearsal_prefixes == SETTING_PREFIXES
+
+
+@pytest.mark.parametrize("entry", ["run", "vault run"])
+def test_a_run_never_starts_while_the_host_refuses_its_disk(tmp_path, monkeypatch, entry):
+    """Fails when an outcome run starts while the host's admission refuses it: unchecked runs then fill the
+    shared disk under the run root past its critical band."""
+    from membench.outcome.vault import __main__ as vault_cli
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    harness = bin_dir / "harness"
+    # The host's --json shape: the verdict, its reasons, then every measure, the healthy ones included.
+    verdict = {
+        "verdict": "refuse",
+        "reasons": ["disk_free_after_gb:/runs 3.5 GiB is below the 30 GiB critical band"],
+        "measures": {"guest_available_gb": {"value": 18.0}, "disk_free_after_gb:/runs": {"value": 3.5}},
+    }
+    harness.write_text(f"#!/bin/sh\ncat <<'EOF'\n{json.dumps(verdict)}\nEOF\nexit 1\n")
+    harness.chmod(harness.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    started = []
+    monkeypatch.setattr(command, "run_suite", lambda *args, **kwargs: started.append(args))
+    monkeypatch.setattr(vault_cli.run, "run", lambda *args, **kwargs: started.append(args))
+
+    with pytest.raises(SystemExit, match="refused this run: disk_free_after_gb:/runs 3.5 GiB is below the 30 GiB critical"):
+        (command._cmd_run if entry == "run" else vault_cli.cmd_run)(SimpleNamespace())
+
+    assert started == []

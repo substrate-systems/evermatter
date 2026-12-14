@@ -39,7 +39,7 @@ try:
 except ImportError:  # Windows has no resource module, so spans there carry no thread_waits.
     resource = None
 
-from . import recall_timing
+from . import recall_timing, request_budget
 
 #: Unique per call, unlike the client-supplied request id, so concurrent calls
 #: sharing a request id can never cross-attribute their measurements.
@@ -89,6 +89,13 @@ PROCESS_CPU_US = "process_cpu_us"
 #: platform does not count a thread's own waits.
 THREAD_WAITS = "thread_waits"
 CPU_FIELDS = frozenset({THREAD_CPU_US, PROCESS_CPU_US, THREAD_WAITS})
+#: Milliseconds of the span that ran after its call's request deadline had passed. Only spans timed
+#: by `span()`, recall stage spans and intervals closed by `record_span_since` measure it; on those,
+#: absence means the span ended in time or the call had no budget. Other recorded spans never
+#: carry it, so there its absence says nothing. `command.leaf` shows the command's whole overrun.
+PAST_DEADLINE_MS = "past_deadline_ms"
+#: Fixed fields every timed span may carry, outside the caller's five measurements.
+METADATA_FIELDS = CPU_FIELDS | {PAST_DEADLINE_MS}
 # RUSAGE_THREAD is Linux only; elsewhere the thread's waits are not counted.
 _RUSAGE_THREAD = getattr(resource, "RUSAGE_THREAD", None)
 # These fixed measurements describe projection I/O as integer counts and byte totals.
@@ -226,8 +233,8 @@ def _merge_fields_locked(
         if not FIELD_KEY_PATTERN.match(clean_key):
             _warn_rejected_field_key(clean_key)
             continue
-        measurements = len(totals.keys() - CPU_FIELDS)
-        if (clean_key not in CPU_FIELDS and clean_key not in totals
+        measurements = len(totals.keys() - METADATA_FIELDS)
+        if (clean_key not in METADATA_FIELDS and clean_key not in totals
                 and measurements >= MAX_FIELDS_PER_SPAN):
             continue
         try:
@@ -257,26 +264,38 @@ def thread_waits() -> int | None:
     return resource.getrusage(_RUSAGE_THREAD).ru_nvcsw
 
 
-def cpu_started() -> tuple[int, int, int | None] | None:
-    """The thread and process CPU clocks and the thread's waits at a span's start.
+def cpu_started() -> tuple[int, int, int | None, float] | None:
+    """The thread and process CPU clocks, the thread's waits and the monotonic time at span start.
 
     None outside an MCP call.
     """
     if MCP_CALL_TOKEN.get() is None:
         return None
-    return time.thread_time_ns(), time.process_time_ns(), thread_waits()
+    return time.thread_time_ns(), time.process_time_ns(), thread_waits(), time.monotonic()
 
 
-def cpu_fields(started: tuple[int, int, int | None]) -> dict[str, int]:
-    """The CPU metadata fields for a span that began at `started`."""
-    thread_ns, process_ns, waits = started
+def cpu_fields(started: tuple[int, int, int | None, float]) -> dict[str, int]:
+    """The metadata fields for a span that began at `started`: CPU, waits, past deadline."""
+    thread_ns, process_ns, waits, began = started
     fields = {
         THREAD_CPU_US: (time.thread_time_ns() - thread_ns) // 1000,
         PROCESS_CPU_US: (time.process_time_ns() - process_ns) // 1000,
     }
     if waits is not None and (now := thread_waits()) is not None:
         fields[THREAD_WAITS] = now - waits
+    fields.update(past_deadline_fields(began))
     return fields
+
+
+def past_deadline_fields(began: float) -> dict[str, int]:
+    """`past_deadline_ms` for an interval from `began` (monotonic) to now; empty if in time."""
+    budget = request_budget.current()
+    if budget is None:
+        return {}
+    # The call's own deadline, not a part's nearer one (`leaving`, `capped`): the row asks
+    # which stage kept the caller waiting past the request budget.
+    past = time.monotonic() - max(began, budget.request.deadline)
+    return {PAST_DEADLINE_MS: int(past * 1000)} if past > 0 else {}
 
 
 @recall_timing.collect_span
@@ -385,7 +404,9 @@ def record_span_since(name: str, mark_name: str) -> None:
             started = (entry or {}).get("marks", {}).get(str(mark_name)[:NAME_MAX_CHARS])
         if started is None:
             return
-        record_span(name, (time.monotonic() - float(started)) * 1000.0)
+        record_span(
+            name, (time.monotonic() - float(started)) * 1000.0, past_deadline_fields(float(started))
+        )
     except Exception:  # noqa: BLE001 - instrumentation must never break a call
         pass
 

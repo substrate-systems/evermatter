@@ -1271,7 +1271,9 @@ class ReleaseCache:
         #: why the kept decisions were last dropped, and a digest of the key inputs they were kept under
         #: (equal inputs give equal digests within one process only).
         self.view_decisions = self.view_hits = 0
-        self.last_drop = self.kept_key_digest = None
+        self.last_drop = self.last_whole_drop = self.kept_key_digest = None
+        #: `last_drop` is one slot that a later drop of a single collection's views overwrites; this one keeps the
+        #: reason of the last drop that cleared every kept decision, which the admission log shows beside it.
         #: The code that opened the transaction in progress (`begin`), which `last_drop` names for a write that
         #: nothing accounted, so the log shows which job left it.
         self.owner = None
@@ -1299,7 +1301,7 @@ class ReleaseCache:
             stamp = self._stamp()
             if stamp[0] != self.accounted or stamp[1:] != self.observed[1:] or self.unmanaged:
                 self.unmanaged = True
-                self.last_drop = self._moved(stamp, f"in {self.owner or 'an unnamed transaction'}")
+                self.last_drop = self.last_whole_drop = self._moved(stamp, f"in {self.owner or 'an unnamed transaction'}")
                 self.clear()
         else:
             changed = self._stamp() != self.observed
@@ -1307,7 +1309,7 @@ class ReleaseCache:
                 # total_changes does not rewind on ROLLBACK. An unknown transaction
                 # stays non-reusable until its owner leaves that transaction.
                 self.unmanaged = self.conn.in_transaction and (changed or self.unmanaged)
-                self.last_drop = self._moved(self._stamp(), "outside a managed transaction")
+                self.last_drop = self.last_whole_drop = self._moved(self._stamp(), "outside a managed transaction")
                 self.clear()
 
     def _moved(self, stamp, where):
@@ -1496,7 +1498,7 @@ class ReleaseCache:
             self.projections.clear()
             reason = ("rollback" if not committed else "unrecorded write" if not recorded
                       else "write that names no collection")
-            self.last_drop = f"{reason} in {self.owner or 'an unnamed transaction'}"
+            self.last_drop = self.last_whole_drop = f"{reason} in {self.owner or 'an unnamed transaction'}"
         elif dropped is not None:
             self._drop_views(dropped, "collection write" if self.pending else "view write")
         # The shared decisions drop by this one rule. Ahead of the bookkeeping below: a `finish` that raises

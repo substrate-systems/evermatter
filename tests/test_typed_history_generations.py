@@ -153,7 +153,8 @@ def previous_release(patch):
                   .replace(", :item_key_scheme)", ")"))
     current_manifest = writer.CollectionWriter._collection_manifest
     patch.setattr(writer.CollectionWriter, "_collection_manifest",
-                  lambda self, row: current_manifest(self, {"item_key_scheme": "hashed-v1", **dict(row)}))
+                  lambda self, row, **options: current_manifest(
+                      self, {"item_key_scheme": "hashed-v1", **dict(row)}, **options))
     patch.setattr(tables, "INSERT_IDENTITY", text(
         "INSERT INTO version_identity(row_id,row_version,encoding,payload_hash,txn_id,schema_version) "
         "VALUES(:row_id,:row_version,:encoding,:payload_hash,:txn_id,:schema_version)"))

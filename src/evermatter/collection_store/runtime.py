@@ -1145,19 +1145,14 @@ class CollectionStoreRuntime:
         def stopped():
             return time.monotonic() >= deadline or (cancelled is not None and cancelled())
 
-        writer, after, passes = CollectionWriter(self.root, handle), None, 0
+        from . import views
+
         try:
             with principal.library_scope():
-                # One pass installs each view; the next confirms it current. Each pass is one window.
-                while passes < 2 and not stopped():
-                    if handle.connection.execute(
-                            "SELECT 1 FROM projection_state WHERE state='pending' LIMIT 1").fetchone() is None:
-                        return
-                    after = writer.reconcile_views(
-                        limit=VIEW_BATCH_PATHS, after=after, pending_only=True, stop=stopped,
-                        missing_ready=(lambda cid: False)
-                        if capability.collection_views_enabled(self.root) else None)["next_path"]
-                    passes += after is None
+                views.drain_pending(
+                    CollectionWriter(self.root, handle), limit=VIEW_BATCH_PATHS, stop=stopped,
+                    missing_ready=(lambda cid: False) if capability.collection_views_enabled(self.root) else None,
+                )
         except Exception:  # noqa: BLE001 - the next holder's startup pass installs what is left
             logger.warning("pending collection views were not installed before the handoff", exc_info=True)
 

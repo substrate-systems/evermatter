@@ -4929,6 +4929,10 @@ def test_every_command_and_finite_selector_has_total_path_role_metadata() -> Non
         },
         "query_dataset": {"path"},
         "read_media": {"path", "paths"},
+        "read_guarded_note": {"path"},
+        "create_guarded_note": {"sources"},
+        "supersede_guarded_note": {"path", "sources"},
+        "set_guarded_note_status": {"path"},
     }
 
     for command in (*commands.COMMANDS, *commands.PRODUCT_COMMANDS):

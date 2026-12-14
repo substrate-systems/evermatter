@@ -32,6 +32,7 @@ from . import (
     source_result_attribution,
     table_calls,
 )
+from .asr_facts import LANGUAGE_MODE_MULTILINGUAL
 from .cli_ops import OpError
 from .mutation_terminal import as_reused, unapplied_parts
 from .preserve import (
@@ -2342,7 +2343,7 @@ def _commit_staged_sources(
                         )
                     if duplicate is None:
                         transcript, transcript_warnings = _redacted_transcript(transcripts, index)
-                        diarize, tracks = artifact.diarize, artifact.tracks
+                        diarize, tracks, language_pin = artifact.diarize, artifact.tracks, None
                         if (
                             correction_speech_original is not None
                             and media_jobs.job_store_path(vault_root).is_file()
@@ -2354,6 +2355,9 @@ def _commit_staged_sources(
                                 diarize = pending.diarize
                             if pending is not None and pending.do_ocr and pending.tracks is not None:
                                 tracks = pending.tracks
+                            multilingual = pending is not None and pending.language_mode == LANGUAGE_MODE_MULTILINGUAL
+                            if pending is not None and pending.do_ocr and (pending.language is not None or multilingual):
+                                language_pin = (pending.language, multilingual)
                         result = add_module.add(
                             vault_root,
                             source_schema,
@@ -2365,7 +2369,8 @@ def _commit_staged_sources(
                                 content_type=artifact.content_type,
                                 diarize=diarize,
                                 tracks=tracks,
-                                tracks_page=(
+                                language_pin=language_pin,
+                                reused_page=(
                                     source_fields["correction"].old_source if correction_speech_original is not None else None
                                 ),
                             ),

@@ -225,8 +225,12 @@ class SourceArtifact:
     diarize: bool | None = None
     #: A declaration of the recording's separate microphones, read by `speech_tracks.declaration`.
     tracks: tuple[Track, ...] | None = None
-    #: The page of the recording that a correction reuses: its declaration stays as written unless `tracks` gives one.
-    tracks_page: str | None = None
+    #: The page of the recording that a correction reuses: its speech choices (`preserve.keep_speech_pins`) stay as
+    #: written unless `diarize` or `tracks` give them.
+    reused_page: str | None = None
+    #: The language a queued request of the reused recording asks for, as `preserve.asr_language_pin` reads it:
+    #: newer than the reused page's own pin, so it replaces that pin.
+    language_pin: tuple[str | None, bool] | None = None
 
 
 def source_artifact_name(filename: str) -> str:
@@ -843,11 +847,16 @@ def add(
     supersede_targets = _supersede_targets(vault_root, folder_path, supersede)
     name_prefix = (raw_guard.PREFIX if raw_protection else "") + f"{date_iso}-"
     stem = name_prefix + filename_slug
+    exomem_id = None
     # No directory is created here: the batch creates the folder with the page
     # and removes it again if the commit is refused.
     if artifact is None:
         artifact_path: Path | None = None
-        title_check = title_occupancy.TitleCheck(vault_root, slug, dated=True, title=title)
+        if _import_resume is None:
+            exomem_id = memory_refs.new_id()
+        title_check = title_occupancy.TitleCheck(
+            vault_root, slug, dated=True, title=title, identity=exomem_id,
+        )
         source_path = (
             title_check.unique_page_path(folder_path, stem, date_prefix=name_prefix)
             if title_check.vault_wide
@@ -906,9 +915,10 @@ def add(
 
     tags_clean = _clean_tags(tags)
     tag_warnings = tag_variants.advise_authored(vault_root, tags_clean)
-    exomem_id = (
-        memory_refs.parse_memory_ref(_import_resume[0].ref) if _import_resume is not None else memory_refs.new_id()
-    )
+    if exomem_id is None:
+        exomem_id = (
+            memory_refs.parse_memory_ref(_import_resume[0].ref) if _import_resume is not None else memory_refs.new_id()
+        )
 
     sidecar_shaped = bool(transcript and artifact is not None)
     capture_content = content
@@ -970,11 +980,18 @@ def add(
             + f"\n\n{SIDECAR_PRESERVED_NOTES_SENTINEL}\n## Preserved notes\n\n{capture_content.strip()}\n"
         )
     if artifact is not None:
-        from .preserve import keep_speech_tracks_pin, set_diarize_pin, set_speech_tracks_pin
+        from .preserve import (
+            keep_speech_pins,
+            set_asr_language_pin,
+            set_diarize_pin,
+            set_speech_tracks_pin,
+        )
 
+        if artifact.reused_page is not None:
+            source_md = keep_speech_pins(source_md, artifact.reused_page)
+        if artifact.language_pin is not None:
+            source_md = set_asr_language_pin(source_md, *artifact.language_pin)
         source_md = set_diarize_pin(source_md, artifact.diarize)
-        if artifact.tracks_page is not None:
-            source_md = keep_speech_tracks_pin(source_md, artifact.tracks_page)
         source_md = set_speech_tracks_pin(source_md, artifact.tracks)
     if raw_protection:
         source_md = raw_guard.protect(

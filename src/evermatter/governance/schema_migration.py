@@ -298,7 +298,9 @@ def _catalog_items(
             continue  # a part page is governed as its Source, as catalog publication skips it
         try:
             relative = path.relative_to(vault_root).as_posix()
-            snapshot = reserved_paths.read_generic_bytes(vault_root, relative)
+            # The walk found this spelling on disk, so open exactly it, as the corpus reader does: a kept
+            # name such as a full-width colon, or a decomposed (NFD) one, refuses or misses under NFKC.
+            snapshot = reserved_paths.read_generic_bytes(vault_root, relative, physical=True)
             items.append(
                 catalog_publication.catalog_item(
                     vault_root=vault_root,

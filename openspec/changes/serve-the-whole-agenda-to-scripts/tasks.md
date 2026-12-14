@@ -26,7 +26,7 @@ what it exercises.
 ## 2. The lean CLI subcommand
 
 - [x] 2.1 Add `evermatter/agenda_client.py`, importing only the standard library and the hook module
-  `evermatter._hooks.evermatter_local_credentials`. Dispatch `agenda` at the top of `__main__._main`, before the
+  `evermatter._hooks.evermatter_local_credentials` (task 2.5 adds the lean session modules for its own session). Dispatch `agenda` at the top of `__main__._main`, before the
   lean commands. Proof: a subprocess test runs the subcommand under `-X importtime` and finds no module of the
   command registry, the vault, the store or the query engine.
 - [x] 2.2 Find the listener with the hook module's one lookup, and extend that lookup to return the cause of a
@@ -36,13 +36,38 @@ what it exercises.
   `service.env`; one test per cause shows it in the CLI's `LOCAL_SERVICE_UNREACHABLE` error; the hook tests pass
   unchanged.
 - [x] 2.3 Take the clock at the entry module's first statement. Default the deadline to 18 seconds, let
-  `--deadline` lower it, and refuse a higher value. Before each socket read and send, set the socket's timeout
-  to the time that remains, in the CLI's own opener in `agenda_client.py`. Proof: a listener that never answers, and one that
+  `--deadline` lower it, and refuse a higher value. Send the request on a daemon thread joined with the time that
+  remains, in `agenda_client.py`. Proof: a listener that never answers, and one that
   sends its headers or its body a byte at a time past the deadline, each give exit 1 with
   `AGENDA_DEADLINE_PASSED` by the deadline; the trickle tests fail with one fixed timeout.
 - [x] 2.4 Map the outcomes to exit codes: 0 for a success envelope; 1 for `LOCAL_SERVICE_UNREACHABLE`,
-  `LOCAL_SERVICE_REFUSED`, the service's refusal envelope or `AGENDA_DEADLINE_PASSED`; 2 for a usage error.
+  `LOCAL_SERVICE_REFUSED`, the service's refusal envelope, `AGENDA_DEADLINE_PASSED` or `AGENDA_READ_FAILED`; 2 for a
+  usage error.
   Proof: one test per outcome, through a listener that answers as the case needs.
+
+- [x] 2.5 When no token file is set, mint the command's own local owner session in process, labelled
+  `agenda-read` and expiring 15 seconds after the deadline; send it with the one request; revoke it in a
+  `finally`, and report a failed revoke in `diagnostics.local_session`. Add `SessionAuthority.issue_expiring`, an
+  access session with its own refresh family. Move the session settings, the owner identity and the local door's
+  constants into the lean `session_settings`, and read them from the environment, else `service.env`. Proof: the
+  `tests/test_agenda_client.py` tests show the minted session at the local door, its expiry, its revoke after
+  the answer and after a raised request, a failed revoke kept as diagnostics, and both mint failures named; the
+  import trace of the mint path loads no vault, registry, store or query module.
+- [x] 2.6 Confirm the local door refuses an expired session. Proof: a test shows `LocalCredentialVerifier`
+  accepts the command's session before its expiry and refuses it at the expiry.
+- [x] 2.7 Document the own session in `docs/deployment.md` and the subcommand's `--help`, and add a user note.
+- [x] 2.8 After the revoke, delete the session's record and its family's record with
+  `SessionAuthority.delete_expiring`, which refuses any record that is not a revoked or expired `agenda-read`
+  access session; give the local file backend a delete. Proof:
+  `test_repeated_calls_leave_the_session_store_the_same_size` shows repeated calls leave the store's files
+  unchanged and keep the sessions the command did not mint.
+- [x] 2.9 Give the family the session's expiry, write an expiring-session ledger entry before either record, and
+  sweep up to three ended `agenda-read` sessions per call (`sweep_expiring`). Proof:
+  `test_a_later_call_removes_what_a_killed_run_left`.
+- [x] 2.10 Keep the whole call within its deadline, while the session store answers (design, Debt): run the setup on a daemon thread by the deadline less the
+  cleanup reserve, and bound the cleanup by the deadline. Answer any other request error with
+  `AGENDA_READ_FAILED` after the cleanup. Proof: `test_a_stuck_setup_answers_by_the_deadline` and
+  `test_an_unexpected_read_error_answers_one_envelope_after_the_cleanup`.
 
 ## 3. The command and its gate
 
@@ -127,18 +152,20 @@ what it exercises.
 ## 7. Delivery
 
 - [x] 7.1 Add a user note, or put `User note: none` in the pull request when no person would notice it.
-- [ ] 7.2 Tell the census script's owner every departure from the contract first agreed with them:
+- [x] 7.2 Tell the census script's owner every departure from the contract first agreed with them:
   1. The subcommand is `evermatter agenda`, a lean command that reads no vault.
   2. The reply sits in the success envelope's `data`.
   3. A row's kind is `row_kind`, not `kind`.
   4. `commitment` and `horizon` are objects, `{value, attributes}`, not strings.
   5. `coverage` holds what was served and how; only `unchecked` makes `complete` false.
-  6. A cut at the cap falls in the part where the cap is reached: every earlier part is served whole, and later
+  6. With no token file set, the command mints, revokes and deletes its own expiring session; a mint failure answers
+     `LOCAL_SESSION_UNAVAILABLE`.
+  7. A cut at the cap falls in the part where the cap is reached: every earlier part is served whole, and later
      parts are only counted. Within that part, slices go by collection id, not by date.
-  7. When the store cannot be read, every count is null and `rows` is null. When the read session times out
+  8. When the store cannot be read, every count is null and `rows` is null. When the read session times out
      or reaches its cost limit, the rows it titled are served, each untitled part of a collection is named
      `session_timeout` or `session_cost_limit`, and the counts stay exact.
-  8. Past-dated open Records rows are not served, and each Records collection's window is named.
+  9. Past-dated open Records rows are not served, and each Records collection's window is named.
 - [ ] 7.3 Complete the blind review, the integrated CI and the ordinary release.
 - [ ] 7.4 Synchronize the deltas into the canonical specs and archive the change with `openspec archive`. Proof:
   the strict OpenSpec gate passes before and after the archive.

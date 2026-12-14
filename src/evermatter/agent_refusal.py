@@ -42,7 +42,7 @@ MAX_FIELDS = 3
 _UMBRELLA_CODE = "SEMANTIC_CONTRACT_BLOCKED"
 _BUSY_CODE = "MUTATION_BUSY"
 
-_NOTHING_SAVED = "Nothing was saved."
+NOTHING_SAVED = "Nothing was saved."
 #: The lead of a refused save's reply once the seam has kept its input or said why not.
 _NOT_SAVED_LEAD = "Not saved:"
 #: What a save the answer budget ended says it was: busy, so the same call can run again.
@@ -166,11 +166,11 @@ def _fate(refusal: Mapping[str, Any], *, write: bool) -> str | None:
         return _SAVED if outcome.get("committed") is True else None
     if "committed" not in refusal:
         # A coded refusal a write leaf raises comes before its commit, so nothing changed.
-        return _NOTHING_SAVED
+        return NOTHING_SAVED
     committed = refusal["committed"]
     if committed is True:
         return _SAVED
-    return _NOTHING_SAVED if committed is False else _SAVE_UNKNOWN
+    return NOTHING_SAVED if committed is False else _SAVE_UNKNOWN
 
 
 def _after_seconds(refusal: Mapping[str, Any]) -> int | None:
@@ -443,6 +443,8 @@ def reply(
     sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate)
     body: dict[str, Any] = {"code": code, "message": " ".join(filter(None, sentences))}
     diagnostics = dict(kept_diagnostics)
+    # A producer's own diagnostics are what its caller needs to act, such as a vocabulary preparation.
+    diagnostics.update(_mapping(refusal.get("diagnostics")) or {})
     if code in _COMPOSED_REFUSALS:
         diagnostics.update(_busy_diagnostics(refusal, error))
         if producer_message:

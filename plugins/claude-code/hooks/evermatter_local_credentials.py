@@ -266,11 +266,19 @@ def local_listener() -> tuple[Lane | None, LocalMiss | None]:
     if not token or any(character.isspace() for character in token):
         return None, LocalMiss("token_empty", "the file that EVERMATTER_LOCAL_TOKEN_FILE names holds no "
                                "token; issue one with `evermatter auth issue-local`")
+    origin, miss = listener_origin()
+    if origin is None:
+        return None, miss
+    return Lane("local", origin, token), None
+
+
+def listener_origin() -> tuple[str | None, LocalMiss | None]:
+    """The local listener's base URL, or None and the `no_port` miss."""
     port = local_port()
     if port is None:
         return None, LocalMiss("no_port", "no local listener port is set; set EVERMATTER_LOCAL_PORT, or "
                                "EVERMATTER_LOCAL_PORT in the service's service.env")
-    return Lane("local", f"http://127.0.0.1:{port}", token), None
+    return f"http://127.0.0.1:{port}", None
 
 
 def local_lane() -> Lane | None:

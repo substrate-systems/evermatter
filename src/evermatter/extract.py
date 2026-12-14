@@ -135,6 +135,9 @@ class ExtractResult:
     # What an image or video states about its own capture. None for every other media type and
     # for a file that states nothing; the sidecar then records no capture fields.
     capture: CaptureFacts | None = None
+    # True when the speech engine heard no speech at all: there was nothing to label, so the missing
+    # `+diarized` marker does not say that diarization is unavailable.
+    no_speech: bool = False
 
     @property
     def sidecar_text(self) -> str:
@@ -945,6 +948,7 @@ def _transcribe(
                 engine=f"{engine}+timed",
                 speaker_verification="unavailable" if diarize else None,
                 asr=asr,
+                no_speech=True,
             )
         try:
             semantic_segments = _semantic_segments_module()
@@ -987,6 +991,7 @@ def _transcribe(
         engine=engine,
         speaker_verification="unavailable" if diarize else None,
         asr=asr,
+        no_speech=not seg_list,
     )
 
 
@@ -1108,7 +1113,7 @@ def _transcribe_tracks(
         text = "[0:00] (no speech detected)" if timestamps else ""
         return ExtractResult(
             text=text, media_type=media_type, engine=f"{engine_label}+timed" if timestamps else engine_label,
-            speaker_verification=verification, asr=asr,
+            speaker_verification=verification, asr=asr, no_speech=True,
         )
     text, speakers = labelled
     timed = _is_timed_text(text)

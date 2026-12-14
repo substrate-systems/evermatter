@@ -48,7 +48,9 @@ from pathlib import Path
 
 args = sys.argv[1:]
 scratch = Path(__file__).resolve().parents[2]
-if args[:1] == ["-I"] and "importlib.metadata" in args[2]:
+if args[:1] == ["-I"] and args[1].endswith("install_info.py"):
+    print(scratch / "pylock.standard.toml")
+elif args[:1] == ["-I"] and "importlib.metadata" in args[2]:
     print("0.213.0")
 elif args[:1] == ["-I"] and "PROFILES" in args[2]:
     print("standard-extras")
@@ -391,11 +393,21 @@ def test_a_launcher_wheel_is_what_the_copys_launcher_installs(world, monkeypatch
 
     rehearsal.main(world.args("--launcher-wheel", str(wheel), "--serving-version", "0.215.0"))
 
-    launcher, worker = (call for call in world.calls("uv") if call.startswith("pip install"))
-    assert launcher.endswith(
-        f"{world.scratch / 'launcher' / 'bin' / 'python'} evermatter[standard-extras] @ {wheel.as_uri()}"
+    # A lock probe installs the same artifact into its own scratch venv first; pick each target's install.
+    launcher, worker = (
+        next(
+            call for call in world.calls("uv")
+            if "--no-deps" in call and f"--python {world.scratch / which / 'bin' / 'python'} " in call
+        )
+        for which in ("launcher", "worker")
     )
-    assert worker.endswith("exomem[standard-extras]==0.215.0"), (
+    for which in ("launcher", "worker"):
+        assert any(
+            str(world.scratch / which / "bin" / "python") in call and "pylock.standard.toml" in call
+            for call in world.calls("uv")
+        )
+    assert f"evermatter[standard-extras] @ {wheel.as_uri()}" in launcher
+    assert "exomem[standard-extras]==0.215.0" in worker, (
         "the worker stays the serving release from the index"
     )
     report = json.loads((world.out / "report.json").read_text(encoding="utf-8"))

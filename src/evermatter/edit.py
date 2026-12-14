@@ -507,6 +507,14 @@ def _missing_page_error(vault_root: Path, path: str, rel: str) -> EditError:
     return EditError(code="NOT_FOUND", missing=["path"], reason=f"file does not exist: {rel}")
 
 
+def admitted_target(vault_root: Path, path: str) -> str:
+    """The vault path an edit of `path` writes, after the edit's own write admission and missing-page check.
+
+    A caller that must refuse before it reads the page, as a guarded write does before a replay, runs this.
+    """
+    return _resolve(vault_root, path)[1]
+
+
 def _resolve(vault_root: Path, path: str) -> tuple[Path, str, bool]:
     """The file and vault-relative path that `path` names, and whether that path is a spelling found on disk.
 

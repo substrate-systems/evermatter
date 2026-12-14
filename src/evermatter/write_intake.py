@@ -4694,6 +4694,8 @@ def with_unsettled_writes(vault_root: Path, result: Any, *, scopes: tuple[str, .
     who = effective_principal()
     if who is not None and who.verified_authorization_session is not None:
         return result
+    if who is not None and who.read_view is not None:
+        return result  # The block names saves that the view does not hold.
     scopes = scopes or _unsettled_scopes(who)
     if not scopes:
         return result

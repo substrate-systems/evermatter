@@ -71,7 +71,6 @@ from .kbdir import (
     managed_split,
     managed_split_parts,
     managed_splitter,
-    managed_state,
 )
 from .log_events import log_event
 
@@ -743,6 +742,70 @@ def sanitize_title_filename(title: str, max_length: int = SLUG_MAX_LENGTH) -> st
     return collapsed
 
 
+def safe_name_parts(name: str) -> tuple[str, str]:
+    """The stem and suffix that the new-note rule (`sanitize_title_filename`) makes of an existing file name.
+
+    It reads the file name, not the page title: the stem goes through the rule and the suffix stays. The stem
+    is "" when the rule leaves no character of it.
+    """
+    folded = unicodedata.normalize("NFKC", name)
+    suffix = PurePosixPath(folded).suffix
+    # A suffix that the rule would change, such as the lone dot of `Phase 1.`, is part of the stem.
+    if suffix and sanitize_title_filename(suffix) != suffix:
+        suffix = ""
+    return sanitize_title_filename(folded[: len(folded) - len(suffix)]), suffix
+
+
+def safe_file_name(name: str) -> str:
+    """`safe_name_parts` joined into one file name, or "" when no stem is left."""
+    stem, suffix = safe_name_parts(name)
+    return f"{stem}{suffix}" if stem else ""
+
+
+def kept_name_refusal(path: str, *, action: str | None, leaf_is_folder: bool = False) -> str | None:
+    """Why a write door cannot use `path`, and what to do, when a name in it is one that only an existing file
+    may hold (`reserved_paths.kept_as_written`); None for any other path.
+
+    `action` says what the door does to an existing page ("deleted"); None for a door that may create the file.
+    `leaf_is_folder` says that `path` names a folder, which a door creates or acts on. Evermatter renames only
+    pages, so a folder of such a name is renamed on disk.
+    """
+    parts = path.replace("\\", "/").split("/")
+    index = next((index for index, part in enumerate(parts) if reserved_paths.kept_as_written(part)), None)
+    if index is None:
+        return None
+    kept = parts[index]
+    safe = safe_file_name(kept)
+    if index < len(parts) - 1:
+        return (
+            f"the folder {kept} holds a character, such as a full-width colon, that a new name may not hold; "
+            "Evermatter cannot rename a folder, so rename it on disk or move its pages to another folder"
+        )
+    if leaf_is_folder and action is not None:
+        return (
+            f"the folder {kept} holds a character, such as a full-width colon, that today's file names may not "
+            f"hold, so it cannot be {action} under that name; Evermatter cannot rename a folder, so rename it on "
+            "disk, then retry"
+        )
+    if leaf_is_folder:
+        use = f": use {safe}" if safe else ""
+        return (
+            f"{kept} holds a character, such as a full-width colon, that a new folder name may not hold{use}; "
+            "rename a folder that already has this name on disk"
+        )
+    rename = f"rename it {safe}" if safe else "give it a new name"
+    if action is not None:
+        return (
+            f"{kept} holds a character, such as a full-width colon, that today's file names may not hold, so it "
+            f"cannot be {action} under that name; move it onto its own path to {rename}, then retry"
+        )
+    use = f": use {safe}" if safe else ""
+    return (
+        f"{kept} holds a character, such as a full-width colon, that a new file name may not hold{use}; if a page "
+        f"already has this name, move it onto its own path to {rename} first"
+    )
+
+
 #: A filename holds at most this many UTF-8 bytes, extension and collision suffix included.
 #: ext4 and APFS allow 255 bytes per name; the margin keeps room for a temporary name beside it.
 MAX_FILENAME_BYTES = 200
@@ -1189,13 +1252,14 @@ def unique_vault_path(
     name_held: Callable[[str], bool],
     title_held: Callable[[str], bool] | None = None,
 ) -> Path:
-    """The path for a derived name in a `root` vault: a name no owned page holds anywhere in the vault.
+    """The path for a derived name in a `root` vault, or a rename's safe name: a name no page holds anywhere in the vault.
 
-    Only a `root` vault calls this, for a name derived under `title` style, whether `stem` is the plain
-    name or the plain name with a number a plan froze. On a collision it appends ` (2)`, ` (3)` and so
+    A `root` vault calls this for a name derived under `title` style, whether `stem` is the plain
+    name or the plain name with a number a plan froze; a rename's safe name calls it in any vault
+    (`title_occupancy.TitleCheck`). On a collision it appends ` (2)`, ` (3)` and so
     on, taking the lowest number that no page holds. The number counts toward the 200-byte cap, so the
-    title part shrinks first (`fit_filename`). `name_held` says whether any owned page in the vault has
-    a file name, under `vault_name_key`. The folder rules of `unique_path` still apply: a file on the
+    title part shrinks first (`fit_filename`). `name_held` says whether a page elsewhere in the vault has
+    a file name (`TitleCheck.name_held`). The folder rules of `unique_path` still apply: a file on the
     folder's listing, a name that a live page's lineage claims (`prior_claims`), and `title_held`, which
     says whether a stem is another live page's title.
     """
@@ -4609,11 +4673,11 @@ def read_disk_bytes_without_pinning(path: Path) -> bytes:
 
 def _is_registered_internal_state_artifact(relative: str) -> bool:
     """Whether one full vault-relative entry is private Evermatter state."""
-    return _classified_reserved(relative, managed_state(), id(reserved_paths._REGISTRY))
+    return _classified_reserved(relative, reserved_paths.classification_state(), id(reserved_paths._REGISTRY))
 
 
 @functools.lru_cache(maxsize=65_536)
-def _classified_reserved(relative: str, _managed: tuple[str, tuple[str, ...]], _registry_id: int) -> bool:
+def _classified_reserved(relative: str, _managed: tuple[str, tuple[str, ...], str], _registry_id: int) -> bool:
     """Memoised on the whole input the classifier reads, so a changed registry or
     managed root (its name or its unmanaged entries) is a different key rather than a stale answer.
 
@@ -8913,7 +8977,7 @@ def resolver_path_check(
     return check
 
 
-def in_append_only_tree(rel_path: str) -> str | None:
+def in_append_only_tree(rel_path: str, *, layout: Layout | None = None) -> str | None:
     """Return the canonical subpath name ("Sources" or "Evidence") if matched.
 
     Matches both `<managed root>/Sources/...` and bare `Sources/...` —
@@ -8922,7 +8986,7 @@ def in_append_only_tree(rel_path: str) -> str | None:
     parts = rel_path.replace("\\", "/").split("/")
     if not parts:
         return None
-    below = managed_split_parts(parts, key=str.casefold)
+    below = managed_split_parts(parts, key=str.casefold, layout=layout)
     head = below[0] if below else parts[0]
     # Case-insensitive match returning the CANONICAL name: on a case-insensitive
     # filesystem (Windows/macOS) an uppercase `SOURCES/` aliases the real
@@ -8972,7 +9036,7 @@ def _construct_unique_mapping(
                 key_node.start_mark,
             ) from error
         if duplicate:
-            raise _DuplicateYamlKey("duplicate mapping key")
+            raise _DuplicateYamlKey("duplicate mapping key", key_node.start_mark)
         seen.add(key)
         result[key] = loader.construct_object(value_node, deep=deep)
     return result
@@ -9118,16 +9182,26 @@ def parse_frontmatter(
     except _DuplicateYamlKey as error:
         if strict:
             raise FrontmatterError(
-                "DUPLICATE_FRONTMATTER_KEY", "frontmatter contains a duplicate key"
+                "DUPLICATE_FRONTMATTER_KEY",
+                f"frontmatter contains a duplicate key{_frontmatter_line(error.args[1])}",
             ) from error
         fm = {}
     except yaml.YAMLError as error:
         if strict:
             raise FrontmatterError(
-                "INVALID_FRONTMATTER", "frontmatter is not valid safe YAML"
+                "INVALID_FRONTMATTER",
+                f"frontmatter is not valid safe YAML{_frontmatter_line(getattr(error, 'problem_mark', None))}",
             ) from error
         fm = {}
     return fm, body, fm_text
+
+
+def _frontmatter_line(mark: yaml.Mark | None) -> str:
+    """The file line that a YAML error inside the frontmatter block points at, so a refusal names what to fix."""
+    if mark is None:
+        return ""
+    # The block starts on the line after the opening fence; the mark counts from 0.
+    return f" at line {mark.line + 2}"
 
 
 def serialize_frontmatter(fm: dict[str, Any]) -> str:
@@ -11607,27 +11681,33 @@ def _names_a_page(target: str) -> bool:
 
 
 def render_wikilink_target(
-    target: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool = True
+    target: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool | None = None,
+    editor_uses_wrapper: bool | None = None,
 ) -> str:
     """Render a canonical target for the detected Obsidian vault root.
 
-    A `root` vault gets the shortest text that names the page alone (`WikilinkResolver.short_link`); a
-    `nested` vault keeps its vault-rooted or KB-relative form. `resolver` is the writer's own, which holds the
-    pages it is about to write; a `root` vault without it reads the process-shared resolver. ``shorten=False``
-    keeps a `root` vault's full path: the short form counts every file, so text for a reader who may not see
-    them all must not use it.
+    The default in a `root` vault is a full path for a restricted writer and the shortest unique text for an
+    unrestricted writer. A caller with a settled view can pass its decision in `shorten`. A `nested` vault
+    keeps its vault-rooted or KB-relative form. `resolver` supplies the writer's own pending pages when set.
     """
     if kbdir.bound().layout is Layout.ROOT:
-        if not shorten or not _names_a_page(target):
+        if shorten is False or not _names_a_page(target):
             return target
         page, separator, anchor = target.partition("#")
+        if shorten is None:
+            from .governance import egress
+
+            if egress.caller_restricted(vault_root):
+                return obsidian_links.literal_page_text(page + obsidian_links.MARKDOWN_SUFFIX) + separator + anchor
         if resolver is None:
             from . import find
 
             resolver = find.shared_resolver(vault_root)
         short = resolver.short_link(page)
         return target if short is None else short + separator + anchor
-    if obsidian_uses_kb_root(vault_root) and managed_split(target) is not None:
+    if editor_uses_wrapper is None:
+        editor_uses_wrapper = obsidian_uses_kb_root(vault_root)
+    if editor_uses_wrapper and managed_split(target) is not None:
         return managed_relative(target)
     return target
 
@@ -11646,7 +11726,8 @@ def written_link_target(
 
 
 def render_wikilinks_for_vault(
-    text: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool = True
+    text: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool | None = None,
+    editor_uses_wrapper: bool | None = None,
 ) -> str:
     """Render canonical wikilinks in generated Markdown for this vault root.
 
@@ -11655,21 +11736,34 @@ def render_wikilinks_for_vault(
     directory itself, and to its shortest unique text in a `root` vault, where the shared resolver is read once
     for the text, and only when a link names a page.
     """
+    rooted = kbdir.bound().layout is Layout.ROOT
+    if rooted:
+        if shorten is None:
+            from .governance import egress
+
+            shorten = not egress.caller_restricted(vault_root)
+        if not shorten:
+            return text
+    matches = _rewritable_wikilinks(text)
+    if matches and not rooted and editor_uses_wrapper is None:
+        editor_uses_wrapper = obsidian_uses_kb_root(vault_root)
     new_text = text
-    for match in reversed(_rewritable_wikilinks(text)):
+    for match in reversed(matches):
         full = match.group(0)
         inner = full[2:-2]
         target, separator, alias = inner.partition("|")
         if (
             shorten
             and resolver is None
-            and kbdir.bound().layout is Layout.ROOT
+            and rooted
             and _names_a_page(target.strip())
         ):
             from . import find
 
             resolver = find.shared_resolver(vault_root)
-        rendered = render_wikilink_target(target.strip(), vault_root, resolver=resolver, shorten=shorten)
+        rendered = render_wikilink_target(
+            target.strip(), vault_root, resolver=resolver, shorten=shorten, editor_uses_wrapper=editor_uses_wrapper,
+        )
         if rendered == target.strip():
             continue
         replacement = f"[[{rendered}|{alias}]]" if separator else f"[[{rendered}]]"

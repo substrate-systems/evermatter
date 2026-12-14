@@ -34,6 +34,7 @@ class PointerEdit:
     field: str
     old: str
     new: str
+    target_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,11 +111,11 @@ def _below_managed_root(path: str) -> bool:
     return kbdir.managed_split(path, layout=kbdir.Layout.NESTED) is not None
 
 
-def _record(result: PointerPlan, page: str, field_name: str, old: str, new: str) -> None:
+def _record(result: PointerPlan, page: str, field_name: str, old: str, new: str, *, target_path: str | None = None) -> None:
     if new == old:
         result.unchanged += 1
     else:
-        result.edits.append(PointerEdit(page, field_name, old, new))
+        result.edits.append(PointerEdit(page, field_name, old, new, target_path))
 
 
 def _plan_entry(result: PointerPlan, rewriter: LinkRewriter, page: str, entry: str) -> None:
@@ -131,4 +132,7 @@ def _plan_entry(result: PointerPlan, rewriter: LinkRewriter, page: str, entry: s
     if planned is None:
         result.unchanged += 1
         return
-    _record(result, page, INGESTED_INTO, entry, f"{_OPEN}{planned[0]}{_CLOSE}")
+    if not rewriter.preserves_target(planned[0], target):
+        result.failures.append(PointerNote(page, INGESTED_INTO, entry, "the planned wikilink names a different file"))
+        return
+    _record(result, page, INGESTED_INTO, entry, f"{_OPEN}{planned[0]}{_CLOSE}", target_path=target.path)

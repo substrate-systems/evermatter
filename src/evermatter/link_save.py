@@ -37,6 +37,7 @@ from yt_dlp.extractor import gen_extractor_classes
 from yt_dlp.utils import DownloadCancelled, clean_html
 
 from . import (
+    agent_refusal,
     cli_sign_in,
     client_artifacts,
     client_config,
@@ -83,7 +84,7 @@ _FIXES = {
     "PLAYLIST_REFUSED": "the link is a playlist or collection; give the link of one post",
     "NO_MEDIA": "the post holds no media this command can download",
     "NO_SINGLE_FILE_FORMAT": "the post offers no single-file format, and this command cannot merge separate video and audio",
-    "TOO_LARGE": "the file is over the service's upload limit; raise EVERMATTER_UPLOAD_SESSION_MAX_BYTES on the service, or skip this post",
+    "TOO_LARGE": "the file is over the service's upload limit; save a smaller copy with --file, or on your own server raise EVERMATTER_UPLOAD_SESSION_MAX_BYTES",
     "DOWNLOAD_TOO_SLOW": "the download stayed under 256 KiB/s; run the command again to resume it",
     "DOWNLOAD_FAILED": "the download failed; run the command again to resume it",
     "UPLOAD_FAILED": "the file did not reach the service; run the command again to resume the upload",
@@ -492,13 +493,40 @@ def _body(result: Any) -> dict[str, Any]:
     return body if isinstance(body, dict) else {}
 
 
-async def _call(client: Client, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+class _Refused(LinkSaveError):
+    """The service refused one request. `code` is the command's, `service_code` and `reason` are the service's own."""
+
+    def __init__(self, what: str, refusal: object) -> None:
+        detail = refusal if isinstance(refusal, dict) else {"message": refusal}
+        self.service_code = detail.get("code")
+        # The service ends a refused write with the fate of that write; the caller says what became of the whole save.
+        reason = str(detail.get("message") or "").strip().removesuffix(agent_refusal.NOTHING_SAVED).strip()
+        self.reason = reason[:400].rstrip(".") or "it gave no reason"
+        # `retry` names a wait only when the same call can succeed later, as for a busy store.
+        wait = detail["retry"].get("after_s") if isinstance(detail.get("retry"), dict) else None
+        again = f"; run the command again in {wait} seconds" if wait else ""
+        super().__init__("SAVE_REFUSED", f"the service refused {what}: {self.reason}{again}")
+
+
+async def _call(client: Client, tool: str, arguments: dict[str, Any], what: str) -> dict[str, Any]:
+    """One tool call. `what` names the request for the person.
+
+    A coded refusal comes back as a reply body, not a protocol error, so it is read here for every caller.
+    """
     result = await client.call_tool(tool, arguments, raise_on_error=False)
     body = _body(result)
+    if body.get("error") is not None:
+        raise _Refused(what, body["error"])
     if result.is_error:
-        text = " ".join(getattr(block, "text", "") for block in result.content)
-        raise LinkSaveError("SAVE_REFUSED", f"the service refused {tool}: {text[:400]}")
+        raise _Refused(what, " ".join(getattr(block, "text", "") for block in result.content))
     return body
+
+
+def _unconfirmed(what: str, stored: dict[str, Any]) -> LinkSaveError:
+    """The service answered, but its receipt does not show the one file as stored; its reason is passed on when it gave one."""
+    if stored.get("reason"):
+        return _Refused(what, stored["reason"])
+    return LinkSaveError("SAVE_REFUSED", f"the service did not confirm {what}; run the command again")
 
 
 def _title_for(url: str) -> str:
@@ -562,6 +590,7 @@ async def run(
                     "document_form": document_forms.CITATION_RECORD,
                     "detail": "full",
                 },
+                "the link and your note",
             )
             where = ((saved.get("diagnostics") or {}).get("source") or {}).get("path")
             return Outcome(
@@ -684,13 +713,14 @@ async def _upload(
                 client,
                 "upload_files",
                 {
-                    "lane": "source",
                     "hold": True,
+                    "lane": "source",
                     "expected_sha256": meta["sha256"],
                     "size_bytes": meta["size"],
                     # A file under the one-shot limit takes no resumable session, and its ticket needs the name.
                     "filename": meta["name"],
                 },
+                "the upload of the file",
             )
             private_json.write_object(
                 ticket_path,
@@ -731,7 +761,7 @@ async def _save_confirmed(
 ) -> dict[str, Any]:
     """Call `save_source` and return the receipt of its one file, once the service confirms the bytes it stored."""
     try:
-        saved = await _call(client, "save_source", arguments)
+        saved = await _call(client, "save_source", arguments, "the save")
     except LinkSaveError:
         # The next run asks the saved ticket again: a live hold is replayed, an expired one is sent afresh.
         (directory / "handle.json").unlink(missing_ok=True)
@@ -739,9 +769,7 @@ async def _save_confirmed(
     stored = (saved.get("files") or [{}])[0]
     if stored.get("outcome") not in ("stored", "replayed") or stored.get("hash") != sha256:
         (directory / "handle.json").unlink(missing_ok=True)
-        raise LinkSaveError(
-            "SAVE_REFUSED", "the service did not confirm the stored file; run the command again"
-        )
+        raise _unconfirmed("the stored file", stored)
     return stored
 
 
@@ -984,20 +1012,19 @@ async def _file_discussion(
     digest = await asyncio.to_thread(_digest, path)
     # The file is read under the cache folder; a file larger than one request gets a ticket that sends it in parts.
     size = path.stat().st_size
-    descriptor = await _call(
-        client, "upload_files",
-        {"lane": "evidence", "hold": True, "expected_sha256": digest, "size_bytes": size, "filename": name},
-    )
-    refusal = descriptor.get("error")
-    if isinstance(refusal, dict) and refusal.get("code") == "TOO_LARGE":
-        # The file is over the largest one the service keeps: a rerun cannot change that, so the save goes on without
-        # the comments. Nothing is cached, so a rerun after the limit or the comment maximum changes reduces afresh.
-        # The service's own message names its limit, which differs between a personal server and Cloud.
+    try:
+        descriptor = await _call(
+            client, "upload_files",
+            {"hold": True, "lane": "evidence", "expected_sha256": digest, "size_bytes": size, "filename": name},
+            "the upload of the comments",
+        )
+    except _Refused as refused:
+        if refused.service_code != "TOO_LARGE":
+            raise
+        # The file is over the largest one the service keeps, so a rerun with the same limits cannot change that and
+        # the save goes on without the comments. Nothing is cached: a rerun after a limit changes reduces them afresh.
         path.unlink(missing_ok=True)
-        raise _DiscussionTooLarge(f"the service refused their file. {str(refusal.get('message'))[:300]}")
-    if refusal is not None:
-        detail = refusal.get("message") if isinstance(refusal, dict) else refusal
-        raise LinkSaveError("SAVE_REFUSED", f"the service refused the upload of the comments: {str(detail)[:400]}")
+        raise _DiscussionTooLarge(f"the service refused their file. {refused.reason}") from None
     held = await _attach(descriptor, directory, path, directory, name, upload_transport)
     if held is None:
         raise LinkSaveError("UPLOAD_FAILED")
@@ -1008,11 +1035,12 @@ async def _file_discussion(
             "description": f"The reduced comments of {tie.address}",
             **({"options": {"raw_protection": True}} if protect else {}),
         },
+        "the save of the comments",
     )
     stored = (saved.get("files") or [{}])[0]
     page = stored.get("page") or (stored.get("caption") or {}).get("page")
     if stored.get("state") not in ("stored", "already_stored") or not page:
-        raise LinkSaveError("SAVE_REFUSED", "the service did not confirm the discussion page; run the command again")
+        raise _unconfirmed("the discussion page", stored)
     filed = _FiledDiscussion(page, reduced.kept, reduced.held, reduced.stated)
     private_json.write_object(directory / "discussion-page.json", asdict(filed))
     return filed
@@ -1040,23 +1068,22 @@ async def _pre_check(client, address: str, sha256: str | None, notes: list[str])
     Any other refusal stops the command: a reply with no answer in it must not read as "not saved yet".
     """
     arguments: dict[str, Any] = {"url": address, **({"sha256": sha256} if sha256 else {})}
-    reply = await _call(client, "inspect_memory", {"operation": "sources.by_url", "arguments": arguments})
-    refusal = reply.get("error")
-    if refusal is None:
-        return reply
-    message = str(refusal.get("message") if isinstance(refusal, dict) else refusal)
-    if (
-        sha256
-        and isinstance(refusal, dict)
-        and refusal.get("code") == "INVALID_OPERATION_ARGUMENTS"
-        and "sha256" in _unexpected_arguments(message)
-    ):
+    try:
+        return await _call(
+            client, "inspect_memory", {"operation": "sources.by_url", "arguments": arguments}, "the pre-check"
+        )
+    except _Refused as refused:
+        if (
+            not sha256
+            or refused.service_code != "INVALID_OPERATION_ARGUMENTS"
+            or "sha256" not in _unexpected_arguments(refused.reason)
+        ):
+            raise
         notes.append(
             "the service is older than this command, so it could not check whether these bytes are already kept under "
             "another address; upgrade Evermatter where the service runs to get that check"
         )
-        return await _pre_check(client, address, None, notes)
-    raise LinkSaveError("SAVE_REFUSED", f"the service refused the pre-check: {message[:400]}")
+    return await _pre_check(client, address, None, notes)
 
 
 async def run_file(

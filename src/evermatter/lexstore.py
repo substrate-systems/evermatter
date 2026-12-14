@@ -3251,7 +3251,8 @@ def preserve_pending_managed_repair(vault_root: Path) -> None:
     if lag is None:
         return
     try:
-        permit = managed_stop.claim_work()
+        # One record write at shutdown: a waiting stop's marker must not lose the queued repair.
+        permit = managed_stop.claim_work(past_stop_marker=True)
     except (OSError, ValueError):
         log.warning("could not claim the managed repair record at shutdown", exc_info=True)
         return

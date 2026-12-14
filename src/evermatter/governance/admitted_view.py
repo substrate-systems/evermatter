@@ -289,7 +289,7 @@ class AdmittedView:
             basis = self._basis
             # The stale route decides a stored subject under the epoch's policy for these terms of the caller alone.
             route = None if basis is None else (
-                basis.who.audience_id, basis.purpose, tuple(sorted(basis.denied)), basis.grants_hash,
+                basis.who.audience_id, basis.purpose, basis.ceiling.key(), basis.grants_hash,
             )
             key = None if store is None else (
                 str(self._root), store, self._epoch, self._fill, self._sets, self._over, route,

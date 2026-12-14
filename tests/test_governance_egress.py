@@ -6333,7 +6333,9 @@ def test_a_connector_ceiling_denying_a_held_scope_withholds_the_row(
         from evermatter.governance.principal import effective_principal
 
         held = _held_row(vault, rel, raw, effective_principal())
-        denied_all = SimpleNamespace(denied_scopes=lambda who: frozenset().union(*held.scopes))
+        denied_all = egress.connector_boundary.Snapshot(
+            revision="fixture", default_denied_scope_ids=frozenset().union(*held.scopes), clients=(), capture_paths=(),
+        )
         monkeypatch.setattr(
             egress.connector_boundary, "snapshot", lambda root, *a, **k: denied_all,
         )

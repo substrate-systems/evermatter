@@ -2789,6 +2789,7 @@ _ADD_TO_THE_FLAG_PAGE = {
     "path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint", "content": "Keep each step small",
 }
 _NOTE = {"content": "# Rollout\n\nRoll out in steps.\n", "title": "Rollout", "suggestions": False}
+_SUCCESSOR = {"old_path": _FLAG_PAGE, "content": "# Rollout\n\nRoll out in steps.\n", "title": "Rollout"}
 _A_RECORD_UUID = "6f1c3d52-8f0a-4b8e-9d57-2a0c6a1e4b11"
 
 
@@ -2840,6 +2841,10 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
     ("remember", {**_NOTE, "summary": "s" * 1025}, "INVALID_NOTE"),
     ("remember", {**_NOTE, "summary": "s" * 1025, "sources": ["_Governance/control.md"]}, "RESERVED_PATH"),
     ("remember", {**_NOTE, "note_type": "entity"}, "INVALID_NOTE"),
+    ("remember", {**_NOTE, "note_type": "experiment"}, "INVALID_NOTE"),
+    ("remember", {**_NOTE, "note_type": "profile", "status": "draft", "topics": ["games"]}, "PROFILE_PREVIEW_REQUIRED"),
+    ("replace_memory", {**_SUCCESSOR, "note_type": "experiment"}, "INVALID_NOTE"),
+    ("replace_memory", {**_SUCCESSOR, "note_type": "profile", "status": "draft"}, "PROFILE_SUPERSESSION_REFUSED"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "assess", "verdict": "confirmed"}, "INVALID_OBSERVE_INPUT"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint"},
      "INVALID_OBSERVE_INPUT"),
@@ -2867,7 +2872,8 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
 ], ids=[
     "note-with-an-overlong-summary", "note-with-a-reserved-source", "note-of-an-unsupported-type",
-    "assess-without-a-target", "observation-without-content",
+    "experiment-without-its-fields", "profile-without-its-preview", "successor-experiment-without-its-fields",
+    "profile-successor", "assess-without-a-target", "observation-without-content",
     "observation-compact-verdict-before-disposition", "reserved-observation-path", "observation-outside-the-kb",
     "observation-of-blank-text", "observation-across-two-lines", "observation-split-by-a-line-separator",
     "observation-split-into-a-second-unit",

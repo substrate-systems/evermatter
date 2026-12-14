@@ -216,6 +216,50 @@ class PublicCommandNameMiddleware(Middleware):
             return await call_next(context.copy(message=message))
 
 
+class ReadViewEchoMiddleware(Middleware):
+    """Put the read view that served a call in its result `_meta`, which leaves every output schema unchanged.
+
+    A caller that requires a view uses a reply only with this echo: a release that ignores the view key
+    answers a full read without it. A refusal carries no echo. A prompt or a resource read that sends the
+    view key refuses with `READ_VIEW_UNSUPPORTED`: neither declares the view, and both would read past it.
+    """
+
+    async def on_get_prompt(self, context, call_next):
+        from fastmcp.exceptions import PromptError
+
+        _refuse_read_view(PromptError, "a prompt")
+        return await call_next(context)
+
+    async def on_read_resource(self, context, call_next):
+        from fastmcp.exceptions import ResourceError
+
+        _refuse_read_view(ResourceError, "a resource read")
+        return await call_next(context)
+
+    async def on_call_tool(self, context, call_next):
+        from fastmcp.tools import ToolResult
+
+        from .command_surface import read_view_served_scope
+        from .governance import read_view
+
+        with read_view_served_scope() as served:
+            result = await call_next(context)
+        view = served.get("view")
+        if view is None or not isinstance(result, ToolResult) or result.is_error:
+            return result
+        return ToolResult(content=result.content, structured_content=result.structured_content,
+                          meta={**(result.meta or {}), read_view.META_KEY: view})
+
+
+def _refuse_read_view(error_type: type[Exception], operation: str) -> None:
+    """Raise `READ_VIEW_UNSUPPORTED` as `error_type` when the current MCP request sends the view key."""
+    from .command_surface import mcp_selects_read_view
+    from .governance import read_view
+
+    if mcp_selects_read_view():
+        raise error_type(str(read_view.unsupported(operation)))
+
+
 class RenderedRefusalMiddleware(Middleware):
     """Answer a refused rendered call with the grouped command's own refusal envelope.
 
@@ -286,7 +330,8 @@ class SaveNoticeMiddleware(Middleware):
 
     It runs inside authorization, so the caller is the bound principal, and outside every tool, so
     reads and refusals carry the notice too. A reply whose published output schema allows no
-    further key goes without it.
+    further key goes without it, and so does a call that selects a read view: the notice names
+    saves that the view does not hold.
     """
 
     def __init__(self, vault_root: Path) -> None:
@@ -294,10 +339,14 @@ class SaveNoticeMiddleware(Middleware):
 
     async def on_call_tool(self, context, call_next):
         from . import write_intake, write_intake_notice
+        from .command_surface import mcp_selects_read_view
         from .governance.authorization_transport import _rewrite_payload
         from .governance.principal import effective_principal
 
         result = await call_next(context)
+        # The request metadata, not the principal: this runs outside the scope that binds the view.
+        if mcp_selects_read_view():
+            return result
         if write_intake.preparing_reference() or write_intake.drainer_for(self.vault_root) is None:
             return result
         notice = await to_thread.run_sync(
@@ -1447,6 +1496,7 @@ def build_server(
     ))
     mcp.add_middleware(SaveNoticeMiddleware(runtime.vault_root))
     mcp.add_middleware(RenderedRefusalMiddleware(runtime.vault_root))
+    mcp.add_middleware(ReadViewEchoMiddleware())
     available = {command.name for command in product_commands}
     discovery = PreferredToolDiscovery(frozenset(
         public for command, public in PASSTHROUGH_COMMANDS.items() if command in available

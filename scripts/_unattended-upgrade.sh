@@ -35,6 +35,10 @@ UNATT_DETAIL=""            # what went wrong, for the report
 UNATT_STEP=""              # the step the run is in
 UNATT_UNIT_STATE="unchanged"   # unchanged, serving, serving_new_release, stopped or unknown
 UNATT_NEXT=""              # the operator's next step; empty takes the default of unattended_report
+UNATT_DEFERRED=0           # 1 when the run waited for a busy service and changed nothing (unattended_defer)
+UNATT_DEFERRED_SINCE=""    # when the deferrals in a row began, carried from the previous report so doctor can age them
+# The exit status of a deferred run, here and from the caller's `upgrade.sh --unattended`: EX_TEMPFAIL.
+UNATTENDED_DEFER_STATUS=75
 
 # Whether a lexical repair phase is a running full repair.
 unattended_full_repair() {
@@ -136,11 +140,44 @@ unattended_refuse_after_stop() {
     die "an earlier launcher refresh left $SERVICE_ID stopped (receipt: $receipt); this run changed nothing and kept its report. Correct the cause, then finish that refresh with: $(unattended_resume_command)"
 }
 
+# uv's index settings, as one private file of `export` lines that bash reads back exactly. Prints its path, or
+# nothing when none is set.
+unattended_write_index_settings() {
+    local name file="" directory="${XDG_RUNTIME_DIR:-}"
+    [[ -n "$directory" && -d "$directory" ]] || directory="$RUNTIME_DIR"
+    # Every uv setting that names where packages come from, with the per-index credentials uv reads.
+    for name in UV_DEFAULT_INDEX UV_INDEX UV_INDEX_URL UV_EXTRA_INDEX_URL UV_FIND_LINKS UV_NO_INDEX UV_CONFIG_FILE \
+        $(compgen -e | grep -E '^UV_INDEX_[A-Z0-9_]+_(USERNAME|PASSWORD)$' || true); do
+        [[ -n "${!name+x}" ]] || continue
+        if [[ -z "$file" ]]; then
+            file="$(umask 077 && mktemp "$directory/evermatter-unattended-index.XXXXXX")" || return 1
+        fi
+        printf 'export %s=%q\n' "$name" "${!name}" >>"$file" || { rm -f -- "$file"; return 1; }
+    done
+    printf '%s' "$file"
+}
+
+# In the transient unit: take the forwarded index settings and delete their file. Reads only a regular file
+# that this user owns and nobody else can read, since bash runs what it reads.
+unattended_load_index_settings() {
+    local file="${EVERMATTER_UNATTENDED_INDEX_FILE:-}"
+    unset EVERMATTER_UNATTENDED_INDEX_FILE
+    [[ -n "$file" ]] || return 0
+    if [[ -f "$file" && ! -L "$file" && -O "$file" && "$(stat -c %a -- "$file")" == 600 ]]; then
+        # shellcheck source=/dev/null
+        source "$file"
+        rm -f -- "$file"
+    else
+        rm -f -- "$file"
+        die "the package index settings at $file are not a private file of this user; run the upgrade again"
+    fi
+}
+
 # Re-execute this script as a transient user unit, with the arguments given here, and wait for it. No
 # --collect, so a failed run stays a failed unit until the next run resets it. No --pipe, so a caller that
 # ends leaves the run going.
 unattended_in_transient_unit() {
-    local unit name state empty=0 setenv=() outcome backup_config caller_directory
+    local unit name state empty=0 setenv=() outcome backup_config caller_directory index_file
     unit="$(unattended_unit_name)"
     command -v systemd-run >/dev/null 2>&1 || die "systemd-run not found; the unattended install needs a systemd user manager"
     # A run that started before a move to the new names (or its undo) still runs under the other side's names.
@@ -158,21 +195,28 @@ unattended_in_transient_unit() {
     setenv=(--setenv="EVERMATTER_UNATTENDED_RUN=$SERVICE_ID" --setenv="EVERMATTER_VAULT_BACKUP_CONFIG=$backup_config")
     # The user manager's environment is not this shell's. Forward what the run reads from it.
     for name in PATH HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR \
-        XDG_BIN_HOME UV_CACHE_DIR UV_INDEX_URL UV_EXTRA_INDEX_URL UV_TOOL_DIR UV_TOOL_BIN_DIR \
+        XDG_BIN_HOME UV_CACHE_DIR UV_TOOL_DIR UV_TOOL_BIN_DIR \
         EVERMATTER_MANAGED_INSTALL_MANIFEST EVERMATTER_TRANSITION_RECEIPT_ROOT $(compgen -e | grep -E '^(EVERMATTER|EXOMEM)_UNATTENDED_' || true); do
-        [[ "$name" != EVERMATTER_UNATTENDED_BACKUP_CWD && "$name" != EXOMEM_UNATTENDED_BACKUP_CWD && -n "${!name+x}" ]] && setenv+=(--setenv="$name=${!name}")
+        [[ "$name" != EVERMATTER_UNATTENDED_BACKUP_CWD && "$name" != EXOMEM_UNATTENDED_BACKUP_CWD \
+            && "$name" != EVERMATTER_UNATTENDED_INDEX_FILE && -n "${!name+x}" ]] && setenv+=(--setenv="$name=${!name}")
     done
     setenv+=(--setenv="EVERMATTER_UNATTENDED_BACKUP_CWD=$caller_directory")
+    # An index URL can carry a mirror's credentials, and --setenv shows it in the process list and the unit's
+    # properties. The run reads these from a private file instead, and deletes it.
+    index_file="$(unattended_write_index_settings)" || die "could not write the package index settings for the run"
+    [[ -z "$index_file" ]] || setenv+=(--setenv="EVERMATTER_UNATTENDED_INDEX_FILE=$index_file")
     # The run takes the unit-name lock itself, so a closed terminal cannot free it mid-run; this caller only waits.
     if [[ -n "$MANAGED_UNIT_LOCK_FD" ]]; then
         exec {MANAGED_UNIT_LOCK_FD}>&-
         MANAGED_UNIT_LOCK_FD=""
     fi
+    # A deferral is not a failure, so `systemctl --user --failed` must not list it.
     systemd-run --user --quiet --unit="$unit" --service-type=exec \
+        --property=SuccessExitStatus="$UNATTENDED_DEFER_STATUS" \
         --description="Unattended Evermatter upgrade of $SERVICE_ID" \
         --working-directory="$REPO_ROOT" "${setenv[@]}" \
         -- bash "$SCRIPT_DIR/upgrade.sh" "$@" \
-        || die "could not start the transient unit $unit"
+        || { [[ -z "$index_file" ]] || rm -f -- "$index_file"; die "could not start the transient unit $unit"; }
     echo "Unattended install running as $unit; follow it with: journalctl --user -u $unit -f"
     while :; do
         state="$(systemctl --user show "$unit" --property ActiveState --value 2>/dev/null || true)"
@@ -183,9 +227,15 @@ unattended_in_transient_unit() {
         esac
         sleep "$UNATTENDED_POLL"
     done
+    # The run deletes the file when it reads it. A run that never got that far leaves it.
+    [[ -z "$index_file" ]] || rm -f -- "$index_file"
     evermatter_print_unattended_report "$VENV_PYTHON" "$RUNTIME_DIR" || true
     outcome="$(json_get "$(cat "$RUNTIME_DIR/$EXOMEM_UNATTENDED_REPORT_NAME" 2>/dev/null || echo '{}')" 'print(s.get("outcome", ""))' 2>/dev/null || true)"
     [[ "$state" != "failed" && "$outcome" == "completed" ]] && exit 0
+    if [[ "$outcome" == "deferred" ]]; then
+        echo "upgrade: the unattended install waited for the busy service and changed nothing; run it again later." >&2
+        exit "$UNATTENDED_DEFER_STATUS"
+    fi
     echo "upgrade: the unattended install did not complete; the transient unit $unit stays failed until the next run." >&2
     exit 1
 }
@@ -219,7 +269,26 @@ unattended_report() {
         "journal_unit=$SERVICE_ID" "run_unit=$(unattended_unit_name)" "next_step=$next" \
         "refreshed=$([[ "$UNATT_REFRESHED" == 1 ]] && echo true || echo false)" "triggers=$UNATT_TRIGGERS" \
         "rollback_version=$UNATT_ROLLBACK_VERSION" "restored_version=$UNATT_RESTORED_VERSION" \
-        "warm_state=$UNATT_WARM" "started_at=$UNATT_STARTED" "finished_at=$finished"
+        "warm_state=$UNATT_WARM" "started_at=$UNATT_STARTED" "finished_at=$finished" \
+        "deferred_since=$([[ "$outcome" != deferred ]] || echo "$UNATT_DEFERRED_SINCE")"
+}
+
+# When the previous run's deferral chain began, or nothing when the previous run did not defer.
+unattended_previous_deferral() {
+    "$VENV_PYTHON" -I - "$RUNTIME_DIR/$EXOMEM_UNATTENDED_REPORT_NAME" <<'PY' 2>/dev/null || true
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        report = json.load(handle)
+except (OSError, ValueError):
+    raise SystemExit(0)
+if isinstance(report, dict) and report.get("outcome") == "deferred":
+    since = report.get("deferred_since") or report.get("started_at")
+    if isinstance(since, str):
+        print(since)
+PY
 }
 
 # The run's one exit path keeps recovery authority and reports the state it can prove.
@@ -246,7 +315,9 @@ unattended_exit() {
     fi
     unattended_unlock_stop
     unattended_unlock_operator
-    if [[ "$status" != 0 ]]; then
+    if [[ "$status" == "$UNATTENDED_DEFER_STATUS" && "$UNATT_DEFERRED" == 1 ]]; then
+        unattended_report deferred || echo "upgrade: the unattended report could not be written to $RUNTIME_DIR" >&2
+    elif [[ "$status" != 0 ]]; then
         [[ -n "$UNATT_DETAIL" ]] || UNATT_DETAIL="the script ended with status $status"
         unattended_report failed || echo "upgrade: the unattended report could not be written to $RUNTIME_DIR" >&2
     fi
@@ -262,6 +333,19 @@ unattended_signalled() {
     UNATT_DETAIL="the run was ended by SIG$1 at step $UNATT_STEP"
     echo "upgrade: $UNATT_DETAIL" >&2
     exit "$2"
+}
+
+# End a run that changed nothing because the service stayed busy for the whole wait. It reports `deferred`,
+# not `failed`, and exits with UNATTENDED_DEFER_STATUS, so a scheduled caller retries on its next run.
+# $1 is the reason, $2 the unit's state (default unchanged).
+unattended_defer() {
+    UNATT_DEFERRED=1
+    UNATT_DEFERRED_SINCE="${UNATT_DEFERRED_SINCE:-$UNATT_STARTED}"
+    UNATT_UNIT_STATE="${2:-unchanged}"
+    UNATT_NEXT="nothing to do: the next unattended install retries; to retry now, run bash scripts/upgrade.sh --unattended"
+    unattended_detail "$1"
+    echo "upgrade: deferred: $1; the service still serves and the next run retries" >&2
+    exit "$UNATTENDED_DEFER_STATUS"
 }
 
 # Stop and report. $1 is the unit's state, $2 the next step for the operator, the rest the message.
@@ -424,6 +508,33 @@ unattended_defer_legacy_refresh() {
     echo "Launcher refresh deferred: $cause. Staging through the ordinary handoff instead."
 }
 
+# Install the launcher from the serving version's artifact, with the lock that artifact carries. The serving
+# worker's own lock can differ: it may come from a locally staged wheel with the same version.
+# `--dry-run` changes nothing in the launcher: it reads the lock from the artifact in a scratch venv.
+unattended_install_launcher() {
+    local status
+    if [[ "${1:-}" != --dry-run ]]; then
+        # The preflight already read this artifact's lock; the stopped unit does not wait for a second probe.
+        if [[ "${UNATT_LAUNCHER_LOCK_READ:-0}" == 1 ]]; then
+            evermatter_install_release "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT" "$UNATT_LAUNCHER_LOCK" "$@"
+        else
+            evermatter_install_managed "$VENV_PYTHON" "$PROFILE" "$LAUNCHER_REQUIREMENT" "$@"
+        fi
+        return
+    fi
+    # The probe stays in the run's scratch, which the run removes, so the install can use its lock.
+    mkdir -p -- "$UNATT_SCRATCH/probe" || return 1
+    UNATT_LAUNCHER_LOCK="$(evermatter_release_lock_probe "$VENV_PYTHON" "$PROFILE" "$LAUNCHER_REQUIREMENT" "$UNATT_SCRATCH/probe")" \
+        && if [[ -n "$UNATT_LAUNCHER_LOCK" ]]; then
+            evermatter_install_lock "$VENV_PYTHON" "$UNATT_LAUNCHER_LOCK" --dry-run
+        else
+            uv pip install --dry-run --python "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT"
+        fi
+    status=$?
+    [[ "$status" != 0 ]] || UNATT_LAUNCHER_LOCK_READ=1
+    return "$status"
+}
+
 # D3: every precondition of the stop. A failed one stops nothing.
 unattended_preconditions() {
     local main_pid listeners repair body freeze launcher_python repo_directory rollback_next cache_dir cache_setting
@@ -486,9 +597,10 @@ unattended_preconditions() {
 
     unattended_step precondition:launcher_install_resolves
     command -v uv >/dev/null 2>&1 || unattended_die unchanged "install uv or put it on PATH" "uv was not found on PATH"
-    uv pip install --dry-run --python "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT" >/dev/null 2>&1 \
-        || unattended_die unchanged "check that $LAUNCHER_REQUIREMENT resolves from the package index" \
-            "the serving release does not resolve as a launcher install: $LAUNCHER_REQUIREMENT"
+    # uv's own reason goes to the journal; the report keeps no index URL.
+    unattended_install_launcher --dry-run >/dev/null \
+        || unattended_die unchanged "check that $LAUNCHER_REQUIREMENT and its dependency lock resolve from the package index: rerun the probe with uv pip install --dry-run" \
+            "the serving release, or the dependency lock its artifact carries, does not resolve as a launcher install: $LAUNCHER_REQUIREMENT"
 
     # The launcher already holds its own packages, so uv would read no cache for a dry run. A real offline
     # install into a throwaway venv proves that the local cache can rebuild the launcher if the install fails.
@@ -667,10 +779,28 @@ unattended_unlock_operator() {
     fi
 }
 
-unattended_lock_stop() {
+unattended_open_stop_lock() {
     [[ -f "$RUNTIME_DIR/stop-reservation.lock" && ! -L "$RUNTIME_DIR/stop-reservation.lock" ]] || return 1
-    exec {UNATT_STOP_FD}<>"$RUNTIME_DIR/stop-reservation.lock" || return 1
+    exec {UNATT_STOP_FD}<>"$RUNTIME_DIR/stop-reservation.lock"
+}
+
+unattended_lock_stop() {
+    unattended_open_stop_lock || return 1
     flock -xn "$UNATT_STOP_FD"
+}
+
+# Take the stop lock for a serving worker. A plain flock never wins while background work keeps taking new
+# shared claims, so the tool holds new work back and waits, within its bound, for the running units to end.
+# Returns 2 when the bound passed with work still running, 1 on any other failure. $1 is the worker PID.
+unattended_drain_stop() {
+    local status=0
+    unattended_open_stop_lock || return 1
+    unattended_stop_tool drain-unit "$RUNTIME_DIR" "$UNATT_STOP_FD" "$1" || status=$?
+    case "$status" in
+        0) return 0 ;;
+        3) return 2 ;;
+        *) return 1 ;;
+    esac
 }
 
 unattended_unit_binding() {
@@ -685,7 +815,7 @@ unattended_prepare_protected_stop() {
     unattended_verify_unit_binding "$supervisor" "$status" || return 1
     worker_pid="$(json_get "$status" 'print(s.get("worker_pid") or "")')" || return 1
     UNATT_STOP_BINDING="$(unattended_unit_binding)" || return 1
-    unattended_lock_stop || return 2
+    unattended_drain_stop "$worker_pid" || return
     attempt="$(unattended_stop_tool prepare-unit "$RUNTIME_DIR" "$SERVICE_ID" "$UNATT_STOP_BINDING" \
         "$UNATT_STOP_FD" "$worker_pid" "$group" "$UNATTENDED_TERM_WAIT" "$@")" || return 1
     UNATT_STOP_ATTEMPT="$attempt"
@@ -1132,10 +1262,7 @@ sys.exit(0 if ready and same else 1)' "$ACTIVE_PYTHON" "$SERVING_VERSION" \
         # The preconditions proved that the serving worker supports stop reservation.
         unattended_step precondition:stop_reservation
         unattended_prepare_protected_stop "$group" "$UNATT_MAIN_PID" "$STATUS" || preparation=$?
-        if [[ "$preparation" == 2 ]]; then
-            unattended_die unchanged "wait for the serving worker's background work to finish, then run again" \
-                "the serving worker has background work in progress"
-        fi
+        [[ "$preparation" != 2 ]] || unattended_defer "the serving worker's background work did not pause within the wait"
         [[ "$preparation" == 0 ]] || unattended_die unchanged "check the loaded stop helper and serving worker, then run again" \
             "could not verify stop reservation for the serving unit"
     fi
@@ -1230,7 +1357,7 @@ print(s.get("phase", "missing"), proof, s.get("captured_boot", ""))')
 
     unattended_step launcher_install
     echo "Installing $LAUNCHER_REQUIREMENT into the stopped launcher..."
-    if uv pip install --refresh-package exomem --python "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT" --compile-bytecode \
+    if unattended_install_launcher --refresh-package exomem \
         && installed="$(evermatter_installed_version "$VENV_PYTHON" -I || true)" \
         && evermatter_assert_install_applied "$LAUNCHER_REQUIREMENT" "$UNATT_ROLLBACK_VERSION" "$installed" "$SERVING_VERSION"; then
         unattended_record_launcher_install --forward-install "$installed" \
@@ -1267,7 +1394,7 @@ unattended_run() {
     UNATT_STEP="start"; UNATT_UNIT_STATE="unchanged"; UNATT_NEXT=""; UNATT_TRIGGERS=""
     [[ "$RESUME_STOPPED_TRANSITION" == 0 ]] || UNATT_UNIT_STATE="stopped"
     UNATT_REFRESHED=0; UNATT_ROLLBACK_VERSION=""; UNATT_ROLLBACK_CACHE=""; UNATT_RESTORED_VERSION=""; UNATT_WARM=""
-    UNATT_SCRATCH=""; UNATT_BACKUP_SCRATCH=""; UNATT_MAIN_PID=0; UNATT_RECEIPT_OPEN=0
+    UNATT_SCRATCH=""; UNATT_BACKUP_SCRATCH=""; UNATT_MAIN_PID=0; UNATT_RECEIPT_OPEN=0; UNATT_LAUNCHER_LOCK=""; UNATT_LAUNCHER_LOCK_READ=0
     UNATT_STARTED_MAIN=0; UNATT_VERIFIED_WORKER=""
     UNATT_OPERATOR_FD=""; UNATT_STOP_FD=""; UNATT_STOP_ATTEMPT=""; UNATT_STOP_BINDING=""
     UNATT_STOP_PHASE=""; UNATT_STOP_GROUP=""; UNATT_STOP_BOOT=""; UNATT_STOP_EXACT_WORKER=False; UNATT_STOP_WORKER=""
@@ -1279,6 +1406,7 @@ unattended_run() {
         || die "could not resolve launcher recovery in the managed runtime"
     LEGACY_TRANSITION_RECEIPT="$(evermatter_transition_receipt_path "$SERVICE_ID" || true)"
     ROLLBACK_SET="$RUNTIME_DIR/unattended-rollback.txt"
+    UNATT_DEFERRED_SINCE="$(unattended_previous_deferral)"
     trap unattended_exit EXIT
     trap 'unattended_signalled TERM 143' TERM
     trap 'unattended_signalled INT 130' INT

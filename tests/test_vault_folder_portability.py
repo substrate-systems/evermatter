@@ -398,6 +398,30 @@ def test_a_protected_original_arriving_after_preview_stops_the_merge(vault: Path
     assert original.read_bytes() == data and companion.exists()
 
 
+def test_a_folder_at_a_protected_originals_path_is_not_told_to_restore_it(vault: Path) -> None:
+    """Defect: the merge advised "restore" for a folder at the original's path, a step that cannot clear it."""
+    import hashlib
+
+    from evermatter import memory_refs, path_variants
+    from evermatter.governance import raw_protection
+
+    evidence = vault / "Knowledge Base" / "Evidence"
+    for name in ("a", "b", "c"):
+        _page(evidence / "Garden" / f"{name}.md")
+    original = evidence / "garden" / f"{raw_protection.PREFIX}rain.md"
+    original.mkdir(parents=True)
+    companion = original.with_name(original.name + ".md")
+    companion.write_text(raw_protection.protect(
+        f"---\n{memory_refs.ID_FIELD}: {memory_refs.new_id()}\n---\n# Log\n",
+        artifact_path=original.relative_to(vault).as_posix(), digest=hashlib.sha256(b"# Field log\n").hexdigest(),
+    ))
+
+    (blocked,) = path_variants.preview(vault)["blocked"]
+
+    assert blocked["path"] == companion.relative_to(vault).as_posix() and blocked["code"] == "MOVE_FAILED"
+    assert original.relative_to(vault).as_posix() in blocked["reason"] and "restore" not in blocked["reason"]
+
+
 def test_deleting_one_side_of_a_split_keeps_the_other_page_reference(vault: Path) -> None:
     """Defect: a delete of `food/a.md` read as `Food/a.md` drops the surviving page's row."""
     notes = vault / "Knowledge Base" / "Notes"

@@ -288,15 +288,21 @@ def _count(n: int, one: str, many: str | None = None) -> str:
     return f"{n} {one if n == 1 else (many or one + 's')}"
 
 
-def _state_sentences(vault_root: Path) -> list[str]:
-    """Plain sentences for what Evermatter is doing, each naming the call that acts.
+def _state(vault_root: Path) -> tuple[list[str], int]:
+    """Plain sentences for what Evermatter is doing, each naming the call that acts, and how many parts went uncounted.
 
     A producer that cannot be read says so; nothing reports zero for something it
-    did not count (design decision 6).
+    did not count (design decision 6). Its sentence is not an item that needs attention,
+    so the count of those keeps it apart.
     """
     from . import capabilities
 
     sentences: list[str] = []
+    uncounted: list[str] = []
+
+    def not_counted(sentence: str) -> None:
+        sentences.append(sentence)
+        uncounted.append(sentence)
 
     try:
         from . import write_intake
@@ -304,7 +310,7 @@ def _state_sentences(vault_root: Path) -> list[str]:
         status = write_intake.status(vault_root)
         call = capabilities.active_call_text("review_memory", {"mode": "queued-write"})
         if status.get("state") == "unknown":
-            sentences.append(f"Saves waiting to be applied could not be counted; {call} checks them.")
+            not_counted(f"Saves waiting to be applied could not be counted; {call} checks them.")
         else:
             waiting = int(status.get("queued") or 0) + int(status.get("applying") or 0)
             failed = int(status.get("failed") or 0)
@@ -319,7 +325,7 @@ def _state_sentences(vault_root: Path) -> list[str]:
                     f"listed until dismissed; {call} shows {'it' if failed == 1 else 'them'}."
                 )
     except Exception:  # noqa: BLE001 - an unreadable part says so, never a zero
-        sentences.append("Saves waiting to be applied could not be counted.")
+        not_counted("Saves waiting to be applied could not be counted.")
 
     try:
         from . import due_state, request_budget
@@ -332,9 +338,7 @@ def _state_sentences(vault_root: Path) -> list[str]:
             # The proofs behind this count stop at the deadline only under a bound read checkpoint, as in
             # bootstrap; without one they wait on a busy link index with no limit. The reserve keeps the rest.
             with request_budget.leaving(request_budget.DELIVERY_RESERVE_SECONDS):
-                check = request_budget.current_checkpoint()
-                if check is None and request_budget.current() is not None:
-                    check = request_budget.ReadCheckpoint(request_budget.current())
+                check = request_budget.nearest_checkpoint()
                 # A settings write still holds the writer. Keep the batched page metadata for the whole count.
                 with request_budget.checking(check), store_read.request_snapshot(vault_root, holder="memory_settings"):
                     served = due_state.served(vault_root)
@@ -342,7 +346,7 @@ def _state_sentences(vault_root: Path) -> list[str]:
             if budget is None:
                 raise
             budget.note_truncated("memory_settings.due_state")
-            sentences.append(f"Items waiting for review could not all be counted in time; {call} lists them.")
+            not_counted(f"Items waiting for review could not all be counted in time; {call} lists them.")
         # `total` is the visible subset the named route lists; `outstanding_total`
         # counts dismissed and snoozed rows that list_review_items does not show.
         if served is not None and served.get("total"):
@@ -353,7 +357,7 @@ def _state_sentences(vault_root: Path) -> list[str]:
                 f"review; {call} lists {'it' if total == 1 else 'them'}."
             )
     except Exception:  # noqa: BLE001 - same unreadable-part rule
-        sentences.append("Items waiting for review could not be counted.")
+        not_counted("Items waiting for review could not be counted.")
 
     try:
         from . import held_operation
@@ -368,7 +372,7 @@ def _state_sentences(vault_root: Path) -> list[str]:
                 f"{'it' if total == 1 else 'them'}."
             )
     except Exception:  # noqa: BLE001 - same unreadable-part rule
-        sentences.append("Held items could not be counted.")
+        not_counted("Held items could not be counted.")
 
     try:
         from . import held_uploads
@@ -385,7 +389,7 @@ def _state_sentences(vault_root: Path) -> list[str]:
                 f"to be saved; finish {'it' if uploads == 1 else 'them'} with {call}."
             )
     except Exception:  # noqa: BLE001 - same unreadable-part rule
-        sentences.append("Uploads waiting to be saved could not be counted.")
+        not_counted("Uploads waiting to be saved could not be counted.")
 
     lagged = None
     try:
@@ -410,23 +414,26 @@ def _state_sentences(vault_root: Path) -> list[str]:
             "Indexing is behind: recent saves may not be searchable yet; "
             "recall_context reports it in `limits`."
         )
-    return sentences
+    return sentences, len(uncounted)
 
 
 def _show(vault_root: Path, session_id: str | None) -> dict[str, Any]:
     from . import prominence
 
     applied = prominence._applied_context(None)
-    state = _state_sentences(vault_root)
+    state, uncounted = _state(vault_root)
     if session_id:
         note_shown(session_id, _fingerprint(vault_root))
     level = prominence.levels()[applied]["level"]
-    attention = len(state)
+    attention = len(state) - uncounted
+    parts = []
+    if attention:
+        parts.append(f"{attention} {'thing needs' if attention == 1 else 'things need'} attention")
+    if uncounted:
+        parts.append(f"{_count(uncounted, 'part')} could not be checked")
     user_summary = (
-        f"Involvement is {level} in {applied}. Nothing needs attention."
-        if attention == 0
-        else f"Involvement is {level} in {applied}. "
-             f"{attention} {'thing needs' if attention == 1 else 'things need'} attention; see state."
+        f"Involvement is {level} in {applied}. "
+        + (f"{' and '.join(parts)}; see state." if parts else "Nothing needs attention.")
     )
     reply: dict[str, Any] = {
         "user_summary": user_summary,

@@ -12,6 +12,7 @@ import importlib
 import json
 import os
 import stat
+import subprocess
 import sys
 from importlib.metadata import Distribution, PackageNotFoundError, distribution
 from pathlib import Path
@@ -311,3 +312,72 @@ def package_identity(package_mode: str, *, role: str) -> dict:
         "source_revision": revision,
         "role": role,
     }
+
+
+def release_lock(profile: str, uv: str = "uv") -> Path | None:
+    """Locate the installed profile through RECORD, even before dependencies are present."""
+    found: dict[str, Path] = {}
+    for entry in installed_distribution().files or ():
+        for extension in ("toml", "txt"):
+            if entry.name == f"pylock.{profile}.{extension}":
+                path = Path(entry.locate())
+                if not path.is_file():
+                    raise FileNotFoundError(f"reinstall the release to restore {entry.name}")
+                found[extension] = path
+    # A pylock names download URLs directly, including the pinned CUDA torch, which only
+    # its own index serves. The hashed export carries no index, so it suits only an
+    # operator's mirror, and only one that actually serves every pin.
+    hashed = found.get("txt")
+    if hashed is not None and _reads_beyond_pypi(uv):
+        if _resolves(uv, hashed):
+            return hashed
+        # uv's own message can carry an index URL with credentials, and the lock lives in a scratch venv
+        # that is gone by the time anyone reads this, so name what to change, not a command to run.
+        print(
+            "the release's hashed lock does not resolve through the configured package sources; installing"
+            " with direct download URLs. To install from the hashed lock, make those sources serve every"
+            " file that the release pins.",
+            file=sys.stderr,
+        )
+    return found.get("toml")
+
+
+def _uv(uv: str, *arguments: str) -> subprocess.CompletedProcess[str]:
+    # The probes judge this interpreter, the one the install targets.
+    return subprocess.run(
+        [uv, "pip", *arguments, "--python", sys.executable], input="", capture_output=True, text=True,
+        encoding="utf-8", errors="replace", check=False,
+    )
+
+
+def _reads_beyond_pypi(uv: str) -> bool:
+    """Whether uv, configured as the install will run it, reads packages from anywhere but PyPI.
+
+    uv reports its effective indexes and find-links from every source it reads (uv.toml,
+    UV_INDEX, UV_DEFAULT_INDEX and the rest), so this never re-implements uv's
+    configuration. The report reads no network and carries URLs with any credentials, so
+    they stay in this process.
+    """
+    result = _uv(uv, "compile", "-", "--no-deps", "--emit-index-url", "--emit-find-links", "--no-header",
+                 "--quiet", "--offline")
+    if result.returncode != 0:
+        raise RuntimeError("uv could not report its package sources; run `uv pip compile --emit-index-url` to see why")
+    # uv writes each source as one requirements-file option line.
+    for line in result.stdout.splitlines():
+        option, _, value = line.partition(" ")
+        if option == "--find-links":
+            return True
+        if option in {"--index-url", "--extra-index-url"} and urlsplit(value.strip()).hostname != "pypi.org":
+            return True
+    return False
+
+
+def _resolves(uv: str, lock: Path) -> bool:
+    """Whether every pin of the hashed export resolves through the operator's sources."""
+    return _uv(uv, "install", "--dry-run", "--no-deps", "--require-hashes", "--requirements", str(lock)).returncode == 0
+
+
+if __name__ == "__main__":
+    # Run the operator's probe in the target interpreter, which can predate lock support.
+    # The caller names the uv it installs with, when that is not the one on PATH.
+    print(release_lock(sys.argv[1], *sys.argv[2:3]) or "")

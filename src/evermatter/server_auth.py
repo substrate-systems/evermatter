@@ -25,7 +25,7 @@ from key_value.aio.stores.filetree import (
 )
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 
-from . import env_compat
+from . import env_compat, session_settings
 from .auth_sessions import SessionAuthority
 from .governance.principal import remote_owner_binding_state
 from .remote_oauth_storage import (
@@ -177,11 +177,8 @@ class SingleUserGitHubVerifier(GitHubTokenVerifier):
         )
 
 
-def _required_signing_root() -> str:
-    signing_root = os.environ.get("EVERMATTER_JWT_SIGNING_KEY", "").strip()
-    if not signing_root:
-        raise RuntimeError("EVERMATTER_JWT_SIGNING_KEY is required for durable OAuth sessions")
-    return signing_root
+_required_signing_root = session_settings.required_signing_root
+_allowed_github_user_id = session_settings.allowed_github_user_id
 
 
 def _shared_storage_settings() -> tuple[str, str, str, float] | None:
@@ -189,34 +186,7 @@ def _shared_storage_settings() -> tuple[str, str, str, float] | None:
         LeaseConfig.from_env()  # A lease setting the service would refuse stops auth from choosing its storage.
     except ValueError as error:
         raise RuntimeError(str(error)) from None
-    storage_url = configured_storage_url()
-    if not storage_url:
-        return None
-    namespace = (
-        os.environ.get("EVERMATTER_OAUTH_STORAGE_NAMESPACE", "").strip()
-        or os.environ.get("EVERMATTER_WRITER_LEASE_VAULT_ID", "").strip()
-    )
-    if not namespace:
-        raise RuntimeError(
-            "EVERMATTER_OAUTH_STORAGE_NAMESPACE or EVERMATTER_WRITER_LEASE_VAULT_ID "
-            "is required for shared OAuth storage"
-        )
-    storage_token = os.environ.get("EVERMATTER_OAUTH_STORAGE_TOKEN", "").strip()
-    if not storage_token:
-        raise RuntimeError(
-            "EVERMATTER_OAUTH_STORAGE_TOKEN is required for shared OAuth storage"
-        )
-    timeout = float(os.environ.get("EVERMATTER_OAUTH_STORAGE_TIMEOUT", "5"))
-    return storage_url, namespace, storage_token, timeout
-
-
-def _allowed_github_user_id() -> int | None:
-    """The account allowed to sign in, or None when none is configured."""
-    try:
-        value = int(os.environ.get("EVERMATTER_GITHUB_USER_ID", "").strip())
-    except ValueError:
-        return None
-    return value if value > 0 else None
+    return session_settings.shared_storage_settings()
 
 
 def build_session_authority(*, base_url: str, authoritative_only: bool = False) -> SessionAuthority:
@@ -271,40 +241,8 @@ def build_session_authority(*, base_url: str, authoritative_only: bool = False) 
 
 
 def build_local_session_authority() -> SessionAuthority:
-    """The local-ingress session authority: the same store, a separate audience.
-
-    Same signing root, storage and allowed account as the public authority, so
-    `evermatter auth sessions`, `revoke <id>` and `revoke --all` cover local
-    sessions too. Only the issuer and audience differ, which is what makes each
-    authority refuse the other's sessions.
-    """
-    from .local_ingress import LOCAL_AUDIENCE, LOCAL_ISSUER
-
-    signing_root = _required_signing_root()
-    allowed_github_user_id = _allowed_github_user_id()
-    shared = _shared_storage_settings()
-    if shared is not None:
-        storage_url, namespace, storage_token, timeout = shared
-        return SessionAuthority.remote(
-            url=storage_url,
-            namespace=namespace,
-            storage_token=storage_token,
-            signing_root=signing_root,
-            issuer=LOCAL_ISSUER,
-            audience=LOCAL_AUDIENCE,
-            timeout=timeout,
-            allowed_github_user_id=allowed_github_user_id,
-        )
-
-    from fastmcp import settings
-
-    return SessionAuthority.local(
-        directory=settings.home / "oauth-sessions",
-        signing_root=signing_root,
-        issuer=LOCAL_ISSUER,
-        audience=LOCAL_AUDIENCE,
-        allowed_github_user_id=allowed_github_user_id,
-    )
+    """The local-ingress session authority (`session_settings.build_local_session_authority`), lease check included."""
+    return session_settings.build_local_session_authority(shared_storage=_shared_storage_settings)
 
 
 def _oauth_storage_encryption_key(signing_root: str) -> bytes:

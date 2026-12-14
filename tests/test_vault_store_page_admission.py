@@ -355,7 +355,10 @@ def test_an_armed_binding_prepares_its_storage_once_per_store_request(stored, mo
         instances.bound_scopes(stored, "Knowledge Base/Notes/Gen/Page-0001.md", SimpleNamespace(scopes={}))
 
     real, calls = registry_history.history_dir, []
-    monkeypatch.setattr(registry_history, "history_dir", lambda *args: calls.append(args) or real(*args))
+    monkeypatch.setattr(
+        registry_history, "history_dir",
+        lambda *args, **kwargs: calls.append(args) or real(*args, **kwargs),
+    )
     counts = []
     for size in (10, 100):
         calls.clear()
@@ -379,7 +382,7 @@ def test_normalized_subject_has_a_versioned_stable_format(tmp_path):
         frontmatter={"exomem_id": "12345678-1234-4abc-8def-123456789abc", "type": "Note",
                      "project": "Coast", "projects": ["Harbour"], "tags": ["Sea"], "classes": ["Internal"]},
     )
-    assert page_admission.FACTS_VERSION == 2
+    assert page_admission.FACTS_VERSION == 3
     assert asdict(membership.markdown_subject(page)) == {
         "path": "Knowledge Base/Notes/Example.md",
         "refs": ("exomem://memory/12345678-1234-4abc-8def-123456789abc",),

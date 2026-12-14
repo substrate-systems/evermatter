@@ -37,11 +37,13 @@ from . import (
     media_types,
     preserve,
     prior_claims,
+    prior_extraction,
     recall_policy,
     rename_journal,
     runtime_resources,
     scene_frames,
     semantic_segments,
+    speaker_names,
 )
 from .kbdir import managed_root, managed_root_label, outside_managed_root
 from .vault import (
@@ -171,10 +173,19 @@ def _needs_rediarize(sidecar: Path, media_type: str | None) -> bool:
     return not (_tracks_are_the_labels(page) and ("+tracks" in v or parse_frontmatter(page)[0].get("speakers")))
 
 
+def _person_named_speakers(sidecar: Path) -> bool:
+    """True when a person named a speaker on the page: a re-reading would label that speaker `Speaker A` again."""
+    return any(
+        entry["basis"] == speaker_names.BASIS_PERSON
+        for entry in prior_extraction.names_of(sidecar.read_text("utf-8"))
+    )
+
+
 def _needs_retime(sidecar: Path, media_type: str | None, *, diarize: bool | None = None) -> bool:
     """True for an audio/video sidecar transcribed BEFORE timed transcripts: a
     completed ASR engine (not pending/failed/no-audio) without the `+timed`
-    marker — that marker is the re-time done-state, keeping the pass idempotent."""
+    marker — that marker is the re-time done-state, keeping the pass idempotent. The pass then leaves alone
+    a page whose speakers a person named (`_person_named_speakers`)."""
     if media_type not in ("audio", "video"):
         return False
     v = _extracted_engine(sidecar)
@@ -482,6 +493,11 @@ def backfill_media(
         need_retime = (
             retime and extract_here and not need_ocr and _needs_retime(sidecar, media_type, diarize=diarize)
         )
+        # The re-reading labels the speakers `Speaker A` again, and a name carries across a re-reading only by
+        # the timed lines that this untimed page does not have (`speaker_names.carry`).
+        if need_retime and _person_named_speakers(sidecar):
+            need_retime = False
+            log_fn(f"  [{i}/{len(files)}] {rel}: not re-timed, because a person named its speakers")
         if not (need_sidecar or need_ocr or need_clip or need_scenes or need_rediarize
                 or need_retime):
             stats.skipped += 1
@@ -552,13 +568,15 @@ def backfill_media(
                     "+tracks" in res.engine and _tracks_are_the_labels(basis)
                 )
                 got_timed = "+timed" in res.engine
-                if need_rediarize and not got_diarized:
+                # A recording with no speech has nothing to label or time, which is not the diarizer or the
+                # timed rendering being unavailable.
+                if need_rediarize and not got_diarized and not res.no_speech:
                     log_fn(
                         f"  ! diarization unavailable (engine {res.engine}); "
                         "skipping re-diarization for the rest"
                     )
                     rediarize = False
-                if need_retime and not got_timed:
+                if need_retime and not got_timed and not res.no_speech:
                     log_fn(
                         f"  ! timed rendering unavailable (engine {res.engine}); "
                         "skipping re-timing for the rest"

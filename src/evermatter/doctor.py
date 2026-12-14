@@ -20,12 +20,14 @@ coordinator. Without the flag, doctor performs zero network calls.
 
 from __future__ import annotations
 
+import calendar
 import importlib
 import importlib.util
 import json
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -100,6 +102,8 @@ _DEFERRED_BACKLOG_FAIL_TOTAL = 300
 #: abandoned rebuilds with nothing reaping them.
 _REBUILD_TEMP_ORPHAN_FAIL_COUNT = 5
 _REBUILD_TEMP_ORPHAN_FAIL_BYTES = 50 * 1024 * 1024
+# Unattended installs that keep deferring this long mean the service is never idle long enough to update.
+_UNATTENDED_DEFERRAL_WARN_HOURS = 24
 
 #: Age (by mtime) above which a matching rebuild-temp file is treated as an
 #: orphan candidate rather than a legitimate in-flight rebuild. Below this
@@ -669,7 +673,7 @@ def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> li
     facts = dict(found)
     outcome = facts.pop("outcome")
     remedy = facts.pop("remedy")
-    return [
+    checks = [
         _check(
             "vault.layout",
             "pass" if layout_report.settled(found) else "warn",
@@ -678,6 +682,33 @@ def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> li
             details=facts,
         )
     ]
+    if found["record"] is not None:
+        from .collection_store import replica
+        from .kbdir import Layout
+
+        alternate = Layout.NESTED if found["layout"] == Layout.ROOT else Layout.ROOT
+        path = replica.replica_path(vault_root, layout=alternate)
+        name = path.relative_to(vault_root).as_posix()
+        try:
+            regular = stat.S_ISREG(path.lstat().st_mode)
+        except FileNotFoundError:
+            return checks
+        except OSError:
+            checks.append(_check(
+                "vault.layout_replica", "warn", f"Could not inspect the collection replica path at {name}.",
+                "Check whether the service user can read that path, then run doctor again.",
+                details={"path": name, "state": "unknown"},
+            ))
+        else:
+            outcome = (f"A file remains at {name}, the collection replica path for the {alternate.value} layout." if regular
+                       else f"The collection replica path at {name} is occupied by a non-regular entry.")
+            checks.append(_check(
+                "vault.layout_replica", "pass" if regular else "warn", outcome,
+                "With the service stopped, use `evermatter doctor --remove-retained-replica` to remove a verified copy."
+                if regular else None,
+                details={"path": name, "state": "present" if regular else "unknown"},
+            ))
+    return checks
 
 
 def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:
@@ -4391,6 +4422,30 @@ def _check_unattended_upgrade() -> DoctorCheck:
             "upgrade.unattended",
             "pass",
             f"the last unattended install {refreshed}completed",
+            details=report,
+        )
+    if report.get("outcome") == "deferred":
+        # scripts/_unattended-upgrade.sh writes `deferred` for a run that waited for a busy service and changed nothing,
+        # with `deferred_since` from the first deferral in a row.
+        since = report.get("deferred_since")
+        try:
+            hours = (time.time() - calendar.timegm(time.strptime(since, "%Y-%m-%dT%H:%M:%SZ"))) / 3600
+        except (TypeError, ValueError):
+            hours = None
+        if hours is not None and hours >= _UNATTENDED_DEFERRAL_WARN_HOURS:
+            return _check(
+                "upgrade.unattended",
+                "warn",
+                f"the unattended install has deferred since {since} ({hours:.0f} h) because background work did not "
+                "pause within the wait; the service stays on its current release",
+                "Run `bash scripts/upgrade.sh --unattended` at a quiet time; the report's detail names the work "
+                "that held it.",
+                details=report,
+            )
+        return _check(
+            "upgrade.unattended",
+            "pass",
+            "the last unattended install waited for the busy service and changed nothing; the next run retries",
             details=report,
         )
     step = report.get("step") or "an unnamed step"

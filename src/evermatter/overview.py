@@ -290,7 +290,7 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
             if _directory_kept(root, child_rel, include_hidden, disk):
                 kept.append(d)
             elif (not unsafe_name
-                  and reserved_paths.classify_logical(child_rel).invalid_code == "UNSAFE_NAME"
+                  and reserved_paths.omission_code(child_rel) is not None
                   and not access.refuse_if_excluded(root, child_rel)
                   and omission_visibility(child_rel)[0]
                   and (disk is None or not (disk.is_symlink() or getattr(os.path, "isjunction", lambda _: False)(disk)))):
@@ -303,8 +303,9 @@ def _overview_walk(root, scan, rel, include_hidden, release_keep, skipped_dirs, 
         for fn in filenames:
             child_rel = f"{root_rp}/{fn}" if root_rp else fn
             if not _file_kept_by_rules(root, child_rel, include_hidden):
+                # Any name the path rules refuse, such as a colon or a trailing dot, is one to rename.
                 if ((include_hidden or not fn.startswith("."))
-                        and reserved_paths.classify_logical(child_rel).invalid_code == "UNSAFE_NAME"
+                        and reserved_paths.omission_code(child_rel) is not None
                         and not access.refuse_if_excluded(root, child_rel)):
                     withheld = release_keep is not None and path_concealed(child_rel, False)
                     report = not withheld and not unsafe_name and omission_visibility(child_rel)[0]

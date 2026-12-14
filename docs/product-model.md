@@ -2,7 +2,7 @@
 
 # Evermatter product model
 
-Evermatter is durable memory with sources, proof, history, and review for MCP-capable agents.
+Evermatter is durable memory and knowledge with sources, proof, history, and review for MCP-capable agents.
 
 Built-in AI memory and Evermatter should be complementary:
 

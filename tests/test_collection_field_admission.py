@@ -150,8 +150,10 @@ def test_location_edits_and_removal_preserve_metrics_cursor_legacy_snapshot_and_
 
 def test_public_owner_release_and_revoke_leave_metric_continuation_valid(store):
     """A field grant that bypasses owner authority, depends on view bytes, releases RAW, or stales unrelated metrics."""
+    from evermatter.governance import lifecycle, policy
     from evermatter.governance.policy import governance_root
     from evermatter.init import _SCAFFOLD
+    from evermatter.relayout import path_authority
 
     initialize_vault_state_offline(store.root, source="field release fixture")
     governance_root(store.root).mkdir(parents=True, exist_ok=True)
@@ -168,6 +170,14 @@ def test_public_owner_release_and_revoke_leave_metric_continuation_valid(store):
                    selector_paths=[basis["path"]], target_ceiling=6, duration="standing")
     assert "proposal_id" in proposal, proposal
     govern(store, operation="commit", proposal_id=proposal["proposal_id"])
+    grant_path = "grants/collection-location.yaml"
+    compiled = policy.compile_documents({grant_path: (governance_root(store.root) / grant_path).read_bytes()})
+    destination = basis["path"].removeprefix("Knowledge Base/")
+    change = path_authority.compare(
+        store.root, {basis["path"]: destination}, set(), compiled, lifecycle.tombstone_snapshot(store.root),
+    )
+    assert change.unresolved is None
+    assert change.changes == (path_authority.Change(basis["path"], destination, "collection_field_release", grant_path),)
     assert query(store, {"select": ["place", "label"]})["rows"][0]["place"]["label"] == "invented-place"
     assert query(store, grouped)["groups"] == [{"label": "invented-place", "n": 2}]
     assert query(store, {**raw, "page": {"limit": 1, "after": first["next_cursor"]}})["rows"] == [{"count": 2}]

@@ -105,7 +105,7 @@ def test_bootstrap_compact_contract_is_public_safe(vault: Path) -> None:
         "evermatter-research",
         "evermatter-reflect",
         "evermatter-curate",
-        "evermatter-defrag",
+        "evermatter-merge",
         "evermatter-review",
         "evermatter-media",
     ]

@@ -2824,12 +2824,13 @@ def is_canonical_terminal(result: Any) -> bool:
 
 def project_terminal(
     result: Any, detail: ResponseDetail = "compact", *, outcome_verb: OutcomeVerb | None = None,
-    vault_root: Path | None = None,
+    vault_root: Path | None = None, leaf_reply: bool = False,
 ) -> Any:
     """Project a canonical terminal, preserving unversioned legacy results.
 
     With `vault_root`, a committed write in a store-mode vault reads its `projection` now
-    (`projection_report`); without it, the reply carries none.
+    (`projection_report`); without it, the reply carries none. A `leaf_reply` command's legacy reply is
+    exactly its leaf's fields (`Command.leaf_reply`), so it carries no advice state.
     """
     if not isinstance(detail, str) or detail not in _RESPONSE_DETAILS:
         raise ValueError("response_detail must be one of: compact, full, legacy")
@@ -2859,7 +2860,7 @@ def project_terminal(
         else None
     )
     if detail == "legacy":
-        if advice_sync is not None and isinstance(leaf, Mapping):
+        if advice_sync is not None and isinstance(leaf, Mapping) and not leaf_reply:
             return source_result_attribution.carry(leaf, {**leaf, "sync": advice_sync})
         return leaf
     compact: dict[str, Any] = {}

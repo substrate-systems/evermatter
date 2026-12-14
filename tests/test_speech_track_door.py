@@ -432,3 +432,19 @@ def test_a_job_whose_stored_declaration_cannot_be_read_fails_alone_and_the_queue
     assert failed["processing_next_action"] == "reprocess the recording with its tracks"
     assert preserve.extracted_text(following_page.read_text(encoding="utf-8")) == "[0:00] One voice."
     assert engine.asked == [None]
+
+
+def test_a_hand_edited_declaration_that_cannot_be_read_names_reprocess_with_its_tracks_as_the_way_out(vault: Path) -> None:
+    # The real extraction reads the declaration before it loads any model, and refuses this one.
+    relative, _binary, sidecar = recording(vault, "interview.m4a")
+    commands.op_process_media(vault, path=relative, operation="process")
+    page = sidecar.read_text(encoding="utf-8")
+    sidecar.write_text(page.replace("---\n", "---\nspeech_tracks: |\n  Host on stream 0\n  Guest on stream 1\n", 1), encoding="utf-8")
+
+    work(vault)
+
+    failed = parse_frontmatter(sidecar.read_text(encoding="utf-8"))[0]
+    assert failed["processing_state"] == "failed"
+    assert failed["processing_next_action"] == "reprocess the recording with its tracks"
+    assert failed["processing_retryable"] is False
+    assert failed["processing_error"].endswith("; reprocess the recording with its tracks")

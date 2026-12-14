@@ -27,7 +27,6 @@ from rpds import HashTrieMap, HashTrieSet
 from .. import find_corpus, request_budget, reserved_paths, semantic_index, vault
 from ..collection_store import connection, runtime, schema
 from ..governance import trusted_views
-from ..held_fs import vault_name_key
 from ..kbdir import managed_state
 from . import governed_views, kept, mode, ownership, path_keys
 
@@ -627,17 +626,11 @@ class StoreSnapshot:
         return found
 
 
-def _name_key(path: str) -> str | None:
-    """The key of a Markdown page's file name without `.md` (`vault_name_key`), or None for any other path."""
-    leaf = path.rpartition("/")[2]
-    return vault_name_key(leaf[: -len(".md")]) if ownership.is_markdown(leaf) else None
-
-
 def _build_names(view: StoreSnapshot) -> HashTrieMap[str, HashTrieSet[str]]:
     # The raw table, not a governed view: every page holds its name, whatever the writer may see.
     names: dict[str, HashTrieSet[str]] = {}
     for (path,) in view.connection.execute("SELECT path FROM store_pages"):
-        key = _name_key(path)
+        key = path_keys.name_key(path)
         if key is not None:
             names[key] = names.get(key, HashTrieSet()).insert(path)
     return HashTrieMap(names)
@@ -647,12 +640,12 @@ def _step_names(
     names: HashTrieMap[str, HashTrieSet[str]], delta: kept.PathDelta
 ) -> HashTrieMap[str, HashTrieSet[str]]:
     for path in delta.removed:
-        key = _name_key(path)
+        key = path_keys.name_key(path)
         if key is not None and path in names.get(key, ()):
             left = names[key].remove(path)
             names = names.insert(key, left) if len(left) else names.remove(key)
     for path in delta.added:
-        key = _name_key(path)
+        key = path_keys.name_key(path)
         if key is not None:
             names = names.insert(key, names.get(key, HashTrieSet()).insert(path))
     return names
@@ -661,15 +654,16 @@ def _step_names(
 _NAMES = kept.Kept(_build_names, _step_names)
 
 
-def page_names(vault_root: Path, view: StoreSnapshot) -> HashTrieMap[str, HashTrieSet[str]]:
-    """The paths of the Markdown pages at `view`'s revision, grouped by the key of their file name without `.md`.
-
-    The store indexes a page by its path and by no name key, so the first call for a store revision reads
-    the path index once, and this process then keeps the answer: its own commits move it (`kept`), so a
-    create asks about a name without reading the index. A page that a commit stored counts at once, so a
-    collision check reads the store and not the projection. Do not change the result: it is shared.
-    """
-    return _NAMES.at(vault_root, view)
+def page_name_paths(vault_root: Path, view: StoreSnapshot, name: str) -> Iterable[str]:
+    """Stored Markdown paths with the given name key, independent of their projections."""
+    if "indexed_names" not in view.memo:
+        view.memo["indexed_names"] = path_keys.indexed_names(view.connection)
+    if not view.memo["indexed_names"]:
+        # A store opened by an earlier release may have no persisted name keys yet.
+        return _NAMES.at(vault_root, view).get(name, ())
+    return tuple(path for (path,) in view.connection.execute(
+        "SELECT path FROM store_path_keys WHERE name_key = ? ORDER BY path", (name,),
+    ))
 
 
 @dataclass(frozen=True, slots=True)

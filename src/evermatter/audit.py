@@ -4197,6 +4197,20 @@ def _check_frontmatter_compliance(
     for page in pages:
         request_budget.checkpoint()
         fm = page.frontmatter
+        # A page with no frontmatter block parses either way, so only one with a block, or a broken one, is read again.
+        if (fm or not page.frontmatter_valid) and (problem := _frontmatter_problem(vault_root, page.rel_path)):
+            findings.append(
+                AuditFinding(
+                    category="frontmatter_compliance",
+                    severity="error",
+                    path=page.rel_path,
+                    detail=_frontmatter_problem_detail(problem, page),
+                    proposed_fix=(
+                        "Fix that line of the frontmatter, for example by quoting a value that holds ': ' "
+                        "or by removing a repeated key."
+                    ),
+                )
+            )
         excluded = vault_module.first_excluded_field(fm)
         if excluded is not None:
             field, _reason = excluded
@@ -4349,6 +4363,43 @@ def _check_frontmatter_compliance(
 
 
 # ---------------- check: unregistered_project_key ----------------
+
+
+def _frontmatter_problem(vault_root: Path, rel_path: str) -> str | None:
+    """Why the strict parse refuses this page's frontmatter, naming the line; None when it parses.
+
+    The lenient parse that gives the audit its pages keeps the last copy of a repeated key, so only a second
+    read with the strict parse, which the identity census and the writers use, finds that.
+    """
+    try:
+        text = reserved_paths.read_generic_bytes(vault_root, rel_path).data.decode("utf-8")
+    except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
+        return None
+    try:
+        vault_module.parse_frontmatter(vault_module.markdown_lf(text), strict=True)
+    except vault_module.FrontmatterError as error:
+        return error.reason
+    return None
+
+
+def _frontmatter_problem_detail(problem: str, page: find_module.ParsedPage) -> str:
+    """What a strict-parse problem costs the page's writes, as the census and the writers apply it."""
+    from . import memory_refs
+
+    if not page.frontmatter_valid:
+        return (
+            f"The frontmatter does not parse ({problem}), so the page holds no fields and no identity. "
+            "Writes to other pages go on without it; writes to it are refused."
+        )
+    if memory_refs.read_identity(page.frontmatter).present:
+        return (
+            f"The frontmatter does not parse strictly ({problem}) and the page holds an identity, so every "
+            "governed write is refused until that line is fixed."
+        )
+    return (
+        f"The frontmatter does not parse strictly ({problem}); reads keep the last copy of a repeated key. "
+        "Writes to other pages go on without it; writes to it are refused."
+    )
 
 
 @call_spans.timed("audit.unregistered_project_keys")

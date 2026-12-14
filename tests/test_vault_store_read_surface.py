@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import copy
 import datetime as dt
+import hashlib
 import json
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -300,6 +301,18 @@ SAMPLES = {
         "content": "## Observations\n\n- [finding] The lantern burns until dawn.\n",
         "draft_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
     },
+    "read_guarded_note": {"path": CLAIM},
+    "create_guarded_note": {
+        "validate_only": True, "title": "Lantern Watch", "slug": "lantern-watch",
+        "text": "## Observations\n\n- [finding] Trim the wick at dusk.\n",
+        "draft_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    },
+    "supersede_guarded_note": {
+        "validate_only": True, "path": CLAIM, "expected_hash": "$hash", "note_type": "insight",
+        "title": "Lantern Claim Guarded", "slug": "lantern-claim-guarded",
+        "text": "## Observations\n\n- [finding] The lantern burns until first light.\n",
+        "draft_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    },
 }
 
 # Path-only raw authorizers cannot resolve a tag scope without parsing. These command
@@ -310,6 +323,7 @@ PATH_POLICY_SAMPLES = frozenset({
     "get_video_frames", "read_media", "process_media", "episode_memory",
     "record_memory", "plan_memory",
     "remember", "edit_memory", "replace_memory", "review_memory:compilation",
+    "read_guarded_note", "create_guarded_note", "supersede_guarded_note",
 })
 
 # These protocol errors are legitimate local reads of unavailable media/control-plane state.
@@ -648,6 +662,9 @@ def prepare_sample(root, monkeypatch, request, sample):
         # A published advisory result names the claim page and that page's fingerprint.
         receipt, _fingerprint = prepare_advisory_custody(root, batch_id="b-surface", target_rel=CLAIM)
         arguments["ref"] = derived_receipts.advisory_result_ref(root, receipt)
+    if arguments.get("expected_hash") == "$hash":
+        # A guarded supersede binds to the version that the shared pages wrote above.
+        arguments["expected_hash"] = hashlib.sha256((root / arguments["path"]).read_bytes()).hexdigest()
     command = READ_INVOCATIONS[sample]
     assert commands.invocation_is_read_only(command, arguments)
     return command, arguments, source_schema

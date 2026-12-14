@@ -8204,9 +8204,15 @@ class LeaseManager:
             """Keep derived graph health in the durable terminal payload."""
             if not isinstance(result, Mapping):
                 return result
+            # A closed leaf reply (`Command.leaf_reply`) carries only its contract's fields. A canonical terminal
+            # keeps the graph state beside it. A result that no canonical commit wrapped, such as a draft replay,
+            # is the leaf's reply itself and takes none.
+            leaf_reply = _command_field(command, "leaf_reply")
+            if leaf_reply and not is_canonical_terminal(result):
+                return result
             terminal = {**result, **outcome}
             leaf = result.get("leaf_result")
-            if isinstance(leaf, Mapping) and not valid_collection_receipt(leaf):
+            if isinstance(leaf, Mapping) and not valid_collection_receipt(leaf) and not leaf_reply:
                 terminal["leaf_result"] = {**leaf, **outcome}
             return terminal
 
@@ -8537,6 +8543,18 @@ class LeaseManager:
             except Exception:  # noqa: BLE001 - legacy migration is fail-closed
                 return False
 
+        def recovered_reply(root: Path | None) -> dict[str, Any]:
+            """A closed reply that the vault still proves (`Command.recover_reply`); empty when it proves none."""
+            recover = _command_field(command, "recover_reply")
+            if recover is None or root is None or not _is_receipt_vault_root(root):
+                return {}
+            try:
+                reply = recover(root, kwargs)
+            except Exception:  # noqa: BLE001 - an unproven reply is a lost reply; the commit stands
+                logger.warning("%s could not rebuild a receipt-only reply", command.name, exc_info=True)
+                return {}
+            return dict(reply) if isinstance(reply, Mapping) else {}
+
         def resume_graph_sync(result: Any) -> Any:
             """Resume only a durable derived checkpoint after owner death."""
             required = None
@@ -8594,6 +8612,8 @@ class LeaseManager:
                     # with an empty local diagnostics projection.
                     terminal["leaf_result"] = {}
                     receipt_only_failure = evidence.canonical_disposition == "committed_failure"
+                    if not receipt_only_failure:
+                        terminal["leaf_result"] = recovered_reply(root)
                     if terminal.get("_terminal") == "exomem.mutation-terminal":
                         if effective_public_idempotency_key is not None:
                             terminal["idempotency_key"] = effective_public_idempotency_key
@@ -9183,9 +9203,14 @@ class LeaseManager:
         projection_root = None if write_intake.intake_replay_running() else receipt_vault_root
 
         def present(terminal: Any) -> Any:
+            if (_command_field(command, "leaf_reply") and is_canonical_terminal(terminal)
+                    and terminal.get("leaf_result") == {}):
+                # A closed reply holds at least its path, so an empty one is a reply that only the portable
+                # receipt kept and the vault no longer proves (`recovered_reply`). The save stands.
+                raise _CommittedResultLost()
             projected = project_terminal(
                 terminal, response_detail, outcome_verb=outcome_verb_of(command, kwargs),
-                vault_root=projection_root,
+                vault_root=projection_root, leaf_reply=_command_field(command, "leaf_reply"),
             )
             return governance_scrubber._trusted_issuance_projection(
                 command.name,
@@ -11773,6 +11798,17 @@ def _worker_write_reply(
             )
 
 
+def _command_field(command: Any, name: str) -> Any:
+    """`command`'s optional field `name`, or the default that `Command` declares for it.
+
+    The dispatcher also runs stand-ins that set only the fields they use, so the default is read from `Command`
+    rather than written again here. A name that `Command` does not declare raises.
+    """
+    from .command_surface import Command
+
+    return getattr(command, name, getattr(Command, name))
+
+
 @_invocation_provenance
 @_cloud_read_only_guard
 @_busy_write_intake
@@ -12001,6 +12037,9 @@ def invoke_command(
                 from .source_capture import require_authority
 
                 require_authority(injected[0])
+            admit = _command_field(command, "admit_before_replay")
+            if admit is not None and injected and is_vault_root(injected[0]):
+                admit(injected[0], kwargs)
             return get_manager().invoke(
                 dispatch_command,
                 injected,

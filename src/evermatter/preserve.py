@@ -38,6 +38,7 @@ import sys
 import tempfile
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
@@ -60,6 +61,7 @@ from . import (
 )
 from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .capture_metadata import CaptureFacts
+from .held_fs import vault_name_key
 from .kbdir import managed_join, managed_relative
 from .ocr_facts import OcrFacts, engine_with_ocr_text
 from .source_inspection import Inspection, inspect_source, is_dataset_name
@@ -385,6 +387,22 @@ def _sidecar_name(name: str, *, protected: bool) -> str:
     if name.lower().endswith(".md") and not protected:
         return name[:-3] + MARKDOWN_NOTES_SUFFIX
     return f"{name}.md"
+
+
+def has_sidecar_pair(path: str, files: AbstractSet[str]) -> bool:
+    """Whether a Markdown path is either end of a named original and sidecar pair in the set of vault path keys."""
+    from .governance import raw_protection
+
+    key = vault_name_key(path)
+    if key[:-3] in files or _sidecar_name(key, protected=True) in files:
+        return True
+    if raw_protection.marked(path):
+        return False
+    if key.endswith(MARKDOWN_NOTES_SUFFIX):
+        original = key.removesuffix(MARKDOWN_NOTES_SUFFIX) + ".md"
+        if original in files:
+            return True
+    return _sidecar_name(key, protected=False) in files
 
 
 def _sidecar_path(artifact: Path, *, protected: bool) -> Path:
@@ -2594,6 +2612,34 @@ def asr_language_pin(content: str) -> tuple[str | None, bool]:
     return None, fields.get(_ASR_MODE_FIELD) == LANGUAGE_MODE_MULTILINGUAL
 
 
+def _set_asr_language_pin(content: str, language: str | None, multilingual: bool) -> str:
+    """Record a language pin in the form `asr_language_pin` reads: the language, else the multilingual mode."""
+    if language is not None:
+        return _set_frontmatter_field(content, _ASR_PIN_FIELD, yaml_scalar(language))
+    if multilingual:
+        return _set_frontmatter_field(content, _ASR_MODE_FIELD, yaml_scalar(LANGUAGE_MODE_MULTILINGUAL))
+    return content
+
+
+def set_asr_language_pin(content: str, language: str | None, multilingual: bool) -> str:
+    """`content` pinned to `language`, else to the multilingual mode, in place of any earlier pin."""
+    content = _remove_frontmatter_fields(content, lambda key: key in (_ASR_PIN_FIELD, _ASR_MODE_FIELD))
+    return _set_asr_language_pin(content, language, multilingual)
+
+
+def keep_speech_pins(content: str, page: str) -> str:
+    """`content` with the choices that `page` records for how its recording is read: the speaker-label choice,
+    the declared tracks and the pinned language.
+
+    They are requests, not facts of an extraction, so new bytes and a correction of the Source keep them,
+    although `is_extraction_field` names the label choice and the language among the fields a new extraction
+    replaces. The tracks stay as written (`keep_speech_tracks_pin`).
+    """
+    content = set_diarize_pin(content, diarize_pin(page))
+    content = keep_speech_tracks_pin(content, page)
+    return _set_asr_language_pin(content, *asr_language_pin(page))
+
+
 def _set_ocr_confidence(content: str, ocr: OcrFacts | None) -> str:
     """Record the mean OCR word confidence or remove the measurement from the earlier extraction."""
     if ocr is None or ocr.confidence is None:
@@ -2614,9 +2660,7 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
         lambda key: key.startswith(_ASR_FIELD_PREFIX) and (asr is not None or key != _ASR_PIN_FIELD),
     )
     if asr is None:
-        if pinned_multilingual:
-            content = _set_frontmatter_field(content, _ASR_MODE_FIELD, yaml_scalar(LANGUAGE_MODE_MULTILINGUAL))
-        return content
+        return _set_asr_language_pin(content, None, pinned_multilingual)
 
     def number(value: float | None, places: int) -> str:
         return "null" if value is None else repr(round(float(value), places))

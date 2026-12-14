@@ -93,6 +93,7 @@ def _planned_overlay(
     writes: tuple[vault.PlannedWrite, ...],
     semantic_states: Mapping[str, semantic_contract.SemanticPageState] | None = None,
     language_registry: semantic_language_registry.SemanticLanguageRegistry | None = None,
+    removed_paths: tuple[str, ...] = (),
 ) -> semantic_contract.SemanticCorpusContext:
     root = Path(vault_root)
     if base_corpus.vault_root != root:
@@ -111,17 +112,17 @@ def _planned_overlay(
             mutations[mutation.path] = mutation
     except catalog_publication.CatalogPublicationError as error:
         raise GraphProducerError(str(error)) from error
-    if not mutations:
+    if not mutations and not removed_paths:
         return base_corpus
 
     language = language_registry
-    target_corpus = base_corpus
+    states: dict[str, semantic_contract.SemanticPageState] = {}
     try:
         for path in sorted(mutations):
             mutation = mutations[path]
             state = prepared_states.get(path)
             if state is None:
-                existing = target_corpus.pages.get(path)
+                existing = base_corpus.pages.get(path)
                 if existing is not None and existing.source_hash == vault.content_hash(
                     mutation.source
                 ):
@@ -142,7 +143,17 @@ def _planned_overlay(
                 raise GraphProducerError(
                     "graph producer semantic state does not bind planned bytes"
                 )
-            target_corpus = target_corpus.with_candidate(state)
+            states[path] = state
+        if removed_paths or base_corpus.prior_claims is not None:
+            # One patch that keeps the base's prior-path claims: `with_candidate` derives with none, so a
+            # link that names a path some page left would lose its edge. A removed path leaves first.
+            return base_corpus.with_pages(
+                {**dict.fromkeys(removed_paths), **states},
+                prior_claims=base_corpus.prior_claims,
+            )
+        target_corpus = base_corpus
+        for path in sorted(states):
+            target_corpus = target_corpus.with_candidate(states[path])
     except GraphProducerError:
         raise
     except (OSError, RuntimeError, UnicodeError, ValueError) as error:
@@ -243,20 +254,15 @@ def replacements_for_semantic_transition(
 ) -> tuple[catalog_publication.GraphMeasurementReplacement, ...]:
     """Build replacements from exact detached before/after semantic corpora.
 
-    `removed_paths` leave the after corpus before `writes` overlay it: a page that a transition moves
+    `removed_paths` leave the after corpus as `writes` overlay it: a page that a transition moves
     beside its own, such as a capture's Markdown original, must not stay a link target at its old path.
-    The patch keeps the after corpus's prior-path claims, which the transition's commit leaves, and
-    re-derives only the links that the removed pages reach. The overlay of `writes` that follows
-    re-derives with the claims from before the commit (D18 kept debt).
+    The overlay keeps the after corpus's prior-path claims, which the transition's commit leaves, and
+    re-derives only the links that the removed and written pages reach.
     """
 
     root = Path(vault_root)
     if before_corpus.vault_root != root or after_corpus.vault_root != root:
         raise GraphProducerError("graph producer corpus belongs to another vault")
-    if removed_paths:
-        after_corpus = after_corpus.with_pages(
-            {path: None for path in removed_paths}, prior_claims=after_corpus.prior_claims
-        )
     if (
         before_corpus.registry.core_version,
         before_corpus.registry.extension_hash,
@@ -271,6 +277,7 @@ def replacements_for_semantic_transition(
         writes=writes,
         semantic_states=semantic_states,
         language_registry=language_registry,
+        removed_paths=removed_paths,
     )
     return _replacements_between(before_corpus, target_corpus)
 

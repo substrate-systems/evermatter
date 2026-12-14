@@ -5587,8 +5587,9 @@ def build_corpus_context_with_census(
         if cache is not None:
             # Which saves still decide collection views again, and why, as the desktop reads it.
             log.info(
-                "semantic corpus admission views_decided=%d kept_hits=%d last_drop=%s kept_key=%s",
-                cache.view_decisions - decided[0], cache.view_hits - decided[1], cache.last_drop, cache.kept_key_digest,
+                "semantic corpus admission views_decided=%d kept_hits=%d last_drop=%s last_whole_drop=%s kept_key=%s",
+                cache.view_decisions - decided[0], cache.view_hits - decided[1], cache.last_drop,
+                cache.last_whole_drop, cache.kept_key_digest,
             )
         withheld = frozenset() if admitted is None else frozenset(context.pages) - admitted
         report["withheld"] = len(withheld)
@@ -5699,6 +5700,7 @@ def build_corpus_context_with_census(
                 writer_visibility=view,
                 resolver_source=context,
                 activation_census=context.activation_census,
+                withheld=withheld,
             )
             if patched is not None:
                 return patched
@@ -6352,6 +6354,10 @@ def _read_corpus_source(root: Path, path: Path) -> str:
     return vault.read_guarded_text(root, path)[0]
 
 
+#: The codes of a refusal that names a Markdown page the census cannot read as UTF-8 text.
+UNREADABLE_PAGE_CODES = frozenset({"ACTIVATION_MANIFEST_PAGE_UNREADABLE", "IDENTITY_CENSUS_PAGE_UNREADABLE"})
+
+
 def _unreadable_identity_page(
     root: Path, rel: str, path: Path
 ) -> activation_manifest.ActivationManifestError:
@@ -6369,17 +6375,27 @@ def _unreadable_identity_page(
 
 
 def _strict_page_identity(rel: str, source: str) -> str | None:
-    """The stable identity that the identity census reads from a page's text, by its strict parse:
-    frontmatter that the parse refuses refuses the census."""
+    """The stable identity that the identity census reads from a page's text, by its strict parse.
+
+    Frontmatter that the strict parse refuses holds no identity when the lenient parse, which every
+    read uses, finds no identity key either: reads resolve no reference to such a page, so it cannot
+    take part in uniqueness, and one broken page never blocks writes to the others. The audit names
+    it (`frontmatter_compliance`). A refused page whose lenient parse still finds an identity key,
+    such as a duplicated key that the lenient parse resolves to its last value, refuses the census:
+    leaving it out would let a second page take its identity unseen.
+    """
     # Newlines as `_parse_page_state` and the reference scan read them:
     # on raw bytes a CR-only page shows no frontmatter, so no identity.
     logical_source = source.replace("\r\n", "\n").replace("\r", "\n")
     try:
         frontmatter, _, _ = vault.parse_frontmatter(logical_source, strict=True)
     except vault.FrontmatterError as error:
+        lenient, _, _ = vault.parse_frontmatter(logical_source)
+        if not read_identity(lenient).present:
+            return None
         raise activation_manifest.ActivationManifestError(
             error.code,
-            f"could not safely inspect stable identity at {rel}",
+            f"could not safely inspect stable identity at {rel}: {error.reason}",
         ) from error
     return read_identity(frontmatter).id
 
@@ -6683,29 +6699,38 @@ def _context_with_page_delta(
     resolver_source: SemanticCorpusContext | None = None,
     activation_census: activation_manifest.ActivationCensus | None = None,
     prior_claims: Any = None,
+    withheld: frozenset[str] = frozenset(),
 ) -> SemanticCorpusContext | None:
     """The corpus of `pages` from `base` by re-deriving only what `delta` reaches.
 
     `delta` lists the paths whose state was added, replaced or removed.
     `resolver_source` is a context that already holds the resolver of `pages`;
     without it the resolver is patched from `base`. `prior_claims`, when given,
-    are the claims the links of `pages` resolve prior paths by. Returns None, and
-    the caller derives the whole corpus, whenever locality is not provable.
+    are the claims the links of `pages` resolve prior paths by. `withheld` names the
+    paths that `pages` holds as raw states, which a restricted caller's build keeps
+    for pages it may not see. Returns None, and the caller derives the whole corpus,
+    whenever locality is not provable; the reason goes to the debug log.
     """
     old = base.pages
     delta = tuple(path for path in delta if old.get(path) is not pages.get(path))
     if len(delta) > _PAGE_DELTA_LIMIT:
+        log.debug("page delta declined: %d changed pages exceed the limit", len(delta))
         return None
     if (registry.core_version, registry.extension_hash) != (
         base.registry.core_version, base.registry.extension_hash,
     ):
+        log.debug("page delta declined: the registry differs from the base's")
         return None
     for path in delta:
         before, after = old.get(path), pages.get(path)
-        if before is not None and after is not None and (
+        # A withheld page's raw state carries the structural parse's registry hashes, never the selection's that
+        # its enriched state has. The delta re-derives the page and every fact that targets it with `registry`
+        # below, so the hash difference cannot make a stale fact survive.
+        if path not in withheld and before is not None and after is not None and (
             before.relation_registry_hash != after.relation_registry_hash
             or before.language_registry_hash != after.language_registry_hash
         ):
+            log.debug("page delta declined: a changed page was parsed under other registries")
             return None
 
     ordered = pages if all(path in old for path in delta) and all(
@@ -6807,6 +6832,7 @@ def _context_with_page_delta(
                 affected.add(page.path)
                 stale_authors.add(page.path)
     if len(affected) > max(_PAGE_DELTA_LIMIT, len(pages) // 2):
+        log.debug("page delta declined: %d re-derived pages exceed the limit", len(affected))
         return None
     candidate_facts = _derive_relation_facts(
         base.vault_root,

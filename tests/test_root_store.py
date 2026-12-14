@@ -218,23 +218,22 @@ def _create(root: Path, title: str) -> str:
         return commands.op_remember(root, content=UNIT, status="draft", title=title, note_type="insight")["path"]
 
 
-def test_a_second_create_in_store_mode_reads_no_page_list(stored_root: Path, listings: list[str]) -> None:
-    """The name check read every stored page path on each create, so a create cost more as the vault grew."""
+def test_root_creates_use_the_name_index_with_no_page_list_read(stored_root: Path, listings: list[str]) -> None:
+    """Even the first create can check a name without loading every page path."""
     first = _create(stored_root, "Churn cause")
     reads_for_first = _page_list_reads(listings)
     listings.clear()
     second = _create(stored_root, "churn cause")
 
     assert (first, second) == ("Insights/Churn cause.md", "Insights/churn cause (2).md")
-    assert reads_for_first == 1
+    assert reads_for_first == 0
     assert _page_list_reads(listings) == 0
 
 
 def test_a_page_committed_outside_the_create_path_holds_its_name_with_no_page_list_read(
     stored_root: Path, listings: list[str]
 ) -> None:
-    """The kept names follow the store's audit log, so a page that any writer committed counts, with no new page list."""
-    _create(stored_root, "Warm up")
+    """A page added outside create holds its name as soon as the store commits it."""
     writer = preview._BOUND.get()[1]
     write.commit(
         writer,

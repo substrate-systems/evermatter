@@ -1,5 +1,6 @@
 """Discovery must identify the actual service without exposing tenant material."""
 
+import json
 from pathlib import Path
 
 from evermatter import capabilities, cell_identity, commands, passage_evidence, source_capture
@@ -121,7 +122,7 @@ def test_discovery_follows_the_filtered_command_registry():
         product_commands=(search.preferred_name,), contributing_commands=(search,),
     )
     contract = cell_identity.service_contract(surface)
-    assert contract["operations"] == ["passage_results"]
+    assert contract["operations"] == ["passage_results", "read_views"]
     assert contract["limits"] == {"passage_results": passage_evidence.MAX_RESULTS}
 
     from dataclasses import replace
@@ -132,3 +133,64 @@ def test_discovery_follows_the_filtered_command_registry():
     assert "declared_passages" in contract["operations"]
     assert contract["limits"]["passages_per_capture"] == source_capture.MAX_PASSAGES
     assert contract["limits"]["passage_key_utf8_bytes"] == source_capture.MAX_PASSAGE_KEY_BYTES
+
+
+def _barrier_file(tmp_path, *versions):
+    path = tmp_path / "upgrade-barriers-v1.json"
+    path.write_text(json.dumps({"schema_version": 1, "barriers": [
+        {"id": f"example-{version}", "version": version, "scope": "cell", "kind": "one-way",
+         "runbook": "docs/runbooks/example.md#example", "summary": "An example step."} for version in versions
+    ]}), encoding="utf-8")
+    return path
+
+
+def test_discovery_lists_only_the_barriers_at_or_below_the_running_release(tmp_path):
+    """A release past a barrier that discovery hides, or a future barrier it reports as crossed."""
+    path = _barrier_file(tmp_path, "1.4.0", "1.10.0", "2.0.0", "1.9.9")
+    observed = cell_identity.upgrade_barrier_state(path, version="1.10.0")
+    assert observed == {"state": "observed", "entries": [
+        {"id": "example-1.4.0", "version": "1.4.0", "scope": "cell", "kind": "one-way"},
+        {"id": "example-1.10.0", "version": "1.10.0", "scope": "cell", "kind": "one-way"},
+        {"id": "example-1.9.9", "version": "1.9.9", "scope": "cell", "kind": "one-way"},
+    ]}
+
+
+def test_a_release_below_every_barrier_reports_none_observed(tmp_path):
+    """A cell with no barrier behind it that reads as an unknown barrier state."""
+    path = _barrier_file(tmp_path, "1.4.0")
+    assert cell_identity.upgrade_barrier_state(path, version="1.3.9") == {"state": "observed", "entries": []}
+
+
+def test_a_development_version_reports_an_unknown_barrier_state(tmp_path):
+    """A version that does not parse, compared as text, so that "1.10.0.dev1" reads as before "1.4.0"."""
+    path = _barrier_file(tmp_path, "1.4.0")
+    assert cell_identity.upgrade_barrier_state(path, version="1.10.0.dev1") == {"state": "unknown", "entries": None}
+
+
+def test_a_missing_or_invalid_barrier_copy_is_unknown_and_discovery_still_answers(vault, tmp_path, monkeypatch):
+    """A package without its barrier copy that reports no barrier, or that fails discovery as a whole."""
+    import asyncio
+
+    import httpx
+    from fastmcp import FastMCP
+
+    invalid = _barrier_file(tmp_path, "1.4")
+    assert cell_identity.upgrade_barrier_state(invalid, version="1.4.0") == {"state": "unknown", "entries": None}
+    monkeypatch.setattr(cell_identity, "UPGRADE_BARRIERS", tmp_path / "missing.json")
+    surface = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product-cloud", tier2_enabled=False, product_commands=(), contributing_commands=(),
+    )
+    mcp = FastMCP("discovery")
+    cell_identity.register_identity_route(mcp, cell_id="cell-example", vault_root=vault, surface=surface)
+    app = mcp.http_app(stateless_http=True, json_response=True)
+
+    async def discover():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://cell.local") as client:
+            return await client.get(cell_identity.DISCOVERY_PATH)
+
+    response = asyncio.run(discover())
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["upgrade_barrier"] == {"state": "unknown", "entries": None}
+    assert body["cell_id"] == "cell-example" and body["recall_space"]["state"] == "unavailable"
+

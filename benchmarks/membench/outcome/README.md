@@ -515,6 +515,12 @@ where the references first appear; the person reading it decides.
 
 Everything sits under the run root: `EVERMATTER_OUTCOME_ROOT`, default `/var/tmp/exomem-outcome-evals`.
 
+Before `fetch`, `run`, `vault run`, `vault seed`, the LAB `convert` step and the incidents runner write
+anything, they ask the host's admission: `harness resources admit --allowance 2 --disk <run root>=1`. The
+run declares 1 GiB of disk, an estimate, and the 2 GiB memory of a default bounded run. When the host
+refuses, because the disk would end below its critical band or memory is short, the command stops with the
+host's reasons. A host without `harness` starts the run unchecked.
+
 - `upstream/` holds the pinned CL-Bench and LAB checkouts. `LOCKFILE.json` in this directory names
   their repository, commit and licence.
 - `cases/` holds the private LAB and planted case files. They never go in the repository.

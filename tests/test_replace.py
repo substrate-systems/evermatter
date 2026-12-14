@@ -763,3 +763,75 @@ def test_plural_project_registration_creates_folder_only_on_success(
     assert "successful-plural-project:" in _read(registry)
     assert "failed-plural-project:" not in _read(registry)
     assert successful_folder.is_dir()
+
+
+# --- expected_hash: the predecessor version the caller holds ------------------------------------
+
+
+def _file_hash(vault: Path, rel: str) -> str:
+    return vault_module.content_hash(_read(vault / rel))
+
+
+def _guarded_supersede(vault: Path, old_rel: str, expected_hash: str | None):  # noqa: ANN202
+    return _commit_replace(
+        vault,
+        old_path=old_rel,
+        content=_compact_content("Guarded successor", body="revised body."),
+        note_type="insight",
+        title="Guarded successor",
+        expected_hash=expected_hash,
+        today=TODAY,
+    )
+
+
+def test_a_held_predecessor_hash_supersedes(vault: Path) -> None:
+    # Catches a guard that refuses the very version the caller read.
+    old_rel = _make_insight(vault, "Guarded predecessor")
+
+    result = _guarded_supersede(vault, old_rel, _file_hash(vault, old_rel))
+
+    assert _fm(vault / old_rel)["status"] == "superseded"
+    assert (vault / result.new_path).exists()
+
+
+def test_a_predecessor_changed_before_the_check_refuses_stale(vault: Path) -> None:
+    # Catches a supersede that retires a version the caller never read.
+    old_rel = _make_insight(vault, "Changed before the check")
+    held = _file_hash(vault, old_rel)
+    (vault / old_rel).write_text(_read(vault / old_rel) + "\nAnother writer's line.\n", encoding="utf-8")
+    before = _markdown_snapshot(vault)
+
+    with pytest.raises(replace_module.ReplaceError) as refused:
+        _guarded_supersede(vault, old_rel, held)
+
+    assert refused.value.code == "STALE_EDIT"
+    assert _markdown_snapshot(vault) == before
+
+
+@pytest.mark.parametrize("guarded", [True, False])
+def test_a_predecessor_changed_during_the_batch_refuses_stale_only_when_guarded(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, guarded: bool
+) -> None:
+    # Catches a commit that loses the predecessor race and reports a retryable busy, so the caller retries
+    # over the other writer's version; and a mapping that renames the unguarded call's own refusal.
+    old_rel = _make_insight(vault, "Changed during the batch")
+    held = _file_hash(vault, old_rel)
+    real_batch = vault_module.batch_atomic_write
+
+    def other_writer_first(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        (vault / old_rel).write_text(_read(vault / old_rel) + "\nA concurrent line.\n", encoding="utf-8")
+        monkeypatch.setattr(vault_module, "batch_atomic_write", real_batch)
+        return real_batch(*args, **kwargs)
+
+    arguments = _preflight_replace(
+        vault, old_path=old_rel, content=_compact_content("Raced successor", body="revised body."),
+        note_type="insight", title="Raced successor", expected_hash=held if guarded else None, today=TODAY,
+    )
+    monkeypatch.setattr(vault_module, "batch_atomic_write", other_writer_first)
+
+    with pytest.raises(Exception) as refused:  # The unguarded refusal keeps its own type.
+        replace_module.replace(vault, **arguments)
+
+    assert (getattr(refused.value, "code", None) == "STALE_EDIT") is guarded
+    assert _fm(vault / old_rel)["status"] != "superseded"
+    assert not (vault / "Knowledge Base/Notes/Insights/Raced successor.md").exists()

@@ -51,8 +51,9 @@ UNSUPPORTED_WRITERS = (
 )
 
 
-# Only shipped caller names belong in the log. This module carries the call rather than opening it.
-_TRANSACTION_PLUMBING = frozenset({__name__})
+# Only shipped caller names belong in the log. This module carries the call rather than opening it, and the
+# runtime's borrowed-writer proxy (`_Borrowed.__enter__`) stands between every borrowed transaction and its caller.
+_TRANSACTION_PLUMBING = frozenset({__name__, f"{__package__}.runtime"})
 
 
 def _transaction_owner() -> str | None:

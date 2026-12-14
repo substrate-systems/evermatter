@@ -383,7 +383,8 @@ def started(root: Path, writer: CollectionWriter) -> None:
     A failed intent runs alone. A restart measures the new writer independently of the previous one.
     """
     writer.handle.derivation_page_seconds = None
-    with writer.handle.transaction() as tx:
+    # The retry marks of the derivation queue and the name walks are the vault store's own tables.
+    with writer.handle.transaction(collection_free=True) as tx:
         tx.execute("UPDATE store_derivation_queue SET retry_at = NULL WHERE retry_at IS NOT NULL")
         waiting = tx.execute("SELECT 1 FROM store_derivation_queue LIMIT 1").fetchone() is not None
         # A start retries each failed name walk too.
@@ -1123,7 +1124,8 @@ def _step_name_walks(root: Path, writer: CollectionWriter, result: Drained, keys
             raise
         log.warning("an Entity name walk failed (%s)", type(error).__name__, exc_info=not isinstance(error, OpError))
         try:
-            with writer.handle.transaction() as tx:
+            # The name-walk record is the vault store's own table, so the kept view decisions hold.
+            with writer.handle.transaction(collection_free=True) as tx:
                 if len(keys) > 1:
                     name_mention_pass.isolate(tx, keys, _stamp(_now()))
                 else:
@@ -1174,7 +1176,8 @@ def _record_failure(writer: CollectionWriter, batch: list[_Intent], error: Excep
     if len(batch) > 1:
         log.info("a derivation batch failed (%s); deriving its paths one by one", type(error).__name__)
         try:
-            with writer.handle.transaction() as tx:
+            # The queue is the vault store's own table, so the kept view decisions hold.
+            with writer.handle.transaction(collection_free=True) as tx:
                 # Only the intents that failed: a newer write to a path reset its row meanwhile.
                 tx.executemany(
                     "UPDATE store_derivation_queue SET attempts = 1 "
@@ -1192,7 +1195,8 @@ def _record_failure(writer: CollectionWriter, batch: list[_Intent], error: Excep
     log.warning("a store page's derivation failed (%s, attempt %d)", type(error).__name__, attempts,
                 exc_info=not isinstance(error, OpError))
     try:
-        with writer.handle.transaction() as tx:
+        # The queue is the vault store's own table, so the kept view decisions hold.
+        with writer.handle.transaction(collection_free=True) as tx:
             # Only the intent that failed: a newer write to the path reset its row meanwhile.
             tx.execute(
                 "UPDATE store_derivation_queue SET attempts = ?, retry_at = ?, failed_code = ? "

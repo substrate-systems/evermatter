@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import activation_manifest, create_file, semantic_contract
+from evermatter import activation_manifest, audit, create_file, edit, semantic_contract
 
 KB = "Knowledge Base"
 PAGE_REL = f"{KB}/Notes/Insights/page.md"
@@ -256,9 +256,9 @@ def test_a_capability_probe_in_a_knowledge_base_directory_does_not_refuse_the_ce
 # non-canonical content per the semantic-authoring contract (mirrors
 # `_SEMANTIC_UNIT_EXEMPT_PARTS`'s "_trash"/"trash" pair): a deleted page's
 # frontmatter must never be able to block a live write. Fixed by pruning
-# `_trash`/`trash` at the KB root — deliberately NOT a general
-# tolerate-unparseable-pages path, which would also mask a real defect in a
-# canonical directory.
+# `_trash`/`trash` at the KB root. A canonical page whose frontmatter does
+# not parse now holds no identity unless its lenient read still finds one,
+# and the audit names it, so it no longer blocks writes either.
 # ---------------------------------------------------------------------------
 
 TRASH_BAD_REL = f"{KB}/_trash/2026-08-15/bad.md"
@@ -300,17 +300,90 @@ def test_a_malformed_trash_page_no_longer_blocks_the_identity_census(tmp_path: P
     assert TRASH_BAD_REL not in paths
 
 
-def test_a_malformed_canonical_page_still_fails_closed(tmp_path: Path) -> None:
-    """Companion guard: the fix is a KB-root prune of trash, not a general
-    tolerate-unparseable-pages path. A malformed page in a CANONICAL
-    directory must still refuse to vouch for the tree."""
+def test_a_malformed_canonical_page_without_an_identity_holds_none(tmp_path: Path) -> None:
+    """A canonical page whose frontmatter does not parse, and whose lenient read finds no identity key,
+    is in the census with no identity, as reads see it, so it cannot block the census."""
     _seed(tmp_path)
     _write(tmp_path, CANONICAL_BAD_REL, _MALFORMED_FRONTMATTER)
 
+    census = semantic_contract.build_stable_identity_census(tmp_path)
+
+    held = {entry.path: entry.page_identity for entry in census.entries}
+    assert held[CANONICAL_BAD_REL] is None
+
+
+_HELD_ID = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+# The strict parse refuses a repeated key; the lenient parse that reads use keeps the last value, so
+# this page still holds an identity. Leaving it out of the census would let a twin take that id unseen.
+_DUPLICATED_KEY_WITH_ID = (
+    "---\n"
+    "title: twin\n"
+    "title: twin again\n"
+    f"exomem_id: {_HELD_ID}\n"
+    "---\n\n"
+    "Prose.\n"
+)
+
+
+def test_a_malformed_page_that_still_holds_an_identity_refuses_every_write(vault: Path) -> None:
+    """The duplicate-id guard: a refused parse that still reads an identity keeps the census closed."""
+    _write(vault, CANONICAL_BAD_REL, _DUPLICATED_KEY_WITH_ID)
+
     with pytest.raises(activation_manifest.ActivationManifestError) as raised:
-        semantic_contract.build_stable_identity_census(tmp_path)
+        create_file.create_file(vault, path=f"{KB}/Notes/new.md", content="# New\n\nHello.\n")
+
+    assert raised.value.code == "DUPLICATE_FRONTMATTER_KEY"
+    assert CANONICAL_BAD_REL in str(raised.value)
+    assert "line 3" in str(raised.value)
+
+
+# The reported case: an unquoted summary that holds a second ": ", on line 5 of the file.
+_UNQUOTED_COLON = (
+    "---\n"
+    "title: Dog\n"
+    "type: insight\n"
+    "status: active\n"
+    "summary: My own dog: a collie\n"
+    "---\n\n"
+    "Prose.\n"
+)
+
+
+def test_one_unparseable_page_no_longer_blocks_writes_to_other_pages(vault: Path) -> None:
+    _write(vault, CANONICAL_BAD_REL, _UNQUOTED_COLON)
+    other = f"{KB}/Notes/Insights/autovacuum-thresholds-prevent-table-bloat.md"
+
+    created = create_file.create_file(vault, path=f"{KB}/Notes/new.md", content="# New\n\nHello.\n")
+    edited = edit.edit(vault, path=other, why="tag it", tags=["database"])
+
+    assert created.path == f"{KB}/Notes/new.md"
+    assert isinstance(edited, edit.EditResult)
+
+
+def test_a_write_to_the_unparseable_page_names_the_line_to_fix(vault: Path) -> None:
+    _write(vault, CANONICAL_BAD_REL, _UNQUOTED_COLON)
+
+    with pytest.raises(edit.EditError) as raised:
+        edit.edit(vault, path=CANONICAL_BAD_REL, why="tag it", tags=["dog"])
 
     assert raised.value.code == "INVALID_FRONTMATTER"
+    assert CANONICAL_BAD_REL in raised.value.reason
+    assert "line 5" in raised.value.reason
+
+
+@pytest.mark.parametrize(("text", "line"), [
+    (_UNQUOTED_COLON, "line 5"),
+    # The lenient read keeps the last copy of a repeated key, so only the strict parse that writes use finds it.
+    ("---\ntitle: twin\ntitle: twin again\n---\n\nProse.\n", "line 3"),
+], ids=["unquoted-colon", "repeated-key-without-an-id"])
+def test_the_audit_names_the_page_that_writes_go_on_without(vault: Path, text: str, line: str) -> None:
+    _write(vault, CANONICAL_BAD_REL, text)
+
+    findings = audit.audit(vault, categories=["frontmatter_compliance"]).findings
+
+    named = [finding for finding in findings if finding.path == CANONICAL_BAD_REL and finding.severity == "error"]
+    assert len(named) == 1
+    assert line in named[0].detail
 
 
 def test_a_note_opening_with_a_thematic_break_does_not_block_governed_writes(vault: Path) -> None:

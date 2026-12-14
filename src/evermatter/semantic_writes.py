@@ -59,7 +59,7 @@ from . import (
     find as find_module,
 )
 from .cli_ops import target_unavailable
-from .kbdir import managed_form, managed_relative, managed_split
+from .kbdir import is_in_managed_root, managed_form, managed_relative, managed_split
 from .mutation_timings import MutationTimings, mutation_timing_span
 from .vault_store import read
 
@@ -2030,12 +2030,14 @@ def _weak_review(reviewable: bool, *, validate_only: bool, reviewed: bool) -> re
     return "skip" if reviewed else "refuse"
 
 
-def _is_profile(vault_root: Path, *page_types: object) -> bool:
-    types = note_types.Basis(vault_root).reading()
+def _is_profile(vault_root: Path, *page_types: object, basis: note_types.Basis | None = None) -> bool:
+    types = (basis or note_types.Basis(vault_root)).reading()
     return any(types.selects(semantic_contract.normalized_compiled_type(value), note_types.profile) for value in page_types)
 
 
-def require_profile_preview(vault_root: Path, *page_types: object, previewed: bool) -> None:
+def require_profile_preview(
+    vault_root: Path, *page_types: object, previewed: bool, basis: note_types.Basis | None = None
+) -> None:
     """Refuse a commit that creates or changes a profile page without the proof of its preview.
 
     `previewed` is whether the write carries what its own preview returned: the transition token
@@ -2043,7 +2045,7 @@ def require_profile_preview(vault_root: Path, *page_types: object, previewed: bo
     creation. Every governed write path calls this one check.
     """
     # A one-call profile rewrite the owner never saw is what this stops; a wrong firing costs the agent one preview call.
-    if not previewed and _is_profile(vault_root, *page_types):
+    if not previewed and _is_profile(vault_root, *page_types, basis=basis):
         raise SemanticWriteError(
             PROFILE_PREVIEW_REQUIRED,
             "a profile page changes only from a reviewed preview: preview this exact change first "
@@ -2056,14 +2058,14 @@ def require_profile_preview(vault_root: Path, *page_types: object, previewed: bo
 PROFILE_SUPERSESSION_REFUSED = "PROFILE_SUPERSESSION_REFUSED"
 
 
-def refuse_profile_supersession(vault_root: Path, *page_types: object) -> None:
+def refuse_profile_supersession(vault_root: Path, *page_types: object, basis: note_types.Basis | None = None) -> None:
     """Refuse a page supersession whose predecessor or successor is a profile, at its first call.
 
     Only the page types matter, so a preview is refused as early as a commit.
     """
     # Stops a successor that loses its domain and becomes the global profile; a wrong firing costs the agent one
     # different call, and the agent pays it.
-    if _is_profile(vault_root, *page_types):
+    if _is_profile(vault_root, *page_types, basis=basis):
         raise SemanticWriteError(
             PROFILE_SUPERSESSION_REFUSED,
             "a profile is not superseded by another page. To change a profile, preview an edit_note change "
@@ -2294,6 +2296,10 @@ def _preflight_existing(
     # phantom casing. Everything below is built from `root / path`, so a
     # re-spell stays self-consistent, and a canonical input is a no-op.
     path = vault.canonical_vault_rel(root, path)
+    from .governance import connector_boundary
+
+    # Under a read view the resulting page must stay in the view's scope (read views design D6).
+    connector_boundary.require_in_view(root, path, content=after_source.encode("utf-8"))
     with mutation_timing_span(timings, "preflight.entry_identity"):
         entry_generation = _entry_commit_generation(root)
         entry_identity = semantic_contract.entry_store_identity(root)
@@ -2303,6 +2309,17 @@ def _preflight_existing(
     # Evaluate the logical text so CRLF alone never looks like semantic drift.
     # The PathGuard and the transition token bind the exact bytes instead.
     before_source = exact_before_source.replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        # The identity census reads a managed page whose frontmatter does not parse as holding no identity, so a
+        # write must not keep or make one there. A write that repairs it passes.
+        if is_in_managed_root(path):
+            vault.parse_frontmatter(after_source, strict=True)
+    except vault.FrontmatterError as error:
+        raise SemanticWriteError(
+            error.code,
+            f"the frontmatter of {path} does not parse: {error.reason}. "
+            "Fix that line in the page's frontmatter, then retry.",
+        ) from error
     lineage_change = page_lineage.changed_field(before_source, after_source)
     if lineage_change is not None:
         raise SemanticWriteError(
@@ -5956,6 +5973,10 @@ def _preflight_creation(
         vault.parse_frontmatter(source, strict=True)
     except vault.FrontmatterError as error:
         raise SemanticWriteError(error.code, "draft frontmatter is invalid") from error
+    from .governance import connector_boundary
+
+    # Under a read view the new page must lie in the view's scope (read views design D6).
+    connector_boundary.require_in_view(root, path, content=source.encode("utf-8"))
     lineage_change = page_lineage.changed_field(None, source)
     if lineage_change is not None:
         raise SemanticWriteError(

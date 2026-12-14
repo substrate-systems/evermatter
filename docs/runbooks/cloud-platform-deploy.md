@@ -1130,6 +1130,9 @@ A cell's vault can record a format that older releases refuse, and no withdrawal
   starts it, and no cleanup removes the format.
 - A cell that cancelled a held upload on v0.184.0 or later records the held-upload cancellation format. No release
   before v0.184.0 starts it.
+- A cell whose owner commits a governance scope with `serves_view` records the read-view format. No release before
+  the release that ships `read-views-v1` starts it. The owner's policy commit that removes the last `serves_view`
+  scope drops the format, so an older release starts the cell again only after that commit.
 
 A withdrawal below a cell's floor fails that cell's attempt: the cell misses readiness, cellctl restores it from its
 restore point, and the rollout pauses. Fix forward with a new release instead. The offline cleanup of the

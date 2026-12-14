@@ -232,9 +232,18 @@ import json, sys
 status = json.load(sys.stdin)
 phase = status.get("phase")
 pending = status.get("pending") or {}
-if phase == "ready":
+last = status.get("last_transition") or {}
+waited = (last.get("handoff") or {}).get("background_work") if not last.get("ok") else None
+if phase == "ready" and isinstance(waited, dict):
+    # The supervisor held background work back for its whole wait and changed nothing.
+    print("deferred")
+    names = [name for name in waited.get("holders") or [] if isinstance(name, str)]
+    seconds = waited.get("waited_s")
+    print("the serving worker kept background work{} running for {}; the current worker is still serving".format(
+        " (" + ", ".join(names) + ")" if names else "",
+        f"{seconds}s" if isinstance(seconds, (int, float)) else "an unmeasured time"))
+elif phase == "ready":
     print("serving")
-    last = status.get("last_transition") or {}
     drain = (last.get("handoff") or {}).get("drain") or {} if not last.get("ok") else {}
     holders = [holder for holder in drain.get("holders") or [] if isinstance(holder, dict)]
     held = ""
@@ -281,6 +290,10 @@ else:
     else
         state=unknown
         advice="could not read --status; inspect it with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status"
+    fi
+    if [[ "$state" == deferred ]]; then
+        ! unattended_active || unattended_defer "$advice" serving
+        state=serving
     fi
     if unattended_active; then
         unattended_outcome "$state" "$advice"
@@ -367,6 +380,7 @@ if evermatter_service_is_managed "$UNIT_FILE"; then
     if [[ "$UNATTENDED" == 1 || "$REFRESH_LAUNCHER" == 1 ]]; then
         [[ "$RESUME_STOPPED_TRANSITION" == 1 ]] || unattended_refuse_after_stop
         [[ "${EVERMATTER_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit "${ORIGINAL_ARGS[@]}"
+        unattended_load_index_settings
         unattended_run
         [[ "$UNATT_STOP_SUPERSEDED" == 0 ]] || exit 0
         # `--refresh-launcher` alone refreshes and stages nothing: after a worker rollback, a handoff here would

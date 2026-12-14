@@ -687,10 +687,11 @@ class ClusterConfig:
     media_slot_all_cells: bool = False
     # The cells that serve the upload handoff, and the PEM public key each receives.
     # The chart's one list also feeds the gateway, so the two selections stay equal.
-    # The gateway has no all-cells switch for uploads, so there is none here.
+    # upload_all_cells is the gateway's EVERMATTER_CLOUD_UPLOAD_ALL_CELLS: every cell is then selected.
     # Every cell receives the same key as its proof key (contain-cloud-controller-compromise D1);
-    # only a listed cell also receives it as its upload key, which is the upload switch.
+    # only a listed cell, or any cell under upload_all_cells, also receives it as its upload key, which is the upload switch.
     upload_cell_ids: tuple[str, ...] = ()
+    upload_all_cells: bool = False
     # add-cloud-upload-sessions D4: the upload cells that also serve sessions, and their cap. A list,
     # not a switch, so a canary serves sessions before the rest; a cell outside it never does.
     upload_session_cell_ids: tuple[str, ...] = ()
@@ -797,7 +798,8 @@ class ClusterConfig:
             or len(cell_ids) > 1024
             or any(not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id) for cell_id in cell_ids)
             or len(set(cell_ids)) != len(cell_ids)
-            or (cell_ids and not self.upload_public_key.strip())
+            or not isinstance(self.upload_all_cells, bool)
+            or ((cell_ids or self.upload_all_cells) and not self.upload_public_key.strip())
         ):
             raise ValueError("upload activation requires a public key and at most 1024 unique base32 cell IDs")
         session_cells = self.upload_session_cell_ids
@@ -805,7 +807,7 @@ class ClusterConfig:
             not isinstance(session_cells, tuple)
             or not all(isinstance(cell_id, str) for cell_id in session_cells)
             or len(set(session_cells)) != len(session_cells)
-            or not set(session_cells) <= set(self.upload_cell_ids)
+            or (not self.upload_all_cells and not set(session_cells) <= set(self.upload_cell_ids))
             or not isinstance(self.upload_session_max_bytes, int)
             or isinstance(self.upload_session_max_bytes, bool)
             or self.upload_session_max_bytes < 0
@@ -921,7 +923,7 @@ class ClusterConfig:
         selected = self.media_slot_all_cells or cell_id in self.media_slot_cell_ids
         return self.media_slot_url if selected else ""
     def upload_public_key_for_cell(self, cell_id: str) -> str:
-        return self.upload_public_key if cell_id in self.upload_cell_ids else ""
+        return self.upload_public_key if self.upload_all_cells or cell_id in self.upload_cell_ids else ""
 
     def upload_session_max_bytes_for_cell(self, cell_id: str) -> int:
         """The session cap a cell gets, or 0: only a listed session cell serves sessions."""

@@ -1,0 +1,145 @@
+"""The durable marker that keeps readers out while an offline layout move finishes."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import UUID, uuid4
+
+from .. import held_fs, layout, relayout_record
+from ..cli_ops import OpError
+from ..vault_store import projector, read
+from . import disk_entries
+
+
+@dataclass(frozen=True, slots=True)
+class Pending:
+    operation: str
+    source: layout.Layout
+    target: layout.Layout
+    basis: int
+    disk: Mapping[str, disk_entries.Witness]
+
+    @classmethod
+    def create(cls, root: Path, source: layout.Layout, target: layout.Layout, basis: int) -> Pending:
+        return cls(uuid4().hex, source, target, basis, disk_entries.capture(root, source, target))
+
+    def bytes(self) -> bytes:
+        return (json.dumps({
+            "version": 1,
+            "operation": self.operation,
+            "source": self.source.value,
+            "target": self.target.value,
+            "basis": self.basis,
+            "disk": dict(self.disk),
+        }, sort_keys=True) + "\n").encode("utf-8")
+
+    def is_committed(self, snapshot: read.StoreSnapshot) -> bool:
+        saved = snapshot.connection.execute(
+            "SELECT value FROM store_meta WHERE key = ?", (relayout_record.COMMITTED_OPERATION,),
+        ).fetchone()
+        if saved is not None and saved[0] == self.operation:
+            return True
+        if snapshot.revision != self.basis:
+            raise OpError("RELAYOUT_STORE_CHANGED", "The store revision changed before the pending relayout committed.")
+        return False
+
+
+def read_audit(view: read.StoreSnapshot, pending: Pending) -> dict:
+    """Read the exact operation, direction and store basis the pending marker names."""
+    audit = committed_audit(view, pending.operation)
+    if (audit.get("basis"), audit.get("source"), audit.get("target")) != (
+        pending.basis, pending.source.value, pending.target.value,
+    ):
+        raise _audit_invalid()
+    return audit
+
+
+def _audit_invalid() -> OpError:
+    return OpError("RELAYOUT_AUDIT_INVALID", "Recover the audit for this relayout before continuing.")
+
+
+def committed_audit(view: read.StoreSnapshot, operation: str) -> dict:
+    """Read one committed move's private audit from the held store snapshot."""
+    saved = view.connection.execute(
+        "SELECT value FROM store_meta WHERE key = ?", (relayout_record.audit_key(operation),),
+    ).fetchone()
+    try:
+        audit = json.loads(saved[0]) if saved is not None else {}
+        if audit.get("schema_version") != 1:
+            raise ValueError
+        return audit
+    except (AttributeError, TypeError, ValueError) as error:
+        raise _audit_invalid() from error
+
+
+def latest_audit(view: read.StoreSnapshot) -> tuple[str, dict] | None:
+    row = view.connection.execute(
+        "SELECT value FROM store_meta WHERE key = ?", (relayout_record.COMMITTED_OPERATION,),
+    ).fetchone()
+    return None if row is None else (row[0], committed_audit(view, row[0]))
+
+
+def placed_rows(view: read.StoreSnapshot, pending: Pending) -> tuple[relayout_record.OperationRow, ...]:
+    record = view.page(f"{layout.schema_folder(pending.target)}/{relayout_record.RECORD_NAME}")
+    if record is None:
+        raise OpError("RELAYOUT_RECORD_INVALID", "The committed layout has no relayout record.")
+    return relayout_record.operation_rows(record.body, pending.operation)
+
+
+def _decode(body: bytes | None) -> Pending:
+    try:
+        if body is None:
+            raise ValueError
+        fields = json.loads(body)
+        version, operation, basis = fields["version"], fields["operation"], fields["basis"]
+        source, target = layout.Layout(fields["source"]), layout.Layout(fields["target"])
+        if (type(version) is not int or version != 1 or type(basis) is not int or basis < 0
+                or not isinstance(operation, str) or UUID(operation).hex != operation or source is target):
+            raise ValueError
+        witnesses = fields["disk"]
+        if not isinstance(witnesses, dict) or not disk_entries.valid_names(witnesses):
+            raise ValueError
+        disk: dict[str, disk_entries.Witness] = {}
+        for name, value in witnesses.items():
+            if value is None:
+                disk[name] = None
+            elif isinstance(value, list) and len(value) == 2 and all(type(part) is int for part in value):
+                disk[name] = (value[0], value[1])
+            else:
+                raise ValueError
+        pending = Pending(operation, source, target, basis, disk)
+        if pending.bytes() != body:
+            raise ValueError
+        return pending
+    except (KeyError, TypeError, ValueError) as error:
+        raise OpError("RELAYOUT_MARKER_INVALID", "Recover the pending relayout record before opening the vault.") from error
+
+
+def load(root: Path) -> Pending | None:
+    with held_fs.acquire(projector.anchor(root)).require() as fs:
+        existing = projector.observe(fs, layout.RELAYOUT_PENDING, keep_body=True)
+    return None if existing is None else _decode(existing.body)
+
+
+def write_new(root: Path, pending: Pending, check_authority: Callable[[], None]) -> None:
+    """Publish the marker before the canonical transaction. An existing marker must be resumed."""
+    with held_fs.acquire(projector.anchor(root)).require() as fs:
+        projector._publish(fs, layout.RELAYOUT_PENDING, pending.bytes(), None, check_authority, rename_new=True)
+    if os.name == "nt":
+        # The projector skips directory flushes on Windows. The marker must reach disk before the store commit.
+        marker = root / layout.RELAYOUT_PENDING
+        held_fs.flush_directory_path(marker.parent).require()
+        held_fs.flush_directory_path(marker.parent.parent).require()
+
+
+def clear(root: Path, pending: Pending, check_authority: Callable[[], None]) -> None:
+    """Remove only the marker whose operation has finished projecting and moving its disk files."""
+    with held_fs.acquire(projector.anchor(root)).require() as fs:
+        existing = projector.observe(fs, layout.RELAYOUT_PENDING, keep_body=True)
+        if existing is None or _decode(existing.body) != pending:
+            raise OpError("RELAYOUT_MARKER_CHANGED", "The pending relayout marker changed during recovery.")
+        projector._unlink(fs, layout.RELAYOUT_PENDING, existing, check_authority)

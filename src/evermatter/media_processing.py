@@ -1966,9 +1966,9 @@ def _render_pending_sidecar(
     if existing_id is not None:
         rendered = preserve._set_frontmatter_field(rendered, *memory_refs.identity_entry(existing_id))
     if original is not None:
-        rendered = preserve.set_diarize_pin(rendered, preserve.diarize_pin(original))
-        # The tracks are a declaration, not an extraction fact: new bytes keep them, as an upload does.
-        rendered = preserve.keep_speech_tracks_pin(rendered, original)
+        # The label choice, the declared tracks and the pinned language are requests, not extraction facts:
+        # new bytes keep them, as an upload does.
+        rendered = preserve.keep_speech_pins(rendered, original)
         from . import transcript_links
 
         rendered = transcript_links.with_kept_links(rendered, original)

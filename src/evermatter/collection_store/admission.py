@@ -60,7 +60,7 @@ def _isolated_session(parent):
 
 
 @contextmanager
-def production_session(vault_root):
+def production_session(vault_root, *, custody_layout=None):
     """Bind a real vault whose supported single-host custody verifies on its actual paths.
 
     Unknown custody refuses only this store producer; file collections and
@@ -70,15 +70,15 @@ def production_session(vault_root):
     verified = custody.verify(root)
     if not verified.verified:
         raise CollectionStoreError("COLLECTION_STORE_CUSTODY_UNVERIFIED", verified.reason)
-    with _ProducerSession.open(root, production=True) as session:
+    with _ProducerSession.open(root, production=True, custody_layout=custody_layout) as session:
         yield session
 
 
-def _require_state(root):
+def _require_state(root, *, custody_layout=None):
     """Store-bearing state is validated later by token-bound recovery; a fresh copy bootstraps here."""
     recorded = state_migration.recorded_descriptor_ids(root)
     _, optional = state_migration.partition_state_descriptor_ids(recorded or ())
-    marker = authority.read_marker(root)
+    marker = authority.read_marker(root, layout=custody_layout)
     if marker is None and not optional:
         state_migration.require_vault_state_ready(root)
     elif recorded is None and not state_migration.bootstrap_fresh_state(root):
@@ -88,17 +88,17 @@ def _require_state(root):
 class _ProducerSession:
     """The one private producer custody: a disposable root or a custody-verified real vault."""
 
-    def __init__(self, root, stack, *, production):
+    def __init__(self, root, stack, *, production, custody_layout=None):
         self.root = Path(root).resolve()
         self.production = production
         parent = self.root.parent
         self.fs = stack.enter_context(held_fs.acquire(parent).require())
         self.directory = stack.enter_context(self.fs.parent(self.root.name).require())
         self.kb_directory = stack.enter_context(self.fs.parent(
-            managed_root(self.root).relative_to(parent).as_posix(),
+            managed_root(self.root, layout=custody_layout).relative_to(parent).as_posix(),
         ).require())
         self.namespace = stack.enter_context(self.fs.parent(
-            authority.marker_path(self.root).parent.relative_to(parent).as_posix(), create=True, access="mutate",
+            authority.marker_path(self.root, layout=custody_layout).parent.relative_to(parent).as_posix(), create=True, access="mutate",
         ).require())
         self.alive = stack.enter_context(mmap.mmap(-1, 1))
         self.alive[0] = 1
@@ -112,11 +112,11 @@ class _ProducerSession:
 
     @classmethod
     @contextmanager
-    def open(cls, root, *, production):
+    def open(cls, root, *, production, custody_layout=None):
         with ExitStack() as stack:
-            session = cls(root, stack, production=production)
+            session = cls(root, stack, production=production, custody_layout=custody_layout)
             try:
-                _require_state(session.root)
+                _require_state(session.root, custody_layout=custody_layout)
                 session.state_fs = stack.enter_context(held_fs.acquire(session.path.parent.parent).require())
                 session.state_directory = stack.enter_context(
                     session.state_fs.parent(session.path.parent.name).require())
@@ -966,8 +966,9 @@ def store_mode_route(vault_root, operation, step, *, operator=True, report_held_
                 # Only an opted-in step's report carries a hand-back outcome; another caller must see the error.
                 return {} if result is None and report_held_publication else result
 
+    handback = _relayout_ready_for_handback if operation == "relayout" else None
     return _offline_owner(root, operation, apply, operator=operator, committed=True,
-                          report_held_publication=report_held_publication)
+                          report_held_publication=report_held_publication, handback=handback)
 
 
 def store_mode_write(vault_root, operation, work, *, operator=False):
@@ -996,6 +997,47 @@ def pending_publication_note(lease_reason):
     if not lease_reason:
         return None
     return f"The change is saved, and the service publishes it when it next starts ({lease_reason})."
+
+
+def _relayout_ready_for_handback(root):
+    from ..relayout import journal
+
+    return journal.load(root) is None
+
+
+def relayout_recovery_route(vault_root, pending, step):
+    """Recover a committed relayout under a new offline owner grant."""
+    from .. import layout
+    from ..relayout import store_change
+
+    require_owner(vault_root, "relayout")
+    root = Path(vault_root).resolve()
+
+    def recover(session, manager, fence_client):
+        _ProducerSession.bind(session, manager)
+        _bind_fence_client(session, fence_client)
+        runtime = session.runtime(retire=False)
+        with manager.writer_authority_guard(vault_root=root):
+            token = manager._fencing_token
+            with manager.consistency_guard(root, operation="vault_store_relayout"):
+                state_migration._require_collection_store_recovery(session, token)
+                marker = store_change.recovery_marker(root, pending)
+                fence = _require_fence(fence_client.collection_store_fence(), marker)
+                record = _acquired(runtime, fence, "COLLECTION_STORE_SYNC_PENDING")
+                if record.collection_store_head is None:
+                    raise CollectionStoreError("COLLECTION_STORE_SYNC_PENDING", "the coordinator has no source head")
+                if not runtime.retire_idle_handle():
+                    raise connection.busy("the live store is still borrowed")
+                with session.writer(token) as writer:
+                    _verify_acquisition(writer, runtime, fence, marker)
+                    manager.start_renewer()
+                    return step(session, token, writer)
+
+    with layout.relayout_recovery(root):
+        return _offline_owner(
+            root, "relayout", recover, committed=True, handback=_relayout_ready_for_handback,
+            custody_layout=pending.source,
+        )
 
 
 def export_route(vault_root, *, plan_id=None, why=None, retire_local=False, abandon=False):
@@ -1199,8 +1241,10 @@ def require_owner(root, operation):
 OFFLINE_HANDBACK_SECONDS = 300.0
 
 
-def _offline_owner(root, operation, work, *, operator=True, drain_views=True, committed=False,
-                   report_held_publication=False):
+def _offline_owner(
+    root, operation, work, *, operator=True, drain_views=True, committed=False, report_held_publication=False,
+    handback=None, custody_layout=None,
+):
     """Run ``work(session, manager, fence_client)`` as the owner's offline store step.
 
     It refuses while any service holds the lease, then holds its own producer session and
@@ -1222,10 +1266,12 @@ def _offline_owner(root, operation, work, *, operator=True, drain_views=True, co
     # This finite owner acquires only for its step and keeps that grant until close.
     config = replace(config, replica_id=config.replica_id + writer_lease.OFFLINE_OWNER_SUFFIX,
                      preferred_writer=False, idle_release_seconds=0)
-    with production_session(root) as session:
+    with production_session(root, custody_layout=custody_layout) as session:
         manager = writer_lease.LeaseManager(config)
 
         def close():
+            if handback is not None and not handback(root):
+                raise OpError("RELAYOUT_HANDOFF_PENDING", "Resume the relayout before handing back this store.")
             manager.close(deadline=time.monotonic() + OFFLINE_HANDBACK_SECONDS,
                           **({} if drain_views else {"drain_views": False}))
 

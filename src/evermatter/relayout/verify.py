@@ -1,0 +1,234 @@
+"""Verify the committed content and graph of an offline relayout."""
+
+from __future__ import annotations
+
+import json
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping
+from contextlib import closing
+from pathlib import Path
+from sqlite3 import Connection, DatabaseError
+from tempfile import TemporaryDirectory
+
+from .. import epistemic_graph, held_fs, layout, memory_refs, relayout_record
+from ..cli_ops import OpError
+from ..collection_store import chain, connection
+from ..vault_store import projector, read
+from ..vault_store import verify as store_verify
+from . import collection_move, disclosure, journal, part_move, preflight, repoint, reverse_links
+from .inventory import BATCH_BYTES, BATCH_PAGES
+from .links import LinkEdit
+from .pointers import PointerEdit
+
+
+def _edits(
+    document: dict,
+) -> tuple[dict[str, list[LinkEdit]], dict[str, list[PointerEdit]], dict[str, tuple[repoint.TextEdit, ...]]]:
+    links: dict[str, list[LinkEdit]] = defaultdict(list)
+    pointers: dict[str, list[PointerEdit]] = defaultdict(list)
+    try:
+        for value in document["links"]:
+            edit = LinkEdit(**value)
+            links[edit.page].append(edit)
+        for value in document["pointers"]:
+            edit = PointerEdit(**value)
+            pointers[edit.page].append(edit)
+        inverse = {
+            page: tuple(repoint.TextEdit(**edit) for edit in edits) for page, edits in document["inverse_edits"].items()
+        }
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise OpError("RELAYOUT_AUDIT_INVALID", "Recover the audit for this relayout before verifying it.") from error
+    return links, pointers, inverse
+
+
+def _records(vault_layout: layout.Layout) -> set[str]:
+    folder = layout.schema_folder(vault_layout)
+    return {f"{folder}/{name}" for name in (layout.RECORD_NAME, relayout_record.RECORD_NAME)}
+
+
+def _wrong_bytes(path: str) -> OpError:
+    return OpError("RELAYOUT_BYTES_CHANGED", f"{path} differs from the bytes that the relayout planned.")
+
+
+def _require_same_paths(actual: Iterable[str], expected: set[str]) -> None:
+    found = set(actual)
+    if extra := found - expected:
+        raise OpError("RELAYOUT_UNEXPECTED_PATH", f"The store holds an unexpected path after the relayout: {min(extra)}.")
+    if missing := expected - found:
+        raise OpError("RELAYOUT_PATH_MISSING", f"The store lacks a planned relayout destination: {min(missing)}.")
+
+
+def _graph_edges(conn: Connection, paths: Mapping[str, tuple[str, str]]) -> Counter:
+    """Compare endpoints by page or unit identity, falling back to the recorded old path."""
+    nodes = {epistemic_graph.file_node_key(path): identity for path, identity in paths.items()}
+    node_rows = epistemic_graph.trusted_source(conn, "graph_node_rows")
+    occurrences: Counter = Counter()
+    for key, path, reference, anchor, kind, raw in conn.execute(
+        f"SELECT node_key, path, unit_ref, anchor, unit_kind, metadata FROM {node_rows} "
+        "WHERE kind = ? ORDER BY path, line_start, line_end, node_key",
+        (epistemic_graph.CANDIDATE_KIND,),
+    ):
+        if reference:
+            nodes[key] = ("unit", reference)
+        else:
+            # Legacy occurrence keys include the path. Relayout preserves order within the same anchor and form.
+            identity = (*paths.get(path, ("path", path)), anchor, kind, json.loads(raw)["form"])
+            occurrences[identity] += 1
+            nodes[key] = (*identity, occurrences[identity])
+    edge_rows = epistemic_graph.trusted_source(conn, "graph_edges")
+    return Counter(
+        (nodes.get(source, ("node", source)), nodes.get(target, ("node", target)),
+         nodes.get(page, ("node", page)), relation, kind, origin, anchor)
+        for source, target, page, relation, kind, origin, anchor in conn.execute(
+            "SELECT src_key, dst_key, dst_page_key, raw_relation, relation_type, origin, source_anchor "
+            f"FROM {edge_rows}"
+        )
+    )
+
+
+def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str, int]:
+    """Compare stored pages, projected binaries and graph relationships with the source backup."""
+    try:
+        saved, _ = connection._open_read_only(backup, connection.BUSY_TIMEOUT_MS)
+    except (DatabaseError, OSError) as error:
+        raise OpError("RELAYOUT_BACKUP_INVALID", "Supply a readable backup from before this relayout.") from error
+    with closing(saved), layout.relayout_recovery(root), read.snapshot(root) as view:
+        if not pending.is_committed(view):
+            raise OpError("RELAYOUT_NOT_COMMITTED", "Commit the store change before verifying its bytes.")
+        preflight.require_projection_empty(view.connection)
+        before, after = preflight._store_stamp(saved), preflight._store_stamp(view.connection)
+        if before is None or after is None or before[1] != pending.basis or before[3:] != after[3:]:
+            raise OpError("RELAYOUT_BACKUP_STALE", "Supply the backup taken at this relayout's source revision.")
+        rows = journal.placed_rows(view, pending)
+        moved = {row.old_path: row.new_path for row in rows}
+        recorded_ids = {row.old_path: row.exomem_id or "" for row in rows}
+        audit = journal.read_audit(view, pending)
+        disclosure.require_basis(root, audit["disclosure_basis"])
+        links, pointers, inverse = _edits(audit)
+        history = {} if audit.get("reverts") is None else journal.committed_audit(view, audit["reverts"])
+        file_manifests = collection_move.verify_files(root, pending.source, pending.target, audit["file_manifests"])
+        collection_revisions = 0
+        if (collection := audit.get("collection_authority")) is not None:
+            preflight.require_collection_projection_empty(view.connection)
+            collection_revisions = collection_move.verify_revisions(
+                root, saved, view.connection, layout.managed_of(root), collection,
+            )
+        parts = part_move.verify(root, audit["part_moves"])
+
+        previous_records = _records(pending.source)
+        destination_records = _records(pending.target)
+        batch: list[tuple[str, str, bytes]] = []
+        size = 0
+        pages = destination_records.copy()
+
+        def verify_batch() -> None:
+            bodies = view.bodies(new for _old, new, _body in batch)
+            for old, new, original in batch:
+                if new in pages:
+                    raise OpError("RELAYOUT_PATH_COLLISION", f"More than one page maps to {new}.")
+                restore = repoint.recorded_scalars(history, audit.get("restored_from", {}).get(old))
+                expected, undo = repoint.prepare(old, original, links=links.get(old, ()), pointers=pointers.get(old, ()), restore=restore)
+                if bodies.get(new) != expected:
+                    raise _wrong_bytes(new)
+                if inverse.get(old, ()) != undo:
+                    raise OpError("RELAYOUT_AUDIT_INVALID", f"Recover the inverse edits recorded for {new}.")
+                if links.get(old) and audit["link_images"].get(old) != reverse_links.capture(
+                    expected, [edit.start for edit in links[old]], undo,
+                ):
+                    raise OpError("RELAYOUT_AUDIT_INVALID", f"Recover the link evidence recorded for {new}.")
+                if pointers.get(old) and audit["scalar_positions"].get(old) != repoint.scalar_positions(expected, undo):
+                    raise OpError("RELAYOUT_AUDIT_INVALID", f"Recover the pointer evidence recorded for {new}.")
+                if old in recorded_ids or expected != original:
+                    identity = memory_refs.claimed_id(old, original)
+                    if recorded_ids.get(old, identity) != identity or (
+                        expected != original and memory_refs.claimed_id(new, expected) != identity
+                    ):
+                        raise OpError("RELAYOUT_ID_CHANGED", f"Restore the original Evermatter identity of {new}.")
+                pages.add(new)
+            batch.clear()
+
+        for old, body in saved.execute("SELECT path, body FROM store_pages ORDER BY path"):
+            if old in previous_records:
+                continue
+            if batch and (len(batch) >= BATCH_PAGES or size + len(body) > BATCH_BYTES):
+                verify_batch()
+                size = 0
+            batch.append((old, moved.get(old, old), body))
+            size += len(body)
+        if batch:
+            verify_batch()
+        _require_same_paths((page.path for page in view.pages()), pages)
+
+        binaries: set[str] = set()
+        stored_binaries = {binary.path: binary for binary in view.binaries("")}
+        with held_fs.acquire(projector.anchor(root)).require() as fs:
+            for path, digest, projected, size, canonical in view.connection.execute(
+                "SELECT page.path, page.sha256, manifest.sha256, manifest.size, manifest.canonical_sha256 "
+                "FROM store_pages page LEFT JOIN store_manifest manifest ON page.path = manifest.path ORDER BY page.path"
+            ):
+                # The projector can render relationships alongside the canonical page bytes.
+                disk = projector.observe(fs, path)
+                if (canonical or projected) != digest or disk is None or (disk.sha256, disk.size) != (projected, size):
+                    raise _wrong_bytes(path)
+            for old, sha, length in saved.execute("SELECT path, sha256, size FROM store_binaries ORDER BY path"):
+                new = moved.get(old, old)
+                if new in binaries or new in pages:
+                    raise OpError("RELAYOUT_PATH_COLLISION", f"More than one file maps to {new}.")
+                if recorded_ids.get(old):
+                    raise OpError("RELAYOUT_RECORD_INVALID", f"Remove the page identity assigned to binary {new}.")
+                row = stored_binaries.get(new)
+                disk = projector.observe(fs, new)
+                if row is None or disk is None or (row.sha256, row.size) != (sha, length) or disk.sha256 != sha:
+                    raise _wrong_bytes(new)
+                binaries.add(new)
+        _require_same_paths(stored_binaries, binaries)
+
+        claims = Counter(row.exomem_id for row in rows)
+        old_ids = {
+            row.old_path: ("id", row.exomem_id) if row.exomem_id and claims[row.exomem_id] == 1 else ("path", row.old_path)
+            for row in rows
+        }
+        new_ids = {row.new_path: old_ids[row.old_path] for row in rows}
+        before_edges = _graph_edges(saved, old_ids)
+        if before_edges != _graph_edges(view.connection, new_ids):
+            raise OpError("RELAYOUT_GRAPH_CHANGED", "Resolve the changed graph endpoints before serving the relayout.")
+        disclosure.require_membership(root, audit, moved.values())
+    return {
+        "store_revision": after[1],
+        "pages_checked": len(pages - destination_records),
+        "binaries_checked": len(binaries),
+        "file_manifests_checked": file_manifests,
+        "collection_revisions_checked": collection_revisions,
+        "part_pages_checked": parts,
+        "graph_edges_checked": before_edges.total(),
+    }
+
+
+def compare_derivation(
+    root: Path, pending: journal.Pending, work: Path, *, expected_revision: int | None = None,
+    expected_collection_head: tuple[int, str | None] | None = None,
+) -> store_verify.Comparison:
+    """Derive independently from the projected files and compare the store's owned rows."""
+    with layout.relayout_recovery(root):
+        with read.snapshot(root) as view:
+            if not pending.is_committed(view):
+                raise OpError("RELAYOUT_NOT_COMMITTED", "Commit the store change before verifying its derived rows.")
+            preflight.require_projection_empty(view.connection)
+            revision = view.revision
+            if ((expected_revision is not None and revision != expected_revision)
+                    or (expected_collection_head is not None and chain.recorded_head(view.connection) != expected_collection_head)):
+                raise OpError("RELAYOUT_STORE_CHANGED", "Rerun verification against the current store revision.")
+        if layout.bind(root).layout is not pending.target:
+            raise OpError("RELAYOUT_LAYOUT_CHANGED", "Restore the projected layout record before verifying it.")
+        with TemporaryDirectory(dir=work, prefix="relayout-derived-") as temporary:
+            expected = Path(temporary) / "expected.sqlite3"
+            store_verify.derive_expected(root, expected)
+            conn, _ = connection._open_read_only(connection.store_path(root), connection.BUSY_TIMEOUT_MS)
+            with closing(conn):
+                conn.execute("ATTACH DATABASE ? AS expected", (f"{expected.as_uri()}?mode=ro",))
+                conn.execute("BEGIN")
+                stamp = preflight._store_stamp(conn)
+                if (stamp is None or stamp[1] != revision
+                        or (expected_collection_head is not None and chain.recorded_head(conn) != expected_collection_head)):
+                    raise OpError("RELAYOUT_STORE_CHANGED", "Rerun verification against the current store revision.")
+                return store_verify.compare_attached(conn)

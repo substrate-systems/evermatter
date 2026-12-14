@@ -22,6 +22,7 @@ from ..kbdir import (
     Managed,
     bound,
     is_managed_root_name,
+    managed_join,
     managed_root,
     managed_root_rel,
     managed_split,
@@ -47,6 +48,8 @@ class SkipReason(StrEnum):
     NOT_REGULAR = "not-regular"
     HARD_LINKED = "hard-linked"
     UNREADABLE = "unreadable"
+    #: A name that the vault's path rules refuse, such as a literal colon or a trailing dot: no door opens it.
+    UNSAFE_NAME = "unsafe-name"
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,19 +95,34 @@ def _split(rel: str, managed: Managed | None) -> str | None:
 
 def _claimed(rel: str, managed: Managed | None = None) -> Ownership | None:
     """Rules 4 and 5 of ``classify``: the owner that the layers and the reserved registry name, or None."""
+    # These registries read the process's binding. A relayout checks both layouts before it switches that binding.
+    registry_path = rel
+    if _of(managed).layout is not bound().layout:
+        below = _split(rel, managed)
+        if below is None:
+            return Ownership.NONE
+        registry_path = managed_join(below)
     if _is_root(managed):
         # imported here: `layout` imports modules that import this module
         from ..layout import in_collection_layer
 
         layered = in_collection_layer(rel, folder=True)
     else:
-        layered = collection_ownership.relevant(rel)
+        layered = collection_ownership.relevant(registry_path)
     if layered:
         return Ownership.NONE
-    reserved = reserved_paths.classify_logical(rel)
+    reserved = reserved_paths.classify_logical(registry_path)
     if reserved.blocked:
         return Ownership.PAGE if reserved.descriptor_id in _STORE_FAMILIES else Ownership.NONE
     return None
+
+
+def _refused_name(rel: str, managed: Managed | None) -> bool:
+    """Whether the path rules refuse ``rel`` itself, below the managed root: no door opens such a file or folder."""
+    return (
+        _split(rel, managed) is not None
+        and reserved_paths.classify_logical(rel).disposition is reserved_paths.PathDisposition.INVALID
+    )
 
 
 def is_markdown(rel: str) -> bool:
@@ -322,9 +340,13 @@ def _walk(
         if kind is EntryKind.DIRECTORY:
             if _split(rel, managed) is not None and _claimed(rel, managed) is not Ownership.NONE:
                 yield from _walk(Path(entry.path), rel, report, include_relations, managed, on_listing, info)
+            elif _refused_name(rel, managed):
+                report(Skipped(rel, SkipReason.UNSAFE_NAME))
             continue
         owner = Ownership.RELATIONS if relation_file else classify(rel, managed)
         if owner is Ownership.NONE:
+            if _refused_name(rel, managed):
+                report(Skipped(rel, SkipReason.UNSAFE_NAME))
             continue
         if kind is EntryKind.REGULAR:
             yield OwnedFile(rel, owner, info)

@@ -17,7 +17,7 @@ that choice and on no other state:
 No area or folder name is spelled here. Areas come from the note-type and home registries,
 the collection profiles and the managed-root helpers in `kbdir`. Vault resolution and service
 start call `of`, so a vault that cannot say its layout refuses to start; the read-only relayout
-plan and `layout_report`, which feeds status and doctor, call `inspect` and never refuse.
+plan and `layout_report`, which feeds status and doctor, call the same `inspect` function.
 `declared_folders` is read by a write into a folder split.
 """
 
@@ -27,8 +27,10 @@ import hashlib
 import os
 import re
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date
 from enum import StrEnum
@@ -57,6 +59,8 @@ class LayoutError(OpError):
 
 #: The record's file name inside the managed root's schema folder. The reserved-path registry owns the name, so that no generic write can replace the record.
 RECORD_NAME = reserved_paths.LAYOUT_RECORD_NAME
+RELAYOUT_PENDING = ".exomem/relayout_pending.json"
+_RELAYOUT_RECOVERY: ContextVar[Path | None] = ContextVar("relayout_recovery", default=None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,7 +215,6 @@ def write_record(
     """
     chosen = Layout(vault_layout)
     root = Path(vault_root)
-    names = sorted(unmanaged) if chosen is Layout.ROOT else []
     rel = f"{schema_folder(chosen)}/{RECORD_NAME}"
     if read_record(root) is not None:
         raise LayoutError(
@@ -219,10 +222,16 @@ def write_record(
             f"{root} already has a layout record.",
             "Leave the record as it is: only the relayout changes a vault's layout.",
         )
-    text = yaml.safe_dump({"layout": chosen.value, "unmanaged": names}, sort_keys=False)
+    text = record_text(chosen, unmanaged)
     guard = vault.PathGuard.capture(root, rel, leaf_policy="absent")
     vault.batch_atomic_write([vault.PlannedWrite(root / rel, text, guard=guard)], vault_root=root)
     return rel
+
+
+def record_text(chosen: Layout, unmanaged: Iterable[str] = ()) -> str:
+    """The layout record shared by vault creation and a store relayout."""
+    names = sorted(unmanaged) if chosen is Layout.ROOT else []
+    return yaml.safe_dump({"layout": chosen.value, "unmanaged": names}, sort_keys=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,6 +248,36 @@ class Resolved:
     leftover_schema_folders: tuple[str, ...] = ()
 
 
+def require_no_pending_relayout(vault_root: Path) -> None:
+    """Keep readers and service startup out until the offline owner finishes the pending move."""
+    recovery = _RELAYOUT_RECOVERY.get()
+    if recovery is not None and vault_root.resolve() == recovery:
+        return
+    try:
+        (vault_root / RELAYOUT_PENDING).lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError as error:
+        raise LayoutError(
+            "RELAYOUT_MARKER_UNREADABLE", "The relayout marker cannot be checked.",
+            "Make the marker readable before opening the vault.",
+        ) from error
+    raise LayoutError(
+        "RELAYOUT_PENDING", "A relayout still needs to finish.",
+        "With the service stopped, resume with store-mode relayout --apply or undo with --revert.",
+    )
+
+
+@contextmanager
+def relayout_recovery(vault_root: Path) -> Iterator[None]:
+    """Let the relayout entry point read its own pending vault while it acquires offline custody."""
+    token = _RELAYOUT_RECOVERY.set(vault_root.resolve())
+    try:
+        yield
+    finally:
+        _RELAYOUT_RECOVERY.reset(token)
+
+
 def inspect(vault_root: Path) -> Resolved:
     """The layout of the vault at `vault_root`, and what the folders add to it.
 
@@ -252,6 +291,7 @@ def inspect(vault_root: Path) -> Resolved:
     write a new wrapper.
     """
     root = Path(vault_root)
+    require_no_pending_relayout(root)
     present = tuple(folder for folder in _schema_folders() if (root / folder).is_dir())
     record = read_record(root)
     if record is not None:
@@ -331,6 +371,7 @@ def managed_of(vault_root: Path) -> Managed:
     a restart. Raises what `inspect` raises.
     """
     root = Path(vault_root)
+    require_no_pending_relayout(root)
     key = (os.fspath(root), kbdir.managed_root_rel(layout=Layout.NESTED))  # the wrapper name, as `_schema_folders`
     fingerprint = _fingerprint(root)
     with _ANSWERS_LOCK:
@@ -491,12 +532,13 @@ class Registry:
     """What the layout reads from the vault's registries, loaded once for a plan.
 
     `areas` holds the exact spelling of the first folder below `Notes/` for every compiled
-    note type and every home. `findings` names each registry that could not be read in full:
-    the areas and types of an unreadable registry are then missing, and the plan says so.
+    note type and every home. `group_depths` maps an area's vault name key to the number
+    of directory segments it keeps. `findings` names a registry whose areas could not be read.
     """
 
     basis: note_types.Basis
     areas: frozenset[str]
+    group_depths: Mapping[str, int]
     findings: tuple[str, ...] = ()
     _folded: frozenset[str] = field(init=False, repr=False)
 
@@ -530,7 +572,15 @@ def load_registry(vault_root: Path) -> Registry:
         findings.append("homes_overlay_invalid")
     areas.update(_area_name(home.folder) for home in home_set.homes)
     areas.discard("")
-    return Registry(basis, frozenset(areas), tuple(findings))
+    depths = {vault_name_key(area): 1 for area in areas}
+    # Roles fix the folder levels; the registries supply every area and group name.
+    role_depths = {"entity": 2, "source": 2, "evidence": 3}
+    for key in basis.keys(lambda note_type: note_type.role in role_depths):
+        note_type = basis.resolve(key).note_type
+        if note_type is not None and (folder := area_folder(note_type, Layout.ROOT)):
+            depths[vault_name_key(folder.split("/", 1)[0])] = role_depths[note_type.role]
+    depths.update({vault_name_key(profile.placement_layer): 2 for profile in collection_profiles.PROFILES.values()})
+    return Registry(basis, frozenset(areas), depths, tuple(findings))
 
 
 def registry_read_error(vault_root: Path) -> LayoutError:
@@ -810,6 +860,7 @@ class FixedBecause(StrEnum):
     EXTRACTION_PART = "extraction_part"
     # The writer, the access kernel and the backfills bind a page named `<file>.md` to the file beside it by that name.
     FILE_SIDECAR = "sidecar_of_a_file"
+    RAW_PROTECTED = "raw_protection_marker"
 
 
 @dataclass(frozen=True, slots=True)
@@ -852,24 +903,45 @@ def in_collection_layer(managed_relative: str, *, folder: bool = False) -> bool:
     }
 
 
+def _placement_directory(
+    path: str, folders: list[str], registry: Registry, *, registered_note: bool, exempt: bool,
+) -> str:
+    segments = folders[1:] if registered_note else folders
+    depth = registry.group_depths.get(vault_name_key(segments[0])) if segments and not exempt else None
+    if depth is None or depth >= len(segments):
+        return "/".join(segments)
+    # Retain product-owned child folders with their original while dropping surrounding partitions.
+    from . import document_containers, extraction_parts, scene_frames
+
+    if (
+        segments[-1].endswith(scene_frames.FRAMES_DIR_SUFFIX)
+        or document_containers.container_of(path) is not None
+        or extraction_parts.source_page_for(PurePosixPath(path)) is not None
+    ):
+        return "/".join([*segments[:depth], segments[-1]])
+    return "/".join(segments[:depth])
+
+
 def place(
     current_path: str,
     *,
     type_value: object,
     title: object,
     registry: Registry,
-    files: AbstractSet[str] = frozenset(),
+    files: AbstractSet[str],
 ) -> Placement | None:
     """Where the page at `current_path` goes in `root`, or None when it is outside the managed root.
 
     `type_value` and `title` are the page's frontmatter values, or None for a file with no
-    frontmatter. The folder follows a prefix rewrite: the managed root drops, and `Notes/`
-    drops before a registered area. A `Notes/<X>` folder with no registered area keeps its
+    frontmatter. The managed root and the `Notes/` prefix drop before a registered area.
+    The folder keeps its declared group levels and drops the partitions below them.
+    A `Notes/<X>` folder with no registered area keeps its
     level and is named in `unregistered_folder`. The name class follows the page's note type,
-    and the first rule that keeps a name wins. `files` holds the path of every file the plan
-    lists, so that a page named after the file beside it is found by that file's existence.
+    and the first rule that keeps a name wins. `files` holds the vault path key of every file
+    the plan lists, so a name-bound original and its sidecar can keep their names together.
     """
     from . import semantic_contract
+    from .governance import raw_protection
     from .vault_store import ownership
 
     below = kbdir.managed_split(current_path, layout=Layout.NESTED)  # the planner's source is a `nested` vault
@@ -877,12 +949,27 @@ def place(
         return None
     *folders, filename = below.split("/")
     in_area, unregistered = _area_below_notes(folders, registry)
-    new_dir = "/".join(folders[1:] if in_area else folders)
     markdown = ownership.is_markdown(filename)
+    # The write gate's own list of generated navigation names; a bare Markdown name matches no folder.
+    navigation = markdown and semantic_contract.compiled_route_exempt(filename)
+    # A page directly in `Notes/` moves to the managed root, as no `Notes/` level exists in `root`. The
+    # nested Notes hub stays: at the root it would take the top index's name, and `root` never refreshes it.
+    loose_in_notes = (
+        len(folders) == 1 and folders[0].casefold() == note_types.NOTES_FOLDER.casefold() and not navigation
+    )
+    machinery = vault.in_excluded_scan_dir(current_path)
+    collection = in_collection_layer(below)
+    new_dir = _placement_directory(
+        # A collection's subfolders can have their own manifests and ownership.
+        current_path, folders, registry, registered_note=in_area or loose_in_notes,
+        exempt=machinery or collection or unregistered is not None,
+    )
+    if raw_protection.marked("/".join(folders)):
+        # A marked partition carries protection for every file below it, even if a companion is missing.
+        new_dir = "/".join(folders[1:] if in_area or loose_in_notes else folders)
     stem, extension = (
         (filename[: -len(".md")], filename[-len(".md") :]) if markdown else (filename, "")
     )
-    machinery = vault.in_excluded_scan_dir(current_path)
 
     def keep(because: FixedBecause) -> Placement:
         return Placement(
@@ -902,16 +989,17 @@ def place(
     if machinery:
         return keep(FixedBecause.MACHINERY)
     # Deferred: extraction_parts reaches preserve and the audit, and this module loads under governance.
-    from . import extraction_parts
+    from . import extraction_parts, preserve
 
     if extraction_parts.source_page_for(PurePosixPath(current_path)) is not None:
         return keep(FixedBecause.EXTRACTION_PART)
-    if current_path[: -len(extension)] in files:
+    if preserve.has_sidecar_pair(current_path, files):
         return keep(FixedBecause.FILE_SIDECAR)
-    # The write gate's own list of generated navigation names; a bare Markdown name matches no folder.
-    if semantic_contract.compiled_route_exempt(filename):
+    if raw_protection.marked(filename):
+        return keep(FixedBecause.RAW_PROTECTED)
+    if navigation:
         return keep(FixedBecause.NAVIGATION)
-    if in_collection_layer(below):
+    if collection:
         return keep(FixedBecause.COLLECTION)
     note_type = registry.note_type(type_value)
     if note_type is None:

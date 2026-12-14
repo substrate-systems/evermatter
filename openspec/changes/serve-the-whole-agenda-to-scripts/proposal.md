@@ -25,12 +25,16 @@ No current path gives that answer:
 
 ## What Changes
 
-- **A lean CLI subcommand.** `evermatter agenda` finds the local listener, posts to `/api/read_agenda` with the
-  local token and prints one JSON object.
+- **A lean CLI subcommand.** `evermatter agenda` finds the local listener, posts to `/api/read_agenda` and prints
+  one JSON object.
+  - With a token file set, it sends that local token. Without one, it mints its own local owner session, which
+    expires shortly after the call's deadline. It uses that session for the one request, then revokes and deletes it. The
+    token never reaches disk or output.
   - It is dispatched before any vault binding. It imports neither the command registry nor the vault code.
   - It works under one deadline from its start, 18 seconds by default. `--deadline` can lower it.
   - It exits 0 whenever the service answers with success, a partial answer included. It exits 1 only when the
-    service is unreachable, refuses the caller, or the deadline passes.
+    service is unreachable, refuses the caller, the deadline passes, it cannot mint its own session, or the request
+    fails unexpectedly. Every exit 1 prints one JSON error envelope, never a traceback.
 - **A REST-only census command.** `read_agenda` returns every agenda row of the owner's store collections in one
   reply. It is on REST only, listed as a service command, and only the owner can run it. It is not on MCP or the
   registry CLI.
@@ -79,7 +83,7 @@ No current path gives that answer:
 
 ## Impact
 
-- Code: the CLI entry, the local listener helper, the command registry and credential matrix, the query
+- Code: the CLI entry, the local listener helper, the session authority and its settings, the command registry and credential matrix, the query
   runtime's profiles, the agenda reading, the manifest validator with its JSON schema and authoring hints, the
   Planning values registry, the generated capability document and the skill scaffold's
   manifest reference.
@@ -91,7 +95,8 @@ No current path gives that answer:
   validated.
 - Existing plans gain a `follow_up` declaration only through an ordinary schema revise, one collection at a time.
   The revise rewrites no row.
-- Rollback: revert the release. The change writes no new stored state, so no store restore is needed.
+- Rollback: revert the release. The change writes no new stored state in the vault or the store, so no store
+  restore is needed. The command's own sessions are access sessions, which the previous release reads.
 - The consumer reads the census through `data` in the success envelope.
 - Deferred: serving Records rows whose dates passed while they stay open. The census names each Records
   collection's served window instead. The limit is the read: those rows can be found only by a seek over every
