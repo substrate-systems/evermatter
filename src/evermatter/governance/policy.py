@@ -46,6 +46,8 @@ from . import artifact_census
 from . import store as store_module
 
 GOVERNANCE_DIRNAME = "_Governance"
+#: The marker that a governed policy commit writes in the governance folder until it completes.
+PENDING_MARKER = ".policy-mutation.pending.json"
 
 
 def is_governance_path(rel_path: str) -> bool:
@@ -1644,7 +1646,7 @@ def _followed_stamp(path: Path):
 def _release_inputs(vault_root: Path, who) -> tuple:
     """What an unproven policy's release compares at fixed cost, whatever the size of the policy."""
     root = governance_root(vault_root)
-    marker = root / ".policy-mutation.pending.json"
+    marker = root / PENDING_MARKER
     try:
         status = marker.lstat()
         marker_stamp = status.st_ino, status.st_size, status.st_mtime_ns

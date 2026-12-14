@@ -86,7 +86,7 @@ from .transaction import (
 from .transaction import durable_json as _durable_json
 from .transaction import fsync_directory as _fsync_directory
 
-PENDING_MARKER = ".policy-mutation.pending.json"
+PENDING_MARKER = policy_module.PENDING_MARKER
 DEFAULT_PROPOSAL_TTL_SECONDS = 900
 _SESSION_ACTIONS = frozenset({"open", "status", "rotate", "close"})
 _SESSION_ARGUMENTS = frozenset(
