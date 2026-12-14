@@ -2,19 +2,19 @@
 
 ### Requirement: A page's projects are read item by item
 
-One reader SHALL read a page's `project` and `projects` values for ownership review, `find` project filters and governance project selectors. It SHALL read a list, tuple or set item by item at any depth. A mapping, a boolean or another false value SHALL name no project. A store SHALL never use page-admission facts derived with an earlier reading.
+The ownership review family and governance page membership SHALL read a page's `project` and `projects` values item by item when a value is a list, tuple or set, at any depth. A mapping, a boolean or another false value SHALL name no project. A release decision SHALL never use page-admission facts derived with an earlier reading.
 
 #### Scenario: A page lists one project
 
-- **WHEN** an agent creates a compiled page with `project: [project-alpha]`
+- **WHEN** an agent creates a compiled page with `projects: [project-alpha]`
 - **THEN** its `ownership_review` item asks whether the page belongs in `project-alpha`
 - **AND** the keep call that the item hands out decides it and closes only that item
 
 #### Scenario: A page's project is an unquoted wikilink
 
 - **WHEN** an agent creates a compiled page with `project: [[project-alpha]]`
-- **THEN** the page names the project `project-alpha`
-- **AND** the keep call that its `ownership_review` item hands out decides it
+- **THEN** its `ownership_review` item asks whether the page belongs in `project-alpha`
+- **AND** the keep call that the item hands out decides it
 
 #### Scenario: A page says it has no project
 
