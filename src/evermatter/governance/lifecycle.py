@@ -2291,7 +2291,14 @@ def pinned_tombstones_current(vault_root: Path, pinned: TombstoneSnapshot) -> bo
     if FAIL_CLOSED_TOMBSTONE in pinned.paths:
         return True
     if pinned.marker_revision is None:
-        return not pinned.paths and receipt_markers_absent(vault_root, request_budget.checkpoint)
+        if pinned.paths:
+            return False
+        if receipt_markers_absent(vault_root, request_budget.checkpoint):
+            return True
+        # The absence check answers False for a deadline too. The deadline ends the read instead, as in
+        # `_verified_lifecycle_markers`: a stale release would answer that the collection is not found.
+        request_budget.checkpoint()
+        return False
     return tombstone_marker_revision(vault_root) == pinned.marker_revision
 
 
