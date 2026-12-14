@@ -119,6 +119,12 @@ def names_attachment(page: str) -> bool:
     return bool(stem and dot and extension) and extension.lower() != MARKDOWN_SUFFIX[1:]
 
 
+def literal_page_text(path: str) -> str:
+    """Use a Markdown file's full path and keep its extension when the stem could name an attachment."""
+    text = page_text(path)
+    return path if names_attachment(text) else text
+
+
 def build_attachment_index(paths: Iterable[str]) -> dict[str, list[str]]:
     """The basename index of the non-Markdown files Obsidian would list among `paths`; its keys keep the extension."""
     index: dict[str, list[str]] = {}

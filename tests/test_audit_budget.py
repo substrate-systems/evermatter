@@ -631,7 +631,7 @@ def test_expired_final_aggregate_proof_uses_the_fixed_terminal_without_a_cold_ce
 def test_admitted_audit_error_delivery_stops_when_its_allowance_expires(vault, monkeypatch, expire_at):
     from test_governance_egress import write_rule, write_scope
 
-    from evermatter import writer_lease
+    from evermatter import listing_cache, writer_lease
     from evermatter.cli_ops import _AuditBudgetExhausted, error_dict
     from evermatter.collection_store import ownership
     from evermatter.governance import artifact_census
@@ -646,7 +646,7 @@ def test_admitted_audit_error_delivery_stops_when_its_allowance_expires(vault, m
     bodies, post_expiry_reads = [], []
     failed = False
     filter_entries = egress.filter_withheld_entries
-    list_directory = artifact_census._list_directory
+    list_directory = listing_cache._list_directory
     finish = ownership.ReadScope.finish
 
     def invoke(command, injected, kwargs, **rest):
@@ -683,7 +683,7 @@ def test_admitted_audit_error_delivery_stops_when_its_allowance_expires(vault, m
 
     monkeypatch.setattr(writer_lease.get_manager(), "invoke", invoke)
     monkeypatch.setattr(egress, "filter_withheld_entries", fail_authorization)
-    monkeypatch.setattr(artifact_census, "_list_directory", enumerate_directory)
+    monkeypatch.setattr(listing_cache, "_list_directory", enumerate_directory)
     monkeypatch.setattr(ownership.ReadScope, "finish", finish_ownership)
     token = request_budget.set_current(budget)
     try:

@@ -19,11 +19,13 @@ create cell runs the contended Records load with readers and the served save dri
 contended rate, whose saved pages the service derives in the store meanwhile. During that load it makes one routine
 create of a new collection with its first row, and the loads go on until the store serves the new collection.
 The cell reports the create's answer and request time, and its request's and its cutover's holds of the vault
-boundary, each split into its `collection_create.*` spans. It reports the head report's time after the request
-leaves the boundary and who held the boundary meanwhile, and each replica copy against the deadline that the code
-gave it. It reports the store log's growth, which the Records saves, the page saves, their derived writes and the
-create all write, and the saves of each load that committed during each copy. It reports the longest holds of the
-vault boundary against the mutation timeout. A create left unserved after its wait ends the create cells, so it
+boundary, each split into its `collection_create.*` spans, its chain walks and the cutover's fence read, replica
+hash, manifest discovery and projection scan. It reports the head report's time after the request leaves the
+boundary and who held the boundary meanwhile, and each replica copy against the deadline that the code gave it. It
+reports the store log's growth, which the Records saves, the page saves, their derived writes and the create all
+write, and the saves of each load that committed and the read latency during each copy. It reports the most vaults
+copying at once, the peak stage space and each volume's least free space above the reserve. It reports the longest
+holds of the vault boundary against the mutation timeout. A create left unserved after its wait ends the create cells, so it
 holds no later cell's store. At the end, the report times the service stop and its holds of the vault boundary.
 
 The workflow also runs this module on a "before" ref. Only a release before that change, such as v0.241.0 named in
@@ -38,14 +40,16 @@ import json
 import math
 import os
 import random
+import shutil
 import statistics
 import struct
+import tempfile
 import threading
 import time
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -68,11 +72,11 @@ from test_collection_store_service import (
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 from test_records_read_routes_agree import LINKED, a_collection_with_a_link
 from test_records_reads_last_commit import a_collection_with_title_lookup
-from test_served_write_load import prepare_seed, script, warm_half
+from test_served_write_load import prepare_seed, reply_code, script, warm_half
 from test_served_write_load import save as served_save
 
 from evermatter import __main__ as cli
-from evermatter import access, call_spans, mutation_lock, writer_lease
+from evermatter import access, call_spans, cloud_import, mutation_lock, reserved_paths, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import (
     admission,
@@ -97,9 +101,21 @@ NOT_MEASURED = {"status": "not_measured"}
 CONFIRM_PENDING_CREATE = getattr(admission, "confirm_pending_create", None)
 #: How often the create cell samples the write-ahead log and polls for the new collection.
 SAMPLE_SECONDS = 0.1
+#: The deadline of each stop that the drill makes: a stop publishes the final large replica, after the views that
+#: the close drains. A larger mutation allowance would also change the timed job.
+STOP_SECONDS = 120.0
 #: The create ticks that a create cell reports in full, the last ones: a cutover that keeps failing retries for as
 #: long as the cell waits.
 CREATE_TICKS_REPORTED = 20
+#: The parts of a create's holds that the code does not time itself, as (owner, function, span): the cutover's fence
+#: read, replica hash, manifest discovery and projection scan (design D5). The drill times each as a span of the
+#: request or store thread tick that calls it. A release without one of these functions leaves that part unmeasured.
+CREATE_PART_SPANS = (
+    (writer_lease.LeaseCoordinatorClient, "collection_store_fence", "drill.fence_read"),
+    (runtime, "installed_replica_sha256", "drill.replica_hash"),
+    (authority, "require_new_file_ownership", "drill.manifest_discovery"),
+    (authority, "require_projection_ownership", "drill.projection_scan"),
+)
 #: The wal-index header at the start of a store's "-shm" file, in SQLite's documented format (walformat.html):
 #: native byte order, with the page size at byte 14, the frames in the log at byte 16 and the log's salt at byte 32.
 #: The same 48 bytes follow it as a second copy, and a reader trusts the header only when both copies match.
@@ -218,7 +234,7 @@ def boundary_holds(manager, root, record):
 def timed_stop(service, rows, deadline_seconds):
     """Stop the service, timing the stop and each of its holds of the vault boundary (the stop flush's hold).
 
-    It runs once, after the last size's cells and with no load, so every cell keeps its running service.
+    It records every outcome and raises none, so a stop on a failure path leaves that failure as the drill's result.
     """
     holds = []
     started = time.monotonic()
@@ -243,16 +259,60 @@ def routed(root):
 
 
 def create_parts(spans):
-    """The `collection_create.*` spans of one call or tick by name: the parts of a create's work and holds."""
+    """The spans of one call or tick that split a create's work and holds, by name: its `collection_create.*` parts,
+    its chain walks (`collection_store.chain_verify`) and the parts that the drill times (CREATE_PART_SPANS)."""
     return {span["name"]: {"count": span["count"], "ms": span["ms"]} for span in spans
-            if span["name"].startswith("collection_create.")}
+            if span["name"].startswith(("collection_create.", "drill."))
+            or span["name"] == "collection_store.chain_verify"}
+
+
+def tree_bytes(path):
+    """The bytes of the files under ``path``; a copy may remove one while this reads."""
+    total = 0
+    for directory, _, names in os.walk(path):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(directory, name)).st_size
+            except FileNotFoundError:
+                pass
+    return total
+
+
+def vaults_copying_peak(copies, end):
+    """The most vaults with a replica copy running at one instant: each vault's copy holds its own snapshot."""
+    events = sorted(event for copy in copies for event in (
+        (copy["started_at"], 1, copy["vault"]), (copy.get("finished_at", end), -1, copy["vault"])))
+    running, peak = Counter(), 0
+    for _, step, vault in events:
+        running[vault] += step
+        peak = max(peak, sum(count > 0 for count in running.values()))
+    return peak
+
+
+def existing(path):
+    while not path.exists():
+        path = path.parent
+    return path
+
+
+def views_settled(root):
+    """Whether this process's store thread has queued the vault's history pages and published every pending view.
+
+    A started process queues every history page again, and the largest collection's page holds the vault boundary
+    longer than a save waits. A save sent before the pages publish answers that its outcome is still pending."""
+    if runtime._server(root)._history_policy is None:
+        return False
+    with closing(connection.open_reader(connection.store_path(root))) as reader:
+        return reader.execute("SELECT 1 FROM projection_state WHERE state='pending' LIMIT 1").fetchone() is None
 
 
 def store_mode_service(service, monkeypatch, *, pages, links, saves):
-    """Stop ``service``, move the vault's pages into the store and seed the served save drill's pages there, then
+    """Move the stopped ``service``'s vault pages into the store and seed the served save drill's pages there, then
     start the service again with the projector, warmed as that drill warms it. Returns the service and projector."""
-    service.stop()
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.VAULT_STORE_V1})
+    # As the served save drill runs: with the suite's corpus cache off, each save builds the whole corpus on the
+    # store thread, and at the larger sizes that outlasts the save's wait, so its answer stays pending.
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     with pytest.MonkeyPatch.context() as shell:
         shell.setenv(OPERATOR, "operator")  # the credential that the service fixture's coordinator takes
         assert cli._store_mode_main(["migrate", "--apply", "--why", "records drill", "--vault", str(service.root)]) == 0
@@ -262,10 +322,11 @@ def store_mode_service(service, monkeypatch, *, pages, links, saves):
     try:
         _until(lambda: started.manager.status().get("collection_store", {}).get("status") == "admitted", seconds=600)
         projections.start()
+        _until(lambda: views_settled(service.root), seconds=600)
         warm_half(service.root, "1", "records-create")
     except BaseException:
         projections.stop()
-        started.stop()
+        timed_stop(started, None, deadline_seconds=STOP_SECONDS)  # the error above is the drill's outcome
         raise
     return started, projections
 
@@ -345,9 +406,16 @@ class CreateProbe:
         self.lock = threading.Lock()
         self.local = threading.local()
         self.publications, self.holds, self.wal, self.ticks, self.head_reports = [], [], [], [], []
+        self.disk, self.spools = [], set()  # each sample's stage bytes and free bytes; the private copies' spools
         self.request_parts = None  # the last attempt's spans
         self.store_path = connection.store_path(cell.root)
         self.wal_path = Path(f"{self.store_path}-wal")
+        # A copy stages in the replica's workspaces and verifies in a private spool in the temporary directory.
+        self.workspaces = replica.replica_path(cell.root).parent
+        self.volumes = {}  # each volume once, with what it holds
+        for role, path in (("store", self.store_path.parent), ("replica and workspaces", self.workspaces),
+                           ("private copy spools", Path(tempfile.gettempdir()))):
+            self.volumes.setdefault(os.stat(existing(path)).st_dev, (existing(path), []))[1].append(role)
         self.request_ids = []  # one per attempt: a refused attempt committed nothing, so a resend is a new call
         self.refusals = Counter()  # the attempts refused before a commit, by code
         self.first_attempt_at = self.started_at = self.answered_at = self.served_at = self.waited_until = None
@@ -361,8 +429,12 @@ class CreateProbe:
             (replica, "publish_replica_concurrently", self.timed_publication("publish_replica_concurrently")),
             (snapshot, "_collection_fill", self.timed_fill),
             (runtime.StoreServer, "_create_tick", self.timed_tick),
+            (reserved_paths, "private_copy_directory", self.tracked_spool),
         ):
             stack.enter_context(mock.patch.object(module, name, wrap(getattr(module, name))))
+        for owner, name, span in CREATE_PART_SPANS:
+            if hasattr(owner, name):
+                stack.enter_context(mock.patch.object(owner, name, call_spans.timed(span)(getattr(owner, name))))
         stack.enter_context(boundary_holds(self.cell.manager, self.cell.root, self.hold))
         if CONFIRM_PENDING_CREATE is not None:
             stack.enter_context(mock.patch.object(admission, "confirm_pending_create",
@@ -390,6 +462,19 @@ class CreateProbe:
             return result
         return timed
 
+    def tracked_spool(self, private_copy_directory):
+        @contextmanager
+        def tracked():
+            with private_copy_directory() as private:
+                with self.lock:
+                    self.spools.add(private)
+                try:
+                    yield private
+                finally:
+                    with self.lock:
+                        self.spools.discard(private)
+        return tracked
+
     def timed_head_report(self, confirm):
         def timed(*args, **kwargs):
             record = {"started_at": time.monotonic(), "this_create": self.ours(writer_lease.active_mutation_request_id())}
@@ -406,7 +491,7 @@ class CreateProbe:
             def timed(*args, deadline, **kwargs):
                 started = time.monotonic()
                 record = {"function": function, "thread": threading.current_thread().name, "started_at": started,
-                          "ceiling_seconds": deadline - started, "fills": []}
+                          "ceiling_seconds": deadline - started, "fills": [], "vault": str(args[0])}
                 with self.lock:
                     self.publications.append(record)
                 self.local.publication = record
@@ -468,7 +553,14 @@ class CreateProbe:
         while not stop.wait(SAMPLE_SECONDS):
             reading = (time.monotonic(), self.wal_bytes(), self.cell.server._wal_pending, wal_log(self.store_path))
             with self.lock:
+                spools = list(self.spools)
+            stage = sum(tree_bytes(entry.path) for entry in os.scandir(self.workspaces)
+                        if entry.name.startswith(replica.WORKSPACE_PREFIX)) + sum(map(tree_bytes, spools))
+            disk = (reading[0], stage, {device: shutil.disk_usage(path).free
+                                        for device, (path, _) in self.volumes.items()})
+            with self.lock:
                 self.wal.append(reading)
+                self.disk.append(disk)
 
     def store_rows(self, sql, *parameters):
         with closing(connection.open_reader(connection.store_path(self.cell.root))) as reader:
@@ -540,6 +632,9 @@ class CreateProbe:
         # A log file that does not exist takes no disk.
         sizes = [size or 0 for size in (fill["wal_bytes_at_start"], *(sample[1] for sample in samples),
                                         fill["wal_bytes_at_end"])]
+        with self.cell.lock:
+            reads = [read["ms"] for read in self.cell.reads
+                     if start <= read["started_at"] and read["started_at"] + read["ms"] / 1000 <= end]
         return {
             "snapshot_seconds": end - start, "stopped_by": fill.get("stopped_by"), **growth,
             "wal_file_bytes_at_start": sizes[0], "wal_file_bytes_peak": max(sizes),
@@ -552,7 +647,23 @@ class CreateProbe:
             "page_saves_started_and_committed_inside": sum(
                 save["committed"] is True and start <= save["started_at"] and save["finished_at"] <= end
                 for save in page_saves),
+            "reads_started_and_finished_inside": len(reads),
+            "read_ms_inside": {"p50": percentile(reads, 0.5), "p95": percentile(reads, 0.95)},
         }
+
+    def disk_summary(self, start, end):
+        """The peak stage space and each volume's least free space between ``start`` and ``end``, and that space
+        above the reserve. The code names one disk reserve, the import's, which the operator sets."""
+        with self.lock:
+            samples = [sample for sample in self.disk if start <= sample[0] <= end]
+        reserve = cloud_import.reserve_bytes_from_env()
+        volumes = []
+        for device, (_, holds) in self.volumes.items():
+            free = min((sample[2][device] for sample in samples), default=None)
+            volumes.append({"holds": holds, "free_bytes_min": free,
+                            "free_bytes_above_reserve_min": None if free is None else free - reserve})
+        return {"samples": len(samples), "stage_bytes_peak": max((sample[1] for sample in samples), default=None),
+                "reserve_bytes": reserve, "volumes": volumes}
 
     def head_report_summary(self, holds):
         """Each head report check of this create: its time, how long after the request's last release of the vault
@@ -628,11 +739,13 @@ class CreateProbe:
             "named_copy_ceiling_seconds": getattr(runtime, "PUBLISH_CEILING_SECONDS", None),
             "copies": [self.publication_summary(record, create_seq, saves, page_saves) for record in copies],
             "publication_attempts_without_copy": len(publications) - len(copies),
+            "vaults_copying_at_once_peak": vaults_copying_peak(copies, end),
             "saves_committed_during_create": sum(save["outcome"] == "committed" and start <= save["finished_at"] <= end
                                                  for save in saves),
             "page_saves_committed_during_create": sum(save["committed"] is True and start <= save["finished_at"] <= end
                                                       for save in page_saves),
             "log_during_create": self.log_growth(start, end)[1],
+            "disk_during_create": self.disk_summary(start, end),
             # The last attempt's parts; the request's own holds of the vault boundary follow.
             "request_parts": self.request_parts,
             "request_holds": [{key: hold[key] for key in ("ms", "operation", "holder_kind", "thread")}
@@ -715,7 +828,7 @@ class Cell:
             route = "unobserved"
         with self.lock:
             self.reads.append({
-                "client": "restricted" if principal is RESTRICTED else "owner", "kind": kind,
+                "client": "restricted" if principal is RESTRICTED else "owner", "kind": kind, "started_at": started,
                 "ms": (time.monotonic() - started) * 1000, "outcome": code, "rows": returned,
                 "gate_wait_ms": gate_wait,
                 "read_again": sum(span["count"] for name, span in phases
@@ -744,7 +857,7 @@ class Cell:
             try:
                 reply = call(self.root, "record_memory", action="append", collection=LINKED, why="drill save",
                              item={"title": f"Drill save {id(self)}-{number}"})
-                code = reply["outcome"]
+                code = reply.get("outcome") or reply_code(reply) or "reply without outcome"
             except Exception as error:  # noqa: BLE001 - every outcome is a measurement
                 code = outcome(error)
             finished = time.monotonic()
@@ -958,20 +1071,8 @@ def serialised_coordinator(monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
 
 
-@pytest.mark.query_deadline
-def test_records_contention_drill(service, monkeypatch, tmp_path):  # noqa: F811
-    serialised_coordinator(monkeypatch)
-    config = tmp_path / "drill-config.json"
-    config.write_text(json.dumps({"collections": {"sql_queries": True}}))
-    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(config))
-    report_path = Path(os.environ["EVERMATTER_RECORDS_DRILL_REPORT"])
-    sizes = [int(size) for size in os.environ.get("EVERMATTER_RECORDS_DRILL_ROWS", "5000,100000").split(",")]
-    options = dict(seconds=setting("SECONDS", 60.0), clients=setting("CLIENTS", 8),
-                   saves_per_second=setting("SAVES_PER_SECOND", 2.4))
-    repeats = setting("REPEATS", 3)
-    report = {"sizes": sizes, "options": options, "repeats": repeats, "cells": [], "paired_save_latency": {}}
-    a_collection_with_a_link(service.root)
-    a_collection_with_title_lookup(service.root)
+def measure_sizes(service, sizes, options, repeats, report, report_path):
+    """Load each size in turn and run its contended and idle cells, writing the report after each size."""
     have = 1  # the fixture's first row
     for rows in sizes:
         loading = time.monotonic()
@@ -993,8 +1094,36 @@ def test_records_contention_drill(service, monkeypatch, tmp_path):  # noqa: F811
             idle.run()
             report["cells"].append(idle.summary())
         report_path.write_text(json.dumps(report, indent=2, default=str))
+
+
+@pytest.mark.query_deadline
+def test_records_contention_drill(service, monkeypatch, tmp_path):  # noqa: F811
+    serialised_coordinator(monkeypatch)
+    config = tmp_path / "drill-config.json"
+    config.write_text(json.dumps({"collections": {"sql_queries": True}}))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(config))
+    report_path = Path(os.environ["EVERMATTER_RECORDS_DRILL_REPORT"])
+    sizes = [int(size) for size in os.environ.get("EVERMATTER_RECORDS_DRILL_ROWS", "5000,100000").split(",")]
+    options = dict(seconds=setting("SECONDS", 60.0), clients=setting("CLIENTS", 8),
+                   saves_per_second=setting("SAVES_PER_SECOND", 2.4))
+    repeats = setting("REPEATS", 3)
+    report = {"sizes": sizes, "options": options, "repeats": repeats, "cells": [], "paired_save_latency": {}}
+    a_collection_with_a_link(service.root)
+    a_collection_with_title_lookup(service.root)
+    try:
+        measure_sizes(service, sizes, options, repeats, report, report_path)
+    except BaseException:
+        # The fixture's own stop takes the mutation timeout, too short for a large replica's flush.
+        report["stop"] = timed_stop(service, None, deadline_seconds=STOP_SECONDS)
+        report_path.write_text(json.dumps(report, indent=2, default=str))
+        raise
+    have = sizes[-1]
     assert report["cells"], "the drill measured nothing"
     # Last, so the cells above stay comparable with runs from before the create cells existed.
+    report["stop_before_store_mode"] = timed_stop(service, have, deadline_seconds=STOP_SECONDS)
+    report_path.write_text(json.dumps(report, indent=2, default=str))
+    # The switch moves the pages of a stopped vault, so a replica that the stop could not publish ends the drill.
+    assert report["stop_before_store_mode"]["outcome"] == "stopped", report["stop_before_store_mode"]
     contract = load_contract()
     reference = contract.references["served-write-load"]
     target = contract.references[reference["load_target"]]
@@ -1026,6 +1155,5 @@ def test_records_contention_drill(service, monkeypatch, tmp_path):  # noqa: F811
     finally:
         projections.stop()
         pending = authority.PENDING_CREATE in store_meta(live.root)
-        # The stop publishes the final large replica. A larger mutation allowance would also change the timed job.
-        report["stop"] = {**timed_stop(live, have, deadline_seconds=120), "create_pending": pending}
+        report["stop"] = {**timed_stop(live, have, deadline_seconds=STOP_SECONDS), "create_pending": pending}
         report_path.write_text(json.dumps(report, indent=2, default=str))

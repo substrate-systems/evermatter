@@ -33,6 +33,7 @@ from __future__ import annotations
 import functools
 import logging
 import os
+import sys
 
 from . import cuda_containment
 from . import mode as mode_module
@@ -121,6 +122,11 @@ def _auto_device(*, auto_mps: bool, avoid_cuda_when_asr: bool, want_cuda: bool) 
     performance mode and the explicit `gpu`/`auto` sentinels do. CUDA is accepted
     only through `gpu_usable()` (headroom-checked) so a marginal GPU degrades to CPU.
     """
+    if sys.platform != "darwin" and cuda_containment.no_cuda_visible():
+        # Off macOS the only accelerator is CUDA, and none is visible (the serving worker hides
+        # it), so the answer is CPU. Importing torch to learn that can start a CUDA driver thread
+        # in a process that may never load a torch model.
+        return "cpu"
     try:
         import torch
     except Exception:  # noqa: BLE001 — torch absent on a lean box → CPU
@@ -287,10 +293,13 @@ def empty_cache() -> None:
     reach ~0 VRAM on its own; that's why CPU-default is the primary idle-VRAM fix and
     this is the complement for the GPU-opt-in path. Never raises.
     """
+    # A process that never imported torch has no CUDA context to release. `is_initialized` goes
+    # first because `is_available` starts the CUDA driver even when no device is visible.
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return
     try:
-        import torch
-
-        if torch.cuda.is_available() and torch.cuda.is_initialized():
+        if torch.cuda.is_initialized() and torch.cuda.is_available():
             torch.cuda.empty_cache()
     except Exception:  # noqa: BLE001 — cache release is best-effort
         pass
@@ -303,10 +312,12 @@ def gpu_mem() -> dict | None:
     CUDA isn't available; never raises. Reads the accounting only if a context exists so
     it doesn't create one.
     """
+    # As in `empty_cache`: no torch in this process means no context, and the order matters.
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return None
     try:
-        import torch
-
-        if not (torch.cuda.is_available() and torch.cuda.is_initialized()):
+        if not (torch.cuda.is_initialized() and torch.cuda.is_available()):
             return None
         return {
             "allocated_mb": round(torch.cuda.memory_allocated() / 2**20, 1),

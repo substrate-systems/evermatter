@@ -7,9 +7,10 @@ walk only through ``iter_owned``, so none of them takes another's files for crea
 from __future__ import annotations
 
 import functools
+import json
 import os
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from enum import StrEnum
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from ..kbdir import (
     Managed,
     bound,
     is_managed_root_name,
+    managed_join,
     managed_root,
     managed_root_rel,
     managed_split,
@@ -93,16 +95,23 @@ def _split(rel: str, managed: Managed | None) -> str | None:
 
 def _claimed(rel: str, managed: Managed | None = None) -> Ownership | None:
     """Rules 4 and 5 of ``classify``: the owner that the layers and the reserved registry name, or None."""
+    # These registries read the process's binding. A relayout checks both layouts before it switches that binding.
+    registry_path = rel
+    if _of(managed).layout is not bound().layout:
+        below = _split(rel, managed)
+        if below is None:
+            return Ownership.NONE
+        registry_path = managed_join(below)
     if _is_root(managed):
         # imported here: `layout` imports modules that import this module
         from ..layout import in_collection_layer
 
         layered = in_collection_layer(rel, folder=True)
     else:
-        layered = collection_ownership.relevant(rel)
+        layered = collection_ownership.relevant(registry_path)
     if layered:
         return Ownership.NONE
-    reserved = reserved_paths.classify_logical(rel)
+    reserved = reserved_paths.classify_logical(registry_path)
     if reserved.blocked:
         return Ownership.PAGE if reserved.descriptor_id in _STORE_FAMILIES else Ownership.NONE
     return None
@@ -179,6 +188,15 @@ def _ownership_key(managed: Managed | None) -> tuple[Managed, str, int, int]:
     )
 
 
+def portable_ownership_key(managed: Managed | None = None) -> list:
+    """The parts of ``_ownership_key`` that another interpreter on the vault reproduces, as JSON values: the bound
+    `Managed` and the managed root's name. The profiles and the registry are named by object identity, which
+    differs in every interpreter; a caller that compares across interpreters also compares the release that
+    fixes them."""
+    bound, kb, _profiles, _registry = _ownership_key(managed)
+    return [json.loads(json.dumps(astuple(bound))), kb]
+
+
 # Pure-function memo, keyed by its whole input. It shares an assumption with the reserved-path LRU
 # (``reserved_paths._classify_logical_text``): the profiles and the registry are replaced as whole
 # objects, never mutated in place, so an object's identity names its value.
@@ -239,6 +257,7 @@ def iter_owned(
     on_skip: Callable[[Skipped], None] | None = None,
     include_relations: bool = False,
     managed: Managed | None = None,
+    on_listing: Callable[..., None] | None = None,
 ) -> Iterator[OwnedFile]:
     """Yield every regular file that the store owns below the managed root.
 
@@ -251,16 +270,29 @@ def iter_owned(
     ``managed`` is the vault's layout and unmanaged entries, as for ``classify``; the walk and the rule
     must read the same layout, so the walk reads it once, here, and without ``managed`` it reads the
     bound managed root without looking the layout up.
+    ``on_listing`` hears of each folder's listing as ``(folder, rel, stat_before, entries, anchor)``: the
+    folder's stat taken before the listing (the ``lstat`` that judged it, or the managed root's ``stat``)
+    and its entries. The listing cache compares a sweep's listings with what it holds (``listing_cache``).
     """
     report = on_skip or (lambda _skipped: None)
     chosen = _of(managed)
     in_root = chosen.layout is Layout.ROOT
+    top = managed_root(Path(vault_root), layout=chosen.layout)
+    before = None
+    if on_listing is not None:
+        try:
+            before = os.stat(top)
+        except OSError:
+            before = None
     yield from _walk(
-        managed_root(Path(vault_root), layout=chosen.layout),
+        top,
         "" if in_root else managed_root_rel(layout=chosen.layout),
         report,
         include_relations,
         chosen,
+        on_listing,
+        before,
+        anchor=True,
     )
 
 
@@ -279,6 +311,10 @@ def _walk(
     report: Callable[[Skipped], None],
     include_relations: bool,
     managed: Managed | None,
+    on_listing: Callable[..., None] | None = None,
+    before: os.stat_result | None = None,
+    *,
+    anchor: bool = False,
 ) -> Iterator[OwnedFile]:
     try:
         with os.scandir(directory) as scanned:
@@ -286,6 +322,8 @@ def _walk(
     except OSError:
         report(Skipped(rel_dir, SkipReason.UNREADABLE))
         return
+    if on_listing is not None and before is not None:
+        on_listing(os.fspath(directory), rel_dir, before, entries, anchor)
     for entry in entries:
         if _is_dot_name(entry.name):
             continue
@@ -298,10 +336,10 @@ def _walk(
             if relation_file or classify(rel, managed) is not Ownership.NONE:
                 report(Skipped(rel, SkipReason.UNREADABLE))
             continue
-        kind = entry_kind(entry.path, info)
+        kind = entry_kind(info)
         if kind is EntryKind.DIRECTORY:
             if _split(rel, managed) is not None and _claimed(rel, managed) is not Ownership.NONE:
-                yield from _walk(Path(entry.path), rel, report, include_relations, managed)
+                yield from _walk(Path(entry.path), rel, report, include_relations, managed, on_listing, info)
             elif _refused_name(rel, managed):
                 report(Skipped(rel, SkipReason.UNSAFE_NAME))
             continue

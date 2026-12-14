@@ -21,7 +21,7 @@ from pathlib import Path
 GIB = 1 << 30
 MIB = 1 << 20
 
-DEFAULT_FILES = 70_000
+DEFAULT_FILES = 21_000  # more than four pages, and few enough for one hosted job
 DEFAULT_TARGET_BYTES = 10_000_000_000
 
 # Dispositions are this module's own closed result set, fixed by construction.
@@ -196,7 +196,7 @@ def _fixed(folder: str, files: int, *, ceiling: int, large_min: int, include_hid
         loose = [(".DS_Store", "file"), (".hidden-note.md", "file"), ("notes/.draft.md", "file")]
         hidden = _hidden_specs([*git, *obsidian, *loose], include_hidden=include_hidden)
         specs += hidden
-        bulk = min(FLAT_ATTACHMENTS, files // 10)
+        bulk = min(FLAT_ATTACHMENTS, files // 4)  # a quarter, so a 21,000-file run still fills more than one page
         text = files - bulk - len(specs)
         text_bytes = text * NOTE_BYTES
     elif folder == "media":

@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from .. import activation_manifest, find_corpus, reserved_paths, state_migration, state_paths
 from .. import structured_collections as collections
 from ..cli_ops import target_unavailable
-from ..kbdir import managed_join
+from ..kbdir import managed_join, managed_split
 from . import companions, membership, policy
 from .decisions import Decision, decide
 from .principal import OWNER_AUDIENCE, ClientBinding, RequestPrincipal
@@ -63,6 +63,12 @@ class Snapshot:
     capture_paths: tuple[str, ...]
     vocabulary: dict | None = None
     writable: tuple[tuple[ClientBinding, frozenset[str]], ...] = ()
+
+    def capture_folders(self) -> tuple[str, ...]:
+        """Use the served layout for routing while retaining the authored requirement bytes."""
+        from .. import layout
+
+        return layout.read_selectors(self.capture_paths)
 
     def denied_scopes(self, who: RequestPrincipal) -> frozenset[str]:
         if who.administrative_ingress:
@@ -582,7 +588,7 @@ def _unwritten_capture_slot(root: Path, path: str, who: RequestPrincipal | None)
 
 def _capture_destination(current: Snapshot, path: str) -> str | None:
     portable = collections._portable_path_key(path)
-    for folder in current.capture_paths:
+    for folder in current.capture_folders():
         key = collections._portable_path_key(folder)
         if portable == key or portable.startswith(f"{key}/"):
             return folder
@@ -738,14 +744,15 @@ def capture_folders(root: Path, *, tree: str | None = None) -> tuple[str, ...]:
         return ()
     if current is None:
         return ()
-    if tree is None:
-        return current.capture_paths
-    return tuple(folder for folder in current.capture_paths if _in_tree(folder, tree))
+    folders = current.capture_folders()
+    return folders if tree is None else tuple(folder for folder in folders if _in_tree(folder, tree))
 
 
 def _in_tree(path: str, tree: str) -> bool:
     """Whether `path` lies under `<knowledge base>/<tree>/`, under any portable spelling."""
-    return collections._portable_path_key(path).startswith(collections._portable_path_key(managed_join(f"{tree}/")))
+    key = collections._portable_path_key(path)
+    prefix = collections._portable_path_key(managed_join(tree))
+    return key == prefix or key.startswith(prefix + "/")
 
 
 def inbox_destination(root: Path, folder: str, leaf: str) -> str | None:
@@ -766,12 +773,11 @@ def inbox_destination(root: Path, folder: str, leaf: str) -> str | None:
             return None
         if _in_inbox(root, f"{folder}/{leaf}", ceiling):
             return folder
-        parts = folder.split("/")
-        if len(parts) > 1:
-            rest = "/".join(parts[2:])
-            for capture in ceiling.current.capture_paths if ceiling.current is not None else ():
+        tree, _, rest = (managed_split(folder) or "").partition("/")
+        if tree and ceiling.current is not None:
+            for capture in ceiling.current.capture_folders():
                 target = f"{capture}/{rest}" if rest else capture
-                if _in_tree(capture, parts[1]) and _in_inbox(root, f"{target}/{leaf}", ceiling):
+                if _in_tree(capture, tree) and _in_inbox(root, f"{target}/{leaf}", ceiling):
                     return target
     except BoundaryUnavailable:
         pass
@@ -803,14 +809,15 @@ def _keeps_path_membership(root: Path, path: str, compiled: policy.Policy, **evi
 
 def verify_capture_namespaces(root: Path, current: Snapshot) -> None:
     """Establish the all-writer membership invariant of capture namespaces during stopped maintenance."""
-    if not current.capture_paths:
+    folders = current.capture_folders()
+    if not folders:
         raise BoundaryUnavailable()
     if current.vocabulary is not None:
         from ..vocabulary import instances
 
         instances.verify_legacy_assignment(root, current.vocabulary)
     compiled = policy.load(root)
-    for folder in current.capture_paths:
+    for folder in folders:
         parent = Path(root)
         for part in PurePosixPath(folder).parts:
             if not parent.exists():

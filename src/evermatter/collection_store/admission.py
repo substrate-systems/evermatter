@@ -60,7 +60,7 @@ def _isolated_session(parent):
 
 
 @contextmanager
-def production_session(vault_root):
+def production_session(vault_root, *, custody_layout=None):
     """Bind a real vault whose supported single-host custody verifies on its actual paths.
 
     Unknown custody refuses only this store producer; file collections and
@@ -70,15 +70,15 @@ def production_session(vault_root):
     verified = custody.verify(root)
     if not verified.verified:
         raise CollectionStoreError("COLLECTION_STORE_CUSTODY_UNVERIFIED", verified.reason)
-    with _ProducerSession.open(root, production=True) as session:
+    with _ProducerSession.open(root, production=True, custody_layout=custody_layout) as session:
         yield session
 
 
-def _require_state(root):
+def _require_state(root, *, custody_layout=None):
     """Store-bearing state is validated later by token-bound recovery; a fresh copy bootstraps here."""
     recorded = state_migration.recorded_descriptor_ids(root)
     _, optional = state_migration.partition_state_descriptor_ids(recorded or ())
-    marker = authority.read_marker(root)
+    marker = authority.read_marker(root, layout=custody_layout)
     if marker is None and not optional:
         state_migration.require_vault_state_ready(root)
     elif recorded is None and not state_migration.bootstrap_fresh_state(root):
@@ -88,17 +88,17 @@ def _require_state(root):
 class _ProducerSession:
     """The one private producer custody: a disposable root or a custody-verified real vault."""
 
-    def __init__(self, root, stack, *, production):
+    def __init__(self, root, stack, *, production, custody_layout=None):
         self.root = Path(root).resolve()
         self.production = production
         parent = self.root.parent
         self.fs = stack.enter_context(held_fs.acquire(parent).require())
         self.directory = stack.enter_context(self.fs.parent(self.root.name).require())
         self.kb_directory = stack.enter_context(self.fs.parent(
-            managed_root(self.root).relative_to(parent).as_posix(),
+            managed_root(self.root, layout=custody_layout).relative_to(parent).as_posix(),
         ).require())
         self.namespace = stack.enter_context(self.fs.parent(
-            authority.marker_path(self.root).parent.relative_to(parent).as_posix(), create=True, access="mutate",
+            authority.marker_path(self.root, layout=custody_layout).parent.relative_to(parent).as_posix(), create=True, access="mutate",
         ).require())
         self.alive = stack.enter_context(mmap.mmap(-1, 1))
         self.alive[0] = 1
@@ -112,11 +112,11 @@ class _ProducerSession:
 
     @classmethod
     @contextmanager
-    def open(cls, root, *, production):
+    def open(cls, root, *, production, custody_layout=None):
         with ExitStack() as stack:
-            session = cls(root, stack, production=production)
+            session = cls(root, stack, production=production, custody_layout=custody_layout)
             try:
-                _require_state(session.root)
+                _require_state(session.root, custody_layout=custody_layout)
                 session.state_fs = stack.enter_context(held_fs.acquire(session.path.parent.parent).require())
                 session.state_directory = stack.enter_context(
                     session.state_fs.parent(session.path.parent.name).require())
@@ -153,8 +153,11 @@ class _ProducerSession:
             raise CollectionStoreError("COLLECTION_STORE_CUSTODY_REQUIRED", "session already has a writer")
         self.manager = manager
 
-    def runtime(self, *, retire=True):
+    def runtime(self, *, retire=True, drain_seconds=0.0, drain_cause=connection.TAKEOVER_SETTLEMENT):
         """This session's runtime; ``retire`` closes its idle writer so a direct writer can open.
+
+        ``drain_seconds`` waits up to that long for the reads that borrow the store to return first, and
+        ``drain_cause`` names what they wait for.
 
         The first live session in this process that binds a vault serves it: the export
         flush and the in-service owner route find its runtime through ``_SERVING``.
@@ -174,7 +177,7 @@ class _ProducerSession:
         if self.fence_client is not None and runtime._resolver is None:
             runtime._resolver = lambda: _resolve(self)
         runtime._publication_custody = lambda token: _publication_custody(self, token)
-        if retire and not runtime.retire_idle_handle():
+        if retire and not runtime.retire_idle_handle(drain_seconds=drain_seconds, drain_cause=drain_cause):
             raise CollectionStoreError("COLLECTION_STORE_BUSY", "runtime is still borrowed")
         return runtime
 
@@ -243,7 +246,7 @@ def create_new(session, manager, manifest_path, manifest_text, *, why, request_i
                 if replayed is not None:
                     replay, owed = replayed
                     return replay
-                session.runtime()
+                _retire_for_create(session, manager)
             with manager.writer_authority_guard(vault_root=session.root):
                 token = manager._fencing_token
                 state_migration._require_collection_store_recovery(session, token)
@@ -963,8 +966,9 @@ def store_mode_route(vault_root, operation, step, *, operator=True, report_held_
                 # Only an opted-in step's report carries a hand-back outcome; another caller must see the error.
                 return {} if result is None and report_held_publication else result
 
+    handback = _relayout_ready_for_handback if operation == "relayout" else None
     return _offline_owner(root, operation, apply, operator=operator, committed=True,
-                          report_held_publication=report_held_publication)
+                          report_held_publication=report_held_publication, handback=handback)
 
 
 def store_mode_write(vault_root, operation, work, *, operator=False):
@@ -993,6 +997,47 @@ def pending_publication_note(lease_reason):
     if not lease_reason:
         return None
     return f"The change is saved, and the service publishes it when it next starts ({lease_reason})."
+
+
+def _relayout_ready_for_handback(root):
+    from ..relayout import journal
+
+    return journal.load(root) is None
+
+
+def relayout_recovery_route(vault_root, pending, step):
+    """Recover a committed relayout under a new offline owner grant."""
+    from .. import layout
+    from ..relayout import store_change
+
+    require_owner(vault_root, "relayout")
+    root = Path(vault_root).resolve()
+
+    def recover(session, manager, fence_client):
+        _ProducerSession.bind(session, manager)
+        _bind_fence_client(session, fence_client)
+        runtime = session.runtime(retire=False)
+        with manager.writer_authority_guard(vault_root=root):
+            token = manager._fencing_token
+            with manager.consistency_guard(root, operation="vault_store_relayout"):
+                state_migration._require_collection_store_recovery(session, token)
+                marker = store_change.recovery_marker(root, pending)
+                fence = _require_fence(fence_client.collection_store_fence(), marker)
+                record = _acquired(runtime, fence, "COLLECTION_STORE_SYNC_PENDING")
+                if record.collection_store_head is None:
+                    raise CollectionStoreError("COLLECTION_STORE_SYNC_PENDING", "the coordinator has no source head")
+                if not runtime.retire_idle_handle():
+                    raise connection.busy("the live store is still borrowed")
+                with session.writer(token) as writer:
+                    _verify_acquisition(writer, runtime, fence, marker)
+                    manager.start_renewer()
+                    return step(session, token, writer)
+
+    with layout.relayout_recovery(root):
+        return _offline_owner(
+            root, "relayout", recover, committed=True, handback=_relayout_ready_for_handback,
+            custody_layout=pending.source,
+        )
 
 
 def export_route(vault_root, *, plan_id=None, why=None, retire_local=False, abandon=False):
@@ -1196,8 +1241,10 @@ def require_owner(root, operation):
 OFFLINE_HANDBACK_SECONDS = 300.0
 
 
-def _offline_owner(root, operation, work, *, operator=True, drain_views=True, committed=False,
-                   report_held_publication=False):
+def _offline_owner(
+    root, operation, work, *, operator=True, drain_views=True, committed=False, report_held_publication=False,
+    handback=None, custody_layout=None,
+):
     """Run ``work(session, manager, fence_client)`` as the owner's offline store step.
 
     It refuses while any service holds the lease, then holds its own producer session and
@@ -1219,10 +1266,12 @@ def _offline_owner(root, operation, work, *, operator=True, drain_views=True, co
     # This finite owner acquires only for its step and keeps that grant until close.
     config = replace(config, replica_id=config.replica_id + writer_lease.OFFLINE_OWNER_SUFFIX,
                      preferred_writer=False, idle_release_seconds=0)
-    with production_session(root) as session:
+    with production_session(root, custody_layout=custody_layout) as session:
         manager = writer_lease.LeaseManager(config)
 
         def close():
+            if handback is not None and not handback(root):
+                raise OpError("RELAYOUT_HANDOFF_PENDING", "Resume the relayout before handing back this store.")
             manager.close(deadline=time.monotonic() + OFFLINE_HANDBACK_SECONDS,
                           **({} if drain_views else {"drain_views": False}))
 
@@ -1562,7 +1611,10 @@ def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=No
             capability.require_collections_migrate()
         else:
             capability.require_records_summary(session.root)
-    runtime = session.runtime()
+    # A served import's finish resumes its migration intent here too, so a read that the drain holds hears which.
+    migrating = intent is not None and intent["kind"] == authority.MIGRATE
+    runtime = _retire_for_create(session, manager,
+                                 cause=connection.IMPORT_DRAIN if migrating else connection.CREATE_DRAIN)
     with closing(connection.open_head_reader(session.path)) as reader:
         chain.verify_store_chain(reader)
         intent = authority.pending_create(reader)
@@ -1671,11 +1723,28 @@ def _creates_sqlite(writer, intent):
     return manifest.storage.strategy == collections.SQLITE_STORAGE
 
 
+def _boundary_rest(manager, root):
+    """What remains of the mutation timeout since this thread took the vault boundary (design D2)."""
+    held = manager._mutation_coordinator_for(root).held_seconds() or 0.0
+    return max(0.0, manager._mutation_timeout_seconds - held)
+
+
 def _attempt_deadline(manager, root):
     """When a routine create request's publication attempt ends: a margin before the mutation timeout,
     counted from when this thread took the vault boundary (design D2)."""
-    held = manager._mutation_coordinator_for(root).held_seconds() or 0.0
-    return time.monotonic() + manager._mutation_timeout_seconds - ATTEMPT_MARGIN_SECONDS - held
+    return time.monotonic() + _boundary_rest(manager, root) - ATTEMPT_MARGIN_SECONDS
+
+
+def _retire_for_create(session, manager, *, cause=connection.CREATE_DRAIN):
+    """The session's runtime with its idle writer retired, for a create's request, its resume or the store thread's
+    cutover, each under the vault boundary.
+
+    A read beside the store thread borrows the store briefly without the boundary. Retiring at once would refuse
+    the create whenever one is out, so steady reads starve it; it waits for them within the request's mutation
+    timeout, as source metadata does, and new borrows wait for that drain. ``cause`` is what a read that the drain
+    holds past its deadline hears.
+    """
+    return session.runtime(drain_seconds=_boundary_rest(manager, session.root), drain_cause=cause)
 
 
 def create_wait(root, conn, runtime):
@@ -1832,7 +1901,7 @@ def _finish_routine(session, fence_client, fence, token):
     timeout (D2): the coalesced publisher copies the store outside the boundary when it does not finish.
     """
     manager = session.manager
-    runtime = session.runtime()
+    runtime = _retire_for_create(session, manager)
     with closing(connection.open_head_reader(session.path)) as reader:
         intent = authority.pending_create(reader)
     target = authority.parse_marker(session.root, intent["target_marker"])
@@ -1899,7 +1968,7 @@ def _routine_replay(session, fence_client, manifest_path, request_id, arguments)
               "receipt": receipt, "head": {"commit_seq": head[0], "head_hash": head[1]}}
     if not due:
         return _replayed(_routine_pending(runtime, result, "the vault replica does not carry the create yet")), binding
-    session.runtime()
+    _retire_for_create(session, session.manager)
     with manager.writer_authority_guard(vault_root=session.root):
         state_migration._require_collection_store_recovery(session, token)
         with session.writer(token) as writer:
@@ -1925,7 +1994,7 @@ def cut_over_local(session, manager, *, fence_client):
     with manager.consistency_guard(session.root, operation="collection_store_cutover"), \
             manager.writer_authority_guard(vault_root=session.root):
         token = manager._fencing_token
-        runtime = session.runtime()
+        runtime = _retire_for_create(session, manager)
         if token is None or runtime._admitted_token != token:
             return None
         state_migration._require_collection_store_recovery(session, token)

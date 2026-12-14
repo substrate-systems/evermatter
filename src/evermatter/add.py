@@ -843,11 +843,16 @@ def add(
     supersede_targets = _supersede_targets(vault_root, folder_path, supersede)
     name_prefix = (raw_guard.PREFIX if raw_protection else "") + f"{date_iso}-"
     stem = name_prefix + filename_slug
+    exomem_id = None
     # No directory is created here: the batch creates the folder with the page
     # and removes it again if the commit is refused.
     if artifact is None:
         artifact_path: Path | None = None
-        title_check = title_occupancy.TitleCheck(vault_root, slug, dated=True, title=title)
+        if _import_resume is None:
+            exomem_id = memory_refs.new_id()
+        title_check = title_occupancy.TitleCheck(
+            vault_root, slug, dated=True, title=title, identity=exomem_id,
+        )
         source_path = (
             title_check.unique_page_path(folder_path, stem, date_prefix=name_prefix)
             if title_check.vault_wide
@@ -906,9 +911,10 @@ def add(
 
     tags_clean = _clean_tags(tags)
     tag_warnings = tag_variants.advise_authored(vault_root, tags_clean)
-    exomem_id = (
-        memory_refs.parse_memory_ref(_import_resume[0].ref) if _import_resume is not None else memory_refs.new_id()
-    )
+    if exomem_id is None:
+        exomem_id = (
+            memory_refs.parse_memory_ref(_import_resume[0].ref) if _import_resume is not None else memory_refs.new_id()
+        )
 
     sidecar_shaped = bool(transcript and artifact is not None)
     capture_content = content

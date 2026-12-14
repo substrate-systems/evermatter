@@ -25,9 +25,11 @@ from . import call_spans, context_refs, item_keys, memory_refs, query_compat, re
 from .collection_profiles import RECORDS_PROFILE, profile_for
 from .kbdir import (
     Layout,
+    Managed,
     is_managed_root_name,
     managed_join,
     managed_root_label,
+    managed_root_rel,
     managed_split,
     managed_split_parts,
 )
@@ -42,6 +44,7 @@ log = logging.getLogger(__name__)
 COLLECTION_VERSION = 1
 #: The file that defines a Records collection: structure, not a saved record.
 MANIFEST_FILENAME = "_collection.md"
+STORAGE_SOURCE_FIELD = "storage.source"
 STORAGE_FORMAT_VERSION = 1
 RECORDS_READER_VERSION = 2
 RECORD_NAMESPACE = "record/"
@@ -1659,51 +1662,12 @@ def load_manifest(vault_root: Path, path: Path | str) -> CollectionManifest:
         raise CollectionError(
             "COLLECTION_NOT_FOUND", "collection manifest could not be read"
         ) from error
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError as error:
-        raise CollectionError(
-            "INVALID_COLLECTION_MANIFEST", "collection manifest is not UTF-8"
-        ) from error
-    digest = hashlib.sha256(data).hexdigest()
-    # The parse is a pure function of (vault, path, bytes) and the manifest it
-    # returns is immutable, so the same bytes parse once per process. The
-    # guarded read above still runs every time: it is the placement and size
-    # check, and it is what proves the bytes are current. Measured on the
-    # personal vault, re-parsing fifteen manifests' YAML on every due-state
-    # serve was 0.6 s of every recall.
-    key = (str(root), rel, digest)
-    planning_values = PlanningValues(root)
-    cached = _MANIFEST_PARSE_CACHE.get(key)
-    if cached is not None and planning_values.matches(cached[1]):
-        return cached[0]
-    audit_name = _profile_owned_audit_name(text)
-    if audit_name is not None:
-        _validate_audit_source(text, audit_name)
-    try:
-        frontmatter, _body, marker = vault.parse_frontmatter(text, strict=True)
-    except vault.FrontmatterError as error:
-        raise CollectionError(error.code, error.reason) from error
-    if marker is None:
-        raise CollectionError("INVALID_COLLECTION_MANIFEST", "manifest requires YAML frontmatter")
-    manifest = _manifest_from_frontmatter(
-        root,
-        rel,
-        frontmatter,
-        SourceVersion(path=rel, hash=digest),
-        planning_values,
-        manifest_stable_hash=_manifest_stable_hash(text),
-    )
-    if len(_MANIFEST_PARSE_CACHE) >= _MANIFEST_PARSE_CACHE_CAP:
-        _MANIFEST_PARSE_CACHE.pop(next(iter(_MANIFEST_PARSE_CACHE)), None)
-    _MANIFEST_PARSE_CACHE[key] = (manifest, planning_values.dependency)
-    return manifest
+    return parse_manifest_bytes(root, rel, data)
 
 
-#: Parsed manifests by (vault, path, content digest), each with the Planning
-#: values it read; bounded. An entry is reused only while those values match.
+#: Parsed manifests by vault, path, bytes, reader version and layout, with their Planning dependencies.
 _MANIFEST_PARSE_CACHE: dict[
-    tuple[str, str, str], tuple[CollectionManifest, tuple[str, str]]
+    tuple[str, str, str, int, Managed, str], tuple[CollectionManifest, tuple[str, str]]
 ] = {}
 _MANIFEST_PARSE_CACHE_CAP = 256
 
@@ -1754,9 +1718,12 @@ def parse_manifest_bytes(
     *,
     records_reader_version: int = RECORDS_READER_VERSION,
     planning_values: PlanningValues | None = None,
+    managed: Managed | None = None,
 ) -> CollectionManifest:
     """Parse a manifest from caller-held bytes bound by a guarded read."""
     root = Path(vault_root)
+    if managed is None:
+        managed = bound_managed_root()
     manifest_path = Path(path)
     if not manifest_path.is_absolute():
         manifest_path = root / manifest_path
@@ -1766,7 +1733,7 @@ def parse_manifest_bytes(
         raise CollectionError(
             "INVALID_COLLECTION_PATH", "collection path is outside the governed vault"
         ) from error
-    if _governed_spelling(rel) is None:
+    if _governed_spelling(rel, managed=managed) is None:
         raise CollectionError(
             "INVALID_COLLECTION_PATH", "collection path is outside the governed vault"
         )
@@ -1782,7 +1749,7 @@ def parse_manifest_bytes(
     # Same reasoning as `load_manifest`: a pure function of (vault, path, bytes,
     # reader version) returning an immutable value. One Records append re-resolves
     # its manifest a dozen times from the same held bytes.
-    key = (str(root), rel, f"{digest}:{records_reader_version}")
+    key = (str(root), rel, digest, records_reader_version, managed, managed_root_rel(layout=Layout.NESTED))
     if planning_values is None:
         planning_values = PlanningValues(root)
     cached = _MANIFEST_PARSE_CACHE.get(key)
@@ -1805,6 +1772,7 @@ def parse_manifest_bytes(
         planning_values,
         manifest_stable_hash=_manifest_stable_hash(text),
         records_reader_version=records_reader_version,
+        managed=managed,
     )
     if len(_MANIFEST_PARSE_CACHE) >= _MANIFEST_PARSE_CACHE_CAP:
         _MANIFEST_PARSE_CACHE.pop(next(iter(_MANIFEST_PARSE_CACHE)), None)
@@ -2553,6 +2521,8 @@ def _manifest_from_frontmatter(
     planning_values: PlanningValues,
     manifest_stable_hash: str = "",
     records_reader_version: int = RECORDS_READER_VERSION,
+    *,
+    managed: Managed,
 ) -> CollectionManifest:
     # The manifest grammar fixes `type: collection`, which the collection writer records.
     if frontmatter.get("type") != "collection":
@@ -2617,9 +2587,9 @@ def _manifest_from_frontmatter(
                 "example": "schema_version: 1",
             },
         )
-    storage = _parse_storage(root, manifest_rel, frontmatter.get("storage"))
-    _require_profile_layer(profile, manifest_rel, "manifest")
-    _require_profile_layer(profile, storage.source, "storage.source")
+    storage = _parse_storage(root, manifest_rel, frontmatter.get("storage"), managed)
+    _require_profile_layer(profile, manifest_rel, "manifest", managed)
+    _require_profile_layer(profile, storage.source, STORAGE_SOURCE_FIELD, managed)
     if _portable_path_key(storage.source) == _portable_path_key(manifest_rel):
         raise CollectionError(
             "INVALID_COLLECTION_PATH", "storage.source must not alias the collection manifest"
@@ -2655,7 +2625,7 @@ def _manifest_from_frontmatter(
     audit_head = _audit_head(frontmatter, "record_audit" if profile == "records" else "plan_audit")
     if profile == "records":
         _require_records_reader_version(frontmatter, records_reader_version)
-    templates = _parse_templates(root, manifest_rel, frontmatter.get("templates", []))
+    templates = _parse_templates(root, manifest_rel, frontmatter.get("templates", []), managed)
     views, normalized_views, view_diagnostics = _parse_saved_views(
         frontmatter.get("views", {}), schema, storage, profile, planning_values, child_tables
     )
@@ -3501,7 +3471,7 @@ def _manifest_stable_hash(text: str) -> str:
     return hashlib.sha256(stable.encode("utf-8")).hexdigest()
 
 
-def _parse_storage(root: Path, manifest_rel: str, value: object) -> StorageSpec:
+def _parse_storage(root: Path, manifest_rel: str, value: object, managed: Managed) -> StorageSpec:
     storage = _mapping(value, "storage")
     strategy = _nonempty_string(storage.get("strategy"), "storage.strategy")
     if strategy not in SUPPORTED_STORAGE:
@@ -3527,7 +3497,7 @@ def _parse_storage(root: Path, manifest_rel: str, value: object) -> StorageSpec:
                 "example": f"format_version: {STORAGE_FORMAT_VERSION}",
             },
         )
-    source = _vault_relative_path(root, manifest_rel, storage.get("source"), "storage.source", in_layer=True)
+    source = _vault_relative_path(root, manifest_rel, storage.get("source"), STORAGE_SOURCE_FIELD, managed, in_layer=True)
     descriptor = {
         key: value
         for key, value in storage.items()
@@ -4432,7 +4402,7 @@ def parse_subject(value: object, schema: ItemSchema, *, derived: bool = False,
     return SubjectDeclaration(field_name, measure, state, order, show, recent)
 
 
-def _parse_templates(root: Path, manifest_rel: str, value: object) -> tuple[TemplateSpec, ...]:
+def _parse_templates(root: Path, manifest_rel: str, value: object, managed: Managed) -> tuple[TemplateSpec, ...]:
     if value is None:
         return ()
     if not isinstance(value, list) or len(value) > 32:
@@ -4443,7 +4413,7 @@ def _parse_templates(root: Path, manifest_rel: str, value: object) -> tuple[Temp
         templates.append(
             TemplateSpec(
                 path=_vault_relative_path(
-                    root, manifest_rel, template.get("path"), "template.path"
+                    root, manifest_rel, template.get("path"), "template.path", managed
                 ),
                 default_properties=_freeze_mapping(
                     template.get("default_properties", {}), "template.default_properties"
@@ -4693,7 +4663,7 @@ def _safe_existing_path(root: Path, path: Path | str) -> tuple[Path, str]:
     return safe
 
 
-def _reference_key(root: Path, raw: str) -> str | None:
+def _reference_key(root: Path, raw: str, *, managed: Managed | None = None) -> str | None:
     """The one vault-relative spelling a reference is judged by, before any stat.
 
     Every decision that must not depend on what is on disk -- withheld against
@@ -4709,12 +4679,17 @@ def _reference_key(root: Path, raw: str) -> str | None:
             candidate = Path(candidate.relative_to(root))
         except ValueError:
             return None
-    return _governed_spelling(candidate.as_posix())
+    return _governed_spelling(candidate.as_posix(), managed=managed)
 
 
-def _governed_spelling(relative: str) -> str | None:
+def _governed_spelling(relative: str, *, managed: Managed | None = None) -> str | None:
     """`relative` when it is a safe path under a governed layer of the vault, else None; it reads no disk."""
-    return None if managed_split(relative) is None or _unsafe_relative(relative) else relative
+    if managed is None:
+        managed = bound_managed_root()
+    return None if (
+        managed_split(relative, layout=managed.layout, unmanaged=managed.unmanaged) is None
+        or _unsafe_relative(relative)
+    ) else relative
 
 
 def reference_spelling_refusal(raw: str) -> CollectionError | None:
@@ -4897,7 +4872,7 @@ def _safe_candidate_rel(root: Path, candidate: Path) -> tuple[Path, str] | None:
 
 
 def _vault_relative_path(
-    root: Path, manifest_rel: str, value: object, name: str, *, in_layer: bool = False
+    root: Path, manifest_rel: str, value: object, name: str, managed: Managed, *, in_layer: bool = False
 ) -> str:
     """The vault path of ``value``: a vault path as it is, else a path relative to the manifest's folder.
 
@@ -4909,8 +4884,8 @@ def _vault_relative_path(
     if type(value) is not str or not value or len(value.encode("utf-8")) > _MAX_PATH_BYTES:
         raise CollectionError("INVALID_COLLECTION_PATH", f"{name} must be a bounded relative path")
     raw = value.replace("\\", "/")
-    vault_path = managed_split(raw) is not None
-    if in_layer and bound_managed_root().layout is Layout.ROOT:
+    vault_path = managed_split(raw, layout=managed.layout, unmanaged=managed.unmanaged) is not None
+    if in_layer and managed.layout is Layout.ROOT:
         # A root vault has no prefix that marks a vault path, so a bare "Items" would read as the vault's top
         # folder: there only a path that starts with the manifest's layer is a vault path, and "Items" stays
         # beside it. A path that starts with the nested layout's wrapper folder is a carried-over spelling —
@@ -4933,9 +4908,9 @@ def _vault_relative_path(
         rel = raw
     else:
         rel = (Path(manifest_rel).parent / raw).as_posix()
-    if _unsafe_relative(rel) or managed_split(rel) is None:
+    if _governed_spelling(rel, managed=managed) is None:
         raise CollectionError(
-            "INVALID_COLLECTION_PATH", f"{name} must stay under {managed_root_label()}"
+            "INVALID_COLLECTION_PATH", f"{name} must stay under {managed_root_label(layout=managed.layout)}"
         )
     target = root / rel
     if not _is_safe_vault_target(root, target):
@@ -4953,13 +4928,13 @@ def _require_records_layer(path: str, name: str) -> None:
         )
 
 
-def _require_profile_layer(profile: str, path: str, name: str) -> None:
+def _require_profile_layer(profile: str, path: str, name: str, managed: Managed) -> None:
     layer = profile_for(profile).placement_layer
     parts = path.split("/")
-    below = managed_split_parts(parts)
+    below = managed_split_parts(parts, layout=managed.layout, unmanaged=managed.unmanaged)
     if below is None or len(below) < 2 or below[0] != layer:
         raise CollectionError(
-            "INVALID_COLLECTION_PATH", f"{name} must stay under {managed_join(layer)}"
+            "INVALID_COLLECTION_PATH", f"{name} must stay under {managed_join(layer, layout=managed.layout)}"
         )
 
 

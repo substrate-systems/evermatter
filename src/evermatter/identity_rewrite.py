@@ -249,7 +249,7 @@ def _outside_notes_naming(root: Path, key: str, unreadable: set[str]) -> Iterato
         owns_page = ownership.page_classifier()
 
         # The store supplied the governed bytes. Its projections can be absent or stale.
-        def skip_projection(path: Path) -> bool:
+        def skip_projection(path: str) -> bool:
             return owns_page(vault_module.relative_posix(path, root))
 
         skip = skip_projection

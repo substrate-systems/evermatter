@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.243.0" # x-release-please-version
+version = "0.244.0" # x-release-please-version
 description = "Local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -296,7 +296,12 @@ build-backend = "hatchling.build"
 # (scripts/user_notes.py generate). Naming it keeps a build that honours .gitignore from dropping it.
 # The release build also writes one locked dependency file per install profile
 # (infra/scripts/release_recovery.py write_release_locks), which managed staging installs from.
-artifacts = ["/src/evermatter/user_release_notes.json", "/src/evermatter/_release_lock/pylock.*.toml"]
+artifacts = [
+    "/src/evermatter/user_release_notes.json",
+    "/src/evermatter/_release_lock/pylock.*.toml",
+    # The same pins and hashes without direct download URLs for package mirrors.
+    "/src/evermatter/_release_lock/pylock.*.txt",
+]
 # The bundled sample vault ships authored Markdown and schema content, never
 # rebuildable indexes, local worker locks, coordination state, or voice profiles
 # that happen to exist in a dirty source tree.

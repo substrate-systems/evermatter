@@ -2085,15 +2085,21 @@ class FileWatcher:
         holds: only the watcher's own threads take the importer's lock (an event import waits
         behind the sweep, within the progress floor), and the held filesystem is no lock.
         """
+        from . import listing_cache
+
         importer = self._importer
         assert importer is not None
+        # In a server process the sweep's owned walk also compares each folder with the listing cache.
+        comparison = listing_cache.sweep_comparison(self._vault_root)
         try:
             with contextlib.nullcontext() if seed else foreground_priority.bulk():
-                report = importer.sweep()
+                report = importer.sweep(on_listing=None if comparison is None else comparison.compare)
             self._after_import(report)
         except Exception:  # noqa: BLE001 - a failed sweep is retried at the next interval
             log.exception("file watcher: the store sweep failed")
             return False
+        if comparison is not None:
+            comparison.finish()
         if self._census_thread is None or not self._census_thread.is_alive():
             self._publish_census_if_needed()
         if self._seed_published.is_set():

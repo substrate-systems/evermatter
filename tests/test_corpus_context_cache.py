@@ -1245,60 +1245,40 @@ def test_kill_switch_disables_cache(vault: Path, monkeypatch: pytest.MonkeyPatch
 # --- #561: a vanishing sidecar temporary must not void the whole census ----
 
 
-class _VanishedEntry:
-    """A listing entry whose file disappeared before anything stat'ed it.
+def _vanish_on_listing(monkeypatch: pytest.MonkeyPatch, name: str) -> dict[str, int]:
+    """Make *name* vanish after a listing named it: the walk's `lstat` of it finds no file.
 
-    Deleting the file for real does not stage the race portably: on Windows
-    `DirEntry.stat()` answers from the data `scandir` already returned, so the
-    stat succeeds on a file that is gone. Standing in for the entry exercises
-    the window on every platform, and counts whether the walk stats at all --
-    which is what #528's fix, and now #561's, actually changed.
+    Deleting the file for real does not stage the race: the walk would not list it. Counts how often a listing
+    returned *name* and how often the walk stat'ed it -- which is what #528's fix, and now #561's, changed.
     """
-
-    def __init__(self, entry: os.DirEntry) -> None:
-        self._entry = entry
-        self.stat_calls = 0
-
-    @property
-    def name(self) -> str:
-        return self._entry.name
-
-    @property
-    def path(self) -> str:
-        return self._entry.path
-
-    def is_symlink(self) -> bool:
-        return self._entry.is_symlink()
-
-    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
-        return self._entry.is_dir(follow_symlinks=follow_symlinks)
-
-    def is_file(self, *, follow_symlinks: bool = True) -> bool:
-        return self._entry.is_file(follow_symlinks=follow_symlinks)
-
-    def stat(self, *, follow_symlinks: bool = True):
-        self.stat_calls += 1
-        raise FileNotFoundError(2, "No such file or directory", self._entry.path)
-
-
-def _vanish_on_listing(monkeypatch: pytest.MonkeyPatch, name: str) -> list[_VanishedEntry]:
-    """Replace *name* in every listing with an entry that cannot be stat'ed."""
+    seen = {"listed": 0, "stats": 0}
     real_scandir = os.scandir
-    swapped: list[_VanishedEntry] = []
+    real_lstat = os.lstat
 
-    def scandir_with_a_vanished_entry(path):
-        entries = []
-        for entry in real_scandir(path):
-            if entry.name == name:
-                stand_in = _VanishedEntry(entry)
-                swapped.append(stand_in)
-                entries.append(stand_in)
-            else:
-                entries.append(entry)
-        return entries
+    class Listing:
+        def __init__(self, path):
+            with real_scandir(path) as listing:
+                self.entries = list(listing)
+            seen["listed"] += sum(entry.name == name for entry in self.entries)
 
-    monkeypatch.setattr(semantic_contract.os, "scandir", scandir_with_a_vanished_entry)
-    return swapped
+        def __enter__(self):
+            return iter(self.entries)
+
+        def __exit__(self, *_exc):
+            return False
+
+        def __iter__(self):
+            return iter(self.entries)
+
+    def lstat(path, *args, **kwargs):
+        if os.path.basename(os.fsdecode(path)) == name:
+            seen["stats"] += 1
+            raise FileNotFoundError(2, "No such file or directory", os.fsdecode(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", Listing)
+    monkeypatch.setattr(os, "lstat", lstat)
+    return seen
 
 
 def test_census_never_stats_a_sidecar_temporary_at_all(
@@ -1313,12 +1293,12 @@ def test_census_never_stats_a_sidecar_temporary_at_all(
     that changed.
     """
     (vault / "Knowledge Base" / ".embeddings.sqlite-wal").write_bytes(b"transient")
-    swapped = _vanish_on_listing(monkeypatch, ".embeddings.sqlite-wal")
+    seen = _vanish_on_listing(monkeypatch, ".embeddings.sqlite-wal")
 
     census = semantic_contract._corpus_census(vault)
 
-    assert swapped, "the fixture never saw the sidecar in a listing"
-    assert all(entry.stat_calls == 0 for entry in swapped)
+    assert seen["listed"], "the fixture never saw the sidecar in a listing"
+    assert seen["stats"] == 0
     assert census is not None
     assert not any(entry[0].endswith("-wal") for entry in census)
 

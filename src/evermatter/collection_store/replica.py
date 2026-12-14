@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .. import call_spans, held_fs, reserved_paths, state_paths
 from ..cli_ops import OpError
-from ..kbdir import managed_root, managed_root_rel
+from ..kbdir import Layout, managed_root, managed_root_rel
 from . import authority, connection, legacy_originals, schema, snapshot, tokens
 
 logger = logging.getLogger(__name__)
@@ -61,9 +61,23 @@ KEPT_WORKSPACE_CAP = 2
 HELD_CODE = "COLLECTION_STORE_PUBLICATION_HELD"
 
 
-def replica_path(vault_root: Path) -> Path:
+def replica_path(vault_root: Path, *, layout: Layout | None = None) -> Path:
     """The fixed vault-side replica; the live store remains external."""
-    return managed_root(Path(vault_root)) / "_Collections" / connection.STORE_FILENAME
+    return managed_root(Path(vault_root), layout=layout) / "_Collections" / connection.STORE_FILENAME
+
+
+def relayout_predecessor(reader: sqlite3.Connection) -> str:
+    """Return the replica bytes that the next publisher can replace at the new path."""
+    digest, pending, diverged = (
+        reader.execute("SELECT value FROM store_meta WHERE key = ?", (key,)).fetchone()
+        for key in (_DIGEST, _PENDING, schema.META_REPLICA_DIVERGENCE)
+    )
+    if digest is not None and pending is None and diverged is None:
+        try:
+            return tokens._hex64(digest[0], "published replica digest")
+        except ValueError:
+            pass
+    raise OpError("RELAYOUT_REPLICA_UNVERIFIED", "Finish publishing a verified collection replica before relayout.")
 
 
 def read_copy_meta(vault_root: Path, keys: tuple[str, ...]) -> dict[str, str]:
@@ -657,10 +671,12 @@ class _Publisher:
     def bookkeeping(self, values):
         # The check inside the transaction asks the coordinator last before the commit.
         self.check(effect=False)
-        with self.writer.transaction() as conn:
+        # Writes only `store_meta`, never a row a collection's release reads: collection-free keeps the kept
+        # view decisions (#3978). `release_cache.account` is not called here: it ends the collection-free
+        # accounting at its first change, which is the drop this flag exists to avoid.
+        with self.writer.transaction(collection_free=True) as conn:
             self.check()
             for key, value in values.items():
-                before = conn.total_changes
                 if value is None:
                     conn.execute("DELETE FROM store_meta WHERE key=?", (key,))
                 else:
@@ -669,8 +685,6 @@ class _Publisher:
                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                         (key, value),
                     )
-                # Only this known metadata statement is managed; unrelated SQL must still invalidate reuse.
-                self.writer.release_cache.account(conn.total_changes - before)
         if _PENDING in values:
             self.pending_raw = values[_PENDING]
         self.metadata = _metadata(self.writer)

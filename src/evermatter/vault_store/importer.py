@@ -343,7 +343,7 @@ class Importer:
             self._derive_media(report)
         return report
 
-    def sweep(self) -> ImportReport:
+    def sweep(self, *, on_listing: Callable[..., None] | None = None) -> ImportReport:
         """Hash every file that the store owns and settle what differs from the store's records.
 
         The hash is the only test for a page, so an edit that keeps a file's size and modification
@@ -351,7 +351,8 @@ class Importer:
         hashed (identity, size, modification and change time) is not read again: a binary can be
         large, and its change time moves with every write. A stored path with no file is judged
         missing only when the walk that looked for it was whole: a folder or file that the walk
-        could not read leaves its paths as they are.
+        could not read leaves its paths as they are. ``on_listing`` hears of each owned folder's listing
+        (``ownership.iter_owned``), which the listing cache compares with what it holds.
         """
         report = ImportReport()
         skipped: list[ownership.Skipped] = []
@@ -362,7 +363,9 @@ class Importer:
             seen: set[str] = set()
             clean: dict[str, tuple[held_fs.FileVersion, str]] = {}
             differing: list[str] = []
-            owned_files = ownership.iter_owned(self._root, on_skip=skipped.append, include_relations=True)
+            owned_files = ownership.iter_owned(
+                self._root, on_skip=skipped.append, include_relations=True, on_listing=on_listing
+            )
             # Inside a periodic sweep's bulk pass, give way to requests between files (file_watcher).
             for owned in foreground_priority.yielding_in_bulk(owned_files):
                 rel = owned.rel

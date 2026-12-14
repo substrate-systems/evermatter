@@ -50,7 +50,7 @@ ENDED_TITLES = 3
 #: The parts in the order a row meets them. These are this block's own fixed output keys, not a vault vocabulary.
 PARTS = ("today", "waiting", "overdue", "next_days")  # nosemgrep: ep-word-set -- the block's own closed part names
 ENDED = "ended_open"
-#: Open plan items that no dated part holds. Only a read with `open_rest` (the census) counts them.
+#: Open plan items that no dated part holds. Only the census read (`read`'s `census_cap`) counts them.
 OPEN = "open"
 #: Why the reading did not read a collection's rows. These are this module's own closed output keys.
 WARMING = "warming"
@@ -272,7 +272,8 @@ class Reading:
     undated: list[str] = field(default_factory=list)
     #: The plan collections this reading covered, so `limits` never calls them unread.
     plans: list[str] = field(default_factory=list)
-    #: The rows with no status, such as areas, by plan collection id. No part holds them. Read with `open_rest`.
+    #: The rows with no status, such as areas, by plan collection id. No part holds them. Only the census
+    #: read counts them.
     no_status: dict[str, int] = field(default_factory=dict)
     #: Each part's exact count per collection, by (part number, collection id).
     slices: dict[tuple[int, str], int] = field(default_factory=dict)
@@ -301,21 +302,20 @@ def _refusal_bucket(error: QueryError) -> str:
     return BUSY if error.code in {"QUERY_BUSY", "QUERY_TIMEOUT"} else UNAVAILABLE
 
 
-def read(session, vault_root: Path, day: _Day, *, cap: int | None = None, open_rest: bool = False,
-         by_slice: bool = False, facts: Callable[[Any], Sequence[str]] | None = None) -> Reading:
+def read(session, vault_root: Path, day: _Day, *, census_cap: int | None = None,
+         facts: Callable[[Any], Sequence[str]] | None = None) -> Reading:
     """Every list, from one store snapshot. A collection that cannot be read is named, never counted as empty.
 
     By default the reading keeps recall's rows: `MAX_ROWS` live rows and `ENDED_TITLES` ended ones.
-    `open_rest` also counts part `open` and each plan's rows with no status, so every plan row is accounted for.
-    `by_slice` counts every part of every collection first, then titles the slices in the agenda's order until
-    `cap` rows are titled; a session stop after the counts keeps the titled slices and names the rest (`stop`,
-    `untitled`). `facts` names, per manifest, the fields whose values each titled row carries, with the time of
-    the row's last write.
+    `census_cap` makes it the census read. That read also counts part `open` and each plan's rows with no status,
+    so every plan row is accounted for. It counts every part of every collection first, then titles the slices in
+    the agenda's order until `census_cap` rows are titled; a session stop after the counts keeps the titled slices
+    and names the rest (`stop`, `untitled`). `facts` names, per manifest, the fields whose values each titled row
+    carries, with the time of the row's last write.
     """
-    if by_slice != (cap is not None):
-        raise ValueError("a read by slice takes a cap, and only a read by slice does")
+    census = census_cap is not None
     reading = Reading(day)
-    if open_rest:
+    if census:
         reading.counts[OPEN] = 0
     with closing(session.connection.execute(
             "SELECT collection_id,ready,cause FROM item_date_state ORDER BY collection_id")) as cursor:
@@ -328,8 +328,8 @@ def read(session, vault_root: Path, day: _Day, *, cap: int | None = None, open_r
         try:
             lookup = session.admit_lookup(collection_id, visit_rows=False)
         except QueryError as error:
-            if by_slice and error.code in STOPS:
-                # The session stopped, not this collection: a read by slice never calls it busy.
+            if census and error.code in STOPS:
+                # The session stopped, not this collection: the census never calls it busy.
                 raise
             if error.code != "COLLECTION_NOT_FOUND":
                 reading.gaps.append(Gap(_refusal_bucket(error), collection_id))
@@ -351,11 +351,11 @@ def read(session, vault_root: Path, day: _Day, *, cap: int | None = None, open_r
         else:
             records[collection_id] = (lookup, declaration)
     if plans:
-        _read_plans(session, vault_root, plans, reading, open_rest=open_rest, rows=not by_slice)
+        _read_plans(session, vault_root, plans, reading, census=census)
     if records:
-        _read_records(session, records, reading, rows=not by_slice)
-    if by_slice:
-        _walk(session, reading, cap, facts)
+        _read_records(session, records, reading, rows=not census)
+    if census:
+        _walk(session, reading, census_cap, facts)
         return reading
     # The order `_ORDER` reads in: the start, else the due date, else the end.
     reading.rows.sort(key=row_order)
@@ -389,8 +389,7 @@ _RECORDS_BASE = f"FROM item_dates WHERE {_RECORDS_UPCOMING}"
 _SHUT = "COALESCE(status IN (SELECT value FROM json_each(:closed, '$.' || json_quote(collection_id))),0)"
 
 
-def _read_plans(session, vault_root: Path, plans: dict[str, Any], reading: Reading, *, open_rest: bool,
-                rows: bool) -> None:
+def _read_plans(session, vault_root: Path, plans: dict[str, Any], reading: Reading, *, census: bool) -> None:
     from .planning_values import PlanningValues, Unavailable
 
     values = PlanningValues(vault_root)
@@ -407,14 +406,15 @@ def _read_plans(session, vault_root: Path, plans: dict[str, Any], reading: Readi
     conn = session.connection
     ids = json.dumps(list(plans))
     shared = _bind(reading.day, ids=ids, opened=json.dumps(list(opened)),
-                   awaits=json.dumps(list(values.status_values(awaits=True))), rest=int(open_rest))
+                   awaits=json.dumps(list(values.status_values(awaits=True))), rest=int(census))
     reading.binds[date_index.PLANNING] = shared
     with closing(conn.execute(
             f"SELECT part,collection_id,COUNT(*) FROM (SELECT {_PLAN_PART} AS part,collection_id {_PLAN_BASE}) "
             "WHERE part IS NOT NULL GROUP BY part,collection_id", shared)) as cursor:
         for part, collection_id, count in cursor.fetchall():
             _count(reading, part, collection_id, plans[collection_id][0].manifest.title, count)
-    if rows:
+    if not census:
+        # Recall reads its capped rows here; the census titles its slices after every count (`_walk`).
         with closing(conn.execute(
                 f"SELECT part,{_COLUMNS} FROM (SELECT {_PLAN_PART} AS part,{_COLUMNS} {_PLAN_BASE}) "
                 f"WHERE part BETWEEN 1 AND 4 ORDER BY part,{_ORDER} LIMIT {MAX_ROWS}", shared)) as cursor:
@@ -435,7 +435,7 @@ def _read_plans(session, vault_root: Path, plans: dict[str, Any], reading: Readi
             "WHERE seen.status IS NOT NULL) "
             "SELECT status,cid FROM seen WHERE status IS NOT NULL", {"ids": ids})) as cursor:
         reading.statuses += sorted((name, cid) for name, cid in cursor if name not in known)
-    if not open_rest:
+    if not census:
         # Recall names no row with no status and does not count them, so its read stays as cheap as before.
         return
     # A row with no status, such as an area, has no delivery state: no part holds it, and it is no unknown status.

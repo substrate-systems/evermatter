@@ -5,6 +5,96 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.244.0](https://github.com/substrate-systems/evermatter/compare/v0.243.0...v0.244.0) (2026-12-14)
+
+
+### What's new
+
+- **Settings say what they could not check**
+
+  When your assistant shows your memory settings and part of the status could not be checked in time\, it now says so\, instead of counting that part as something that needs your attention\.
+
+- **Managed installs follow your package mirror**
+
+  Managed installs and upgrades now install exactly the dependency versions each release was tested with\, through your package mirror when one is set up\.
+
+- **Move files to the vault root**
+
+  If you run Evermatter on your own computer\, you can move your files out of the Knowledge Base folder\, check that your links and access rules survived\, and move them back if needed\.
+
+- **Corrected image text is searchable**
+
+  When your assistant or you correct a misread word in a photo or scan\, searches now find the corrected word\, and earlier corrections stay on the page\.
+
+- **Your assistant sees why a save was busy**
+
+  When memory turns a save away as busy\, your assistant can now see what memory was busy with and for how long\, so it can tell a short wait from a stuck one\.
+
+- **Edits stay quick beside your own files**
+
+  Editing a page now stays quick after you or another app add or change Markdown files in your vault\, instead of slowing down as the vault grows\.
+
+- **More vaults finish the storage upgrade**
+
+  Upgrading a vault that keeps its pages at the top level\, not in a separate folder\, now finishes instead of stopping at its last check and leaving the vault as it was\.
+
+- **Reads with many sharing rules no longer wait**
+
+  Looking up your records in a workspace with many sharing rules no longer waits behind running saves\. If the rules are too large to check in time\, the lookup says so\.
+
+- **Settings replies no longer hang**
+
+  Asking your assistant about your memory settings no longer waits without limit while Evermatter is busy\, and it says when it could not count everything waiting for your review\.
+
+- **Context leaves out duplicate files**
+
+  Your assistant\'s context no longer picks up sync conflict copies\, linked or duplicate files\, or protected files\, and it no longer follows a folder link\, on Windows as well\.
+
+- **Searches answer on time while ranking is busy**
+
+  When the part that sorts results best is still starting or busy\, a search now answers on time in its usual order and says so\, instead of making you wait\.
+
+- **New collections are made while you search**
+
+  Creating a new collection now goes through while your assistant is reading or searching your records\, instead of failing as busy\.
+
+- **Shared and cleanup reads no longer wait**
+
+  Looking up your records through a shared access session\, or in a workspace where a page was deleted or is being deleted\, no longer waits behind saves that are still running\.
+
+- **Your whole agenda for your own scripts**
+
+  A script on your computer can now run the evermatter agenda command to fetch your whole agenda in one go\, with every open item and what could not be checked\, so your own tools can sort and remind you\.
+
+
+### Features
+
+* **agenda:** let a script read the whole agenda from the running service ([#4107](https://github.com/substrate-systems/evermatter/issues/4107)) ([2e2197d](https://github.com/substrate-systems/evermatter/commit/2e2197dfc199a0a075228e7b4b65aecc76daa053))
+* **layout:** move and verify a vault at its root ([#4114](https://github.com/substrate-systems/evermatter/issues/4114)) ([4d3ea91](https://github.com/substrate-systems/evermatter/commit/4d3ea91a49d067e020f3ceb930285ab7643157d1))
+* **media:** keep readings of image regions and search their current text ([#4116](https://github.com/substrate-systems/evermatter/issues/4116)) ([3fe0823](https://github.com/substrate-systems/evermatter/commit/3fe08231506bdc675bbc33f0dbbd78dd3aba1546))
+
+
+### Bug Fixes
+
+* **agenda:** keep the census's own refusals and unknowns, and print on any console ([#4133](https://github.com/substrate-systems/evermatter/issues/4133)) ([ec4bce0](https://github.com/substrate-systems/evermatter/commit/ec4bce03f461996151dffb1678a0d8322c933556))
+* **budget:** show which stage ran past the deadline and keep the reserve for every count ([#4140](https://github.com/substrate-systems/evermatter/issues/4140)) ([c5caf55](https://github.com/substrate-systems/evermatter/commit/c5caf55f8aa343b2491417dd73401a1f7f2f26a7))
+* **records:** serve delegated sessions and lifecycle markers on the snapshot route ([#4120](https://github.com/substrate-systems/evermatter/issues/4120)) ([7559387](https://github.com/substrate-systems/evermatter/commit/75593870feb27a78c0643f3e77bd27c68bccf911))
+* **records:** serve reads under a policy the bounded check cannot prove on the snapshot route ([#4135](https://github.com/substrate-systems/evermatter/issues/4135)) ([a0bc43f](https://github.com/substrate-systems/evermatter/commit/a0bc43f2ba32313dfc3d7b02140ff653dd44dedb))
+* **search:** answer on time when the reranker is cold or busy, and show slow-call CPU ([#4126](https://github.com/substrate-systems/evermatter/issues/4126)) ([bfcce91](https://github.com/substrate-systems/evermatter/commit/bfcce919a38623f08719554a51ff797ec58248e7))
+* **settings:** count review items under the request deadline ([#4130](https://github.com/substrate-systems/evermatter/issues/4130)) ([4b42892](https://github.com/substrate-systems/evermatter/commit/4b4289212397f983e03b6f1711472218a1537145))
+* **store:** let a create wait for the reads that borrow the store ([#4124](https://github.com/substrate-systems/evermatter/issues/4124)) ([af84cad](https://github.com/substrate-systems/evermatter/commit/af84cad6167c6344e35e7451d2497d4a5bcc7e54))
+* **store:** migrate root-layout vaults and keep page edits off the full link rebuild ([#4137](https://github.com/substrate-systems/evermatter/issues/4137)) ([7d2db3c](https://github.com/substrate-systems/evermatter/commit/7d2db3cfebc407219d67d2667dee93d28f689621))
+* **store:** say what held the store when a save or read is refused busy ([#4125](https://github.com/substrate-systems/evermatter/issues/4125)) ([a76bd6f](https://github.com/substrate-systems/evermatter/commit/a76bd6fca95a75bdbf2eb781f864b87d208d69d8))
+
+
+### Performance
+
+* **service:** defer reranker loading and pin managed Linux installs ([#4063](https://github.com/substrate-systems/evermatter/issues/4063)) ([78a5603](https://github.com/substrate-systems/evermatter/commit/78a5603a10d4ff3f02e9c6187352410f19a98cc4))
+* **skills:** open no page for a cold skills listing's readability proof ([#4139](https://github.com/substrate-systems/evermatter/issues/4139)) ([70d38be](https://github.com/substrate-systems/evermatter/commit/70d38be16bb4f979f997f88c416c6c7482160faa))
+* **skills:** stop deciding each listed skill's release again on every request ([#4128](https://github.com/substrate-systems/evermatter/issues/4128)) ([62c1478](https://github.com/substrate-systems/evermatter/commit/62c14787195fb44d3d83d26d395b8ffa93874d57))
+* **store:** share one corpus walker and build the guarded listing cache, serving nothing yet ([#4104](https://github.com/substrate-systems/evermatter/issues/4104)) ([272985f](https://github.com/substrate-systems/evermatter/commit/272985fea09f13f6e027dfd11fd8809ce9ee0453))
+
+
 ## [0.243.0](https://github.com/substrate-systems/evermatter/compare/v0.242.0...v0.243.0) (2026-12-14)
 
 

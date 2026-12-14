@@ -153,22 +153,31 @@ In `root` layout, a page path SHALL hold an area, the group folders that the pag
 - **AND** its metadata records the new domain
 
 ### Requirement: Derived names are unique across the vault
-A page name derived under `title` style in a `root` vault, whether a writer gives it to a new page or the relayout gives it to an existing page, SHALL be unique among the Markdown pages that Exomem owns, across the whole vault and not per folder, compared after NFC normalisation and casefolding. On a collision the writer SHALL append ` (2)`, ` (3)` and so on, taking the lowest number that no page holds. The suffix SHALL count toward the filename length cap. A derived name SHALL yield to fixed names whatever the path order. A relayout SHALL resolve collisions among derived names in ascending order of the pages' current paths, so that the same plan input gives the same names. A slug name, and a `title` name in a `nested` vault, SHALL keep the collision contract of the `vault-file-naming` requirement "Case-Insensitive Collision Detection".
+A page name derived under `title` style in a `root` vault SHALL be unique among owned Markdown pages across the vault, compared after NFC normalisation and casefolding. A restricted create SHALL use a suffix from the new page's identity on every derived name. On a collision the writer SHALL append ` (2)`, ` (3)` and so on, taking the lowest number that no page holds. Suffixes SHALL count toward the filename length cap. A derived name SHALL yield to fixed names whatever the path order. A relayout SHALL resolve collisions among derived names in ascending order of the pages' current paths, so that the same plan input gives the same names. A slug name, and a `title` name in a `nested` vault, SHALL keep the collision contract of the `vault-file-naming` requirement "Case-Insensitive Collision Detection".
 
 #### Scenario: Two pages with the same title get distinct names
-- **WHEN** a second page is created in a `root` vault with a title whose derived name an existing page already holds
+- **WHEN** an unrestricted writer creates a second page with the same derived name in a `root` vault
 - **THEN** the new page is named `<Name> (2).md`
 - **AND** the existing page keeps its name
 
 #### Scenario: Names that differ only by case collide
-- **WHEN** a page is created in a `root` vault whose derived name differs from an existing page's name only by case or Unicode form
+- **WHEN** an unrestricted writer creates a page in a `root` vault whose derived name differs only by case or Unicode form
 - **THEN** the new page gets a numbered suffix
 - **AND** no existing page's bytes change
+
+#### Scenario: A restricted create uses its new page identity
+- **WHEN** a restricted writer previews or creates a page with a title-derived name in a `root` vault
+- **THEN** the destination has a suffix based on the new page identity regardless of existing titles
 
 #### Scenario: A restore into a held name takes a suffix
 - **WHEN** a page is restored from the trash and another page now holds its former name
 - **THEN** the restored page takes a suffix by the collision rule above
 - **AND** the page that holds the name keeps it
+
+#### Scenario: A restricted restore uses the restored page's identity
+- **WHEN** a restricted caller restores a page from the trash in a `root` vault
+- **THEN** the restored page takes the suffix from its own identity
+- **AND** its name is the same whether or not a page withheld from the caller holds its former name
 
 #### Scenario: A derived name yields to an original
 - **WHEN** a relayout plans a derived name that an Evidence original already holds, and the derived page's path sorts before the original's
@@ -198,7 +207,7 @@ Whether a retitle or a style change renames a file is stated once, in the `vault
 - **THEN** the page keeps its filename
 
 ### Requirement: Links use the shortest trailing path that resolves to a single file
-In a `root` vault, a writer SHALL emit the shortest trailing path of the target page, cut at a folder boundary, that resolves to exactly a single file for both Exomem and Obsidian. That path SHALL be `[[Name]]` when no other file that Obsidian sees has that name. When no trailing path singles the target out, the writer SHALL emit the target's full vault path. Graph rows SHALL keep the resolved vault path of the target. A link repoint SHALL change only the link's target text, and the repointed link SHALL resolve to the page it resolved to before. A writer in a `nested` vault SHALL keep today's link form.
+In a `root` vault, a writer with full visibility SHALL emit the shortest trailing path of the target page that both Exomem and Obsidian resolve to a single file. Cut the path at a folder boundary. That path SHALL be `[[Name]]` when no other file that Obsidian sees has that name. When no trailing path singles the target out, the writer SHALL emit the target's full vault path. A restricted writer SHALL emit the full vault-relative path to each released target. Graph rows SHALL keep the resolved vault path of the target. A link repoint SHALL change only the link's target text, and the repointed link SHALL resolve to the page it resolved to before. A writer in a `nested` vault SHALL keep today's link form.
 
 In both layouts, Exomem SHALL resolve a link the way Obsidian does. After the steps that resolve links today, it SHALL compare the link text with the basename and the trailing path of each file in the link index, under the NFC-casefold key, and SHALL resolve the link only when exactly a single file matches. A link text that two files satisfy SHALL stay unresolved. A link that resolves today SHALL keep its result. Machinery folders, such as `_Schema/`, SHALL stay out of the link index, so a link into them stays unresolved in Exomem, although a writer SHALL still count the files in them when it picks a short form.
 
@@ -249,7 +258,7 @@ In both layouts, Exomem SHALL resolve a link the way Obsidian does. After the st
 - **THEN** the link still resolves to the same page
 
 ### Requirement: Old paths keep resolving
-The relayout SHALL write a durable record in the vault with a row for each moved file: its identity (or none), its old path and its new path. The record SHALL be `_Schema/relayout-record.yaml` under the managed root, with `schema_version: 1` and a `relayouts` mapping from a relayout id to `reverted` (true for an entry that a revert undid) and `rows`, a list of `exomem_id` (an id or null), `old_path` and `new_path`. In store mode the record SHALL be a stored page. The revert SHALL write its own entry in the record. The relayout SHALL NOT write `moved_from` into any page. The prior-path index of `add-curation-relocation-protocol` SHALL read the relayout record as it reads a page's `moved_from`. It SHALL apply resolution, visibility, reserved paths and its guard against a new page at a prior path to a relayout row exactly as to a `moved_from` row. The managed-relative form that the hosted protected-tree guard and the executors share SHALL agree with the resolver's prior-path step. A prior path to a page that the caller may not see SHALL answer exactly as a missing page. `store_pages.path` SHALL remain the store key, and the page's `exomem_id` and the store's identities table SHALL carry its move-safe identity.
+The relayout SHALL write a durable record in the vault with a row for each moved file: its identity (or none), its old path and its new path. The record SHALL be `_Schema/relayout-record.yaml` under the managed root, with `schema_version: 1` and a `relayouts` mapping from a relayout id to `reverted` (true for an entry that a revert undid) and `rows`, a list of `exomem_id` (an id or null), `old_path` and `new_path`. In store mode the record SHALL be a stored page. The revert SHALL write its own entry in the record. The relayout SHALL NOT write `moved_from` into any page. The prior-path index of `add-curation-relocation-protocol` SHALL read the relayout record as it reads a page's `moved_from`. It SHALL apply resolution, visibility, reserved paths and its guard against a new page at a prior path to a relayout row exactly as to a `moved_from` row. Read commands and wikilinks SHALL use the same lineage resolution. Write targets SHALL stay literal under the same rules as `moved_from`. A prior path to a page that the caller may not see SHALL answer exactly as a missing page. `store_pages.path` SHALL remain the store key, and the page's `exomem_id` and the store's identities table SHALL carry its move-safe identity.
 
 #### Scenario: An old path still resolves after the relayout
 - **WHEN** the relayout moves a page and a link or call names its old path
@@ -268,9 +277,10 @@ The relayout SHALL write a durable record in the vault with a row for each moved
 - **WHEN** a page moves or is retitled in a store-mode vault
 - **THEN** its `exomem://memory/<uuid>` reference still names the same page
 
-#### Scenario: The guard and the resolver read an old path the same way
-- **WHEN** the hosted protected-tree guard and the wikilink resolver each read the old path of a relaid-out page
-- **THEN** both read it as the same current path
+#### Scenario: A read follows an old path while a write keeps it literal
+- **WHEN** a caller uses a relaid-out page's old path in a read, a wikilink, and an edit preview
+- **THEN** the read and wikilink resolve to the same current page
+- **AND** the edit preview checks the old path as written
 
 #### Scenario: An old path to a page the caller may not see answers as missing
 - **WHEN** a restricted caller names the old path of a relaid-out page that the caller may not see
@@ -285,11 +295,13 @@ The relayout SHALL write a durable record in the vault with a row for each moved
 ### Requirement: Relayout is a single verified governed move
 `exomem store-mode relayout` SHALL move a store-mode vault from `nested` to `root` in a single store change that holds the page moves, the repointed pages, the relayout record and the layout record. It SHALL rewrite no governance file, no `_access.yaml` and no note-type overlay `folder` value, because those are read through the layout translation.
 
-`--plan` SHALL work in file mode and in store mode, SHALL compute every move, name, suffix, truncation, link repoint and pointer-field repoint, and SHALL write nothing. The relayout SHALL repoint every pointer field that names a moved page or file, including `evidence_file`, `data_file`, `parent_media`, `governance_companion.artifact_path`, `raw_protection.artifact_path` and the `parent_path`, `parent_page` and `artifact_path` of a document container member's binding. In an append-only `Sources/` or `Evidence/` page the relayout SHALL repoint links and pointer fields only through the governed pointer write of `add-curation-relocation-protocol`. For every governance scope and access tier, `--plan` SHALL compute the member set by identity before and after the move, SHALL count the files each instance binding holds before and after, and SHALL list each path ref and filename glob that names a page the relayout renames, which an operator converts to an id ref.
+`--plan` toward `root` SHALL work in file mode and in store mode, and `--plan --target nested` SHALL require a move to `root` recorded in the store. The plan SHALL compute every move, name, suffix, truncation, wikilink repoint and pointer-field repoint, and SHALL write nothing. The relayout SHALL repoint every pointer field that names a moved page or file, including `evidence_file`, `data_file`, `parent_media`, `governance_companion.artifact_path`, `raw_protection.artifact_path` and the `parent_path`, `parent_page` and `artifact_path` of a document container member's binding. In an append-only `Sources/` or `Evidence/` page, the relayout SHALL use the governed pointer write of `add-curation-relocation-protocol`. The preview SHALL give the digest when repointing the append-only page requires approval. Apply and revert SHALL check it before any such write. Each changed wikilink target of an append-only page SHALL keep its unique `exomem_id`. For each scope, tier and instance binding, `--plan` SHALL compare affected and unchanged members by identity, including unmanaged files that the vault can serve. It SHALL list each path ref and filename glob that names a page the relayout renames, which an operator converts to an id ref.
 
-`--apply` SHALL refuse unless store mode is active, the service is stopped, no item is held, the projection queue is empty, a store backup exists and free disk space is at least the size of the store. It SHALL also refuse while any page cannot map to a single new path, while any member set differs, while a path ref to a renamed page stays unconverted, and while a top-level entry outside the old wrapper has the name of an area, `index.md` or `log.md`, until the owner renames or removes that entry. The apply SHALL write a `relayout_pending` marker first, then commit the store change, then project every queued intent offline, then move the disk-canonical files (`_Governance/`, `_access.yaml` and the collection replica), and then clear the marker. While the marker stands, the service start and every CLI read SHALL refuse with an error that names `--apply` to resume and `--revert`. Governance root resolution SHALL refuse when the root-layout `_Governance/` is missing and the wrapper `_Governance/` exists. A copy of the collection replica SHALL stay at the old path, so that a build from before the layout record refuses with `VAULT_STORE_ELSEWHERE`, and doctor SHALL report that copy and remove it on request.
+`--apply` SHALL refuse unless store mode is active, the service is stopped, no item is held, the projection and derivation queues are empty, the owner supplies a reason and a store backup taken at the current store revision, store id and collection head and kept outside the vault and the store directory, and free disk space is at least the size of the store. It SHALL also refuse while any page cannot map to a single new path, while any member set differs, while a path ref to a renamed page stays unconverted, and while a top-level entry outside the old wrapper has the name of an area, `index.md` or `log.md`, until the owner renames or removes that entry. The apply SHALL write a `relayout_pending` marker first, then commit the store change, then project every queued intent offline, then move the disk-canonical files (`_Governance/`, `_access.yaml` and the collection replica), then recheck disclosure membership under the installed policy and finish deriving the moved data, then publish the collection replica, then remove each folder that the move emptied, and only then clear the marker. A move out of `nested` SHALL leave no empty folder in the wrapper, apart from dot-named folders other than part folders, which belong to other tools. While the marker stands, the service start and every CLI read SHALL refuse with an error that names `--apply` to resume and `--revert`. Governance root resolution SHALL refuse when the root-layout `_Governance/` is missing and the wrapper `_Governance/` exists. A copy of the collection replica and of the collection marker SHALL stay at the old path, so that a build from before the layout record refuses with `VAULT_STORE_ELSEWHERE`. Doctor SHALL report that copy and, on request, SHALL remove both once their bytes match the relayout's record, with each folder that their removal empties.
 
-`--verify` SHALL prove that every owned page maps to a single new path with its `exomem_id` unchanged, that every member set is equal by identity, that every link occurrence resolves to the same page as before, that page bytes equal the old bytes apart from the planned link and pointer-field edits, that binary files keep their content hashes, and that a fresh derivation equals the stored rows.
+Apply and revert SHALL preserve RAW and lifecycle protection. They SHALL refuse before writing a marker when a move would change either protection or invalidate an exact release that still matches its approved bytes. They SHALL also refuse if the move changes the path used to remove a collection field release, even when the projected manifest is absent. A RAW marker on a folder or filename SHALL remain present in each protected file's new path. Apply and revert SHALL use the canonical store's governance catalog admission rule.
+
+`--verify` SHALL prove that every owned page maps to a single new path with its `exomem_id` unchanged, that every member set is equal by identity, and that each proved wikilink in managed content resolves to the same target as before. The projected files SHALL match the manifest for the verified stored bytes. Page and binary bytes SHALL equal the old bytes apart from the planned wikilink and pointer-field edits. A fresh derivation SHALL equal the stored rows at the same store revision.
 
 `--revert` SHALL plan back to `nested` with the same planner. The relayout record SHALL hold each page's old path, and the relayout SHALL record each link span's old text in its audit. The revert SHALL return every page that existed at the relayout to its recorded path, SHALL restore the old text of every recorded link span that is still byte-identical, and SHALL give a page created after the relayout nested placement by rule and today's link form. In the same store change it SHALL write a `nested` layout record in the wrapper's `_Schema/`, remove the record in the vault root and write a relayout record of its own moves. The managed upgrade migrator SHALL NOT run a relayout.
 
@@ -298,25 +310,56 @@ The relayout SHALL write a durable record in the vault with a row for each moved
 - **THEN** it reports counts of moves, suffixes, truncations and link repoints
 - **AND** the store and the vault files are byte-identical before and after
 
-#### Scenario: Every link resolves to the same page after the relayout
+#### Scenario: A resolved wikilink in a managed page keeps its target
 - **WHEN** `--verify` runs after `--apply`
-- **THEN** each link occurrence resolves to the page it resolved to before
-- **AND** each rewritten link passes Obsidian's basename-or-path rule
+- **THEN** it proves that each managed wikilink that resolved before still names its target
+- **AND** each page carries exactly the planned link text, which the plan checked against Obsidian's basename-or-path rule
+
+#### Scenario: The move leaves no empty folder behind
+- **WHEN** `--apply` completes a move out of `nested`
+- **THEN** no empty folder remains in the old wrapper, apart from dot-named folders of other tools
+- **AND** apart from those folders, the wrapper holds only the replica and marker kept for older builds, until doctor removes them on request
 
 #### Scenario: Only link spans and pointer fields change in page bytes
 - **WHEN** `--verify` compares each page after the relayout with its bytes before
 - **THEN** the two differ only in the planned link spans and pointer-field edits
 - **AND** every binary file keeps its content hash
 
+#### Scenario: A rewritten frontmatter value reads back as planned
+- **WHEN** the plan rewrites a link or a pointer inside a frontmatter value, in any quoting
+- **THEN** the page's frontmatter reads back with exactly the planned value, including characters outside ASCII and quotes in a new name
+- **AND** a value that cannot be written to read back as planned fails the plan with `RELAYOUT_FRONTMATTER`, naming the page and the field
+
 #### Scenario: An append-only page changes only in its pointers
 - **WHEN** the relayout moves a note that an `Evidence/` page links from its body
+- **AND** the owner passes the preview digest for those edits
 - **THEN** the page's bytes differ from before only in that link's target text
 - **AND** the governed pointer write records the edit in the audit trail
+
+#### Scenario: A stale pointer preview leaves the layout in place
+- **WHEN** an append-only page has changed since the owner reviewed its planned pointer edits
+- **AND** the owner applies the move with the previous preview digest
+- **THEN** apply refuses before it writes the marker
+- **AND** the outcome directs the owner to preview again
 
 #### Scenario: A scope that would gain or lose a member refuses the relayout
 - **WHEN** a governance scope selects a page by path before the relayout and would not select it after
 - **THEN** `--plan` reports the scope with its counts and sample ids
 - **AND** `--apply` refuses and no page moves
+
+#### Scenario: An existing path protection or exact release would change
+- **WHEN** a move would change RAW or lifecycle protection, or change a path or bytes that an active release binds
+- **THEN** `--plan` reports the affected file and approval where applicable
+- **AND** `--apply` refuses before writing the pending marker
+
+#### Scenario: An offline move refuses an enrolled governance catalog
+- **WHEN** an owner applies a relayout to a store-mode vault that has an enrolled governance catalog
+- **THEN** the command reports the canonical store's catalog refusal
+- **AND** it leaves the layout and the store revision unchanged
+
+#### Scenario: Verification spans one store revision
+- **WHEN** a write advances the store between the backup comparison and fresh derivation
+- **THEN** `--verify` refuses and directs the owner to run verification again
 
 #### Scenario: A path ref to a renamed page must become an id ref
 - **WHEN** a governance scope names a page by path ref and the relayout renames that page
@@ -403,7 +446,7 @@ The relayout SHALL write a durable record in the vault with a row for each moved
 - **AND** no page moves
 
 ### Requirement: Relayout places every page by rule
-The relayout SHALL keep a page in an exempt or unregistered folder at its path relative to the managed root, so that only the wrapper segment drops. A `Notes/<X>` folder whose `<X>` names no registered area SHALL count as unregistered, so it keeps its `Notes/` level, and `--plan` SHALL list each such folder. The relayout SHALL flatten each partition folder below the group level into the group folder, or into the area when the area has no group folder. It SHALL keep every fixed name, and SHALL give every existing derived name the form of the vault's resolved filename style, which is `title` by default in `root`, with the date prefix taken from the page's recorded date, unique across the vault. A page named after the file it describes SHALL keep its name: the page `<file name>.md` of any file, and the page `<stem>-notes.md` of an unprotected Markdown original. A Markdown original that carries its own type and title SHALL keep its name together with its `<file name>.md` page. `--plan` SHALL report two fixed names that would take a single path. `--apply` SHALL refuse and name any page that the plan cannot map to exactly a single new path, including those pages.
+The relayout SHALL keep a page in an exempt or unregistered folder at its path relative to the managed root, so that only the wrapper segment drops. A `Notes/<X>` folder whose `<X>` names no registered area SHALL count as unregistered, so it keeps its `Notes/` level, and `--plan` SHALL list each such folder. A page directly in `Notes/` SHALL move to the managed root. A generated navigation page directly in `Notes/`, such as the nested Notes hub, SHALL keep its `Notes/` folder, and `--plan` SHALL list it. The relayout SHALL flatten each partition folder below the group level into the group folder, or into the area when the area has no group folder. It SHALL keep every fixed name, and SHALL give every existing derived name the form of the vault's resolved filename style, which is `title` by default in `root`, with the date prefix taken from the page's recorded date, unique across the vault. A page named after the file it describes SHALL keep its name: the page `<file name>.md` of any file, and the page `<stem>-notes.md` of an unprotected Markdown original. A Markdown original that carries its own type and title SHALL keep its name together with its `<file name>.md` page. `--plan` SHALL report two fixed names that would take a single path. `--apply` SHALL refuse and name any page that the plan cannot map to exactly a single new path, including those pages.
 
 Content outside the old wrapper SHALL stay at its path and stay unmanaged: Exomem SHALL index it for search where it indexes it today and SHALL NOT write it. The layout record SHALL list each such top-level entry under `unmanaged`. `--plan` SHALL list each of them with its links into the managed tree, which the relayout cannot repoint. A top-level entry whose name is an area's, `index.md` or `log.md` SHALL refuse `--apply` until the owner renames or removes it.
 
@@ -427,6 +470,11 @@ Content outside the old wrapper SHALL stay at its path and stay unmanaged: Exome
 - **WHEN** a relayout plans an Evidence original and a page whose slug name is derived
 - **THEN** the Evidence original keeps its filename
 - **AND** the derived page takes the form of the resolved filename style, which is `title` by default
+
+#### Scenario: A page directly in Notes moves to the vault root
+- **WHEN** a relayout plans a page `Notes/<Name>.md` directly in the wrapper's `Notes/` folder
+- **THEN** the page moves to `<Name>.md` at the vault root
+- **AND** the nested Notes hub `Notes/index.md` keeps its `Notes/` folder and `--plan` lists it
 
 #### Scenario: An unregistered Notes folder keeps its path
 - **WHEN** a relayout plans a page in `Notes/Scratch/` and no compiled type has the area `Scratch`

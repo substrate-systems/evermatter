@@ -544,7 +544,6 @@ def test_a_script_reads_the_whole_agenda_from_the_running_service(vault, tmp_pat
                 assert code == 0 and answer["success"] is True, answer
                 first = answer["data"]
                 assert first["complete"] is True, first["unchecked"]
-                print("census:", json.dumps({key: first[key] for key in ("complete", "counts", "unchecked")}))
                 assert list(first["counts"]) == list(agenda_census.PARTS)
                 assert first["counts"] == {"today": 1, "waiting": 0, "overdue": 0, "next_days": 1,
                                            "ended_open": 0, "open": 1}

@@ -42,6 +42,7 @@ from test_collection_store_writer import manifest_path, manifest_text
 from test_records_reads_last_commit import (
     hold_a_candidate,
     read_as,
+    rows_kept_in_typed_v1,
     store_read_slots_held,
     store_thread_held,
     with_spans,
@@ -321,15 +322,7 @@ def off_the_route(request, monkeypatch):
     """Which collection the snapshot route leaves to the queue until S3: the service's store collection kept in
     the older typed-v1 encoding when its rows migrate, or a derived collection that the test creates."""
     if request.param == "typed-v1":
-        from evermatter.collection_store import typed_storage
-
-        migrate = typed_storage.migrate_batch
-
-        def older_encoding(writer, collection_id, fields, **options):
-            options["encoding"] = typed_storage.TYPED_V1
-            return migrate(writer, collection_id, fields, **options)
-
-        monkeypatch.setattr(typed_storage, "migrate_batch", older_encoding)
+        rows_kept_in_typed_v1(monkeypatch)
     return request.param
 
 
@@ -831,6 +824,30 @@ def test_an_ended_sessions_title_release_stays_unproven(service, monkeypatch, tm
     assert policy.disclosure_authority_stamp(root, who, title_release=True) is None
 
 
+def test_a_sessions_purpose_that_fails_validation_leaves_its_release_stamp_unproven(service, monkeypatch, tmp_path):
+    """An active session whose stored purpose fails validation gets no fixed part. Defect: a check of the session that
+    also read its purpose named it ended, though a request that declares its purpose still decides with its grants."""
+    from evermatter.governance import policy
+    from evermatter.governance import store as governance_store
+
+    root = service.root
+    who = a_delegated_session(service, monkeypatch, tmp_path)
+    context = who.verified_authorization_session
+    assert policy.disclosure_authority_stamp(root, who) is not None, "the valid session's stamp is unproven"
+    conn = governance_store.open_authorization_session_connection(root)
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO governance_session_purpose(authorization_session_id, principal_id, issuer_family, "
+                "audience, purpose, status, created_at, expires_at) VALUES (?, ?, ?, ?, ' padded', 'active', 1, ?)",
+                (context.session_id, context.principal_id, context.issuer_family, who.audience_id,
+                 context.expires_at))
+    finally:
+        conn.close()
+
+    assert policy.disclosure_authority_stamp(root, who) is None
+
+
 def test_a_session_store_lock_that_outlasts_a_delegated_read_names_the_governance_store(
         service, monkeypatch, tmp_path, _query_deadline_off_the_runner_clock):
     """A delegated read opens the session store with the read opener, whose wait for a lock ends at the read's
@@ -983,6 +1000,35 @@ def test_markers_whose_revision_cannot_be_named_queue_the_read(service, monkeypa
     assert normalised(beside) == normalised(queued)
     assert disclosures[1] == disclosures[0]
     assert route[:2] == ("queue", ["lifecycle_markers_unproven"])
+
+
+def test_an_empty_marker_set_whose_revision_cannot_be_named_reads_on_the_snapshot(service, monkeypatch):
+    """Defect: with no marker at all, a marker set whose revision cannot be named queued every restricted read. An empty
+    set that the absence check proves reads on its snapshot, and its release proves the markers still absent: a deletion
+    that begins before the release withholds the page. The absence check refuses a reparse point in the marker folders'
+    ancestry, so such a vault on Windows still queues (design D5)."""
+    import dataclasses
+
+    from test_collection_field_admission import GUEST
+
+    from evermatter.governance import lifecycle
+
+    root, server = service.root, runtime._server(service.root)
+    read_markers = lifecycle.tombstone_snapshot
+    monkeypatch.setattr(lifecycle, "tombstone_snapshot",
+                        lambda vault_root: dataclasses.replace(read_markers(vault_root), marker_revision=None))
+    read = reply_or_refusal(lambda: read_as(root, GUEST, QUERY))
+    queued, beside, route, disclosures = compare_routes(root, server, monkeypatch, read)
+
+    assert "Canonical" in json.dumps(queued), queued
+    assert normalised(beside) == normalised(queued)
+    assert disclosures[1] == disclosures[0]
+    assert route == ("snapshot", [], ["restricted_release"])
+    attempts = change_before_disclosure(monkeypatch, lambda: another_thread(
+        lambda: a_governed_deletion_begun(root, manifest_path())))
+    withheld = read()
+    assert attempts, "the page reached its release"
+    assert "Canonical" not in json.dumps(withheld), withheld
 
 
 def test_a_marker_made_before_the_release_withholds_the_page_it_decided(service, monkeypatch):

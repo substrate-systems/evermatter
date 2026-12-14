@@ -15,8 +15,9 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import math
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -131,6 +132,95 @@ def _rotate_if_needed(path: Path) -> None:
     _size_cache[key] = 0
 
 
+#: Characters kept of each holder label. The labels are fixed names (a lock operation, a store call site),
+#: so the bound only cuts a label that something other than a name reached.
+_HOLDER_LABEL_CHARS = 96
+
+
+def _holder_label(value: object) -> str | None:
+    return value[:_HOLDER_LABEL_CHARS] if isinstance(value, str) and value else None
+
+
+def _holder_number(value: object, *, scale: float = 1.0) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return None
+    return round(value * scale, 1)
+
+
+def _holder_count(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _holder_in(code: object, details: Mapping[str, Any]) -> tuple[dict[str, Any], bool] | None:
+    """The holder that one refusal's details carry, and whether they name one; None for another refusal."""
+    thread = details.get("store_thread")
+    if isinstance(thread, Mapping):
+        named = isinstance(thread.get("occupant"), Mapping)
+        occupant = thread["occupant"] if named else {}
+        holder = {
+            "source": "store_thread",
+            "holder_kind": _holder_label(occupant.get("execution")),
+            "operation": _holder_label(occupant.get("site")),
+            # The command that sent the turn: a closed registry name, which tells apart the saves that share a site.
+            "command": _holder_label(occupant.get("command")),
+            "held_ms": _holder_number(occupant.get("held_ms")),
+            "queued_requests": _holder_count(thread.get("queued_requests")),
+        }
+        if wait := _holder_label(thread.get("wait")):
+            holder["wait"] = wait
+        return holder, named
+    if code == "MUTATION_BUSY":
+        named = isinstance(details.get("holder"), Mapping)
+        lock = details["holder"] if named else {}
+        holder = {
+            "source": "mutation_lock",
+            "holder_kind": _holder_label(lock.get("holder_kind")),
+            "operation": _holder_label(lock.get("operation")),
+            # An unverified holder is a placeholder for another process's hold: its age was never measured.
+            "held_ms": (
+                None if lock.get("verified") is False
+                else _holder_number(lock.get("age_seconds"), scale=1000.0)
+            ),
+        }
+        # A refusal that the lock's own state did not cause (a spent budget, a moved plan) names no holder, and
+        # without its cause it would read as an idle lock.
+        if cause := _holder_label(details.get("cause")):
+            holder["cause"] = cause
+        return holder, named
+    return None
+
+
+def refusal_holder(error: BaseException | None, public: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """What held the store when a busy refusal fired, as closed labels and numbers, or None for another refusal.
+
+    The one reader of a busy refusal's holder: the journal row, the ledger row and the agent's diagnostics
+    all take it from here. It walks the whole cause chain of `error`, then `public` (the refusal as the
+    caller saw it), and prefers the first refusal that names a holder: a wrapper that kept none, such as the
+    maintenance job's, passes on the store thread occupant that it was raised from.
+
+    The store thread's occupant (`source: store_thread`: its kind of turn, call site and command, and the
+    `wait` that ended) or the mutation lock's current holder (`source: mutation_lock`, with the busy `cause`
+    when something other than the lock refused). `held_ms` is None when the age is unknown. `holder_kind` is
+    None when nothing held it at the probe. Nothing here reads a stack frame, a path, a page title or an
+    argument: the row is persisted, and its fields are the ones that a refusal's public details already carry.
+    """
+    sources = [
+        (getattr(cause, "code", None), getattr(cause, "details", None))
+        for cause in (_causes(error) if error is not None else ())
+    ]
+    if public is not None:
+        sources.append((public.get("code"), public))
+    first = None
+    for code, details in sources:
+        found = _holder_in(code, details) if isinstance(details, Mapping) else None
+        if found is None:
+            continue
+        if found[1]:
+            return found[0]
+        first = first or found[0]
+    return first
+
+
 def record_mutation(
     *,
     request_id: str,
@@ -147,6 +237,7 @@ def record_mutation(
     replica_id: str | None = None,
     scope: str | None = None,
     targets: list[str] | None = None,
+    refusal_holder: Mapping[str, Any] | None = None,
 ) -> None:
     """Append one mutation-journal record. Never raises, never blocks the
     mutation it describes on a slow or failing disk."""
@@ -175,6 +266,8 @@ def record_mutation(
             "scope": scope,
             "target_count": len(target_list),
         }
+        if refusal_holder:
+            record["refusal_holder"] = dict(refusal_holder)
         if not hosted:
             record["targets"] = target_list
         line = json.dumps(record, ensure_ascii=False) + "\n"

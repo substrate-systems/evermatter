@@ -2106,7 +2106,7 @@ def _install_info_main(argv: list[str]) -> int:
 def _doctor_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="evermatter doctor",
-        description="Read-only local setup preflight for Evermatter installs.",
+        description="Check an Evermatter install, or remove a retained replica at the owner's request.",
     )
     parser.add_argument(
         "--vault",
@@ -2120,6 +2120,10 @@ def _doctor_main(argv: list[str]) -> int:
         help="capability profile to validate (default: infer from EVERMATTER_PROFILE, else lean)",
     )
     parser.add_argument("--json", action="store_true", help="emit stable JSON")
+    parser.add_argument(
+        "--remove-retained-replica", action="store_true",
+        help="remove the verified replica from the previous layout with the service stopped",
+    )
     parser.add_argument(
         "--probe",
         action="store_true",
@@ -2138,6 +2142,25 @@ def _doctor_main(argv: list[str]) -> int:
     from . import env_compat
 
     env_compat.promote_legacy()
+    if args.remove_retained_replica:
+        from .cli_ops import OpError
+        from .collection_store.connection import CollectionStoreError
+        from .governance.principal import library_scope
+        from .held_fs import HeldFsError
+        from .relayout.operation import remove_replica_route
+
+        target = args.vault or os.environ.get("EVERMATTER_VAULT_PATH")
+        if not target:
+            print("doctor: set --vault or EVERMATTER_VAULT_PATH", file=sys.stderr)
+            return 2
+        try:
+            with library_scope():
+                result = remove_replica_route(Path(target))
+        except (CollectionStoreError, HeldFsError, OpError, OSError) as error:
+            print(error, file=sys.stderr)
+            return 1
+        print(json.dumps(result) if args.json else result["outcome"])
+        return 0
     from . import doctor as doctor_module
 
     report = doctor_module.doctor(
@@ -3113,15 +3136,20 @@ def _store_mode_main(argv: list[str]) -> int:
     release.add_argument("--why", help="reason for the release (required with --apply)")
     relayout = subcommands.add_parser(
         "relayout",
-        help="plan the move of the managed folder's content to the vault root; the plan reads "
-        "the vault and writes nothing",
+        help="plan, apply, verify or revert a vault layout move",
     )
+    relayout_action = relayout.add_mutually_exclusive_group(required=True)
+    relayout_action.add_argument("--plan", action="store_true", help="print the move without writing")
+    relayout_action.add_argument("--apply", action="store_true", help="move to root or resume a committed move with the service stopped")
+    relayout_action.add_argument("--verify", action="store_true", help="compare the committed move with its backup and fresh derived rows")
+    relayout_action.add_argument("--revert", action="store_true", help="return to nested with the service stopped")
     relayout.add_argument(
-        "--plan",
-        action="store_true",
-        required=True,
-        help="print the plan: outcome, counts, alternatives and samples of each listing",
+        "--backup", type=Path,
+        help="separate SQLite backup from before the move. To revert an interrupted apply, give an unused backup filename",
     )
+    relayout.add_argument("--why", help="reason recorded in the audit trail")
+    relayout.add_argument("--target", type=Layout, choices=tuple(Layout), help="plan this layout (default: root)")
+    relayout.add_argument("--preview-digest", help="approve the preview's exact changes to append-only pages")
     relayout.add_argument(
         "--full", action="store_true", help="list every entry instead of the first 20 of each listing"
     )
@@ -3139,6 +3167,22 @@ def _store_mode_main(argv: list[str]) -> int:
     if applying and not (args.why or "").strip():
         print(f"store-mode {args.command}: --apply needs a non-blank --why", file=sys.stderr)
         return 2
+    if args.command == "relayout":
+        if args.revert and not (args.why or "").strip():
+            print("store-mode relayout: --revert needs a non-blank --why", file=sys.stderr)
+            return 2
+        if args.verify and args.backup is None:
+            print("store-mode relayout: --verify needs the source --backup", file=sys.stderr)
+            return 2
+        if args.full and not args.plan:
+            print("store-mode relayout: --full needs --plan", file=sys.stderr)
+            return 2
+        if args.target is not None and not args.plan:
+            print("store-mode relayout: --target needs --plan", file=sys.stderr)
+            return 2
+        if args.preview_digest is not None and not (args.apply or args.revert):
+            print("store-mode relayout: --preview-digest needs --apply or --revert", file=sys.stderr)
+            return 2
     if args.command == "rollback" and applying and args.export_to is None:
         print("store-mode rollback: --apply needs --export-to", file=sys.stderr)
         return 2
@@ -3156,6 +3200,7 @@ def _store_mode_main(argv: list[str]) -> int:
     from .cli_ops import OpError
     from .collection_store.connection import CollectionStoreError
     from .governance.principal import library_scope
+    from .held_fs import HeldFsError
     from .vault_store import migrate as store_migrate
     from .vault_store import mode as store_mode
     from .vault_store import release as store_release
@@ -3178,7 +3223,18 @@ def _store_mode_main(argv: list[str]) -> int:
                     else store_release.dry_run(root)
                 )
             elif args.command == "relayout":
-                result = relayout.render(relayout.plan(root), full=args.full)
+                from . import layout
+                from .relayout import operation
+
+                if args.plan:
+                    result = relayout.render(relayout.plan(root, args.target or layout.Layout.ROOT), full=args.full)
+                elif args.verify:
+                    result = operation.verify_route(root, args.backup)
+                else:
+                    target = layout.Layout.NESTED if args.revert else layout.Layout.ROOT
+                    result = operation.apply_route(
+                        root, target, backup=args.backup, reason=args.why, preview_digest=args.preview_digest,
+                    )
             elif applying:
                 result = store_rollback.apply_route(
                     root, export_to=args.export_to, why=args.why,
@@ -3190,6 +3246,7 @@ def _store_mode_main(argv: list[str]) -> int:
         print(json.dumps(result, sort_keys=args.command not in ("release", "relayout")))
     except (
         CollectionStoreError,
+        HeldFsError,
         OpError,
         OSError,
         state_migration.StateMigrationManifestError,

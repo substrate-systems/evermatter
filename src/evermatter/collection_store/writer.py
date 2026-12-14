@@ -427,12 +427,12 @@ class CollectionWriter:
         if manifest.derived:
             raise timeline.unavailable() if timeline_given else derived_rows.refused(action)
 
-    def _collection_manifest(self, row, *, text: str | None = None):
+    def _collection_manifest(self, row, *, text: str | None = None, managed=None):
         self._require_operation_context()
         cache = self.handle.release_cache
         cache.check()
         epoch = cache.epoch(row["collection_id"])
-        key = (str(self.root), row["collection_id"], row["manifest_version"], epoch)
+        key = (str(self.root), row["collection_id"], row["manifest_version"], epoch, managed)
         if key in cache.contracts:
             manifest, declared = cache.contracts[key]
             return replace(manifest, audit_head=row["audit_head"], item_key_scheme=row["item_key_scheme"]), declared
@@ -443,7 +443,7 @@ class CollectionWriter:
             ).fetchone()[0]
         # Canonical reconstruction cannot re-enter the release check that needs this manifest.
         manifest = collections.parse_manifest_bytes(
-            self.root, row["manifest_path"], text.encode(),
+            self.root, row["manifest_path"], text.encode(), managed=managed,
             planning_values=PlanningValues(self.root, server_side=True),
         )
         if manifest.collection_id != row["collection_id"] or manifest.manifest_version.hash != epoch[6]:
@@ -1173,7 +1173,7 @@ class CollectionWriter:
             **({"timeline_version": timeline.EVENT_VERSION} if _timeline is not None else {}),
         }
 
-    def _insert_txn(self, txn: dict[str, Any], receipt: dict[str, Any]) -> None:
+    def _insert_txn(self, txn: dict[str, Any], receipt: dict[str, Any], *, managed=None) -> None:
         valid = mutation_terminal.valid_collection_receipt(receipt)
         warnable = mutation_terminal.valid_collection_receipt({
             **receipt, "warnings": [*receipt.get("warnings", []), "projection_pending"],
@@ -1223,7 +1223,7 @@ class CollectionWriter:
                                  proofs=self.handle.release_cache.history, pending=data)
         self._execute("UPDATE collections SET verified_through_txn=? WHERE collection_id=?",
                       (through, txn["collection_id"]))
-        manifest = self._collection_manifest(self._collection_row(txn["collection_id"]))[0]
+        manifest = self._collection_manifest(self._collection_row(txn["collection_id"]), managed=managed)[0]
         self._pending_basis(history.main_path(manifest), txn["collection_id"], "history", 0)
         self._execute(tables.INSERT_TXN, data)
         # After the transaction row: the versions it wrote join `txns`, so the spans read them.
@@ -3788,6 +3788,39 @@ class CollectionWriter:
             self._precommit(manifest)
             self._insert_txn(txn, receipt)
         return receipt
+
+    def _revise_layout_manifest(self, before, after, text, *, why, managed):
+        """Append a layout-only revision to the same collection's immutable history."""
+        row = self._collection_row(before.collection_id)
+        cid = row["collection_id"]
+        active = self.connection.execute(
+            "SELECT manifest_hash FROM collection_manifests WHERE collection_id = ? AND manifest_version = ?",
+            (cid, row["manifest_version"]),
+        ).fetchone()
+        if row["manifest_path"] != before.path or active != (before.manifest_version.hash,):
+            raise connection.CollectionStoreError("RELAYOUT_MANIFEST_CHANGED", "Run relayout --plan again")
+        prior = self._container(row)
+        digest = records.lifecycle_request_hash(
+            action="revise", collection_id=cid, before_manifest_hash=before.manifest_version.hash,
+            before_container_hash=prior, proposed_manifest_hash=after.manifest_version.hash,
+            acknowledged_gap_codes=(), rationale=why,
+        )
+        txn = self._txn(row, after, "revise", why, None, digest)
+        self._manifest(after, text, txn["manifest_version_after"], txn["txn_id"])
+        self._execute(
+            "UPDATE collections SET manifest_path = ?, source_path = ?, manifest_version = ?, "
+            "audit_reader_version = 2 WHERE collection_id = ?",
+            (after.path, after.storage.source, txn["manifest_version_after"], cid),
+        )
+        self._pending_summary(after, txn["generation_after"])
+        receipt = records._lifecycle_result(
+            operation="revise", manifest=after, before_manifest_hash=before.manifest_version.hash,
+            after_manifest_hash=after.manifest_version.hash, before_container_hash=prior,
+            after_container_hash=self._advance(txn), payload_hash=digest, audit_correlation=txn["transition_id"],
+            continuity=True, acknowledged_gap_codes=(), gap_fingerprint=None, checkpoint_snapshot_hash=None,
+            affected_paths=(after.path,),
+        )
+        self._insert_txn(txn, receipt, managed=managed)
 
     def _prepare_revision(self, current, declared, manifest_text):
         """Validate the canonical proposal for both preflight and a guarded revision."""

@@ -47,6 +47,22 @@ bash scripts/upgrade.sh --profile standard
 bash scripts/upgrade.sh --package-version 0.80.0 --cli-sync always
 ```
 
+### Which dependency versions the service installs
+
+The installed launcher runs the upgrade. An older launcher can still resolve newer dependencies even when the worker package contains a lock.
+Once the worker serves a release with lock support, refresh the launcher with `--refresh-launcher`.
+An unattended upgrade also refreshes it when a trigger fires.
+The next staging run reports the profile, dependency source and lock digest on standard error and saves them in `dependencies.json` beside the release.
+A release without a lock resolves dependencies from its package metadata.
+
+The managed Linux installer, launcher refresh and rehearsal use the same profile locks.
+Configure a package mirror as uv reads it: in `uv.toml`, or with `UV_DEFAULT_INDEX`, `UV_INDEX` or find-links.
+When uv reports a source other than PyPI and every pin of the release's hashed requirements export resolves through it, the install uses that export.
+Otherwise it uses the lock with direct download URLs, which older releases also carry.
+The mirror must serve the pinned wheels, including the CUDA build for profiles that use PyTorch.
+For GPU work on Linux, check that the driver supports the CUDA version of the wheel.
+The Linux lock selects the CUDA build of torch that `pyproject.toml` pins.
+
 For a personal candidate that has not been published, the staging module also
 accepts a local wheel directly. Supply the full source commit that produced the
 wheel; staging copies the artifact into its owner-only release directory and
@@ -286,7 +302,7 @@ exits 1.
    launcher. Otherwise the run stops nothing and the report names the step to take.
 4. The unit's main process is the only listener on its port.
 5. No full lexical repair is running.
-6. The serving release resolves as a launcher install (`uv pip install --dry-run`).
+6. The launcher can install the serving release and its profile dependencies (`uv pip install --dry-run`).
 7. The launcher's frozen package set installs from the local uv cache with `uv pip install
    --offline` into a throwaway venv under the run's scratch directory, which the script then
    deletes. The venv needs disk for the launcher's packages. A failure here means the
@@ -567,6 +583,7 @@ EVERMATTER_DISABLE_CLIP=1
 HF_HUB_OFFLINE=1
 HF_HOME=LIVE_VALUE
 EVERMATTER_PRELOAD_MODELS=LIVE_VALUE
+EVERMATTER_PRELOAD_RERANKER=LIVE_VALUE
 EVERMATTER_STANDBY_WARM_SECONDS=LIVE_VALUE
 EVERMATTER_COLD_START_SECONDS=LIVE_VALUE
 EVERMATTER_LOCAL_PORT=LOCAL_PORT

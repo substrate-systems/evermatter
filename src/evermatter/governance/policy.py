@@ -40,12 +40,15 @@ from typing import Any, TypeVar
 
 import yaml
 
-from .. import context_refs, held_fs, memory_refs, reserved_paths
+from .. import context_refs, held_fs, kbdir, memory_refs, reserved_paths
+from ..cli_ops import OpError
 from ..kbdir import managed_join, managed_root, managed_split_parts
 from . import artifact_census
 from . import store as store_module
 
 GOVERNANCE_DIRNAME = "_Governance"
+#: The marker that a governed policy commit writes in the governance folder until it completes.
+PENDING_MARKER = ".policy-mutation.pending.json"
 
 
 def is_governance_path(rel_path: str) -> bool:
@@ -987,10 +990,28 @@ _Signature = tuple[tuple[str, int, int, int, int, int], ...]
 # pressure. Not a defect; revisit only if that convention itself changes.
 _CACHE: dict[str, tuple[_Signature, Policy]] = {}
 _LAST_GOOD: dict[str, Policy] = {}
+#: Each policy that `_load_unguarded` returned, with the signature it walked, while `unproven_release_policy` decides.
+_WALKED: ContextVar[list[tuple[Policy, _Signature]] | None] = ContextVar("exomem_policy_walked", default=None)
 
 
 def governance_root(vault_root: Path) -> Path:
-    return managed_root(Path(vault_root)) / GOVERNANCE_DIRNAME
+    vault_root = Path(vault_root)
+    root = managed_root(vault_root) / GOVERNANCE_DIRNAME
+    if kbdir.bound().layout is kbdir.Layout.ROOT:
+        try:
+            root.lstat()
+        except FileNotFoundError:
+            old = vault_root / managed_join(GOVERNANCE_DIRNAME, layout=kbdir.Layout.NESTED)
+            try:
+                old.lstat()
+            except FileNotFoundError:
+                return root
+            raise OpError(
+                "RELAYOUT_GOVERNANCE_UNMOVED",
+                "This root vault's governance files are still under its former managed folder.",
+                "With the service stopped, resume store-mode relayout --apply or undo with --revert.",
+            ) from None
+    return root
 
 
 def _finding(code: str, path: str, detail: str, *, severity: str = "error") -> dict[str, str]:
@@ -1005,7 +1026,7 @@ _OPERATIONAL_DIRECTORIES = frozenset({"events", "deletion-tombstones", "archives
 _CURATION_DIRECTORY = "curation"
 
 
-def _iter_all_files(root: Path, *, policy_inputs: bool = False):
+def _iter_all_files(root: Path, *, policy_inputs: bool = False, checkpoint: Callable[[], None] | None = None):
     """Files under `root` in path order, without operational state.
 
     Operational directories are pruned, never entered, so the walk costs what the
@@ -1013,17 +1034,22 @@ def _iter_all_files(root: Path, *, policy_inputs: bool = False):
     stat'ed one file per curation record on every call to prove the policy unchanged.
     The authoring gate (`has_conflict_copy`) and the authoring snapshot keep the records,
     so a conflict copy there still stops authoring and stored snapshots stay valid.
+    `checkpoint` runs before each directory and each file, so a read's deadline ends the walk.
     """
     if not root.is_dir():
         return
     pruned = _OPERATIONAL_DIRECTORIES | ({_CURATION_DIRECTORY} if policy_inputs else frozenset())
     found: list[Path] = []
     for current, directories, names in os.walk(root):
+        if checkpoint is not None:
+            checkpoint()
         if Path(current) == root:
             directories[:] = [name for name in directories if name not in pruned]
             names = [name for name in names if name not in pruned]
         found.extend(Path(current, name) for name in names)
     for p in sorted(found):
+        if checkpoint is not None:
+            checkpoint()
         if p.is_file() and not _is_operational_state(root, p):
             yield p
 
@@ -1214,9 +1240,9 @@ def _iter_policy_files(root: Path) -> list[tuple[str, Path]]:
     return out
 
 
-def _signature(root: Path) -> _Signature:
+def _signature(root: Path, *, checkpoint: Callable[[], None] | None = None) -> _Signature:
     entries = []
-    for p in _iter_all_files(root, policy_inputs=True):
+    for p in _iter_all_files(root, policy_inputs=True, checkpoint=checkpoint):
         try:
             stat = p.stat()
         except OSError:
@@ -1246,6 +1272,17 @@ def _content_fingerprint(root: Path, files: list[tuple[str, Path]]) -> str:
 def _load_unguarded(vault_root: Path) -> Policy:
     """Load (or reuse the cached compile of) the vault's governance policy.
 
+    `unproven_release_policy` also takes the signature that this load walked (`_WALKED`).
+    """
+    loaded, signature = _load_unguarded_walked(vault_root)
+    if (walked := _WALKED.get()) is not None:
+        walked.append((loaded, signature))
+    return loaded
+
+
+def _load_unguarded_walked(vault_root: Path) -> tuple[Policy, _Signature]:
+    """`_load_unguarded`, with the signature of the policy files that it walked.
+
     No `_Governance/` directory, and no recognized policy files AND no
     conflicted-copy siblings, is the same case: the cached `EMPTY_POLICY`
     singleton — every downstream caller's first line is
@@ -1268,19 +1305,19 @@ def _load_unguarded(vault_root: Path) -> Policy:
     key = str(root)
     if not root.is_dir():
         _CACHE.pop(key, None)
-        return EMPTY_POLICY
+        return EMPTY_POLICY, ()
 
     signature = _signature(root)
     cached = _CACHE.get(key)
     if cached is not None and cached[0] == signature:
-        return cached[1]
+        return cached[1], signature
 
     files = _iter_policy_files(root)
     conflicts = [p for p in _iter_all_files(root, policy_inputs=True) if is_conflict_copy(p.name)]
 
     if not files and not conflicts:
         _CACHE.pop(key, None)
-        return EMPTY_POLICY
+        return EMPTY_POLICY, signature
 
     if conflicts:
         conflict_findings = tuple(
@@ -1295,22 +1332,22 @@ def _load_unguarded(vault_root: Path) -> Policy:
         if cached is not None:
             # Deliberately do not touch `_CACHE`: the last good compile stays
             # exactly as it was for the next non-conflicted load.
-            return dataclasses.replace(cached[1], findings=conflict_findings)
-        return _blocked(conflict_findings)
+            return dataclasses.replace(cached[1], findings=conflict_findings), signature
+        return _blocked(conflict_findings), signature
 
     fingerprint = _content_fingerprint(root, files)
     if cached is not None and cached[1].fingerprint == fingerprint:
         # Content unchanged (e.g. a bare touch) — keep the parsed policy, just
         # refresh the cheap signature so the next call short-circuits again.
         _CACHE[key] = (signature, cached[1])
-        return cached[1]
+        return cached[1], signature
 
     findings, scopes, rules, grants, release_grants = _compile(root, files)
     errors = [f for f in findings if f["severity"] == "error"]
     if errors:
         if cached is not None:
-            return dataclasses.replace(cached[1], findings=tuple(findings))
-        return _blocked(tuple(findings))
+            return dataclasses.replace(cached[1], findings=tuple(findings)), signature
+        return _blocked(tuple(findings)), signature
 
     compiled = Policy(
         fingerprint=fingerprint,
@@ -1321,7 +1358,7 @@ def _load_unguarded(vault_root: Path) -> Policy:
         findings=tuple(findings),
     )
     _CACHE[key] = (signature, compiled)
-    return compiled
+    return compiled, signature
 
 
 def _marker_probe(vault_root: Path) -> tuple[str, bool, str | None]:
@@ -1541,7 +1578,8 @@ def _bounded_policy_signature(root: Path, *, max_entries: int = _RELEASE_POLICY_
                 if directory == root and entry.name in pruned:
                     continue
                 if directory == root and entry.name in _DOCUMENT_KINDS and entry.is_symlink():
-                    # The compiler follows a linked document directory that this walk cannot prove.
+                    # The policy fingerprint reads a linked document directory that this walk, like the compiler's, never
+                    # enters, so the walk cannot prove it.
                     return None
                 path = Path(entry.path)
                 if entry.is_dir(follow_symlinks=False):
@@ -1587,6 +1625,124 @@ def bounded_empty_release_policy(vault_root: Path) -> Iterator[bool | None]:
         _REQUEST_POLICIES.reset(token)
 
 
+class SessionReleaseUnproven(Exception):
+    """A delegated session whose release part no fixed value can name: a failed read of the session store, more
+    active grants than a stamp holds, a stored purpose or grant that fails validation
+    (`_session_release_authority`), or a vault whose stamp holds no session part, such as an enrolled vault whose
+    custody names another activation (`unproven_release_policy`). Its read queues until task 4.7."""
+
+
+@dataclass(frozen=True)
+class UnprovenReleasePolicy:
+    """The policy that a release decided under where the bounded check could not prove it (design D4).
+
+    ``inputs`` are what the release reads again at fixed cost inside the receipt's transaction
+    (`release_inputs_current`). ``walked`` is the signature that the decision's load walked, which the
+    release walks again before its receipt (`release_walk_current`), or None where the policy did not
+    come from the files: an exact-v4 store, the fail-closed floor, or the last good policy behind a
+    pending mutation. ``inputs`` name each of those states.
+    """
+
+    vault_root: Path
+    who: Any
+    inputs: tuple
+    walked: _Signature | None
+
+
+def _followed_stamp(path: Path):
+    """The stat of ``path``, following links, as a value: absence and a failed stat are values too."""
+    try:
+        status = path.stat()
+    except FileNotFoundError:
+        return "absent"
+    except OSError as error:
+        return f"unreadable:{error.errno}"
+    return status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns
+
+
+def _release_inputs(vault_root: Path, who) -> tuple:
+    """What an unproven policy's release compares at fixed cost, whatever the size of the policy."""
+    root = governance_root(vault_root)
+    marker = root / PENDING_MARKER
+    try:
+        status = marker.lstat()
+        marker_stamp = status.st_ino, status.st_size, status.st_mtime_ns
+    except FileNotFoundError:
+        marker_stamp = "absent"
+    except OSError as error:
+        marker_stamp = f"unreadable:{error.errno}"
+    governance = _followed_stamp(root)
+    return (
+        store_module.release_guard_state(vault_root),
+        marker_stamp,
+        # Only the folder's identity: a receipt creates its `events` folder there, and every policy input
+        # below it sits in one of the three document folders or is the marker, each stamped on its own.
+        governance[:2] if isinstance(governance, tuple) else governance,
+        tuple(_followed_stamp(root / kind) for kind in _DOCUMENT_KINDS),
+        disclosure_authority_stamp(
+            vault_root, who, connection=store_module.receipt_policy_connection(vault_root), walk=False,
+            marker=False, session_unproven=True,
+        ),
+    )
+
+
+@contextmanager
+def unproven_release_policy(vault_root: Path, who) -> Iterator[UnprovenReleasePolicy]:
+    """Decide a read's release under the policy that `load` loads, where the bounded check cannot prove it.
+
+    The store thread would load the same policy: the compiled policy, or the fail-closed floor for an
+    unavailable custody, a pointer that does not match, an orphan marker, or a cold start without a last
+    good policy. The read keeps it for the rest of its body. The fixed inputs are read before the load,
+    so a change during the load shows when the release reads them again. Raises `SessionReleaseUnproven`.
+    """
+    vault_root = Path(vault_root)
+    inputs = _release_inputs(vault_root, who)
+    if who.verified_authorization_session is not None and not _holds_session_part(inputs[-1]):
+        # A session's decisions record its part whatever the vault's state (`note_session_decision`), and only a stamp
+        # with a session part can match them: such a release would fail its recheck on every try.
+        raise SessionReleaseUnproven()
+    walked: list[tuple[Policy, _Signature]] = []
+    token = _WALKED.set(walked)
+    try:
+        with outside_request_policy_snapshot():
+            decided = _load_guarded(vault_root)
+    finally:
+        _WALKED.reset(token)
+    # Only the last load of the guard's retries can be the one that `_load_guarded` returned.
+    signature = walked[-1][1] if walked and walked[-1][0] is decided else None
+    policies = _REQUEST_POLICIES.set({str(governance_root(vault_root)): decided})
+    derived = _REQUEST_DERIVED.set({})
+    try:
+        yield UnprovenReleasePolicy(vault_root, who, inputs, signature)
+    finally:
+        _REQUEST_DERIVED.reset(derived)
+        _REQUEST_POLICIES.reset(policies)
+
+
+def release_walk_current(decision: UnprovenReleasePolicy) -> bool:
+    """Whether the policy files still have the signature that the decision's load walked.
+
+    The release runs this once before its receipt and its pin, so the walk's cost never holds the
+    receipt's transaction. It walks within the read's deadline and never loads the policy again.
+    """
+    from .. import request_budget
+
+    if decision.walked is None:
+        return True
+    root = governance_root(decision.vault_root)
+    return _signature(root, checkpoint=request_budget.checkpoint) == decision.walked
+
+
+def release_inputs_current(decision: UnprovenReleasePolicy, session_decisions: list) -> bool:
+    """Whether the decision's fixed inputs hold inside the receipt's transaction, at a cost that the size of the
+    policy never changes. An in-place rewrite of a policy file after `release_walk_current` is not seen."""
+    try:
+        inputs = _release_inputs(decision.vault_root, decision.who)
+    except SessionReleaseUnproven:
+        return False
+    return inputs == decision.inputs and session_decisions_current(inputs[-1], session_decisions)
+
+
 def load(vault_root: Path) -> Policy:
     """Load policy behind a non-creating seqlock-style authoring guard."""
     snapshot = _REQUEST_POLICIES.get()
@@ -1623,7 +1779,7 @@ def _session_release_authority(conn: sqlite3.Connection, session, audience: str,
     try:
         # The session's own row alone: a purpose or grant that fails validation must not read as an ended session,
         # since a request that declares its purpose still decides with the grants.
-        authorization_session_authority._active_context(conn, session, now=now)
+        authorization_session_authority.require_active_session_row(conn, session, now=now)
     except AuthorizationSessionUnreadable:
         raise
     except AuthorizationSessionUnavailable:
@@ -1672,13 +1828,17 @@ def session_decisions_current(stamp, decided: list) -> bool:
     """Whether every recorded decision read the session part of ``stamp``, a stamp read at the release."""
     if not decided:
         return True
+    return _holds_session_part(stamp) and all(part == stamp[2] for part in decided)
+
+
+def _holds_session_part(stamp) -> bool:
     # Only an enrolled vault's stamp, (control, pointer, session part), holds a session part.
-    return isinstance(stamp, tuple) and len(stamp) == 3 and all(part == stamp[2] for part in decided)
+    return isinstance(stamp, tuple) and len(stamp) == 3
 
 
 def disclosure_authority_stamp(
     vault_root: Path, who, *, connection: sqlite3.Connection | None = None, title_release: bool = False,
-    walk: bool = True,
+    walk: bool = True, marker: bool = True, session_unproven: bool = False,
 ):
     """Name the active policy and session dependencies at a restricted disclosure cutoff.
 
@@ -1687,8 +1847,12 @@ def disclosure_authority_stamp(
     Title ambiguity uses a larger fixed entry cap for its single legacy cutoff check.
     ``walk=False`` leaves out that walk over the legacy policy files, for a recheck in the same
     receipt transaction after a walk: it keeps the pending marker, the guard and session reads.
+    ``marker=False`` names the rest where a pending marker stands, for a caller that compares the
+    marker itself (`release_inputs_current`). ``session_unproven`` raises `SessionReleaseUnproven`
+    where the session's own read leaves its part unproven, instead of returning None.
     """
     from . import authorization_custody, schema_v4
+    from .authorization_session_lifecycle import AuthorizationSessionUnavailable
 
     root = Path(vault_root)
     custody_configured = (os.environ.get(authorization_custody.KEYRING_FILE_ENV)
@@ -1700,7 +1864,8 @@ def disclosure_authority_stamp(
         except FileNotFoundError:
             pass
         else:
-            return None
+            if marker:
+                return None
         now = int(time.time())
         control = (authorization_custody.load_authorization_custody(root, now=now).control
                    if custody_configured else None)
@@ -1724,9 +1889,14 @@ def disclosure_authority_stamp(
                             pointer.activation_state_digest)):
                     return None
                 session = who.verified_authorization_session
-                authority = _session_release_authority(
-                    conn, session, who.audience_id, now,
-                ) if session is not None else None
+                try:
+                    authority = _session_release_authority(
+                        conn, session, who.audience_id, now,
+                    ) if session is not None else None
+                except AuthorizationSessionUnavailable:
+                    if session_unproven:
+                        raise SessionReleaseUnproven() from None
+                    raise
                 if title_release and authority == SESSION_UNAVAILABLE_STAMP:
                     # Title release of an ended session stays unproven, as before the fixed part existed.
                     return None

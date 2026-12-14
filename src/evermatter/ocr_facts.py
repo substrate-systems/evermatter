@@ -7,12 +7,102 @@ text availability through both the job result and the sidecar.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 MAX_EXTRACTION_ENGINE_BYTES = 256
+#: Server readings an image keeps: a dense printed page has a few hundred words. A pass that reads more keeps
+#: none, and its text then counts as text without boxes (`media_readings`).
+MAX_SERVER_WORDS = 2000
+#: The encoded words of one pass, in the job result and on the page (`media_readings.server_batch`), so that a job
+#: result keeps its existing slack beside its two texts. A page row holds no text, so words within it fit the page.
+MAX_SERVER_WORD_BYTES = 160 * 1024
+#: One OCR word; Tesseract splits text at spaces, so a longer one is no word.
+MAX_WORD_CHARS = 256
+_ENGINE_CHARS = 64
 # The version and boolean tokens belong to the extraction provenance format.
 # An old image label starts with tesseract, even with a configured caption basename.
 _OCR_TEXT_PREFIX = "ocr-v1:"
+
+
+@dataclass(frozen=True)
+class BoxedWord:
+    """One word of the pass behind an image's searched text, as OCR read it."""
+
+    text: str
+    #: The reader's own confidence, 0-100.
+    confidence: float
+    #: Left, top, width and height in the pixels of the upright image.
+    box: tuple[int, int, int, int]
+    #: Where the word stands in the searched text; None for a word withheld under the confidence floor.
+    span: tuple[int, int] | None
+
+
+@dataclass(frozen=True)
+class OcrWords:
+    """The words, with their boxes, of the OCR pass whose text an image's page searches: its server readings."""
+
+    engine: str
+    #: The version the reader states; None when it states none.
+    version: str | None
+    #: The upright image's width and height in pixels, which every box counts in.
+    pixels: tuple[int, int]
+    words: tuple[BoxedWord, ...]
+
+    def as_payload(self) -> dict[str, object]:
+        return {
+            "engine": self.engine, "version": self.version, "pixels": list(self.pixels),
+            "words": [[w.text, w.confidence, *w.box, *(w.span or (None, None))] for w in self.words],
+        }
+
+    def encoded_bytes(self) -> int:
+        return len(json.dumps(self.as_payload(), ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+    @classmethod
+    def from_payload(cls, value: object) -> OcrWords:
+        """Rebuild the words from a job result; anything outside the closed shape or its bounds is a corrupt result."""
+        if not isinstance(value, dict) or set(value) != {"engine", "version", "pixels", "words"}:
+            raise ValueError("OCR words must be a mapping of the known fields")
+        engine, version, pixels, words = value["engine"], value["version"], value["pixels"], value["words"]
+        if not _is_text(engine, _ENGINE_CHARS) or not (version is None or _is_text(version, _ENGINE_CHARS)):
+            raise ValueError("OCR words need the reader's engine and its version or null")
+        if not (isinstance(pixels, list) and len(pixels) == 2 and all(_is_count(p) and p > 0 for p in pixels)):
+            raise ValueError("OCR words need the image's width and height")
+        if not isinstance(words, list) or len(words) > MAX_SERVER_WORDS:
+            raise ValueError("OCR words must be a bounded list")
+        parsed = tuple(_word(item, (pixels[0], pixels[1])) for item in words)
+        result = cls(engine, version, (pixels[0], pixels[1]), parsed)
+        if result.encoded_bytes() > MAX_SERVER_WORD_BYTES:
+            raise ValueError("OCR words exceed their byte bound")
+        return result
+
+
+def _is_text(value: object, limit: int) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= limit and len(value.splitlines()) == 1
+
+
+def _is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _word(item: object, pixels: tuple[int, int]) -> BoxedWord:
+    if not isinstance(item, list) or len(item) != 8:
+        raise ValueError("an OCR word is text, confidence, box and span")
+    text, confidence, left, top, width, height, start, end = item
+    if not _is_text(text, MAX_WORD_CHARS) or text != text.strip():
+        raise ValueError("an OCR word is one line of text")
+    if isinstance(confidence, bool) or not isinstance(confidence, int | float) or not 0 <= confidence <= 100:
+        raise ValueError("an OCR word's confidence is 0-100")
+    box = (left, top, width, height)
+    if not all(_is_count(v) for v in box) or left + width > pixels[0] or top + height > pixels[1]:
+        raise ValueError("an OCR word's box lies in the image")
+    if start is None and end is None:
+        span = None
+    elif _is_count(start) and _is_count(end) and start < end:
+        span = (start, end)
+    else:
+        raise ValueError("an OCR word's span is two offsets, or null when it was withheld")
+    return BoxedWord(text, float(confidence), box, span)  # type: ignore[arg-type]
 
 
 @dataclass(frozen=True)
@@ -23,6 +113,9 @@ class OcrFacts:
     low_confidence_text: str = ""
     #: Whether OCR retained any text before enrichment. None when unmeasured.
     text_available: bool | None = None
+    #: The words of the searched text with their boxes; None when the text has none. The job result carries
+    #: them beside this mapping (`media_jobs.extraction_ocr_fields`), which an older runtime reads unchanged.
+    words: OcrWords | None = None
 
     def as_payload(self) -> dict[str, object]:
         return {"confidence": self.confidence, "low_confidence_text": self.low_confidence_text}

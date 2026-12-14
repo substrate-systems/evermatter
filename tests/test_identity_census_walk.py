@@ -20,6 +20,7 @@ be relaxed is refusal on real unreadability, or on filesystem aliases.
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -56,70 +57,35 @@ def _seed(root: Path, *extra_pages: str) -> Path:
     return path
 
 
-class _RacingEntry:
-    """A directory entry whose target changes between listing and stat.
+def _substitute(monkeypatch, name: str, answer) -> list[str]:
+    """Make the walk's `lstat` of the entry called `name` return `answer(path)`, and record each such call.
 
-    Stands in for the real race: `os.scandir` already returned the name, and
-    by the time anyone asks the filesystem about it the answer has changed.
-    Records every `stat()` it receives so a test can assert the walk did not
-    ask at all.
+    The walk lists a folder, then `lstat`s each entry that its name rule admits: this stands in for an
+    entry that changed between the two.
     """
-
-    def __init__(self, entry: os.DirEntry, stat_calls: list[str], error: OSError) -> None:
-        self.name = entry.name
-        self.path = entry.path
-        self._stat_calls = stat_calls
-        self._error = error
-
-    def is_symlink(self) -> bool:
-        return False
-
-    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
-        return False
-
-    def is_file(self, *, follow_symlinks: bool = True) -> bool:
-        return False
-
-    def stat(self, *, follow_symlinks: bool = True):
-        self._stat_calls.append(self.name)
-        raise self._error
-
-
-class _AliasEntry:
-    """An entry that reports itself as a filesystem alias."""
-
-    def __init__(self, entry: os.DirEntry, stat_calls: list[str]) -> None:
-        self.name = entry.name
-        self.path = entry.path
-        self._stat_calls = stat_calls
-
-    def is_symlink(self) -> bool:
-        return True
-
-    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
-        return False
-
-    def is_file(self, *, follow_symlinks: bool = True) -> bool:
-        return False
-
-    def stat(self, *, follow_symlinks: bool = True):
-        self._stat_calls.append(self.name)
-        return os.stat(self.path)
-
-
-def _substitute(monkeypatch, name: str, factory) -> list[str]:
-    """Swap the scandir entry called `name` for one built by `factory`."""
     stat_calls: list[str] = []
-    real_scandir = os.scandir
+    real_lstat = os.lstat
 
-    def fake_scandir(directory):
-        entries = list(real_scandir(directory))
-        return [
-            factory(entry, stat_calls) if entry.name == name else entry for entry in entries
-        ]
+    def lstat(path, *args, **kwargs):  # noqa: ANN001, ANN202
+        if os.path.basename(os.fsdecode(path)) == name:
+            stat_calls.append(name)
+            return answer(path)
+        return real_lstat(path, *args, **kwargs)
 
-    monkeypatch.setattr(semantic_contract.os, "scandir", fake_scandir)
+    monkeypatch.setattr(os, "lstat", lstat)
     return stat_calls
+
+
+def _raising(error: OSError):
+    def answer(path):  # noqa: ANN001, ANN202
+        raise error
+
+    return answer
+
+
+def _alias(path):  # noqa: ANN001, ANN202
+    """What an `lstat` reports of a link: the entry itself, not its target."""
+    return os.stat_result((stat.S_IFLNK | 0o777, *tuple(os.stat(path))[1:]))
 
 
 def test_a_transient_sidecar_is_never_stat_ed(tmp_path: Path, monkeypatch) -> None:
@@ -129,11 +95,7 @@ def test_a_transient_sidecar_is_never_stat_ed(tmp_path: Path, monkeypatch) -> No
     _seed(tmp_path)
     (tmp_path / KB / SIDECAR).write_bytes(b"")
     stat_calls = _substitute(
-        monkeypatch,
-        SIDECAR,
-        lambda entry, calls: _RacingEntry(
-            entry, calls, FileNotFoundError(2, "No such file or directory", entry.path)
-        ),
+        monkeypatch, SIDECAR, _raising(FileNotFoundError(2, "No such file or directory", SIDECAR))
     )
 
     census = semantic_contract.build_stable_identity_census(tmp_path)
@@ -148,11 +110,7 @@ def test_a_markdown_page_deleted_mid_walk_is_skipped(tmp_path: Path, monkeypatch
     it."""
     _seed(tmp_path, GHOST_REL)
     stat_calls = _substitute(
-        monkeypatch,
-        "ghost.md",
-        lambda entry, calls: _RacingEntry(
-            entry, calls, FileNotFoundError(2, "No such file or directory", entry.path)
-        ),
+        monkeypatch, "ghost.md", _raising(FileNotFoundError(2, "No such file or directory", "ghost.md"))
     )
 
     census = semantic_contract.build_stable_identity_census(tmp_path)
@@ -168,13 +126,7 @@ def test_an_unreadable_markdown_page_still_fails_closed(tmp_path: Path, monkeypa
     """Only deletion is tolerated. Real unreadability must still refuse to
     vouch for the tree."""
     _seed(tmp_path, GHOST_REL)
-    _substitute(
-        monkeypatch,
-        "ghost.md",
-        lambda entry, calls: _RacingEntry(
-            entry, calls, PermissionError(13, "Permission denied", entry.path)
-        ),
-    )
+    _substitute(monkeypatch, "ghost.md", _raising(PermissionError(13, "Permission denied", "ghost.md")))
 
     with pytest.raises(activation_manifest.ActivationManifestError) as raised:
         semantic_contract.build_stable_identity_census(tmp_path)
@@ -259,7 +211,7 @@ def test_a_non_markdown_alias_still_refuses_the_census(tmp_path: Path, monkeypat
     """
     _seed(tmp_path)
     (tmp_path / KB / "aliased-subtree").mkdir()
-    _substitute(monkeypatch, "aliased-subtree", _AliasEntry)
+    _substitute(monkeypatch, "aliased-subtree", _alias)
 
     with pytest.raises(activation_manifest.ActivationManifestError) as raised:
         semantic_contract.build_stable_identity_census(tmp_path)

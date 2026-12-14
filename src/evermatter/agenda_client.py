@@ -157,5 +157,6 @@ def _refuse(code: str, message: str, *, cause: str | None = None) -> int:
 
 
 def _print(envelope: dict) -> None:
-    sys.stdout.write(json.dumps(envelope, ensure_ascii=False) + "\n")
+    # ASCII escapes, so a title in any script prints on a stdout of any encoding, such as a cp1252 console.
+    sys.stdout.write(json.dumps(envelope) + "\n")
     sys.stdout.flush()

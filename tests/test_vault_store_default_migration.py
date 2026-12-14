@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from filelock import FileLock
+from record_fixtures import LEDGER_MANIFEST_TEXT, ledger_item
 from test_collection_store_migration import (
     MIGRATE,
     OPERATOR,
@@ -18,13 +19,15 @@ from test_collection_store_migration import (
 )
 from test_managed_collections_migration import OPERATOR_SECRET, coordinator_url  # noqa: F401
 
-from evermatter import vault_backup
+from evermatter import record_formats, records, vault_backup
+from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import admission as collection_admission
 from evermatter.collection_store import authority, capability, connection, custody
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.governance.principal import library_scope
 from evermatter.init import init_vault
+from evermatter.kbdir import Layout
 from evermatter.vault_store import default_migration, mode
 from evermatter.vault_store import migrate as vault_migrate
 
@@ -142,6 +145,65 @@ def test_the_default_migration_enrols_an_empty_store_for_a_vault_with_no_collect
         assert store.execute("SELECT COUNT(*) FROM collections").fetchone() == (0,)
         assert store.execute("SELECT COUNT(*) FROM txns").fetchone() == (0,)
         assert store.execute("SELECT COUNT(*) FROM store_pages").fetchone()[0] > 0
+
+
+def _ledger_in(root, manifest_path):
+    """One file Records collection at `manifest_path`, with one row and the audit event its write logs."""
+    manifest = root / manifest_path
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(LEDGER_MANIFEST_TEXT, encoding="utf-8")
+    (manifest.parent / "Entries").mkdir()
+    loaded = collections.load_manifest(root, manifest)
+    records.bulk_upsert_records(
+        root, manifest_path, why="seed one entry", rows=[{"item": ledger_item()}],
+        expected_container_hash=record_formats.load_adapter(root, loaded).read().snapshot)
+    stop_writer()
+
+
+def test_the_default_migration_moves_a_root_layout_vault_and_its_file_collection(vault_root, monkeypatch):
+    """Defect: the audit scan read `Knowledge Base/log.md` in every vault, so a root-layout vault, the layout
+    every new vault gets, was refused "the migration inputs changed at the final comparison" and kept file mode."""
+    init_vault(vault_root, vault_layout=Layout.ROOT)
+    _ledger_in(vault_root, "Records/Publications/_collection.md")
+    assert (vault_root / "log.md").is_file() and not (vault_root / "Knowledge Base").exists()
+    _recording_backup(monkeypatch, [])
+
+    result = default_migration.migrate_by_default(vault_root, why="root layout drill")
+
+    assert result["status"] == "migrated"
+    assert result["migration"]["status"] == "migrated"
+    assert result["collection_store"] == {"created": True, "collections_migrated": 1}
+    assert mode.store_mode_active(vault_root)
+
+
+def test_a_vault_without_its_activity_log_names_the_missing_log(vault_root, monkeypatch):
+    """A collection's audit history lives in the activity log. Without the log the collection waits in files and
+    its blocker names the log, instead of a refusal that says the inputs changed."""
+    init_vault(vault_root)
+    _ledger_in(vault_root, "Knowledge Base/Records/Publications/_collection.md")
+    (vault_root / "Knowledge Base/log.md").unlink()
+    _recording_backup(monkeypatch, [])
+
+    result = default_migration.migrate_by_default(vault_root, why="missing log drill")
+
+    assert mode.store_mode_active(vault_root)
+    assert result["collection_store"] == {"created": True, "collections_migrated": 0}
+    [blocked] = [row for row in result["collections"]["collections"] if row["status"] == "blocked"]
+    assert "Knowledge Base/log.md" in blocked["blocker"]["reason"]
+
+
+def test_a_small_vaults_downtime_estimate_includes_the_cost_that_every_upgrade_pays(vault_root):
+    """Defect that this guards: the estimate scaled the migration step by page count alone, so a small vault
+    was promised about a second, while the stop, the store's creation and the restart that every upgrade
+    pays took far longer. A small vault's estimate starts from that fixed cost, and its basis names it."""
+    init_vault(vault_root)
+    fixed = default_migration.expected_downtime_seconds(0)
+
+    downtime = default_migration.downtime_estimate(vault_root)["downtime"]
+
+    assert fixed > 1.0, "an empty vault's estimate holds no fixed cost"
+    assert downtime["expected_seconds"] > fixed
+    assert "restart" in downtime["basis"]
 
 
 def test_a_blocked_collection_waits_in_files_and_never_keeps_the_vault_in_file_mode(vault_root, monkeypatch):

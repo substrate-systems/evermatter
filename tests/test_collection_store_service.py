@@ -24,7 +24,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import ExitStack, closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -1282,16 +1282,36 @@ def test_a_served_create_that_misses_its_publication_deadline_recovers_without_a
     service.stop()  # the handoff publishes; a pending create would refuse it as FLUSH_PENDING
 
 
+@pytest.mark.parametrize("head", ["readable", "unreadable"])
 def test_a_create_that_is_not_routine_answers_committed_when_its_publication_must_retry(
-        service, monkeypatch, quick_retry):
+        service, monkeypatch, quick_retry, head):
     """Defect: a create that is not routine and whose publication must retry raised after its commit, so its
-    caller heard an uncertain outcome for a saved collection and the store thread never set the back-off."""
+    caller heard an uncertain outcome for a saved collection and the store thread never set the back-off.
+    A failed read of the pending intent after that commit must not make the answer uncertain either."""
     root = service.root
     monkeypatch.setattr(capability, "RELEASED", ON)
     with monkeypatch.context() as fault:
         fault.setattr(authority, "routine_create", lambda intent: False)
         fault.setattr(admission, "_publish_current_epoch", lambda *args, **kwargs: replica.PublicationResult(
             "retry_pending", reason="publication interrupted", stopped=True))
+        if head == "unreadable":
+            create_new, pending_create, returned = admission.create_new, authority.pending_create, threading.Event()
+
+            def flagged_create(*args, **kwargs):
+                try:
+                    return create_new(*args, **kwargs)
+                finally:
+                    returned.set()
+
+            def unreadable(reader):
+                # The store thread runs the request, so its next read after the create returns is the request's own.
+                if returned.is_set():
+                    returned.clear()
+                    raise sqlite3.OperationalError("disk I/O error")
+                return pending_create(reader)
+
+            fault.setattr(admission, "create_new", flagged_create)
+            fault.setattr(authority, "pending_create", unreadable)
         created = call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
                        why="summary", idempotency_key="daily-create", response_detail="full")
         assert operational(created)["status"] == "committed"
@@ -1734,6 +1754,96 @@ def test_a_create_on_a_small_store_finishes_in_its_request(service):
 
     assert operational(created)["status"] == "committed" and not created.get("warnings")
     assert DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root)
+    assert append(root, DAILY, "Daily row")["outcome"] == "committed"
+
+
+@contextmanager
+def a_read_out_for_a_moment(manager):
+    """A read that borrows the store before the block starts and returns 0.2 s later, while the block may wait."""
+    borrowed, leave = threading.Event(), threading.Event()
+
+    def read():
+        with manager._collection_store_checkout():
+            borrowed.set()
+            leave.wait(10)
+
+    reader = threading.Thread(target=read)
+    reader.start()
+    assert borrowed.wait(5)
+    threading.Timer(0.2, leave.set).start()
+    try:
+        yield
+    finally:
+        leave.set()
+        reader.join(10)
+
+
+@pytest.mark.parametrize(("routine", "turn"), [(True, 1), (True, 2), (False, 2)],
+                         ids=["before its commit", "after its commit", "not routine, after its commit"])
+def test_a_create_waits_for_a_read_that_borrows_the_store(service, monkeypatch, routine, turn):
+    """Defect: a create retired the store's writer without waiting, so a read that borrowed the store at that
+    instant refused it as busy, and steady reads kept it from ever committing. A create that is not routine
+    retires again after its commit, where its resume finishes it."""
+    manager, original, retires = service.manager, admission._ProducerSession.runtime, []
+    if not routine:
+        monkeypatch.setattr(authority, "routine_create", lambda intent: False)
+
+    def runtime_beside_a_read(self, *, retire=True, **kwargs):
+        retires.extend([None] if retire else [])
+        if not retire or len(retires) != turn:
+            return original(self, retire=retire, **kwargs)
+        # The read is out when the create retires the writer, and returns while the create may still wait.
+        with a_read_out_for_a_moment(manager):
+            return original(self, retire=retire, **kwargs)
+
+    monkeypatch.setattr(admission._ProducerSession, "runtime", runtime_beside_a_read)
+
+    created = create_daily(service.root)
+
+    assert len(retires) >= turn
+    assert operational(created)["status"] == "committed"
+
+
+def test_a_routine_create_stays_committed_and_cuts_over_beside_a_read(service, monkeypatch):
+    """Defect: a routine create whose request ended before its publication read its collection's refusal after
+    its commit without a guard, so a failed read turned a saved create's answer into an error. And the store
+    thread's cutover retired the writer at once, so a read that borrowed the store just then refused it as busy."""
+    root, manager = service.root, service.manager
+    late = [True]
+    monkeypatch.setattr(admission, "time", late_clock(late))  # the request's own attempt misses its deadline
+    create_refusal, failed_reads = admission.create_refusal, []
+
+    def unreadable_once(*args, **kwargs):
+        if not failed_reads:
+            failed_reads.append(None)
+            raise sqlite3.OperationalError("disk I/O error")
+        return create_refusal(*args, **kwargs)
+
+    cut_over, cutovers = admission.cut_over_local, []
+
+    def cutover_beside_a_read(*args, **kwargs):
+        if late[0]:
+            return None  # the store thread waits until the create's answer is checked
+        try:
+            with a_read_out_for_a_moment(manager) if not cutovers else nullcontext():
+                result = cut_over(*args, **kwargs)
+        except CollectionStoreError as error:
+            cutovers.append(error.code)
+            raise
+        cutovers.append("finished" if result is not None else "not covered")
+        return result
+
+    monkeypatch.setattr(admission, "create_refusal", unreadable_once)
+    monkeypatch.setattr(admission, "cut_over_local", cutover_beside_a_read)
+
+    created = create_daily(root)
+
+    assert failed_reads, "the read after the commit never ran"
+    assert operational(created)["status"] == "committed"
+    assert "need not be sent again" in created["warnings"][0], created["warnings"]
+    late[0] = False
+    _until(lambda: DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root), seconds=30)
+    assert "COLLECTION_STORE_BUSY" not in cutovers, cutovers
     assert append(root, DAILY, "Daily row")["outcome"] == "committed"
 
 
@@ -3473,43 +3583,6 @@ def test_a_held_records_query_queues_when_policy_emptiness_cannot_be_proved(
             active.result(timeout=5)
 
 
-def test_a_held_records_query_refuses_oversized_access_before_loading_it(service, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-
-    from evermatter import access
-
-    root, server = service.root, runtime._server(service.root)
-    caller = threading.get_ident()
-    entered, release = threading.Event(), threading.Event()
-    path = access.access_config_path(root)
-    read_bytes = Path.read_bytes
-
-    def occupy():
-        entered.set()
-        assert release.wait(5)
-
-    def read_file(target):
-        if target == path and threading.get_ident() == caller:
-            pytest.fail("the detached caller tried an unbounded access policy read")
-        return read_bytes(target)
-
-    with ThreadPoolExecutor(max_workers=1) as worker:
-        active = worker.submit(server.call, occupy, wake_maintenance=False)
-        try:
-            assert entered.wait(2)
-            path.write_bytes(b"#" * (access.PUBLICATION_POLICY_MAX_BYTES + 1))
-            with monkeypatch.context() as guarded:
-                guarded.setattr(Path, "read_bytes", read_file)
-                guarded.setattr(service.manager, "_mutation_timeout_seconds", 0.3)
-                with pytest.raises(OpError) as refused:
-                    call(root, "record_memory", action="query", collection=CID, columns=["title"])
-            assert refused.value.code == "COLLECTION_STORE_BUSY"
-            assert not active.done()
-        finally:
-            release.set()
-            active.result(timeout=5)
-
-
 def test_a_queued_records_read_times_out_while_checkout_is_still_held(service, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -3869,7 +3942,10 @@ def test_only_a_move_of_the_lease_holds_or_ends_a_records_release(
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
 @pytest.mark.parametrize("change", ["retired-lease", "large-policy-tree"])
-def test_detached_records_refuses_when_final_receipt_proof_cannot_release(service, monkeypatch, change):
+def test_detached_records_withholds_the_page_when_final_receipt_proof_cannot_release(service, monkeypatch, change):
+    """A change inside the receipt's preparation fails the final proof, so the page decided before it is never
+    released. A retired lease refuses the read. A policy that grows past the bounded check's cap is read on the
+    read's one fresh snapshot (task 4.6), whose page is the only one with a receipt."""
     from concurrent.futures import ThreadPoolExecutor
 
     from evermatter.governance import policy, receipts
@@ -3898,6 +3974,8 @@ def test_detached_records_refuses_when_final_receipt_proof_cannot_release(servic
         if threading.get_ident() != caller:
             return target
         changed.append(True)
+        if len(changed) > 1:
+            return target
         if change == "retired-lease":
             retired = True
         else:
@@ -3927,14 +4005,20 @@ def test_detached_records_refuses_when_final_receipt_proof_cannot_release(servic
         holder = workers.submit(server.call, occupy, wake_maintenance=False)
         try:
             assert entered.wait(2)
-            with pytest.raises(OpError) as refused:
-                call(root, "record_memory", action="query", collection=CID, columns=["title", "target_path"])
-            assert refused.value.code in {
-                "WRITER_FENCED", "COLLECTION_STORE_BUSY", "COLLECTION_STORE_UNAVAILABLE", "QUERY_TIMEOUT",
-                "QUERY_RELEASE_CHANGED",
-            }
-            assert changed
-            assert not appended
+            query = dict(action="query", collection=CID, columns=["title", "target_path"])
+            if change == "retired-lease":
+                with pytest.raises(OpError) as refused:
+                    call(root, "record_memory", **query)
+                assert refused.value.code in {
+                    "WRITER_FENCED", "COLLECTION_STORE_BUSY", "COLLECTION_STORE_UNAVAILABLE", "QUERY_TIMEOUT",
+                    "QUERY_RELEASE_CHANGED",
+                }
+                assert changed
+                assert not appended
+            else:
+                fresh = call(root, "record_memory", **query)
+                assert [row["title"] for row in fresh["rows"] if row.get("target_path") == page] == ["Witnessed row"]
+                assert len(changed) == 2 and len(appended) == 1, "the page decided before the change was released"
         finally:
             retired = False
             if change == "retired-lease":
@@ -3985,7 +4069,7 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
     emit = egress.emit_boundary_receipt
     append_event = receipts.append_event
     reader_thread = None
-    appended = []
+    appended, admitted = [], []
 
     def read():
         nonlocal reader_thread
@@ -3997,9 +4081,11 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
         assert free_store.wait(10)
 
     def pause_emission(collector, **kwargs):
-        if kwargs.get("admit") is not None and threading.get_ident() == reader_thread and not prepared.is_set():
-            prepared.set()
-            assert deliver.wait(5)
+        if kwargs.get("admit") is not None and threading.get_ident() == reader_thread:
+            admitted.append(True)
+            if not prepared.is_set():
+                prepared.set()
+                assert deliver.wait(5)
         return emit(collector, **kwargs)
 
     def record_release(*args, **kwargs):
@@ -4078,8 +4164,9 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
         finally:
             free_store.set()
             deliver.set()
-        if change in {"withhold-off-page", "access-after-proof"}:
-            # The ordinary release path decides the changed rules on the read's one fresh snapshot (task 4.2).
+        if change in {"withhold-off-page", "access-after-proof", "access-unreadable"}:
+            # The ordinary release path decides the changed rules on the read's one fresh snapshot (task 4.2), and
+            # Access rules that cannot be read decide there under the state the queue reads (task 4.6).
             fresh = reading.result(timeout=5)
         elif hide:
             try:
@@ -4091,15 +4178,15 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
             # A host requirement that the reader sees but cannot read withholds the collection on that snapshot. A
             # marker that appears sends the read to the ordinary release path on its one fresh snapshot (task 4.4),
             # where the fixture's unverifiable marker fails the vault closed, as on the queue.
-            assert held.value.code == ("COLLECTION_NOT_FOUND" if change in {
-                "host-ceiling", "lifecycle-marker", "lifecycle-after-proof"} else "QUERY_RELEASE_CHANGED")
+            assert held.value.code == "COLLECTION_NOT_FOUND"
         else:
             # A publication step keeps the lease, so it never refuses the fresh snapshot.
             fresh = reading.result(timeout=5)
             assert len(appended) == 1
-    if change in {"withhold-off-page", "access-after-proof"}:
-        # Only the fresh snapshot's page has a receipt: the page decided under the earlier rules is withheld.
-        assert len(appended) == 1
+    if change in {"withhold-off-page", "access-after-proof", "access-unreadable"}:
+        # Only the fresh snapshot's page has a receipt: the page decided under the earlier rules reached its
+        # release and was withheld, so a second release was prepared.
+        assert len(admitted) == 2 and len(appended) == 1, "the page decided before the change was released"
         after = call(root, "record_memory", **query)
         assert (fresh["total_matched"], fresh["rows"]) == (after["total_matched"], after["rows"])
         if change == "withhold-off-page":
@@ -5230,6 +5317,107 @@ def test_queued_mutation_timeout_never_executes(service, monkeypatch, tmp_path):
             release.set()
             occupied.result(timeout=5)
     assert titles(service.root, CID) == ["Canonical"]
+
+
+def test_a_busy_refusal_names_what_held_the_store_thread(service, monkeypatch, tmp_path):
+    """A refused write says which turn held the store thread and for how long, by labels and numbers only."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from evermatter import request_budget
+    from evermatter.collection_store.source_dependencies import store_unit
+
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
+    server = runtime._SERVERS[service.root]
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        entered.set()
+        assert release.wait(10)
+
+    def sent_by_a_save():
+        # The save's command rides the context that the store thread runs the turn in.
+        trace = writer_lease._ACTIVE_MUTATION_TRACE.set(("request-under-test", "edit_memory", "none"))
+        try:
+            return store_unit(server, occupy)
+        finally:
+            writer_lease._ACTIVE_MUTATION_TRACE.reset(trace)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        # A unit sent from an evermatter module, so that its call site is a real label, not "unknown".
+        occupied = executor.submit(sent_by_a_save)
+        try:
+            assert entered.wait(5)
+            token = request_budget.set_current(request_budget.RequestBudget(
+                seconds=request_budget.DELIVERY_RESERVE_SECONDS + 0.5))
+            try:
+                with monkeypatch.context() as queue_timeout, pytest.raises(OpError) as busy:
+                    queue_timeout.setattr(service.manager, "_mutation_timeout_seconds", 0.1)
+                    call(service.root, "record_memory", action="append", collection=CID,
+                         item={"title": "Never accepted"}, item_key=LATER, why="queue timeout")
+            finally:
+                request_budget.reset_current(token)
+        finally:
+            release.set()
+            occupied.result(timeout=5)
+    assert busy.value.code == "COLLECTION_STORE_BUSY"
+    occupant = busy.value.details["store_thread"]["occupant"]
+    assert (occupant["execution"], occupant["command"], occupant["held_ms"] > 0) == ("unit", "edit_memory", True)
+    assert occupant["site"].startswith("collection_store.source_dependencies:store_unit:")
+    (refusal,) = journal_rows(tmp_path)
+    holder = refusal["refusal_holder"]
+    assert holder == {"source": "store_thread", "holder_kind": "unit", "operation": occupant["site"],
+                      "command": "edit_memory", "held_ms": holder["held_ms"], "queued_requests": 0,
+                      "wait": "queue"}
+    assert holder["held_ms"] >= occupant["held_ms"]
+    # The journal row keeps the labels, never the stack frames, a path or the refused item's text.
+    assert "Never accepted" not in str(holder) and str(service.root) not in str(holder)
+
+    # A read that ran past its own deadline names no occupant: the turn it would name is the read itself.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        entered.clear()
+        release.clear()
+        occupied = executor.submit(sent_by_a_save)
+        try:
+            assert entered.wait(5)
+            missed = server.missed_read().details["store_thread"]
+        finally:
+            release.set()
+            occupied.result(timeout=5)
+    assert missed["wait"] == "own_deadline" and "occupant" not in missed
+
+
+def test_a_busy_refusal_tells_an_idle_store_thread_from_one_busy_outside_a_tracked_turn(service):
+    """No occupant must not read as idle when the thread is busy with work that no turn tracks."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    server = runtime._SERVERS[service.root]
+    entered, release = threading.Event(), threading.Event()
+    real_derive = server._derive_owed
+
+    def untracked_work():
+        # Between turns the thread derives owed rows: work that sets no occupant.
+        entered.set()
+        assert release.wait(10)
+        return real_derive()
+
+    server._derive_owed = untracked_work
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        # A request wakes the idle thread, and its loop then reaches the work above; the request waits behind it.
+        waiting = executor.submit(server.call, lambda: None)
+        try:
+            assert entered.wait(10)
+            assert server._queue_refusal_state("queue")["occupant"] == {"execution": "untracked"}
+        finally:
+            release.set()
+            server._derive_owed = real_derive
+        waiting.result(timeout=30)
+    deadline = time.monotonic() + 10
+    while server._queue_refusal_state("queue")["occupant"] is not None:
+        assert time.monotonic() < deadline, "the thread never reached its idle wait"
+        time.sleep(0.05)
 
 
 INCIDENT_LOG = "Incident Log"

@@ -484,7 +484,7 @@ def environment_text(plan: Plan, live: Live) -> str:
         lines["HF_HUB_CACHE"] = hub
     elif live.environment.get("HF_HOME"):
         lines["HF_HOME"] = live.environment["HF_HOME"]
-    for suffix in ("PRELOAD_MODELS", "STANDBY_WARM_SECONDS", "COLD_START_SECONDS"):
+    for suffix in ("PRELOAD_MODELS", "PRELOAD_RERANKER", "STANDBY_WARM_SECONDS", "COLD_START_SECONDS"):
         if live.setting(f"EVERMATTER_{suffix}") is not None:
             lines[f"EVERMATTER_{suffix}"] = live.setting(f"EVERMATTER_{suffix}") or ""
     lines["EVERMATTER_LOCAL_PORT"] = plan.local_port
@@ -541,7 +541,11 @@ def build_copy(
             step=f"create the {which} environment",
         )
         run(
-            ["uv", "pip", "install", "--python", str(plan.python(which)), requirement],
+            [
+                "bash", "-c",
+                'REPO_ROOT="$1"; . "$1/scripts/_service-common.sh" && evermatter_install_managed "$2" "$3" "$4"',
+                "rehearsal", str(SCRIPTS.parent), str(plan.python(which)), args.profile, requirement,
+            ],
             env=env,
             cwd=plan.cwd,
             timeout=3600,

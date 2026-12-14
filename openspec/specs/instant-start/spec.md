@@ -155,7 +155,8 @@ process stays up.
 Setting `EXOMEM_EAGER_BOOT` truthy SHALL restore the previous fully-synchronous boot: `build_server()`
 SHALL run the complete warm sequence (lexical caches, then embedding, reranker, and CLIP preloads)
 to completion before returning, identical in ordering and soft-fail behavior to the background warm
-sequence, just performed inline.
+sequence, just performed inline. The reranker preload in that sequence follows the reranker preload
+policy, as the background sequence does.
 
 #### Scenario: Eager boot blocks until warm-up completes
 
@@ -169,7 +170,8 @@ sequence, just performed inline.
 
 - **WHEN** `EXOMEM_EAGER_BOOT` is set truthy
 - **THEN** the observable boot behavior (order of log lines, soft-fail handling, total blocking
-  time) matches the pre-instant-start boot sequence
+  time) matches the pre-instant-start boot sequence, except that the reranker loads only when the
+  reranker preload policy asks for it
 
 ### Requirement: Warm Readiness Logging
 
@@ -190,12 +192,11 @@ completes.
 
 ### Requirement: Explicit Model Pre-Download Command
 
-The system SHALL provide an `exomem warm` CLI subcommand that explicitly preloads the embedding
-model, reranker, and (when enabled) CLIP model, showing Hugging Face download progress on a TTY,
-reporting per-step durations, and exiting `0` on success or `1` if any required preload failed. An
-optional `--vault` flag SHALL additionally warm the lexical caches for that vault. The command
-SHALL respect `EXOMEM_DISABLE_EMBEDDINGS`, skipping model preloads with an explanatory message
-rather than failing.
+The system SHALL provide an `exomem warm` CLI subcommand that preloads the embedding model, the
+reranker and, when enabled, the CLIP model, and fetches the second OCR reader's served artifact when
+that reader needs one. It SHALL report each step with its duration and exit `0` on success or `1` if a
+required step failed. An optional `--vault` flag SHALL also warm that vault's lexical caches. Under
+`EXOMEM_DISABLE_EMBEDDINGS` it SHALL only fetch the artifact and say that it skips the models.
 
 #### Scenario: Warm command pre-downloads models with visible progress
 
@@ -205,15 +206,23 @@ rather than failing.
 
 #### Scenario: Warm command also warms lexical caches with --vault
 
-- **WHEN** `exomem warm --vault <path>` is run
+- **WHEN** `exomem warm --vault <path>` is run without `EXOMEM_DISABLE_EMBEDDINGS`
 - **THEN** the parsed-page cache, BM25 corpora, and wikilink resolver for that vault are warmed in
   addition to the model preloads
 
 #### Scenario: Warm command respects the embeddings kill switch
 
 - **WHEN** `exomem warm` is run with `EXOMEM_DISABLE_EMBEDDINGS` set
-- **THEN** model preloads are skipped with an explanatory message
+- **THEN** search-model preloads are skipped with an explanatory message
 - **AND** the command does not fail because of the skipped models
+- **AND** `--vault` warms no lexical caches
+
+#### Scenario: Warm command fetches the second reader's artifact on a lexical-only install
+
+- **WHEN** `exomem warm` is run with `EXOMEM_DISABLE_EMBEDDINGS` set and the second OCR reader's
+  setting names a script that reads from the served artifact
+- **THEN** the command fetches the artifact and reports the step
+- **AND** it exits `1` when the fetch fails
 
 #### Scenario: Warm command reports failure
 
@@ -509,3 +518,32 @@ rebuild derives from the same disk.
   that the resolver sees
 - **THEN** adoption declines with the topology reason and the caller pays the
   whole-vault pass as before
+
+### Requirement: Reranker Preload Is Opt-In Off macOS
+
+When model preload is on, warm-up SHALL NOT load the cross-encoder reranker on a host other than
+macOS unless `EVERMATTER_PRELOAD_RERANKER` is set truthy. Without that load, warm-up SHALL mark the
+`reranker` readiness component ready in its usual place in the order.
+
+#### Scenario: Preload leaves the reranker to its first use
+
+- **WHEN** a Linux or Windows service starts with model preload on and `EVERMATTER_PRELOAD_RERANKER` unset
+- **THEN** warm-up loads no reranker model and imports no torch for it
+- **AND** the `reranker` readiness component becomes ready after `embeddings` and before `clip`
+- **AND** the resolved resource policy reports `preload_reranker: false`
+
+#### Scenario: A worker with no visible CUDA device checks whether to rerank
+
+- **WHEN** a Linux or Windows worker with no visible CUDA device checks whether to rerank a search automatically
+- **THEN** the device probe SHALL select the CPU without importing torch
+- **AND** checking GPU memory and clearing the idle cache SHALL leave torch unloaded if the worker has never used it
+
+#### Scenario: macOS keeps the reranker preload
+
+- **WHEN** a macOS service starts with model preload on and `EVERMATTER_PRELOAD_RERANKER` unset
+- **THEN** warm-up loads the reranker before it marks the `reranker` component ready
+
+#### Scenario: The setting restores the reranker preload
+
+- **WHEN** the service starts with model preload on and `EVERMATTER_PRELOAD_RERANKER=1`
+- **THEN** warm-up loads the reranker before it marks the `reranker` component ready

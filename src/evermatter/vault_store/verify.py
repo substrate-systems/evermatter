@@ -79,20 +79,25 @@ def compare_tables(
     """
     staged.execute("ATTACH DATABASE ? AS expected", (str(expected_path),))
     try:
-        compared, found = [], []
-        for table, kind in staged.execute(
-            "SELECT name, type FROM pragma_table_list WHERE schema = 'expected' "
-            "AND type IN ('table', 'virtual') AND name NOT LIKE 'sqlite_%' ORDER BY name"
-        ).fetchall():
-            if table in _BUILD_STAMP_TABLES or (only is not None and table not in only):
-                continue
-            compared.append(table)
-            difference = _table_difference(staged, table, indexed=kind == "virtual")
-            if difference is not None:
-                found.append(difference)
-        return Comparison(tuple(compared), tuple(found))
+        return compare_attached(staged, only=only)
     finally:
         staged.execute("DETACH DATABASE expected")
+
+
+def compare_attached(conn: sqlite3.Connection, *, only: Collection[str] | None = None) -> Comparison:
+    """The same proof in a caller's snapshot, which already attached the expected rows."""
+    compared, found = [], []
+    for table, kind in conn.execute(
+        "SELECT name, type FROM pragma_table_list WHERE schema = 'expected' "
+        "AND type IN ('table', 'virtual') AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    ).fetchall():
+        if table in _BUILD_STAMP_TABLES or (only is not None and table not in only):
+            continue
+        compared.append(table)
+        difference = _table_difference(conn, table, indexed=kind == "virtual")
+        if difference is not None:
+            found.append(difference)
+    return Comparison(tuple(compared), tuple(found))
 
 
 def _table_difference(

@@ -9114,6 +9114,7 @@ class LeaseManager:
                 scope=implicit_idempotency_scope or idempotency_principal_scope,
                 targets=[str(mutation_subject)],
                 wide_hold=wide_hold,
+                refusal=error,
             )
             if handed_off:
                 store_attempt.deferred_refusal = journal_refusal
@@ -9243,12 +9244,14 @@ class LeaseManager:
         targets: list[str],
         wide_hold: Mapping[str, Any] | None = None,
         boundary_timing: tuple[float | None, float | None] | None = None,
+        refusal: BaseException | None = None,
     ) -> None:
         """Best-effort mutation-journal write. Never raises.
 
         `boundary_timing` is the `(wait_ms, hold_ms)` the row reports. A refusal that
         never held the boundary passes its own, so the row cannot borrow an earlier
         hold from this context; `None` reads the hold this context just finished.
+        `refusal` is the error of a failed row, from which a busy one adds what held the store.
         """
         # A retry of a parked upload session that refuses for the park's own reason adds no row.
         if outcome == "failed" and mutation_journal.repeats_parked_refusal(error_code):
@@ -9286,6 +9289,7 @@ class LeaseManager:
                 replica_id=self.config.replica_id,
                 scope=scope_kind,
                 targets=targets,
+                refusal_holder=None if refusal is None else mutation_journal.refusal_holder(refusal),
             )
         except Exception:  # noqa: BLE001 - the journal must never break a mutation
             pass
@@ -9846,7 +9850,7 @@ class LeaseManager:
         if vault_or_cell is not None:
             store_mode = False
             try:
-                from . import epistemic_graph, graph_sync
+                from . import epistemic_graph, graph_sync, listing_cache
                 from .vault_store import graph_state, mode, read
 
                 vault_root = Path(vault_or_cell)
@@ -9861,6 +9865,11 @@ class LeaseManager:
                     }
                     with read.snapshot(vault_root) as view:
                         diagnostics["vault_store"] = {"state": "available", "revision": view.revision}
+                        mismatch = listing_cache.record_from(read.listing_mismatch_value(view.connection))
+                    # This server process's own listing cache; the record's folder is left out of this surface.
+                    if isinstance(mismatch, dict):
+                        mismatch = {key: value for key, value in mismatch.items() if key != "folder"}
+                    diagnostics["vault_store"]["listing_cache"] = listing_cache.status(vault_root, mismatch)
                 else:
                     graph_status = graph_sync.status(vault_root)
                 if not store_mode and graph_status["state"] == "current":
@@ -10713,6 +10722,7 @@ def record_caller_refusal(
             scope=None,
             targets=list(targets),
             boundary_timing=(mutation_journal.boundary_wait_ms(error), None),
+            refusal=error,
         )
         if code == "MUTATION_BUSY" and not mutation_journal.repeats_parked_refusal(code):
             mutation_lock.record_client_visible_busy()
@@ -11919,6 +11929,13 @@ def invoke_command(
     # reserved-path routing has had its required first refusal opportunity.
     if selector_error is not None and command.name == "process_media":
         validate_process_media_operation(kwargs.get("operation", "process"))
+
+    if command.name == "read_agenda":
+        from . import agenda_census
+
+        # Before the disclosure boundary: its receipt would read the unreadable access boundary again and answer
+        # with that failure in place of the census's own refusal.
+        agenda_census.require_readable_boundary(Path(injected[0]))
 
     dispatch_command = command
     if job_start:

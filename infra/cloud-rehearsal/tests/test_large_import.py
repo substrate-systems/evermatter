@@ -86,7 +86,7 @@ def test_a_byte_budget_that_cannot_hold_the_fixed_files_is_refused():
 
 
 def test_every_manifest_entry_matches_the_bytes_on_disk_and_a_seed_reproduces_them(tmp_path):
-    specs = _layout(files=90)
+    specs = _layout(files=110)
     first = fixture.write_tree(tmp_path / "one", specs, seed="s")
     second = fixture.write_tree(tmp_path / "two", specs, seed="s")
     other = fixture.write_tree(tmp_path / "three", specs, seed="t")
@@ -100,7 +100,7 @@ def test_every_manifest_entry_matches_the_bytes_on_disk_and_a_seed_reproduces_th
 
 
 def test_notes_link_to_notes_and_attachments_that_exist(tmp_path):
-    specs = _layout(files=90)
+    specs = _layout(files=110)
     entries = fixture.write_tree(tmp_path, specs, seed="s")
     stems = {e.path.rsplit("/", 1)[-1][:-3] for e in entries if e.path.startswith("notes/area-")}
     attachments = {e.path.rsplit("/", 1)[-1] for e in entries if e.path.startswith("attachments/")}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -25,13 +26,13 @@ def test_walk_md_skips_private_batch_workspaces(
     workspace = tmp_path / f".exomem-batch-{'a' * 32}"
     workspace.mkdir()
 
-    real_iterdir = Path.iterdir
+    real_scandir = os.scandir
 
-    def guarded_iterdir(path: Path):
-        if path == workspace:
+    def guarded_scandir(path):
+        if Path(path) == workspace:
             raise PermissionError("private service workspace")
-        return real_iterdir(path)
+        return real_scandir(path)
 
-    monkeypatch.setattr(Path, "iterdir", guarded_iterdir)
+    monkeypatch.setattr(os, "scandir", guarded_scandir)
 
     assert list(find_corpus.walk_md(tmp_path)) == [visible]

@@ -46,16 +46,20 @@ _STOP_REASONS = {  # nosemgrep: ep-word-set -- the query runtime's closed error 
     "QUERY_BUSY": "store_busy",
 }
 
+#: Each part's meaning, by its number in `agenda.PART_NAMES`, which alone names the parts.
+_PART_MEANINGS = {
+    1: "Dated today, or a window that covers today.",
+    2: "A plan item whose status waits on someone else.",
+    3: "A plan item whose due date or deadline has passed.",
+    4: f"Dated in the next {agenda.HORIZON_DAYS} days.",
+    5: "A plan item whose window ended while it is still open.",
+    6: f"Every other open plan item: undated, dated later than the next {agenda.HORIZON_DAYS} days, "
+       "or started with no end.",
+}
+
 ROW_SCHEMA = {
-    "parts": [  # nosemgrep: ep-word-set -- the reply's own closed part names, each with its meaning
-        {"part": "today", "meaning": "Dated today, or a window that covers today."},
-        {"part": "waiting", "meaning": "A plan item whose status waits on someone else."},
-        {"part": "overdue", "meaning": "A plan item whose due date or deadline has passed."},
-        {"part": "next_days", "meaning": f"Dated in the next {agenda.HORIZON_DAYS} days."},
-        {"part": "ended_open", "meaning": "A plan item whose window ended while it is still open."},
-        {"part": "open", "meaning": "Every other open plan item: undated, dated later than the next "
-                                    f"{agenda.HORIZON_DAYS} days, or started with no end."},
-    ],
+    "parts": [{"part": agenda.PART_NAMES[number], "meaning": _PART_MEANINGS[number]}
+              for number in sorted(agenda.PART_NAMES)],
     "row_kinds": [
         {"row_kind": "plan_item", "meaning": "An item of a plan."},
         {"row_kind": "dated_record", "meaning": "A row of a Records collection that declares dates."},
@@ -85,6 +89,27 @@ def _owner_only() -> OpError:
     )
 
 
+def _unreadable_boundary() -> OpError:
+    return OpError(
+        "AGENDA_BOUNDARY_UNREADABLE",
+        "The access boundary could not be read, so the agenda census was not read.",
+        "Retry later. If it keeps failing, check that the vault's access settings can be read.",
+    )
+
+
+def require_readable_boundary(root: Path) -> None:
+    """Refuse when the access boundary cannot be read. The dispatcher runs it before its disclosure boundary opens.
+
+    That boundary's receipt reads the access boundary again after the census, and its own failure would then
+    answer in place of `AGENDA_BOUNDARY_UNREADABLE`. The refusal reads nothing and takes no input, so it needs no
+    receipt. Every other refusal stays in the census, inside the boundary.
+    """
+    from .governance.principal import effective_principal
+
+    if agenda.withheld(root, effective_principal()) == agenda.UNREADABLE:
+        raise _unreadable_boundary()
+
+
 def _require_owner(root: Path) -> None:
     """Refuse every caller but the owner with unrestricted access, before the store opens (`agenda.withheld`)."""
     from .governance.principal import effective_principal
@@ -92,11 +117,7 @@ def _require_owner(root: Path) -> None:
     why_not = agenda.withheld(root, effective_principal())
     if why_not == agenda.UNREADABLE:
         # The gate cannot tell whether the caller is unrestricted, so it reads nothing.
-        raise OpError(
-            "AGENDA_BOUNDARY_UNREADABLE",
-            "The access boundary could not be read, so the agenda census was not read.",
-            "Retry later. If it keeps failing, check that the vault's access settings can be read.",
-        )
+        raise _unreadable_boundary()
     if why_not is not None:
         raise _owner_only()
 
@@ -117,8 +138,7 @@ def census(vault_root: Path) -> dict[str, Any]:
         try:
             with runtime.read_session(root, store, limits=runtime.QueryLimits(profile=PROFILE)) as session:
                 clock = _as_of(root, session)
-                reading = agenda.read(session, root, clock[1], cap=CAP + 1, open_rest=True, by_slice=True,
-                                      facts=_facts)
+                reading = agenda.read(session, root, clock[1], census_cap=CAP + 1, facts=_facts)
         except QueryError as error:
             # Closing the session raises its deadline again. What the read returned stays true: it either
             # finished or kept its stop, so only a read that never returned is a whole-store failure.
@@ -129,7 +149,7 @@ def census(vault_root: Path) -> dict[str, Any]:
             failure = "store_unavailable"
     now, day = clock if clock is not None else _as_of(root, None)
     unchecked = [*_unchecked(reading, failure), *files]
-    rows = []
+    rows = None
     if reading is not None:
         rows = [_served(reading, row, now) for row in sorted(reading.rows[:CAP], key=agenda.row_order)]
     return {
@@ -138,7 +158,7 @@ def census(vault_root: Path) -> dict[str, Any]:
                 "note": None if day.zone_name else f"the UTC date: {day.why_utc or 'no time zone is set'}"},
         "complete": not unchecked,
         "unchecked": unchecked,
-        # A store that was not read has unknown coverage, as it has unknown counts: null, never empty.
+        # A store that was not read has unknown coverage and rows, as it has unknown counts: null, never empty.
         "coverage": _coverage(reading, day) if reading is not None else None,
         "counts": dict(reading.counts) if reading is not None else dict.fromkeys(PARTS),
         "row_schema": ROW_SCHEMA,

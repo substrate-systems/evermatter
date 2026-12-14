@@ -22,7 +22,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -342,6 +342,32 @@ def clear_legacy_policy_guard(vault_root: Path) -> dict[str, object] | None:
         initial.connection.close()
         return None
     return initial.observation if initial.observation is not None and initial.observation["state"] == "clear" else None
+
+
+def release_guard_state(vault_root: Path) -> str:
+    """The guard's state (clear, pending or blocked) at a release decision, or inside the release's receipt.
+
+    Only the state, never the generation: a receipt can create the sidecar, which moves the generation
+    and changes no policy. A store that cannot be read is blocked, as `policy.load` reads it.
+    """
+    from . import schema_v4
+
+    try:
+        connection = receipt_policy_connection(vault_root)
+        if connection is not None:
+            version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+            return str(_guard_generation_observation(connection, version, require_clear=True)["state"])
+        if not sidecar_path(vault_root).exists():
+            return "clear"
+        initial = _acquire_policy_read(vault_root, observe_legacy=True, deadline=_read_deadline(), require_clear=True)
+        if initial.connection is None:
+            return str(initial.observation["state"])
+        with closing(initial.connection) as connection:
+            connection.execute("BEGIN")
+            return str(_guard_generation_observation(
+                connection, schema_v4.SCHEMA_USER_VERSION, require_clear=True)["state"])
+    except (OSError, RuntimeError, sqlite3.Error):
+        return "blocked"
 
 
 def _initial_policy_read(vault_root: Path) -> _InitialPolicyRead:

@@ -3088,8 +3088,8 @@ def _material_lane(
         if not _is_current_page(vault_root, path, status_basis=status_basis):
             continue
         call_spans.measure(call_spans.PAGES_PARSED)
-        # The OCR words a sidecar withheld from search do not pick a page for a turn either.
-        page_body = find_types.without_low_confidence_ocr(page.body, page.frontmatter)
+        # The OCR words a sidecar withheld from search, and its readings' history, do not pick a page for a turn either.
+        page_body = find_types.searched_media_body(page.body, page.frontmatter)
         with call_spans.measure_ms(call_spans.HYDRATION_MS):
             document = semantic_units.parse_semantic_units(
                 page_body, path=path, validate=False,

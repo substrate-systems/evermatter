@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
 import yaml
@@ -24,6 +25,9 @@ from . import (
     store,
 )
 from .principal import OWNER_AUDIENCE, RequestPrincipal
+
+if TYPE_CHECKING:
+    from .policy import ReleaseGrant
 
 PREFIX = "__exomem_raw_v1__"
 #: The frontmatter key of a protected companion's binding block, which the RAW protection format fixes.
@@ -167,6 +171,16 @@ def binding(root: Path, path: str, *, artifact_copy: reserved_paths.GenericFileC
     return None
 
 
+def release_matches_binding(grant: ReleaseGrant, found: tuple[dict, str, str]) -> bool:
+    """Whether the approved location, identity, revision and companion bytes match."""
+    block, companion, companion_hash = found
+    spec = grant.raw_protection
+    return bool(spec is not None
+                and context_refs.stored(grant.ref) == context_refs.stored(block["original_ref"])
+                and grant.path == companion and grant.content_hash == companion_hash
+                and spec["artifact_sha256"] == block["artifact_sha256"] and spec["revision"] == block["revision"])
+
+
 def _authority(
     root: Path, who: RequestPrincipal, *, report_unreadable: bool = False,
 ) -> tuple[bool, str | None]:
@@ -263,12 +277,7 @@ def permits(
         return False
     block, companion, companion_hash = found
     for grant in grants:
-        spec = grant.raw_protection
-        if (context_refs.stored(grant.ref) != context_refs.stored(block["original_ref"])
-                or grant.path != companion
-                or grant.content_hash != companion_hash
-                or spec["artifact_sha256"] != block["artifact_sha256"]
-                or spec["revision"] != block["revision"]):
+        if not release_matches_binding(grant, found):
             continue
         try:
             if artifact_copy is not None:

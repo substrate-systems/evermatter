@@ -339,7 +339,8 @@ def _taken_runtime(session):
     outlasts the bound leaves the hold unwritten and another request's turn.
     """
     runtime = session.runtime(retire=False)
-    if not runtime.retire_idle_handle(drain_seconds=takeover.SETTLE_DRAIN_SECONDS):
+    if not runtime.retire_idle_handle(drain_seconds=takeover.SETTLE_DRAIN_SECONDS,
+                                      drain_cause=connection.IMPORT_DRAIN):
         raise maintenance_jobs.HoldNotStarted("a read still borrows the collection store's writer")
     return runtime
 

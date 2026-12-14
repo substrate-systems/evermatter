@@ -211,3 +211,23 @@ def test_an_activation_has_no_nearer_deadline_until_the_operator_sets_one() -> N
     assert request_budget.activation_budget_seconds({}) is None
     assert request_budget.activation_budget_seconds({variable: "2"}) == 2.0
     assert request_budget.activation_budget_seconds({variable: "soon"}) is None
+
+
+def test_a_read_inside_the_reserve_stops_at_the_reserve_not_at_an_outer_checkpoint() -> None:
+    """A checkpoint bound for the whole call let a count run on into the reserve its reply needed."""
+    call = request_budget.RequestBudget(seconds=30.0)
+    token = request_budget.set_current(call)
+    try:
+        outer = request_budget.ReadCheckpoint(call, bound_store_reads=True)
+        reserve = request_budget.DELIVERY_RESERVE_SECONDS
+        with request_budget.checking(outer), request_budget.leaving(reserve):
+            check = request_budget.nearest_checkpoint()
+            assert check is not None
+            assert check.budget.deadline == request_budget.current().deadline < call.deadline
+            with request_budget.checking(check):
+                # The child keeps the outer bound on store reads.
+                assert request_budget.store_read_checkpoint() is check
+        with request_budget.checking(outer):
+            assert request_budget.nearest_checkpoint() is outer
+    finally:
+        request_budget.reset_current(token)

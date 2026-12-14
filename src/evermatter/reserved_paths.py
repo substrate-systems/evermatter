@@ -43,7 +43,10 @@ from . import (
 from .cli_ops import OpError
 from .kbdir import (
     Layout,
+    bound,
+    is_managed_root_name,
     managed_join,
+    managed_root_key,
     managed_root_parts,
     managed_root_rel,
     managed_split_parts,
@@ -85,10 +88,12 @@ FACE_DELETION_DIRNAME = "face-deletion"
 # `vault.SCHEMA_OVERLAY_DIRNAME`, which this module cannot import; a test keeps the two in step.
 LAYOUT_RECORD_DESCRIPTOR_ID = "layout-record"
 LAYOUT_RECORD_NAME = "vault-layout.yaml"
+RELAYOUT_RECORD_NAME = "relayout-record.yaml"
 LAYOUT_RECORD_PATH = f"_schema/{LAYOUT_RECORD_NAME}"
 # The wrapper's record, as a `root` vault's managed root (the vault root) spells it: with no vault-root record it
 # decides the layout, so a generic write must not create it either. Read once, at import, like the registry below.
 LAYOUT_WRAPPER_RECORD_PATH = managed_join(LAYOUT_RECORD_PATH, layout=Layout.NESTED).casefold()
+_RELAYOUT_RECORD_PATH = f"_schema/{RELAYOUT_RECORD_NAME}"
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 #: A recall sidecar named for the vector space it holds (`index_paths.space_sidecar_name`).
@@ -796,9 +801,10 @@ _REGISTRY = (
     ),
     InternalStateDescriptor(
         LAYOUT_RECORD_DESCRIPTOR_ID, "layout", StatePlacement.VAULT_CANONICAL,
-        # Store mode holds the record as a page, so the store keeps owning it.
+        # Both records belong to layout. The bulk prior-path map contains every moved page's name.
         vault_store=True,
-        exact=(LAYOUT_RECORD_PATH, LAYOUT_WRAPPER_RECORD_PATH),
+        exact=(LAYOUT_RECORD_PATH, LAYOUT_WRAPPER_RECORD_PATH, _RELAYOUT_RECORD_PATH,
+               managed_join(_RELAYOUT_RECORD_PATH, layout=Layout.NESTED).casefold()),
     ),
     InternalStateDescriptor(
         CONNECTOR_BOUNDARY_DESCRIPTOR_ID,
@@ -4050,15 +4056,21 @@ def classify_logical(value: object) -> PathClassification:
     """Classify one KB-relative or vault-prefixed spelling without touching disk."""
 
     if type(value) is str:
-        return _classify_logical_text(value, managed_state(), id(_REGISTRY))
+        return _classify_logical_text(value, classification_state(), id(_REGISTRY))
     return _classify_logical(value)
 
 
+def classification_state() -> tuple[str, tuple[str, ...], str]:
+    """The naming rules used by the reserved-path caches, including the legacy wrapper."""
+    root, unmanaged = managed_state()
+    return root, unmanaged, managed_root_key(layout=Layout.NESTED) if bound().layout is Layout.ROOT else root
+
+
 # A whole-vault walk classifies every entry, and the answer depends only on the
-# spelling, the managed root's name and unmanaged entries and the registry, which the key carries.
+# spelling, the layout naming rules and the registry, which the key carries.
 @functools.lru_cache(maxsize=65_536)
 def _classify_logical_text(
-    value: str, _managed: tuple[str, tuple[str, ...]], _registry_id: int
+    value: str, _managed: tuple[str, tuple[str, ...], str], _registry_id: int
 ) -> PathClassification:
     return _classify_logical(value)
 
@@ -4133,10 +4145,16 @@ def _prefilter() -> _Prefilter:
 
 def _classify_parts(parts: tuple[str, ...]) -> PathClassification:
     canonical = managed_root_rel() if not parts else managed_join("/".join(parts))
-    if not _prefilter().may_match(parts):
-        return PathClassification(PathDisposition.ORDINARY, canonical=canonical)
     replica = _DESCRIPTOR_BY_ID[REPLICA_DESCRIPTOR_ID]
-    if replica.matches(parts):
+    # A relayout keeps a private replica for older readers at this one previous spelling.
+    legacy_replica = (
+        len(parts) > 1 and parts[1] in replica.trees and bound().layout is Layout.ROOT
+        and is_managed_root_name(parts[0], layout=Layout.NESTED, key=_fold)
+        and not outside_managed_root(parts[0], key=_fold)
+    )
+    if not legacy_replica and not _prefilter().may_match(parts):
+        return PathClassification(PathDisposition.ORDINARY, canonical=canonical)
+    if legacy_replica or replica.matches(parts):
         return PathClassification(
             PathDisposition.RESERVED,
             descriptor_id=replica.id,

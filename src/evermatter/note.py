@@ -1260,12 +1260,32 @@ def _type_default(
 ) -> _Placement:
     """The folder and stem of the type's own layout: its folder, partition and stem kind."""
     lay = layout.of(vault_root)
+    folder = typed_folder(
+        vault_root, definition, lay, project=project, domain=domain, medium=medium,
+        project_registry=project_registry,
+    )
+    if definition.stem == "started":
+        assert started  # validated above
+    return _Placement(folder, _stem_prefix(definition, started=started, date_iso=date_iso) + slug)
+
+
+def typed_folder(
+    vault_root: Path,
+    definition: note_types.NoteType,
+    lay: layout.Layout,
+    *,
+    project: str | None,
+    domain: str | None,
+    medium: str | None,
+    project_registry: project_keys_module.ProjectRegistry | None,
+) -> Path:
+    """The writer's typed folder for validated placement inputs in the chosen layout."""
     folder = managed_root(vault_root, layout=lay) / str(layout.area_folder(definition, lay))
     if lay is layout.Layout.ROOT:
         # `root` files every page flat in its area: a project, a domain or a medium is
         # frontmatter there, so a reclassification never moves a file (decision O1).
-        pass
-    elif definition.partition == "project":
+        return folder
+    if definition.partition == "project":
         assert project is not None  # validated above
         # Use live registry so auto-registered keys resolve to their folder.
         registry = project_registry or _load_keys(vault_root)
@@ -1276,9 +1296,7 @@ def _type_default(
     elif definition.partition == "medium":
         assert medium  # validated above
         folder /= _medium_folder(medium)
-    if definition.stem == "started":
-        assert started  # validated above
-    return _Placement(folder, _stem_prefix(definition, started=started, date_iso=date_iso) + slug)
+    return folder
 
 
 def _homes_warnings(home_set: homes_module.HomeSet) -> list[str]:
@@ -2239,6 +2257,7 @@ def note(
         frozen=token_value is not None or _path_date is not None,
         resolver=link_snapshot if has_links else None,
         title=title,
+        identity=identity,
     )
     if token_value is None:
         note_path = _resolve_path(

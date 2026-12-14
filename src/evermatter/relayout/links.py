@@ -17,8 +17,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .. import kbdir, layout, obsidian_links, provenance, vault
+
+if TYPE_CHECKING:
+    from .reverse_links import RecordedLinks
 
 # The wikilink grammar fixes the brackets that wrap a link's text.
 _OPEN, _CLOSE = "[[", "]]"
@@ -48,16 +52,20 @@ class Target:
 class LinkEdit:
     """A link whose text changes. `old` and `new` are the text between the brackets, alias included.
 
-    `region` is `body` or `frontmatter`; `full_path` says the new text is a full vault path
-    because no shorter text is unique.
+    `region` is `body` or `frontmatter`. `start` locates the first inner character in the page.
+    `full_path` says the new text is a full vault path because no shorter text is unique.
+    `recorded` says `new` is the exact text an audit recorded for this place, already written for its quoting.
     """
 
     page: str
     region: str
     old: str
     new: str
+    start: int
     full_path: bool = False
     attachment: bool = False
+    target_path: str | None = None
+    recorded: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +148,7 @@ class LinkScan:
     outside: list[OutsideLink] = field(default_factory=list)
     outside_pages_scanned: int = 0
     failures: list[LinkMiss] = field(default_factory=list)
+    unrestored: dict[str, tuple[int, ...]] = field(default_factory=dict)
 
 
 def _names_collection_path(inner: str) -> bool:
@@ -151,6 +160,21 @@ def _names_collection_path(inner: str) -> bool:
 
 def _inner(text: str, start: int, end: int) -> str:
     return text[start + len(_OPEN) : end - len(_CLOSE)]
+
+
+def quoted_text(style: str, text: str) -> str | None:
+    """What `text`, written inside a YAML scalar quoted with `style`, reads back as; None when it does not read.
+
+    A plain or block scalar reads as written. A link's text in a quoted value can hold an escape, such as
+    `''` for an apostrophe, so it is read before it is resolved.
+    """
+    if style not in ("'", '"'):
+        return text
+    try:
+        value = vault.yaml.safe_load(f"{style}{text}{style}")
+    except vault.yaml.YAMLError:
+        return None
+    return value if isinstance(value, str) else None
 
 
 class LinkRewriter:
@@ -174,9 +198,12 @@ class LinkRewriter:
         path_of_key: Mapping[str, str],
         attachments_today: obsidian_links.Index,
         attachments_after: obsidian_links.Index,
+        *,
+        source: kbdir.Managed,
     ) -> None:
         self._resolver = resolver
         self._vault_root = vault_root
+        self._source = source
         self._moved = moved
         self._forms = obsidian_links.link_forms(post_index)
         self._post_resolver = obsidian_links.IndexResolver(post_index)
@@ -220,14 +247,18 @@ class LinkRewriter:
         return Target(Outcome.RESOLVED, path) if path is not None else Target(Outcome.UNRESOLVED)
 
     def new_text(self, inner: str, target: Target) -> tuple[str, bool] | None:
-        """The link text after the relayout and whether it is a full path, or None for a page that stays put.
-
-        None when the target page has no new path or no link form: the link keeps its bytes.
-        """
-        new_path = self._moved.get(target.path or "")
-        form = (self._attachment_forms if target.attachment else self._forms).get(new_path or "")
+        """Find the target's link form in the destination namespace."""
+        path = target.path or ""
+        new_path = self._moved.get(path, path)
+        if path not in self._moved and self.reaches(inner, path, attachment=target.attachment):
+            return inner, "/" in vault.split_wikilink_target(inner)[0]
+        form = (self._attachment_forms if target.attachment else self._forms).get(new_path)
         if form is None:
             return None
+        if not target.attachment and obsidian_links.names_attachment(form.text):
+            if self._post_attachments.resolve(form.text).outcome is not obsidian_links.Resolution.UNRESOLVED:
+                # The attachment and its companion share a name. Keep the companion's Markdown extension.
+                return obsidian_links.link_text(inner, new_path), True
         return obsidian_links.link_text(inner, form.text), form.full_path
 
     def _match(self, text: str, *, attachment: bool) -> obsidian_links.LinkMatch:
@@ -236,36 +267,44 @@ class LinkRewriter:
         key = (page, attachment)
         found = self._checked.get(key)
         if found is None:
-            resolver = self._post_attachments if attachment else self._post_resolver
-            found = self._checked[key] = resolver.resolve(page)
+            if attachment or obsidian_links.names_attachment(page):
+                found = self._post_attachments.resolve(page)
+            if found is None or (not attachment and found.outcome is obsidian_links.Resolution.UNRESOLVED):
+                found = self._post_resolver.resolve(page)
+            self._checked[key] = found
         return found
 
     def reaches(self, text: str, new_path: str, *, attachment: bool = False) -> bool:
         """Whether Obsidian's rule over the post-relayout vault resolves the link text to `new_path`."""
         return self._match(text, attachment=attachment).path == new_path
 
-    def _entries(
-        self, text: str, *, skip: frozenset[str] = frozenset(), body: bool
-    ) -> tuple[list[tuple[str, bool]], int]:
-        """The live links of `text` as `(inner, in_carrier)`, with the number of those that sit in carriers.
+    def preserves_target(self, text: str, target: Target) -> bool:
+        """Check that proposed text reaches the same file after the move."""
+        path = target.path or ""
+        return self.reaches(text, self._moved.get(path, path), attachment=target.attachment)
+
+    def _entries(self, text: str, *, body: bool) -> tuple[list[tuple[str, int, bool]], int]:
+        """The live links as `(inner, start, in_carrier)`, with the number that sit in carriers.
 
         A link in code is not live. A body link inside an origin carrier keeps its recorded
         bytes, so it is returned with its flag set and counted apart.
         """
         inside = provenance.in_carrier(text) if body else None
-        found: list[tuple[str, bool]] = []
+        found: list[tuple[str, int, bool]] = []
         carried = 0
         for match in vault.iter_body_wikilinks(text):
-            whole = text[match.start() : match.end()]
-            if whole in skip:
-                continue
             in_carrier = bool(inside and inside(match.start(), match.end()))
             carried += in_carrier
-            found.append((_inner(text, match.start(), match.end()), in_carrier))
+            found.append((_inner(text, match.start(), match.end()), match.start() + len(_OPEN), in_carrier))
         return found, carried
 
-    def scan_managed(self, scan: LinkScan, page: str, data: bytes, skip: frozenset[str]) -> None:
+    def scan_managed(
+        self, scan: LinkScan, page: str, data: bytes, restore: RecordedLinks | None = None, *, preserve_valid: bool = False,
+    ) -> None:
         """Count and plan the links of a page inside the managed root."""
+        from ..record_formats import FrontmatterSpliceError, frontmatter_string_spans
+        from .facts import INGESTED_INTO
+
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
@@ -274,29 +313,68 @@ class LinkRewriter:
         counts = scan.counts
         counts.pages_scanned += 1
         _frontmatter, body, block = vault.parse_frontmatter(text)
-        regions: list[tuple[str, str]] = [("body", body)]
-        if block is not None:
-            regions.append(("frontmatter", block))
-        before = counts.edits
-        for region, region_text in regions:
-            links, carried = self._entries(
-                region_text,
-                skip=skip if region == "frontmatter" else frozenset(),
-                body=region == "body",
+        regions = [("body", body, len(text) - len(body))]
+        if block is not None and _OPEN in block and (header := vault._FM_PATTERN.match(text)) is not None:
+            try:
+                spans = frontmatter_string_spans(block)
+            except (FrontmatterSpliceError, vault.yaml.YAMLError):
+                counts.unreadable_pages += 1
+                return
+            # Only authored string values carry links. The pointer planner handles ingested_into.
+            regions.extend(
+                ("frontmatter", block[start:end], header.start(1) + start)
+                for key, (value, start, end) in spans.items()
+                if key and key[0] != INGESTED_INTO and _OPEN in value
             )
+        before = counts.edits
+        live = []
+        read: dict[int, str] = {}
+        quoting: dict[int, str] = {}
+        for region, region_text, offset in regions:
+            links, carried = self._entries(region_text, body=region == "body")
             counts.carrier_links += carried
-            for inner, in_carrier in links:
+            for inner, start, in_carrier in links:
                 if in_carrier:
                     continue
-                counts.links += 1
-                self._plan_link(scan, page, region, inner)
+                live.append((region, inner, offset + start))
+                if region == "frontmatter":
+                    quoting[offset + start] = region_text[:1]
+                    if (meant := quoted_text(region_text[:1], inner)) not in (None, inner):
+                        read[offset + start] = meant
+        actions = {}
+        if restore is not None:
+            actions, unresolved = restore.edits(data, text, {start: inner for _, inner, start in live})
+            if unresolved:
+                scan.unrestored[page] = unresolved
+        for region, inner, start in live:
+            counts.links += 1
+            if start in actions and actions[start] is None:
+                counts.unchanged += 1
+            else:
+                self._plan_link(
+                    scan, page, region, read.get(start, inner), start,
+                    restore=actions.get(start), preserve_valid=preserve_valid, written=inner,
+                    quoting=quoting.get(start, ""),
+                )
         if counts.edits > before:
             counts.edit_pages += 1
-            counts.append_only_edit_pages += vault.in_append_only_tree(page) is not None
+            counts.append_only_edit_pages += vault.in_append_only_tree(page, layout=self._source.layout) is not None
 
-    def _plan_link(self, scan: LinkScan, page: str, region: str, inner: str) -> None:
+    def _plan_link(
+        self, scan: LinkScan, page: str, region: str, inner: str, start: int, *,
+        restore: str | None = None, preserve_valid: bool = False, written: str | None = None, quoting: str = "",
+    ) -> None:
+        """Plan one link. `inner` is what the link reads as; `written` is its text in the page, when that differs.
+
+        `quoting` is the quote that opens the frontmatter value holding the link: a recorded text is written for
+        that quoting, so it is checked by what it reads as.
+        """
+        written = inner if written is None else written
         counts = scan.counts
         target = self.target(inner)
+        if restore is not None and target.path not in self._moved:
+            scan.unrestored[page] = (*scan.unrestored.get(page, ()), start)
+            return
         note = LinkNote(page, inner)
         counts.attachment_links += target.attachment
         if target.outcome is Outcome.UNRESOLVED and _names_collection_path(inner):
@@ -311,31 +389,42 @@ class LinkRewriter:
         elif target.outcome is Outcome.FOLDER:
             counts.folder += 1
             scan.folder.append(note)
-        elif target.path not in self._moved:
-            # The page sits outside the managed root, or the plan gives it no new path.
-            if vault.managed_split(target.path or "", layout=kbdir.Layout.NESTED) is None:
-                counts.to_outside += 1
-            else:
-                counts.to_unmapped += 1
         else:
+            path = target.path or ""
+            new_path = self._moved.get(path, path)
+            stays_outside = path not in self._moved and vault.managed_split(
+                path, layout=self._source.layout, unmanaged=self._source.unmanaged,
+            ) is None
+            counts.to_outside += stays_outside
+            if (preserve_valid or stays_outside) and restore is None and self.reaches(inner, new_path, attachment=target.attachment):
+                if stays_outside:
+                    return
+                counts.unchanged += 1
+                return
             planned = self.new_text(inner, target)
             if planned is None:
                 counts.to_unmapped += 1
+                if restore is not None:
+                    scan.unrestored[page] = (*scan.unrestored.get(page, ()), start)
                 return
-            new, full_path = planned
-            if new == inner:
+            new, full_path = planned if restore is None else (restore, "/" in vault.split_wikilink_target(restore)[0])
+            meant = new if restore is None else quoted_text(quoting, new)
+            self._self_check(scan, page, inner, target, new if meant is None else meant)
+            if new == (inner if restore is None else written):
                 counts.unchanged += 1
                 return
             counts.edits += 1
             counts.frontmatter_edits += region == "frontmatter"
             counts.full_path_forms += full_path
             counts.attachment_edits += target.attachment
-            scan.edits.append(LinkEdit(page, region, inner, new, full_path, target.attachment))
-            self._self_check(scan, page, inner, target, new)
+            scan.edits.append(LinkEdit(
+                page, region, written, new, start, full_path, target.attachment, target.path, recorded=restore is not None,
+            ))
 
     def _self_check(self, scan: LinkScan, page: str, inner: str, target: Target, new: str) -> None:
         """Resolve a planned text again over the vault as it will be, and record it when it misses its page."""
-        new_path = self._moved[target.path or ""]
+        path = target.path or ""
+        new_path = self._moved.get(path, path)
         match = self._match(new, attachment=target.attachment)
         if match.path == new_path:
             return
@@ -350,7 +439,7 @@ class LinkRewriter:
         except UnicodeDecodeError:
             return
         scan.outside_pages_scanned += 1
-        for inner, _carrier in self._entries(text, body=False)[0]:
+        for inner, _, _carrier in self._entries(text, body=False)[0]:
             target = self.target(inner)
             if target.outcome is not Outcome.RESOLVED or target.path not in self._moved:
                 continue

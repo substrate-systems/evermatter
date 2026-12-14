@@ -1907,6 +1907,8 @@ def _render_pending_sidecar(
     provenance: _BinaryProvenance,
     original: str | None,
 ) -> str:
+    from . import media_readings, transcript_links
+
     preserve = _preserve_module()
     existing_id: str | None = None
     preserved_notes: str | None = None
@@ -1938,9 +1940,10 @@ def _render_pending_sidecar(
                 if unread == original:
                     return unread
             return render(provenance)
-        preserved_notes = _preservable_notes(
-            body if raw_frontmatter is not None else original
-        )
+        # The readings block moves as it stands (`media_readings.carried`); as notes, its history would be searched.
+        page_text = body if raw_frontmatter is not None else original
+        kept = media_readings.without_block(page_text, frontmatter)
+        preserved_notes = _preservable_notes(page_text if kept is None else kept)
 
     tree, scope, category = preserve.artifact_location(provenance.relative_path)
     rendered = preserve._render_sidecar(
@@ -1969,6 +1972,7 @@ def _render_pending_sidecar(
         from . import transcript_links
 
         rendered = transcript_links.with_kept_links(rendered, original)
+        rendered = media_readings.carried(rendered, original)
     rendered = _set_fields(rendered, _pending_fields(provenance))
     if preserved_notes:
         rendered = (

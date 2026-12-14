@@ -18,6 +18,7 @@ from test_vault_store_served import QUOKKA, commit, store_thread, worker_writes
 from test_write_no_loss import _mcp, _mcp_call
 
 from evermatter import semantic_contract, write_intake, write_intake_redeem
+from evermatter.collection_store import connection, runtime
 from evermatter.vault import parse_frontmatter
 from evermatter.vault_store import read, write
 
@@ -75,3 +76,26 @@ def test_a_redeem_of_a_kept_save_commits_and_answers_with_the_saved_page(stored,
     assert redeemed["redeemed"] == {"ref": ref, "state": "applied"}
     # A redeem whose save lost its reply answers `reply_recorded: False` and names no page.
     assert (redeemed.get("reply_recorded"), redeemed.get("path")) == (None, saved[0][0])
+
+
+def test_a_write_sent_to_the_store_thread_never_joins_the_callers_pinned_snapshot(stored):  # noqa: F811
+    """Any write that a request hands to the store thread reads the store as it is, even from a request that
+    pinned a revision: the thread refused it with VAULT_STORE_SNAPSHOT_CHANGED once anything committed
+    past the pin. A read that is handed over keeps the pin, which is what a reader's one revision means."""
+
+    def revision():
+        with read.snapshot(stored) as view:
+            return view.revision
+
+    with store_thread(stored):
+        server = runtime._SERVERS[stored.resolve()]
+        with read.request_snapshot(stored):
+            pinned = revision()
+            contextvars.Context().run(commit, stored, puts=(
+                write.PagePut("Knowledge Base/Notes/Mover.md", b"---\ntype: note\n---\nA mover.\n"),
+            ))
+            assert revision() == pinned
+            assert server.call(revision, read_only=False) > pinned
+            with pytest.raises(connection.CollectionStoreError) as refused:
+                server.call(revision, read_only=True)
+    assert refused.value.code == "VAULT_STORE_SNAPSHOT_CHANGED"

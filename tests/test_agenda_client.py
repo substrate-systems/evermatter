@@ -84,6 +84,21 @@ def test_a_census_prints_the_envelope_and_exits_0_even_when_incomplete(listener,
     assert listener.seen == [("/api/read_agenda", "Bearer synthetic-local-token")]
 
 
+def test_a_census_prints_on_a_stdout_that_cannot_encode_its_titles(listener, local, monkeypatch, capsys):
+    """A scheduled script on a cp1252 console got exit 1 and no census for a row titled outside that encoding."""
+    import io
+
+    row = {"title": "Visa \u4e2d\u6587 \u2713"}
+    census = {"success": True, "data": {"complete": True, "unchecked": [], "rows": [row]}}
+    listener.body = json.dumps(census).encode()
+    local(listener.server_address[1])
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", out)
+    code = agenda_client.run([], started=time.monotonic())
+    out.flush()
+    assert code == 0 and json.loads(out.buffer.getvalue().decode("cp1252")) == census
+
+
 def test_the_port_comes_from_service_env_as_the_hooks_find_it(listener, local, tmp_path, monkeypatch, capsys):
     service_env = tmp_path / "service.env"
     service_env.write_text(f'EVERMATTER_LOCAL_PORT="{listener.server_address[1]}"\n', encoding="utf-8")

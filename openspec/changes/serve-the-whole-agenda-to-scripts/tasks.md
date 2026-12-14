@@ -59,7 +59,7 @@ what it exercises.
 
 ## 4. One reading of the agenda
 
-- [x] 4.1 Give `agenda.read` a `cap` and an `open_rest` switch, with recall's caps as the defaults. Add part
+- [x] 4.1 Give `agenda.read` a `cap` and an `open_rest` switch (since folded into `census_cap`), with recall's caps as the defaults. Add part
   `open` for open plan items that no dated part holds. Keep a row's end when it equals its start, and omit it in
   recall's block only. Proof: `tests/test_agenda.py` passes unchanged, and a new test shows an undated open item
   in `open` only when the switch is on.
@@ -92,7 +92,7 @@ what it exercises.
 - [x] 5.5 Add the `census` profile to `query_engine.runtime.PROFILES`: the `records` bounds with a CPU bound of
   5,000 ms. Do not add it to `query_engine.validation.PROFILES`. Proof: the 5.6 and 5.7 tests show what the
   census does when its session stops, and a query tool refuses `execution_profile: census`.
-- [x] 5.6 Add `by_slice` to `agenda.read`: count each part per collection with aggregate statements first, then
+- [x] 5.6 Add `by_slice` (since folded into `census_cap`) to `agenda.read`: count each part per collection with aggregate statements first, then
   walk the parts in the agenda's order and, within a part, the collections in collection-id order, titling each
   slice only while the cap plus one row allows. When the deadline passes, in a statement or while a collection is
   admitted, or `QUERY_COST_LIMIT` stops the read, keep the titled slices and the counts, and return the others
@@ -102,7 +102,7 @@ what it exercises.
   `session_timeout`, no collection is named `busy` and the counts are exact; a lowered visit bound gives
   `session_cost_limit` the same way.
 - [x] 5.7 Turn a stop before the counts are done, `QUERY_BUSY`, a missing store and other store errors into a
-  success with `complete: false`, no rows, null counts, null coverage and the named reason. Proof: one test per
+  success with `complete: false`, null rows, a null count for every part, null coverage and the named reason. Proof: one test per
   reason, with the session bound lowered for the timeout.
 
 ## 6. Follow-up declaration and agreed work
@@ -135,7 +135,7 @@ what it exercises.
   5. `coverage` holds what was served and how; only `unchecked` makes `complete` false.
   6. A cut at the cap falls in the part where the cap is reached: every earlier part is served whole, and later
      parts are only counted. Within that part, slices go by collection id, not by date.
-  7. When the store cannot be read, the counts are null and no rows are served. When the read session times out
+  7. When the store cannot be read, every count is null and `rows` is null. When the read session times out
      or reaches its cost limit, the rows it titled are served, each untitled part of a collection is named
      `session_timeout` or `session_cost_limit`, and the counts stay exact.
   8. Past-dated open Records rows are not served, and each Records collection's window is named.

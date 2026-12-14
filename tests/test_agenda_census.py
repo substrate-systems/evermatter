@@ -363,8 +363,7 @@ def test_the_read_titles_one_row_past_the_cap_and_no_more(past_the_cap, monkeypa
     """Titling every counted row first would make the cap bound the reply but not the read."""
     with request_scope(owner_principal(surface="rest")), runtime.read_session(
             past_the_cap, connection.store_path(past_the_cap), limits=runtime.QueryLimits(profile="census")) as session:
-        reading = agenda.read(session, past_the_cap, agenda.local_day(past_the_cap, NOW), cap=5, open_rest=True,
-                              by_slice=True)
+        reading = agenda.read(session, past_the_cap, agenda.local_day(past_the_cap, NOW), census_cap=5)
     assert len(reading.rows) == 5 and [row.part for row in reading.rows][-1] == 6
 
 
@@ -431,7 +430,7 @@ def test_a_store_the_census_cannot_count_is_a_reply_with_null_counts_and_coverag
                 store.write_bytes(b"not a database " * 512)
         reply = census(root)
 
-    assert reply["complete"] is False and reply["rows"] == []
+    assert reply["complete"] is False and reply["rows"] is None
     assert reply["counts"] == dict.fromkeys(agenda_census.PARTS) and reply["coverage"] is None
     assert reply["unchecked"][0] == {"reason": reason, "collection_id": None, "collection": None}
     # A store that cannot be opened cannot say which collections it owns, so the files are unchecked too.
@@ -467,10 +466,12 @@ def test_only_the_owner_with_unrestricted_access_reads_the_census(vault, monkeyp
             raise connector_boundary.BoundaryUnavailable()
 
         monkeypatch.setattr(connector_boundary, "unrestricted", unreadable)
+    opened = []
+    monkeypatch.setattr(runtime, "read_session", lambda *args, **kwargs: opened.append(args))
+    # Through the dispatcher: its disclosure receipt reads the boundary again, and must not replace the refusal.
     with request_scope(who), pytest.raises(OpError) as refused:
-        # The dispatcher's receipt reads the boundary again after the command and fails on its own, so an unreadable
-        # boundary is proved on the census itself.
-        agenda_census.census(root) if caller == "unreadable" else census(root)
+        census(root)
     expected = "AGENDA_BOUNDARY_UNREADABLE" if caller == "unreadable" else "AGENDA_OWNER_ONLY"
     assert refused.value.code == expected and "Paint the fence" not in str(refused.value.as_public_dict())
+    assert opened == []
 

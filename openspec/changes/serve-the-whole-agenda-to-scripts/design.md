@@ -113,6 +113,10 @@ operation. No roster row fits a deterministic service read for a script more clo
     - an access boundary that cannot be read, with `AGENDA_BOUNDARY_UNREADABLE`, because the gate cannot tell
       whether the caller is unrestricted.
   - The leaf and recall's block call one gate, `agenda.withheld`. Each maps its outcome to its own answer.
+  - The dispatcher refuses an unreadable boundary before its disclosure boundary opens. Checked: with that
+    refusal only in the leaf, the boundary's receipt read the access boundary again and answered
+    `BoundaryUnavailable` in its place. The refusal reads the access boundary but no content, and takes no input, so it needs no receipt.
+    The other refusals stay in the leaf, where every registered read takes its store snapshot.
 - Release: the reply holds rows of the owner's collections, so `read_agenda` is a content command. It is a leaf
   of the command registry, as `record_memory` is, with the `structure` projector and receipt outcome. It never
   joins the metadata-only list.
@@ -142,7 +146,7 @@ The census read is incremental by slice, so a timeout keeps what was titled:
 - Checked on the shipped read: the statement for all plans sorts before it returns its first row. Rows get
   their ids only in `_titles`, after every statement. A deadline that passes in `_titles` raises out of `read`,
   and every row read is lost. A deadline that passes while a collection is admitted is filed as `busy`.
-- So `read` gains a third keyword, `by_slice`, off for recall. When on, `read` works in two steps:
+- So the census read works by slice; recall's read does not. The census read works in two steps:
   1. It counts each part per collection with aggregate statements, which title no row. Each count is a slice: one
      part of one collection. The `open` part joins the same grouping.
   2. It walks the parts in the agenda's order and, within a part, the collections in collection-id order. It
@@ -165,8 +169,8 @@ The census read is incremental by slice, so a timeout keeps what was titled:
 - An earlier prototype that read one collection at a time served the finished collections' rows when the bound
   was lowered; the slice walk is proven by task 5.6's test, not by that prototype.
 - A stop before the counts are done reads no rows. The reply is a success with `complete: false`,
-  `session_timeout` or `session_cost_limit` for the whole store, no rows, null counts and null coverage.
-- Other failures answer success with `complete: false`, no rows, null counts and null coverage:
+  `session_timeout` or `session_cost_limit` for the whole store, null rows, a null count for every part and null coverage.
+- Other failures answer success with `complete: false`, null rows, a null count for every part and null coverage:
   - `QUERY_BUSY` gives `store_busy`;
   - a vault with no store file gives `no_store`;
   - any other store error gives `store_unavailable`.
@@ -177,12 +181,11 @@ The census read is incremental by slice, so a timeout keeps what was titled:
 Checked: `agenda.read(session, vault_root, day)` has one caller, `agenda.prepare`. Recall calls `prepare` from
 `activate_context`. Tests call `prepare`, `block_for` and `Reading`, never `read`.
 
-- `read` gains three keyword-only parameters, with recall's values as defaults:
-  - `cap`: recall's default keeps 12 live rows and 3 ended rows, as today. The census passes its row cap plus
-    one, so the reply can tell a cut from an exact fit.
-  - `open_rest`: off by default. When on, open plan items that no dated part holds come back in part `open`.
-  - `by_slice`: off by default. When on, `read` counts first, then titles slices in the agenda's order and stops
-    at the session's bounds (see the read session).
+- `read` gains one keyword-only parameter, `census_cap`, null for recall. Recall keeps 12 live rows and 3 ended
+  rows, as today. When the census passes its row cap plus one (so the reply can tell a cut from an exact fit),
+  `read` also returns open plan items that no dated part holds in part `open`, counts first, then titles slices
+  in the agenda's order and stops at the session's bounds (see the read session). One switch replaces three
+  that only the census set, always together.
 - The part SQL stays the only copy of the part rules.
 - `_titles` keeps a row's end even when it equals its start. Recall's block still omits it then, so recall's
   rows do not change.
@@ -367,7 +370,7 @@ The CLI prints the shared envelope, `{success: true, data: {...}}`. The contract
 - `complete`, `unchecked` and `coverage`;
 - `counts`: one exact count per part, or null for each when the read stopped before its counts were done;
 - `row_schema`: the parts in order, the row kinds, the state classes and the meaning of `last_change_age_s`;
-- `rows`.
+- `rows`: the served rows, or null when the read stopped before its counts were done or the store was not read.
 
 ### Scale
 
@@ -415,6 +418,10 @@ through. C4: absent.
   It should move onto the hook module's helper.
 - `__main__._core_op_main` picks the transport for `transfer_artifact` by its name and its `--operation` value.
 - `agenda._titles` asks for each collection's admission a second time after `read` already did.
+- `writer_lease.invoke_command` checks the boundary for `read_agenda` by its name, before the disclosure boundary
+  opens. A command attribute for an early boundary refusal would replace the name check.
+- `agenda_client._DeadlineSocket` keeps the reader's reference count through the socket's private `_io_refs` and
+  `_decref_socketios`, which a later Python may change.
 - Recall's read files a deadline that passes while a collection is admitted as `busy`, and loses every row read
   when the deadline passes in `_titles`. Recall keeps that read here; the census does not use it.
 - Planning validation names shipped values in code (C4): `planning._validate_lifecycle` names `candidate`,

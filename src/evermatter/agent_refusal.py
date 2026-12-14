@@ -30,7 +30,7 @@ import math
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from . import capabilities, mutation_lock, relation_options
+from . import capabilities, mutation_journal, mutation_lock, relation_options
 
 _log = logging.getLogger(__name__)
 
@@ -185,16 +185,23 @@ def _after_seconds(refusal: Mapping[str, Any]) -> int | None:
     return max(1, math.ceil(wait / 1000))
 
 
-def _busy_diagnostics(refusal: Mapping[str, Any]) -> dict[str, Any]:
-    holder = _mapping(refusal.get("holder")) or {}
+def _busy_diagnostics(refusal: Mapping[str, Any], error: BaseException | None) -> dict[str, Any]:
+    # The holder is read once, for the journal and the ledger too: the cause chain can name one the refusal lost.
+    holder = mutation_journal.refusal_holder(error, refusal) or {}
     diagnostics = {}
     if (operation := holder.get("operation")) and operation != mutation_lock.UNKNOWN_LABEL:
         diagnostics["holder_operation"] = operation
-    # An unverified holder is the lock's placeholder for another process's hold: its age is not measured.
-    age = holder.get("age_seconds") if holder.get("verified", True) is not False else None
+    if (kind := holder.get("holder_kind")) and kind != mutation_lock.UNKNOWN_LABEL:
+        diagnostics["holder_kind"] = kind
+    for name, key in (
+        ("holder_command", "command"), ("queued_requests", "queued_requests"),
+        ("busy_wait", "wait"), ("busy_cause", "cause"),
+    ):
+        if (value := holder.get(key)) is not None:
+            diagnostics[name] = value
     # These fields and units belong to the mutation-lock diagnostics contract.
     for name, value, scale in (
-        ("holder_age_seconds", age, 1),
+        ("holder_age_seconds", holder.get("held_ms"), 1000),
         ("caller_wait_seconds", refusal.get("waited_ms", refusal.get("wait_ms")), 1000),
     ):
         if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
@@ -437,7 +444,7 @@ def reply(
     body: dict[str, Any] = {"code": code, "message": " ".join(filter(None, sentences))}
     diagnostics = dict(kept_diagnostics)
     if code in _COMPOSED_REFUSALS:
-        diagnostics.update(_busy_diagnostics(refusal))
+        diagnostics.update(_busy_diagnostics(refusal, error))
         if producer_message:
             diagnostics["producer_message"] = producer_message
         if producer_remediation:

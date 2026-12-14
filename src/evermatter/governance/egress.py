@@ -37,6 +37,7 @@ import os
 import re
 import sqlite3
 import textwrap
+import threading
 import time
 import uuid
 from collections import OrderedDict
@@ -45,7 +46,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager, nullco
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, overload
+from typing import Any, Literal, NamedTuple, overload
 from urllib.parse import unquote
 
 from .. import (
@@ -4448,6 +4449,133 @@ def _release_admission_identity(
             purpose, boundary, tombstones)
 
 
+class HeldVerdicts:
+    """Kept, page-local release verdicts of served units, reused from one request to the next.
+
+    Only `classify_units` with `held` reads or writes it. An entry exists for a unit that was KEPT, whose
+    decision read nothing beyond its page, the policy and the caller (`_decision_is_page_local`,
+    `_page_local_path`), and whose text links no other page. A refusal is never held: each one is
+    decided, and receipted, live. An entry is reused only while every input of the verdict is the one
+    it was decided under: the release identity (`_release_admission_identity` and the caller's
+    restriction), the membership inputs, the exact unit, the page's stat and the version that the
+    caller vouches for, and the page is still readable. A changed input leaves its entry unmatched, so
+    that unit is decided live and the entry is replaced. `span` names the two spans that report the units reused and the units
+    decided, and the owner of the stage chooses it.
+    """
+
+    __slots__ = ("_entries", "_lock", "_max", "span")
+
+    def __init__(self, capacity: int, span: str) -> None:
+        self._entries: OrderedDict[tuple[str, str], tuple] = OrderedDict()
+        self._lock = threading.Lock()
+        self._max = capacity
+        self.span = span
+
+    def reuses(self, slot: tuple[str, str], inputs: tuple) -> bool:
+        with self._lock:
+            if self._entries.get(slot) != inputs:
+                return False
+            self._entries.move_to_end(slot)
+            return True
+
+    def keep(self, slot: tuple[str, str], inputs: tuple) -> None:
+        with self._lock:
+            self._entries[slot] = inputs
+            self._entries.move_to_end(slot)
+            while len(self._entries) > self._max:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+class HeldUnits(NamedTuple):
+    """The opt-in of one `classify_units` call: the holder, and for each unit the version of its page that
+    the caller vouches for (a catalogue's source signature), so a unit with a changed version is decided live."""
+
+    verdicts: HeldVerdicts
+    versions: Sequence[str]
+
+
+def _unit_page_path(unit: Mapping[str, Any]) -> str:
+    """The page path a served unit's provenance names, or an empty string."""
+    provenance = unit.get("provenance")
+    return str(provenance.get("path") or "") if isinstance(provenance, Mapping) else ""
+
+
+class _HeldRead:
+    """One `classify_units` call's use of its holder: the inputs every unit shares and each unit's own probe."""
+
+    def __init__(self, root: Path, units: Sequence[Mapping[str, Any]], held: HeldUnits, identity: str, subject: tuple):
+        self.root, self.units, self.held = root, units, held
+        self.identity, self.subject = identity, subject
+        #: Unit index to `(page path, holder slot, the inputs it is held under)`, read before any decision.
+        self.probes: dict[int, tuple[str, tuple[str, str], tuple]] = {}
+
+    @classmethod
+    def open(
+        cls, root: Path, policy: Policy, who: RequestPrincipal, purpose: str | None,
+        units: Sequence[Mapping[str, Any]], held: HeldUnits,
+    ) -> _HeldRead | None:
+        """The read for this request, or None when it cannot name every input of a verdict: an empty policy,
+        an authorization session, a blocked policy, an unresolved caller or a bound writer (what
+        `_release_admission_identity` refuses; the first two are checked here so their purpose is not read)."""
+        if policy.empty or who.authorization_session_id is not None or who.verified_authorization_session is not None:
+            return None
+        identity = _release_admission_identity(
+            root, policy, who, _declared_purpose(root, who, purpose), _grants_hash(policy), lifecycle.tombstoned_paths(root),
+        )
+        if identity is None:
+            return None
+        # The restriction of the caller changes the unit that is decided (`_unit_verdict`), and no part of the identity names it.
+        named = f"{_frozen_release_identity(identity)}\0{int(caller_restricted(root, principal=who))}"
+        return cls(root, units, held, hashlib.sha256(named.encode()).hexdigest(), membership_module.subject_inputs(root, policy))
+
+    def reusable(self) -> set[int]:
+        """The units whose held verdict is current. Each unit's probe is taken here, before its decision, so a page
+        that changes meanwhile is held under the older stat and found changed by the next request."""
+        from ..vault_store import read
+
+        named = [(index, _unit_page_path(unit)) for index, unit in enumerate(self.units) if self.held.versions[index]]
+        named = [(index, path) for index, path in named if path]
+        # One batched read of the store's page metadata, so no unit's stat below asks the store a query of its own.
+        read.prime_page_metadata(self.root, [path for _, path in named])
+        reused = set()
+        for index, path in named:
+            if not _page_local_path(self.root, path, withheld=False):
+                continue
+            try:
+                stat = find_corpus.page_stat(self.root / path, self.root)
+            except OSError:
+                continue
+            unit_key = hashlib.sha256(json.dumps(self.units[index], sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+            inputs = (self.subject, unit_key, stat.st_mtime_ns, stat.st_size, self.held.versions[index])
+            self.probes[index] = (path, (self.identity, path), inputs)
+            # `withheld=True` is the readable-page proof a refusal uses: an unreadable page moves neither its stat nor
+            # its signature, and a held kept verdict would outlive the live refusal that `guard_block` then reaches.
+            # It opens the page, so it runs only for a unit about to be reused; a cold listing opens nothing here.
+            # A wrong refusal of the proof costs one unit decided live: latency, never a different verdict.
+            if self.held.verdicts.reuses(self.probes[index][1], inputs) and _page_local_path(self.root, path, withheld=True):
+                reused.add(index)
+        return reused
+
+    def remember(self, decided: Sequence[int], verdicts: Sequence[str], ctx: _PacketRelease | None) -> None:
+        """Hold each unit of `decided` that was kept on a decision that read its page alone. A unit that names
+        another page (a link in its text, a second reading of its reference) is decided against that page too."""
+        if ctx is None:
+            return
+        for index, verdict in zip(decided, verdicts, strict=True):
+            probe = self.probes.get(index)
+            if probe is None or verdict != UNIT_KEPT:
+                continue
+            path, slot, inputs = probe
+            decision = ctx.decisions.get(path)
+            named, names, _readings, unresolvable = _working_set_paths({"units": [self.units[index]]})
+            if decision is not None and _decision_is_page_local(decision) and named == {path} and not names and not unresolvable:
+                self.held.verdicts.keep(slot, inputs)
+
+
 def _freeze_identity_value(value: Any) -> Any:
     if isinstance(value, (frozenset, set)):
         return sorted(_freeze_identity_value(item) for item in value)
@@ -4805,6 +4933,7 @@ def classify_units(
     *,
     principal: RequestPrincipal | None = None,
     purpose: str | None = None,
+    held: HeldUnits | None = None,
 ) -> list[str]:
     """What the working-set guard would do with each would-be packet unit,
     decided in one pass by the rule `guard_working_set` applies to `units`.
@@ -4813,12 +4942,40 @@ def classify_units(
     abstention (`ReaderView`). Each path refused to the caller is receipted
     here, because a unit removed now never reaches the guard; a released path
     is receipted only if the served packet names it.
+
+    `held` lets a caller whose units read no turn data reuse a kept verdict while every input of it is
+    unchanged (`HeldVerdicts`); the rest are decided together in one pass, and the verdicts are returned
+    in the order of `units`. Terminal egress never passes it: the guard decides the served units afresh.
     """
     root = Path(vault_root)
     who = principal if principal is not None else effective_principal()
     policy, release_gate_active = gate_state(root, principal=who)
     if policy.blocked or (not policy.empty and not who.resolved):
         return [UNIT_WITHHELD_SILENTLY] * len(units)
+    if held is None:
+        return _decide_units(root, units, policy, release_gate_active, who, purpose)[0]
+    with call_spans.span(f"{held.verdicts.span}_held", {"units": 0}) as held_fields:
+        reading = _HeldRead.open(root, policy, who, purpose, units, held)
+        reused = set() if reading is None else reading.reusable()
+        held_fields["units"] = len(reused)
+    live = [index for index in range(len(units)) if index not in reused]
+    with call_spans.span(f"{held.verdicts.span}_live", {"units": len(live)}):
+        decided, ctx = _decide_units(
+            root, [units[index] for index in live], policy, release_gate_active, who, purpose,
+        ) if live else ([], None)
+        if reading is not None:
+            reading.remember(live, decided, ctx)
+    verdicts = [UNIT_KEPT] * len(units)
+    for index, verdict in zip(live, decided, strict=True):
+        verdicts[index] = verdict
+    return verdicts
+
+
+def _decide_units(
+    root: Path, units: Sequence[Mapping[str, Any]], policy: Policy, release_gate_active: bool,
+    who: RequestPrincipal, purpose: str | None,
+) -> tuple[list[str], _PacketRelease | None]:
+    """The verdict of each of `units` in one pass, with the pass's decisions (None when nothing was decided)."""
     ctx = _packet_release(
         root,
         {"units": list(units)},
@@ -4830,8 +4987,8 @@ def classify_units(
         record="withheld",
     )
     if ctx is None:
-        return [UNIT_KEPT] * len(units)
-    return [_unit_verdict(unit, ctx)[1] for unit in units]
+        return [UNIT_KEPT] * len(units), None
+    return [_unit_verdict(unit, ctx)[1] for unit in units], ctx
 
 
 def page_text_bounds(
@@ -7997,6 +8154,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "replicate": "mutation",
         "attach-speech": "mutation",
         "rename-speakers": "mutation",
+        "attach-readings": "mutation",
     },
     ("observe_memory", "operation"): {
         "add": "mutation",

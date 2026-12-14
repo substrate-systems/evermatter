@@ -487,26 +487,17 @@ def _run_uv(command: list[str]) -> None:
             raise RuntimeError(f"release staging failed (uv exit {result.returncode}){detail}")
 
 
-#: Prints the path of the lock file the staged release ships for a profile, or null.
-#: Reads only package metadata: the release's dependencies are not installed yet.
-_RELEASE_LOCK_PROBE = (
-    "import json, sys\n"
-    + distribution_probe("distribution", "distribution")
-    + "path = None\n"
-    "if distribution is not None:\n"
-    "    located = distribution.locate_file('evermatter/_release_lock/pylock.' + sys.argv[1] + '.toml')\n"
-    "    path = str(located) if located.is_file() else None\n"
-    "print(json.dumps(path))\n"
-)
-
-
-def _release_lock(python: Path, profile: str) -> Path | None:
-    """The lock file the staged release carries for `profile`, or None for a release without one."""
+def _release_lock(python: Path, profile: str, uv: str) -> Path | None:
+    # The probe may resolve every pin of the hashed export through a mirror, so it gets an install's time.
     result = subprocess.run(
-        [str(python), "-I", "-c", _RELEASE_LOCK_PROBE, profile],
-        check=True, capture_output=True, text=True, encoding="utf-8", errors="strict", timeout=60,
+        [str(python), "-I", str(Path(__file__).with_name("install_info.py")), profile, uv],
+        check=False, capture_output=True, text=True, encoding="utf-8", errors="strict", timeout=600,
     )
-    path = json.loads(result.stdout)
+    if result.returncode != 0:
+        # The probe's last line names what to change; keep it for the operator.
+        lines = result.stderr.strip().splitlines()
+        raise RuntimeError(f"could not read the release's dependency lock: {lines[-1] if lines else 'no detail'}")
+    path = result.stdout.rstrip("\n")
     return Path(path) if path else None
 
 
@@ -547,17 +538,21 @@ def _stage_into(
     # set CI tested. Resolving the extras here instead would take whatever the index serves today.
     _run_uv([uv, "pip", "install", "--refresh-package", distribution, *python, "--no-deps", requirement,
              "--compile-bytecode"])
-    lock = _release_lock(target_python, profile)
+    lock = _release_lock(target_python, profile, uv)
     if lock is not None:
-        _run_uv([uv, "pip", "install", *python, "--requirements", str(lock), "--compile-bytecode"])
+        hashes = ["--require-hashes"] if lock.suffix == ".txt" else []
+        _run_uv([uv, "pip", "install", *python, *hashes, "--requirements", str(lock), "--compile-bytecode"])
     else:
         # A release built before it carried lock files (a rollback target) resolves as it always did.
         _run_uv([uv, "pip", "install", *python, requirement, "--compile-bytecode"])
-    _write_provenance(
-        target_dir / "dependencies.json",
-        {"profile": profile, "source": "release lock" if lock is not None else "resolved at staging",
-         "lock_sha256": _sha256_file(lock) if lock is not None else ""},
-    )
+    dependencies = {
+        "profile": profile,
+        "source": "release lock" if lock is not None else "resolved at staging",
+        "lock_sha256": _sha256_file(lock) if lock is not None else "",
+    }
+    _write_provenance(target_dir / "dependencies.json", dependencies)
+    # The supervisor compares the target verbatim, so keep diagnostics out of its protocol.
+    print(f"managed upgrade dependencies: {json.dumps(dependencies, sort_keys=True)}", file=sys.stderr)
     identity = _staged_identity(target_python, wheel=snapshot is not None)
     version = identity["version"]
     if not version or (package_version and version != package_version):
@@ -661,8 +656,8 @@ def _wait_for_target(
                 expected = float(migration.get("expected_seconds") or 0.0)
                 print(
                     "managed upgrade: migrating the vault to store mode, "
-                    f"{elapsed:.0f} s elapsed of an estimated {expected:g} s for the migration step "
-                    f"alone (planning rate, not a measurement; upper bound {bound:g} s)",
+                    f"{elapsed:.0f} s elapsed of an estimated {expected:g} s of downtime "
+                    f"(an estimate, not a measurement; upper bound {bound:g} s)",
                     file=sys.stderr,
                 )
                 next_progress = time.monotonic() + progress_interval

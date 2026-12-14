@@ -71,7 +71,6 @@ from .kbdir import (
     managed_split,
     managed_split_parts,
     managed_splitter,
-    managed_state,
 )
 from .log_events import log_event
 
@@ -4674,11 +4673,11 @@ def read_disk_bytes_without_pinning(path: Path) -> bytes:
 
 def _is_registered_internal_state_artifact(relative: str) -> bool:
     """Whether one full vault-relative entry is private Evermatter state."""
-    return _classified_reserved(relative, managed_state(), id(reserved_paths._REGISTRY))
+    return _classified_reserved(relative, reserved_paths.classification_state(), id(reserved_paths._REGISTRY))
 
 
 @functools.lru_cache(maxsize=65_536)
-def _classified_reserved(relative: str, _managed: tuple[str, tuple[str, ...]], _registry_id: int) -> bool:
+def _classified_reserved(relative: str, _managed: tuple[str, tuple[str, ...], str], _registry_id: int) -> bool:
     """Memoised on the whole input the classifier reads, so a changed registry or
     managed root (its name or its unmanaged entries) is a different key rather than a stale answer.
 
@@ -8978,7 +8977,7 @@ def resolver_path_check(
     return check
 
 
-def in_append_only_tree(rel_path: str) -> str | None:
+def in_append_only_tree(rel_path: str, *, layout: Layout | None = None) -> str | None:
     """Return the canonical subpath name ("Sources" or "Evidence") if matched.
 
     Matches both `<managed root>/Sources/...` and bare `Sources/...` —
@@ -8987,7 +8986,7 @@ def in_append_only_tree(rel_path: str) -> str | None:
     parts = rel_path.replace("\\", "/").split("/")
     if not parts:
         return None
-    below = managed_split_parts(parts, key=str.casefold)
+    below = managed_split_parts(parts, key=str.casefold, layout=layout)
     head = below[0] if below else parts[0]
     # Case-insensitive match returning the CANONICAL name: on a case-insensitive
     # filesystem (Windows/macOS) an uppercase `SOURCES/` aliases the real
@@ -9272,35 +9271,66 @@ def yaml_flow_list(values: Iterable[Any]) -> str:
     return "[" + ", ".join(yaml_scalar(value) for value in values) + "]"
 
 
+def is_markdown_name(name: str) -> bool:
+    """Whether a file name has the `.md` suffix in any letter case, as `Path(name).suffix` reads it: a name that is
+    only the suffix has none. A walk asks it of every listed name, so it builds no Path. A file extension is a
+    closed set that the format fixes."""
+    return len(name) > 3 and name[-3:].lower() == ".md"
+
+
+def _vault_walk_name(folder, name: str, directory: bool) -> bool:
+    """`walk_vault_md`'s name rule: a folder that no scan skips, or a Markdown file that is no sync conflict copy."""
+    if directory:
+        return not in_excluded_scan_dir(folder.below + name)
+    # Markdown extensions and Obsidian sync-conflict names are scanner protocol.
+    return is_markdown_name(name) and ".sync-conflict-" not in name
+
+
+def _vault_walk_kind(_entry, info: os.stat_result) -> str | None:
+    """`walk_vault_md`'s kind test: it leaves out every link and reparse point, and a file with another hard link."""
+    if stat.S_ISLNK(info.st_mode) or _is_reparse(info):
+        return None
+    if stat.S_ISDIR(info.st_mode):
+        return "dir"
+    return "md" if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 else None
+
+
+def _reserved_in_vault(rel: str) -> bool:
+    return reserved_paths.classify_logical(rel).blocked
+
+
+@functools.cache
+def _vault_walk_rule():
+    """`walk_vault_md`'s entry rule (`find_corpus.walk_tree`), built once: `find_corpus` imports this module."""
+    from .find_corpus import EntryRule
+
+    return EntryRule(_vault_walk_name, _vault_walk_kind, _reserved_in_vault)
+
+
 def _walk_vault_md_entry(
     vault_root: Path, child: Path, *, on_unreadable: Callable[[Path], None] | None = None,
 ) -> str | None:
-    """Return the scanner protocol's "dir", "md", or None for one entry."""
+    """Return the scanner protocol's "dir", "md", or None for one entry, by `walk_vault_md`'s own rule."""
+    from .find_corpus import WalkEntry, judge_entry
+
     try:
         relative = relative_posix(child, vault_root)
     except ValueError:
         return None
-    if reserved_paths.classify_logical(relative).blocked:
+    # No listing says what kind of entry a lone path is, so it is judged as one that may be a folder.
+    entry = WalkEntry(os.fspath(child), child.name, relative, "/" not in relative, True)
+    return judge_entry(_vault_walk_rule(), entry, _unreadable_entry(on_unreadable))[0]
+
+
+def _unreadable_entry(on_unreadable: Callable[[Path], None] | None) -> Callable[[object, OSError], None] | None:
+    """A walker's stat error handler that hands `walk_vault_md`'s `on_unreadable` the entry's path."""
+    if on_unreadable is None:
         return None
-    try:
-        info = child.lstat()
-    except OSError:
-        if on_unreadable is not None:
-            on_unreadable(child)
-        return None
-    if stat.S_ISLNK(info.st_mode) or _is_reparse(info):
-        return None
-    if stat.S_ISDIR(info.st_mode):
-        return None if in_excluded_scan_dir(relative) else "dir"
-    # Markdown extensions and Obsidian sync-conflict names are scanner protocol.
-    if (
-        stat.S_ISREG(info.st_mode)
-        and info.st_nlink == 1
-        and child.suffix.lower() == ".md"
-        and ".sync-conflict-" not in child.name
-    ):
-        return "md"
-    return None
+
+    def report(entry, _error: OSError) -> None:
+        on_unreadable(Path(entry.path))
+
+    return report
 
 
 def walk_vault_md_admits(
@@ -9312,56 +9342,48 @@ def walk_vault_md_admits(
     return walk_entry_admits(vault_root, path, listings, _walk_vault_md_entry)
 
 
-def relative_posix(path: Path, anchor: Path) -> str:
+def relative_posix(path: Path | str, anchor: Path) -> str:
     """`path.relative_to(anchor).as_posix()`, cheaply for a path a walk built under `anchor`.
 
     `relative_to` builds every parent of `path` to test containment, which dominates
     a whole-vault walk. A walk's child spells its anchor exactly, so slicing the
-    string gives the same answer; any other path takes `relative_to` itself.
+    string gives the same answer; any other path takes `relative_to` itself. A walk's
+    `skip` hears the path as a string (`find_corpus.walk_tree`).
     """
     text, base = str(path), str(anchor)
     if base and not base.endswith(os.sep) and text.startswith(base + os.sep):
         relative = text[len(base) + 1 :]
         return relative if os.sep == "/" else relative.replace(os.sep, "/")
-    return path.relative_to(anchor).as_posix()
+    return Path(path).relative_to(anchor).as_posix()
 
 
 def walk_vault_md(
-    vault_root: Path, *, skip: Callable[[Path], bool] | None = None,
+    vault_root: Path, *, skip: Callable[[str], bool] | None = None,
     on_unreadable: Callable[[Path], None] | None = None,
 ):
     """Yield every .md path under vault_root, skipping config/cruft dirs.
 
     Walks the FULL vault, not just <managed root>/. Used by Tier 2 inbound-
     wikilink scans and move/delete safety checks. ``skip`` is asked about each
-    Markdown-named entry before the walk stats it, and an entry that it takes is
-    dropped unstatted. The optional error callback receives unreadable entries and directories.
+    Markdown-named entry, by its path string, before the walk stats it, and an entry
+    that it takes is dropped unstatted. The optional error callback receives unreadable entries and directories.
     """
 
     from . import foreground_priority
+    from .find_corpus import walk_tree
 
-    def walk(d: Path):
-        foreground_priority.check_cancelled()
-        try:
-            children = list(d.iterdir())
-        except OSError:
-            if on_unreadable is not None:
-                on_unreadable(d)
-            return
-        for child in children:
-            foreground_priority.check_cancelled()
-            if skip is not None and child.suffix.lower() == ".md" and skip(child):
-                continue
-            kind = _walk_vault_md_entry(vault_root, child, on_unreadable=on_unreadable)
-            if kind == "dir":
-                yield from walk(child)
-            elif kind == "md":
-                # Skip Obsidian sync-conflict duplicates — they aren't real
-                # notes; indexing/scanning them pollutes search and wikilink
-                # resolution.
-                yield child
+    def unreadable_folder(directory: str, _error: OSError) -> None:
+        on_unreadable(Path(directory))
 
-    yield from walk(vault_root)
+    for entry, _info in walk_tree(
+        Path(vault_root),
+        _vault_walk_rule(),
+        skip=skip,
+        checkpoint=foreground_priority.check_cancelled,
+        on_list_error=None if on_unreadable is None else unreadable_folder,
+        on_stat_error=_unreadable_entry(on_unreadable),
+    ):
+        yield Path(entry.path)
 
 
 def walk_vault_md_with_subtree(vault_root: Path, subtree: Path):
@@ -11261,7 +11283,7 @@ class WikilinkResolver:
         return resolver
 
     def _build(self) -> None:
-        from . import find_corpus
+        from . import find_corpus, runtime_resources
         from .vault_store import ownership, read
 
         root = self.vault_root
@@ -11276,21 +11298,34 @@ class WikilinkResolver:
             if isinstance(corpus, find_corpus.StoreCorpus)
             else contextlib.nullcontext()
         ) as view:
+            listed = []
             for md in sorted(corpus, key=lambda item: item.as_posix()):
-                request_budget.checkpoint()
                 try:
                     # The path's own spelling: the walk yields no link, and a stored page's file may
                     # be one, which `resolve()` would follow to another page.
                     rel = relative_posix(md, root)
                 except ValueError:
                     continue
-                if view is not None and ownership.classify(rel) is ownership.Ownership.PAGE:
-                    page = view.page(rel)
-                    if page is None:
-                        continue  # deleted since the corpus was listed
-                    self._add_entry(rel, *_keyed_title(display_title_from_bytes(page.body, rel)))
-                else:
-                    self._add_entry(rel, *_keyed_title(self.read_title(md)))
+                listed.append((md, rel, view is not None and ownership.classify(rel) is ownership.Ownership.PAGE))
+            # The bodies are read a window at a time in listing order: a query for each page hands the
+            # interpreter lock to every other thread once a page, and a large vault then waits on them.
+            with (
+                view.prefetch(
+                    [rel for _md, rel, stored in listed if stored],
+                    max_bytes=runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES,
+                )
+                if view is not None
+                else contextlib.nullcontext()
+            ):
+                for md, rel, stored in listed:
+                    request_budget.checkpoint()
+                    if stored:
+                        page = view.page(rel)
+                        if page is None:
+                            continue  # deleted since the corpus was listed
+                        self._add_entry(rel, *_keyed_title(display_title_from_bytes(page.body, rel)))
+                    else:
+                        self._add_entry(rel, *_keyed_title(self.read_title(md)))
 
     @classmethod
     def from_maps(
@@ -11636,27 +11671,33 @@ def _names_a_page(target: str) -> bool:
 
 
 def render_wikilink_target(
-    target: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool = True
+    target: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool | None = None,
+    editor_uses_wrapper: bool | None = None,
 ) -> str:
     """Render a canonical target for the detected Obsidian vault root.
 
-    A `root` vault gets the shortest text that names the page alone (`WikilinkResolver.short_link`); a
-    `nested` vault keeps its vault-rooted or KB-relative form. `resolver` is the writer's own, which holds the
-    pages it is about to write; a `root` vault without it reads the process-shared resolver. ``shorten=False``
-    keeps a `root` vault's full path: the short form counts every file, so text for a reader who may not see
-    them all must not use it.
+    The default in a `root` vault is a full path for a restricted writer and the shortest unique text for an
+    unrestricted writer. A caller with a settled view can pass its decision in `shorten`. A `nested` vault
+    keeps its vault-rooted or KB-relative form. `resolver` supplies the writer's own pending pages when set.
     """
     if kbdir.bound().layout is Layout.ROOT:
-        if not shorten or not _names_a_page(target):
+        if shorten is False or not _names_a_page(target):
             return target
         page, separator, anchor = target.partition("#")
+        if shorten is None:
+            from .governance import egress
+
+            if egress.caller_restricted(vault_root):
+                return obsidian_links.literal_page_text(page + obsidian_links.MARKDOWN_SUFFIX) + separator + anchor
         if resolver is None:
             from . import find
 
             resolver = find.shared_resolver(vault_root)
         short = resolver.short_link(page)
         return target if short is None else short + separator + anchor
-    if obsidian_uses_kb_root(vault_root) and managed_split(target) is not None:
+    if editor_uses_wrapper is None:
+        editor_uses_wrapper = obsidian_uses_kb_root(vault_root)
+    if editor_uses_wrapper and managed_split(target) is not None:
         return managed_relative(target)
     return target
 
@@ -11675,7 +11716,8 @@ def written_link_target(
 
 
 def render_wikilinks_for_vault(
-    text: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool = True
+    text: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool | None = None,
+    editor_uses_wrapper: bool | None = None,
 ) -> str:
     """Render canonical wikilinks in generated Markdown for this vault root.
 
@@ -11684,21 +11726,34 @@ def render_wikilinks_for_vault(
     directory itself, and to its shortest unique text in a `root` vault, where the shared resolver is read once
     for the text, and only when a link names a page.
     """
+    rooted = kbdir.bound().layout is Layout.ROOT
+    if rooted:
+        if shorten is None:
+            from .governance import egress
+
+            shorten = not egress.caller_restricted(vault_root)
+        if not shorten:
+            return text
+    matches = _rewritable_wikilinks(text)
+    if matches and not rooted and editor_uses_wrapper is None:
+        editor_uses_wrapper = obsidian_uses_kb_root(vault_root)
     new_text = text
-    for match in reversed(_rewritable_wikilinks(text)):
+    for match in reversed(matches):
         full = match.group(0)
         inner = full[2:-2]
         target, separator, alias = inner.partition("|")
         if (
             shorten
             and resolver is None
-            and kbdir.bound().layout is Layout.ROOT
+            and rooted
             and _names_a_page(target.strip())
         ):
             from . import find
 
             resolver = find.shared_resolver(vault_root)
-        rendered = render_wikilink_target(target.strip(), vault_root, resolver=resolver, shorten=shorten)
+        rendered = render_wikilink_target(
+            target.strip(), vault_root, resolver=resolver, shorten=shorten, editor_uses_wrapper=editor_uses_wrapper,
+        )
         if rendered == target.strip():
             continue
         replacement = f"[[{rendered}|{alias}]]" if separator else f"[[{rendered}]]"
