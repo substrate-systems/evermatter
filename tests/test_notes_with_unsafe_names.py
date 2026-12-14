@@ -133,24 +133,31 @@ def test_the_rescue_never_takes_a_name_another_page_holds_and_writers_keep_refus
         # The safe name is taken, so the rescue takes the number a new page of that name would take.
         moved = commands.op_move_file(vault, old_path=OLD, new_path=OLD)
 
-    assert moved["new_path"] == f"{INSIGHTS}/Plan notes-2.md", moved
-    assert "title: Plan：notes" in (vault / INSIGHTS / "Plan notes-2.md").read_text(encoding="utf-8")
+    assert moved["new_path"] == f"{INSIGHTS}/Plan notes (2).md", moved
+    assert "title: Plan：notes" in (vault / moved["new_path"]).read_text(encoding="utf-8")
     assert (vault / SAFE).read_bytes() == taken
-    assert "[[Plan notes-2]]" in (vault / LINKING).read_text(encoding="utf-8")
+    assert "[[Plan notes (2)]]" in (vault / LINKING).read_text(encoding="utf-8")
     assert (vault / other).is_file() and not (vault / INSIGHTS / "Rollout：plan.md").exists()
     assert sorted(path.name for path in (vault / INSIGHTS).glob("Launch*")) == []
 
 
 @pytest.mark.parametrize("style", ["title", "slug"])
-def test_the_rescue_skips_a_name_that_another_page_title_holds(vault: Path, monkeypatch: pytest.MonkeyPatch, style: str) -> None:
-    """A rescue that named the file after another page's title, so every bare link to that page reached this one.
-    The safe name is title-shaped in a slug-style vault too, where a new page's name counts no title."""
+@pytest.mark.parametrize(
+    ("holder", "title"),
+    [(f"{INSIGHTS}/planning-guide.md", "Plan notes"), ("Knowledge Base/Notes/Patterns/Plan notes.md", "Pattern guide")],
+    ids=["title", "file-in-another-folder"],
+)
+def test_the_rescue_skips_a_name_that_a_bare_link_reaches(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, style: str, holder: str, title: str
+) -> None:
+    """A rescue that took another page's title, or the file name of a page in another folder, so a bare link to that
+    page reached the rescued page or became ambiguous. The safe name is title-shaped in a slug-style vault too."""
     monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", style)
     _write_old_note(vault)
-    other = "Knowledge Base/Notes/Insights/planning-guide.md"
-    (vault / other).write_text(
-        "---\ntype: insight\nstatus: active\ntitle: Plan notes\ncreated: 2026-06-14\nupdated: 2026-06-14\n"
-        "tags: [planning]\n---\n\n# Plan notes\n\n## Observations\n\n- [finding] The guide covers the pilot.\n\n"
+    (vault / holder).parent.mkdir(parents=True, exist_ok=True)
+    (vault / holder).write_text(
+        f"---\ntype: insight\nstatus: active\ntitle: {title}\ncreated: 2026-06-14\nupdated: 2026-06-14\n"
+        f"tags: [planning]\n---\n\n# {title}\n\n## Observations\n\n- [finding] The guide covers the pilot.\n\n"
         "## Relations\n\n- supports [[percentage-based-feature-flag-rollout]]\n",
         encoding="utf-8",
     )
@@ -164,13 +171,13 @@ def test_the_rescue_skips_a_name_that_another_page_title_holds(vault: Path, monk
     with library_scope():
         moved = commands.op_move_file(vault, old_path=OLD, new_path=OLD)
 
-    assert moved["new_path"] == f"{INSIGHTS}/Plan notes-2.md", moved
+    assert moved["new_path"] == f"{INSIGHTS}/Plan notes (2).md", moved
     assert not (vault / SAFE).exists()
-    assert "title: Plan：notes" in (vault / INSIGHTS / "Plan notes-2.md").read_text(encoding="utf-8")
-    # The bare link to the guide's title still reaches the guide, and the rescued page keeps its own link.
-    assert normalize_wikilink("Plan notes", vault, strict=True)[0] == other.removesuffix(".md")
+    assert "title: Plan：notes" in (vault / moved["new_path"]).read_text(encoding="utf-8")
+    # The bare link still reaches the page it reached before, and the rescued page keeps its own link.
+    assert normalize_wikilink("Plan notes", vault, strict=True)[0] == holder.removesuffix(".md")
     assert "- supports [[Plan notes]]" in (vault / citing).read_text(encoding="utf-8")
-    assert "[[Plan notes-2]]" in (vault / LINKING).read_text(encoding="utf-8")
+    assert "[[Plan notes (2)]]" in (vault / LINKING).read_text(encoding="utf-8")
 
 
 def test_a_kept_name_in_sources_or_evidence_meets_the_tree_rule_first_and_no_folder_takes_a_kept_name(

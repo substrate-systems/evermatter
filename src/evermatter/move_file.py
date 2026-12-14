@@ -1085,9 +1085,9 @@ def _safe_leaf(vault_root: Path, destination: PurePosixPath, *, replacing: str |
 
     A write that takes a path never creates such a name, but an older release, an outside editor or the
     evidence writer may have made one. Moving that page onto its own path (`replacing`) renames it to
-    `vault.safe_name_parts` of its file name, numbered by the rule a new page's name follows
-    (`title_occupancy.TitleCheck`): a file or a prior claim in its folder, another live page's title, and in a
-    `root` vault a page's name anywhere, holds a name. Any other move to such a name is refused, naming that
+    `vault.safe_name_parts` of its file name, numbered by the vault-wide rule of a `root` vault's new page name in
+    every vault (`title_occupancy.TitleCheck`): a file or a prior claim in its folder, another live page's title,
+    or an owned page's file name anywhere holds a name. Any other move to such a name is refused, naming that
     safe name.
     """
     leaf = destination.name
@@ -1107,12 +1107,13 @@ def _safe_leaf(vault_root: Path, destination: PurePosixPath, *, replacing: str |
         )
     from . import find, title_occupancy
 
-    # A caller that may not create here hears so first; `unique_page_path` asks the boundary for this same name.
+    # A caller that may not create here hears so first. `unique_page_path` asks the boundary again for each
+    # numbered name in the same folder; a refusal there raises the boundary's own `WRITE_REFUSED` ValueError.
     _admit_destination(vault_root, destination.with_name(f"{stem}{suffix}").as_posix())
-    # The name is title-shaped in every style, so titles count in a slug vault too. The writer snapshot, as a
-    # link-bearing write takes it, always answers: the resident index may be absent.
+    # Links already reach the page, so titles count in a slug vault too and the name is unique across a nested
+    # vault as well. The writer snapshot, as a link-bearing write takes it, always answers.
     titles = title_occupancy.TitleCheck(
-        vault_root, None, resolver=lambda: find.writer_resolver_snapshot(vault_root), titled=True,
+        vault_root, None, resolver=lambda: find.writer_resolver_snapshot(vault_root), rename=True,
     )
     return titles.unique_page_path(vault_root / destination.parent, stem, suffix, excluding=replacing).name
 

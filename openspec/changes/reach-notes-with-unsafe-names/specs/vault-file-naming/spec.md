@@ -34,7 +34,7 @@ When the NFKC form of an existing file name breaks the path rules without adding
 
 ### Requirement: Moving such a page onto its own path gives it a safe name
 
-A move of such a page onto its own path SHALL rename it to the new-note name rule applied to its file name's stem, with the suffix kept. In either filename style it SHALL number that name when a file, a prior claim or a live page title that the caller can see holds it. The move SHALL keep the page id, rewrite links to the page, and report both names. Another move to such a name SHALL be refused with `INVALID_PATH`, naming the safe name. Evermatter SHALL NOT rename a folder.
+A move of such a page onto its own path SHALL rename it by the new-note name rule applied to its file name's stem, keeping the suffix. In every vault it SHALL number that name by the vault-wide rule, as `Plan notes (2).md`, when an owned page's file name, a prior claim or a live title that the caller can see holds it. It SHALL keep the page id, rewrite its links and report both names. Another move to such a name SHALL be refused, naming the safe name. Evermatter SHALL NOT rename a folder.
 
 #### Scenario: The move renames the page and keeps its links
 
@@ -48,7 +48,7 @@ A move of such a page onto its own path SHALL rename it to the new-note name rul
 
 - **GIVEN** a page `Plan：notes.md` and another page `Plan notes.md`
 - **WHEN** a caller moves `Plan：notes.md` onto its own path
-- **THEN** the page is named `Plan notes-2.md`
+- **THEN** the page is named `Plan notes (2).md`
 - **AND** the other page keeps its bytes
 
 #### Scenario: Another page's title holds the safe name
@@ -56,8 +56,15 @@ A move of such a page onto its own path SHALL rename it to the new-note name rul
 - **GIVEN** a title-style or a slug-style vault
 - **AND** a page `Plan：notes.md` and a page `planning-guide.md` titled `Plan notes` that a link `[[Plan notes]]` reaches
 - **WHEN** a caller moves `Plan：notes.md` onto its own path
-- **THEN** the page is named `Plan notes-2.md`
+- **THEN** the page is named `Plan notes (2).md`
 - **AND** `[[Plan notes]]` still reaches `planning-guide.md`
+
+#### Scenario: A page in another folder holds the safe name
+
+- **GIVEN** a page `Insights/Plan：notes.md` and a page `Patterns/Plan notes.md` that a link `[[Plan notes]]` reaches
+- **WHEN** a caller moves `Plan：notes.md` onto its own path
+- **THEN** the page is named `Insights/Plan notes (2).md`
+- **AND** `[[Plan notes]]` still reaches `Patterns/Plan notes.md`
 
 #### Scenario: A move to a new name with such a character is refused
 

@@ -2,8 +2,9 @@
 
 A stem match beats a title match when a bare wikilink resolves, so a page named by another page's
 title would take over every bare link to it. `unique_path` numbers such a name when it is given
-`TitleCheck.held`. In a `root` vault a derived name is also unique across the vault, so
-`TitleCheck.unique_page_path` asks `name_held` for the file names of every owned page.
+`TitleCheck.held`. In a `root` vault a derived name is also unique across the vault, and so is the safe
+name that a rename gives an existing page in any vault, so `TitleCheck.unique_page_path` asks `name_held`
+for the file names of every owned page.
 """
 
 from __future__ import annotations
@@ -108,8 +109,10 @@ class TitleCheck:
 
     `held(stem)` says whether the stem is a live page's title. It is False, and asks nothing, when no
     title-derived name is being chosen: an explicit `slug`, a slug-style vault, or a `frozen` name (a
-    draft token or an import plan fixed its target, so no live title may move it). `titled` says that
-    the name is title-shaped whatever the vault's style, as the safe name of a rename is, so titles count.
+    draft token or an import plan fixed its target, so no live title may move it). `rename` says that
+    the name is the title-shaped safe name that `move_file` gives an existing page, which links already
+    reach: titles count whatever the vault's style, and the name is unique across the vault in every
+    layout, so that no bare link that reaches another page reaches this one or becomes ambiguous.
 
     The answer comes from the first source that has one, and never from a new vault scan:
     1. `resolver`, a callable for the writer snapshot that this write builds anyway for its own links.
@@ -136,12 +139,13 @@ class TitleCheck:
         resolver: Callable[[], WikilinkResolver] | None = None,
         dated: bool = False,
         title: str | None = None,
-        titled: bool = False,
+        rename: bool = False,
     ) -> None:
         self._root = Path(vault_root)
         # A name derived under `title` style. `title` says whether it gave a file name: a title with none
         # takes a slug name. A `frozen` target skips the title rule but still needs a unique name.
-        derived = titled or derives_title_name(slug, vault_root, dated=dated)
+        derived = rename or derives_title_name(slug, vault_root, dated=dated)
+        self._rename = rename
         self._applies = not frozen and derived
         self._derived = derived and (title is None or title_filename(title) is not None)
         self._source = resolver or (page_index_source(self._root) if self.vault_wide else None)
@@ -195,8 +199,9 @@ class TitleCheck:
 
     @property
     def vault_wide(self) -> bool:
-        """Whether this page's derived name is unique across the vault: a title-derived name in a `root` vault."""
-        return self._derived and layout.of(self._root) is layout.Layout.ROOT
+        """Whether this page's derived name is unique across the vault: a title-derived name in a `root` vault,
+        and a rename's safe name in any vault."""
+        return self._derived and (self._rename or layout.of(self._root) is layout.Layout.ROOT)
 
     def name_held(self, file_name: str) -> bool:
         """Whether an owned page anywhere in the vault has this file name; see `name_holder`."""

@@ -1255,8 +1255,9 @@ def unique_vault_path(
 ) -> Path:
     """The path for a derived name in a `root` vault: a name no owned page holds anywhere in the vault.
 
-    Only a `root` vault calls this, for a name derived under `title` style, whether `stem` is the plain
-    name or the plain name with a number a plan froze. On a collision it appends ` (2)`, ` (3)` and so
+    A `root` vault calls this for a name derived under `title` style, whether `stem` is the plain
+    name or the plain name with a number a plan froze; a rename's safe name calls it in any vault
+    (`title_occupancy.TitleCheck`). On a collision it appends ` (2)`, ` (3)` and so
     on, taking the lowest number that no page holds. The number counts toward the 200-byte cap, so the
     title part shrinks first (`fit_filename`). `name_held` says whether any owned page in the vault has
     a file name, under `vault_name_key`. The folder rules of `unique_path` still apply: a file on the
