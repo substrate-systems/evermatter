@@ -316,7 +316,7 @@ empty list.
 ### Requirement: The agenda takes reserved, bounded room
 Recall SHALL reserve the agenda's serialized size before building the reply, up to a quarter of `limit_chars`.
 The agenda SHALL keep up to 12 dated rows, then up to three `agreed_undated` rows. When short, it SHALL
-cut the part's third and second rows, `read`, dated rows from the end, then the part's first row. It SHALL report how
+cut follow-up rows 3 and 2, `read`, dated rows from the end, `declare`, then the first follow-up row. It SHALL report how
 many rows were cut and from which collections. Names SHALL become counts when needed. Only counts, `more`,
 `put_off` and unchecked coverage MAY exceed the cap.
 
