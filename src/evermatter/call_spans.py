@@ -505,9 +505,15 @@ def _on_gc(phase: str, info: Mapping[str, Any]) -> None:
         return
     started = _GC_STARTED[0]
     if started is not None:
-        collections, paused, *generations = _GC_STATE
-        generations[min(max(int(info.get("generation", 2)), 0), 2)] += 1
-        _GC_STATE = (collections + 1, paused + time.perf_counter() - started, *generations)
+        collections, paused, gen0, gen1, gen2 = _GC_STATE
+        generation = min(max(int(info.get("generation", 2)), 0), 2)
+        _GC_STATE = (
+            collections + 1,
+            paused + time.perf_counter() - started,
+            gen0 + (generation == 0),
+            gen1 + (generation == 1),
+            gen2 + (generation == 2),
+        )
         _GC_STARTED[0] = None
 
 
