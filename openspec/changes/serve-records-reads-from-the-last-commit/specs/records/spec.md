@@ -106,7 +106,7 @@ A read-only invocation routed to a collection store, such as a Records, Planning
 
 ### Requirement: A Snapshot Read Releases Only What The Rules Permit At Its Commit
 
-A snapshot read SHALL keep a writer that refuses every write bound for the whole read, and SHALL apply the caller's Access rules, release policy, delegated authorization and lifecycle checks at the commit it read, within the Records row-visit allowance. Before returning a page it SHALL recheck writer authority, its contributors and the stats and fingerprints its decision read of those inputs, and commit any disclosure receipt. A change to one before its last comparison MUST withhold the page.
+A snapshot read SHALL keep a writer that refuses every write bound for the whole read, and SHALL apply the caller's Access rules, release policy, delegated authorization and lifecycle checks at the commit it read, within the Records row-visit allowance. Before returning a page it SHALL recheck writer authority, its contributors and a stat or fingerprint of each of those inputs, and commit any disclosure receipt. A change to one before its last comparison MUST withhold the page.
 
 #### Scenario: A restricted caller reads while the store thread is held
 
@@ -124,6 +124,7 @@ A snapshot read SHALL keep a writer that refuses every write bound for the whole
 #### Scenario: A lifecycle marker is made after the decision
 
 - **WHEN** a governed deletion of a page that the read reads writes its lifecycle marker after the read decided and before the read's last recheck
+- **AND** the vault's markers did not already fail closed, which withholds every governed page
 - **THEN** the read withholds the page
 - **AND** its one fresh snapshot withholds the deleted page, as a read that starts after the deletion does
 
