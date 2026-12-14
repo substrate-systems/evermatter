@@ -3489,15 +3489,16 @@ class StoreServer:
             finally:
                 if reader.in_transaction:
                     reader.execute("ROLLBACK")
-            unproven = False
+            # Its own name: the release closures above read `unproven` when they run.
+            title_unproven = False
             if ambiguous is not None:
                 try:
                     with pin_release():
                         ownership_scope.require_release_current()
-                        unproven = not self._release_title_ambiguity(
+                        title_unproven = not self._release_title_ambiguity(
                             ambiguous, reader, title_preflight, admit_release, verify_query_authority,
                         )
-                        if not unproven:
+                        if not title_unproven:
                             ownership_scope.finish()
                 except _StaleQueryHistoryProjection:
                     refreshed.append(True)
@@ -3508,14 +3509,14 @@ class StoreServer:
                     refreshed.append(True)
                     stale = True
                 else:
-                    if not unproven:
+                    if not title_unproven:
                         raise ambiguous
             if moved:
                 scope.close()
                 return _COMMIT_MOVED
             if stale:
                 return _StaleSnapshot(False)
-            if unproven:
+            if title_unproven:
                 return ordinary(scope, "title_release_unproven",
                                 rules_changed="the release rules changed while this title was read")
             return ordinary(scope, "read_wrote_store")

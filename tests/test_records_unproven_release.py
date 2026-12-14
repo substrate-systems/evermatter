@@ -318,6 +318,35 @@ def test_a_change_after_the_decision_withholds_the_page_it_decided(service, monk
     assert normalised(reply) == normalised(queued)
 
 
+def test_a_rule_rewritten_in_place_before_the_first_phase_withholds_the_page_it_decided(service, monkeypatch):
+    """The receipt's recheck stats the kind folders, not the files in them, so only the first phase's walk sees a rule
+    rewritten in place (design D4). A rewrite between the decision and that walk withholds the page decided under the
+    old rule, and one fresh snapshot answers what the queue answers after it: the row that the new rule releases."""
+    from evermatter.collection_store import unproven_release
+
+    root, server = service.root, runtime._server(service.root)
+    the_policy_past_the_bounded_check(root)
+    rule = policy.governance_root(root) / "rules" / "patterns-external.yaml"
+    walk, walks = unproven_release.UnprovenRelease.walk_current, []
+
+    def rewrite_then_walk(self):
+        if self.walked:  # a decision's later calls answer from its first walk
+            return walk(self)
+        if not walks:
+            rule.write_text(rule.read_text(encoding="utf-8").replace("ceiling: 0", "ceiling: 6"), encoding="utf-8")
+        walks.append(walk(self))
+        return walks[-1]
+
+    monkeypatch.setattr(unproven_release.UnprovenRelease, "walk_current", rewrite_then_walk)
+    read = reply_or_refusal(lambda: read_as(root, GUEST, QUERY))
+    reply = read()
+    queued, _, _, _ = read_on(server, monkeypatch, "queue", read)
+
+    assert sorted(row["title"] for row in reply["rows"]) == ["Canonical", "Private row"]
+    assert normalised(reply) == normalised(queued)
+    assert walks == [False, True], "the first phase passed the page decided under the old rule"
+
+
 @contextmanager
 def counting_file_system_calls(caller, calls):
     """Count the stat, link-stat and directory-listing calls that ``caller``'s thread makes while the block runs."""
