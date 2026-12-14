@@ -433,8 +433,8 @@ def test_the_receipts_recheck_costs_the_same_whatever_the_size_of_the_policy(ser
 
 def test_a_read_whose_deadline_cannot_fit_the_policy_walk_answers_query_timeout_at_its_deadline(
         service, monkeypatch, _query_deadline_off_the_runner_clock):
-    """The walk of the policy files before the receipt checks the read's deadline at each entry. A policy too large to
-    walk within the deadline answers `QUERY_TIMEOUT` at the deadline, not after the walk (design D8)."""
+    """The walk of the policy files before the receipt checks the read's deadline at each entry. A policy whose second
+    walk does not fit what remains of the deadline answers `QUERY_TIMEOUT` at the deadline, not after the walk (design D8)."""
     from evermatter.cli_ops import OpError
     from evermatter.collection_store import unproven_release
     from evermatter.query_engine import runtime as query_runtime

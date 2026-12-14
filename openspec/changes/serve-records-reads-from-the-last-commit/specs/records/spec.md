@@ -124,10 +124,10 @@ A snapshot read SHALL keep a writer that refuses every write bound for the whole
 
 #### Scenario: A policy that the bounded check cannot prove changes late in place
 
-- **WHEN** the bounded check cannot prove the release policy, and after the read's second full read of the policy files and before its receipt a policy file is rewritten in place, changes only within the file system's timestamp granularity, or gains a conflict copy anywhere but directly in a policy kind folder
-- **OR** the bounded check cannot prove the Access rules, and in that span the Access file changes only within the timestamp granularity
+- **WHEN** the bounded check cannot prove the release policy or the Access rules, and after the read decided and before its receipt a file of that unproven part changes without changing any stat that the read compares (the same size, within one timestamp tick)
+- **OR** the bounded check cannot prove the release policy, and after the read's second walk of the policy files and before its receipt a policy file is rewritten in place or gains a conflict copy anywhere but directly in a policy kind folder
 - **THEN** the read MAY release the page that it decided, as the queue route did
-- **AND** a rewrite that changes a file's size or timestamp, or a conflict copy, made after the decision and before that second read withholds the page
+- **AND** a change to that unproven part after the decision that alters a stat the read compares at its second walk or at its receipt withholds the page
 
 #### Scenario: A lifecycle marker is made after the decision
 
