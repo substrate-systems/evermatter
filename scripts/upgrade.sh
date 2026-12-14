@@ -367,6 +367,7 @@ if evermatter_service_is_managed "$UNIT_FILE"; then
     if [[ "$UNATTENDED" == 1 || "$REFRESH_LAUNCHER" == 1 ]]; then
         [[ "$RESUME_STOPPED_TRANSITION" == 1 ]] || unattended_refuse_after_stop
         [[ "${EVERMATTER_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit "${ORIGINAL_ARGS[@]}"
+        unattended_load_index_settings
         unattended_run
         [[ "$UNATT_STOP_SUPERSEDED" == 0 ]] || exit 0
         # `--refresh-launcher` alone refreshes and stages nothing: after a worker rollback, a handoff here would

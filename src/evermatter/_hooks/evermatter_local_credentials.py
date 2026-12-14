@@ -239,26 +239,50 @@ def local_port() -> int | None:
     return port if 1 <= port <= 65535 else None
 
 
-def local_credential() -> tuple[str, int | None]:
-    """Read the explicitly issued loopback token, never a provider OAuth token."""
+class LocalMiss:
+    """Why no local lane resolved: a `cause` a script can branch on and a `message` that names what to set."""
+
+    __slots__ = ("cause", "message")
+
+    def __init__(self, cause: str, message: str) -> None:
+        self.cause = cause
+        self.message = message
+
+
+def local_listener() -> tuple[Lane | None, LocalMiss | None]:
+    """The local listener's lane, or None and the cause of the miss.
+
+    It reads the explicitly issued loopback token, never a provider OAuth token.
+    """
     path = os.environ.get("EVERMATTER_LOCAL_TOKEN_FILE", "").strip()
     if not path:
-        return "", None
+        return None, LocalMiss("no_token_file", "EVERMATTER_LOCAL_TOKEN_FILE is not set; "
+                               "set it to the file that `evermatter auth issue-local` wrote")
     try:
         token = Path(path).expanduser().read_text(encoding="ascii").strip()
     except Exception:  # noqa: BLE001 — hooks must fail softly
-        return "", None
+        return None, LocalMiss("token_file_unreadable", "the file that EVERMATTER_LOCAL_TOKEN_FILE names "
+                               "cannot be read; check the path and its permissions")
     if not token or any(character.isspace() for character in token):
-        return "", None
+        return None, LocalMiss("token_empty", "the file that EVERMATTER_LOCAL_TOKEN_FILE names holds no "
+                               "token; issue one with `evermatter auth issue-local`")
+    origin, miss = listener_origin()
+    if origin is None:
+        return None, miss
+    return Lane("local", origin, token), None
+
+
+def listener_origin() -> tuple[str | None, LocalMiss | None]:
+    """The local listener's base URL, or None and the `no_port` miss."""
     port = local_port()
-    return (token, port) if port is not None else ("", None)
+    if port is None:
+        return None, LocalMiss("no_port", "no local listener port is set; set EVERMATTER_LOCAL_PORT, or "
+                               "EVERMATTER_LOCAL_PORT in the service's service.env")
+    return f"http://127.0.0.1:{port}", None
 
 
 def local_lane() -> Lane | None:
-    token, port = local_credential()
-    if token and port is not None:
-        return Lane("local", f"http://127.0.0.1:{port}", token)
-    return None
+    return local_listener()[0]
 
 
 def rest_lane(host: str) -> Lane | None:

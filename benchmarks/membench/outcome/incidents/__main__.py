@@ -115,6 +115,11 @@ helper, the server, the ``exomem`` command and the hooks, and the manifest recor
 session gets its own vault, state and hook home under a neutral unit id; the arms run interleaved in
 one window, and the arm of a unit is recorded only in ``results.jsonl``.
 
+An ``openai-mcp`` case may carry ``client_memory``, a string laid last in the agent's instructions under "Saved memories
+(from the client's own memory feature)", as a chat client lays its own memory; the unit records its SHA-256. Such a case may also
+set ``"server_instructions": false`` (true by default), which leaves the server's instructions out of the agent's
+instructions, as a chat client that does not show MCP server instructions does; the unit records the flag.
+
 ``--actor openai`` replaces Claude Code with an OpenAI Agents SDK agent on the same stdio server and no
 hooks: the client class of a chat client that has MCP tools and the skill text but no hook surface (see
 ``openai_actor.py``). Its unit records token usage and the spend receipt of ``harness openai-credits``.
@@ -200,8 +205,8 @@ from epistemic.journeys.f33_referent_replay import tool_calls
 from import_guidance.session_close import GENERATED_PAGES
 
 from evermatter import envelope as product_envelope
+from evermatter import memory_refs, public_surface, recall_summary, skills_extension, vault_skills
 from evermatter import prominence as product_prominence
-from evermatter import public_surface, recall_summary, skills_extension, vault_skills
 from evermatter import vault as product_vault
 from evermatter.kbdir import kb_dirname
 from membench import skills_client
@@ -356,6 +361,8 @@ CASE_KEYS = {
     "embeddings",
     "semantic_segments",
     "custom_instructions",
+    "client_memory",
+    "server_instructions",
 }
 
 
@@ -509,6 +516,22 @@ def validate_case(case: dict) -> None:
     ):
         raise SystemExit(
             f"case {case['id']}: `custom_instructions` is `true` on an `openai-mcp` case only; "
+            f"remove it, or set `client` to `openai-mcp` (this case's client is {client})"
+        )
+    if "client_memory" in case and (
+        not isinstance(case["client_memory"], str)
+        or not case["client_memory"].strip()
+        or client != "openai-mcp"
+    ):
+        raise SystemExit(
+            f"case {case['id']}: `client_memory` is a non-empty string on an `openai-mcp` case only; "
+            f"remove it, or set `client` to `openai-mcp` (this case's client is {client})"
+        )
+    if "server_instructions" in case and (
+        not isinstance(case["server_instructions"], bool) or client != "openai-mcp"
+    ):
+        raise SystemExit(
+            f"case {case['id']}: `server_instructions` is a boolean on an `openai-mcp` case only; "
             f"remove it, or set `client` to `openai-mcp` (this case's client is {client})"
         )
     if "embeddings" in case and not isinstance(case["embeddings"], bool):
@@ -1311,13 +1334,19 @@ def argument_strings(value: object) -> list[str]:
     return []
 
 
+#: The canonical form of a memory id in a tool's arguments and results (a protocol token, not vocabulary).
 def read_target(value: str) -> str:
     """A page name as an argument spells it, reduced to how ``surfaced_refs`` names it, without ``.md``.
 
     The vault's own wiki-link reader drops brackets, an alias and an anchor; the knowledge base folder
     prefix and the ``.md`` suffix are the path format's, so ``[[Knowledge Base/Notes/a.md#Top]]`` is ``Notes/a``.
+    A canonical ``evermatter://memory/<id>`` ref, as the tools return and accept it, is the bare memory id.
     """
     page, _anchor = product_vault.split_wikilink_target(value.strip())
+    # The product's own ref reader: it takes either scheme in any case, as read_page does.
+    memory_id = memory_refs.parse_memory_ref(page)
+    if memory_id is not None:
+        return memory_id
     return page.removeprefix(f"{kb_dirname()}/").removesuffix(".md")
 
 
@@ -2583,8 +2612,10 @@ def play_unit(
         return {"case": case["id"], "actor": actor, "client": actor, "passed": None,
                 "reason": "harness fault: only a Claude Code actor plays a `save_fault` case"}
     # Only a Claude Code actor reads a project CLAUDE.md, and its bare `mcp` surface measures the server's own
-    # instructions: every other session is seeded without the learning instruction.
-    instruction = actor in CLAUDE_CODE_ACTORS and session.get("surface") != "mcp"
+    # instructions: every other session is seeded without the learning instruction. `--without-instruction`
+    # overrides the surface's default per arm, so one run pairs the same sessions with and without it.
+    paired = session.pop("user_instruction", None)
+    instruction = actor in CLAUDE_CODE_ACTORS and (session.get("surface") != "mcp" if paired is None else paired)
     seeded, record, work = seed_unit(case, arm, root, arm_env, store, instruction=instruction)
     if store:
         # Every process of the unit from here serves or reads the store, so each carries the lease settings.
@@ -2597,6 +2628,8 @@ def play_unit(
         if case.get("withhold_first_write_ack")
         else {}
     )
+    if actor in OPENAI_ACTORS:
+        session["user_instruction"] = paired
     played = PLAYERS[actor](
         case, arm, root, work, record, arm_env=arm_env, **withholding, **session
     )
@@ -2837,20 +2870,23 @@ def play_openai(
     arm_env: Mapping[str, str] | None = None,
     withhold: dict | None = None,
     skills: bool = True,
+    user_instruction: bool | None = None,
 ) -> dict:
     """Run one OpenAI Agents SDK session on the seeded vault (``openai_actor.py``), as `play_claude` returns it.
 
     ``skills=False`` is the ``openai-mcp`` client: no scaffold skill text, only the arm's server instructions.
     A ``custom_instructions`` case also gets the arm's learning instruction, as a user's custom instructions hold it.
+    ``user_instruction`` (from ``--without-instruction``) decides that for every case instead.
     """
     arm_text = run_arm_side(arm, root, "instructions", arm_env=arm_env)
+    custom = case.get("custom_instructions") if user_instruction is None else user_instruction
     return openai_actor.play(
         case,
         arm,
         root,
         record,
         server_instructions=arm_text["server"],
-        custom_instructions=arm_text["learning_instruction"] if case.get("custom_instructions") else None,
+        custom_instructions=arm_text["learning_instruction"] if custom else None,
         model=model,
         max_turns=max_turns,
         timeout=SESSION_TIMEOUT_SECONDS,
@@ -2943,6 +2979,14 @@ def main(argv: list[str] | None = None) -> None:
         default=None,
         help="run unadmitted cases and print the admission line the evidence supports",
     )
+    parser.add_argument(
+        "--without-instruction",
+        action="append",
+        default=[],
+        metavar="ARM",
+        help="pair a run with and without the user instruction: ARM's sessions get none, every other arm's get it "
+        "where its client keeps it (CLAUDE.md for Claude Code, custom instructions for the OpenAI actors)",
+    )
     parser.add_argument("--without-fix", help="the arm that is the product without the fix")
     parser.add_argument("--with-fix", help="the arm that carries the fix")
     args = parser.parse_args(argv)
@@ -2954,6 +2998,9 @@ def main(argv: list[str] | None = None) -> None:
         ):
             raise SystemExit(f"--arm {name}: {path} holds no src/evermatter and plugins/claude-code")
     arm_envs = parse_arm_env(args.arm_env, arms)
+    without = set(args.without_instruction)
+    if without - set(arms) or (without and without >= set(arms)):
+        raise SystemExit("--without-instruction names one or more --arm names and leaves at least one arm with it")
     cases = load_cases(args.case)
     case_ids = {case["id"] for case in cases}
     admitted_lines = admission.load_admissions(
@@ -3016,6 +3063,10 @@ def main(argv: list[str] | None = None) -> None:
                         f"{recorded[field]!r}, not {value!r}"
                     )
     actors = {args.actor or case.get("client", "claude") for case in cases}
+    if without and (unplaced := sorted(actors - {*CLAUDE_CODE_ACTORS, *OPENAI_ACTORS})):
+        # A skills-only actor keeps no user instruction, so both arms would run the same session. Checked
+        # here, before any session runs, so a wrong flag spends nothing.
+        raise SystemExit(f"--without-instruction: actors {', '.join(unplaced)} have no place for a user instruction")
     if actors & set(OPENAI_ACTORS):
         openai_actor.require_sdk(os.environ)
     # Refuses a credits declaration without a key before the run directory or any session exists.
@@ -3042,6 +3093,7 @@ def main(argv: list[str] | None = None) -> None:
         "judge": judge.spec.record(),
         "cases": [case["id"] for case in cases],
         "repeats": args.repeats,
+        "without_instruction": sorted(without),
         "arms": {
             name: {"checkout": str(path), **checkout_state(path), "env": arm_envs[name]}
             for name, path in arms.items()
@@ -3075,6 +3127,7 @@ def main(argv: list[str] | None = None) -> None:
                         actor=actor,
                         arm_env=arm_envs[name],
                         **session,
+                        **({"user_instruction": name not in without} if without else {}),
                     )
                 except Exception as error:  # noqa: BLE001 - a runner or seeding error is unknown, never a product failure
                     record = {"passed": None, "reason": f"error: {error!r:.400}"}

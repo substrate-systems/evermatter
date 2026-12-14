@@ -27,7 +27,6 @@ from rpds import HashTrieMap, HashTrieSet
 from .. import find_corpus, request_budget, reserved_paths, semantic_index, vault
 from ..collection_store import connection, runtime, schema
 from ..governance import trusted_views
-from ..held_fs import vault_name_key
 from ..kbdir import managed_state
 from . import governed_views, kept, mode, ownership, path_keys
 
@@ -493,20 +492,26 @@ class StoreSnapshot:
         """The path of every page that the store holds, in one query over the key."""
         return frozenset(path for path, in self.connection.execute(f"SELECT path FROM {self._trusted('store_pages')}"))
 
-    def page_paths_pending_projection(self) -> Iterator[str]:
-        """Page names that a directory walk might miss, in bounded key ranges."""
+    def projection_paths(self) -> Iterator[tuple[str | None, str | None]]:
+        """Each queued page name and vacated disk name, either of which can be absent."""
         after = ""
         while True:
             request_budget.checkpoint()
             rows = self.connection.execute(
-                f"SELECT q.path, EXISTS(SELECT 1 FROM {self._trusted('store_pages')} p WHERE p.path = q.path) "
+                f"SELECT q.path, EXISTS(SELECT 1 FROM {self._trusted('store_pages')} p WHERE p.path = q.path), "
+                "CASE WHEN q.operation = 'delete' THEN q.path ELSE q.from_path END "
                 "FROM store_projection_queue q WHERE q.path > ? ORDER BY q.path LIMIT ?",
                 (after, KEYS_PER_QUERY),
             ).fetchall()
-            yield from (path for path, present in rows if present)
+            for path, present, vacated in rows:
+                yield path if present else None, vacated
             if len(rows) < KEYS_PER_QUERY:
                 return
             after = rows[-1][0]
+
+    def page_paths_pending_projection(self) -> Iterator[str]:
+        """Page names that a directory walk might miss, in bounded key ranges."""
+        yield from (path for path, _ in self.projection_paths() if path is not None)
 
     def page_hashes(self, rels: Iterable[str]) -> dict[str, str]:
         """The SHA-256 of each page in ``rels`` that the store holds, read from the metadata index."""
@@ -621,17 +626,11 @@ class StoreSnapshot:
         return found
 
 
-def _name_key(path: str) -> str | None:
-    """The key of a Markdown page's file name without `.md` (`vault_name_key`), or None for any other path."""
-    leaf = path.rpartition("/")[2]
-    return vault_name_key(leaf[: -len(".md")]) if ownership.is_markdown(leaf) else None
-
-
 def _build_names(view: StoreSnapshot) -> HashTrieMap[str, HashTrieSet[str]]:
     # The raw table, not a governed view: every page holds its name, whatever the writer may see.
     names: dict[str, HashTrieSet[str]] = {}
     for (path,) in view.connection.execute("SELECT path FROM store_pages"):
-        key = _name_key(path)
+        key = path_keys.name_key(path)
         if key is not None:
             names[key] = names.get(key, HashTrieSet()).insert(path)
     return HashTrieMap(names)
@@ -641,12 +640,12 @@ def _step_names(
     names: HashTrieMap[str, HashTrieSet[str]], delta: kept.PathDelta
 ) -> HashTrieMap[str, HashTrieSet[str]]:
     for path in delta.removed:
-        key = _name_key(path)
+        key = path_keys.name_key(path)
         if key is not None and path in names.get(key, ()):
             left = names[key].remove(path)
             names = names.insert(key, left) if len(left) else names.remove(key)
     for path in delta.added:
-        key = _name_key(path)
+        key = path_keys.name_key(path)
         if key is not None:
             names = names.insert(key, names.get(key, HashTrieSet()).insert(path))
     return names
@@ -655,15 +654,16 @@ def _step_names(
 _NAMES = kept.Kept(_build_names, _step_names)
 
 
-def page_names(vault_root: Path, view: StoreSnapshot) -> HashTrieMap[str, HashTrieSet[str]]:
-    """The paths of the Markdown pages at `view`'s revision, grouped by the key of their file name without `.md`.
-
-    The store indexes a page by its path and by no name key, so the first call for a store revision reads
-    the path index once, and this process then keeps the answer: its own commits move it (`kept`), so a
-    create asks about a name without reading the index. A page that a commit stored counts at once, so a
-    collision check reads the store and not the projection. Do not change the result: it is shared.
-    """
-    return _NAMES.at(vault_root, view)
+def page_name_paths(vault_root: Path, view: StoreSnapshot, name: str) -> Iterable[str]:
+    """Stored Markdown paths with the given name key, independent of their projections."""
+    if "indexed_names" not in view.memo:
+        view.memo["indexed_names"] = path_keys.indexed_names(view.connection)
+    if not view.memo["indexed_names"]:
+        # A store opened by an earlier release may have no persisted name keys yet.
+        return _NAMES.at(vault_root, view).get(name, ())
+    return tuple(path for (path,) in view.connection.execute(
+        "SELECT path FROM store_path_keys WHERE name_key = ? ORDER BY path", (name,),
+    ))
 
 
 @dataclass(frozen=True, slots=True)
@@ -935,6 +935,18 @@ def unowned_sweep(conn: Connection) -> dict:
     return found if isinstance(found, dict) else {}
 
 
+#: The ``store_meta`` key of the listing cache's mismatch record: ``{"device", "at", "folder"}``. A server
+#: process that compared a folder's listing and found names changed under an unchanged key writes it, and
+#: every server process honours it before its cache turns on (``listing_cache``). No revision tracks it.
+LISTING_MISMATCH = "vault_store_listing_mismatch"
+
+
+def listing_mismatch_value(conn: Connection) -> str | None:
+    """The listing cache's mismatch record exactly as stored, or None when the vault has none."""
+    row = conn.execute("SELECT value FROM store_meta WHERE key = ?", (LISTING_MISMATCH,)).fetchone()
+    return None if row is None else row[0]
+
+
 #: The one sentence for each registry state that every store reader (search, graph or links)
 #: attaches unchanged while the pass runs or its state is unknown: an agent can repeat it as is,
 #: and the figures go in ``lag``. It names every derived row that the pass rewrites, so no reader
@@ -1155,6 +1167,16 @@ def _request_scope(root: Path, view: StoreSnapshot, *, held_back: bool = False) 
         _REQUEST.reset(token)
         governed_views.restore(view.connection, previous)
         scope.close_views()
+
+
+def leave_request_scope() -> None:
+    """End the request scope on this context, for a copy of a caller's context that runs a write elsewhere.
+
+    A write that another thread runs for the caller joins no pinned view: the store thread's ``snapshot``
+    reads the latest revision and refuses ``VAULT_STORE_SNAPSHOT_CHANGED`` against a pin that anything has
+    committed past, its own commit included.
+    """
+    _REQUEST.set(None)
 
 
 @contextmanager

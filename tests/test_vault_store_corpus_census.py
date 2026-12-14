@@ -129,11 +129,12 @@ def test_a_delta_refuses_the_frontmatter_that_a_cold_build_refuses(
     stored, writer, monkeypatch, corpus_cache_on  # noqa: F811
 ):
     """The cold build strict-parses a page's frontmatter for its identity. A delta that read it
-    leniently accepted the page, so clearing the cache turned accepted data into a refusal."""
+    leniently accepted the page, so clearing the cache turned accepted data into a refusal. The page
+    holds an identity: one without one holds none in both builds."""
     sc.build_corpus_context(stored)
+    text = f"---\ntitle: Gamma\ntitle: Gamma again\nexomem_id: {OWNER_ID}\n---\n# Gamma\n".encode()
     write.commit(writer, write.StoreChange(
-        write.Origin.OUTSIDE_EDITOR, "an outside change",
-        puts=(write.PagePut(GAMMA, b"---\ntitle: Gamma\ntitle: Gamma again\n---\n# Gamma\n"),),
+        write.Origin.OUTSIDE_EDITOR, "an outside change", puts=(write.PagePut(GAMMA, text),),
     ))
 
     with pytest.raises(activation_manifest.ActivationManifestError) as warm:
@@ -141,6 +142,23 @@ def test_a_delta_refuses_the_frontmatter_that_a_cold_build_refuses(
     with pytest.raises(activation_manifest.ActivationManifestError) as rebuilt:
         cold(stored, monkeypatch)
     assert warm.value.code == rebuilt.value.code == "DUPLICATE_FRONTMATTER_KEY"
+
+
+def test_a_delta_and_a_cold_build_agree_that_a_broken_page_without_an_identity_holds_none(
+    stored, writer, monkeypatch, corpus_cache_on  # noqa: F811
+):
+    """A page whose frontmatter does not parse and holds no identity is left out of uniqueness. A delta that
+    refused it, or kept a stale identity for it, would make a cleared cache change what writes the vault allows."""
+    sc.build_corpus_context(stored)
+    text = b"---\ntitle: Gamma\nsummary: My own dog: a collie\n---\n# Gamma\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "an outside change", puts=(write.PagePut(GAMMA, text),),
+    ))
+
+    warm = sc.build_corpus_context(stored)
+
+    assert [entry.page_identity for entry in warm.identity_census.entries if entry.path == GAMMA] == [None]
+    assert_equal(warm, cold(stored, monkeypatch))
 
 
 def test_a_move_drops_the_old_path_and_equals_a_cold_build(

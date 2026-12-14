@@ -42,6 +42,7 @@ from . import mode, ownership, read, relationship_files, relationships, write
 
 if TYPE_CHECKING:
     from ..collection_store.writer import CollectionWriter
+    from ..kbdir import Managed
 
 log = logging.getLogger(__name__)
 
@@ -427,11 +428,12 @@ class Projector:
 
     def __init__(
         self, vault_root: Path, *, run: Runner | None = None, poll_seconds: float | None = None,
-        relation_files: RelationFileProjection | None = None,
+        relation_files: RelationFileProjection | None = None, destination: Managed | None = None,
     ) -> None:
         self._root = Path(vault_root)
         self._run = run or store_thread_runner(self._root, operation="vault_store_projection")
         self._relation_files = relation_files
+        self._destination = destination
         self._poll_seconds = POLL_SECONDS if poll_seconds is None else poll_seconds
         #: A temporary older than this process belongs to a publication that died with its owner.
         self._born_ns = time.time_ns()
@@ -645,7 +647,9 @@ class Projector:
     ) -> None:
         intent = facts.intent
         assert intent is not None
-        owner = ownership.classify(intent.path)
+        # An offline relayout still binds the old policy and source paths while projecting destination writes.
+        managed = None if intent.operation == "delete" else self._destination
+        owner = ownership.classify(intent.path, managed)
         if intent.operation == "write":
             # A write is text the store holds, so only a page path fits.
             allowed = owner is ownership.Ownership.PAGE
@@ -1322,6 +1326,7 @@ class Projector:
 
 def drain(
     vault_root: Path, writer: CollectionWriter, *, relation_files: RelationFileProjection | None = None,
+    destination: Managed | None = None,
 ) -> dict[str, str]:
     """Project every queued intent under the caller's writer, as the service's projector does.
 
@@ -1329,7 +1334,7 @@ def drain(
     kill stopped the first. It ends when a pass settles nothing, and returns each intent left unsettled
     with the projector's reason. A rollback and every export drain through here before they read the files.
     """
-    loop = Projector(vault_root, run=lambda work: work(writer), relation_files=relation_files)
+    loop = Projector(vault_root, run=lambda work: work(writer), relation_files=relation_files, destination=destination)
     loop.sweep_at_start()
     try:
         while (report := loop.run_pass()).settled:

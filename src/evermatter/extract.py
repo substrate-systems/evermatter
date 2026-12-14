@@ -73,7 +73,7 @@ from .media_types import (
 from .media_types import (
     media_type_for as _registry_media_type_for,
 )
-from .ocr_facts import OcrFacts
+from .ocr_facts import OcrFacts, OcrWords
 from .speech_tracks import Track
 
 if TYPE_CHECKING:
@@ -135,6 +135,9 @@ class ExtractResult:
     # What an image or video states about its own capture. None for every other media type and
     # for a file that states nothing; the sidecar then records no capture fields.
     capture: CaptureFacts | None = None
+    # True when the speech engine heard no speech at all: there was nothing to label, so the missing
+    # `+diarized` marker does not say that diarization is unavailable.
+    no_speech: bool = False
 
     @property
     def sidecar_text(self) -> str:
@@ -945,6 +948,7 @@ def _transcribe(
                 engine=f"{engine}+timed",
                 speaker_verification="unavailable" if diarize else None,
                 asr=asr,
+                no_speech=True,
             )
         try:
             semantic_segments = _semantic_segments_module()
@@ -987,6 +991,7 @@ def _transcribe(
         engine=engine,
         speaker_verification="unavailable" if diarize else None,
         asr=asr,
+        no_speech=not seg_list,
     )
 
 
@@ -1108,7 +1113,7 @@ def _transcribe_tracks(
         text = "[0:00] (no speech detected)" if timestamps else ""
         return ExtractResult(
             text=text, media_type=media_type, engine=f"{engine_label}+timed" if timestamps else engine_label,
-            speaker_verification=verification, asr=asr,
+            speaker_verification=verification, asr=asr, no_speech=True,
         )
     text, speakers = labelled
     timed = _is_timed_text(text)
@@ -1508,6 +1513,7 @@ def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
         with closing(image) as img:
             ImageOps.exif_transpose(img, in_place=True)
             _save_png_for_ocr(img, source)
+            upright = img.size
         # The decoded image is closed before Tesseract starts: each process has its own
         # VmData limit, so holding both would let one job take two budgets of the cell.
         reading = _ocr_png(source)
@@ -1518,13 +1524,17 @@ def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
     # Words under the confidence floor stay in the sidecar, outside the text every search reads.
     text, low_confidence_text = reading.split(ocr_models.word_floor())
     engine = "tesseract"
+    replaced = False
     if second is not None:
         engine = second.engine
         if second.text is not None:
             # The second reader's text replaces the kept words; all of Tesseract's text leaves search.
             text, low_confidence_text = second.text, reading.text
+            replaced = True
     ocr = OcrFacts(
-        confidence=reading.confidence, low_confidence_text=low_confidence_text, text_available=bool(text.strip())
+        confidence=reading.confidence, low_confidence_text=low_confidence_text, text_available=bool(text.strip()),
+        # A second reader's text has no boxes, so Tesseract's words do not describe the searched text.
+        words=None if replaced or scene_frame else _boxed_words(reading, text, upright),
     )
     return ExtractResult(
         text=text,
@@ -1532,6 +1542,37 @@ def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
         engine=engine,
         ocr=ocr,
     )
+
+
+def _boxed_words(reading: OcrReading, text: str, pixels: tuple[int, int]) -> OcrWords | None:
+    """Each word of `reading` with its box and where it stands in `text`, the pass's text as search keeps it.
+
+    None when a word has no box, or the words are outside what a job result may carry (`OcrWords.from_payload`):
+    the text then has no boxes, and the result still carries it. A word under the confidence floor has no place
+    in `text`. When the kept words cannot all be placed, no word has one, so no reading can narrow the text it
+    would misplace.
+    """
+    from . import ocr_models
+    from .ocr_facts import BoxedWord
+
+    words = reading.words
+    if not words or any(w.box is None for w in words):
+        return None
+    # `split` keeps the whole text unless it withheld words; then it kept exactly those at or over the floor.
+    floor = ocr_models.word_floor()
+    kept = [i for i, w in enumerate(words) if text == reading.text or w.confidence >= floor]
+    spans = ocr_models.word_spans(text, [words[i].text for i in kept]) or ()
+    placed = dict(zip(kept, spans, strict=True)) if spans else {}
+    cmd = resolve_tesseract_cmd()
+    found = OcrWords(
+        "tesseract", ocr_models.version(cmd) if cmd else None, pixels,
+        tuple(BoxedWord(w.text, w.confidence, w.box, placed.get(i)) for i, w in enumerate(words)),  # type: ignore[arg-type]
+    )
+    try:
+        # The consumer's own check, so that words it would refuse never cost the result its text.
+        return OcrWords.from_payload(found.as_payload())
+    except ValueError:
+        return None
 
 
 def page_marker(number: int) -> str:

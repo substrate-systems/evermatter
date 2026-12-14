@@ -121,6 +121,34 @@ def test_span_counts_how_often_its_thread_waited_for_a_lock(token) -> None:
     assert call_spans.pop_call_spans(token)[0]["fields"]["thread_waits"] >= 1
 
 
+def test_a_stage_that_runs_past_the_call_deadline_says_for_how_long(token) -> None:
+    """A budget-limited call that still overran could not say which stage kept running."""
+    from evermatter import request_budget
+
+    budget = request_budget.RequestBudget(seconds=0.3)
+    handle = request_budget.set_current(budget)
+    try:
+        call_spans.mark("phase.leaf_start")
+        with call_spans.span("phase.in_time"):
+            pass
+        with call_spans.span("phase.overran"):
+            before_deadline = budget.deadline - time.monotonic()
+            time.sleep(before_deadline + 0.1)
+        # The command's own interval is closed from a mark, the way `command.leaf` is.
+        call_spans.record_span_since("phase.leaf", "phase.leaf_start")
+    finally:
+        request_budget.reset_current(handle)
+
+    rows = {row["name"]: row for row in call_spans.pop_call_spans(token)}
+    assert call_spans.PAST_DEADLINE_MS not in rows["phase.in_time"].get("fields", {})
+    overran = rows["phase.overran"]
+    past = overran["fields"][call_spans.PAST_DEADLINE_MS]
+    # Only the part after the deadline counts, never the whole span.
+    assert before_deadline > 0.1
+    assert 90 <= past <= overran["ms"] - before_deadline * 1000 + 1
+    assert rows["phase.leaf"]["fields"][call_spans.PAST_DEADLINE_MS] >= past
+
+
 def test_span_separates_other_threads_cpu_from_its_own(token, monkeypatch) -> None:
     """Wall far above thread CPU is contention when other threads burned the CPU."""
     thread_ticks = iter((1_000_000, 1_500_000))

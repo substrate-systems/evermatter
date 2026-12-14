@@ -1,7 +1,7 @@
 """The case key of each stored page and binary path (design D15 step 1).
 
-A side table holds one row for each stored path: the path and its key, ``held_fs.vault_name_key`` of the
-whole path (NFC, then casefold). It is not a revision of the store: the page and binary tables gain no
+A side table holds the vault key of each stored path and the name key of each Markdown page.
+It is not a revision of the store: the page and binary tables gain no
 column, so a release without it reads and writes them as before. The next start of a release with it adds the
 keys that such a release left out and drops those of paths that are gone (``fill``). The case check
 (``case_check``) reads the table by key, and a commit keeps it in step with its own rows (``record``).
@@ -14,12 +14,12 @@ import unicodedata
 from collections.abc import Iterable
 from sqlite3 import Connection
 
-from .. import held_fs
+from .. import held_fs, obsidian_links
 from ..collection_store import schema
+from . import ownership
 
-#: The version of the fold. Raise it when the rule in ``held_fs.vault_name_key`` changes; a start then rebuilds
-#: every key, as it does when the Unicode tables of the interpreter change.
-FOLD_VERSION = 1
+#: A change to the stored keys or the interpreter's Unicode tables rebuilds the side table.
+FOLD_VERSION = 2
 META_FOLD = "store_path_key_fold"
 _BATCH = 500
 
@@ -27,6 +27,11 @@ _BATCH = 500
 def key(path: str) -> str:
     """The case key of a stored path. ``/`` folds to itself, so the keys under a folder are one key range."""
     return held_fs.vault_name_key(path)
+
+
+def name_key(path: str) -> str | None:
+    """The basename key of a Markdown page. Other paths do not occupy a page's name."""
+    return obsidian_links.basename_key(path) if ownership.is_markdown(path) else None
 
 
 def _stamp() -> str:
@@ -37,7 +42,17 @@ def ensure(raw: sqlite3.Connection) -> None:
     """Create the table and its index when absent, then bring the keys in step with the stored paths."""
     for statement in schema.STORE_PATH_KEYS:
         raw.execute(statement)
+    if "name_key" not in {row[1] for row in raw.execute("PRAGMA table_info(store_path_keys)")}:
+        # A nullable column lets earlier releases keep writing their two-column path keys.
+        raw.execute("ALTER TABLE store_path_keys ADD COLUMN name_key TEXT")
+    raw.execute("CREATE INDEX IF NOT EXISTS store_path_keys_by_name ON store_path_keys(name_key, path)")
     fill(raw)
+
+
+def indexed_names(raw: Connection) -> bool:
+    """Whether this store has opened with the current name index."""
+    row = raw.execute("SELECT value FROM store_meta WHERE key = ?", (META_FOLD,)).fetchone()
+    return row is not None and row[0] == _stamp()
 
 
 def fill(raw: sqlite3.Connection) -> None:
@@ -67,8 +82,8 @@ def fill(raw: sqlite3.Connection) -> None:
             if not missing:
                 break
             raw.executemany(
-                "INSERT OR REPLACE INTO store_path_keys(path, path_key) VALUES (?, ?)",
-                [(path, key(path)) for (path,) in missing],
+                "INSERT OR REPLACE INTO store_path_keys(path, path_key, name_key) VALUES (?, ?, ?)",
+                [(path, key(path), name_key(path) if table == "store_pages" else None) for (path,) in missing],
             )
             after = missing[-1][0]
     if stale:
@@ -78,15 +93,18 @@ def fill(raw: sqlite3.Connection) -> None:
         )
 
 
-def record(tx: Connection, *, added: Iterable[str], removed: Iterable[str]) -> None:
+def record(
+    tx: Connection, *, pages: Iterable[str], binaries: Iterable[str], removed: Iterable[str],
+) -> None:
     """Key the paths a commit stores and drop the keys of the paths it removes, in the commit's transaction."""
     gone = [(path,) for path in removed]
     if gone:
         tx.executemany("DELETE FROM store_path_keys WHERE path = ?", gone)
-    new = [(path, key(path)) for path in added]
+    new = [(path, key(path), name_key(path)) for path in pages]
+    new.extend((path, key(path), None) for path in binaries)
     if new:
         # An edit keeps the key that its path has; only a new path adds a row.
-        tx.executemany("INSERT OR IGNORE INTO store_path_keys(path, path_key) VALUES (?, ?)", new)
+        tx.executemany("INSERT OR IGNORE INTO store_path_keys(path, path_key, name_key) VALUES (?, ?, ?)", new)
 
 
 def held(tx: Connection, paths: Iterable[str]) -> frozenset[str]:

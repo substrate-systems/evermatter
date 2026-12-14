@@ -4448,9 +4448,11 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
 
     Reading consumes nothing: a save leaves the block only when it is applied, or failed and
     dismissed. A kept row joins it once the grace after the reply that named it ends, and leaves
-    it when it is redeemed, superseded or dismissed.
+    it when it is redeemed, superseded or dismissed. A failed or kept save that the save notice
+    retires (`write_intake_notice.retirement`) stays out of the block's saves, counts and summary;
+    its row stays.
     """
-    from . import write_intake_kept
+    from . import write_intake_kept, write_intake_notice
     from .write_intake_kept import GRACE_SECONDS, KEPT, fill_sentence, redeem_call
     from .write_intake_settle import NOT_LANDED_CODE, input_not_kept, unknown_step
 
@@ -4499,13 +4501,32 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                        f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
                        f"{'title_row.title' if titled else 'NULL'} AS title")
             titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
+            # Failures under this login's older access identifiers are its own once the issuer verified them;
+            # unresolved ones are neither its own nor another login's, and the coverage says so.
+            complete = write_intake_access.complete_coverage(conn, scopes)
+            # The registration's age read runs only for a caller whose own scopes hold a save it could leave out.
+            own_holds = conn.execute(
+                f"SELECT 1 FROM intake_receipt_counts WHERE scope IN ({', '.join('?' for _scope in scopes)}) "
+                "AND state IN (?, ?) AND n > 0 LIMIT 1", (*scopes, FAILED, KEPT),
+            ).fetchone() is not None
+            # The notice's own rule, so both leave out the same saves. An older access identifier's failures are
+            # counted, never read by row, so a login that holds them retires none: its count would mix every age.
+            retire = (write_intake_notice.retirement(conn, scopes, time.time()) if complete and own_holds
+                      else write_intake_notice.Retirement.none(time.time()))
             failed_rows, queued_rows, kept_rows = [], [], []
             own_failed, own_queued, own_kept, own_later = 0, 0, 0, 0
+            # The caller's retired failed saves, those of them a later save answered, and its retired kept saves.
+            retired_failed, retired_later, retired_kept = 0, 0, 0
             for scope in scopes:
+                announced, since = retire.announced(scope)
+                if (aged := retire.scopes.get(scope)) is not None:
+                    retired_failed += aged.failed
+                    retired_later += aged.later
+                    retired_kept += aged.kept
                 failed_rows += conn.execute(
                     f"SELECT {columns} FROM intake_scoped_receipts AS scope_row INDEXED BY intake_receipt_scope "
-                    f"JOIN intake USING (seq){titles} WHERE scope_row.receipt_scope = ? AND scope_row.state = ? "
-                    "ORDER BY scope_row.seq DESC LIMIT ?", (scope, FAILED, _UNSETTLED_LIMIT),
+                    f"JOIN intake USING (seq){titles} WHERE scope_row.receipt_scope = ? AND scope_row.state = ?"
+                    f"{announced} ORDER BY scope_row.seq DESC LIMIT ?", (scope, FAILED, *since, _UNSETTLED_LIMIT),
                 ).fetchall()
                 # Literal states, not parameters: SQLite uses the partial open-age index only for its own predicate.
                 queued_rows += conn.execute(
@@ -4544,23 +4565,21 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     # active index so both reads visit only the scope's capped open kept rows.
                     kept_source = "FROM intake INDEXED BY intake_kept_grace"
                     kept_where = (f"WHERE intake.scope = ? AND intake.state = '{KEPT}' "
-                                  "AND intake.superseded_at IS NULL AND COALESCE(intake.told_at, 0) <= ?")
+                                  "AND intake.superseded_at IS NULL AND COALESCE(intake.told_at, 0) <= ?"
+                                  f"{announced}")
                     kept_rows += conn.execute(
                         f"SELECT {columns}, intake.redeem_fill, "
                         f"{write_intake_kept.overrides_not_kept_sql('intake')} AS overrides_not_kept "
                         f"{kept_source}{titles} {kept_where} "
                         "ORDER BY intake.seq DESC LIMIT ?",
-                        (scope, told_before, _UNSETTLED_LIMIT),
+                        (scope, told_before, *since, _UNSETTLED_LIMIT),
                     ).fetchall()
                     own_kept += conn.execute(
-                        f"SELECT COUNT(*) {kept_source} {kept_where}", (scope, told_before),
+                        f"SELECT COUNT(*) {kept_source} {kept_where}", (scope, told_before, *since),
                     ).fetchone()[0]
             all_failed = conn.execute(
                 "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),
             ).fetchone()[0]
-            # Failures under this login's older access identifiers are its own once the issuer verified them;
-            # unresolved ones are neither its own nor another login's, and the coverage says so.
-            complete = write_intake_access.complete_coverage(conn, scopes)
             older_own, older_unresolved = (0, 0) if complete else write_intake_access.older_failed_counts(conn, scopes)
             own_failed += older_own
     except FileNotFoundError:
@@ -4569,6 +4588,10 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         log.debug("write intake could not read unsettled saves for a reply", exc_info=True)
         return dict(_UNKNOWN_UNSETTLED)
     others = max(0, all_failed - own_failed - older_unresolved)
+    # After `others`, which subtracts the caller's every failed save from the store's: a retired one is no other's.
+    own_failed = max(0, own_failed - retired_failed)
+    own_later = max(0, own_later - retired_later)
+    retired = retired_failed + retired_kept
     own = own_failed + own_queued
     if not own and not own_kept and not others and not older_unresolved:
         return None
@@ -4615,6 +4638,9 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         [names[save["ref"]] for save in saves if save["state"] == KEPT], own_kept, cloud=cloud,
         later_names=[names[save["ref"]] for save in saves if save.get("later_save")], later=later,
     )
+    if summary and retired:
+        # Beside what it announces only: a block of old saves alone is silent about them, as the notice is.
+        summary += " " + write_intake_notice.OLDER_IN_REVIEW
     block: dict[str, Any] = {
         "state": "ready",
         **({"summary": summary} if summary else {}),
@@ -4631,8 +4657,9 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     diagnostics = {
         **({"other_logins_failed": others} if others else {}),
         **({"unmatched_failed": older_unresolved} if older_unresolved else {}),
-        # An older own failure is counted but not named; the owner's local list names it.
-        **({"next_step": "evermatter intake list"} if not cloud and (others or older_unresolved or older_own) else {}),
+        # An older own failure is counted but not named, and a retired one neither; the owner's local list names both.
+        **({"next_step": "evermatter intake list"}
+           if not cloud and (others or older_unresolved or older_own or retired) else {}),
         # The person's own way to remove a failed save; each save's `ref` is in `saves`.
         **({"dismiss_command": "evermatter intake dismiss <ref>"} if own_failed and not cloud else {}),
     }
@@ -4667,6 +4694,8 @@ def with_unsettled_writes(vault_root: Path, result: Any, *, scopes: tuple[str, .
     who = effective_principal()
     if who is not None and who.verified_authorization_session is not None:
         return result
+    if who is not None and who.read_view is not None:
+        return result  # The block names saves that the view does not hold.
     scopes = scopes or _unsettled_scopes(who)
     if not scopes:
         return result

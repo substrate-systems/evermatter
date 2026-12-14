@@ -170,6 +170,7 @@ from . import vault as vault_module
 from .collection_store import ownership
 from .collection_store.aliases import link_target as retired_link_target
 from .collection_store.preview import canonical_read, selected_writer
+from .domain_packs import HOLD_REVIEW_CATEGORY
 from .kbdir import (
     managed_form,
     managed_join,
@@ -248,6 +249,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "transient_state_review",
     "collection_view_corrections",
     "collection_import_gaps",
+    HOLD_REVIEW_CATEGORY,
     "original_fixity",
     "source_pointer_drift",
     "source_identity_conflict",
@@ -647,7 +649,8 @@ def audit(
     kb = kb_root(vault_root)
     # These read the catalogue's columns and re-read their own members, so none parses the corpus first.
     projection_checks = _SEMANTIC_AUDIT_CATEGORIES | {
-        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, "owner_identity", "skill_findings", "project_binding",
+        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, HOLD_REVIEW_CATEGORY,
+        "owner_identity", "skill_findings", "project_binding",
     } | set(DUPLICATE_CATEGORIES)
     sense_scope = None
     release = _AUDIT_RELEASE_DEFAULT
@@ -969,6 +972,12 @@ def audit(
             findings.extend(gap_findings)
             if gap_coverage is not None:
                 metadata.setdefault("coverage", {})["collection_import_gaps"] = gap_coverage
+    with stage(HOLD_REVIEW_CATEGORY) as run:
+        if run:
+            held_findings, held_coverage = _check_pack_part_held(vault_root)
+            findings.extend(held_findings)
+            if held_coverage is not None:
+                metadata.setdefault("coverage", {})[HOLD_REVIEW_CATEGORY] = held_coverage
     with stage('original_fixity') as run:
         if run:
             fixity_findings, fixity_coverage = _check_original_fixity(vault_root)
@@ -1071,6 +1080,17 @@ def _check_collection_import_gaps(vault_root: Path) -> tuple[list[AuditFinding],
         )
         for gap in found
     ], None
+
+
+@call_spans.timed(f"audit.{HOLD_REVIEW_CATEGORY}")
+def _check_pack_part_held(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
+    """The domain pack parts that an install or upgrade holds for the owner's decision, read from the pack record alone.
+
+    A vault with no installed pack has no record and no finding. The item clears when the record no longer holds the part.
+    """
+    from .domain_packs import held
+
+    return held.findings(vault_root)
 
 
 @call_spans.timed("audit.original_fixity")
@@ -4177,6 +4197,20 @@ def _check_frontmatter_compliance(
     for page in pages:
         request_budget.checkpoint()
         fm = page.frontmatter
+        # A page with no frontmatter block parses either way, so only one with a block, or a broken one, is read again.
+        if (fm or not page.frontmatter_valid) and (problem := _frontmatter_problem(vault_root, page.rel_path)):
+            findings.append(
+                AuditFinding(
+                    category="frontmatter_compliance",
+                    severity="error",
+                    path=page.rel_path,
+                    detail=_frontmatter_problem_detail(problem, page),
+                    proposed_fix=(
+                        "Fix that line of the frontmatter, for example by quoting a value that holds ': ' "
+                        "or by removing a repeated key."
+                    ),
+                )
+            )
         excluded = vault_module.first_excluded_field(fm)
         if excluded is not None:
             field, _reason = excluded
@@ -4329,6 +4363,43 @@ def _check_frontmatter_compliance(
 
 
 # ---------------- check: unregistered_project_key ----------------
+
+
+def _frontmatter_problem(vault_root: Path, rel_path: str) -> str | None:
+    """Why the strict parse refuses this page's frontmatter, naming the line; None when it parses.
+
+    The lenient parse that gives the audit its pages keeps the last copy of a repeated key, so only a second
+    read with the strict parse, which the identity census and the writers use, finds that.
+    """
+    try:
+        text = reserved_paths.read_generic_bytes(vault_root, rel_path).data.decode("utf-8")
+    except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
+        return None
+    try:
+        vault_module.parse_frontmatter(vault_module.markdown_lf(text), strict=True)
+    except vault_module.FrontmatterError as error:
+        return error.reason
+    return None
+
+
+def _frontmatter_problem_detail(problem: str, page: find_module.ParsedPage) -> str:
+    """What a strict-parse problem costs the page's writes, as the census and the writers apply it."""
+    from . import memory_refs
+
+    if not page.frontmatter_valid:
+        return (
+            f"The frontmatter does not parse ({problem}), so the page holds no fields and no identity. "
+            "Writes to other pages go on without it; writes to it are refused."
+        )
+    if memory_refs.read_identity(page.frontmatter).present:
+        return (
+            f"The frontmatter does not parse strictly ({problem}) and the page holds an identity, so every "
+            "governed write is refused until that line is fixed."
+        )
+    return (
+        f"The frontmatter does not parse strictly ({problem}); reads keep the last copy of a repeated key. "
+        "Writes to other pages go on without it; writes to it are refused."
+    )
 
 
 @call_spans.timed("audit.unregistered_project_keys")

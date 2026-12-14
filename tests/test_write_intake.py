@@ -2789,6 +2789,7 @@ _ADD_TO_THE_FLAG_PAGE = {
     "path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint", "content": "Keep each step small",
 }
 _NOTE = {"content": "# Rollout\n\nRoll out in steps.\n", "title": "Rollout", "suggestions": False}
+_SUCCESSOR = {"old_path": _FLAG_PAGE, "content": "# Rollout\n\nRoll out in steps.\n", "title": "Rollout"}
 _A_RECORD_UUID = "6f1c3d52-8f0a-4b8e-9d57-2a0c6a1e4b11"
 
 
@@ -2840,6 +2841,10 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
     ("remember", {**_NOTE, "summary": "s" * 1025}, "INVALID_NOTE"),
     ("remember", {**_NOTE, "summary": "s" * 1025, "sources": ["_Governance/control.md"]}, "RESERVED_PATH"),
     ("remember", {**_NOTE, "note_type": "entity"}, "INVALID_NOTE"),
+    ("remember", {**_NOTE, "note_type": "experiment"}, "INVALID_NOTE"),
+    ("remember", {**_NOTE, "note_type": "profile", "status": "draft", "topics": ["games"]}, "PROFILE_PREVIEW_REQUIRED"),
+    ("replace_memory", {**_SUCCESSOR, "note_type": "experiment"}, "INVALID_NOTE"),
+    ("replace_memory", {**_SUCCESSOR, "note_type": "profile", "status": "draft"}, "PROFILE_SUPERSESSION_REFUSED"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "assess", "verdict": "confirmed"}, "INVALID_OBSERVE_INPUT"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint"},
      "INVALID_OBSERVE_INPUT"),
@@ -2867,7 +2872,8 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
 ], ids=[
     "note-with-an-overlong-summary", "note-with-a-reserved-source", "note-of-an-unsupported-type",
-    "assess-without-a-target", "observation-without-content",
+    "experiment-without-its-fields", "profile-without-its-preview", "successor-experiment-without-its-fields",
+    "profile-successor", "assess-without-a-target", "observation-without-content",
     "observation-compact-verdict-before-disposition", "reserved-observation-path", "observation-outside-the-kb",
     "observation-of-blank-text", "observation-across-two-lines", "observation-split-by-a-line-separator",
     "observation-split-into-a-second-unit",
@@ -4029,6 +4035,9 @@ def test_the_unsettled_block_reads_no_stored_arguments_and_no_more_behind_a_long
             write_intake._finish_failed(vault, claim_head(vault), "FIXTURE_REFUSAL", {"committed": False})
 
     limit = write_intake._UNSETTLED_LIMIT
+    # The block reads up to `_AGE_SCAN` failed saves a scope to leave out week-old ones, so its cost grows only up to
+    # that bound. Both backlogs below pass it, so they must cost the same.
+    monkeypatch.setattr(write_intake_notice, "_AGE_SCAN", limit)
     fail_saves(range(100, 100 + limit))
     steps, columns_read = [0], set()
     real_store = write_intake._store
@@ -4088,15 +4097,16 @@ def test_unsettled_kept_saves_read_no_more_with_superseded_history(vault: Path, 
     scopes = write_intake._unsettled_scopes(owner)
     (scope,) = scopes
     now = time.time()
+    # Saves kept just now: a reply leaves out a kept save a week old (`write_intake_notice.RETIRE_SECONDS`).
     insert = ("INSERT INTO intake (id, command, principal, scope, state, accepted_at, updated_at, "
               "next_attempt_at, arguments, told_at, superseded_at, kept_custody) "
-              "VALUES (?, 'remember', ?, ?, 'kept', 1, 1, 1, '{}', ?, ?, 1)")
+              "VALUES (?, 'remember', ?, ?, 'kept', ?, ?, 1, '{}', ?, ?, 1)")
     with write_intake._write(vault, create=True) as conn:
         assert write_intake_access.ensure_index(conn)
         conn.executemany(insert, [
-            ("old", principal, scope, now - write_intake_kept.GRACE_SECONDS - 1, None),
-            ("untold", principal, scope, None, None),
-            ("recent", principal, scope, now, None),
+            ("old", principal, scope, now, now, now - write_intake_kept.GRACE_SECONDS - 1, None),
+            ("untold", principal, scope, now, now, None, None),
+            ("recent", principal, scope, now, now, now, None),
         ])
 
     steps = [0]
@@ -4112,7 +4122,7 @@ def test_unsettled_kept_saves_read_no_more_with_superseded_history(vault: Path, 
         short = write_intake._pending_unsettled(vault, scopes)
         short_steps = steps[0]
         with write_intake._write(vault) as conn:
-            conn.executemany(insert, ((f"superseded-{n}", principal, scope, None, now) for n in range(1000)))
+            conn.executemany(insert, ((f"superseded-{n}", principal, scope, now, now, None, now) for n in range(1000)))
         steps[0] = 0
         long = write_intake._pending_unsettled(vault, scopes)
 

@@ -1233,6 +1233,36 @@ def test_verified_session_grant_raises_only_its_bound_scope(
     assert connection.closed
 
 
+def test_session_grant_releases_its_yaml_bytes_and_withholds_a_different_retained_snapshot(vault, monkeypatch):
+    path = "Knowledge Base/Evidence/pack-registry.yaml"
+    current = b"label: allowed\n"
+    retained = b"label: held\n"
+    fingerprint = hashlib.sha256(current).hexdigest()
+    (vault / path).parent.mkdir(parents=True, exist_ok=True)
+    (vault / path).write_bytes(current)
+    write_scope(vault, paths="Evidence/pack-registry.yaml")
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    principal, context = _verified_external_session()
+    monkeypatch.setattr(egress.store, "open_authorization_session_read_connection", lambda _vault: sqlite3.connect(":memory:"))
+
+    def active_session_grants(**kwargs):
+        if kwargs["fingerprint"] != fingerprint:
+            return (), "no-session-grant"
+        grant = authorization_session_authority.SessionGrant(
+            grant_id="8" * 64, authorization_session_id=context.session_id, principal_id=EXTERNAL, issuer_family="mcp-oauth",
+            audience=EXTERNAL, purpose="support", ceiling=egress.LEVEL_FULL, paths=(path,), fingerprints=(fingerprint,),
+            scope_ids=(SCOPE_ID,), membership=(authorization_session_authority.SessionMembership(
+                path=path, fingerprint=fingerprint, scope_ids=(SCOPE_ID,),
+            ),), policy_fingerprint=kwargs["policy_fingerprint"], token_jti="test-grant",
+            created_at=1_800_000_000, expires_at=1_900_000_000,
+        )
+        return (grant,), "current-revision-grant"
+
+    monkeypatch.setattr(authorization_session_authority, "active_session_grants", active_session_grants)
+    assert egress.release_level_for(vault, path, principal=principal, record=False, page_snapshot=current) == egress.LEVEL_FULL
+    assert egress.release_level_for(vault, path, principal=principal, record=False, page_snapshot=retained) == egress.LEVEL_NONE
+
+
 def test_verified_session_grant_cannot_cross_into_an_overlapping_scope(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -3190,6 +3220,7 @@ def test_every_mixed_selector_uses_one_complete_receipt_registry() -> None:
             "replicate": False,
             "attach-speech": False,
             "rename-speakers": False,
+            "attach-readings": False,
         },
         ("observe_memory", "operation"): {
             "add": False,
@@ -6302,7 +6333,9 @@ def test_a_connector_ceiling_denying_a_held_scope_withholds_the_row(
         from evermatter.governance.principal import effective_principal
 
         held = _held_row(vault, rel, raw, effective_principal())
-        denied_all = SimpleNamespace(denied_scopes=lambda who: frozenset().union(*held.scopes))
+        denied_all = egress.connector_boundary.Snapshot(
+            revision="fixture", default_denied_scope_ids=frozenset().union(*held.scopes), clients=(), capture_paths=(),
+        )
         monkeypatch.setattr(
             egress.connector_boundary, "snapshot", lambda root, *a, **k: denied_all,
         )

@@ -638,6 +638,34 @@ def test_another_login_cannot_reach_a_session_with_its_real_id_and_secret(sessio
     assert owner.status_code == 200 and owner.headers["upload-offset"] == "0", owner.headers
 
 
+def test_another_login_opening_a_save_bound_ticket_gets_the_refusal_the_send_route_gives(session_cell, tmp_path):
+    """Catches an open that tells another login the owner's parts rule and size limit, a reason false for that login,
+    instead of the refusal that `/upload` gives a ticket issued to another login."""
+    key, app, _ = session_cell
+    file = tmp_path / "board-pack.bin"
+    file.write_bytes(DATA)
+    reply = _run(app, lambda client: _tool(
+        client, "save_source", {"title": "Board pack", "source_kind": "session", "upload": {"path": str(file)}},
+        _mcp(key)))
+    envelope = re.search(r"T='([^']+)'", reply["send"]["shell"])[1]
+    ticket = upload_handoff.TOKEN_PREFIX + cloud_origin.envelope_nonce(envelope)
+    request = _open_request(envelope, filename=file.name)
+    tus = {name: request[name] for name in ("Tus-Resumable", "Upload-Length", "Upload-Metadata")}
+
+    async def scenario(client):
+        opened = await client.post(upload_sessions.SESSIONS_PATH, headers={**_upload_origin(key, LOGIN_B, ticket), **tus})
+        sent = await client.post("/upload", headers=_upload_origin(key, LOGIN_B, ticket),
+                                 files={"file": (file.name, DATA)})
+        owner = await client.post(upload_sessions.SESSIONS_PATH, headers={**_upload_origin(key, LOGIN_A, ticket), **tus})
+        return opened, sent, owner
+
+    opened, sent, owner = _run(app, scenario)
+    assert opened.status_code == sent.status_code == 401 and opened.json() == sent.json(), (opened.text, sent.text)
+    assert opened.json()["code"] == "UPLOAD_HANDOFF_UNAVAILABLE" and file.name not in opened.text, opened.text
+    # Neither refusal spent the owner's ticket.
+    assert owner.status_code == 201, owner.text
+
+
 class _GatewayListener(BaseHTTPRequestHandler):
     """A loopback listener in front of the gateway double, so curl reaches it as an agent's shell reaches a gateway."""
 
@@ -970,8 +998,14 @@ class _Sandbox:
         return reply["send"]["shell"]
 
     def run(self, line: str) -> tuple[int, list[str]]:
-        done = subprocess.run(["sh", "-c", line], capture_output=True, text=True, timeout=120,
-                              env={"PATH": os.environ["PATH"], "TMPDIR": str(self.folder)})
+        try:
+            done = subprocess.run(["sh", "-c", line], capture_output=True, text=True, timeout=120,
+                                  env={"PATH": os.environ["PATH"], "TMPDIR": str(self.folder)})
+        except subprocess.TimeoutExpired as exc:
+            # The sender prints nothing while it polls a commit, so a bare timeout hides where it stopped: GETs that
+            # kept coming mean a commit that never ended, and a count that stopped means a request that never returned.
+            pytest.fail(f"the line ran past {exc.timeout} s; the gateway saw {dict(self.gateway.requests)}; "
+                        f"it printed {exc.stdout!r} {exc.stderr!r}")
         return done.returncode, (done.stdout + done.stderr).splitlines()
 
     def kept(self, line: str) -> Path:
@@ -1078,19 +1112,22 @@ def test_a_changed_kept_sender_is_not_run_and_a_refused_fetch_keeps_the_upload(s
 
 
 @needs_shell
-def test_a_bare_or_conflicting_refusal_of_the_check_keeps_the_kept_upload(sandbox, tmp_path):
+def test_a_refusal_of_the_check_keeps_the_kept_upload_and_says_run_again_only_when_that_can_help(sandbox, tmp_path):
+    """Catches a refusal that every rerun repeats, such as a 403, sold as one that running the line again fixes."""
     file = tmp_path / "recording.bin"
     file.write_bytes(DATA)
     line, folder, state = sandbox.cut_send(file)
     sender = (folder / upload_handoff.KEPT_SENDER).read_bytes()
 
-    for refusal in ((401, {}), (404, {}), (410, {}), (401, {
-            "Exomem-Upload-Refusal": upload_handoff.SESSION_AUTHORITY_ENDED,
-            "Evermatter-Upload-Refusal": upload_sessions.SESSION_GONE})):
+    passing = [(401, {}), (404, {}), (410, {}), (401, {
+        "Exomem-Upload-Refusal": upload_handoff.SESSION_AUTHORITY_ENDED,
+        "Evermatter-Upload-Refusal": upload_sessions.SESSION_GONE})]
+    # A 403 repeats on every rerun, so the line names a new upload instead of a rerun that cannot help.
+    for refusal, step in [*((answer, upload_handoff._RETRY_OPEN) for answer in passing),
+                          ((403, {}), upload_handoff._NO_RERUN)]:
         sandbox.gateway.answers[("HEAD", SESSION_ROUTE)] = refusal
         rc, output = sandbox.run(line)
-        assert rc == 1 and output == [
-            upload_handoff.SENT_UNKNOWN, upload_handoff._READ_STATUS, upload_handoff._RETRY_OPEN], (refusal, output)
+        assert rc == 1 and output == [upload_handoff.SENT_UNKNOWN, upload_handoff._READ_STATUS, step], (refusal, output)
         assert ((folder / "state").read_bytes(), (folder / upload_handoff.KEPT_SENDER).read_bytes()) == (
             state, sender), refusal
 

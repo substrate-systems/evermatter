@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import page_fields, page_lineage, private_state, vault
+from . import obsidian_links, page_fields, page_lineage, private_state, vault
 from .kbdir import managed_form, managed_relative
 
 #: The owner-only store under the vault's state directory that holds the records.
@@ -58,6 +58,9 @@ class PointerWriteError(ValueError):
         self.reason = reason
 
 
+PathValue = tuple[tuple[str | int, ...] | str | None, str, str]
+
+
 @dataclass(frozen=True)
 class Declared:
     """What a call says it changes on one page.
@@ -71,6 +74,8 @@ class Declared:
     fields: Collection[str] = frozenset()
     moves: Mapping[str, str] = field(default_factory=dict)
     lineage: bool = False
+    #: A relayout lists each scalar path change, including its locator inside a compound field.
+    path_values: Mapping[str, tuple[PathValue, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -239,7 +244,7 @@ def page_matcher(
     arriving: dict[str, str] = {}
     for old_rel, new_rel in moves.items():
         named, held = (old_rel, new_rel) if settled else (new_rel, old_rel)
-        no_ext = named.removesuffix(".md")
+        no_ext = obsidian_links.without_suffix(named)
         for form in (no_ext, managed_relative(managed_form(no_ext))):
             arriving[form] = held
 
@@ -257,10 +262,11 @@ def page_matcher(
         return held_resolver[0]
 
     def page_of(target: str) -> str | None:
-        key = target.removesuffix(".md")
+        key = obsidian_links.without_suffix(target)
         if key in arriving:
             return identity_at(root, arriving[key])
-        canonical, warning = vault.normalize_wikilink(key, root, resolver_factory=resolver)
+        # Resolve the original spelling once. Stripping .md twice turns a companion into its original.
+        _, warning, candidate = vault._normalize_wikilink(target, root, resolver_factory=resolver)
         if warning is not None:
             if "/" not in key:
                 # A bare name that no live page holds, of a page that one of the moves renames.
@@ -268,8 +274,7 @@ def page_matcher(
                     if form.rsplit("/", 1)[-1] == key:
                         return identity_at(root, held)
             return None
-        resolved = canonical.split("#", 1)[0]
-        return identity_at(root, resolved if resolved.endswith(".md") else resolved + ".md")
+        return identity_at(root, candidate.path) if candidate is not None else None
 
     def same_page(old_target: str, new_target: str) -> bool:
         old = page_of(old_target)
@@ -328,6 +333,38 @@ def _require_lineage_append(
         raise _refuse(rel, f"its `{page_lineage.LINEAGE_FIELD}` field other than by one appended entry")
 
 
+def _matches_path_values(
+    field: str, old: str | None, new: str | None, values: tuple[PathValue, ...],
+) -> bool:
+    from .record_formats import frontmatter_string_spans
+
+    if not values or old is None or new is None:
+        return False
+    earlier = frontmatter_string_spans(old)
+    later = frontmatter_string_spans(new)
+    old_spans = []
+    new_spans = []
+    for key, before, after in values:
+        parts = key if isinstance(key, tuple) else (() if key is None else (key,))
+        locator = (field, *parts)
+        left, right = earlier.get(locator), later.get(locator)
+        if left is None or right is None or left[0] != before or right[0] != after:
+            return False
+        old_spans.append(left[1:])
+        new_spans.append(right[1:])
+
+    def segments(text: str, spans: list[tuple[int, int]]) -> list[str]:
+        previous = 0
+        parts = []
+        for start, end in sorted(spans):
+            parts.append(text[previous:start])
+            previous = end
+        parts.append(text[previous:])
+        return parts
+
+    return segments(old, old_spans) == segments(new, new_spans)
+
+
 def prove(
     vault_root: Path,
     rel: str,
@@ -363,6 +400,7 @@ def prove(
         raise PointerWriteError(error.code, error.reason) from error
     pointers = page_fields.pointer_fields(vault_root)
     admitted = {name for name in declared.fields if name in pointers}
+    writers = page_fields.writers(vault_root) if admitted else {}
 
     def entry(yaml_text: str, spans: Mapping[str, tuple[int, int]], key: str) -> str | None:
         span = spans.get(key)
@@ -388,6 +426,11 @@ def prove(
             new_at, new_bytes = cut(new_yaml, new_spans, key, new_start)
             spans.append(Span(FIELD_SPAN, key, old_at, new_at, old_bytes, new_bytes))
         elif key in admitted:
+            if key in declared.path_values or writers.get(key) == page_fields.WRITER_RELAYOUT:
+                if not _matches_path_values(
+                    key, old_entry, new_entry, declared.path_values.get(key, ()),
+                ):
+                    raise _refuse(rel, f"its `{key}` field beyond the planned path changes")
             old_at, old_bytes = cut(old_yaml, old_spans, key, old_start)
             new_at, new_bytes = cut(new_yaml, new_spans, key, new_start)
             spans.append(Span(FIELD_SPAN, key, old_at, new_at, old_bytes, new_bytes))
@@ -511,6 +554,20 @@ def _is_id(value: object) -> bool:
     return isinstance(value, str) and bool(value) and all(c in "0123456789abcdef" for c in value)
 
 
+def record_document(write: PointerWrite, record_id: str) -> dict[str, Any]:
+    """The governed evidence of one pointer write, for the owner that commits it."""
+    return {
+        "schema_version": _SCHEMA_VERSION,
+        "id": record_id,
+        "page": write.path,
+        "reason": write.reason,
+        "at": dt.datetime.now(dt.UTC).isoformat(),
+        "before_hash": write.before_hash,
+        "after_hash": write.after_hash,
+        "spans": [span.as_dict() for span in write.spans],
+    }
+
+
 @contextlib.contextmanager
 def recording(
     vault_root: Path,
@@ -546,16 +603,7 @@ def recording(
         private_state.write_record(
             store,
             record_id + _PENDING,
-            {
-                "schema_version": _SCHEMA_VERSION,
-                "id": record_id,
-                "page": write.path,
-                "reason": write.reason,
-                "at": dt.datetime.now(dt.UTC).isoformat(),
-                "before_hash": write.before_hash,
-                "after_hash": write.after_hash,
-                "spans": [span.as_dict() for span in write.spans],
-            },
+            record_document(write, record_id),
             temp_suffix=".tmp",
             durable=True,
             create_only=True,

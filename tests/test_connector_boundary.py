@@ -88,6 +88,43 @@ def configured_boundary(vault, tmp_path, monkeypatch):
     return config, authenticate
 
 
+def test_a_ceiling_refuses_a_snapshot_stand_in_rather_than_denying_nothing(vault):
+    """A stand-in snapshot (a test fake, a wrong value) that the ceiling reads as no snapshot, so it admits every page."""
+    from evermatter.governance import connector_boundary
+
+    stand_in = SimpleNamespace(denied_scopes=lambda _who: frozenset({"private-scope"}))
+    with pytest.raises(TypeError, match="Snapshot"):
+        connector_boundary.ceiling(vault, principal.owner_principal(surface="mcp"), current=stand_in)
+
+
+def test_a_scoped_owner_cannot_read_or_manage_whole_vault_packs(configured_boundary, vault):
+    from evermatter import attention, commands, knowledge_packs
+    from evermatter.cli_ops import OpError
+    from evermatter.domain_packs import held, pack_list, record
+    from evermatter.governance import raw_protection
+
+    with principal.library_scope():
+        stored = record.read(vault, "notes")
+        pack = record.PackRecord("notes", "1.0.0", record.INSTALLED, "", {}, [], "unused.zip")
+        pack.parts["notes"] = record.PartRecord("notes", "collection", record.CREATED, PUBLIC, held={"reason": "edited_by_you"})
+        stored.entry = pack
+        record.write(vault, stored)
+    selection = knowledge_packs.selected_pack_state(vault)
+    _, authenticate = configured_boundary
+    owner = authenticate("limited")
+
+    with principal.request_scope(owner):
+        assert raw_protection.has_unrestricted_access(vault, owner)
+        with pytest.raises(OpError) as refused:
+            commands.op_manage_packs(vault, action="preview", source={"zip": "Evidence/not-visible.zip"})
+        assert refused.value.code == "PACK_OWNER_ONLY"
+        assert not attention.attention(vault, categories=[held.CATEGORY]).items
+        with pytest.raises(ValueError, match="REVIEW_ITEM_NOT_FOUND"):
+            commands.op_review_item_context(vault, "evermatter://review/pack/notes/notes")
+        shown = pack_list.bootstrap_list(vault, selection, owner, selected_only=True)
+        assert all(item["kind"] != pack_list.DOMAIN for item in shown["packs"])
+
+
 @pytest.fixture
 def sources_inbox_writer(configured_boundary, vault):
     """`configured_boundary`, with `limited` also given an inbox under the Sources tree.
@@ -751,15 +788,19 @@ def test_mcp_preview_deadline_reaches_final_connector_policy(configured_boundary
     def slow_release_view(root, principal_):
         # A slow policy read at the final check. A read takes no store lock, so no held lock can stall it.
         if stall.is_set():
+            checkpoint = request_budget.current_checkpoint()
+            assert checkpoint is not None  # the final check runs under the request's deadline
             stalled.set()
-            release.wait(request_budget.current_checkpoint().remaining())
+            release.wait(checkpoint.remaining())
         return release_view(root, principal_)
 
     monkeypatch.setattr(connector_boundary, "release_view", slow_release_view)
     trace = server.CallTraceMiddleware.on_call_tool
+    traced = []
 
     async def hold_before_terminal_recheck(middleware, context, call_next):
         result = await trace(middleware, context, call_next)
+        traced.append(result)
         stall.set()
         return result
 
@@ -776,8 +817,9 @@ def test_mcp_preview_deadline_reaches_final_connector_policy(configured_boundary
                 assert terminal["error"]["code"] == "RECLASSIFICATION_PREVIEW_WARMING", terminal
                 assert "preview_digest" not in terminal and "references" not in terminal
                 assert stalled.is_set() and time.monotonic() - started < 3.5
+                # The digest was there before the final check: it is that check, not the tool, that withheld it.
+                assert "preview_digest" in str(traced[0].structured_content)
             finally:
-                stall.clear()
                 release.set()
             assert (await _call(client, *call))["preview_digest"]
 

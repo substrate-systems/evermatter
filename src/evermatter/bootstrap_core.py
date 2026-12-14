@@ -434,7 +434,7 @@ def project_session(reference: dict, core: dict) -> dict:
     session["profile"] = "session"
     packs = reference.get("knowledge_packs", {})
     session["knowledge_packs"] = {
-        key: packs[key] for key in ("selected", "selection_rule") if key in packs
+        key: packs[key] for key in ("selected", "list", "selection_rule") if key in packs
     }
     session["workflow"] = {"requested": reference["workflow"]["requested"]}
     session["authoring_contract"] = {

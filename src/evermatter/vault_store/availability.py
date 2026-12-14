@@ -125,11 +125,7 @@ def require_no_governance_catalog(vault_root: Path) -> None:
             "this vault's governance store has a schema newer than this build reads, so it may hold an "
             f"enrolled governance catalog that store mode cannot admit: start the build that wrote it, or "
             f"keep the pages in files ({ROLLBACK} on a store-mode vault)") from None
-    except (governance_store.GovernanceStoreContended, OpError) as error:
-        # The identity guard's timeout counts as a lock here only: the shared reader lets it out as a
-        # retryable OpError, which its tolerant callers must not read as an absent store.
-        if isinstance(error, OpError) and error.code != "MUTATION_BUSY":
-            raise
+    except governance_store.GovernanceStoreContended:
         raise connection.CollectionStoreError(
             GOVERNANCE_BUSY,
             "this vault's governance store stayed locked while Evermatter read its schema, so it cannot tell "
@@ -248,7 +244,6 @@ def _write_state(vault_root: Path):
     """Whether the vault is in store mode, and the refusal that a write to it gets."""
     if not mode.store_mode_active(vault_root):
         return False, None
-    from ..cli_ops import OpError
     from ..collection_store import runtime
     from ..collection_store.preview import bound_writer
 
@@ -313,7 +308,6 @@ def unrouted(operation: str, why: str):
     refusal costs the owner one rollback to run that single operation on files, and the message
     names the operation and the reason so the owner can tell a gap from a mistake.
     """
-    from ..cli_ops import OpError
 
     return OpError(
         WRITER_UNROUTED,

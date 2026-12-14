@@ -295,9 +295,26 @@ def _fixture(tmp_path: Path, *, os_name: str = "Linux", arch: str = "x86_64") ->
             grep -Fx "$expected" "$FAKE_SERVICE_ENV_FILE" >/dev/null || exit 1
         fi
         printf 'uv %s\n' "$*" >> "$TRACE_FILE"
-        if [ "$1" = "venv" ] && [ -n "${FAKE_NEW_VENV_PYTHON:-}" ]; then
-            mkdir -p "$2/bin"
-            cp "$FAKE_NEW_VENV_PYTHON" "$2/bin/python"
+        if [ "$1" = "venv" ]; then
+            venv=""
+            shift
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --python) shift 2 ;;
+                    -*) shift ;;
+                    *) venv="$1"; shift ;;
+                esac
+            done
+            if [ -n "${FAKE_NEW_VENV_PYTHON:-}" ]; then
+                mkdir -p "$venv/bin"
+                cp "$FAKE_NEW_VENV_PYTHON" "$venv/bin/python"
+            elif [ "$(basename "$venv")" = "lock-probe" ]; then
+                # The managed install reads the release's lock from a scratch venv. The probe prints
+                # FAKE_RELEASE_LOCK; printing nothing is a release without locks, so the install resolves.
+                mkdir -p "$venv/bin"
+                printf '#!/bin/sh\nprintf "%%s" "${FAKE_RELEASE_LOCK:-}"\n' > "$venv/bin/python"
+                chmod +x "$venv/bin/python"
+            fi
         fi
         if [ -n "${FAKE_UV_FAIL_ONCE_MARKER:-}" ] \
             && [ ! -e "$FAKE_UV_FAIL_ONCE_MARKER" ]; then
@@ -1331,6 +1348,35 @@ def test_seamless_bootstrap_keeps_installed_environment_authoritative(tmp_path: 
     assert rejected.returncode != 0
     assert "managed" in rejected.stderr.lower()
     assert trace.read_text(encoding="utf-8") == ""
+
+
+def test_seamless_install_installs_the_lock_its_release_carries(tmp_path: Path) -> None:
+    """A managed install that resolved dependencies afresh could run other pins than the release was built with."""
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    first = _invoke(env, service_root, env_file, "--profile", "lean")
+    assert first.returncode == 0, first.stderr
+    env["FAKE_RELEASE_LOCK"] = str(tmp_path / "release" / "pylock.lean.toml")
+    trace = Path(env["TRACE_FILE"])
+    trace.write_text("", encoding="utf-8")
+
+    seamless = subprocess.run(
+        ["bash", str(INSTALL_SH), "--release", "--seamless", "--profile", "lean", "--service-root", str(service_root)],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert seamless.returncode == 0, seamless.stderr
+    steps = trace.read_text(encoding="utf-8").splitlines()
+    installs = [line for line in steps if line.startswith("uv pip install")]
+    assert any("--no-deps exomem" in line for line in installs), installs
+    assert any(f"--requirements {env['FAKE_RELEASE_LOCK']}" in line for line in installs), installs
+    # The lock is read while the old service still serves: the stopped unit waits on no probe.
+    probe = next(i for i, line in enumerate(steps) if line.startswith("uv venv") and "lock-probe" in line)
+    assert probe < steps.index("systemctl --user stop evermatter"), steps
 
 
 @pytest.mark.parametrize("failure", ["preflight-helper", "install-helper"])

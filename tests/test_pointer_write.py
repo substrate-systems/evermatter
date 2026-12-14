@@ -319,6 +319,24 @@ def test_a_pointer_write_that_drops_a_comment_inside_its_declared_field_refuses(
     assert "comment" in refused.value.reason
 
 
+def test_a_relayout_changes_only_the_planned_paths_in_a_container_binding(vault: Path) -> None:
+    before = (
+        "---\ncontainer_member:\n  parent_path: Knowledge Base/Evidence/pack.asice\n"
+        "  parent_size: 10\n  member_path: appendix.pdf\n---\n\nCaptured content.\n"
+    )
+    after = before.replace("Knowledge Base/Evidence/pack.asice", '"Evidence/pack.asice"')
+    declared = pointer_write.Declared(
+        fields={"container_member"},
+        path_values={"container_member": (("parent_path", "Knowledge Base/Evidence/pack.asice", "Evidence/pack.asice"),)},
+    )
+
+    assert pointer_write.prove(vault, SOURCE, before, after, declared)[0].key == "container_member"
+    with pytest.raises(pointer_write.PointerWriteError, match="beyond the planned path changes"):
+        pointer_write.prove(vault, SOURCE, before, after.replace("parent_size: 10", "parent_size: 1_0"), declared)
+    with pytest.raises(pointer_write.PointerWriteError, match="beyond the planned path changes"):
+        pointer_write.prove(vault, SOURCE, before, after, pointer_write.Declared(fields={"container_member"}))
+
+
 def _front(text: str) -> dict:
     from evermatter.vault import parse_frontmatter
 

@@ -1164,6 +1164,7 @@ async def test_signed_rest_names_an_unsettled_save_on_every_reply_while_a_writer
 ) -> None:
     import json
     import sqlite3
+    import time
 
     from evermatter import write_intake, write_intake_access, writer_lease
 
@@ -1175,12 +1176,14 @@ async def test_signed_rest_names_an_unsettled_save_on_every_reply_while_a_writer
         nonlocal holder, record
         if record is None:
             record = write_intake.principal_record(principal_module.effective_principal())
+            # A save that failed just now: a reply leaves out one that failed a week ago.
+            now = time.time()
             with write_intake._write(vault, create=True) as database:
                 assert write_intake_access.ensure_index(database)
                 database.execute(
                     "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
-                    "VALUES (?, 'remember', ?, 'failed', 1, 1, 1)",
-                    (identifier, json.dumps(record)),
+                    "VALUES (?, 'remember', ?, 'failed', ?, ?, 1)",
+                    (identifier, json.dumps(record), now, now),
                 )
             # Naming an unsettled save only reads, so a writer that holds the store delays no reply.
             holder = sqlite3.connect(write_intake.store_path(vault), check_same_thread=False)

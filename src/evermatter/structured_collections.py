@@ -25,9 +25,11 @@ from . import call_spans, context_refs, item_keys, memory_refs, query_compat, re
 from .collection_profiles import RECORDS_PROFILE, profile_for
 from .kbdir import (
     Layout,
+    Managed,
     is_managed_root_name,
     managed_join,
     managed_root_label,
+    managed_root_rel,
     managed_split,
     managed_split_parts,
 )
@@ -42,6 +44,7 @@ log = logging.getLogger(__name__)
 COLLECTION_VERSION = 1
 #: The file that defines a Records collection: structure, not a saved record.
 MANIFEST_FILENAME = "_collection.md"
+STORAGE_SOURCE_FIELD = "storage.source"
 STORAGE_FORMAT_VERSION = 1
 RECORDS_READER_VERSION = 2
 RECORD_NAMESPACE = "record/"
@@ -87,12 +90,15 @@ _NON_LINK_SCALAR_TYPES = _PRESENTATION_SCALAR_TYPES - {"link"}
 NON_LINK_SCALAR_TYPES = _NON_LINK_SCALAR_TYPES
 _MAX_DISCOVERY_CANDIDATES = 512
 _MAX_SCHEMA_FIELDS = 128
+#: The most fields one collection holds; a pack is refused above it at preview, and not after a loop that tries each field.
+MAX_SCHEMA_FIELDS = _MAX_SCHEMA_FIELDS
 _MAX_SCHEMA_DEPTH = 8
 _MAX_FROZEN_VALUES = 256
 _MAX_INFERENCE_PROVENANCE = 32
 _MAX_PATH_BYTES = 1024
 _MAX_ITEM_KEY_BYTES = 512
 _MAX_MANIFEST_BYTES = 512 * 1024
+MANIFEST_READ_REFUSED = "COLLECTION_MANIFEST_READ_REFUSED"
 _MAX_SAVED_VIEWS = 32
 _MAX_PLAN_JOIN_PAIRS = 4
 _MAX_SAVED_VIEW_NAME_BYTES = 128
@@ -129,6 +135,12 @@ _DATED_DATE_TYPES = ("date", "datetime")
 # nosemgrep: ep-word-set -- the item schema's closed field type tokens whose value is one exact string.
 _DATED_STATE_TYPES = ("enum", "string")
 MAX_DATED_CLOSED_STATES = 32
+#: The manifest key that names who acts on a row and until when the owner put it off (`parse_follow_up`).
+FOLLOW_UP_KEY = "follow_up"
+#: A reader serves the owner value as stored, so the owner role takes the same one-string types as `dated.state`.
+#: A link is left out: its value names a page that a reader would have to resolve.
+_FOLLOW_UP_OWNER_TYPES = _DATED_STATE_TYPES
+_FOLLOW_UP_NOTE_TYPES = ("string",)
 # A link is left out: its value names a page the caller may not be able to read, and the row's own ref rides with it.
 _SUBJECT_SHOW_TYPES = tuple(sorted(_NON_LINK_SCALAR_TYPES))
 _MUTABLE_FILENAME_FIELDS = frozenset(
@@ -432,6 +444,7 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
             "recurrence": {"type": "object"},
             SUBJECT_KEY: _subject_json_schema(),
             DATED_KEY: _dated_json_schema(),
+            FOLLOW_UP_KEY: _follow_up_json_schema(),
             "title_lookup": _title_lookup_json_schema(),
         },
         "additionalProperties": True,
@@ -551,6 +564,16 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
                 "names a field that titles it. Recall's agenda lists the rows that start, end or fall due "
                 "today or in the next seven days. A Planning collection with a window_start field needs no "
                 "declaration. A Records collection joins the agenda only when it declares this"
+            ),
+        },
+        FOLLOW_UP_KEY: {
+            "keys": list(_FOLLOW_UP_KEYS),
+            "required": ["owner"],
+            "purpose": (
+                "who acts on a row and until when the owner put it off. owner names a declared string or enum "
+                "field; deferred_until names an optional declared date or datetime field; deferral_note names an "
+                "optional declared string field and needs deferred_until. The agenda census serves these values "
+                "with each row. No collection type supplies a default: each collection declares its own"
             ),
         },
         SUBJECT_KEY: {
@@ -1053,6 +1076,25 @@ def _dated_json_schema() -> dict[str, Any]:
 _DATED_KEYS = tuple(_dated_json_schema()["properties"])
 
 
+def _follow_up_json_schema() -> dict[str, Any]:
+    name = {"type": "string", "minLength": 1, "maxLength": 128}
+    return {
+        "type": "object",
+        "properties": {"owner": name, "deferred_until": name, "deferral_note": name},
+        "required": ["owner"],
+        "additionalProperties": False,
+        "description": (
+            "Declares who acts on a row and until when the owner put it off. owner names a declared string or "
+            "enum field; deferred_until a declared date or datetime field; deferral_note a declared string field, "
+            "and it needs deferred_until."
+        ),
+    }
+
+
+#: `follow_up` keys. The published schema holds them, so the parser and the schema cannot disagree.
+_FOLLOW_UP_KEYS = tuple(_follow_up_json_schema()["properties"])
+
+
 def _title_lookup_json_schema() -> dict[str, Any]:
     from .query_engine.ir import ITEM_KEY_FIELD
 
@@ -1424,6 +1466,18 @@ class DatedDeclaration:
 
 
 @dataclass(frozen=True, slots=True)
+class FollowUpDeclaration:
+    """`follow_up`: which fields of a collection name who acts on a row and until when the owner put it off.
+
+    `owner` names a string or enum field; `deferred_until` a date or datetime field; `deferral_note` a string field.
+    """
+
+    owner: str
+    deferred_until: str | None = None
+    deferral_note: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class SubjectDeclaration:
     """`subject`: how the rows that cite one page through a link field add up for that page.
 
@@ -1492,6 +1546,10 @@ class CollectionManifest:
     dated: DatedDeclaration | None = None
     #: Why the manifest's `dated` value was ignored, for a create or revise to refuse (`require_valid_dated`).
     dated_refusal: CollectionError | None = field(default=None, compare=False, repr=False)
+    #: `follow_up`: who acts on a row and until when it is put off, as declared; None when undeclared.
+    follow_up: FollowUpDeclaration | None = None
+    #: Why the manifest's `follow_up` value was ignored, for a create or revise to refuse (`require_valid_follow_up`).
+    follow_up_refusal: CollectionError | None = field(default=None, compare=False, repr=False)
     title_lookup: TitleLookup | None = None
     #: The sensitivity classes the definition declares as a floor for every row. Only a store collection can
     #: carry it, in its rows' governance metadata, so a file collection refuses it.
@@ -1604,51 +1662,12 @@ def load_manifest(vault_root: Path, path: Path | str) -> CollectionManifest:
         raise CollectionError(
             "COLLECTION_NOT_FOUND", "collection manifest could not be read"
         ) from error
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError as error:
-        raise CollectionError(
-            "INVALID_COLLECTION_MANIFEST", "collection manifest is not UTF-8"
-        ) from error
-    digest = hashlib.sha256(data).hexdigest()
-    # The parse is a pure function of (vault, path, bytes) and the manifest it
-    # returns is immutable, so the same bytes parse once per process. The
-    # guarded read above still runs every time: it is the placement and size
-    # check, and it is what proves the bytes are current. Measured on the
-    # personal vault, re-parsing fifteen manifests' YAML on every due-state
-    # serve was 0.6 s of every recall.
-    key = (str(root), rel, digest)
-    planning_values = PlanningValues(root)
-    cached = _MANIFEST_PARSE_CACHE.get(key)
-    if cached is not None and planning_values.matches(cached[1]):
-        return cached[0]
-    audit_name = _profile_owned_audit_name(text)
-    if audit_name is not None:
-        _validate_audit_source(text, audit_name)
-    try:
-        frontmatter, _body, marker = vault.parse_frontmatter(text, strict=True)
-    except vault.FrontmatterError as error:
-        raise CollectionError(error.code, error.reason) from error
-    if marker is None:
-        raise CollectionError("INVALID_COLLECTION_MANIFEST", "manifest requires YAML frontmatter")
-    manifest = _manifest_from_frontmatter(
-        root,
-        rel,
-        frontmatter,
-        SourceVersion(path=rel, hash=digest),
-        planning_values,
-        manifest_stable_hash=_manifest_stable_hash(text),
-    )
-    if len(_MANIFEST_PARSE_CACHE) >= _MANIFEST_PARSE_CACHE_CAP:
-        _MANIFEST_PARSE_CACHE.pop(next(iter(_MANIFEST_PARSE_CACHE)), None)
-    _MANIFEST_PARSE_CACHE[key] = (manifest, planning_values.dependency)
-    return manifest
+    return parse_manifest_bytes(root, rel, data)
 
 
-#: Parsed manifests by (vault, path, content digest), each with the Planning
-#: values it read; bounded. An entry is reused only while those values match.
+#: Parsed manifests by vault, path, bytes, reader version and layout, with their Planning dependencies.
 _MANIFEST_PARSE_CACHE: dict[
-    tuple[str, str, str], tuple[CollectionManifest, tuple[str, str]]
+    tuple[str, str, str, int, Managed, str], tuple[CollectionManifest, tuple[str, str]]
 ] = {}
 _MANIFEST_PARSE_CACHE_CAP = 256
 
@@ -1699,9 +1718,12 @@ def parse_manifest_bytes(
     *,
     records_reader_version: int = RECORDS_READER_VERSION,
     planning_values: PlanningValues | None = None,
+    managed: Managed | None = None,
 ) -> CollectionManifest:
     """Parse a manifest from caller-held bytes bound by a guarded read."""
     root = Path(vault_root)
+    if managed is None:
+        managed = bound_managed_root()
     manifest_path = Path(path)
     if not manifest_path.is_absolute():
         manifest_path = root / manifest_path
@@ -1711,7 +1733,7 @@ def parse_manifest_bytes(
         raise CollectionError(
             "INVALID_COLLECTION_PATH", "collection path is outside the governed vault"
         ) from error
-    if _governed_spelling(rel) is None:
+    if _governed_spelling(rel, managed=managed) is None:
         raise CollectionError(
             "INVALID_COLLECTION_PATH", "collection path is outside the governed vault"
         )
@@ -1727,7 +1749,7 @@ def parse_manifest_bytes(
     # Same reasoning as `load_manifest`: a pure function of (vault, path, bytes,
     # reader version) returning an immutable value. One Records append re-resolves
     # its manifest a dozen times from the same held bytes.
-    key = (str(root), rel, f"{digest}:{records_reader_version}")
+    key = (str(root), rel, digest, records_reader_version, managed, managed_root_rel(layout=Layout.NESTED))
     if planning_values is None:
         planning_values = PlanningValues(root)
     cached = _MANIFEST_PARSE_CACHE.get(key)
@@ -1750,6 +1772,7 @@ def parse_manifest_bytes(
         planning_values,
         manifest_stable_hash=_manifest_stable_hash(text),
         records_reader_version=records_reader_version,
+        managed=managed,
     )
     if len(_MANIFEST_PARSE_CACHE) >= _MANIFEST_PARSE_CACHE_CAP:
         _MANIFEST_PARSE_CACHE.pop(next(iter(_MANIFEST_PARSE_CACHE)), None)
@@ -2498,6 +2521,8 @@ def _manifest_from_frontmatter(
     planning_values: PlanningValues,
     manifest_stable_hash: str = "",
     records_reader_version: int = RECORDS_READER_VERSION,
+    *,
+    managed: Managed,
 ) -> CollectionManifest:
     # The manifest grammar fixes `type: collection`, which the collection writer records.
     if frontmatter.get("type") != "collection":
@@ -2562,9 +2587,9 @@ def _manifest_from_frontmatter(
                 "example": "schema_version: 1",
             },
         )
-    storage = _parse_storage(root, manifest_rel, frontmatter.get("storage"))
-    _require_profile_layer(profile, manifest_rel, "manifest")
-    _require_profile_layer(profile, storage.source, "storage.source")
+    storage = _parse_storage(root, manifest_rel, frontmatter.get("storage"), managed)
+    _require_profile_layer(profile, manifest_rel, "manifest", managed)
+    _require_profile_layer(profile, storage.source, STORAGE_SOURCE_FIELD, managed)
     if _portable_path_key(storage.source) == _portable_path_key(manifest_rel):
         raise CollectionError(
             "INVALID_COLLECTION_PATH", "storage.source must not alias the collection manifest"
@@ -2600,7 +2625,7 @@ def _manifest_from_frontmatter(
     audit_head = _audit_head(frontmatter, "record_audit" if profile == "records" else "plan_audit")
     if profile == "records":
         _require_records_reader_version(frontmatter, records_reader_version)
-    templates = _parse_templates(root, manifest_rel, frontmatter.get("templates", []))
+    templates = _parse_templates(root, manifest_rel, frontmatter.get("templates", []), managed)
     views, normalized_views, view_diagnostics = _parse_saved_views(
         frontmatter.get("views", {}), schema, storage, profile, planning_values, child_tables
     )
@@ -2624,6 +2649,13 @@ def _manifest_from_frontmatter(
         # create or a revise refuses it.
         log.debug("collection %s: dated ignored: %s", collection_id, error.reason)
         dated, dated_refusal = None, error
+    try:
+        follow_up, follow_up_refusal = parse_follow_up(frontmatter.get(FOLLOW_UP_KEY), schema, derived=derived), None
+    except CollectionError as error:
+        # As `dated`: a stored invalid declaration keeps the collection readable with no owner values, and a
+        # reader that reports coverage names it; only a create or a revise refuses it.
+        log.debug("collection %s: follow_up ignored: %s", collection_id, error.reason)
+        follow_up, follow_up_refusal = None, error
     if derived and (found := declared_references(schema)):
         raise CollectionError(
             "INVALID_FIELD_REFERENCE",
@@ -2665,6 +2697,8 @@ def _manifest_from_frontmatter(
         subject_refusal=subject_refusal,
         dated=dated,
         dated_refusal=dated_refusal,
+        follow_up=follow_up,
+        follow_up_refusal=follow_up_refusal,
         title_lookup=title_lookup,
         view_mode=view_mode,
         derived=derived,
@@ -3437,7 +3471,7 @@ def _manifest_stable_hash(text: str) -> str:
     return hashlib.sha256(stable.encode("utf-8")).hexdigest()
 
 
-def _parse_storage(root: Path, manifest_rel: str, value: object) -> StorageSpec:
+def _parse_storage(root: Path, manifest_rel: str, value: object, managed: Managed) -> StorageSpec:
     storage = _mapping(value, "storage")
     strategy = _nonempty_string(storage.get("strategy"), "storage.strategy")
     if strategy not in SUPPORTED_STORAGE:
@@ -3463,7 +3497,7 @@ def _parse_storage(root: Path, manifest_rel: str, value: object) -> StorageSpec:
                 "example": f"format_version: {STORAGE_FORMAT_VERSION}",
             },
         )
-    source = _vault_relative_path(root, manifest_rel, storage.get("source"), "storage.source", in_layer=True)
+    source = _vault_relative_path(root, manifest_rel, storage.get("source"), STORAGE_SOURCE_FIELD, managed, in_layer=True)
     descriptor = {
         key: value
         for key, value in storage.items()
@@ -4165,14 +4199,24 @@ def require_valid_dated(manifest: CollectionManifest) -> None:
         raise CollectionError(refused.code, refused.reason, refused.details)
 
 
-def _dated_error(key: str, message: str, received: object, expected: str, example: str) -> CollectionError:
-    return CollectionError("INVALID_COLLECTION_DATED", f"dated.{key} {message}",
-                           {"field": f"dated.{key}", "received": received, "expected": expected,
-                            "example": f"dated: {{{example}}}"})
+def require_valid_follow_up(manifest: CollectionManifest) -> None:
+    """Refuse a manifest being created or revised whose `follow_up` every reader ignores, naming what to change."""
+    refused = manifest.follow_up_refusal
+    if refused is not None:
+        raise CollectionError(refused.code, refused.reason, refused.details)
 
 
-def _dated_field(value: object, key: str, schema: ItemSchema, kinds: tuple[str, ...], example: str) -> str:
-    """One `dated` role's field: a declared top-level field of one of `kinds`, named exactly."""
+def _dated_error(key: str, message: str, received: object, expected: str, example: str, *,
+                 declaration: str = DATED_KEY, code: str = "INVALID_COLLECTION_DATED") -> CollectionError:
+    """A refusal of one role of a field declaration (`dated`, `follow_up`), naming what to change."""
+    return CollectionError(code, f"{declaration}.{key} {message}",
+                           {"field": f"{declaration}.{key}", "received": received, "expected": expected,
+                            "example": f"{declaration}: {{{example}}}"})
+
+
+def _dated_field(value: object, key: str, schema: ItemSchema, kinds: tuple[str, ...], example: str, *,
+                 declaration: str = DATED_KEY, code: str = "INVALID_COLLECTION_DATED") -> str:
+    """One role's field in a field declaration: a declared top-level field of one of `kinds`, named exactly."""
     candidates = sorted(name for name, spec in schema.fields.items() if spec.type in kinds)
     if type(value) is not str or value not in schema.fields or schema.fields[value].type not in kinds:
         found = schema.fields.get(value) if type(value) is str else None
@@ -4180,8 +4224,55 @@ def _dated_field(value: object, key: str, schema: ItemSchema, kinds: tuple[str, 
         expected = f"a declared {' or '.join(kinds)} field"
         if candidates:
             expected += f", one of: {', '.join(candidates)}"
-        raise _dated_error(key, f"{problem}; it must name {expected}", value, expected, example)
+        raise _dated_error(key, f"{problem}; it must name {expected}", value, expected, example,
+                           declaration=declaration, code=code)
     return value
+
+
+def parse_follow_up(value: object, schema: ItemSchema, *, derived: bool = False) -> FollowUpDeclaration | None:
+    """Parse `follow_up` against the collection's own fields; every name it holds must be declared and of its kind.
+
+    Nothing here knows a field name or a value: the declaration names the fields, and the schema types them.
+    """
+    if value is None:
+        return None
+    code = "INVALID_COLLECTION_FOLLOW_UP"
+    example = "owner: assignee, deferred_until: snooze_until, deferral_note: why"
+    if not isinstance(value, Mapping):
+        raise CollectionError(
+            code, f"follow_up must be a mapping of {', '.join(_FOLLOW_UP_KEYS)}; offending entry: {value!r}",
+            {"field": FOLLOW_UP_KEY, "received": value, "expected": "a mapping",
+             "example": f"follow_up: {{{example}}}"},
+        )
+    unknown = sorted(str(key) for key in value if key not in _FOLLOW_UP_KEYS)
+    if unknown:
+        raise CollectionError(
+            code,
+            f"follow_up has unknown key {unknown[0]}; remove it (follow_up takes only {', '.join(_FOLLOW_UP_KEYS)})",
+            {"field": f"follow_up.{unknown[0]}", "received": unknown[0], "allowed": list(_FOLLOW_UP_KEYS),
+             "example": f"follow_up: {{{example}}}"},
+        )
+    if derived:
+        raise CollectionError(
+            code, "a derived collection keeps its rows outside the store, so no reader serves its owner values; "
+            "remove follow_up",
+            {"field": FOLLOW_UP_KEY, "received": "derived: true", "expected": "a collection whose rows live in the store",
+             "example": "remove the follow_up declaration"},
+        )
+    role = functools.partial(_dated_field, schema=schema, example=example, declaration=FOLLOW_UP_KEY, code=code)
+    if value.get("owner") is None:
+        raise _dated_error("owner", "is required: name the field that holds who acts on a row", None,
+                           "a declared string or enum field", example, declaration=FOLLOW_UP_KEY, code=code)
+    owner = role(value["owner"], "owner", kinds=_FOLLOW_UP_OWNER_TYPES)
+    until = (role(value["deferred_until"], "deferred_until", kinds=_DATED_DATE_TYPES)
+             if value.get("deferred_until") is not None else None)
+    note = (role(value["deferral_note"], "deferral_note", kinds=_FOLLOW_UP_NOTE_TYPES)
+            if value.get("deferral_note") is not None else None)
+    if note is not None and until is None:
+        raise _dated_error("deferral_note", "needs follow_up.deferred_until: a note with no date says nothing about "
+                           "when to come back", note, "follow_up.deferred_until naming a declared date or datetime "
+                           "field", example, declaration=FOLLOW_UP_KEY, code=code)
+    return FollowUpDeclaration(owner, until, note)
 
 
 def parse_dated(value: object, schema: ItemSchema, *, derived: bool = False) -> DatedDeclaration | None:
@@ -4311,7 +4402,7 @@ def parse_subject(value: object, schema: ItemSchema, *, derived: bool = False,
     return SubjectDeclaration(field_name, measure, state, order, show, recent)
 
 
-def _parse_templates(root: Path, manifest_rel: str, value: object) -> tuple[TemplateSpec, ...]:
+def _parse_templates(root: Path, manifest_rel: str, value: object, managed: Managed) -> tuple[TemplateSpec, ...]:
     if value is None:
         return ()
     if not isinstance(value, list) or len(value) > 32:
@@ -4322,7 +4413,7 @@ def _parse_templates(root: Path, manifest_rel: str, value: object) -> tuple[Temp
         templates.append(
             TemplateSpec(
                 path=_vault_relative_path(
-                    root, manifest_rel, template.get("path"), "template.path"
+                    root, manifest_rel, template.get("path"), "template.path", managed
                 ),
                 default_properties=_freeze_mapping(
                     template.get("default_properties", {}), "template.default_properties"
@@ -4572,7 +4663,7 @@ def _safe_existing_path(root: Path, path: Path | str) -> tuple[Path, str]:
     return safe
 
 
-def _reference_key(root: Path, raw: str) -> str | None:
+def _reference_key(root: Path, raw: str, *, managed: Managed | None = None) -> str | None:
     """The one vault-relative spelling a reference is judged by, before any stat.
 
     Every decision that must not depend on what is on disk -- withheld against
@@ -4588,12 +4679,17 @@ def _reference_key(root: Path, raw: str) -> str | None:
             candidate = Path(candidate.relative_to(root))
         except ValueError:
             return None
-    return _governed_spelling(candidate.as_posix())
+    return _governed_spelling(candidate.as_posix(), managed=managed)
 
 
-def _governed_spelling(relative: str) -> str | None:
+def _governed_spelling(relative: str, *, managed: Managed | None = None) -> str | None:
     """`relative` when it is a safe path under a governed layer of the vault, else None; it reads no disk."""
-    return None if managed_split(relative) is None or _unsafe_relative(relative) else relative
+    if managed is None:
+        managed = bound_managed_root()
+    return None if (
+        managed_split(relative, layout=managed.layout, unmanaged=managed.unmanaged) is None
+        or _unsafe_relative(relative)
+    ) else relative
 
 
 def reference_spelling_refusal(raw: str) -> CollectionError | None:
@@ -4776,7 +4872,7 @@ def _safe_candidate_rel(root: Path, candidate: Path) -> tuple[Path, str] | None:
 
 
 def _vault_relative_path(
-    root: Path, manifest_rel: str, value: object, name: str, *, in_layer: bool = False
+    root: Path, manifest_rel: str, value: object, name: str, managed: Managed, *, in_layer: bool = False
 ) -> str:
     """The vault path of ``value``: a vault path as it is, else a path relative to the manifest's folder.
 
@@ -4788,8 +4884,8 @@ def _vault_relative_path(
     if type(value) is not str or not value or len(value.encode("utf-8")) > _MAX_PATH_BYTES:
         raise CollectionError("INVALID_COLLECTION_PATH", f"{name} must be a bounded relative path")
     raw = value.replace("\\", "/")
-    vault_path = managed_split(raw) is not None
-    if in_layer and bound_managed_root().layout is Layout.ROOT:
+    vault_path = managed_split(raw, layout=managed.layout, unmanaged=managed.unmanaged) is not None
+    if in_layer and managed.layout is Layout.ROOT:
         # A root vault has no prefix that marks a vault path, so a bare "Items" would read as the vault's top
         # folder: there only a path that starts with the manifest's layer is a vault path, and "Items" stays
         # beside it. A path that starts with the nested layout's wrapper folder is a carried-over spelling —
@@ -4812,9 +4908,9 @@ def _vault_relative_path(
         rel = raw
     else:
         rel = (Path(manifest_rel).parent / raw).as_posix()
-    if _unsafe_relative(rel) or managed_split(rel) is None:
+    if _governed_spelling(rel, managed=managed) is None:
         raise CollectionError(
-            "INVALID_COLLECTION_PATH", f"{name} must stay under {managed_root_label()}"
+            "INVALID_COLLECTION_PATH", f"{name} must stay under {managed_root_label(layout=managed.layout)}"
         )
     target = root / rel
     if not _is_safe_vault_target(root, target):
@@ -4832,13 +4928,13 @@ def _require_records_layer(path: str, name: str) -> None:
         )
 
 
-def _require_profile_layer(profile: str, path: str, name: str) -> None:
+def _require_profile_layer(profile: str, path: str, name: str, managed: Managed) -> None:
     layer = profile_for(profile).placement_layer
     parts = path.split("/")
-    below = managed_split_parts(parts)
+    below = managed_split_parts(parts, layout=managed.layout, unmanaged=managed.unmanaged)
     if below is None or len(below) < 2 or below[0] != layer:
         raise CollectionError(
-            "INVALID_COLLECTION_PATH", f"{name} must stay under {managed_join(layer)}"
+            "INVALID_COLLECTION_PATH", f"{name} must stay under {managed_join(layer, layout=managed.layout)}"
         )
 
 

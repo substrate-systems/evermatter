@@ -129,9 +129,13 @@ def vault(tmp_path, monkeypatch, coordinator_url, capsys, request):  # noqa: F81
     stop_writer()
 
 
-def build_indexes(root):
-    """The owners' cold lexical, graph and reference sidecars, as a service's first start leaves them."""
-    graph_sync.await_active_rebuild(root)  # a write above starts one on its own thread
+def build_indexes(root, *, join_active=True):
+    """The owners' cold lexical, graph and reference sidecars, as a service's first start leaves them.
+
+    `join_active=False` is for a caller whose earlier rebuild has already ended, maybe pending.
+    """
+    if join_active:
+        graph_sync.await_active_rebuild(root)  # a write above starts one on its own thread
     lexstore.search_bm25(root, "lighthouse", 3, scope="kb", repair=True)
     epistemic_graph.EpistemicGraphIndex(root).rebuild_all()
     memory_refs.ReferenceIndex(root).rebuild_all()

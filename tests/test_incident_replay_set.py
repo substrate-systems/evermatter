@@ -205,7 +205,7 @@ def test_custom_instructions_are_refused_on_a_client_that_is_not_openai_mcp(tmp_
         incidents.load_cases(None, base)
 
 
-def _lay_instructions(monkeypatch, tmp_path: Path, case: dict) -> tuple[str, dict]:
+def _lay_instructions(monkeypatch, tmp_path: Path, case: dict, skills: bool = False) -> tuple[str, dict]:
     from membench.outcome.incidents import openai_actor
 
     seen = {}
@@ -220,7 +220,7 @@ def _lay_instructions(monkeypatch, tmp_path: Path, case: dict) -> tuple[str, dic
     record: dict = {}
     # The real arm-side read: the instructions come from the arm's own code, no model is called.
     incidents.play_openai(
-        case, REPO_ROOT, tmp_path, tmp_path, record, model="m", max_turns=1, skills=False
+        case, REPO_ROOT, tmp_path, tmp_path, record, model="m", max_turns=1, skills=skills
     )
     return seen["instructions"], record
 
@@ -242,6 +242,42 @@ def test_a_custom_instructions_case_lays_the_arms_user_instruction_first(monkeyp
     plain, record = _lay_instructions(monkeypatch, tmp_path, {**case, "custom_instructions": False})
     assert not plain.startswith("# The user's custom instructions")
     assert record["custom_instructions_sha256"] is None
+
+
+def test_client_memory_follows_the_server_section_and_a_hidden_server_section_is_left_out(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A unit that put the memory before the server text, or kept the server text when the case hides it, would replay the wrong chat client."""
+    memory = "The user's dog is called Rex."
+    case = {"id": "c", "prompt": "turn", "pass": {}, "client": "openai-mcp", "client_memory": memory}
+    laid, record = _lay_instructions(monkeypatch, tmp_path, case)
+    heading = "# Saved memories (from the client's own memory feature)\n\n"
+    assert laid.endswith(heading + memory)
+    assert laid.index("# Exomem server instructions") < laid.index(heading)
+    assert record["server_instructions"] is True and record["client_memory_sha256"]
+
+    hidden, record = _lay_instructions(monkeypatch, tmp_path, {**case, "server_instructions": False})
+    assert hidden == heading + memory
+    assert record["server_instructions"] is False
+
+    # The skills actor lays the same sections after the skill text, so its record never claims what it did not lay.
+    skilled, record = _lay_instructions(monkeypatch, tmp_path, {**case, "server_instructions": False}, skills=True)
+    assert skilled.endswith(heading + memory) and "# Exomem server instructions" not in skilled
+    assert record["skill_text"] is True and record["server_instructions"] is False
+
+
+def test_a_read_by_canonical_memory_ref_opens_the_page_with_that_id() -> None:
+    """An agent that reads a page by the ref the tools hand back must count as having opened it, or `opened` never passes."""
+    memory_id = "00000000-0000-4000-8000-000000000001"
+    refs = {"pages": [{"path": "Notes/a.md", "memory_id": memory_id}]}
+    classes = {"tools": {"read_page": {"read_only": True}}}
+    entry = [{"page": "Notes/a.md", "by": 1}]
+    for ref in (f"evermatter://memory/{memory_id}", f"exomem://memory/{memory_id}"):
+        # Arms from before the scheme changed hand back the older scheme; read_page takes both.
+        call = {"name": "read_page", "turn": 1, "input": {"ref": ref}}
+        assert incidents.opened([call], refs, classes, entry, {})
+    other = {"name": "read_page", "turn": 1, "input": {"ref": "evermatter://memory/00000000-0000-4000-8000-000000000002"}}
+    assert not incidents.opened([other], refs, classes, entry, {})
 
 
 def _line(kind: str, **extra) -> dict:

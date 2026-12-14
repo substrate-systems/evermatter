@@ -27,7 +27,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import extraction_parts, media_store, reserved_paths, speaker_names, voice_embed, voice_profiles
+from . import (
+    extraction_parts,
+    media_store,
+    reserved_paths,
+    speaker_names,
+    voice_embed,
+    voice_profiles,
+)
 from .vault import parse_frontmatter, resolve_vault
 from .voice_profiles import DEFAULT_THRESHOLD
 

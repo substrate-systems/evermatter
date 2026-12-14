@@ -351,56 +351,60 @@ def classify_proposed_sibling(artifact_path: str, *, artifact_sha256: str,
     return result
 
 
-def _dataset_cards(vault_root, artifact_path: str):
-    from .. import note_types
-
-    type_basis = note_types.Basis(vault_root)
+def _dataset_documents(vault_root, pages: tuple[str, ...] | None):
+    if pages is not None:
+        for path in pages:
+            yield path, _read_companion(vault_root, path)
+        return
     try:
         entries = reserved_paths.list_generic_tree(vault_root, managed_root_rel(), recursive=True)
     except reserved_paths.ReservedPathLeafError as error:
         raise CompanionClassificationError("companion_unsafe") from error
+    for entry in entries:
+        if entry.markdown is not None:
+            yield managed_join(entry.relative_path), reserved_paths.GenericFileSnapshot(
+                entry.markdown, entry.identity, entry.mtime or 0.0,
+            )
+
+
+def _dataset_cards(vault_root, artifact_path: str, pages: tuple[str, ...] | None = None):
+    from .. import note_types
+
+    type_basis = note_types.Basis(vault_root)
     cards: list[
         tuple[str, dict[str, object], reserved_paths.GenericFileSnapshot]
     ] = []
-    for entry in entries:
-        if entry.markdown is None:
-            continue
+    for path, snapshot in _dataset_documents(vault_root, pages):
         try:
-            text = entry.markdown.decode("utf-8")
+            text = snapshot.data.decode("utf-8")
             frontmatter, _body, marker = vault.parse_frontmatter(text, strict=True)
         except (UnicodeDecodeError, vault.FrontmatterError):
             continue
         if (
             marker is not None
-            and (
-                frontmatter.get("type") == "dataset"
-                or (
-                    type_basis.selects(frontmatter.get("type"), note_types.captured_source)
-                    and frontmatter.get("source_type") == "dataset-export"
-                )
-            )
+            and declares_dataset(type_basis, frontmatter.get("type"), frontmatter.get("source_type"))
             and frontmatter.get("data_file") == artifact_path
         ):
-            cards.append(
-                (
-                    managed_join(entry.relative_path),
-                    frontmatter,
-                    reserved_paths.GenericFileSnapshot(
-                        entry.markdown,
-                        entry.identity,
-                        entry.mtime or 0.0,
-                    ),
-                )
-            )
+            cards.append((path, frontmatter, snapshot))
     return cards
+
+
+def declares_dataset(type_basis, type_value: object, source_type: object) -> bool:
+    """Whether the existing dataset descriptor contract applies to a page's declared type."""
+    from .. import note_types
+
+    return type_value == "dataset" or (
+        source_type == "dataset-export" and type_basis.selects(type_value, note_types.captured_source)
+    )
 
 
 def _classify_dataset(
     vault_root,
     artifact_path: str,
     artifact: reserved_paths.GenericFileSnapshot | reserved_paths.GenericFileCopy,
+    pages: tuple[str, ...] | None,
 ) -> BoundCompanion:
-    cards = _dataset_cards(vault_root, artifact_path)
+    cards = _dataset_cards(vault_root, artifact_path, pages)
     if not cards:
         raise CompanionClassificationError("descriptor_missing")
     if len(cards) != 1:
@@ -495,8 +499,11 @@ def _bind_frame_parent(result, artifact_path, artifact, companion, descriptor, p
     )
 
 
-def classify(vault_root, rel_path: str, *, artifact_copy: reserved_paths.GenericFileCopy | None = None) -> BoundCompanion:
-    """Locate and validate the closed descriptor class for one artifact."""
+def classify(
+    vault_root, rel_path: str, *, artifact_copy: reserved_paths.GenericFileCopy | None = None,
+    dataset_pages: tuple[str, ...] | None = None,
+) -> BoundCompanion:
+    """Locate and validate the descriptor. `dataset_pages` requires a complete pinned inventory."""
 
     artifact_path = _canonical_relative_path(rel_path)
     if artifact_copy is not None and (artifact_copy.vault_root != vault_root or artifact_copy.relative_path != artifact_path):
@@ -506,5 +513,5 @@ def classify(vault_root, rel_path: str, *, artifact_copy: reserved_paths.Generic
     if frame_match is not None:
         return _classify_scene_frame(vault_root, artifact_path, artifact, frame_match)
     if PurePosixPath(artifact_path).suffix.casefold() in _DATASET_FORMATS:
-        return _classify_dataset(vault_root, artifact_path, artifact)
+        return _classify_dataset(vault_root, artifact_path, artifact, dataset_pages)
     return _classify_sibling(vault_root, artifact_path, artifact)

@@ -71,6 +71,9 @@ class RecoveryUnavailable(ValueError):
 class RecoveryBusy(RecoveryUnavailable):
     """Both original slots are in use. The slot is taken before any path is resolved, so this says nothing about a path."""
 
+    def __init__(self):
+        ValueError.__init__(self, "ORIGINAL_BUSY: other originals are being read or fetched back; retry shortly")
+
 
 class _CapabilityRedaction(logging.Filter):
     def filter(self, record):
@@ -331,8 +334,13 @@ def stage(
                 if preflight is not None and not Context().run(preflight):
                     raise RecoveryUnavailable
                 path, metadata = binding()
-                if materialize and not canonical:
-                    stack.enter_context(media_store.local_originals(root, (path,), read=True))
+                if materialize:
+                    fetching = time.monotonic()
+                    # One original, never a folder walk: a path that became a folder must not fetch what is below it.
+                    stack.enter_context(media_store.local_originals(root, (path,), read=True, walk=False))
+                    # The deadline bounds reading the file. Time spent fetching an evicted one back does not count:
+                    # a deadline spent on the fetch refused a file that had just arrived.
+                    deadline += time.monotonic() - fetching
 
                 def recorded(version):
                     return media_store.cached_sha256(root, path, version, strict_custody=strict_exit)

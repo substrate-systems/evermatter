@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from filelock import FileLock, Timeout
@@ -755,6 +755,10 @@ _SENT_PART = ("Not sent: a part of the file could not be sent. The file is not k
 SENT_UNKNOWN = "Whether it was saved is not known yet."
 _SENT_OPEN = _NOT_KEPT % "the upload could not start"
 _RETRY_OPEN = "diagnostics: run the same line again to open or resume the upload"
+#: A save-bound upload's way out of a refusal that repeats on every rerun: the new ticket gets its own folder.
+_SAVE_ONCE_MORE = "call the same save once more for a new upload"
+_NO_RERUN = ("diagnostics: running the same line again gets the same answer; if the status read finds the file "
+             f"not saved, {_SAVE_ONCE_MORE}")
 _SENT_REFUSED = _NOT_KEPT % _REFUSED
 _SENT_NO_DIGEST = _NOT_KEPT % _NO_DIGEST
 _SENT_RUNNING = "This upload is already running; wait for it to finish."
@@ -779,6 +783,35 @@ _CLOUD_RETAINED = "Not saved. The file is still available."
 #: The gateway's own refusal ended a kept Cloud upload: its ticket cannot open another, and the status read on the
 #: next line says whether the file was saved.
 _CLOUD_ENDED = "This upload has ended, and it may have been saved. If it was not, save the file again."
+
+
+class _GatewayAnswer(NamedTuple):
+    """One of the gateway's own answers, which both Cloud clients print as a sentence of their own."""
+
+    statuses: tuple[int, ...]
+    sentence: str
+    #: The gateway refuses the ticket or the file with it, so it is the gateway's only on the requests that carry
+    #: them: the one-request send and the session open. A session's own routes may give the same status otherwise.
+    carried: bool
+    #: The one-request line follows it with the status read: only a refused ticket may be one that an earlier run
+    #: spent on a save. The sender follows each with the status read, because a part or a commit may come before.
+    status_read: bool
+
+
+#: The one table both Cloud clients render the gateway's own answers from.
+_GATEWAY_ANSWERS = (
+    _GatewayAnswer((401,), _CLOUD_TICKET_REFUSED, carried=True, status_read=True),
+    _GatewayAnswer((413,), _CLOUD_TOO_LARGE, carried=True, status_read=False),
+    _GatewayAnswer((429, 503), _CLOUD_BUSY, carried=False, status_read=False),
+)
+
+
+def _gateway_arms(pattern: Callable[[int, _GatewayAnswer], str], action: Callable[[_GatewayAnswer], str],
+                  separator: str = "") -> str:
+    """The shell case arms for the gateway's own answers: `pattern` matches one status, `action` runs on a match."""
+    return separator.join("|".join(pattern(status, answer) for status in answer.statuses) + f"){action(answer)};;"
+                          for answer in _GATEWAY_ANSWERS)
+
 
 #: Where a personal server serves the sender; deployments already pass `GET /upload/sessions/*`.
 SENDER_PATH = upload_sessions.SESSIONS_PATH + "/sender"
@@ -866,9 +899,14 @@ def render_sender(*, cloud: bool = False) -> str:
         "STATE_ALREADY_SAVED": _sh(upload_sessions.STATE_ALREADY_SAVED), "STATE_HELD": _sh(upload_sessions.STATE_HELD),
         "STATE_KEPT": _sh(upload_sessions.STATE_KEPT), "CLOUD_SAVED": _sh(_CLOUD_SAVED),
         "CLOUD_ALREADY_SAVED": _sh(_CLOUD_ALREADY_SAVED), "CLOUD_RETAINED": _sh(_CLOUD_RETAINED),
-        "CLOUD_TICKET_REFUSED": _sh(_CLOUD_TICKET_REFUSED), "CLOUD_TOO_LARGE": _sh(_CLOUD_TOO_LARGE),
-        "CLOUD_BUSY": _sh(_CLOUD_BUSY), "CLOUD_ENDED": _sh(_CLOUD_ENDED),
+        "CLOUD_ENDED": _sh(_CLOUD_ENDED), "NO_RERUN": _sh(_NO_RERUN),
+        "GATEWAY_ANSWERS": 'case $1/$2 in '
+        + _gateway_arms(lambda status, answer: f"{status}/{'?*' if answer.carried else '*'}",
+                        lambda answer: f" say {_sh(answer.sentence)} ", " ")
+        + " *) return 1 ;; esac",
         "ENDED": _ended_test('header {} "$2"', "$1"),
+        # A bare 401, 404 or 410 may be the gateway's for the moment, as may a "try later" status.
+        "RERUN_STATUSES": "|".join(map(str, _TERMINAL_REFUSALS)) + "|" + _RETRY_STATUSES,
     }
     script = files(__package__).joinpath(_SENDER_FILE).read_text(encoding="utf-8").rstrip("\n")
     for name, value in fills.items():
@@ -945,8 +983,9 @@ def _cloud_line(endpoint: str, path: str, cap: int, credential: str) -> str:
         f"0/201/{upload_sessions.STATE_ALREADY_SAVED})n={_sh(_CLOUD_ALREADY_SAVED)} e=0 k=;;"
         f"0/202/{upload_sessions.STATE_HELD}|0/202/{upload_sessions.STATE_KEPT})n={_sh(_CLOUD_RETAINED)};;"
         f"[67]/*|35/*)n={_sh(_SENT_NETWORK)} k=;;"
-        f"0/401/*)n={_sh(_CLOUD_TICKET_REFUSED)};;0/413/*)n={_sh(_CLOUD_TOO_LARGE)} k=;;"
-        f"0/429/*|0/503/*)n={_sh(_CLOUD_BUSY)} k=;;esac;"
+        + _gateway_arms(lambda status, _: f"0/{status}/*",
+                        lambda answer: f"n={_sh(answer.sentence)}" + ("" if answer.status_read else " k="))
+        + "esac;"
         'echo "$n";[ -z "$k" ]||echo "$j";printf \'diagnostics: %s\\n\' "$b";exit "$e")'
     )
 
@@ -963,7 +1002,7 @@ _RUN = ("Run `shell` exactly as given in sh or bash, allowing it a long timeout.
         "only the final outcome and any refusal reason. After you read the status or save the held file, never "
         "repeat the first line or say that an earlier attempt was lost. Leave out the steps, the command, its "
         "output, and the file's hash and size. If the first line says the upload was not sent and diagnostics "
-        "`reason` says this upload is used, call the same save once more for a new upload and run its line. If "
+        f"`reason` says this upload is used, {_SAVE_ONCE_MORE} and run its line. If "
         "that line is refused too, tell the person the file was not sent.")
 #: The Cloud gateway relays a cell's refusal reason only in the JSON body, which a Cloud line prints in diagnostics.
 _REASON_IN_DIAGNOSTICS = (" The JSON in diagnostics may have a more specific refusal reason in its `outcome`; "
@@ -1187,7 +1226,8 @@ def _session_steps(
         # handoff. Only its own refusal proves that a kept Cloud secret cannot work again. Its ticket was spent at
         # the open, so the line then drops the kept files and opens nothing.
         ended = _ended_test('printf %s "$r" | h {}', "$c")
-        closed = (f'401|404|410) if {ended}; then rm -f "$f" "$f.h"; echo {shlex.quote(SESSION_ENDED)} >&2; exit 1; '
+        terminal = "|".join(map(str, _TERMINAL_REFUSALS))
+        closed = (f'{terminal}) if {ended}; then rm -f "$f" "$f.h"; echo {shlex.quote(SESSION_ENDED)} >&2; exit 1; '
                   f"fi; {keep_open};; ")
     fill = "Replace <token> with this reply's `token`" + (" and <file> with the file's path" if filename is None else "")
     if lane in upload_tokens.UPLOAD_LANES:
@@ -1909,7 +1949,9 @@ async def claim_upload(
         except SourceOriginBusy:
             raise
         except ValueError:
-            if not session:
+            # Another login's proof gets the refusal that `/upload` gives it, which says nothing of this upload: the
+            # parts rule and the size below are the owner's to hear, and false for another login.
+            if not session or (cloud_cell.is_cloud_issuer_family(who.issuer_family) and not cloud_origin.matches(who)):
                 raise
             limit = record["max_bytes"]
             raise upload_sessions.SessionError(

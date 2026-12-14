@@ -41,10 +41,10 @@ Proof: a derivative link returns a PNG pixel-equal to its box, and an older chec
 
 Split reason: a stored page format with its own rollback and review; it needs nothing from PR 1 or 2.
 
-- [ ] 3.1 Add the block format, its count and the compatibility identifier.
-- [ ] 3.2 Add the attach operation, revisions and retraction; test that a download that raced an attach succeeds on retry.
-- [ ] 3.3 Turn OCR word boxes into server readings.
-- [ ] 3.4 Search the overlay of D6: indexed client and person readings, base words inside a reading's region removed only where the base text has boxes, the attach reply stating when it could not narrow; return overlapping readings with views.
+- [x] 3.1 Add the block format, its count and the compatibility identifier.
+- [x] 3.2 Add the attach operation, revisions and retraction; test that a download that raced an attach succeeds on retry.
+- [x] 3.3 Turn OCR word boxes into server readings.
+- [x] 3.4 Search the overlay of D6: indexed client and person readings, base words inside a reading's region removed only where the base text has boxes, the attach reply stating when it could not narrow; return overlapping readings with views.
 
 Proof: a server OCR reading and a client reading with alternatives, then a revision and a retraction, round-trip through `read_page` and search in file and store mode, survive reprocess and export, and search returns only the current text.
 

@@ -37,6 +37,7 @@ import os
 import re
 import sqlite3
 import textwrap
+import threading
 import time
 import uuid
 from collections import OrderedDict
@@ -45,7 +46,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager, nullco
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, overload
+from typing import Any, Literal, NamedTuple, overload
 from urllib.parse import unquote
 
 from .. import (
@@ -2309,6 +2310,13 @@ def _registry_bytes_permitted(vault_root: Path, path: str, who: RequestPrincipal
     return raw_registry_refusal(Path(vault_root), spec, principal=who) is None
 
 
+def _pack_state_permitted(vault_root: Path, path: str, who: RequestPrincipal) -> bool:
+    """Whether `who` may read the files a domain pack operation keeps; only whole-corpus access may (design D11)."""
+    from ..domain_packs import record as pack_record
+
+    return not pack_record.is_pack_state_path(path) or unrestricted_content_access(vault_root, who)
+
+
 def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     snapshot: bytes | None = None, derived: bool = False,
                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
@@ -2316,6 +2324,8 @@ def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     _registry_projection: bool = False) -> bool:
     """Apply current container dependencies and independent content floors to a real path."""
     if not _registry_projection and not _registry_bytes_permitted(vault_root, path, who):
+        return False
+    if not _pack_state_permitted(vault_root, path, who):
         return False
     with _candidate_file_proof(vault_root, path, on_unavailable) as unavailable:
         if snapshot is None and artifact_copy is None and not derived:
@@ -2705,7 +2715,7 @@ def _stored_admission_many(
     recording = record_outcomes and collector is not None and not collector.sink
     scope_sets = {} if named is None else page_admission.scopes_many(root, paths, policy)
     classes = memo.setdefault(("scope-admission", named, content_only, minimum_level), {})
-    denied = connector_boundary.admission_identity(root, who, policy)[0] if scope_sets else frozenset()
+    bound = connector_boundary.admission_identity(root, who, policy)[0] if scope_sets else connector_boundary.Ceiling()
     check_tombstones = bool(tombstones) and not content_only
     answers = {}
     for path in paths:
@@ -2714,7 +2724,7 @@ def _stored_admission_many(
             answers[path] = scalar(path, publish)
             continue
         if scopes not in classes:
-            permitted = connector_boundary.permits_scopes(denied, scopes)
+            permitted = connector_boundary.permits_scopes(bound, scopes)
             decision = None
             if permitted and not content_only:
                 decision = _decision_from_scopes(
@@ -2884,7 +2894,8 @@ def _decide_path(
                 return None
     if live_content_hash is None and authorization_context is not None:
         try:
-            live_content_hash = hashlib.sha256(_page_bytes(vault_root, rel_path)).hexdigest()
+            grant_bytes = page_snapshot if page_snapshot is not None else _page_bytes(vault_root, rel_path)
+            live_content_hash = hashlib.sha256(grant_bytes).hexdigest()
         except OSError:
             return None
 
@@ -3190,11 +3201,11 @@ def pending_identity_candidates(
         # File membership cannot prove a canonical projection hidden.
         return candidates
     declared_purpose = _declared_purpose(root, who, purpose)
+    bound: connector_boundary.Ceiling | None
     try:
-        boundary = connector_boundary.snapshot(root, policy)
-        denied_scopes = boundary.denied_scopes(who) if boundary is not None else frozenset()
+        bound = connector_boundary.ceiling(root, who, policy)
     except connector_boundary.BoundaryUnavailable:
-        denied_scopes = None
+        bound = None
     # File release approvals cannot raise the policy ceiling; session grants can.
     possible_grants: set[str] = set()
     if who.verified_authorization_session is not None:
@@ -3240,7 +3251,7 @@ def pending_identity_candidates(
             retained.append(path)
             continue
         # Connector ceilings are independent of every possible widening grant.
-        if denied_scopes is not None and denied_scopes.intersection(scope_ids):
+        if bound is not None and not bound.admits(scope_ids):
             continue
         if (
             path in possible_grants
@@ -4438,7 +4449,137 @@ def _release_admission_identity(
             purpose, boundary, tombstones)
 
 
+class HeldVerdicts:
+    """Kept, page-local release verdicts of served units, reused from one request to the next.
+
+    Only `classify_units` with `held` reads or writes it. An entry exists for a unit that was KEPT, whose
+    decision read nothing beyond its page, the policy and the caller (`_decision_is_page_local`,
+    `_page_local_path`), and whose text links no other page. A refusal is never held: each one is
+    decided, and receipted, live. An entry is reused only while every input of the verdict is the one
+    it was decided under: the release identity (`_release_admission_identity` and the caller's
+    restriction), the membership inputs, the exact unit, the page's stat and the version that the
+    caller vouches for, and the page is still readable. A changed input leaves its entry unmatched, so
+    that unit is decided live and the entry is replaced. `span` names the two spans that report the units reused and the units
+    decided, and the owner of the stage chooses it.
+    """
+
+    __slots__ = ("_entries", "_lock", "_max", "span")
+
+    def __init__(self, capacity: int, span: str) -> None:
+        self._entries: OrderedDict[tuple[str, str], tuple] = OrderedDict()
+        self._lock = threading.Lock()
+        self._max = capacity
+        self.span = span
+
+    def reuses(self, slot: tuple[str, str], inputs: tuple) -> bool:
+        with self._lock:
+            if self._entries.get(slot) != inputs:
+                return False
+            self._entries.move_to_end(slot)
+            return True
+
+    def keep(self, slot: tuple[str, str], inputs: tuple) -> None:
+        with self._lock:
+            self._entries[slot] = inputs
+            self._entries.move_to_end(slot)
+            while len(self._entries) > self._max:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+class HeldUnits(NamedTuple):
+    """The opt-in of one `classify_units` call: the holder, and for each unit the version of its page that
+    the caller vouches for (a catalogue's source signature), so a unit with a changed version is decided live."""
+
+    verdicts: HeldVerdicts
+    versions: Sequence[str]
+
+
+def _unit_page_path(unit: Mapping[str, Any]) -> str:
+    """The page path a served unit's provenance names, or an empty string."""
+    provenance = unit.get("provenance")
+    return str(provenance.get("path") or "") if isinstance(provenance, Mapping) else ""
+
+
+class _HeldRead:
+    """One `classify_units` call's use of its holder: the inputs every unit shares and each unit's own probe."""
+
+    def __init__(self, root: Path, units: Sequence[Mapping[str, Any]], held: HeldUnits, identity: str, subject: tuple):
+        self.root, self.units, self.held = root, units, held
+        self.identity, self.subject = identity, subject
+        #: Unit index to `(page path, holder slot, the inputs it is held under)`, read before any decision.
+        self.probes: dict[int, tuple[str, tuple[str, str], tuple]] = {}
+
+    @classmethod
+    def open(
+        cls, root: Path, policy: Policy, who: RequestPrincipal, purpose: str | None,
+        units: Sequence[Mapping[str, Any]], held: HeldUnits,
+    ) -> _HeldRead | None:
+        """The read for this request, or None when it cannot name every input of a verdict: an empty policy,
+        an authorization session, a blocked policy, an unresolved caller or a bound writer (what
+        `_release_admission_identity` refuses; the first two are checked here so their purpose is not read)."""
+        if policy.empty or who.authorization_session_id is not None or who.verified_authorization_session is not None:
+            return None
+        identity = _release_admission_identity(
+            root, policy, who, _declared_purpose(root, who, purpose), _grants_hash(policy), lifecycle.tombstoned_paths(root),
+        )
+        if identity is None:
+            return None
+        # The restriction of the caller changes the unit that is decided (`_unit_verdict`), and no part of the identity names it.
+        named = f"{_frozen_release_identity(identity)}\0{int(caller_restricted(root, principal=who))}"
+        return cls(root, units, held, hashlib.sha256(named.encode()).hexdigest(), membership_module.subject_inputs(root, policy))
+
+    def reusable(self) -> set[int]:
+        """The units whose held verdict is current. Each unit's probe is taken here, before its decision, so a page
+        that changes meanwhile is held under the older stat and found changed by the next request."""
+        from ..vault_store import read
+
+        named = [(index, _unit_page_path(unit)) for index, unit in enumerate(self.units) if self.held.versions[index]]
+        named = [(index, path) for index, path in named if path]
+        # One batched read of the store's page metadata, so no unit's stat below asks the store a query of its own.
+        read.prime_page_metadata(self.root, [path for _, path in named])
+        reused = set()
+        for index, path in named:
+            if not _page_local_path(self.root, path, withheld=False):
+                continue
+            try:
+                stat = find_corpus.page_stat(self.root / path, self.root)
+            except OSError:
+                continue
+            unit_key = hashlib.sha256(json.dumps(self.units[index], sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+            inputs = (self.subject, unit_key, stat.st_mtime_ns, stat.st_size, self.held.versions[index])
+            self.probes[index] = (path, (self.identity, path), inputs)
+            # `withheld=True` is the readable-page proof a refusal uses: an unreadable page moves neither its stat nor
+            # its signature, and a held kept verdict would outlive the live refusal that `guard_block` then reaches.
+            # It opens the page, so it runs only for a unit about to be reused; a cold listing opens nothing here.
+            # A wrong refusal of the proof costs one unit decided live: latency, never a different verdict.
+            if self.held.verdicts.reuses(self.probes[index][1], inputs) and _page_local_path(self.root, path, withheld=True):
+                reused.add(index)
+        return reused
+
+    def remember(self, decided: Sequence[int], verdicts: Sequence[str], ctx: _PacketRelease | None) -> None:
+        """Hold each unit of `decided` that was kept on a decision that read its page alone. A unit that names
+        another page (a link in its text, a second reading of its reference) is decided against that page too."""
+        if ctx is None:
+            return
+        for index, verdict in zip(decided, verdicts, strict=True):
+            probe = self.probes.get(index)
+            if probe is None or verdict != UNIT_KEPT:
+                continue
+            path, slot, inputs = probe
+            decision = ctx.decisions.get(path)
+            named, names, _readings, unresolvable = _working_set_paths({"units": [self.units[index]]})
+            if decision is not None and _decision_is_page_local(decision) and named == {path} and not names and not unresolvable:
+                self.held.verdicts.keep(slot, inputs)
+
+
 def _freeze_identity_value(value: Any) -> Any:
+    if isinstance(value, connector_boundary.Ceiling):
+        # Without a view this is the sorted denied scopes, the form that held reports already stored.
+        return _freeze_identity_value(value.key())
     if isinstance(value, (frozenset, set)):
         return sorted(_freeze_identity_value(item) for item in value)
     if isinstance(value, (tuple, list)):
@@ -4795,6 +4936,7 @@ def classify_units(
     *,
     principal: RequestPrincipal | None = None,
     purpose: str | None = None,
+    held: HeldUnits | None = None,
 ) -> list[str]:
     """What the working-set guard would do with each would-be packet unit,
     decided in one pass by the rule `guard_working_set` applies to `units`.
@@ -4803,12 +4945,40 @@ def classify_units(
     abstention (`ReaderView`). Each path refused to the caller is receipted
     here, because a unit removed now never reaches the guard; a released path
     is receipted only if the served packet names it.
+
+    `held` lets a caller whose units read no turn data reuse a kept verdict while every input of it is
+    unchanged (`HeldVerdicts`); the rest are decided together in one pass, and the verdicts are returned
+    in the order of `units`. Terminal egress never passes it: the guard decides the served units afresh.
     """
     root = Path(vault_root)
     who = principal if principal is not None else effective_principal()
     policy, release_gate_active = gate_state(root, principal=who)
     if policy.blocked or (not policy.empty and not who.resolved):
         return [UNIT_WITHHELD_SILENTLY] * len(units)
+    if held is None:
+        return _decide_units(root, units, policy, release_gate_active, who, purpose)[0]
+    with call_spans.span(f"{held.verdicts.span}_held", {"units": 0}) as held_fields:
+        reading = _HeldRead.open(root, policy, who, purpose, units, held)
+        reused = set() if reading is None else reading.reusable()
+        held_fields["units"] = len(reused)
+    live = [index for index in range(len(units)) if index not in reused]
+    with call_spans.span(f"{held.verdicts.span}_live", {"units": len(live)}):
+        decided, ctx = _decide_units(
+            root, [units[index] for index in live], policy, release_gate_active, who, purpose,
+        ) if live else ([], None)
+        if reading is not None:
+            reading.remember(live, decided, ctx)
+    verdicts = [UNIT_KEPT] * len(units)
+    for index, verdict in zip(live, decided, strict=True):
+        verdicts[index] = verdict
+    return verdicts
+
+
+def _decide_units(
+    root: Path, units: Sequence[Mapping[str, Any]], policy: Policy, release_gate_active: bool,
+    who: RequestPrincipal, purpose: str | None,
+) -> tuple[list[str], _PacketRelease | None]:
+    """The verdict of each of `units` in one pass, with the pass's decisions (None when nothing was decided)."""
     ctx = _packet_release(
         root,
         {"units": list(units)},
@@ -4820,8 +4990,8 @@ def classify_units(
         record="withheld",
     )
     if ctx is None:
-        return [UNIT_KEPT] * len(units)
-    return [_unit_verdict(unit, ctx)[1] for unit in units]
+        return [UNIT_KEPT] * len(units), None
+    return [_unit_verdict(unit, ctx)[1] for unit in units], ctx
 
 
 def page_text_bounds(
@@ -7139,16 +7309,21 @@ def is_vault_root(value: Any) -> bool:
 
 
 def _bind_current_parent(
-    vault_root: Path, *, path: str, content_hash: str, expected_ref: str | None = None,
+    vault_root: Path, *, path: str, content_hash: str | None, expected_ref: str | None = None,
+    any_bytes: bool = False,
 ) -> tuple[str, str] | None:
-    """Bind a current stable parent ref only after its exact guarded bytes prove it."""
-    if not isinstance(path, str) or not isinstance(content_hash, str):
+    """Bind a current stable parent ref only after its exact guarded bytes prove it.
+
+    With `any_bytes`, any current bytes that carry `expected_ref` prove it, and `content_hash` is None.
+    """
+    if not isinstance(path, str) or not (
+            isinstance(content_hash, str) or any_bytes and content_hash is None and isinstance(expected_ref, str)):
         return None
     try:
         source, guard = vault.read_guarded_text(vault_root, vault_root / path)
         reference = memory_refs.ref_from_markdown(source)
         if (reference is None or expected_ref is not None and reference != expected_ref
-                or vault.content_hash(source) != content_hash):
+                or content_hash is not None and vault.content_hash(source) != content_hash):
             return None
         guard.recheck(vault_root)
     except (OSError, ValueError):
@@ -7403,7 +7578,8 @@ def _postfilter(
         return cleaned
     vault_root = Path(vault_root)
     parent_binding = None
-    if (command_name == "read_memory" and isinstance(result, Mapping)
+    # The guarded read returns a page's revision history as `read_memory` does, under the same binding.
+    if (command_name in {"read_memory", "read_guarded_note"} and isinstance(result, Mapping)
             and ("unit_ref" in result or "revision_history" in result)):
         parent = result if "path" in result else result.get("parent")
         if isinstance(parent, Mapping) and memory_refs.parse_memory_ref(parent.get("ref")) is not None:
@@ -7421,6 +7597,13 @@ def _postfilter(
             and ("unit_ref" in result or "removed_unit_ref" in result)):
         parent_binding = _bind_current_parent(
             vault_root, path=result.get("path"), content_hash=result.get("after_hash"),
+        )
+    # A supersede reply names its predecessor by `old_path` and by `old_ref`. Read as a path, the ref names
+    # no file, which a read view or a connector ceiling refuses, so it is decided as the page it is bound to.
+    if parent_binding is None and isinstance(result, Mapping) and isinstance(result.get("old_ref"), str):
+        parent_binding = _bind_current_parent(
+            vault_root, path=result.get("old_path"), content_hash=None, expected_ref=result["old_ref"],
+            any_bytes=True,
         )
     view_purpose = None
     if command_name == "read_memory" and isinstance(result, Mapping):
@@ -7754,6 +7937,10 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         "audit_fix",
         "preserve",
         "remember",
+        # The guarded note writes run the note leaves on the path and draft the caller supplied.
+        "create_guarded_note",
+        "supersede_guarded_note",
+        "set_guarded_note_status",
         "capture_source",
         # Attempt receipts require whole-namespace authority at lookup and release.
         "reserve_source_capture",
@@ -7775,6 +7962,8 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         # Owner-only face operations: the leaf refuses every caller without unrestricted
         # content authority before it reads anything, so no path it names is withheld from its caller.
         "manage_faces",
+        # Owner-only pack operations: the leaf refuses every caller without unrestricted content authority before it reads anything.
+        "manage_packs",
         "process_media",
         "transfer_artifact",
         "adopt_vault",
@@ -7834,6 +8023,8 @@ _COMMAND_PROJECTOR_KIND: dict[str, str] = {
     # inspection/query/mutation projectors before it returns.
     "record_memory": "structure",
     "plan_memory": "structure",
+    # The agenda census serves rows of the owner's collections, as the Records queries do.
+    "read_agenda": "structure",
     # The context packet has its own guard (`guard_working_set`, design D7) and
     # the dispatcher cross-check behind it. It is declared `structure` because
     # what it emits is refs and short provenance-bearing excerpts naming vault
@@ -7871,6 +8062,7 @@ _COMMAND_OUTCOME_ADAPTER: dict[str, str] = {
     },
     "record_memory": "structure",
     "plan_memory": "structure",
+    "read_agenda": "structure",
     "inspect_captured_sources": "structure",
     "inspect_name_drift": "structure",
     "inspect_source_url": "structure",
@@ -7917,6 +8109,15 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "set": "mutation",
         "name": "mutation",
         "delete": "mutation",
+    },
+    ("manage_packs", "action"): {
+        "list": "structure",
+        "preview": "structure",
+        "install": "mutation",
+        "upgrade": "mutation",
+        "disable": "mutation",
+        "enable": "mutation",
+        "export": "mutation",
     },
     ("configure_memory", "action"): {
         "inspect": "structure",
@@ -7973,6 +8174,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "replicate": "mutation",
         "attach-speech": "mutation",
         "rename-speakers": "mutation",
+        "attach-readings": "mutation",
     },
     ("observe_memory", "operation"): {
         "add": "mutation",
@@ -8457,6 +8659,7 @@ def release_level_for(
     policy: Policy | None = None,
     tombstones: frozenset[str] | None = None,
     page_snapshot: bytes | None = None,
+    require_unstripped: bool = False,
 ) -> int | None:
     """The disclosure ceiling for one item, or `None` when it cannot be decided.
 
@@ -8468,6 +8671,8 @@ def release_level_for(
 
     `record=False` decides without leaving a release receipt, for a caller that only asks what it
     may show and hands nothing from the item itself to anyone.
+
+    Whole-document consumers can require an unstripped decision on the very bytes they retained.
     """
     vault_root = Path(vault_root)
     if (lifecycle.is_tombstoned(vault_root, rel_path) if tombstones is None
@@ -8506,6 +8711,8 @@ def release_level_for(
         page_snapshot=page_snapshot,
     )
     level = None if decision is None else decision.level
+    if require_unstripped and decision is not None and decision.release_strip:
+        level = DISCLOSURE_MIN
     if not record:
         return level
     _outcome_for_decision(
@@ -9993,7 +10200,7 @@ class ReleaseBasis:
     policy: Policy
     who: RequestPrincipal
     purpose: str | None
-    denied: frozenset[str]
+    ceiling: connector_boundary.Ceiling
     tombstones: frozenset[str]
     grants_hash: str
 
@@ -10007,17 +10214,17 @@ def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBas
     filtering = restricted_release_filter(root, purpose=purpose) is not None
     withheld = compiled.blocked or not who.resolved
     declared_purpose: str | None = None
-    denied: frozenset[str] = frozenset()
+    bound = connector_boundary.Ceiling()
     if not withheld:
         try:
             declared_purpose = _declared_purpose(root, who, purpose)
-            denied = connector_boundary.admission_identity(root, who, compiled)[0]
+            bound = connector_boundary.admission_identity(root, who, compiled)[0]
         except (AuthorizationSessionDecisionUnavailable, connector_boundary.BoundaryUnavailable):
             withheld = True
     # `_decide_path` under a bound writer refuses another caller's operation, which a class decision would skip.
     withheld = withheld or not _bound_operation_decides_as(root, compiled, who, declared_purpose)
     return ReleaseBasis(
-        filtering, withheld, compiled, who, declared_purpose, denied, tombstones,
+        filtering, withheld, compiled, who, declared_purpose, bound, tombstones,
         "" if withheld else _grants_hash(compiled),
     )
 
@@ -10044,7 +10251,7 @@ def browse_path_concealment(vault_root: Path) -> Callable[[str, bool], bool]:
                 ).scope_ids
         except membership_module.MembershipUnresolved:
             return False
-        return bool(basis.denied.intersection(scopes)) or decide(
+        return not basis.ceiling.admits(scopes) or decide(
             scopes, audience=basis.who.audience_id, purpose=basis.purpose, policy=basis.policy,
         ).level < RELEASE_FLOOR
 
@@ -10159,7 +10366,7 @@ def _session_grant_index(
 
 def scope_set_level(basis: ReleaseBasis, scopes: frozenset[str]) -> int:
     """The release level of a plain page whose scope set is `scopes`, decided as `_stored_admission_many` decides a class."""
-    if not connector_boundary.permits_scopes(basis.denied, scopes):
+    if not connector_boundary.permits_scopes(basis.ceiling, scopes):
         return DISCLOSURE_MIN
     return _decision_from_scopes(
         scopes, policy=basis.policy, audience=basis.who.audience_id, purpose=basis.purpose,
@@ -10773,7 +10980,7 @@ def preview_may_materialize(vault_root: Path, path: str, who: RequestPrincipal) 
     if policy.blocked:
         return False
     try:
-        boundary = connector_boundary.snapshot(vault_root, policy)
+        bound = connector_boundary.ceiling(vault_root, who, policy)
     except connector_boundary.BoundaryUnavailable:
         return False
     if policy.empty or bound_writer(vault_root) is not None:
@@ -10783,7 +10990,7 @@ def preview_may_materialize(vault_root: Path, path: str, who: RequestPrincipal) 
         scopes = membership_module.evaluate_path_only(vault_root, path, policy, resolve_bytes=False).scope_ids
     except membership_module.MembershipUnresolved:
         return False
-    if boundary is not None and boundary.denied_scopes(who).intersection(scopes):
+    if not bound.admits(scopes):
         return False
     decision = decide(
         scopes, audience=who.audience_id, purpose=_declared_purpose(vault_root, who, None), policy=policy,
@@ -11295,6 +11502,11 @@ def _reconcile_attention_counts(payload: Any) -> Any:
         if isinstance(state, str):
             states[state] = states.get(state, 0) + 1
     out = dict(payload)
+    if payload["total"] is None:
+        # A filtered partial queue still has unseen candidates. Keep its missing totals and its coverage note.
+        out["shown"] = len(items)
+        out["summary"] = {key: count for key, count in summary.items() if key in (payload.get("summary") or {})}
+        return out
     out.update(
         {
             "summary": summary,

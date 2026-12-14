@@ -87,6 +87,96 @@ def create(store, profile="records"):
     return receipt
 
 
+def test_relayout_prepares_the_destination_from_the_canonical_manifest(store, monkeypatch):
+    from evermatter import kbdir
+    from evermatter.collection_store import authority, chain, views
+    from evermatter.relayout import collection_move
+
+    old = manifest_path()
+    source = f"{Path(old).parent.as_posix()}/Items"
+    text = manifest_text().replace("source: Items", f"source: {source}").replace(
+        "item_schema:\n", "templates:\n  - path: Templates/Visit.md\nitem_schema:\n",
+    )
+    template = store.root / Path(old).parent / "Templates/Visit.md"
+    template.parent.mkdir(parents=True, exist_ok=True)
+    template.write_text("# Visit template\n", encoding="utf-8")
+    store.create_collection(old, text, why="capture", scaffold=False)
+    store.reconcile_views()
+    store.append_record(CID, item={"title": "Visit"}, item_key=KEY, why="observe")
+    local_id = store.connection.execute("SELECT value FROM store_meta WHERE key = 'store_id'").fetchone()[0]
+    previous = {
+        "version": 2,
+        "authority_epoch": 1,
+        "store_id": local_id,
+        "collections": [authority.marker_entry(CID, old, local_id, "records", source, "markdown-items")],
+    }
+    original = kbdir.bound()
+    target = authority.relayout_marker(previous, kbdir.Layout.NESTED, kbdir.Layout.ROOT)
+    destination = kbdir.Managed(kbdir.Layout.ROOT)
+    with monkeypatch.context() as bound:
+        bound.setattr(kbdir, "_BOUND", destination)
+        (move,) = collection_move.prepare(
+            store.root, store.connection, previous, target, {}, source=original, destination=destination, history={},
+        )
+        assert kbdir.bound() == destination
+    assert move.before.collection_id == move.after.collection_id == CID
+    assert move.after.path == "Records/Work/_collection.md"
+    assert move.after.storage.source == "Records/Work/Items"
+    assert move.after.templates[0].path == "Records/Work/Templates/Visit.md"
+    assert move.body.decode().replace('"Records/Work/Items"', source).replace(
+        '"Records/Work/Templates/Visit.md"', "Templates/Visit.md",
+    ) == text
+    assert kbdir.bound() == original
+    assert store.connection.execute(
+        "SELECT manifest_text FROM collection_manifests WHERE collection_id = ?", (CID,),
+    ).fetchall() == [(text,)]
+    item_path = store.connection.execute("SELECT view_path FROM items WHERE collection_id = ?", (CID,)).fetchone()[0]
+    moved = authority.relayout_projection_paths(
+        store.connection, previous, target, root=store.root, source=original, destination=destination,
+    )
+    assert moved[old] == move.after.path
+    assert moved[item_path] == f"Records/Work/Items/{Path(item_path).name}"
+    with store.handle.transaction(), pytest.raises(connection.CollectionStoreError, match="Finish projecting"):
+        views.rekey_layout_paths(store, moved)
+    store.reconcile_views()
+    store.reconcile_views()  # Acknowledge the bytes after their publication.
+    before_projection = store.connection.execute(
+        "SELECT published_row_version, published_sha256 FROM projection_state WHERE path = ?", (item_path,),
+    ).fetchone()
+    assert before_projection[1]
+
+    class RevertFixture(Exception):
+        pass
+
+    with pytest.raises(RevertFixture), store.handle.transaction():
+        collection_move.stage(store, (move,), moved, target, destination, reason="Move the vault layout")
+        assert store.connection.execute(
+            "SELECT manifest_path, source_path, manifest_version FROM collections WHERE collection_id = ?", (CID,),
+        ).fetchone() == (move.after.path, move.after.storage.source, 2)
+        assert store.connection.execute(
+            "SELECT manifest_text FROM collection_manifests WHERE collection_id = ? ORDER BY manifest_version", (CID,),
+        ).fetchall() == [(text,), (move.body.decode(),)]
+        chain.verify_store_chain(store.connection)
+        assert store.connection.execute("SELECT view_path FROM items WHERE collection_id = ?", (CID,)).fetchone() == (
+            moved[item_path],
+        )
+        assert store.connection.execute(
+            "SELECT published_row_version, published_sha256 FROM projection_state WHERE path = ?", (moved[item_path],),
+        ).fetchone() == before_projection
+        source_contexts = store.connection.execute(
+            "SELECT json_extract(install_json, '$.render_context.path') FROM projection_state WHERE path = ?",
+            (moved[item_path],),
+        ).fetchone()
+        assert source_contexts == (moved[item_path],)
+        raise RevertFixture
+    assert store.connection.execute("SELECT view_path FROM items WHERE collection_id = ?", (CID,)).fetchone() == (item_path,)
+    target["collections"][0]["source_path"] = "Records/Work/Other"
+    with pytest.raises(connection.CollectionStoreError, match="relayout changes projection ownership"):
+        authority.relayout_projection_paths(
+            store.connection, previous, target, root=store.root, source=original, destination=destination,
+        )
+
+
 @pytest.mark.parametrize("profile", ["records", "planning"])
 def test_append_replay_conflict_and_closed_receipts(store, profile):
     receipt = create(store, profile)

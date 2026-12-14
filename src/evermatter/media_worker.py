@@ -1192,21 +1192,9 @@ class MediaWorker:
                 committed, BLOCKED, self._asr_runtime_failure
             )
         if job.tracks_unreadable is not None:
-            # The stored row is wrong, not the media: every retry reads the same row,
-            # so only a new declaration repairs it. The error names that remedy as well,
-            # because a reprocess over a complete transcript keeps only the error, on the job row.
-            unreadable = f"{job.tracks_unreadable}; {_TRACKS_ACTION}"
-            committed = self._commit_processing_failure(
-                job,
-                expected_sidecar=expected_sidecar,
-                expected_evidence_version=expected_evidence_version,
-                expected_binary=expected_binary,
-                state=FAILED,
-                error=unreadable,
-                next_action=_TRACKS_ACTION,
-                retryable=False,
+            return self._fail_unreadable_tracks(
+                job, job.tracks_unreadable, expected_sidecar, expected_evidence_version, expected_binary
             )
-            return self._publication_outcome(committed, FAILED, unreadable)
         try:
             if job.diarize is not None and not media_engines.stage_enabled(job.media_type):
                 raise extract.EngineDisabled(media_engines.SPEECH, "the speech engine is switched off")
@@ -1284,6 +1272,12 @@ class MediaWorker:
                 presented_pending=True,
             )
             return self._publication_outcome(committed, BLOCKED, error)
+        except speech_tracks.TrackDeclarationError as e:
+            # The sidecar's own declaration (a hand edit) names the mistake when the extraction reads it.
+            log.warning("unreadable declaration of tracks for %s: %s", job.binary_path.name, e)
+            return self._fail_unreadable_tracks(
+                job, f"{type(e).__name__}: {e}", expected_sidecar, expected_evidence_version, expected_binary
+            )
         except (extract.UnsupportedLanguage, extract.MultilingualUnsupported) as e:
             error = f"{type(e).__name__}: {e}"
             log.warning("unsupported language for %s: %s", job.binary_path.name, e)
@@ -1438,6 +1432,33 @@ class MediaWorker:
             "extracted %s via %s (%d chars)", job.binary_path.name, result.engine, len(result.text)
         )
         return self._publication_outcome(committed, _COMPLETE, None)
+
+    def _fail_unreadable_tracks(
+        self,
+        job: _Job,
+        reason: str,
+        expected_sidecar: str,
+        expected_evidence_version: str | None,
+        expected_binary: tuple[tuple[int, int, int, int, int], str | None],
+    ) -> _ProcessOutcome:
+        """Fail a job whose declaration of tracks cannot be read, whether the job row or the sidecar holds it.
+
+        The declaration is wrong, not the media: every retry reads the same one, so only a new declaration
+        repairs it. The error names that remedy as well, because a reprocess over a complete transcript
+        keeps only the error, on the job row.
+        """
+        error = f"{reason}; {_TRACKS_ACTION}"
+        committed = self._commit_processing_failure(
+            job,
+            expected_sidecar=expected_sidecar,
+            expected_evidence_version=expected_evidence_version,
+            expected_binary=expected_binary,
+            state=FAILED,
+            error=error,
+            next_action=_TRACKS_ACTION,
+            retryable=False,
+        )
+        return self._publication_outcome(committed, FAILED, error)
 
     def _publication_outcome(
         self, committed: bool, state: str, error: str | None
@@ -1937,9 +1958,9 @@ class MediaWorker:
             if asr is not None and asr.reported:
                 payload["asr"] = asr.as_payload()
             if ocr is not None:
-                payload["ocr"] = replace(
+                payload.update(media_jobs.extraction_ocr_fields(replace(
                     ocr, low_confidence_text=preserve._cap_low_confidence_text(ocr.low_confidence_text)
-                ).as_payload()
+                )))
             if capture is not None:
                 payload.update(media_jobs.extraction_capture_fields(capture))
             if replaces is not None:
@@ -3553,7 +3574,6 @@ class MediaWorker:
         try:
             if result.kind == "extraction":
                 asr = result.payload.get("asr")
-                ocr = result.payload.get("ocr")
                 writes, surplus = self._extraction_writes(
                     job,
                     before,
@@ -3563,7 +3583,7 @@ class MediaWorker:
                     speakers=list(result.payload.get("speakers", [])),
                     speaker_verification=str(result.payload.get("speaker_verification", "unavailable")),
                     asr=AsrFacts.from_payload(asr) if asr is not None else None,
-                    ocr=OcrFacts.from_payload(ocr) if ocr is not None else None,
+                    ocr=media_jobs.extraction_ocr(result.payload),
                     capture=media_jobs.extraction_capture(result.payload),
                     reprocessing=replaces is not None,
                     supplied=result.payload.get("supplied"),

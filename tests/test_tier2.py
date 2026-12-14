@@ -347,6 +347,315 @@ def test_move_file_updates_inbound_wikilinks(vault: Path) -> None:
     assert "progressive-disclosure-without-mode-fragmentation" not in referrer_text
 
 
+def test_link_survives_two_moves_through_an_uppercase_extension(vault: Path) -> None:
+    directory = "Knowledge Base/Notes"
+    first, middle, last = (f"{directory}/{name}" for name in ("Weather.md", "WeatherLog.MD", "Forecast.md"))
+    (vault / first).write_text("# Weather\n")
+    referrer = vault / directory / "Garden.md"
+    referrer.write_text("# Garden\n\n[[Notes/Weather]]\n")
+    move_module.move_file(vault, old_path=first, new_path=middle, today=TODAY)
+    move_module.move_file(vault, old_path=middle, new_path=last, today=TODAY)
+    assert "[[Notes/Forecast]]" in _read(referrer)
+
+
+def test_move_keeps_the_markdown_capture_beside_its_notes(vault: Path) -> None:
+    captured = preserve_module.preserve(
+        vault, scope="garden", category="logs", filename="rain.md", content="# Rain\n", today=TODAY
+    )
+    new = captured.path.replace("/logs/", "/orchard/")
+    page = captured.sidecar_path.replace("/logs/", "/orchard/")
+    move_module.move_file(vault, old_path=captured.sidecar_path, new_path=page, today=TODAY)
+    assert (vault / new).read_bytes() == b"# Rain\n"
+    assert not (vault / captured.path).exists()
+    fields, _, _ = vault_module.parse_frontmatter(_read(vault / page))
+    assert fields["governance_companion"]["artifact_path"] == new
+
+
+def test_move_keeps_an_appended_markdown_original_with_its_notes(vault: Path) -> None:
+    """Defect: an append to the original refused every later move of the pair."""
+    captured = preserve_module.preserve(
+        vault, scope="garden", category="logs", filename="rain.md", content="# Rain\n", today=TODAY
+    )
+    append_module.append_to_file(vault, path=captured.path, content="Second shower.\n", today=TODAY)
+    original = (vault / captured.path).read_bytes()
+    assert original != b"# Rain\n"
+    notes = _read(vault / captured.sidecar_path)
+    new = captured.path.replace("/logs/", "/orchard/")
+    page = captured.sidecar_path.replace("/logs/", "/orchard/")
+    move_module.move_file(vault, old_path=captured.sidecar_path, new_path=page, today=TODAY)
+    assert (vault / new).read_bytes() == original
+    assert not (vault / captured.path).exists() and not (vault / captured.sidecar_path).exists()
+    moved, _, _ = vault_module.parse_frontmatter(_read(vault / page))
+    recorded, _, _ = vault_module.parse_frontmatter(notes)
+    # The move repoints the note and keeps the digest it recorded at capture.
+    assert moved["governance_companion"] == {**recorded["governance_companion"], "artifact_path": new}
+
+
+def test_move_takes_a_markdown_capture_note_alone_when_its_original_is_gone(vault: Path) -> None:
+    captured = preserve_module.preserve(
+        vault, scope="garden", category="logs", filename="rain.md", content="# Rain\n", today=TODAY
+    )
+    (vault / captured.path).unlink()
+    page = captured.sidecar_path.replace("/logs/", "/orchard/")
+    move_module.move_file(vault, old_path=captured.sidecar_path, new_path=page, today=TODAY)
+    assert (vault / page).is_file() and not (vault / captured.sidecar_path).exists()
+    assert not (vault / captured.path.replace("/logs/", "/orchard/")).exists()
+
+
+def test_a_kept_link_to_a_moved_markdown_original_resolves_to_its_capture(vault: Path) -> None:
+    """Defect: a move that kept links left a link to the original's old path resolving to nothing."""
+    captured = preserve_module.preserve(
+        vault, scope="garden", category="logs", filename="rain.md", content="# Rain\n", today=TODAY
+    )
+    referrer = vault / "Knowledge Base/Notes/Weather.md"
+    before = f"# Weather\n\n[[{captured.path[:-3]}]]\n"
+    referrer.write_text(before)
+    original = captured.path.replace("/logs/", "/orchard/")
+    move_module.move_file(vault, old_path=captured.path, new_path=original, update_wikilinks=False, today=TODAY)
+    assert _read(referrer) == before and (vault / original).read_bytes() == b"# Rain\n"
+    (link,) = vault_module.find_body_wikilinks(_read(referrer))
+    _, warning, physical = vault_module._normalize_wikilink(link.group(1), vault)
+    assert warning is None
+    assert physical.path == captured.sidecar_path.replace("/logs/", "/orchard/")
+    # Moved back, the original stands at its old path again, and its note no longer claims that path.
+    move_module.move_file(vault, old_path=original, new_path=captured.path, update_wikilinks=False, today=TODAY)
+    _, warning, physical = vault_module._normalize_wikilink(link.group(1), vault)
+    assert warning is None
+    assert physical.path == captured.path
+
+
+def test_a_moved_markdown_original_refuses_a_path_another_page_claims(vault: Path) -> None:
+    """Defect: the original took a path another page had moved from, so the rewritten links opened that page."""
+    claimed = "Knowledge Base/Evidence/garden/logs/rain.md"
+    (vault / claimed).parent.mkdir(parents=True)
+    (vault / claimed).write_text("---\ntitle: Rain\n---\n# Rain\n")
+    move_module.move_file(
+        vault, old_path=claimed, new_path=claimed.replace("/logs/", "/barn/"), update_wikilinks=False, today=TODAY
+    )
+    captured = preserve_module.preserve(
+        vault, scope="garden", category="orchard", filename="rain.md", content="# Field rain\n", today=TODAY
+    )
+    with pytest.raises(move_module.MoveFileError) as refused:
+        move_module.move_file(vault, old_path=captured.path, new_path=claimed, today=TODAY)
+    assert refused.value.code == "DEST_EXISTS" and "reserved" in refused.value.reason
+    assert (vault / captured.path).read_bytes() == b"# Field rain\n"
+
+
+def test_an_original_that_recorded_its_own_move_may_move_back(vault: Path) -> None:
+    """Defect risk: an original moved before pairs kept lineage claims its old path, which its own move takes."""
+    captured = preserve_module.preserve(
+        vault,
+        scope="garden",
+        category="orchard",
+        filename="rain.md",
+        content="---\nmoved_from:\n- path: Knowledge Base/Evidence/garden/logs/rain.md\n---\n# Rain\n",
+        today=TODAY,
+    )
+    old = captured.path.replace("/orchard/", "/logs/")
+    move_module.move_file(vault, old_path=captured.path, new_path=old, today=TODAY)
+    assert (vault / old).is_file() and not (vault / captured.path).exists()
+
+
+def test_a_protected_original_moved_back_takes_its_kept_links_again(vault: Path) -> None:
+    """Defect: a protected note kept claiming its original's path after a move back, so the link opened the note."""
+    original, _note = _field_log(vault)
+    referrer = vault / "Knowledge Base/Notes/Weather.md"
+    referrer.write_text(f"# Weather\n\n[[{original[:-3]}]]\n")
+    away = original.replace("garden/", "orchard/")
+    for old, new in ((original, away), (away, original)):
+        move_module.move_file(vault, old_path=old, new_path=new, update_wikilinks=False, today=TODAY)
+    (link,) = vault_module.find_body_wikilinks(_read(referrer))
+    _, warning, physical = vault_module._normalize_wikilink(link.group(1), vault)
+    assert warning is None
+    assert physical.path == original
+
+
+def test_moving_a_protected_note_without_its_original_names_the_original(vault: Path) -> None:
+    """Defect: the refusal named no file, so the owner could not tell what to restore."""
+    original, note = _field_log(vault)
+    (vault / original).unlink()
+    with pytest.raises(move_module.MoveFileError) as refused:
+        move_module.move_file(vault, old_path=note, new_path=note.replace("garden/", "orchard/"), today=TODAY)
+    assert refused.value.code == "MISSING_ORIGINAL"
+    assert original in refused.value.reason
+
+
+def test_a_protected_note_whose_original_is_no_file_is_not_told_to_restore_it(vault: Path) -> None:
+    """Defect: a folder at the original's path drew "restore it", a step that cannot clear the refusal."""
+    original, note = _field_log(vault)
+    (vault / original).unlink()
+    (vault / original).mkdir()
+    with pytest.raises(move_module.MoveFileError) as refused:
+        move_module.move_file(vault, old_path=note, new_path=note.replace("garden/", "orchard/"), today=TODAY)
+    assert refused.value.code == "MOVE_FAILED"
+    assert original in refused.value.reason and "restore" not in refused.value.reason
+
+
+def test_a_refused_capture_half_keeps_the_vault_code_out_of_the_reason(vault: Path) -> None:
+    """Defect: a refusal told the agent to make a path "one ordinary file (NOT_A_FILE)", a code it cannot act on."""
+    original, note = _field_log(vault)
+    (vault / original).unlink()
+    (vault / original).mkdir()
+    destination = note.replace("garden/", "orchard/")
+    with pytest.raises(move_module.MoveFileError) as refused:
+        move_module.move_file(vault, old_path=note, new_path=destination, today=TODAY)
+    assert refused.value.code == "MOVE_FAILED" and original in refused.value.reason
+    assert "NOT_A_FILE" not in refused.value.reason and refused.value.diagnostics == "NOT_A_FILE"
+    with pytest.raises(ValueError, match=r"make it one, then move the capture \(diagnostics: NOT_A_FILE\)$"):
+        commands.op_move_file(vault, old_path=note, new_path=destination)
+
+
+def test_an_unreadable_markdown_original_keeps_the_vault_code_out_of_the_reason(vault: Path) -> None:
+    """Defect: a link at the original's path drew its vault code in the reason text."""
+    original, note = _field_log(vault)
+    kept = vault / "Knowledge Base/Evidence/garden/kept.md"
+    kept.write_bytes((vault / original).read_bytes())
+    (vault / original).unlink()
+    (vault / original).symlink_to(kept)
+    with pytest.raises(move_module.MoveFileError) as refused:
+        move_module.move_file(vault, old_path=note, new_path=note.replace("garden/", "orchard/"), today=TODAY)
+    assert refused.value.code == "MOVE_FAILED" and original in refused.value.reason
+    assert refused.value.diagnostics and refused.value.diagnostics not in refused.value.reason
+
+
+def test_a_markdown_original_that_is_no_text_stops_the_move_naming_it(vault: Path) -> None:
+    """Defect: the move crashed with IDENTITY_CENSUS_PAGE_UNREADABLE, a code that names no step to take."""
+    captured = preserve_module.preserve(
+        vault, scope="garden", category="logs", filename="rain.md", content="# Rain\n", today=TODAY
+    )
+    (vault / captured.path).write_bytes(b"# Rain \xff\xfe\n")
+    with pytest.raises(move_module.MoveFileError) as refused:
+        move_module.move_file(
+            vault,
+            old_path=captured.sidecar_path,
+            new_path=captured.sidecar_path.replace("/logs/", "/orchard/"),
+            today=TODAY,
+        )
+    assert refused.value.code == "MOVE_FAILED"
+    assert captured.path in refused.value.reason and "UTF-8 text" in refused.value.reason
+    assert (vault / captured.path).read_bytes() == b"# Rain \xff\xfe\n" and (vault / captured.sidecar_path).is_file()
+
+
+def test_a_restricted_undo_of_a_capture_move_keeps_the_original_path_it_vacates(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a restricted undo kept the note's vacated path but not the original's, so a link to it broke."""
+    from evermatter.governance import egress
+
+    captured = preserve_module.preserve(
+        vault, scope="garden", category="logs", filename="rain.md", content="# Rain\n", today=TODAY
+    )
+    original = captured.path.replace("/logs/", "/orchard/")
+    note = captured.sidecar_path.replace("/logs/", "/orchard/")
+    move_module.move_file(vault, old_path=captured.path, new_path=original, today=TODAY)
+    referrer = vault / "Knowledge Base/Notes/Weather.md"
+    referrer.write_text(f"# Weather\n\n[[{original[:-3]}]]\n")
+    with monkeypatch.context() as restricted:
+        restricted.setattr(egress, "caller_restricted", lambda _root, **_kw: True)
+        restricted.setattr(egress, "restricted_release_filter", lambda _root, **_kw: lambda _path: True)
+        move_module.move_file(
+            vault, old_path=note, new_path=captured.sidecar_path, update_wikilinks=False, undo_lineage=True, today=TODAY
+        )
+    assert (vault / captured.path).read_bytes() == b"# Rain\n"
+    (link,) = vault_module.find_body_wikilinks(_read(referrer))
+    _, warning, physical = vault_module._normalize_wikilink(link.group(1), vault)
+    assert warning is None
+    assert physical.path == captured.sidecar_path
+
+
+def _field_log(vault: Path, suffix: str = ".md", *, legacy: bool = False) -> tuple[str, str]:
+    import hashlib
+
+    from evermatter import memory_refs
+    from evermatter.governance import raw_protection
+
+    name = f"{raw_protection.PREFIX}rain"
+    original = f"Knowledge Base/Evidence/garden/{name}{suffix}"
+    (vault / original).parent.mkdir(parents=True)
+    data = b"# Field log\n"
+    (vault / original).write_bytes(data)
+    note = original[:-3] + "-notes.md" if legacy else original + ".md"
+    (vault / note).write_text(raw_protection.protect(
+        f"---\n{memory_refs.ID_FIELD}: {memory_refs.new_id()}\n---\n# Rain\n",
+        artifact_path=original, digest=hashlib.sha256(data).hexdigest(),
+    ))
+    return original, note
+
+
+def test_move_keeps_original_and_companion_links_distinct(vault: Path) -> None:
+    """Resolve each rewritten link as a fresh reader, including the append-only referrer."""
+    original, note = _field_log(vault)
+    destination = note.replace("garden/", "orchard/")
+    pages = {
+        "Notes/Weather": original,
+        "Notes/Rain": original[:-3],
+        "Evidence/Other": note + "|log",
+    }
+    for leaf, target in pages.items():
+        (vault / f"Knowledge Base/{leaf}.md").write_text(f"# Weather\n\n[[{target}]]\n")
+    preview = move_module.move_file(vault, old_path=note, new_path=destination, today=TODAY, preview=True)
+    move_module.move_file(vault, old_path=note, new_path=destination, today=TODAY, preview_digest=preview.preview_digest)
+    resolver = vault_module.WikilinkResolver(vault)
+    for leaf in pages:
+        text = _read(vault / f"Knowledge Base/{leaf}.md")
+        (link,) = vault_module.find_body_wikilinks(text)
+        _, warning, physical = vault_module._normalize_wikilink(link.group(1).partition("|")[0], vault, resolver=resolver)
+        assert warning is None
+        assert physical.path == (destination if leaf == "Evidence/Other" else destination[:-3])
+
+
+def test_move_keeps_an_extensionless_link_to_the_original_through_two_folder_changes(vault: Path) -> None:
+    original, note = _field_log(vault, ".MD")
+    referrer = vault / "Knowledge Base/Notes/Weather.md"
+    referrer.write_text(f"# Weather\n\n[[{original[:-3]}]]\n")
+    for folder in ("orchard", "grove"):
+        destination = f"Knowledge Base/Evidence/{folder}/{Path(note).name}"
+        move_module.move_file(vault, old_path=note, new_path=destination, today=TODAY)
+        (link,) = vault_module.find_body_wikilinks(_read(referrer))
+        _, warning, physical = vault_module._normalize_wikilink(link.group(1), vault)
+        assert warning is None
+        assert physical.path == destination[:-3]
+        note = destination
+
+
+def test_move_keeps_links_in_place_when_both_pages_share_a_resolver_key(vault: Path) -> None:
+    original, note = _field_log(vault, ".MD")
+    referrer = vault / "Knowledge Base/Notes/Weather.md"
+    before = f"# Weather\n\n[[{original}]] [[{original[:-3]}]] [[{note}|log]]\n"
+    referrer.write_text(before)
+    with pytest.raises(move_module.MoveFileError) as error:
+        move_module.move_file(vault, old_path=note, new_path=note.replace("garden/", "orchard/"), today=TODAY)
+    assert error.value.code == "AMBIGUOUS_PATH"
+    assert _read(referrer) == before
+    assert (vault / note).exists() and (vault / original).exists()
+    # The refusal's advice must work: renaming either file meets the same refusal.
+    assert "update_wikilinks=false" in error.value.reason
+    move_module.move_file(
+        vault, old_path=note, new_path=note.replace("garden/", "orchard/"), update_wikilinks=False, today=TODAY
+    )
+    assert _read(referrer) == before
+    assert (vault / original.replace("garden/", "orchard/")).read_bytes() == b"# Field log\n"
+
+
+def test_move_refuses_to_leave_an_immutable_note_pointing_at_a_vacated_original(vault: Path) -> None:
+    original, note = _field_log(vault)
+    before = _read(vault / note) + f"\n[[{original}]]\n"
+    (vault / note).write_text(before)
+    with pytest.raises(move_module.MoveFileError) as error:
+        move_module.move_file(vault, old_path=note, new_path=note.replace("garden/", "orchard/"), today=TODAY)
+    assert error.value.code == "APPEND_ONLY"
+    assert _read(vault / note) == before
+    assert (vault / original).read_bytes() == b"# Field log\n"
+
+
+def test_move_by_original_keeps_a_legacy_companion_name(vault: Path) -> None:
+    original, note = _field_log(vault, legacy=True)
+    destination = original.replace("garden/", "orchard/")
+    move_module.move_file(vault, old_path=original, new_path=destination, today=TODAY)
+    assert (vault / note.replace("garden/", "orchard/")).is_file()
+    assert (vault / destination).read_bytes() == b"# Field log\n"
+
+
 def test_move_file_rewrites_wikilinks_with_anchor(vault: Path) -> None:
     """Refs like `[[Knowledge Base/Foo#section]]` should be rewritten on move.
 

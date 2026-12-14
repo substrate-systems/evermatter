@@ -1676,7 +1676,7 @@ def test_a_service_never_finishes_a_migration_its_owner_left_unfinished(s1, monk
     ticks = []
     tick = runtime.StoreServer._create_tick
     # Only a synchronisation point: the assertions below read the vault, not the calls.
-    monkeypatch.setattr(runtime.StoreServer, "_create_tick", lambda server: ticks.append(server) or tick(server))
+    monkeypatch.setattr(runtime.StoreServer, "_create_tick", lambda server, **keywords: ticks.append(server) or tick(server, **keywords))
     service = Service(root, writer_lease.start_server_lifecycle())
     try:
         _until(lambda: sum(server.runtime is not None for server in ticks) >= 2)

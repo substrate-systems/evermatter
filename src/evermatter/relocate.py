@@ -442,14 +442,15 @@ def reader_key(root: Path) -> str | None:
 
     who = effective_principal()
     try:
-        denied, revision, assignment = connector_boundary.admission_identity(root, who)
+        bound, revision, assignment = connector_boundary.admission_identity(root, who)
     except connector_boundary.BoundaryUnavailable:
         return None
     identity = {
         "audience": who.audience_id,
         "session": getattr(who, "authorization_session_id", None),
         "purpose": who.purpose,
-        "denied": sorted(denied),
+        # Without a read view this is the sorted denied scopes, the key that kept preparations already carry.
+        "denied": list(bound.key()),
         "revision": revision,
         "assignment": assignment,
     }

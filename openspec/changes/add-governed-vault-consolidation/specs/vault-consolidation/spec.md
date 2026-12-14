@@ -146,7 +146,7 @@ Reusing an exact duplicate SHALL preserve a durable protected mapping from sourc
 
 ### Requirement: Import preserves canonical content and reference integrity
 
-Import SHALL preserve Sources, Evidence, Records, media, sidecars, semantic units, stable identities, authored history, relations, citations, and review provenance. It SHALL verify every planned identity or path mapping and dependent reference. Append-only originals SHALL NOT be overwritten or body-rewritten; deduplication SHALL require exact bytes.
+Import SHALL preserve Sources, Evidence, Records, media, sidecars, semantic units, stable identities, authored history, relations, citations, and review provenance. It SHALL verify every planned identity or path mapping and dependent reference. Append-only originals SHALL NOT be overwritten or body-rewritten. Deduplication SHALL require exact bytes.
 
 #### Scenario: An original collides with another path
 
@@ -159,6 +159,16 @@ Import SHALL preserve Sources, Evidence, Records, media, sidecars, semantic unit
 - **WHEN** the source contains binaries, sidecars, Record items, audit data, and semantic anchors
 - **THEN** the imported canonical bundles and their references remain complete and valid
 - **AND** derived media, retrieval, and graph state is rebuilt from destination canonical data
+
+### Requirement: Layout mappings use governed pointer writes
+
+When a layout mapping requires a change to an append-only page, the import SHALL use the governed pointer write for each changed link target or registered pointer field and preserve all other bytes.
+
+#### Scenario: An imported append-only page points to a file that changes layout
+
+- **WHEN** a layout mapping changes the path named by a link or pointer field in an append-only page
+- **THEN** the governed pointer write records the changed target or field
+- **AND** every other byte of the page stays as captured
 
 ### Requirement: Source authority never becomes destination authority by copying
 

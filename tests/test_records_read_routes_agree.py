@@ -9,13 +9,12 @@ The curation preview, the curation status and the episode coverage run on a migr
 holds a Records step. A work item names no run, so no store serves it. The queries of collections
 migrated from Markdown items and from a log run there too: the store holds such a collection
 whole, not as a summary. `uniform_release_unproved` has no case: for the owner it needs a grant,
-a tombstone or a scope rule. A release rule now reads by the ordinary release path on the read's
-own snapshot (`restricted_release`), and a tombstone still leaves the snapshot route
-(`lifecycle_markers`, task 4.4).
+a tombstone or a scope rule. A release rule and a tombstone now read by the ordinary release path
+on the read's own snapshot (`restricted_release`).
 
 The restricted classes compare one read of each caller whose release branches: an owner and a
 guest under a release rule, an owner under an Access exclusion, a delegated session and a vault
-with a lifecycle marker. The last two still read on the queue (tasks 4.3 and 4.4).
+with a lifecycle marker. All of them read on their snapshot (tasks 4.2 to 4.4).
 """
 
 from __future__ import annotations
@@ -43,6 +42,7 @@ from test_collection_store_writer import manifest_path, manifest_text
 from test_records_reads_last_commit import (
     hold_a_candidate,
     read_as,
+    rows_kept_in_typed_v1,
     store_read_slots_held,
     store_thread_held,
     with_spans,
@@ -220,7 +220,42 @@ def a_source_restricted_owner(root, monkeypatch):
     return OWNER
 
 
-RESTRICTED_CALLERS = [a_guest_under_a_release_rule, the_owner_under_an_access_exclusion, a_source_restricted_owner]
+def a_delegated_session_under_a_rule_that_withholds_one_row(root, monkeypatch):
+    """A delegated session under enrolled governance, whose rule names one row of the store collection."""
+    from types import SimpleNamespace
+
+    import test_collection_store_governance
+    from test_governance_egress import write_scope
+
+    from evermatter.governance import authorization_custody
+
+    call(root, "record_memory", action="append", collection=CID, item_key=PRIVATE, item={"title": "Private row"},
+         why="a row that the rule withholds")
+
+    def a_scope_that_names_the_row(vault, **options):
+        write_scope(vault, **options)
+        scope = vault / SCOPE
+        scope.write_text(scope.read_text(encoding="utf-8") + f"refs: [exomem://record/{CID}/{PRIVATE}]\n",
+                         encoding="utf-8")
+
+    # The session's governance compiles the scope as it enrols, so the scope names the row before then.
+    monkeypatch.setattr(test_collection_store_governance, "write_scope", a_scope_that_names_the_row)
+    who = test_collection_store_governance.session(SimpleNamespace(root=root), monkeypatch, paths="Unrelated/**")
+    # A host that enrols governance configures its custody, which names the governance as known, not unproven.
+    monkeypatch.setenv(authorization_custody.CONTROL_FILE_ENV, str(root.parent / "control.json"))
+    return who
+
+
+def the_owner_beside_a_lifecycle_marker(root, monkeypatch):
+    """The owner, in a vault where a governed deletion of an unrelated page has begun."""
+    from test_collection_store_service import OWNER
+
+    an_unrelated_page_deleted(root)
+    return OWNER
+
+
+RESTRICTED_CALLERS = [a_guest_under_a_release_rule, the_owner_under_an_access_exclusion, a_source_restricted_owner,
+                      a_delegated_session_under_a_rule_that_withholds_one_row, the_owner_beside_a_lifecycle_marker]
 #: The shapes that a restricted caller's read took to the queue before stage S2: every store read but a Records query,
 #: whose restricted classes have their own cases below, and one filtered page for the source-restricted owner.
 RESTRICTED_SHAPES = [shape for shape in SHAPES if shape.name == "filtered page" or shape.arguments.get("action") != "query"
@@ -262,8 +297,9 @@ def as_caller(root, who, tool, arguments):
 @pytest.mark.parametrize("caller", RESTRICTED_CALLERS, ids=lambda caller: caller.__name__.replace("_", " "))
 @pytest.mark.parametrize("shape", RESTRICTED_SHAPES, ids=lambda shape: shape.name)
 def test_a_restricted_read_answers_the_same_on_both_routes(service, monkeypatch, shape, caller):
-    """A guest under a release rule, the owner under an Access exclusion and a source-restricted owner read every
-    shape on their own snapshot, not on the queue (task 4.2, design D5), and get the queue's reply or refusal."""
+    """A guest under a release rule, the owner under an Access exclusion, a source-restricted owner, a delegated
+    session and the owner beside a lifecycle marker read every shape on their own snapshot, not on the queue (tasks
+    4.2 to 4.4, design D5), and get the queue's reply or refusal."""
     root, server = service.root, runtime._server(service.root)
     if shape.setup is not None:
         shape.setup(root)
@@ -286,15 +322,7 @@ def off_the_route(request, monkeypatch):
     """Which collection the snapshot route leaves to the queue until S3: the service's store collection kept in
     the older typed-v1 encoding when its rows migrate, or a derived collection that the test creates."""
     if request.param == "typed-v1":
-        from evermatter.collection_store import typed_storage
-
-        migrate = typed_storage.migrate_batch
-
-        def older_encoding(writer, collection_id, fields, **options):
-            options["encoding"] = typed_storage.TYPED_V1
-            return migrate(writer, collection_id, fields, **options)
-
-        monkeypatch.setattr(typed_storage, "migrate_batch", older_encoding)
+        rows_kept_in_typed_v1(monkeypatch)
     return request.param
 
 
@@ -558,21 +586,27 @@ def test_a_host_requirement_that_cannot_be_read_withholds_the_collection_on_both
     assert taken_route(spans) == ("snapshot", [])
 
 
-@pytest.mark.parametrize("delegated, route", [
-    (True, ("queue", ["delegated_session"], [])), (False, ("snapshot", [], ["restricted_release"]))],
-    ids=["delegated session", "guest"])
-def test_enrolled_governance_releases_the_same_rows_on_both_routes(service, monkeypatch, tmp_path, delegated, route):
-    """Under enrolled governance a guest read compares its policy stamp through the receipt's own transaction and
-    reads on its snapshot. A delegated session is not yet served (task 4.3): it keeps the queue and names its exit."""
-    from test_collection_field_admission import GUEST
+def a_delegated_session(service, monkeypatch, tmp_path):
+    """A delegated session under enrolled governance, whose rule withholds nothing that the read reads."""
     from test_collection_store_governance import session
 
     from evermatter.governance import authorization_custody
 
-    root, server = service.root, runtime._server(service.root)
     who = session(service, monkeypatch, paths="Unrelated/**")
     # A host that enrols governance configures its custody, which names the governance as known, not unproven.
     monkeypatch.setenv(authorization_custody.CONTROL_FILE_ENV, str(tmp_path / "control.json"))
+    return who
+
+
+@pytest.mark.parametrize("delegated", [True, False], ids=["delegated session", "guest"])
+def test_enrolled_governance_releases_the_same_rows_on_both_routes(service, monkeypatch, tmp_path, delegated):
+    """Under enrolled governance a guest read and a delegated session's read compare their policy stamp, the session's
+    purpose and grants included, through the receipt's own transaction and read on their snapshot (tasks 4.2 and 4.3).
+    """
+    from test_collection_field_admission import GUEST
+
+    root, server = service.root, runtime._server(service.root)
+    who = a_delegated_session(service, monkeypatch, tmp_path)
     caller = who if delegated else GUEST
     queued, beside, taken, disclosures = compare_routes(
         root, server, monkeypatch, lambda: read_as(root, caller, QUERY))
@@ -580,33 +614,488 @@ def test_enrolled_governance_releases_the_same_rows_on_both_routes(service, monk
     assert [row["title"] for row in queued["rows"]] == ["Canonical"]
     assert normalised(beside) == normalised(queued)
     assert disclosures[1] == disclosures[0] == [[]]
-    assert taken == route
+    assert taken == ("snapshot", [], ["restricted_release"])
 
 
-def test_a_lifecycle_marker_keeps_the_owners_rows_on_the_queue_until_receipt_history_is_read_from_the_snapshot(
-        service, monkeypatch):
-    """Not yet served (task 4.4): a vault with a lifecycle marker keeps the queue route and names its exit."""
+def a_governed_deletion_begun(root, path):
+    """A governed deletion of the page at ``path`` that has begun: its lifecycle marker withholds the page."""
+    from pathlib import PurePosixPath
+
     from test_collection_store_service import OWNER
     from test_governance_egress import write_scope
 
     from evermatter.governance import lifecycle
-    from evermatter.governance.principal import request_scope
+    from evermatter.kbdir import managed_split
 
-    root, server = service.root, runtime._server(service.root)
+    write_scope(root, paths=managed_split(path), default_deny=True)
+    with request_scope(OWNER):
+        lifecycle.begin_deletion(root, source_rel=path, trash_rel=f"Knowledge Base/trash/{PurePosixPath(path).name}")
+    (root / SCOPE).unlink()
+    assert lifecycle.is_tombstoned(root, path)
+
+
+def an_unrelated_page_deleted(root):
     unrelated = "Knowledge Base/Reference/Unrelated.md"
     (root / unrelated).parent.mkdir(exist_ok=True)
     (root / unrelated).write_text("# Unrelated\n", encoding="utf-8")
-    write_scope(root, paths="Reference/Unrelated.md", default_deny=True)
-    with request_scope(OWNER):
-        lifecycle.begin_deletion(root, source_rel=unrelated, trash_rel="Knowledge Base/trash/Unrelated.md")
-    (root / SCOPE).unlink()
-    assert lifecycle.is_tombstoned(root, unrelated)
+    a_governed_deletion_begun(root, unrelated)
+
+
+def test_a_lifecycle_marker_releases_the_owners_rows_by_the_ordinary_path_on_the_snapshot(service, monkeypatch):
+    """A vault with a lifecycle marker reads the owner's rows by the ordinary release path on the read's snapshot,
+    with the receipt history that validates the marker (task 4.4)."""
+    from test_collection_store_service import OWNER
+
+    root, server = service.root, runtime._server(service.root)
+    an_unrelated_page_deleted(root)
     queued, beside, route, disclosures = compare_routes(root, server, monkeypatch, lambda: read_as(root, OWNER, QUERY))
 
     assert [row["title"] for row in queued["rows"]] == ["Canonical"]
     assert normalised(beside) == normalised(queued)
     assert disclosures[1] == disclosures[0]
-    assert route == ("queue", ["lifecycle_markers"], [])
+    assert route == ("snapshot", [], ["restricted_release"])
+
+
+def another_thread(change):
+    """Run ``change`` as another session would: the read's own pinned tombstones do not reach it."""
+    import threading
+
+    failed = []
+
+    def run():
+        try:
+            change()
+        except BaseException as error:  # noqa: BLE001 - the read's thread re-raises it
+            failed.append(error)
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join()
+    if failed:
+        raise failed[0]
+
+
+def snapshots_decided(monkeypatch):
+    """Count the snapshots that a read decided its release on: each pins the vault's tombstones once."""
+    from evermatter.governance import lifecycle
+
+    pin, pins = lifecycle.pinned_tombstones, []
+
+    def pinned(vault_root):
+        pins.append(1)
+        return pin(vault_root)
+
+    monkeypatch.setattr(lifecycle, "pinned_tombstones", pinned)
+    return pins
+
+
+def test_a_delegated_session_that_expires_before_the_release_withholds_the_page_it_decided(
+        service, monkeypatch, tmp_path):
+    """The release compares the session's part of the policy stamp again under the receipt (task 4.3). A session that
+    expires before then withholds the page, and one fresh snapshot answers what the queue answers a read that starts
+    after the expiry."""
+    from evermatter.governance import egress
+
+    root, server = service.root, runtime._server(service.root)
+    who = a_delegated_session(service, monkeypatch, tmp_path)
+    expires = who.verified_authorization_session.expires_at
+    asked = reply_or_refusal(lambda: read_as(root, who, QUERY))
+
+    def read():
+        try:
+            return asked()
+        except egress.AuthorizationSessionDecisionUnavailable as refused:
+            # The tool's own boundary names this refusal to the agent. Both routes must raise it.
+            return {"refused": type(refused).__name__}
+
+    decided = snapshots_decided(monkeypatch)
+    attempts = change_before_disclosure(monkeypatch, lambda: monkeypatch.setattr("time.time", lambda: expires + 1))
+    start, _ = disclosure_outcomes(root, 0)
+    reply = read()
+    after_reply, disclosed = disclosure_outcomes(root, start)
+    queued, _, _, _ = read_on(server, monkeypatch, "queue", read)
+    _, queue_disclosed = disclosure_outcomes(root, after_reply)
+
+    assert attempts, "the first page reached its release"
+    assert len(decided) == 2, "the first page was withheld and one fresh snapshot decided"
+    assert reply == {"refused": "AuthorizationSessionDecisionUnavailable"}, reply
+    assert normalised(reply) == normalised(queued)
+    assert disclosed == queue_disclosed
+
+
+def test_a_delegated_sessions_rule_withholds_the_row_it_names_on_both_routes(service, monkeypatch):
+    """A delegated session's rule withholds the row that it names from the session's query, on its snapshot as on
+    the queue, with the same disclosures (task 4.3)."""
+    root, server = service.root, runtime._server(service.root)
+    who = a_delegated_session_under_a_rule_that_withholds_one_row(root, monkeypatch)
+    queued, beside, taken, disclosures = compare_routes(root, server, monkeypatch, lambda: read_as(root, who, QUERY))
+
+    assert "Private row" not in json.dumps(queued) and "Canonical" in json.dumps(queued), queued
+    assert normalised(beside) == normalised(queued)
+    assert disclosures[1] == disclosures[0]
+    assert taken == ("snapshot", [], ["restricted_release"])
+
+
+@pytest.mark.parametrize("at_the_cap", [False, True], ids=["one grant", "at the stamp's grant cap"])
+def test_a_grant_that_a_delegated_decision_read_and_that_is_revoked_withholds_the_page_it_decided(
+        service, monkeypatch, tmp_path, at_the_cap):
+    """The release compares the session's grants that its decision itself read (task 4.3). A grant added after the
+    read's first stamp and revoked before its release leaves the two stamps equal, yet the page it decided under that
+    grant is withheld, and one fresh snapshot decides without it. At the stamp's grant cap the added grant leaves the
+    decision's session part unreadable, and the page is withheld all the same."""
+    import hashlib
+
+    from test_authorization_session_authority import NOW
+
+    from evermatter.collection_store import governance as store_governance
+    from evermatter.governance import authorization_session_authority as authority
+    from evermatter.governance import policy
+    from evermatter.governance import store as governance_store
+
+    root, server = service.root, runtime._server(service.root)
+    who = a_delegated_session(service, monkeypatch, tmp_path)
+    context = who.verified_authorization_session
+    grant = authority.SessionGrant(
+        grant_id="a" * 64, authorization_session_id=context.session_id, principal_id=context.principal_id,
+        issuer_family=context.issuer_family, audience=who.audience_id, purpose=None, ceiling=6,
+        paths=(f"exomem://record/{CID}/{PRIVATE}",), fingerprints=("b" * 64,), scope_ids=("scope",),
+        membership=(authority.SessionMembership(f"exomem://record/{CID}/{PRIVATE}", "b" * 64, ("scope",)),),
+        # A grant under another policy is part of the session's stamp, and releases nothing here.
+        policy_fingerprint="c" * 64, token_jti="token-between", created_at=NOW, expires_at=NOW + 3_000)
+
+    def on_the_session_store(change):
+        conn = governance_store.open_authorization_session_connection(root)
+        try:
+            with conn:
+                change(conn)
+        finally:
+            conn.close()
+
+    if at_the_cap:
+        on_the_session_store(lambda conn: conn.executemany(
+            "INSERT INTO governance_session_grants(grant_id, authorization_session_id, principal_id, "
+            "issuer_family, audience, purpose, ceiling, paths, fingerprints, scope_ids, membership_manifest, "
+            "policy_fingerprint, token_jti, status, created_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?, NULL, 1, '[]', '[]', '[]', '[]', '', ?, 'active', ?, ?)",
+            [(hashlib.sha256(f"grant-{number}".encode()).hexdigest(), context.session_id, context.principal_id,
+              context.issuer_family, who.audience_id, f"token-{number}", NOW, NOW + 3_000)
+             for number in range(authority._MAX_ITEMS)]))
+
+    decide, added = store_governance.OperationAuthorization.__init__, []
+
+    def decide_after_a_grant(self, *args, **kwargs):
+        # The first decision that a snapshot release records, after that read's first stamp.
+        if not added and policy._SESSION_DECISIONS.get() is not None:
+            added.append(1)
+            on_the_session_store(lambda conn: authority._insert_session_grant(
+                conn, grant, status="active", prepared_event_id=None))
+        decide(self, *args, **kwargs)
+
+    def revoke():
+        on_the_session_store(lambda conn: conn.execute(
+            "UPDATE governance_session_grants SET status='revoked', revoked_at=? WHERE grant_id=?",
+            (NOW + 2, grant.grant_id)))
+
+    monkeypatch.setattr(store_governance.OperationAuthorization, "__init__", decide_after_a_grant)
+    decided = snapshots_decided(monkeypatch)
+    attempts = change_before_disclosure(monkeypatch, revoke)
+    read = reply_or_refusal(lambda: read_as(root, who, QUERY))
+    start, _ = disclosure_outcomes(root, 0)
+    reply = read()
+    after_reply, disclosed = disclosure_outcomes(root, start)
+    queued, _, _, _ = read_on(server, monkeypatch, "queue", read)
+    _, queue_disclosed = disclosure_outcomes(root, after_reply)
+
+    assert added and attempts, "the grant reached the decision and the first page reached its release"
+    assert len(decided) == 2, "the first page was withheld and one fresh snapshot decided"
+    assert normalised(reply) == normalised(queued)
+    assert disclosed == queue_disclosed
+
+
+def test_an_ended_sessions_title_release_stays_unproven(service, monkeypatch, tmp_path):
+    """An ended session gives a fixed part to a release stamp, but never to a title release, which stays unproven
+    (`title_release_unproven`) until title release proves an ended session of its own."""
+    from evermatter.governance import policy
+
+    root = service.root
+    who = a_delegated_session(service, monkeypatch, tmp_path)
+    monkeypatch.setattr("time.time", lambda: who.verified_authorization_session.expires_at + 1)
+
+    assert policy.disclosure_authority_stamp(root, who, title_release=True) is None
+
+
+def test_a_sessions_purpose_that_fails_validation_leaves_its_release_stamp_unproven(service, monkeypatch, tmp_path):
+    """An active session whose stored purpose fails validation gets no fixed part. Defect: a check of the session that
+    also read its purpose named it ended, though a request that declares its purpose still decides with its grants."""
+    from evermatter.governance import policy
+    from evermatter.governance import store as governance_store
+
+    root = service.root
+    who = a_delegated_session(service, monkeypatch, tmp_path)
+    context = who.verified_authorization_session
+    assert policy.disclosure_authority_stamp(root, who) is not None, "the valid session's stamp is unproven"
+    conn = governance_store.open_authorization_session_connection(root)
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO governance_session_purpose(authorization_session_id, principal_id, issuer_family, "
+                "audience, purpose, status, created_at, expires_at) VALUES (?, ?, ?, ?, ' padded', 'active', 1, ?)",
+                (context.session_id, context.principal_id, context.issuer_family, who.audience_id,
+                 context.expires_at))
+    finally:
+        conn.close()
+
+    assert policy.disclosure_authority_stamp(root, who) is None
+
+
+def test_a_session_store_lock_that_outlasts_a_delegated_read_names_the_governance_store(
+        service, monkeypatch, tmp_path, _query_deadline_off_the_runner_clock):
+    """A delegated read opens the session store with the read opener, whose wait for a lock ends at the read's
+    deadline (task 4.3). Defect: the write opener's busy timeout of 5 s outlasted the Records deadline."""
+    import sqlite3
+    import threading
+    import time
+
+    from evermatter.cli_ops import OpError
+    from evermatter.governance import store as governance_store
+    from evermatter.query_engine import runtime as query_runtime
+
+    root = service.root
+    who = a_delegated_session(service, monkeypatch, tmp_path)
+    # The test suite extends every query profile. Exercise the service's own Records deadline here.
+    monkeypatch.setitem(query_runtime.PROFILES, "records", _query_deadline_off_the_runner_clock["records"])
+    held = []
+
+    def locked_at_the_open(opener):
+        def open_locked(vault_root, *args, **kwargs):
+            if not held:
+                # Another write takes the store's lock as the read opens it, past the read's deadline.
+                holder = sqlite3.connect(governance_store.sidecar_path(root), check_same_thread=False,
+                                         isolation_level=None)
+                holder.execute("PRAGMA locking_mode=EXCLUSIVE")
+                holder.execute("BEGIN EXCLUSIVE")
+                held.append(threading.Timer(query_runtime.WALL_BACKSTOP_MS / 1000 + 1, holder.close))
+                held[0].start()
+            return opener(vault_root, *args, **kwargs)
+
+        return open_locked
+
+    for name in ("open_authorization_session_connection", "open_authorization_session_read_connection"):
+        monkeypatch.setattr(governance_store, name, locked_at_the_open(getattr(governance_store, name)))
+    started = time.monotonic()
+    try:
+        with pytest.raises(OpError) as refused:
+            read_as(root, who, QUERY)
+        ended = time.monotonic() - started
+    finally:
+        for timer in held:
+            timer.join()
+
+    assert held, "the read opened the session store"
+    assert refused.value.code == "QUERY_BUSY" and "governance store" in str(refused.value), refused.value
+    assert ended < 2 * query_runtime.WALL_BACKSTOP_MS / 1000, "the read waited past its own deadline"
+
+
+def test_a_delegated_session_with_more_grants_than_its_stamp_holds_still_queues(service, monkeypatch, tmp_path):
+    """More active grants than a release stamp holds raise the session's unavailable error from the grant read. Such a
+    session never gives the fixed part of an expired one, which would hide a grant revocation: the read cannot prove
+    its stamp, so it queues (`release_policy_unproven`) until task 4.7 (task 4.3)."""
+    import hashlib
+
+    from test_authorization_session_authority import NOW
+
+    from evermatter.governance import authorization_session_authority
+    from evermatter.governance import store as governance_store
+
+    root, server = service.root, runtime._server(service.root)
+    who = a_delegated_session(service, monkeypatch, tmp_path)
+    context = who.verified_authorization_session
+    grants = governance_store.open_authorization_session_connection(root)
+    try:
+        with grants:
+            grants.executemany(
+                "INSERT INTO governance_session_grants(grant_id, authorization_session_id, principal_id, "
+                "issuer_family, audience, purpose, ceiling, paths, fingerprints, scope_ids, membership_manifest, "
+                "policy_fingerprint, token_jti, status, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, NULL, 1, '[]', '[]', '[]', '[]', '', ?, 'active', ?, ?)",
+                [(hashlib.sha256(f"grant-{number}".encode()).hexdigest(), context.session_id, context.principal_id,
+                  context.issuer_family, who.audience_id, f"token-{number}", NOW, NOW + 3_000)
+                 for number in range(authorization_session_authority._MAX_ITEMS + 1)])
+    finally:
+        grants.close()
+    queued, beside, route, disclosures = compare_routes(
+        root, server, monkeypatch, reply_or_refusal(lambda: read_as(root, who, QUERY)))
+
+    assert normalised(beside) == normalised(queued)
+    assert disclosures[1] == disclosures[0]
+    assert route == ("queue", ["release_policy_unproven"], ["restricted_release"])
+
+
+def test_a_marker_on_a_page_that_the_read_reads_withholds_it_on_both_routes(service, monkeypatch):
+    """A governed deletion of the collection's manifest withholds the collection from the owner's query and its
+    inventory on both routes, with the same disclosures, and no exit sends either read to the queue (task 4.4)."""
+    from test_collection_store_service import OWNER
+
+    root, server = service.root, runtime._server(service.root)
+    a_governed_deletion_begun(root, manifest_path())
+    for arguments, withheld, inside in (
+            (QUERY, {"refused": "COLLECTION_NOT_FOUND", "message": "COLLECTION_NOT_FOUND: collection was not found"},
+             ["restricted_release"]),
+            ({"action": "inspect"}, None, [])):
+        queued, beside, route, disclosures = compare_routes(
+            root, server, monkeypatch, reply_or_refusal(lambda arguments=arguments: read_as(root, OWNER, arguments)))
+        assert "Canonical" not in json.dumps(queued), queued
+        assert withheld is None or queued == withheld, queued
+        assert normalised(beside) == normalised(queued)
+        assert disclosures[1] == disclosures[0]
+        # A refusal never marks the snapshot read served, so `read_on` names only an answered read's route. The
+        # empty exit list shows that no exit queued it.
+        assert route == ("queue" if withheld else "snapshot", [], inside)
+
+
+def test_markers_that_fail_closed_withhold_every_page_on_both_routes(service, monkeypatch):
+    """A marker that the receipt history cannot validate makes the tombstones fail closed, which withholds every
+    governed path. The owner's query and inventory release that answer on the snapshot as the queue does, and the
+    release never takes the fail-closed set for a stale one (task 4.4)."""
+    from test_collection_store_service import OWNER
+
+    from evermatter.governance import lifecycle
+
+    root, server = service.root, runtime._server(service.root)
+    an_unrelated_page_deleted(root)
+    for marker in lifecycle._tombstone_root(root).glob("*.json"):
+        marker.write_text("{}", encoding="utf-8")
+    # A marker that is not an ordinary file leaves the markers without a revision, so only the fail-closed set's own
+    # rule lets the release through.
+    (lifecycle._tombstone_root(root) / "not-a-file.json").mkdir()
+    assert lifecycle.FAIL_CLOSED_TOMBSTONE in lifecycle.tombstoned_paths(root)
+    assert lifecycle.tombstone_marker_revision(root) is None
+    for arguments in (QUERY, {"action": "inspect"}):
+        read = reply_or_refusal(lambda arguments=arguments: read_as(root, OWNER, arguments))
+        queued, queue_route, _, _ = read_on(server, monkeypatch, "queue", read)
+        beside, spans = with_spans(read)
+        assert queue_route == "queue"
+        assert "Canonical" not in json.dumps(queued), queued
+        assert normalised(beside) == normalised(queued)
+        assert taken_route(spans) == ("snapshot", [])
+
+
+def test_markers_whose_revision_cannot_be_named_queue_the_read(service, monkeypatch):
+    """Markers that validate but whose revision cannot be named, as below a reparse point on Windows, would fail every
+    release's recheck on the snapshot. The read queues with its own exit and answers as the queue does (task 4.4)."""
+    import dataclasses
+
+    from test_collection_store_service import OWNER
+
+    from evermatter.governance import lifecycle
+
+    root, server = service.root, runtime._server(service.root)
+    an_unrelated_page_deleted(root)
+    read_markers = lifecycle.tombstone_snapshot
+    monkeypatch.setattr(lifecycle, "tombstone_snapshot",
+                        lambda vault_root: dataclasses.replace(read_markers(vault_root), marker_revision=None))
+    queued, beside, route, disclosures = compare_routes(
+        root, server, monkeypatch, reply_or_refusal(lambda: read_as(root, OWNER, QUERY)))
+
+    assert normalised(beside) == normalised(queued)
+    assert disclosures[1] == disclosures[0]
+    assert route[:2] == ("queue", ["lifecycle_markers_unproven"])
+
+
+def test_an_empty_marker_set_whose_revision_cannot_be_named_reads_on_the_snapshot(service, monkeypatch):
+    """Defect: with no marker at all, a marker set whose revision cannot be named queued every restricted read. An empty
+    set that the absence check proves reads on its snapshot, and its release proves the markers still absent: a deletion
+    that begins before the release withholds the page. The absence check refuses a reparse point in the marker folders'
+    ancestry, so such a vault on Windows still queues (design D5)."""
+    import dataclasses
+
+    from test_collection_field_admission import GUEST
+
+    from evermatter.governance import lifecycle
+
+    root, server = service.root, runtime._server(service.root)
+    read_markers = lifecycle.tombstone_snapshot
+    monkeypatch.setattr(lifecycle, "tombstone_snapshot",
+                        lambda vault_root: dataclasses.replace(read_markers(vault_root), marker_revision=None))
+    read = reply_or_refusal(lambda: read_as(root, GUEST, QUERY))
+    queued, beside, route, disclosures = compare_routes(root, server, monkeypatch, read)
+
+    assert "Canonical" in json.dumps(queued), queued
+    assert normalised(beside) == normalised(queued)
+    assert disclosures[1] == disclosures[0]
+    assert route == ("snapshot", [], ["restricted_release"])
+    attempts = change_before_disclosure(monkeypatch, lambda: another_thread(
+        lambda: a_governed_deletion_begun(root, manifest_path())))
+    withheld = read()
+    assert attempts, "the page reached its release"
+    assert "Canonical" not in json.dumps(withheld), withheld
+
+
+def test_a_marker_made_before_the_release_withholds_the_page_it_decided(service, monkeypatch):
+    """The release compares the markers' revision with the one that its decision pinned (task 4.4). A deletion that
+    begins before then withholds the page, and one fresh snapshot answers what the queue answers a read that starts
+    after it."""
+    from test_collection_store_service import OWNER
+
+    root, server = service.root, runtime._server(service.root)
+    an_unrelated_page_deleted(root)
+    read = reply_or_refusal(lambda: read_as(root, OWNER, QUERY))
+    decided = snapshots_decided(monkeypatch)
+    attempts = change_before_disclosure(monkeypatch, lambda: another_thread(
+        lambda: a_governed_deletion_begun(root, manifest_path())))
+    start, _ = disclosure_outcomes(root, 0)
+    reply = read()
+    after_reply, disclosed = disclosure_outcomes(root, start)
+    queued, _, _, _ = read_on(server, monkeypatch, "queue", read)
+    _, queue_disclosed = disclosure_outcomes(root, after_reply)
+
+    assert attempts, "the first page reached its release"
+    assert len(decided) == 2, "the first page was withheld and one fresh snapshot decided"
+    assert "Canonical" not in json.dumps(reply), reply
+    assert normalised(reply) == normalised(queued)
+    assert disclosed == queue_disclosed
+
+
+def test_a_receipt_lock_held_past_a_marker_vault_read_ends_it_at_its_deadline(
+        service, monkeypatch, _query_deadline_off_the_runner_clock):
+    """The read validates its pinned markers against the receipt history under the receipt lock, and waits for that
+    lock only within its own deadline (task 4.4). Defect: the pin waited out the lock's 30 s bound."""
+    import threading
+    import time
+
+    from test_collection_store_service import OWNER
+
+    from evermatter.cli_ops import OpError
+    from evermatter.governance import lifecycle
+    from evermatter.query_engine import runtime as query_runtime
+
+    root = service.root
+    an_unrelated_page_deleted(root)
+    # The test suite extends every query profile. Exercise the service's own Records deadline here.
+    monkeypatch.setitem(query_runtime.PROFILES, "records", _query_deadline_off_the_runner_clock["records"])
+    # Another session's receipt append changes the receipt history, so the read validates the markers afresh.
+    lifecycle._cached_tombstone_snapshot.cache_clear()
+    held, done = threading.Event(), threading.Event()
+
+    def another_append():
+        with receipts._receipt_lock(root):
+            held.set()
+            done.wait(60)
+
+    holder = threading.Thread(target=another_append)
+    holder.start()
+    assert held.wait(10)
+    started = time.monotonic()
+    try:
+        with pytest.raises(OpError) as refused:
+            read_as(root, OWNER, QUERY)
+        ended = time.monotonic() - started
+    finally:
+        done.set()
+        holder.join()
+
+    assert refused.value.code == "QUERY_TIMEOUT", refused.value
+    assert ended < 2 * query_runtime.WALL_BACKSTOP_MS / 1000, "the read waited past its own deadline"
 
 
 def test_a_release_rule_tightened_before_the_release_withholds_the_page_it_decided(service, monkeypatch):
@@ -696,12 +1185,16 @@ def test_a_curation_preview_status_and_episode_coverage_answer_the_same_on_both_
 
 
 @pytest.mark.parametrize("caller", ["a guest under a release rule", "the owner under an Access exclusion",
-                                    "a source-restricted owner"])
+                                    "a source-restricted owner", "a delegated session under a rule",
+                                    "the owner beside a lifecycle marker"])
 def test_a_restricted_curation_preview_status_and_episode_coverage_answer_the_same_on_both_routes(
         env, capsys, monkeypatch, caller):  # noqa: F811
     """Each restricted caller's curation preview, curation status and episode coverage read on its own snapshot and
-    get the queue's reply or refusal (task 4.2). The guest reads a run of its own episode, and its rule and the owner's
-    exclusion withhold the item that the run's collection holds."""
+    get the queue's reply or refusal (tasks 4.2 to 4.4). The guest and the delegated session read a run of their own
+    episode. The guest's rule, the session's rule and the owner's exclusion name the item that the run's collection
+    holds."""
+    from types import SimpleNamespace
+
     from test_collection_store_file_writers import (
         EXTERNAL_CALLER,
         ORIGINAL_ITEM,
@@ -710,10 +1203,12 @@ def test_a_restricted_curation_preview_status_and_episode_coverage_answer_the_sa
         maintain_as,
         withhold_from_external,
     )
+    from test_collection_store_governance import session
     from test_collection_store_service import OWNER
 
     from evermatter import access
-    from evermatter.governance import raw_protection
+    from evermatter.governance import authorization_custody, raw_protection
+    from evermatter.governance.principal import RequestPrincipal
 
     monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
@@ -722,12 +1217,24 @@ def test_a_restricted_curation_preview_status_and_episode_coverage_answer_the_sa
         if caller == "a guest under a release rule":
             who, run_id = EXTERNAL_CALLER, commit_one_leaf_as_external(root)
             withhold_from_external(root, ORIGINAL_ITEM)
+        elif caller == "a delegated session under a rule":
+            # A run of the session principal's own episode, as the guest's, recorded before its governance enrols.
+            principal = RequestPrincipal("principal:person-1", surface="mcp")
+            episode_as(principal, root, action="record", subject="Work log", summary="Logged one work item.",
+                       worked_on=["Logged a work item"])
+            prepared = episode_as(principal, root, action="prepare", candidate="work",
+                                  proposal=leaf_into_work(container_of(root)))
+            run_id = prepared["candidates"][0]["leaves"][0]["run_id"]
+            who = session(SimpleNamespace(root=root), monkeypatch, paths=ORIGINAL_ITEM)
+            monkeypatch.setenv(authorization_custody.CONTROL_FILE_ENV, str(root.parent / "control.json"))
         else:
             who = OWNER
             record_an_episode(root)
             run_id, *_ = prepare_and_route(root, leaf_into_work(container_of(root)))
             if caller == "the owner under an Access exclusion":
                 access.access_config_path(root).write_text(f"excluded: ['{ORIGINAL_ITEM}']\n", encoding="utf-8")
+            elif caller == "the owner beside a lifecycle marker":
+                an_unrelated_page_deleted(root)
             else:
                 monkeypatch.setattr(raw_protection, "has_unrestricted_access", lambda root, principal, **_: False)
         server = runtime._server(root)

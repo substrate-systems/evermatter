@@ -350,3 +350,246 @@ def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault
     before = without(full, fields)
     after = without(absent, fields)
     assert after == before
+
+
+# --- The read-view arm: owner memory, FULL against TWIN through the MCP door (owner-memory-read-view D10) ---------
+
+#: The one scope that serves the owner-memory view: the Memory folder and the `skiff-` notes that the resend samples
+#: write, less any note tagged `off-view`.
+VIEW_SCOPE = (
+    "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC0\npaths: [\"Notes/Memory/**\", \"Notes/Insights/skiff-*\"]\n"
+    "exclude: {tags: [off-view]}\nserves_view: owner_memory\n"
+)
+MEMORY = "Knowledge Base/Notes/Memory"
+HARBOUR = f"{MEMORY}/Harbour Tide.md"
+#: An inside note superseded by an outside one, so its read names a successor that the view withholds.
+RETIRED = f"{MEMORY}/Harbour Tide Old.md"
+#: Each outside page and its canary, which the page carries in its slug, title, body and tags. One lies outside the
+#: Memory folder, one inside it under the excluded tag, and one is a Source.
+VIEW_CANARIES = {
+    "Knowledge Base/Notes/Other/quokka-ledger.md": "quokka",
+    f"{MEMORY}/wombat-draft.md": "wombat",
+    "Knowledge Base/Sources/numbat-transcript.md": "numbat",
+}
+TIDE_TEXT = "The harbour tide turns at noon and the lighthouse keeper logs it."
+
+
+def _identity(number):
+    return f"evermatter_id: 0f0e0d0c-0b0a-4000-8000-{number:012d}\n"
+
+
+def view_pages():
+    """Inside notes that share words with the outside pages, link to them and are superseded by one of them."""
+    inside = {
+        HARBOUR: (f"---\ntitle: Harbour Tide\ntype: insight\n{_identity(1)}---\n# Harbour Tide\n\n{TIDE_TEXT}\n\n"
+                  "## Relations\n\n- supports [[quokka-ledger]]\n"),
+        RETIRED: (f"---\ntitle: Harbour Tide Old\ntype: insight\n{_identity(2)}superseded_by: \"[[quokka-ledger]]\"\n"
+                  f"---\n# Harbour Tide Old\n\n{TIDE_TEXT} Older.\n"),
+        f"{MEMORY}/Keeper Rota.md": (f"---\ntitle: Keeper Rota\ntype: insight\n{_identity(3)}---\n# Keeper Rota\n\n"
+                                     "The keeper rota.\n"),
+        # Two notes whose order turns on how common `lantern` is, which only the outside pages change.
+        f"{MEMORY}/Night Duty.md": (f"---\ntitle: Night Duty\ntype: insight\n{_identity(4)}---\n# Night Duty\n\n"
+                                    "Trim the lantern wick, fill the lantern oil, clean the lantern glass and check "
+                                    "the lantern hook before the beacon.\n"),
+        f"{MEMORY}/Night Watch.md": (f"---\ntitle: Night Watch\ntype: insight\n{_identity(5)}---\n# Night Watch\n\n"
+                                     "Ring the beacon bell, log the beacon light and the beacon hour by one lantern.\n"),
+    }
+    outside = {
+        path: (f"---\ntitle: {canary.title()} Ledger\ntype: {'source' if 'Sources' in path else 'insight'}\n"
+               f"{_identity(10 + number)}"
+               f"tags: [{canary}-tag{', off-view' if path.startswith(MEMORY) else ''}]\n---\n"
+               f"# {canary.title()} Ledger\n\n{TIDE_TEXT} The {canary} canary links [[Harbour Tide]] from the "
+               "lantern room.\n")
+        for number, (path, canary) in enumerate(VIEW_CANARIES.items())
+    }
+    return {**inside, **outside}
+
+
+def view_samples(outside_hash, outside_ref):
+    """Each operation that declares `read_views`, with its hostile samples under the view.
+
+    A read sample names outside canaries, paths, refs, relation anchors and tags, and the `more`, `deep` and passage
+    searches that refuse. A write sample sends an outside target, which must refuse as a missing one, and a result
+    outside the scope. A `resend:` sample commits the caller's own draft under the view and sends it again
+    (`committed_resend`). Each sample is (door, arguments, code): the refusal it must receive, or None for an answer,
+    so a sample cannot pass on an unrelated refusal.
+    """
+    quokka = next(iter(VIEW_CANARIES))
+    find = {"detail": "full", "limit": 20}
+    review = {"note_type": "insight", "text": "## Observations\n\n- [finding] The tide turns.\n", "validate_only": True}
+    # No search sample matches these words, so the notes that the resend samples write change no search answer.
+    skiff = "## Observations\n\n- [finding] The skiff moves an hour in winter.\n"
+    return {
+        "ask_memory": [
+            ("search_memory", {"query": "harbour tide lighthouse keeper", **find}, None),
+            # Outside pages that rank before admission take the first places, or reorder the two notes.
+            ("search_memory", {"query": "tide canary", "detail": "full", "limit": 2}, None),
+            ("search_memory", {"query": "lantern beacon", **find}, None),
+            ("search_memory", {"query": "quokka ledger canary", **find}, None),
+            ("search_memory", {"query": quokka, **find}, None),
+            ("search_memory", {"query": "tide", "tags": ["quokka-tag"], **find}, None),
+            ("search_memory", {"query": outside_ref, **find}, None),
+            ("search_memory", {"query": "tide", "options": {"relations": ["supports"], "relation_of": quokka}, **find},
+             None),
+            ("search_memory", {"query": "", "options": {"relation_of": HARBOUR}, **find}, None),
+            ("search_memory", {"query": "tide", "more": "x"}, "READ_VIEW_UNSUPPORTED"),
+            ("search_memory", {"query": "tide", "deep": True}, "READ_VIEW_UNSUPPORTED"),
+            ("search_memory", {"query": "tide", "options": {"result_level": "passage"}}, "PASSAGE_AUTHORITY_REQUIRED"),
+        ],
+        "read_guarded_note": [
+            ("notes.read", {"path": HARBOUR}, None),
+            ("notes.read", {"path": RETIRED}, None),
+            ("notes.read", {"path": quokka}, "NOT_FOUND"),
+            ("notes.read", {"path": outside_ref}, "REFERENCE_NOT_FOUND"),
+        ],
+        "create_guarded_note": [
+            ("notes.create", {"title": "Quokka tide shift", "text": review["text"], "tags": ["off-view"],
+                              "validate_only": True}, "READ_VIEW_WRITE_OUTSIDE"),
+            ("resend:notes.create", {"title": "Skiff crossing", "slug": "skiff-crossing", "text": skiff}, None),
+        ],
+        "supersede_guarded_note": [
+            ("notes.supersede", {"path": quokka, "expected_hash": outside_hash, "title": "Ledger revisited", **review},
+             "OLD_NOT_FOUND"),
+            ("notes.supersede", {"path": HARBOUR, "expected_hash": None, "title": "Tide revisited", "tags": ["off-view"],
+                                 **review}, "READ_VIEW_WRITE_OUTSIDE"),
+            ("resend:notes.supersede", {"old_title": "Skiff rota", "old_slug": "skiff-rota", "title": "Skiff rota revised",
+                                        "slug": "skiff-rota-revised", "text": skiff}, None),
+        ],
+        "set_guarded_note_status": [
+            ("notes.set_status", {"path": quokka, "expected_hash": outside_hash, "status": "draft", "why": "Park it."},
+             "NOT_FOUND"),
+        ],
+    }
+
+
+def declared_view_operations():
+    from evermatter import capabilities, commands
+
+    return {command.name for command in commands.PRODUCT_COMMANDS
+            if "read_views" in command.mcp_meta.get(capabilities.SERVICE_CAPABILITIES_META_KEY, ())}
+
+
+def test_each_operation_that_declares_a_read_view_has_a_view_sample():
+    """An operation that starts declaring `read_views` with no sample, so no differential run ever covers it."""
+    assert declared_view_operations() == set(view_samples("0" * 64, "ref")), "a declared operation has no view sample"
+
+
+async def committed_resend(call, door, arguments, written):
+    """Commit a draft under the view, send the same commit again, and summarise the second reply.
+
+    Draft ids differ between runs, so the summary says only whether the resend replayed the first commit. A
+    supersede first creates its own predecessor. Each note written goes to `written`.
+    """
+    from test_read_views import _commit_of
+
+    if door == "notes.supersede":
+        old = {"title": arguments["old_title"], "slug": arguments["old_slug"], "text": arguments["text"]}
+        preview, _ = await call("notes.create", {**old, "validate_only": True})
+        predecessor, _ = await call("notes.create", _commit_of(old, preview))
+        written.append(predecessor.get("path"))
+        read, _ = await call("notes.read", {"path": predecessor.get("path")})
+        arguments = {"path": predecessor.get("path"), "expected_hash": read.get("content_hash"),
+                     "note_type": "insight", **{name: arguments[name] for name in ("title", "slug", "text")}}
+    preview, _ = await call(door, {**arguments, "validate_only": True})
+    if "error" in preview:
+        return preview, {}
+    commit = _commit_of(arguments, preview)
+    first, _ = await call(door, commit)
+    written.append(first.get("path"))
+    again, meta = await call(door, commit)
+    if "error" in first or "error" in again:
+        return (first if "error" in first else again), meta
+    names = ("path", "ref", "content_hash")
+    if again.get("already_committed") is not True or any(again.get(name) != first.get(name) for name in names):
+        return {"error": {"code": "NOT_REPLAYED"}}, meta
+    return {"replayed": True}, meta
+
+
+def view_answers(root, samples, written=None):
+    """Each sample's reply and echo under the view, through one MCP session on a started server."""
+    import asyncio
+
+    from test_read_views import _serve
+
+    from evermatter import graph_sync
+
+    written = [] if written is None else written
+
+    async def scenario(call):
+        replies = {}
+        for operation, cases in samples.items():
+            for index, (door, arguments, _code) in enumerate(cases):
+                if door.startswith("resend:"):
+                    reply, meta = await committed_resend(call, door.removeprefix("resend:"), arguments, written)
+                    replies[(operation, index)] = (reply, meta.get("io.exomem/read_view"))
+                    continue
+                if door == "notes.supersede" and arguments["expected_hash"] is None:
+                    read, _ = await call("notes.read", {"path": arguments["path"]})
+                    arguments = {**arguments, "expected_hash": read["content_hash"]}
+                reply, meta = await call(door, arguments)
+                # A cold relation graph answers a warming refusal with a retry hint; a client retries it.
+                for _ in range(60):
+                    if (reply.get("error") or {}).get("code") != "RETRIEVAL_INDEX_WARMING":
+                        break
+                    await asyncio.sleep(1)
+                    reply, meta = await call(door, arguments)
+                replies[(operation, index)] = (comparable(reply), meta.get("io.exomem/read_view"))
+        # A resend sample's write can start a graph rebuild on its own thread, which the server's shutdown would
+        # cancel mid-pass, so it ends while the server runs. A rebuild that published behind ends pending
+        # (`GraphRepairQueued`): its repair belongs to a background owner, and the next run rebuilds the graph anyway.
+        try:
+            await asyncio.to_thread(graph_sync.await_active_rebuild, root)
+        except graph_sync.GraphRebuildInProgress:
+            pass
+        return replies
+
+    clear_reader_caches(root)
+    memory_refs.ReferenceIndex(root).rebuild_all()
+    return _serve(scenario)
+
+
+@pytest.mark.parametrize("layout", ["file", "store"])
+def test_each_operation_under_the_view_answers_as_if_the_outside_pages_were_absent(vault, monkeypatch, layout):  # noqa: F811
+    """An outside page that reaches a view caller by name, rank, corpus statistics, a link or a write's refusal, or
+    a resend under the view that refuses the caller's own committed draft."""
+    import hashlib
+
+    from evermatter import server
+
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    scopes = vault / "Knowledge Base/_Governance/scopes"
+    scopes.mkdir(parents=True, exist_ok=True)
+    (scopes / "owner-memory.yaml").write_text(VIEW_SCOPE, encoding="utf-8")
+    write_pages(vault, view_pages())
+    build_indexes(vault)
+    if layout == "store":
+        assert migrate_apply(vault) == 0
+    quokka = next(iter(VIEW_CANARIES))
+    samples = view_samples(hashlib.sha256((vault / quokka).read_bytes()).hexdigest(),
+                           memory_refs.ReferenceIndex(vault).ref_for_path(quokka))
+
+    written = []
+    full = view_answers(vault, samples, written)
+    wrong = {}
+    for (operation, index), (reply, echo) in full.items():
+        code = samples[operation][index][2]
+        found = reply.get("error", {}).get("code") if isinstance(reply.get("error"), dict) else None
+        if (found, echo) != (code, None if code else "owner_memory"):
+            wrong[(operation, index)] = (found, echo, json.dumps(reply)[:300])
+    assert not wrong, json.dumps({f"{key}": value for key, value in wrong.items()})
+    # The comparison below decides the order; this only keeps the first search from passing empty.
+    hits = full[("ask_memory", 0)][0]["hits"]
+    assert sorted(hit["path"] for hit in hits) == sorted([HARBOUR, RETIRED]), hits
+
+    # The resend samples' notes go too, so the second run's searches see only the pages of the first run's searches.
+    gone = set(VIEW_CANARIES) | {path for path in written if isinstance(path, str)}
+    if layout == "store":
+        delete_pages(vault, gone)
+    else:
+        for path in gone:
+            (vault / path).unlink()
+        # The first run's rebuild has ended, but a pending outcome stays on its coordinator, and a join re-raises it.
+        build_indexes(vault, join_active=False)
+    twin = view_answers(vault, samples)
+    differ = {key: (answer, twin[key]) for key, answer in full.items() if answer != twin[key]}
+    assert not differ, json.dumps({f"{key}": value for key, value in differ.items()})[:6000]

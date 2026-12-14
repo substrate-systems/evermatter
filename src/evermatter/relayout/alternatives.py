@@ -1,6 +1,6 @@
 """What each owner choice would change, as counts over the same pages the plan placed.
 
-The primary plan keeps partition folders, names pages by their titles and keeps names unique
+The primary plan flattens partition folders, names pages by their titles and keeps names unique
 across the vault. Each alternative re-runs the allocation under a different choice, or counts
 what the other choice would touch, so the owner can compare the choices without a second plan.
 Nothing here reads a file.
@@ -12,15 +12,11 @@ import dataclasses
 import posixpath
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
 
 from .. import layout, obsidian_links, vault
 from ..held_fs import vault_name_key
 from .facts import PageFact
 from .sampled import Sampled
-
-# A note type declares no partition with this value; the note-type registry schema fixes it.
-_NO_PARTITION = "none"
 
 
 def _basename(path: str) -> str:
@@ -38,45 +34,6 @@ def _homonyms(paths: Iterable[str]) -> tuple[int, int]:
     )
     shared = [count for count in groups.values() if count > 1]
     return len(shared), sum(shared)
-
-
-def flatten(
-    placements: Sequence[layout.Placement],
-    primary: layout.Allocations,
-    facts: Mapping[str, PageFact],
-    registry: layout.Registry,
-) -> tuple[dict[str, object], dict[str, str]]:
-    """What flattening the partition folders would change beyond the primary plan.
-
-    Returns the report's counts and the new path of every file under the flattened plan, for
-    the disclosure diff to read the policy's selectors against.
-    """
-    flattened: list[layout.Placement] = []
-    extra: list[str] = []
-    for placement in placements:
-        fact = facts.get(placement.current_path)
-        note_type = registry.note_type(fact.type_value) if fact is not None else None
-        area = layout.area_folder(note_type, layout.Layout.ROOT) if note_type else None
-        partitioned = (
-            placement.name_class is layout.NameClass.DERIVED
-            and note_type is not None
-            and note_type.partition != _NO_PARTITION
-            and area is not None
-            and placement.new_dir.startswith(area + "/")
-        )
-        if partitioned:
-            extra.append(placement.current_path)
-            flattened.append(dataclasses.replace(placement, new_dir=area or ""))
-        else:
-            flattened.append(placement)
-    result = layout.allocate(flattened)
-    report = {
-        "covers": "derived pages of the note types that declare a partition",
-        "extra_pages_moved": Sampled(extra),
-        "extra_suffixed_names": _suffixed(result) - _suffixed(primary),
-        "extra_unmappable_pages": len(result.unmappable) - len(primary.unmappable),
-    }
-    return report, layout.final_paths(flattened, result)
 
 
 def slug_names(
@@ -181,30 +138,16 @@ def corrections(
     }
 
 
-@dataclass(frozen=True, slots=True)
-class Alternatives:
-    """The alternatives' report keyed as the report names them, and the files that O1 places differently."""
-
-    report: dict[str, object]
-    flattened: Mapping[str, str]
-
-
 def build(
     *,
     placements: Sequence[layout.Placement],
     primary: layout.Allocations,
-    primary_paths: Mapping[str, str],
     facts: Mapping[str, PageFact],
-    registry: layout.Registry,
-) -> Alternatives:
-    """Every alternative's counts. `flattened` holds the new path of each file that O1 places elsewhere than `primary_paths`."""
-    o1_report, o1_paths = flatten(placements, primary, facts, registry)
-    report = {
-        "o1_flatten": o1_report,
+) -> dict[str, object]:
+    """Counts for the remaining alternatives to the plan's placement."""
+    return {
         "o2_slug": slug_names(placements, primary),
         "o3_per_folder": per_folder(placements, primary),
         "o5_drift": drift(placements, facts),
         "o7": {"name_corrections": corrections(placements, primary)},
     }
-    differing = {path: new for path, new in o1_paths.items() if primary_paths.get(path) != new}
-    return Alternatives(report, differing)

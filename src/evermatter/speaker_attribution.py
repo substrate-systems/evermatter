@@ -17,8 +17,8 @@ cluster anonymous over assigning an uncertain name (never mis-names).
 from __future__ import annotations
 
 import os
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
-from typing import Hashable, Mapping, Optional
 
 import numpy as np
 
@@ -65,7 +65,7 @@ class Attribution:
 
     label: str
     confidence: float
-    matched_profile: Optional[str]
+    matched_profile: str | None
 
 
 def cosine(a, b) -> float:
@@ -167,7 +167,7 @@ def attribute_clusters(
     result: dict[Hashable, Attribution] = {}
     anon_groups: list[tuple[float, list, float]] = []
     for idx, (members, scores, g_onset) in enumerate(group_info):
-        named: Optional[tuple[str, float]] = None
+        named: tuple[str, float] | None = None
         ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
         if ranked:
             best_name, best_score = ranked[0]

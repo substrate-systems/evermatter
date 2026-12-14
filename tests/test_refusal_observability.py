@@ -133,7 +133,7 @@ def test_the_catalog_outcome_site_is_named() -> None:
     readiness = type("R", (), {"status": "stale"})()
 
     with pytest.raises(find_module.RetrievalIndexWarming) as caught:
-        find_module._raise_catalog_outcome(readiness)
+        find_module._raise_catalog_outcome(readiness, "keyword")
 
     assert caught.value.details["site"] == "catalog_outcome"
 

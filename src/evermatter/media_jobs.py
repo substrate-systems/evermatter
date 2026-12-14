@@ -19,7 +19,7 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +27,7 @@ from . import cloud_cell, held_fs, media_brakes, media_engines, reserved_paths, 
 from .asr_facts import AsrFacts
 from .asr_runtime import COMPUTE_RUNTIME_MARKERS, is_compute_runtime_failure
 from .capture_metadata import CaptureFacts
-from .ocr_facts import MAX_EXTRACTION_ENGINE_BYTES, OcrFacts
+from .ocr_facts import MAX_EXTRACTION_ENGINE_BYTES, OcrFacts, OcrWords
 from .vault import parse_frontmatter
 
 PENDING = "pending"
@@ -300,10 +300,35 @@ def extraction_capture(payload: dict[str, object]) -> CaptureFacts | None:
     return CaptureFacts.from_payload(capture) if capture is not None else None
 
 
+#: The words of an image's OCR pass with their boxes (`OcrFacts.words`), beside the closed `ocr` mapping.
+_OCR_WORDS = "ocr_words"
+#: Keys an older publisher drops before it checks the digest; each extension carries its own digest.
+_EXTENSIONS = (_CAPTURE_DETAILS, _OCR_WORDS)
+
+
+def extraction_ocr_fields(ocr: OcrFacts) -> dict[str, object]:
+    """The OCR facts as an extraction result carries them: the mapping every publisher reads, and the words beside it."""
+    fields: dict[str, object] = {"ocr": ocr.as_payload()}
+    if ocr.words is not None:
+        words = ocr.words.as_payload()
+        fields[_OCR_WORDS] = {"fields": words, "sha256": _json_digest(words)}
+    return fields
+
+
+def extraction_ocr(payload: dict[str, object]) -> OcrFacts | None:
+    """Read the OCR facts, with their words, from a validated extraction result."""
+    ocr = payload.get("ocr")
+    if ocr is None:
+        return None
+    details = payload.get(_OCR_WORDS)
+    words = OcrWords.from_payload(details["fields"]) if isinstance(details, dict) else None
+    return replace(OcrFacts.from_payload(ocr), words=words)
+
+
 def _result_payload_digest(payload: dict[str, object], *, encoded: str | None = None) -> str:
-    if _CAPTURE_DETAILS in payload:
-        # Older publishers discard unknown keys before checking the digest. The extension has its own digest.
-        return _json_digest({key: value for key, value in payload.items() if key != _CAPTURE_DETAILS})
+    if any(key in payload for key in _EXTENSIONS):
+        # Older publishers discard unknown keys before checking the digest. Each extension has its own digest.
+        return _json_digest({key: value for key, value in payload.items() if key not in _EXTENSIONS})
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest() if encoded is not None else _json_digest(payload)
 
 
@@ -331,6 +356,17 @@ def _validated_result_payload(kind: str, payload: object) -> dict[str, object] |
             if _bounded_text(facts.low_confidence_text, _MAX_RESULT_TEXT_BYTES) is None:
                 return None
             result["ocr"] = facts.as_payload()
+        words = payload.get(_OCR_WORDS)
+        if words is not None:
+            if ocr is None or not isinstance(words, dict) or set(words) != {"fields", "sha256"}:
+                return None
+            try:
+                checked = OcrWords.from_payload(words["fields"]).as_payload()
+            except ValueError:
+                return None
+            if checked != words["fields"] or words["sha256"] != _json_digest(checked):
+                return None
+            result[_OCR_WORDS] = words
         capture = payload.get("capture")
         if capture is not None:
             try:

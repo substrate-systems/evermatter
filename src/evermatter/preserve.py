@@ -34,12 +34,16 @@ import os
 import re
 import sqlite3
 import stat
+import sys
 import tempfile
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
+
+import yaml
 
 from . import (
     capture_dates,
@@ -57,6 +61,7 @@ from . import (
 )
 from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .capture_metadata import CaptureFacts
+from .held_fs import vault_name_key
 from .kbdir import managed_join, managed_relative
 from .ocr_facts import OcrFacts, engine_with_ocr_text
 from .source_inspection import Inspection, inspect_source, is_dataset_name
@@ -374,11 +379,30 @@ def _artifact_name(
     return safe, protected
 
 
+MARKDOWN_NOTES_SUFFIX = "-notes.md"
+
+
 def _sidecar_name(name: str, *, protected: bool) -> str:
     """The file name of the page beside an artifact: `<name>.md`, or `<stem>-notes.md` for an unprotected `.md`."""
     if name.lower().endswith(".md") and not protected:
-        return f"{name[:-3]}-notes.md"
+        return name[:-3] + MARKDOWN_NOTES_SUFFIX
     return f"{name}.md"
+
+
+def has_sidecar_pair(path: str, files: AbstractSet[str]) -> bool:
+    """Whether a Markdown path is either end of a named original and sidecar pair in the set of vault path keys."""
+    from .governance import raw_protection
+
+    key = vault_name_key(path)
+    if key[:-3] in files or _sidecar_name(key, protected=True) in files:
+        return True
+    if raw_protection.marked(path):
+        return False
+    if key.endswith(MARKDOWN_NOTES_SUFFIX):
+        original = key.removesuffix(MARKDOWN_NOTES_SUFFIX) + ".md"
+        if original in files:
+            return True
+    return _sidecar_name(key, protected=False) in files
 
 
 def _sidecar_path(artifact: Path, *, protected: bool) -> Path:
@@ -1765,10 +1789,7 @@ def ensure_media_sidecar(
     if media_type is None:
         raise ValueError(f"not an extractable media file: {binary_path.name!r}")
     name = binary_path.name
-    if name.lower().endswith(".md"):
-        sidecar = binary_path.with_name(name[:-3] + "-notes.md")
-    else:
-        sidecar = binary_path.with_name(name + ".md")
+    sidecar = _sidecar_path(binary_path, protected=False)
     from .governance import connector_boundary
     from .vault_store import read as store_read
 
@@ -1825,10 +1846,7 @@ def ensure_artifact_page(
         return ensure_media_sidecar(vault_root, binary_path, today=today)
 
     name = binary_path.name
-    if name.lower().endswith(".md"):
-        page = binary_path.with_name(f"{name[:-3]}-notes.md")
-    else:
-        page = binary_path.with_name(f"{name}.md")
+    page = _sidecar_path(binary_path, protected=False)
     from .governance import connector_boundary
     from .vault_store import read as store_read
 
@@ -1872,6 +1890,8 @@ def ensure_artifact_page(
 #: The heading of the caption section of an Evidence page: the writer emits it and the duplicate lookup reads it back.
 DESCRIPTION_HEADING = "## Description"
 _EXTRACTED_HEADING = "## Extracted text"
+#: How long an extraction waits for the state lock to record the readings format before it keeps no word boxes.
+_READINGS_ENROL_SECONDS = 2.0
 #: The section after the extracted text that holds the OCR words under the confidence floor. It
 #: stays in the sidecar, and no search field reads it (`without_low_confidence_ocr`).
 LOW_CONFIDENCE_OCR_HEADING = "## Low-confidence OCR"
@@ -1934,13 +1954,22 @@ def extracted_text(content: str) -> str:
     The low-confidence OCR section is not part of it: it is the words the extraction withheld.
     """
     content = with_newline(content, "\n")
+    bounds = extracted_text_bounds(content)
+    return "" if bounds is None else content[bounds[0] : bounds[1]]
+
+
+def extracted_text_bounds(content: str) -> tuple[int, int] | None:
+    """Where `extracted_text` stands in `content`, which holds LF line endings; None when it has no such section."""
     heading = content.find(_EXTRACTED_HEADING)
     if heading == -1:
-        return ""
+        return None
     start = heading + len(_EXTRACTED_HEADING)
     end = _extraction_end(content, start)[0]
     section = _low_confidence_start(content, start, end)
-    return content[start : end if section is None else section].strip()
+    stop = end if section is None else section
+    raw = content[start:stop]
+    lead = len(raw) - len(raw.lstrip())
+    return start + lead, start + lead + len(raw.strip())
 
 
 def machine_text_span(content: str) -> tuple[int, int]:
@@ -2069,6 +2098,7 @@ def update_sidecar_extraction(
     speakers: list[dict] | None = None,
     speaker_verification: str | None = None,
     attempts: int | None = None,
+    asr: AsrFacts | None = None,
     ocr: OcrFacts | None = None,
     binary_hints: tuple[int, int] | None = None,
     defer_index_fanout: bool = False,
@@ -2103,6 +2133,7 @@ def update_sidecar_extraction(
         speakers=speakers,
         speaker_verification=speaker_verification,
         attempts=attempts,
+        asr=asr,
         ocr=ocr,
         binary_hints=binary_hints,
     )
@@ -2138,6 +2169,17 @@ def sidecar_extraction_writes(
     parts = _parts_module()
     pieces = parts.split(text)
     metadata = parse_frontmatter(before)[0]
+    ocr = fields.get("ocr")
+    if isinstance(ocr, OcrFacts) and ocr.words is not None:
+        from . import media_readings, state_migration
+
+        try:
+            media_readings.enrol(vault_root, lock_timeout=_READINGS_ENROL_SECONDS)
+        except (state_migration.StateMigrationOfflineRequired, state_migration.StateMigrationManifestError,
+                TimeoutError) as error:
+            # The text still lands; only its word boxes wait for the next extraction.
+            log.warning("kept no server readings for %s: %s", sidecar_path.name, error)
+            fields["ocr"] = replace(ocr, words=None)
     plan = parts.plan(
         vault_root,
         sidecar_path,
@@ -2245,6 +2287,34 @@ def set_speech_tracks_pin(content: str, tracks: Sequence[Track] | None) -> str:
     from .speech_tracks import as_data
 
     return _set_frontmatter_field(content, _SPEECH_TRACKS_FIELD, json.dumps(as_data(tracks), ensure_ascii=False))
+
+
+class _OneLineDumper(yaml.SafeDumper):
+    """Write a hand-edited value on one line, which is all that `_set_frontmatter_field` replaces later.
+
+    JSON cannot hold every value that YAML reads, such as a date as a key. Plain YAML style spreads a text
+    with a line break over several lines, so every text is double-quoted, with its line breaks escaped.
+    """
+
+
+_OneLineDumper.add_representer(
+    str, lambda dumper, text: dumper.represent_scalar("tag:yaml.org,2002:str", text, style='"')
+)
+
+
+def keep_speech_tracks_pin(content: str, page: str) -> str:
+    """`content` with the declaration of tracks that `page` holds, as written.
+
+    It is not read here: a hand-edited declaration that cannot be read must reach the next extraction,
+    which says what is wrong with it. Without it the recording would be read as one mix, and nobody told.
+    """
+    pinned = speech_tracks_pin(page)
+    if pinned is None:
+        return content
+    written = yaml.dump(
+        pinned, Dumper=_OneLineDumper, default_flow_style=True, allow_unicode=True, sort_keys=False, width=sys.maxsize
+    )
+    return _set_frontmatter_field(content, _SPEECH_TRACKS_FIELD, written.removesuffix("...\n").strip())
 
 
 def set_diarize_pin(content: str, diarize: bool | None) -> str:
@@ -2375,6 +2445,10 @@ def render_sidecar_extraction(
     content = _set_extracted_text(
         content, text, _cap_low_confidence_text(ocr.low_confidence_text) if ocr is not None else ""
     )
+    from . import media_readings
+
+    # The words of the earlier text no longer describe this one; client and person readings stay.
+    content = media_readings.with_server_words(content, ocr.words if ocr is not None else None)
     return with_newline(content, newline)
 
 
@@ -2538,6 +2612,34 @@ def asr_language_pin(content: str) -> tuple[str | None, bool]:
     return None, fields.get(_ASR_MODE_FIELD) == LANGUAGE_MODE_MULTILINGUAL
 
 
+def _set_asr_language_pin(content: str, language: str | None, multilingual: bool) -> str:
+    """Record a language pin in the form `asr_language_pin` reads: the language, else the multilingual mode."""
+    if language is not None:
+        return _set_frontmatter_field(content, _ASR_PIN_FIELD, yaml_scalar(language))
+    if multilingual:
+        return _set_frontmatter_field(content, _ASR_MODE_FIELD, yaml_scalar(LANGUAGE_MODE_MULTILINGUAL))
+    return content
+
+
+def set_asr_language_pin(content: str, language: str | None, multilingual: bool) -> str:
+    """`content` pinned to `language`, else to the multilingual mode, in place of any earlier pin."""
+    content = _remove_frontmatter_fields(content, lambda key: key in (_ASR_PIN_FIELD, _ASR_MODE_FIELD))
+    return _set_asr_language_pin(content, language, multilingual)
+
+
+def keep_speech_pins(content: str, page: str) -> str:
+    """`content` with the choices that `page` records for how its recording is read: the speaker-label choice,
+    the declared tracks and the pinned language.
+
+    They are requests, not facts of an extraction, so new bytes and a correction of the Source keep them,
+    although `is_extraction_field` names the label choice and the language among the fields a new extraction
+    replaces. The tracks stay as written (`keep_speech_tracks_pin`).
+    """
+    content = set_diarize_pin(content, diarize_pin(page))
+    content = keep_speech_tracks_pin(content, page)
+    return _set_asr_language_pin(content, *asr_language_pin(page))
+
+
 def _set_ocr_confidence(content: str, ocr: OcrFacts | None) -> str:
     """Record the mean OCR word confidence or remove the measurement from the earlier extraction."""
     if ocr is None or ocr.confidence is None:
@@ -2558,9 +2660,7 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
         lambda key: key.startswith(_ASR_FIELD_PREFIX) and (asr is not None or key != _ASR_PIN_FIELD),
     )
     if asr is None:
-        if pinned_multilingual:
-            content = _set_frontmatter_field(content, _ASR_MODE_FIELD, yaml_scalar(LANGUAGE_MODE_MULTILINGUAL))
-        return content
+        return _set_asr_language_pin(content, None, pinned_multilingual)
 
     def number(value: float | None, places: int) -> str:
         return "null" if value is None else repr(round(float(value), places))

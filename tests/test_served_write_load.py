@@ -170,6 +170,11 @@ def instrument_save_phases(monkeypatch, root):
         monkeypatch.setattr(module, name, measured(phase, getattr(module, name)))
 
 
+def reply_code(result):
+    """The code of a refusal that a write answers in its reply instead of raising; None for any other reply."""
+    return (result.get("error") or {}).get("code") or result.get("error_code")
+
+
 def save(root, case, index, scheduled, dispatched, client):
     started, cpu_started = time.perf_counter(), time.thread_time()
     request_id = str(uuid.uuid4())
@@ -184,8 +189,7 @@ def save(root, case, index, scheduled, dispatched, client):
             else:
                 result = call(root, case.tool, **case.arguments, response_detail="full",
                               implicit_idempotency_scope=request_id, mutation_request_id=request_id)
-            error = result.get("error") or {}
-            code = error.get("code") or result.get("error_code")
+            code = reply_code(result)
         except projector.BoundaryBusy:
             if case.tool is not None:
                 raise

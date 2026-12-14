@@ -58,16 +58,24 @@ class PosixInstall:
     default_service_root: Path
 
 
+#: The reparse tag that marks a Windows junction (a mount point): the package's one copy, kept in this stdlib-only
+#: module so that the installer's standalone run and every walk read the same value. `stat` names it only on
+#: Windows; the fallback is the value that Windows documents, so a modelled `lstat` reads alike on any platform.
+JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+def is_junction(info: os.stat_result) -> bool:
+    """Whether an `lstat` result is a Windows junction's, by its reparse tag. No other platform reports a tag."""
+    return getattr(info, "st_reparse_tag", None) == JUNCTION_TAG
+
+
 def is_link(path: Path) -> bool:
     """Whether `path` is a symbolic link or, on Windows, a directory junction. It never follows the path."""
     try:
         info = os.lstat(path)
     except OSError:
         return False
-    if stat.S_ISLNK(info.st_mode):
-        return True
-    junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
-    return junction is not None and getattr(info, "st_reparse_tag", None) == junction
+    return stat.S_ISLNK(info.st_mode) or is_junction(info)
 
 
 def links_to(link: Path, target: Path) -> bool:

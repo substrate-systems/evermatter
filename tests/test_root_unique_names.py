@@ -8,12 +8,15 @@ the file names on disk, not the helper that chose them.
 from __future__ import annotations
 
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from test_artifact_census_publication import _withhold_from_external
+from test_vault_store_readers import EXTERNAL
 
-from evermatter import commands
-from evermatter.governance.principal import library_scope
+from evermatter import commands, find, memory_refs, title_occupancy, vault
+from evermatter.governance.principal import library_scope, request_scope
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"
@@ -59,6 +62,35 @@ def test_a_link_to_each_numbered_page_resolves_to_its_one_file(root_vault: Path)
     for page in pages:
         found = resolver.obsidian_match(Path(page).stem)
         assert found is not None and found.path == page
+
+
+def test_a_hidden_namesake_cannot_change_a_restricted_writers_name_or_link(root_vault: Path) -> None:
+    visible = _write(root_vault, "Restart plan")
+    withheld = ("Procedures/Sensor plan.md", "Insights/Restart plan.md")
+    _withhold_from_external(root_vault, *withheld)
+    identity = "132e25a3-88af-44cc-afff-95db379b7508"
+    authored = f"Follow [[{visible.removesuffix('.md')}]]."
+    # Give the fixture local create authority while keeping the external audience's release filter.
+    writer = replace(EXTERNAL, administrative_ingress=True)
+
+    with request_scope(writer):
+        before = title_occupancy.TitleCheck(root_vault, None, title="Sensor plan", identity=identity)
+        first_path = before.unique_page_path(root_vault / "Insights", "Sensor plan")
+        first_link, _ = vault.normalize_body_wikilinks(authored, root_vault)
+
+    for path in withheld:
+        hidden = root_vault / path
+        hidden.parent.mkdir(parents=True, exist_ok=True)
+        hidden.write_text("---\ntags: [secret]\n---\n# Withheld\n", encoding="utf-8")
+    find.clear_cache()
+
+    with request_scope(writer):
+        can_link = vault.writer_link_visibility(root_vault)
+        assert can_link is not None and all(not can_link(path) for path in withheld)
+        after = title_occupancy.TitleCheck(root_vault, None, title="Sensor plan", identity=identity)
+        assert after.unique_page_path(root_vault / "Insights", "Sensor plan") == first_path
+        assert vault.normalize_body_wikilinks(authored, root_vault)[0] == first_link == authored
+    assert first_path.name == "Sensor plan (afff95db379b7508).md"
 
 
 def _names(vault: Path, area: str) -> set[str]:
@@ -135,6 +167,26 @@ def test_a_page_restored_from_trash_into_a_held_name_takes_a_number(root_vault: 
     assert (root_vault / recovered["restored_path"]).is_file()
 
 
+@pytest.mark.parametrize("namesake", [False, True], ids=["alone", "beside-a-withheld-namesake"])
+def test_a_restricted_restore_names_the_page_the_same_whether_a_withheld_page_holds_its_name(
+    root_vault: Path, namesake: bool
+) -> None:
+    """A ` (2)` given to a restricted caller would say that a page it cannot see holds the name."""
+    with library_scope():
+        original = _write(root_vault, "Retry budget")
+        identity = memory_refs.identity_from_markdown((root_vault / original).read_text(encoding="utf-8"))
+        trashed = commands.op_delete(root_vault, path=original, confirm=True, force_orphan=True)
+        if namesake:
+            assert _write(root_vault, "Retry budget", note_type="insight") == "Insights/Retry budget.md"
+    _withhold_from_external(root_vault, "Insights/Retry budget.md")
+
+    with request_scope(replace(EXTERNAL, administrative_ingress=True)):
+        recovered = commands.op_recover_from_trash(root_vault, trash_path=trashed["trash_path"])
+
+    assert recovered["restored_path"] == f"Procedures/Retry budget ({identity.replace('-', '')[-16:]}).md"
+    assert (root_vault / recovered["restored_path"]).is_file()
+
+
 def test_a_restore_to_a_path_the_caller_chose_keeps_its_refusal(root_vault: Path) -> None:
     """A `restore_path` is the caller's own name for the page, so a held path is refused rather than renamed."""
     with library_scope():
@@ -196,6 +248,39 @@ def test_an_entity_takes_a_number_when_a_page_in_another_area_holds_its_name(roo
 
     assert note == "Procedures/Mira Okafor.md"
     assert entity == "Entities/People/mira okafor (2).md"
+
+
+def test_a_restricted_entity_writer_can_create_beside_a_withheld_namesake(root_vault: Path) -> None:
+    namesake = "Entities/People/Rowan Vale.md"
+    _withhold_from_external(root_vault, namesake)
+    withheld = root_vault / namesake
+    withheld.parent.mkdir(parents=True, exist_ok=True)
+    withheld.write_text("---\ntype: person\ntitle: Rowan Vale\n---\n\nPrivate notes.\n", encoding="utf-8")
+    authored = "New contact for pump maintenance."
+
+    with request_scope(replace(EXTERNAL, administrative_ingress=True)):
+        can_link = vault.writer_link_visibility(root_vault)
+        assert can_link is not None and not can_link(namesake)
+        result = commands.op_connect_memory(
+            root_vault, operation="create-entity", entity_type="person", name="Rowan Vale",
+            summary=authored, why_in_kb="This contact looks after the pump fleet.",
+        )
+
+    assert result["path"].startswith("Entities/People/Rowan Vale (")
+    assert authored in (root_vault / result["path"]).read_text(encoding="utf-8")
+    assert "Private notes." in withheld.read_text(encoding="utf-8")
+
+
+def test_a_restricted_writer_keeps_the_extension_of_a_markdown_companion(root_vault: Path) -> None:
+    folder = root_vault / "Sources/Articles"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "table.pdf").write_bytes(b"attachment")
+    (folder / "table.pdf.md").write_text("# Table notes\n", encoding="utf-8")
+    authored = "Read [[Sources/Articles/table.pdf.md#Table notes|the notes]]."
+    _withhold_from_external(root_vault, "Sources/Articles/table.pdf")
+
+    with request_scope(replace(EXTERNAL, administrative_ingress=True)):
+        assert vault.normalize_body_wikilinks(authored, root_vault) == (authored, [])
 
 
 def test_a_page_in_an_unmanaged_folder_holds_no_name_in_file_mode(root_vault: Path) -> None:

@@ -35,6 +35,7 @@
 - [x] 4.2 State in the pull request body that task 8.27's first clause holds for a login with a connector restriction only, and cite 4.1's tests. Verify: the pull request body carries that line.
 - [x] 4.3 Phrase the first sentence of a failed save's named line as a fact for the person about an earlier save. Leave the text after it as "A named line says only what the agent can do" requires. Verify: in `tests/test_write_intake_notice.py`, a reply of the same registration that saved nothing since opens the line with a sentence that an earlier save failed, and the rest of the line is unchanged.
 - [x] 4.4 Stop announcing a failed or kept save seven days after it failed, never one whose outcome is unknown, and keep its row, input and review entry. Verify: `tests/test_write_intake_notice.py` cases for an old failure, a failure that ages with no store change, and an unconfirmed save.
+- [x] 4.5 Make the `unsettled_writes` block leave out the saves that 4.4 retires, through the notice's own decision, and end its summary with the sentence about older ones when it leaves some out. Verify: `tests/test_write_intake_notice.py` cases for an old and a recent failure, an unconfirmed save, a registration whose read cannot finish, and another sign-in's old save.
 
 ## 5. Real-model proof
 

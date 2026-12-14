@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 from .. import epistemic_graph, lexstore, vault
 from ..cli_ops import OpError
 from ..collection_store import connection
+from ..kbdir import Managed
 from . import (
     canonicity,
     case_check,
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ..collection_store.writer import CollectionWriter
+    from ..relayout.collection_move import Transfer
 
 CONFLICT = "VAULT_STORE_CONFLICT"
 NOT_OWNED = "VAULT_STORE_NOT_OWNED"
@@ -290,9 +292,7 @@ class StoreChange:
     resolves_held: tuple[HeldRow, ...] = ()
     files_seen: tuple[FileSeen, ...] = ()
     refresh: tuple[str, ...] = ()
-    #: Derived review bookkeeping the commit persists atomically with its file change. Store
-    #: metadata is the one schema-neutral table every store revision carries; canonical file
-    #: bytes and audit rows never use it.
+    #: Operation metadata the commit persists atomically with its file change. Every store revision carries this table.
     meta_entries: tuple[tuple[str, str], ...] = ()
     #: The removal path is for review bookkeeping only, never canonical bytes or audit state.
     meta_removals: tuple[str, ...] = ()
@@ -364,6 +364,17 @@ class CommitResult:
     revision: int
     written: tuple[str, ...]
     deleted: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class LayoutTransfer:
+    """The two ownership views of a move planned under the offline owner lease."""
+
+    source: Managed
+    destination: Managed
+    revision: int
+    paths: Mapping[str, str]
+    collections: Transfer | None = None
 
 
 class StoreConflict(OpError):
@@ -1015,6 +1026,7 @@ def derived_room(
 
 def commit(
     writer: CollectionWriter, change: StoreChange, *, before_move_commit: Callable[[], None] | None = None,
+    layout_transfer: LayoutTransfer | None = None,
 ) -> CommitResult:
     """Apply ``change`` in one transaction on the store thread's writer, and return its revision.
 
@@ -1029,7 +1041,7 @@ def commit(
     the store thread derives the rows from it after this transaction (``derivation``). The writing
     request derives its own intents once it has released the vault mutation boundary.
     """
-    _require_owned(change)
+    _require_owned(change, layout_transfer)
     if derivation.in_scope():
         raise connection.CollectionStoreError(
             "COLLECTION_STORE_BOUNDARY_REQUIRED",
@@ -1039,20 +1051,34 @@ def commit(
     # source lookup and admission run before the first canonical mutation. A commit writes only the
     # vault store's tables (`_require_owned`), so the collections' release cache holds across it,
     # unless it changes a registry or the access policy, which a collection's release also reads.
-    overlay = rederive.changes_overlay(writer.root, change.paths)
-    transaction = writer.handle.transaction(before_commit=before_move_commit, collection_free=not overlay)
+    overlay_paths = change.paths
+    if layout_transfer is not None:
+        # A registry moved byte for byte still has the same rules. Its derived rows are rekeyed below.
+        unchanged = {path for move in change.moves if move.body is None for path in (move.src, move.dst)}
+        overlay_paths = tuple(path for path in overlay_paths if path not in unchanged)
+    overlay = rederive.changes_overlay(writer.root, overlay_paths)
+    collections = layout_transfer.collections if layout_transfer is not None else None
+    transaction = writer.handle.transaction(
+        before_commit=before_move_commit, collection_free=not overlay and collections is None,
+    )
     with ExitStack() as allocations, transaction as tx:
         row = tx.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
         if row is None or row[0] != mode.STORE_MODE:
             raise connection.CollectionStoreError(NOT_ACTIVE, "this vault is not in store mode")
+        if layout_transfer is not None and row[1] != layout_transfer.revision:
+            raise OpError("RELAYOUT_STORE_CHANGED", "Run relayout --plan again against the current store revision.")
         revision = row[1] + 1
         before = read.vault_triple(tx, row[1])
         check(tx, change.expect)
+        collection_refresh: tuple[str, ...] = ()
+        if collections is not None:
+            assert layout_transfer is not None
+            collection_refresh = collections.commit(writer, layout_transfer.source, layout_transfer.destination, change.reason)
         # Read before the statements: once the commit's rows exist, they hide that a folder spelling is new.
         newly_occupied = case_check.plan(tx, change) if change.origin is Origin.GOVERNED else None
         # Read before the puts land: the overlay's stored bytes are the version this commit replaces.
         settle = overlay and rederive.changes_rows(
-            tx, writer.root, change.paths, {put.rel: put.body for put in change.puts},
+            tx, writer.root, overlay_paths, {put.rel: put.body for put in change.puts},
         )
         _refuse_owned_refresh(tx, change.refresh)
         retained_moves = _marked_moves(tx, change)
@@ -1093,8 +1119,8 @@ def commit(
             )
         path_keys.record(
             tx,
-            added=(
-                *(put.rel for put in change.puts), *(move.dst for move in change.moves),
+            pages=(*(put.rel for put in change.puts), *(move.dst for move in change.moves)),
+            binaries=(
                 *(record.rel for record in change.binaries), *(move.dst for move in change.binary_moves),
             ),
             removed=(
@@ -1132,6 +1158,15 @@ def commit(
         if settle:
             # The overlay job settles the rows that the registries under ``_Schema`` derive.
             rederive.record_overlay_change(tx, revision)
+        page_paths = change.page_paths
+        if layout_transfer is not None:
+            from . import relayout_rows
+
+            relayout_rows.rekey(tx, layout_transfer.paths, layout_transfer.destination)
+            page_paths = (
+                *(put.rel for put in change.puts), *(delete.rel for delete in change.deletes),
+                *(move.dst for move in change.moves if move.body is not None),
+            )
         _enqueue(tx, audit.intents, revision, now)
         _enqueue_folders(tx, change.vacated_folders, revision, now)
         # An original's rows, and those of the path that a move of one vacates, draw on the floor.
@@ -1140,8 +1175,8 @@ def commit(
             *(path for move in change.moves if move.src in retained_moves for path in (move.src, move.dst)),
         ))
         derivation.enqueue(
-            tx, list(dict.fromkeys((*change.page_paths, *relationship_paths))),
-            list(change.refresh), revision, now, metered,
+            tx, list(dict.fromkeys((*page_paths, *relationship_paths))),
+            [*change.refresh, *collection_refresh], revision, now, metered,
             moved=frozenset((
                 *(move.dst for move in change.moves),
                 *(landing.identity.parent_path for landing in change.anchor_landings if landing.previous is not None),
@@ -1162,8 +1197,10 @@ def commit(
         tx.executemany("DELETE FROM store_meta WHERE key = ?", ((key,) for key in change.meta_removals))
         tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision,))
         after = read.vault_triple(tx, revision)
-    # A refreshed file is a page of the corpus too (the importer's non-owned Markdown).
-    derivation.committed(writer, before, after, (*change.paths, *change.refresh, *relationship_paths))
+    # Relayout settles its queued pages after it establishes the destination layout and policy on disk.
+    if layout_transfer is None:
+        # A refreshed file is a page of the corpus too (the importer's non-owned Markdown).
+        derivation.committed(writer, before, after, (*change.paths, *change.refresh, *relationship_paths))
     return CommitResult(revision, tuple(audit.written), tuple(audit.deleted))
 
 
@@ -1177,7 +1214,7 @@ def _refuse_owned_refresh(tx: Connection, refresh: tuple[str, ...]) -> None:
             raise OpError(NOT_OWNED, f"the store holds {owned[0]}: write it, do not refresh it")
 
 
-def _require_owned(change: StoreChange) -> None:
+def _require_owned(change: StoreChange, layout_transfer: LayoutTransfer | None = None) -> None:
     """Refuse, before any write, a path that the store cannot hold as its operation needs."""
     if change.relationship_change is not None and (base := change.relationship_change.projected_base) is not None:
         _require_safe(base.path)
@@ -1190,25 +1227,34 @@ def _require_owned(change: StoreChange) -> None:
         # row for is disk-owned and refreshes like an unowned file.
         if ownership.classify(rel) is ownership.Ownership.BINARY:
             raise OpError(NOT_OWNED, f"the store holds {rel}: write it, do not refresh it")
-    pages = (
+    source = layout_transfer.source if layout_transfer is not None else None
+    destination = layout_transfer.destination if layout_transfer is not None else None
+    writes = (
         *(put.rel for put in change.puts),
-        *(delete.rel for delete in change.deletes),
-        *(path for move in change.moves for path in (move.src, move.dst)),
+        *(move.dst for move in change.moves),
     )
-    binaries = (
+    removes = (*(delete.rel for delete in change.deletes), *(move.src for move in change.moves))
+    stored_binaries = (
         *(record.rel for record in change.binaries),
-        *(delete.rel for delete in change.binary_deletes),
         *(move.dst for move in change.binary_moves),
     )
-    for rels, kind in ((pages, ownership.Ownership.PAGE), (binaries, ownership.Ownership.BINARY)):
+    for rels, kind, managed in (
+        (writes, ownership.Ownership.PAGE, destination),
+        (removes, ownership.Ownership.PAGE, source),
+        (stored_binaries, ownership.Ownership.BINARY, destination),
+        ((delete.rel for delete in change.binary_deletes), ownership.Ownership.BINARY, source),
+    ):
         for rel in rels:
             _require_safe(rel)
-            if ownership.classify(rel) is not kind:
+            if ownership.classify(rel, managed) is not kind:
                 raise OpError(NOT_OWNED, f"the store holds no {kind.value} at {rel}")
     for move in change.binary_moves:
-        # A move's source may be a temporary that the store does not own, never a page.
+        # A normal move can take a temporary file. Relayout moves the store's recorded binaries.
         _require_safe(move.src)
-        if ownership.classify(move.src) is ownership.Ownership.PAGE:
+        kind = ownership.classify(move.src, source)
+        if layout_transfer is not None and kind is not ownership.Ownership.BINARY:
+            raise OpError(NOT_OWNED, f"the store holds no binary at {move.src}")
+        if kind is ownership.Ownership.PAGE:
             raise OpError(NOT_OWNED, f"the store holds a page at {move.src}, not a binary")
     for supersession in change.supersessions:
         _require_safe(supersession.copy_path)

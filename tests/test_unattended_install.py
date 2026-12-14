@@ -171,6 +171,8 @@ def curl(args):
 
 def uv(args):
     trace("uv " + " ".join(args))
+    if "UV_DEFAULT_INDEX" in os.environ:
+        trace("uv reads UV_DEFAULT_INDEX=" + os.environ["UV_DEFAULT_INDEX"])
     state = load()
     if args == ["cache", "dir"]:
         print(os.environ.get("UV_CACHE_DIR") or ROOT / "uv-cache")
@@ -181,13 +183,16 @@ def uv(args):
     if args[:1] == ["venv"]:
         target = Path(args[-1])
         (target / "bin").mkdir(parents=True)
-        (target / "bin" / "python").write_text("#!/bin/sh\n")
+        (target / "bin" / "python").write_text(f'#!/bin/sh\nexec "{ROOT / "world.py"}" probe "$@"\n')
+        (target / "bin" / "python").chmod(0o755)
         return 0
     if args[:1] == ["tool"]:
         return 1 if args[1] == "install" and CONFIG.get("cli_sync_fails") else 0
     if "--dry-run" in args:
         return 1 if CONFIG.get("dry_run_fails") else 0
     python = args[args.index("--python") + 1]
+    if "--no-deps" in args and python != CONFIG["launcher_python"]:
+        return 0  # The release alone, into a scratch venv that reads its lock.
     if "--offline" in args:
         if python == CONFIG["launcher_python"]:
             trace("rollback cache " + os.environ.get("UV_CACHE_DIR", ""))
@@ -198,6 +203,8 @@ def uv(args):
             save(state)
             return 0
         return 1 if CONFIG.get("offline_proof_fails") else 0
+    if "--requirements" in args:
+        return 0 if args[args.index("--requirements") + 1] == CONFIG["release_lock"] else 1
     if CONFIG.get("install_fails"):
         return 1
     if CONFIG.get("install_signals_the_run"):
@@ -244,6 +251,10 @@ def launcher_or_active(which, args):
             if result.returncode == 0:
                 os.kill(os.getppid(), signal.SIGKILL)
             return result.returncode
+    if args[:1] == ["-I"] and args[1].endswith("install_info.py"):
+        # The serving worker can carry another lock than the artifact a refresh installs.
+        print(CONFIG.get(f"{which}_release_lock", CONFIG.get("release_lock", "")))
+        return 0
     if args[:1] == ["-I"] and args[1].endswith("managed_stop.py"):
         action, *values = args[2:]
         if action == "assert-cgroup-empty":
@@ -442,7 +453,7 @@ def launcher_or_active(which, args):
 
 def main():
     tool, args = sys.argv[1], sys.argv[2:]
-    if tool in ("launcher", "active"):
+    if tool in ("launcher", "active", "probe"):
         return launcher_or_active(tool, args)
     handlers = {"systemctl": systemctl, "ps": ps, "lsof": lsof, "curl": curl, "uv": uv, "systemd-run": systemd_run}
     return handlers[tool](args)
@@ -665,13 +676,16 @@ def test_a_launcher_that_blocks_the_vaults_state_is_refreshed_and_the_upgrade_ha
     Fails when the run stops the unit without a way back, refreshes without the serving release's profile, or
     hands off before the refreshed supervisor serves."""
     require_posix_executable_scripts()
-    world = _world(tmp_path)
+    world = _world(tmp_path, release_lock=str(tmp_path / "pylock.standard.toml"))
     result = world.run("--unattended")
 
     assert result.returncode == 0, result.stderr + result.stdout
     assert "Launcher refresh due: upgrade_blocker" in result.stdout
     installs = _launcher_installs(world)
     assert len(installs) == 1 and _install_requirement() in installs[0]
+    assert any(
+        "--dry-run" not in line and world.config["release_lock"] in line for line in world.lines("uv pip install")
+    )
     trace = world.trace()
     assert trace.index("systemctl --user start exomem") < trace.index("managed operator")
     assert world.state()["launcher_version"] == SERVING_VERSION
@@ -684,6 +698,55 @@ def test_a_launcher_that_blocks_the_vaults_state_is_refreshed_and_the_upgrade_ha
     assert Path(str(world.unit) + ".before-maintenance").exists()
     assert not list(world.runtime.glob("unattended.*")), "the run's scratch directory, with its throwaway venv, is gone"
     assert not (world.runtime / "unattended-rollback.txt").exists(), "a finished run keeps no rollback set"
+
+
+def test_a_refresh_installs_the_lock_of_the_artifact_it_installs(tmp_path: Path) -> None:
+    """The serving worker may run a locally staged wheel that shares the published version and pins other
+    dependencies. Fails when the preflight or the install takes the serving worker's lock."""
+    require_posix_executable_scripts()
+    artifact_lock = str(tmp_path / "pylock.standard.toml")
+    serving_lock = str(tmp_path / "serving" / "pylock.standard.toml")
+    world = _world(tmp_path, release_lock=artifact_lock, active_release_lock=serving_lock)
+    result = world.run("--unattended")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    installs = world.lines("uv pip install")
+    assert any("--dry-run" in line and artifact_lock in line for line in installs)
+    assert any("--dry-run" not in line and artifact_lock in line for line in installs)
+    assert not any(serving_lock in line for line in installs)
+
+
+def test_a_refresh_reads_the_launcher_lock_once_before_the_stop(tmp_path: Path) -> None:
+    """The preflight reads the artifact's lock while the unit still serves. Fails when the install probes the
+    artifact again after the stop, which adds a venv, a download and a resolution to the downtime."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path, release_lock=str(tmp_path / "pylock.standard.toml"))
+    result = world.run("--unattended")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    probes = [line for line in world.lines("uv venv") if "lock-probe" in line]
+    assert len(probes) == 1
+    trace = world.trace()
+    assert world.stops() and trace.index(probes[0]) < trace.index(world.stops()[0])
+
+
+def test_the_run_gets_the_package_index_without_it_reaching_the_unit_arguments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mirror URL can carry credentials. Fails when the URL appears in the systemd-run arguments, which the
+    process list and the unit's properties show, or when the run no longer installs through that mirror."""
+    require_posix_executable_scripts()
+    mirror = "https://operator:secret-token@mirror.example.invalid/simple"
+    monkeypatch.setenv("UV_DEFAULT_INDEX", mirror)
+    world = _world(tmp_path, release_lock=str(tmp_path / "pylock.standard.toml"))
+    user_runtime = tmp_path / "user-runtime"
+    user_runtime.mkdir(mode=0o700)
+    result = world.run("--unattended", env={"XDG_RUNTIME_DIR": str(user_runtime)})
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert world.lines("systemd-run") and not any("secret-token" in line for line in world.lines("systemd-run"))
+    assert f"uv reads UV_DEFAULT_INDEX={mirror}" in world.trace()
+    assert not list(user_runtime.iterdir()), "the run deletes the settings file"
 
 
 def test_a_supervisor_that_finished_a_handoff_is_refreshed(tmp_path: Path) -> None:

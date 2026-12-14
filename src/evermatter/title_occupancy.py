@@ -9,10 +9,10 @@ title would take over every bare link to it. `unique_path` numbers such a name w
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable
 from pathlib import Path
 
-from . import find, kbdir, layout, readiness
+from . import find, kbdir, layout, obsidian_links, readiness
 from .held_fs import vault_name_key
 from .vault import (
     WikilinkResolver,
@@ -26,7 +26,7 @@ from .vault import (
     writer_link_visibility,
 )
 from .vault_store.mode import store_mode_for_reads
-from .vault_store.read import page_names, snapshot
+from .vault_store.read import page_name_paths, snapshot
 
 #: The warning a write carries when no title index could answer. Same shape as
 #: `duplicates.unavailable_warning`: a code, then what could not run and what the write did instead.
@@ -65,24 +65,20 @@ def name_holder(
 
     A file-mode vault answers from the link index that the resolver which `resolver` returns keeps in step
     with its pages (`WikilinkResolver.link_index`), so a write builds none. A store-mode
-    vault answers from the name index that this process keeps for the store (`read.page_names`), which its
-    own commits move, so a create reads no page list. Neither reads the vault's folders. Both count the same
-    pages: the ones under the managed root, so a page in an unmanaged folder or a folder that no tool reads
+    vault answers from the store's name index (`read.page_name_paths`). Neither reads the vault's folders.
+    Both count the same pages: the ones under the managed root. A page in an unmanaged folder or a folder that no tool reads
     never takes a name. Every owned page counts, whatever the writer may see: a name that a withheld page
     holds would make a bare link ambiguous for its owner, and the number tells the writer only that the
     name is taken.
     """
-    taken: Mapping[str, Iterable[str]] | None = None
     owned = owned_pages(vault_root)
 
     def held(file_name: str) -> bool:
-        nonlocal taken
-        key = vault_name_key(file_name.removesuffix(".md"))
+        key = obsidian_links.basename_key(file_name)
         if store_mode_for_reads(vault_root):
-            if taken is None:
-                with snapshot(vault_root) as view:
-                    taken = page_names(vault_root, view)
-            return any(owned(path) for path in taken.get(key, ()))
+            with snapshot(vault_root) as view:
+                candidates = page_name_paths(vault_root, view, key)
+            return any(owned(path) for path in candidates)
         answerer = resolver()
         return answerer is not None and any(owned(path) for path in answerer.link_index.get(key, ()))
 
@@ -101,6 +97,19 @@ def page_index_source(vault_root: Path) -> Callable[[], WikilinkResolver] | None
     if layout.of(root) is not layout.Layout.ROOT or store_mode_for_reads(root):
         return None
     return functools.cache(lambda: find.writer_resolver_snapshot(root))
+
+
+def restricted_name_suffix(vault_root: Path, identity: str) -> str:
+    """The name suffix a restricted caller's page takes in a `root` vault, from the page's own identity.
+
+    A restricted caller cannot see every page, so a ` (2)` it was given would say that a withheld page
+    holds the name. Its page takes a suffix that no other page decides instead; anyone else takes none.
+    """
+    from .governance import egress
+
+    if egress.caller_restricted(Path(vault_root)):
+        return f" ({identity.replace('-', '')[-16:]})"
+    return ""
 
 
 class TitleCheck:
@@ -135,6 +144,7 @@ class TitleCheck:
         resolver: Callable[[], WikilinkResolver] | None = None,
         dated: bool = False,
         title: str | None = None,
+        identity: str | None = None,
     ) -> None:
         self._root = Path(vault_root)
         # A name derived under `title` style. `title` says whether it gave a file name: a title with none
@@ -142,6 +152,7 @@ class TitleCheck:
         derived = derives_title_name(slug, vault_root, dated=dated)
         self._applies = not frozen and derived
         self._derived = derived and (title is None or title_filename(title) is not None)
+        self._identity = None if frozen else identity
         self._source = resolver or (page_index_source(self._root) if self.vault_wide else None)
         self._asked = False
         self._answerer: WikilinkResolver | None = None
@@ -202,6 +213,13 @@ class TitleCheck:
             self._name_holder = name_holder(self._root, self._resolver)
         return self._name_holder(file_name)
 
+    @functools.cached_property
+    def restricted_name_suffix(self) -> str:
+        """Use the new identity so a withheld page cannot choose the writer's suffix."""
+        if self._identity is None or not self.vault_wide:
+            return ""
+        return restricted_name_suffix(self._root, self._identity)
+
     def unique_page_path(
         self, directory: Path, stem: str, suffix: str = ".md", *, date_prefix: str = ""
     ) -> Path:
@@ -213,7 +231,7 @@ class TitleCheck:
             return unique_vault_path(
                 directory,
                 stem,
-                suffix,
+                self.restricted_name_suffix + suffix,
                 vault_root=self._root,
                 date_prefix=date_prefix,
                 name_held=self.name_held,

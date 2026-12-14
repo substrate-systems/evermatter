@@ -43,7 +43,10 @@ from . import (
 from .cli_ops import OpError
 from .kbdir import (
     Layout,
+    bound,
+    is_managed_root_name,
     managed_join,
+    managed_root_key,
     managed_root_parts,
     managed_root_rel,
     managed_split_parts,
@@ -85,10 +88,12 @@ FACE_DELETION_DIRNAME = "face-deletion"
 # `vault.SCHEMA_OVERLAY_DIRNAME`, which this module cannot import; a test keeps the two in step.
 LAYOUT_RECORD_DESCRIPTOR_ID = "layout-record"
 LAYOUT_RECORD_NAME = "vault-layout.yaml"
+RELAYOUT_RECORD_NAME = "relayout-record.yaml"
 LAYOUT_RECORD_PATH = f"_schema/{LAYOUT_RECORD_NAME}"
 # The wrapper's record, as a `root` vault's managed root (the vault root) spells it: with no vault-root record it
 # decides the layout, so a generic write must not create it either. Read once, at import, like the registry below.
 LAYOUT_WRAPPER_RECORD_PATH = managed_join(LAYOUT_RECORD_PATH, layout=Layout.NESTED).casefold()
+_RELAYOUT_RECORD_PATH = f"_schema/{RELAYOUT_RECORD_NAME}"
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 #: A recall sidecar named for the vector space it holds (`index_paths.space_sidecar_name`).
@@ -796,9 +801,10 @@ _REGISTRY = (
     ),
     InternalStateDescriptor(
         LAYOUT_RECORD_DESCRIPTOR_ID, "layout", StatePlacement.VAULT_CANONICAL,
-        # Store mode holds the record as a page, so the store keeps owning it.
+        # Both records belong to layout. The bulk prior-path map contains every moved page's name.
         vault_store=True,
-        exact=(LAYOUT_RECORD_PATH, LAYOUT_WRAPPER_RECORD_PATH),
+        exact=(LAYOUT_RECORD_PATH, LAYOUT_WRAPPER_RECORD_PATH, _RELAYOUT_RECORD_PATH,
+               managed_join(_RELAYOUT_RECORD_PATH, layout=Layout.NESTED).casefold()),
     ),
     InternalStateDescriptor(
         CONNECTOR_BOUNDARY_DESCRIPTOR_ID,
@@ -1299,6 +1305,13 @@ _COMMAND_PATH_ROLES = MappingProxyType(
             ("old_path", "source", "path"),
             ("sources", "source", "path-or-ref-list"),
         ),
+        "read_guarded_note": _roles(("path", "source", "path-or-ref")),
+        "create_guarded_note": _roles(("sources", "source", "path-or-ref-list")),
+        "supersede_guarded_note": _roles(
+            ("path", "source", "path-or-ref"),
+            ("sources", "source", "path-or-ref-list"),
+        ),
+        "set_guarded_note_status": _roles(("path", "source-destination", "path-or-ref")),
         "compile_source": _roles(("sources", "source", "path-or-ref-list")),
         "preserve_artifacts": _roles(("files", "external-source", "external-artifacts")),
         "process_media": _roles(
@@ -2653,13 +2666,16 @@ def publish_generic_bytes(
     expected_identity: held_fs.StableIdentity | None,
     expected_sha256: str | None = None,
     identities: IdentityCatalogue | None = None,
+    before_install: Callable[[], None] | None = None,
+    exact_leaf: bool = False,
 ) -> held_fs.StableIdentity:
-    """Publish one ordinary file through a retained parent and exact leaf CAS.
+    """Publish one ordinary file through a retained parent and leaf CAS.
 
     ``expected_identity=None`` is create-only.  Callers replacing a file must
     first acquire it through :func:`inspect_generic_file` and provide that
-    exact identity; an appearance, disappearance, alias, or link-count change
-    between planning and publication is refused.
+    exact identity. With ``exact_leaf``, replacement also requires the stored
+    name to match the requested leaf, even where lookups ignore case. The
+    name and identity are checked again after the publication fence.
     """
 
     if not isinstance(data, bytes):
@@ -2686,26 +2702,40 @@ def publish_generic_bytes(
                 raise ReservedPathLeafError(code)
             with parent_result.require() as parent:
                 _refuse_private_identity(parent.identity, current)
-                _require_current_generic_directory(filesystem, parent)
-                existing = filesystem.file(parent, leaf)
-                if existing.ok:
-                    with existing.require() as file:
-                        _refuse_private_identity(file.identity, current)
-                        if (
-                            expected_identity is None
-                            or file.identity != expected_identity
-                        ):
-                            raise ReservedPathLeafError("IDENTITY_CHANGED")
-                elif existing.error is None or existing.error.code != "MISSING":
-                    code = (
-                        existing.error.code
-                        if existing.error is not None
-                        else "IO_REFUSED"
-                    )
-                    raise ReservedPathLeafError(code)
-                elif expected_identity is not None:
-                    raise ReservedPathLeafError("IDENTITY_CHANGED")
 
+                def check_destination() -> None:
+                    _require_current_generic_directory(filesystem, parent)
+                    existing = filesystem.file(parent, leaf)
+                    if existing.ok:
+                        with existing.require() as file:
+                            _refuse_private_identity(file.identity, current)
+                            if file.identity != expected_identity:
+                                raise ReservedPathLeafError("IDENTITY_CHANGED")
+                            if exact_leaf:
+                                observed = filesystem.relative_spelling(file)
+                                if not observed.ok:
+                                    code = observed.error.code if observed.error is not None else "IO_REFUSED"
+                                    raise ReservedPathLeafError(code)
+                                if observed.require().rpartition("/")[2] != leaf:
+                                    raise ReservedPathLeafError("DESTINATION_ALIAS")
+                    elif existing.error is None or existing.error.code != "MISSING":
+                        code = existing.error.code if existing.error is not None else "IO_REFUSED"
+                        raise ReservedPathLeafError(code)
+                    elif expected_identity is not None:
+                        raise ReservedPathLeafError("IDENTITY_CHANGED")
+
+                def fence_and_check_destination() -> None:
+                    if before_install is not None:
+                        before_install()
+                    try:
+                        check_destination()
+                    except ReservedPathLeafError as error:
+                        if error.code == "DESTINATION_ALIAS":
+                            raise
+                        # The native install has yet to run, so report a definite refusal.
+                        raise ReservedPathLeafError("DESTINATION_CHANGED") from error
+
+                check_destination()
                 _require_current_generic_directory(filesystem, parent)
                 published = held_fs.publish_bytes(
                     filesystem,
@@ -2714,6 +2744,7 @@ def publish_generic_bytes(
                     data,
                     expected_identity=expected_identity,
                     expected_sha256=expected_sha256,
+                    before_install=fence_and_check_destination if exact_leaf else before_install,
                 )
                 if not published.ok:
                     code = (
@@ -3930,15 +3961,21 @@ def classify_logical(value: object) -> PathClassification:
     """Classify one KB-relative or vault-prefixed spelling without touching disk."""
 
     if type(value) is str:
-        return _classify_logical_text(value, managed_state(), id(_REGISTRY))
+        return _classify_logical_text(value, classification_state(), id(_REGISTRY))
     return _classify_logical(value)
 
 
+def classification_state() -> tuple[str, tuple[str, ...], str]:
+    """The naming rules used by the reserved-path caches, including the legacy wrapper."""
+    root, unmanaged = managed_state()
+    return root, unmanaged, managed_root_key(layout=Layout.NESTED) if bound().layout is Layout.ROOT else root
+
+
 # A whole-vault walk classifies every entry, and the answer depends only on the
-# spelling, the managed root's name and unmanaged entries and the registry, which the key carries.
+# spelling, the layout naming rules and the registry, which the key carries.
 @functools.lru_cache(maxsize=65_536)
 def _classify_logical_text(
-    value: str, _managed: tuple[str, tuple[str, ...]], _registry_id: int
+    value: str, _managed: tuple[str, tuple[str, ...], str], _registry_id: int
 ) -> PathClassification:
     return _classify_logical(value)
 
@@ -4013,10 +4050,16 @@ def _prefilter() -> _Prefilter:
 
 def _classify_parts(parts: tuple[str, ...]) -> PathClassification:
     canonical = managed_root_rel() if not parts else managed_join("/".join(parts))
-    if not _prefilter().may_match(parts):
-        return PathClassification(PathDisposition.ORDINARY, canonical=canonical)
     replica = _DESCRIPTOR_BY_ID[REPLICA_DESCRIPTOR_ID]
-    if replica.matches(parts):
+    # A relayout keeps a private replica for older readers at this one previous spelling.
+    legacy_replica = (
+        len(parts) > 1 and parts[1] in replica.trees and bound().layout is Layout.ROOT
+        and is_managed_root_name(parts[0], layout=Layout.NESTED, key=_fold)
+        and not outside_managed_root(parts[0], key=_fold)
+    )
+    if not legacy_replica and not _prefilter().may_match(parts):
+        return PathClassification(PathDisposition.ORDINARY, canonical=canonical)
+    if legacy_replica or replica.matches(parts):
         return PathClassification(
             PathDisposition.RESERVED,
             descriptor_id=replica.id,
@@ -5943,7 +5986,9 @@ def _sqlite_owner_target_scope(
     coordination guard may be released.  No pathname-only fallback exists.
 
     A caller that opens the file read-only and never creates it may hold no coordination (``read_only``) when the
-    owner is external.
+    owner is external. Precondition: no in-service writer of that family replaces the file by swap. The identity
+    check below refuses a replaced leaf, but a family rebuilt by swap would make every read retry; such a family
+    keeps its coordination. ``read_only`` trusts its caller to open the leaf with ``mode=ro``.
     """
 
     # No effect guard: every SQLite owner family is external state, whose names never enter the inventory.

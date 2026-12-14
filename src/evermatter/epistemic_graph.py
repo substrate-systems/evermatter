@@ -73,12 +73,16 @@ from .cli_ops import OpError
 from .find_types import ParsedPage
 from .graph_released import Released
 from .kbdir import (
+    Managed,
     managed_form,
     managed_join,
     managed_relative,
     managed_root,
     managed_split,
     managed_splitter,
+)
+from .kbdir import (
+    bound as bound_managed_root,
 )
 
 log = logging.getLogger(__name__)
@@ -2574,7 +2578,7 @@ def _source_signature(path: Path, source: str) -> GraphSourceSignature:
     )
 
 
-def _dependency_lookup_keys(raw_target: str) -> set[str]:
+def _dependency_lookup_keys(raw_target: str, *, managed: Managed | None = None) -> set[str]:
     """Conservative normalized lookup keys for one authored body wikilink."""
     target = raw_target.strip()
     if target.startswith("[[") and target.endswith("]]"):
@@ -2583,11 +2587,12 @@ def _dependency_lookup_keys(raw_target: str) -> set[str]:
     target = target.removesuffix(".md").strip().strip("/")
     if not target:
         return set()
+    selected = bound_managed_root() if managed is None else managed
     keys = {target.casefold(), vault_module.title_key(target)}
-    if managed_split(target) is not None:
-        keys.add(managed_relative(target).casefold())
+    if managed_split(target, layout=selected.layout, unmanaged=selected.unmanaged) is not None:
+        keys.add(managed_relative(target, layout=selected.layout).casefold())
     else:
-        keys.add(managed_join(target).casefold())
+        keys.add(managed_join(target, layout=selected.layout).casefold())
     if "/" not in target:
         keys.add(target.casefold())
     return keys
@@ -2974,6 +2979,36 @@ def _indexed_entity_name_spellings(conn: sqlite3.Connection) -> dict[str, frozen
             (f"$.{STRUCTURAL_METADATA}.{_ENTITY_MENTION_NAMES}", prefix, prefix[:-1] + "0"),
         ) if spellings is not None
     }
+
+
+def published_entity_name_index(
+    vault_root: Path, paths: Collection[str], types: entity_types.EntityTypeRegistry,
+) -> name_mentions.NameIndex | None:
+    """Read the name facts for the candidates a bounded lookup found."""
+    graph = EpistemicGraphIndex(vault_root)
+    conn = graph._open_read_snapshot(prove=False, live_only=True)
+    if conn is None:
+        return None
+    try:
+        # Every candidate is a node primary-key lookup in the published snapshot.
+        rows = conn.execute(
+            "SELECT path, json_extract(metadata, ?), json_extract(metadata, '$.entity_type_raw') "
+            "FROM "
+            f"{trusted_source(conn, 'graph_node_rows')} "
+            "WHERE node_key IN (SELECT value FROM json_each(?))",
+            (
+                f"$.{STRUCTURAL_METADATA}.{_ENTITY_MENTION_NAMES}",
+                json.dumps([_file_key(path) for path in paths]),
+            ),
+        ).fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    return name_mentions.index_spellings(
+        (path, json.loads(spellings)) for path, spellings, kind in rows
+        if spellings is not None and types.carries_self_mark(str(kind or ""))
+    )
 
 
 def _refresh_entity_name_spellings(
@@ -6172,6 +6207,7 @@ class EpistemicGraphIndex:
         )
         published: dict[str, int] | None = None
         paid_marker: tuple[int, int] | None = None
+        paid_receipts: list[deferred_index.DeferredReceipt] = []
         while attempts < REBUILD_PUBLICATION_ATTEMPTS:
             foreground_priority.check_cancelled()
             attempts += 1
@@ -6183,6 +6219,8 @@ class EpistemicGraphIndex:
             marker = deferred_index.graph_full_rebuild_details(self.vault_root)
             self._check_graph_rebuild_destination(marker)
             covered_marker = marker.token if marker is not None else None
+            # The same holds for the notes queued one by one, read at the same moment.
+            queued = deferred_index.snapshot_graph(self.vault_root)
             prepared_recall = freshness.prepare_recall_publication(self.vault_root, "vault")
             if prepared_recall is None:
                 self._reconcile_recall_publication()
@@ -6425,6 +6463,8 @@ class EpistemicGraphIndex:
                         # the replacement.
                         published = report
                         paid_marker = covered_marker
+                        # A behind publication is not current, so its queue is still owed.
+                        paid_receipts = [] if report.get("behind") else queued
                         break
                     finally:
                         _release_publication_hold(publication_hold)
@@ -6457,6 +6497,8 @@ class EpistemicGraphIndex:
                     live, self.vault_root, state_root=self._mutation_coordinator.state_root
                 )
         if published is not None:
+            # Before the marker, whose retirement wakes the drain.
+            self._clear_rebuilt_graph_receipts(paid_receipts)
             _retire_covered_full_marker(self.vault_root, paid_marker)
             self._forget_rebuilt_graph_failures()
             if not published.get("behind"):
@@ -7737,6 +7779,31 @@ class EpistemicGraphIndex:
                     )
             finally:
                 conn.close()
+
+    def _clear_rebuilt_graph_receipts(self, receipts: list[deferred_index.DeferredReceipt]) -> None:
+        """Clear the queued notes that a just-published whole-vault pass derived.
+
+        The receipts were read before the pass, and its ticket proved that the
+        vault did not move until the replacement, so the new rows hold what each
+        receipt asked for. Without this the drain derives every queued note a
+        second time, a bounded batch at a time: after a large import that takes
+        longer than the rebuild. A receipt renewed since has another revision and
+        stays, and so does one whose page has no rows: the per-path repair is what
+        records why. Never raises: a kept receipt costs a repeat, never the repair.
+        """
+        if not receipts:
+            return
+        try:
+            conn = self._connect_existing(readonly=True)
+            try:
+                derived = {row[0] for row in conn.execute("SELECT DISTINCT path FROM graph_nodes")}
+            finally:
+                conn.close()
+            deferred_index.clear_graph_receipts(
+                self.vault_root, [receipt for receipt in receipts if receipt.rel_path in derived]
+            )
+        except Exception:  # noqa: BLE001 - queued work stays durable and repeatable
+            log.warning("graph publication could not clear the receipts it covers", exc_info=True)
 
     def _forget_rebuilt_graph_failures(self) -> None:
         """Forget the failures of pages a just-published whole-vault pass derived.
@@ -10579,7 +10646,7 @@ class EpistemicGraphIndex:
                 with conn:
                     changed = 0
                     for path in paths:
-                        file_key = f"file:{path}"
+                        file_key = file_node_key(path)
                         conn.execute("DELETE FROM graph_unit_links WHERE source_path = ?", (path,))
                         changed += conn.execute(
                             "DELETE FROM graph_edges WHERE source_path = ? "
@@ -16721,8 +16788,13 @@ def _target_kind(
     return "file" if exists(_page_rel(target)) else "unresolved"
 
 
+def file_node_key(path: str) -> str:
+    """The key of a file at its canonical vault-relative path, independent of the bound layout."""
+    return f"file:{path}"
+
+
 def _file_key(rel_path: str) -> str:
-    return f"file:{_page_rel(rel_path)}"
+    return file_node_key(_page_rel(rel_path))
 
 
 def _name_mentions_page(
@@ -16778,6 +16850,14 @@ def _hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
 
+def _edge_key(
+    src_key: str, dst_key: str, raw_relation: str, origin: str, source_path: str,
+    source_anchor: str | None,
+) -> str:
+    material = "\n".join((src_key, dst_key, raw_relation, origin, source_path, source_anchor or ""))
+    return f"edge:{_hash(material)}"
+
+
 def _edge(
     src_key: str,
     dst_key: str,
@@ -16809,10 +16889,7 @@ def _edge(
         origin=resolver_origin,
     )
     canonical = resolution.canonical
-    key_material = "\n".join(
-        [src_key, dst_key, raw_relation, origin, source_path, source_anchor or ""]
-    )
-    edge_key = f"edge:{_hash(key_material)}"
+    edge_key = _edge_key(src_key, dst_key, raw_relation, origin, source_path, source_anchor)
     return GraphEdge(
         edge_key,
         src_key,

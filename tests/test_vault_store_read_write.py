@@ -480,7 +480,7 @@ def test_a_page_in_a_vault_with_no_wrapper_folder_still_reads_from_the_store(
     """A byte reader that finds the vault by a wrapper folder in the path serves the lagging
     projection of a vault whose pages sit at the vault root."""
     # Only the ownership rule changes for such a vault: a Markdown file below the root is a page.
-    monkeypatch.setattr(ownership, "classify", lambda rel: ownership.Ownership.PAGE)
+    monkeypatch.setattr(ownership, "classify", lambda rel, managed=None: ownership.Ownership.PAGE)
     flat = "Notes/Flat.md"
     (stored / "Notes").mkdir(exist_ok=True)
     (stored / flat).write_bytes(b"the projection, which lags\n")

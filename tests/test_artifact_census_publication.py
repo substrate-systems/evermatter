@@ -14,12 +14,14 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from conftest import bind_root_vault, initialize_vault_state_offline
 
 from evermatter import (
     commands,
     create_file,
     file_watcher,
     held_fs,
+    listing_cache,
     move_file,
     preserve,
     request_budget,
@@ -31,7 +33,6 @@ from evermatter.governance import artifact_census, egress, lifecycle, membership
 from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 from evermatter.vault_store.importer import Importer, ImportReport
 from evermatter.writer_lease import invoke_command
-from tests.conftest import bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"
 WITHHELD_DIR = f"{KB}/Notes/Patterns"
@@ -91,13 +92,13 @@ def walks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Every directory the census lists or walks from now on, as the calls that made them."""
     calls: list[str] = []
     for name in ("_walk_listings", "_list_directory"):
-        real = getattr(artifact_census, name)
+        real = getattr(listing_cache, name)
 
         def spy(*args, _real=real, _name=name, **kwargs):
             calls.append(_name)
             return _real(*args, **kwargs)
 
-        monkeypatch.setattr(artifact_census, name, spy)
+        monkeypatch.setattr(listing_cache, name, spy)
     return calls
 
 
@@ -727,7 +728,7 @@ def test_an_observing_store_watcher_publishes_on_demand_during_its_first_import(
     entered, finish = threading.Event(), threading.Event()
 
     class HeldImporter(Importer):
-        def sweep(self) -> ImportReport:
+        def sweep(self, *, on_listing=None) -> ImportReport:
             entered.set()
             assert finish.wait(30)
             return ImportReport()
@@ -778,7 +779,7 @@ def test_store_polling_publishes_after_an_observed_watcher_restarts(
     walk = artifact_census._walk_census
 
     class QuietImporter(Importer):
-        def sweep(self) -> ImportReport:
+        def sweep(self, *, on_listing=None) -> ImportReport:
             return ImportReport()
 
     def held_walk(*args, **kwargs):

@@ -234,6 +234,102 @@ def test_a_refusal_still_reports_how_long_the_caller_waited(ledger_dir: Path) ->
     assert row["total_ms"] >= 50
 
 
+def _drive_refused(error: Exception, monkeypatch) -> None:
+    """One write call through the command wrapper and middleware; the writer refuses it."""
+    from evermatter.governance import principal as principal_module
+
+    def leaf(_vault):
+        raise AssertionError("invoke seam should replace the leaf")
+
+    command = SimpleNamespace(name="remember", leaf=leaf, read_only=False, executor="cell")
+    bound = command_surface.bind_vault(leaf, object(), command=command)
+    monkeypatch.setattr(
+        "evermatter.writer_lease.invoke_command", lambda *a, **k: (_ for _ in ()).throw(error)
+    )
+
+    async def call_next(_context):
+        return bound()
+
+    with principal_module.request_scope(principal_module.owner_principal(surface="mcp")):
+        _drive("remember", {"title": "x"}, call_next)
+
+
+def test_a_busy_refusal_names_what_held_the_lock_in_its_ledger_row_and_journal_row(
+    ledger_dir: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """A refused call's rows say which hold made it busy, by labels and numbers only."""
+    import threading
+
+    from evermatter import writer_lease
+    from evermatter.cli_ops import OpError
+    from evermatter.mutation_lock import VaultMutationCoordinator
+
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "journal"))
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    holder = VaultMutationCoordinator(tmp_path / "state", vault)
+    contender = VaultMutationCoordinator(tmp_path / "state", vault)
+    entered, release = threading.Event(), threading.Event()
+
+    def hold_lock() -> None:
+        with holder.hold(operation="edit_memory", holder_kind="command", timeout_seconds=30):
+            entered.set()
+            assert release.wait(30)
+
+    thread = threading.Thread(target=hold_lock)
+    thread.start()
+    try:
+        assert entered.wait(15)
+        with pytest.raises(OpError) as busy, contender.hold(timeout_seconds=0.05):
+            pytest.fail("the contender entered a held boundary")
+    finally:
+        release.set()
+        thread.join(timeout=30)
+
+    _drive_refused(busy.value, monkeypatch)
+    writer_lease.record_caller_refusal(busy.value, tool="remember", targets=[str(vault)])
+
+    (row,) = _rows(ledger_dir)
+    journaled = json.loads((tmp_path / "journal" / "mutations.jsonl").read_text().splitlines()[-1])
+    for holder_row in (row["refusal_holder"], journaled["refusal_holder"]):
+        assert holder_row == {
+            "source": "mutation_lock", "holder_kind": "command", "operation": "edit_memory",
+            "held_ms": holder_row["held_ms"],
+        }
+        assert holder_row["held_ms"] >= 0
+    assert (row["outcome"], row["error_code"]) == ("refused", "MUTATION_BUSY")
+
+
+def test_a_busy_store_refusal_names_the_command_that_held_the_store_in_its_ledger_row(
+    ledger_dir: Path, monkeypatch
+) -> None:
+    """Many saves share one store call site, so the holder's command makes the refusal provable."""
+    from evermatter.cli_ops import OpError
+
+    occupant = {
+        "execution": "store", "site": "writer_lease:call_server:1", "command": "edit_memory",
+        "held_ms": 1234.5,
+    }
+    busy = OpError(
+        "COLLECTION_STORE_BUSY", "the store is busy",
+        details={"store_thread": {"queued_requests": 1, "occupant": occupant}},
+    )
+
+    _drive_refused(busy, monkeypatch)
+
+    (row,) = _rows(ledger_dir)
+    assert row["refusal_holder"] == {
+        "source": "store_thread", "holder_kind": "store", "operation": "writer_lease:call_server:1",
+        "command": "edit_memory", "held_ms": 1234.5, "queued_requests": 1,
+    }
+
+
+def test_a_row_of_a_call_that_was_not_refused_busy_has_no_refusal_holder(ledger_dir: Path) -> None:
+    _drive("remember", {"title": "x"}, _ok)
+
+    assert "refusal_holder" not in _rows(ledger_dir)[0]
+
+
 def test_the_request_size_is_recorded_so_a_slow_call_is_interpretable(
     ledger_dir: Path,
 ) -> None:
@@ -729,6 +825,9 @@ def test_nested_recall_stages_reach_the_ledger(
     monkeypatch.setattr(
         embeddings, "rerank_pairs", lambda _query, passages: [0.0] * len(passages)
     )
+    # Resident: a budgeted call defers a cold reranker to a background load
+    # and records no rerank span.
+    monkeypatch.setattr(embeddings, "_RERANKER", object(), raising=False)
     # The row keeps its slowest spans; in a fixture vault every span is fast,
     # so which ones survive the cap is timing noise, not what this checks.
     monkeypatch.setattr(call_ledger, "_MAX_SPANS", 256)
@@ -751,12 +850,10 @@ def test_a_budgeted_row_records_what_the_budget_did(
 ) -> None:
     from evermatter import commands, embeddings, request_budget
 
-    # A cold reranker needs its larger reserve: a budget between the two skips it, and the search
-    # still answers.
-    monkeypatch.setattr(embeddings, "_RERANKER", None, raising=False)
-    seconds = (
-        request_budget.RERANK_RESERVE_SECONDS + request_budget.RERANK_COLD_RESERVE_SECONDS
-    ) / 2.0
+    # A budget short of the rerank and delivery reserves skips the rerank,
+    # and the search still answers.
+    monkeypatch.setattr(embeddings, "_RERANKER", object(), raising=False)
+    seconds = request_budget.RERANK_RESERVE_SECONDS + request_budget.DELIVERY_RESERVE_SECONDS - 1.0
     monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, str(seconds))
     request_budget.reset_resolution_cache()
 
@@ -1538,3 +1635,20 @@ def test_a_span_with_every_field_slot_used_keeps_both_cpu_readings(
     # thread_waits is counted only where the platform counts a thread's own waits.
     cpu = {"thread_cpu_us", "process_cpu_us"}
     assert measured | cpu <= set(fields) <= measured | call_spans.CPU_FIELDS
+
+
+def test_a_busy_refusal_that_the_lock_did_not_cause_keeps_its_cause_in_its_ledger_row(
+    ledger_dir: Path, monkeypatch
+) -> None:
+    """A spent budget names no holder: without its cause the row would read as an idle lock."""
+    from evermatter.cli_ops import OpError
+
+    spent = OpError("MUTATION_BUSY", "the budget was spent", details={"cause": "request_budget"})
+
+    _drive_refused(spent, monkeypatch)
+
+    (row,) = _rows(ledger_dir)
+    assert row["refusal_holder"] == {
+        "source": "mutation_lock", "holder_kind": None, "operation": None, "held_ms": None,
+        "cause": "request_budget",
+    }

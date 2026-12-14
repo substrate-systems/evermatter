@@ -2148,12 +2148,47 @@ session, remote ones included. Nothing enforces who runs it, so a wrapper for
 agents should never offer `--all`; leave it to the operator.
 
 A client then points at `http://127.0.0.1:8764/mcp` with
-`Authorization: Bearer <token file contents>`. Two helpers use the token file:
+`Authorization: Bearer <token file contents>`. Three helpers use the token file:
 
 - The retrieve hook's REST rung tries the local listener first when
   `EVERMATTER_LOCAL_TOKEN_FILE` names the file and `EVERMATTER_LOCAL_PORT` is set (in the
   hook's environment or `service.env`). For one release it still falls back to
   the key it lifts from `service.env` when the local request fails.
+- `evermatter agenda` prints the owner's whole agenda as one JSON object, for
+  a script: every open item by part, exact counts, and what the service could
+  not check. It reads `EVERMATTER_LOCAL_PORT` from its environment or
+  `service.env`. It opens no vault. `--deadline SECONDS` ends the call sooner;
+  the default and the maximum is 18 seconds.
+  - With `EVERMATTER_LOCAL_TOKEN_FILE` set, the command sends that token.
+  - Without it, a script needs no token file. The command opens its own local
+    session for the one call, labelled `agenda-read`, through the same
+    authority as `evermatter auth issue-local`. The session expires 15 seconds
+    after the call's deadline. The command ends it after the answer, and keeps
+    its token in memory only.
+  - The command reads the session settings (`EVERMATTER_JWT_SIGNING_KEY`,
+    `EVERMATTER_GITHUB_USER_ID`, `EVERMATTER_GITHUB_USERNAME` and any shared
+    session storage) from its environment, else from `service.env`. So it runs
+    as a user that can read `service.env`.
+  - The signing key can forge any owner session. Use the command's own
+    session only for a script that runs as the service's user. Give a script
+    under another user, or in a sandbox, a token file instead, never the key.
+  - When the command cannot open its session, it answers
+    `LOCAL_SESSION_UNAVAILABLE`, names what failed, and tells you to set a
+    token file or run it as the service's user. When it
+    cannot end the session, it keeps the answer and adds
+    `diagnostics.local_session` with the session id; the session still
+    expires by itself.
+  - When the service refuses the command's own session, it answers
+    `LOCAL_SERVICE_REFUSED` with cause `session_settings_differ`. Unset any
+    session setting your environment exports, since it overrides
+    `service.env`, or restart the service if `service.env` changed after it
+    started.
+  - Each call revokes and deletes its session after the answer, and removes
+    up to three ended sessions that killed runs left. So repeated calls
+    leave no records behind.
+  - The whole call, the session's setup and cleanup included, ends by the
+    deadline. Any unexpected failure prints one JSON error envelope with
+    `AGENDA_READ_FAILED`, never a traceback.
 - `evermatter attach <file> --scope <scope> --category <category>` sends a file's
   bytes to the local `/upload` and prints the handle the service returns. It
   reads `EVERMATTER_LOCAL_TOKEN_FILE` and `EVERMATTER_LOCAL_PORT`, or `--token-file` and

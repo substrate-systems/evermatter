@@ -190,6 +190,10 @@ Each block is self-contained. Paste it into:
 - **ChatGPT** — Settings → Personalization → Custom instructions → *"Anything else
   ChatGPT should know?"* (each field caps around 1500 characters; these fit)
 
+[`assistant-instructions.json`](assistant-instructions.json) holds these places, their field
+limits and the paste order for programs such as Evermatter Home. A test fails when a place
+or limit in this list has no matching entry there, or the other way round.
+
 Replace the connector name if you named yours something other than Evermatter. Otherwise
 paste the block as it stands rather than writing your own shorter version of it.
 These blocks set how much Evermatter speaks up; what it may DO on its own is the

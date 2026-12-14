@@ -17,7 +17,7 @@ from itertools import zip_longest
 from pathlib import Path
 from types import MappingProxyType
 
-from .. import collection_profiles, held_fs, request_budget, state_migration, state_paths
+from .. import collection_profiles, held_fs, request_budget, state_migration, state_paths, vault
 from .. import structured_collections as collections
 from ..kbdir import managed_join, managed_root_rel
 from ..planning_values import PlanningValues
@@ -86,6 +86,9 @@ class TitleIndex:
     names: tuple[str, ...]
     matches: Mapping[str, tuple[str, ...]]
     revisions: tuple[tuple[str, ...], ...]
+    #: Records collections by the vault's title key (NFC and case-folded as a page title is): (id, manifest path, title).
+    #: SQL matches by `casefold` above; a pack's collision check reads this one, which follows how the vault names a page.
+    records: Mapping[str, tuple[tuple[str, str, str], ...]] = field(default_factory=lambda: MappingProxyType({}))
 
 
 # These keys identify the canonical snapshot, including a replica newly adopted at the same head.
@@ -102,6 +105,10 @@ class Proof:
     admitted: frozenset[str] = frozenset()
     titles: TitleIndex | None = field(default=None, compare=False, repr=False)
     title_stamp: tuple[str | None, ...] = field(default=(), compare=False, repr=False)
+
+    def titled_records(self, title):
+        """Records collections by exact title from the declarations that this proof already parsed."""
+        return () if self.titles is None else self.titles.records.get(vault.title_key(title), ())
 
     def titles_at(self, conn, *, check) -> TitleIndex | None:
         """The title index of this reader's declarations, including after a row-only commit."""
@@ -212,7 +219,7 @@ def _bounded_rows(candidates, check):
 
 def _declarations(root, sid, rows, revisions, generation, planning_values, *, check=None):
     entries, declarations = [], []
-    names, matches = [], {}
+    names, matches, records = [], {}, {}
     # Ownership is caller-independent; vocabulary admission can itself require this unfinished proof.
     for cid, path, source, layout, _digest, text in rows:
         if check is not None:
@@ -224,6 +231,8 @@ def _declarations(root, sid, rows, revisions, generation, planning_values, *, ch
         entries.append(authority.marker_entry(cid, path, sid, manifest.semantic_profile, source, layout))
         names.append(manifest.title)
         matches.setdefault(manifest.title.casefold(), []).append(cid)
+        if manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name:
+            records.setdefault(vault.title_key(manifest.title), []).append((cid, path, manifest.title))
         # Row saves advance the manifest's audit head without changing namespace ownership.
         declarations.append((cid, path, source, layout, manifest.semantic_profile))
     marker = authority.parse_marker(root, json.dumps({
@@ -231,7 +240,8 @@ def _declarations(root, sid, rows, revisions, generation, planning_values, *, ch
         "authority_epoch": 1, "collection_store_fence": {"capability": "collections-store-v1",
         "generation": generation}, "collections": entries,
     }), check=check)
-    titles = TitleIndex(tuple(names), MappingProxyType({title: tuple(ids) for title, ids in matches.items()}), revisions)
+    titles = TitleIndex(tuple(names), MappingProxyType({title: tuple(ids) for title, ids in matches.items()}), revisions,
+                        MappingProxyType({key: tuple(found) for key, found in records.items()}))
     return marker, tuple(declarations), titles
 
 

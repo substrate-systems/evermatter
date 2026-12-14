@@ -69,19 +69,23 @@ Write each step's test first where the step changes logic that branches.
 
 ## 4. Remove the stopgap's growing wait and deadline
 
-- [ ] 4.1 After this change ships, remove from the routine create path the stopgap's doubling retry wait and its growing deadline under the vault boundary (`publication_seconds` up to its cap). The request's attempt keeps the deadline of 2.4. Keep a capped back-off only for a non-routine create. Keep the stopgap's empty-stage retirement and its refusal before a create writes.
+- [x] 4.1 After this change ships, remove from the routine create path the stopgap's doubling retry wait and its growing deadline under the vault boundary (`publication_seconds` up to its cap). The request's attempt keeps the deadline of 2.4. Keep a capped back-off only for a non-routine create. Keep the stopgap's empty-stage retirement and its refusal before a create writes.
       Verify: no routine-create path holds the vault boundary longer, or waits longer, after a failure. The tests of section 3 pass.
+      Done: the doubling wait and the growing deadline reach only a non-routine resume. A failed cutover waits its fixed retry interval, also under requests. `test_a_routine_create_whose_cutover_fails_retries_at_its_fixed_interval_even_under_requests` passes.
 
 ## 5. Measure on a production-sized store
 
 - [ ] 5.1 Before release, run a routine create with the candidate on a disposable store of production size under host load. Repeat with the released package. Compare all bounds from the Records load target before and after the write change, on the same generated fixtures. Measure the request's whole hold and the cutover's hold under the vault boundary, each split into its parts. Measure the head report's time after the request leaves the boundary, and check that the vault boundary has no holder during it. Measure the copy time, snapshot lifetime, log growth rate, read latency and stop hold. Run the documented vault save load and its derived writes alongside Records writes during the copy. Record simultaneous vaults, combined log growth, stage space and the available space above the deployment reserve per volume. Check the observed peak and the sum at the copy ceiling against that budget. Keep the numbers in private evidence.
       Verify: both disk estimates fit before release, other writes commit during the copy, and the copy finishes well within the ceiling. The record states whether each hold stayed below the mutation timeout. The public record states only these outcomes.
+      Still needed: a run in which a copy publishes, with the cutover's hold split into its parts (fence read, replica hash, manifest discovery, projection scan).
 - [ ] 5.2 Change the ceiling if the copy did not finish well within it. If a hold did not stay below the mutation timeout, open the follow-up that the design's Risks section names.
       Verify: the ceiling's value and basis are in the code comment, and any follow-up exists.
 
 ## 6. Record the deferred work
 
-- [ ] 6.1 Open a follow-up for the release, stop and export flushes: copy outside the boundary first, then hold the boundary only to swap when the head has not moved. Attach the stop flush's measurement from 5.1 as private evidence.
+- [x] 6.1 Open a follow-up for the release, stop and export flushes: copy outside the boundary first, then hold the boundary only to swap when the head has not moved. Attach the stop flush's measurement from 5.1 as private evidence.
       Verify: the follow-up exists and names this change.
-- [ ] 6.2 Open a follow-up to route the served import's finish through the coverage check and cutover of this change. Include its own crash analysis for the late held files.
+      Opened as #4093. The stop flush's measurement from the first 5.1 run is in private evidence.
+- [x] 6.2 Open a follow-up to route the served import's finish through the coverage check and cutover of this change. Include its own crash analysis for the late held files.
       Verify: the follow-up exists and names this change.
+      Opened as #4094.

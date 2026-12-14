@@ -30,7 +30,7 @@ import math
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from . import capabilities, mutation_lock, relation_options
+from . import capabilities, mutation_journal, mutation_lock, relation_options
 
 _log = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ MAX_FIELDS = 3
 _UMBRELLA_CODE = "SEMANTIC_CONTRACT_BLOCKED"
 _BUSY_CODE = "MUTATION_BUSY"
 
-_NOTHING_SAVED = "Nothing was saved."
+NOTHING_SAVED = "Nothing was saved."
 #: The lead of a refused save's reply once the seam has kept its input or said why not.
 _NOT_SAVED_LEAD = "Not saved:"
 #: What a save the answer budget ended says it was: busy, so the same call can run again.
@@ -166,11 +166,11 @@ def _fate(refusal: Mapping[str, Any], *, write: bool) -> str | None:
         return _SAVED if outcome.get("committed") is True else None
     if "committed" not in refusal:
         # A coded refusal a write leaf raises comes before its commit, so nothing changed.
-        return _NOTHING_SAVED
+        return NOTHING_SAVED
     committed = refusal["committed"]
     if committed is True:
         return _SAVED
-    return _NOTHING_SAVED if committed is False else _SAVE_UNKNOWN
+    return NOTHING_SAVED if committed is False else _SAVE_UNKNOWN
 
 
 def _after_seconds(refusal: Mapping[str, Any]) -> int | None:
@@ -185,16 +185,23 @@ def _after_seconds(refusal: Mapping[str, Any]) -> int | None:
     return max(1, math.ceil(wait / 1000))
 
 
-def _busy_diagnostics(refusal: Mapping[str, Any]) -> dict[str, Any]:
-    holder = _mapping(refusal.get("holder")) or {}
+def _busy_diagnostics(refusal: Mapping[str, Any], error: BaseException | None) -> dict[str, Any]:
+    # The holder is read once, for the journal and the ledger too: the cause chain can name one the refusal lost.
+    holder = mutation_journal.refusal_holder(error, refusal) or {}
     diagnostics = {}
     if (operation := holder.get("operation")) and operation != mutation_lock.UNKNOWN_LABEL:
         diagnostics["holder_operation"] = operation
-    # An unverified holder is the lock's placeholder for another process's hold: its age is not measured.
-    age = holder.get("age_seconds") if holder.get("verified", True) is not False else None
+    if (kind := holder.get("holder_kind")) and kind != mutation_lock.UNKNOWN_LABEL:
+        diagnostics["holder_kind"] = kind
+    for name, key in (
+        ("holder_command", "command"), ("queued_requests", "queued_requests"),
+        ("busy_wait", "wait"), ("busy_cause", "cause"),
+    ):
+        if (value := holder.get(key)) is not None:
+            diagnostics[name] = value
     # These fields and units belong to the mutation-lock diagnostics contract.
     for name, value, scale in (
-        ("holder_age_seconds", age, 1),
+        ("holder_age_seconds", holder.get("held_ms"), 1000),
         ("caller_wait_seconds", refusal.get("waited_ms", refusal.get("wait_ms")), 1000),
     ):
         if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
@@ -436,8 +443,10 @@ def reply(
     sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate)
     body: dict[str, Any] = {"code": code, "message": " ".join(filter(None, sentences))}
     diagnostics = dict(kept_diagnostics)
+    # A producer's own diagnostics are what its caller needs to act, such as a vocabulary preparation.
+    diagnostics.update(_mapping(refusal.get("diagnostics")) or {})
     if code in _COMPOSED_REFUSALS:
-        diagnostics.update(_busy_diagnostics(refusal))
+        diagnostics.update(_busy_diagnostics(refusal, error))
         if producer_message:
             diagnostics["producer_message"] = producer_message
         if producer_remediation:

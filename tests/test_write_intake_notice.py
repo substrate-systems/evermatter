@@ -6,6 +6,7 @@ intake drainer (the `drainer` fixture); stdio and the CLI run none.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sqlite3
@@ -84,6 +85,48 @@ def test_a_read_carries_the_notice_once_a_kept_saves_grace_ends(
 
     assert "save_notice" not in inside_grace
     assert _counts(after_grace["save_notice"]) == "1 save failed; see review."
+
+
+def test_a_call_under_a_read_view_carries_no_save_notice(vault: Path, managers, drainer, monkeypatch) -> None:
+    """Defect: a reply under a read view named a failed save whose page the view does not hold."""
+    from fastmcp import Client
+    from test_read_views import VIEW, _declare
+
+    from evermatter.governance import read_view
+
+    _declare(vault)
+    mcp = _mcp(monkeypatch)
+    _refuse_plan_item(mcp, "Ship the beta")
+    _end_every_grace(vault)
+
+    async def search(meta):
+        async with Client(mcp) as client:
+            result = await client.call_tool("search_memory", {"query": "north meadow"}, raise_on_error=False,
+                                            meta=meta)
+        return result.structured_content["result"], dict(result.meta or {})
+
+    full, _ = asyncio.run(search(None))
+    viewed, echo = asyncio.run(search({read_view.META_KEY: VIEW}))
+
+    assert _counts(full["save_notice"]) == "1 save failed; see review."
+    assert echo.get(read_view.META_KEY) == VIEW, echo
+    assert "save_notice" not in viewed, viewed
+
+
+def test_a_reply_under_a_read_view_lists_no_unsettled_save(vault: Path, managers, drainer, signed_logins) -> None:
+    """Defect: a reply under a read view listed the caller's unsettled saves, whose pages the view may not hold."""
+    sender = _login("login-a")
+    young = _keep_as(vault, sender, "Young notes")
+    _end_every_grace(vault)
+    reply = {"success": True, "user_summary": "Saved the note."}
+
+    with request_scope(sender):
+        full = write_intake.with_unsettled_writes(vault, dict(reply))
+    with request_scope(sender.with_read_view("owner_memory")):
+        viewed = write_intake.with_unsettled_writes(vault, dict(reply))
+
+    assert [save["ref"] for save in full["unsettled_writes"]["saves"]] == [young]
+    assert viewed == reply
 
 
 def test_saves_not_confirmed_are_counted_apart_from_failed_ones(
@@ -1466,3 +1509,98 @@ def test_a_scope_the_read_cannot_finish_keeps_the_whole_registrations_count_unla
         _fail_long_ago(vault, ref, 30)
 
     assert _counts(_notice_for(vault, first)) == "6 saves failed; see review."
+
+
+# --------------------------------------------------------------------------- the unsettled list follows the same week
+
+
+def _reply_with_list(vault: Path, who) -> dict:
+    """A save reply of `who` with its `unsettled_writes` block, as the serving process renders it."""
+    block = write_intake._pending_unsettled(vault, write_intake._unsettled_scopes(who))  # noqa: SLF001
+    return write_intake.render_unsettled_writes(block, {"success": True, "user_summary": "Saved the note."})
+
+
+def test_the_unsettled_list_leaves_out_what_the_notice_retired_and_says_older_ones_are_in_review(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: the notice stopped announcing a failure a week old, but every save and recall reply still listed it
+    as "Not saved earlier", so the person heard of it on every save for ever."""
+    sender = _login("login-a")
+    old = _keep_as(vault, sender, "Old notes")
+    young = _keep_as(vault, sender, "Young notes")
+    gone = write_intake.ref_for(_failed_in_the_replay(vault, sender, {"title": "Gone notes"}))
+    _end_every_grace(vault)
+    _fail_long_ago(vault, old, 8)
+    _fail_long_ago(vault, young, 6)
+    _fail_long_ago(vault, gone, 30)
+
+    reply = _reply_with_list(vault, sender)
+
+    listed = reply["unsettled_writes"]
+    assert [save["ref"] for save in listed["saves"]] == [young]
+    assert (listed["kept"], listed["failed"], listed["truncated"]) == (1, 0, False)
+    # The retired failure is the caller's own, never counted as another login's.
+    assert listed["diagnostics"] == {"next_step": "evermatter intake list"}
+    assert "Young notes" in reply["user_summary"] and "Old notes" not in reply["user_summary"]
+    assert reply["user_summary"].endswith(write_intake_notice.OLDER_IN_REVIEW)
+    # Once only old saves are left the list is silent, as the notice is, and nothing was deleted.
+    write_intake.dismiss(vault, young)
+    assert write_intake._pending_unsettled(vault, write_intake._unsettled_scopes(sender)) is None  # noqa: SLF001
+    assert (_stored_state(vault, old), _stored_state(vault, gone)) == (kept.KEPT, write_intake.FAILED)
+
+
+def test_the_unsettled_list_keeps_a_save_whose_outcome_is_unknown_however_old(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: leaving an unconfirmed save out of the list by age would hide the one failure that may have lost the
+    person's data."""
+    sender = _login("login-a")
+    unknown = _keep_as(vault, sender, "Maybe lost notes", unknown=True)
+    old = _keep_as(vault, sender, "Old refused notes")
+    _end_every_grace(vault)
+    _fail_long_ago(vault, unknown, 30)
+    _fail_long_ago(vault, old, 30)
+
+    reply = _reply_with_list(vault, sender)
+
+    listed = reply["unsettled_writes"]
+    assert [save["ref"] for save in listed["saves"]] == [unknown] and listed["saves"][0]["committed"] is None
+    assert listed["failed"] == 1 and "kept" not in listed
+    assert "Maybe lost notes" in reply["user_summary"] and "Old refused notes" not in reply["user_summary"]
+
+
+def test_a_registration_whose_saves_the_age_read_cannot_all_reach_lists_every_one(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: the list retired a sign-in's old save by its own short read while the notice, whose read could not
+    reach another sign-in's backlog, still counted it, so the two told the person different things."""
+    monkeypatch.setattr(write_intake_notice, "_AGE_SCAN", 3)
+    first, second = _login("login-a"), _login("login-b")
+    refs = [_keep_as(vault, first, f"Old notes {number}") for number in range(4)]
+    refs += [_keep_as(vault, second, "Older notes"), _keep_as(vault, second, "Recent notes")]
+    _end_every_grace(vault)
+    for ref in refs[:5]:
+        _fail_long_ago(vault, ref, 30)
+
+    reply = _reply_with_list(vault, second)
+
+    listed = reply["unsettled_writes"]
+    assert [save["title"] for save in listed["saves"]] == ["Recent notes", "Older notes"]
+    assert listed["kept"] == 2 and write_intake_notice.OLDER_IN_REVIEW not in reply["user_summary"]
+    assert _counts(_notice_for(vault, second)) == "6 saves failed; see review."
+
+
+def test_another_sign_ins_old_save_leaves_a_list_with_nothing_old_as_it_was(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: a list that took its sentence about older saves from the whole registration told a sign-in with
+    nothing old, on every save, that older ones were in review."""
+    first, second = _login("login-a"), _login("login-b")
+    _keep_as(vault, first, "Recent notes")
+    _end_every_grace(vault)
+    before = _reply_with_list(vault, first)
+    old = _keep_as(vault, second, "Old notes of another sign-in")
+    _end_every_grace(vault)
+    _fail_long_ago(vault, old, 30)
+
+    assert _reply_with_list(vault, first) == before

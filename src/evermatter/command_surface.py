@@ -28,9 +28,11 @@ from . import (
     call_spans,
     capabilities,
     fastmcp_types,
+    mutation_journal,
     operation_entries,
     request_budget,
     reserved_paths,
+    thread_cpu,
     wire_headers,
 )
 from .call_spans import (  # noqa: F401 - re-exported for existing importers
@@ -99,7 +101,7 @@ def _evict_oldest_entry_locked() -> None:
             _TOOL_FAILURES.pop(oldest_key, None)
 
 
-def _record_tool_failure(request_id: str, code: str) -> None:
+def _record_tool_failure(request_id: str, code: str, refusal_holder: dict[str, object] | None = None) -> None:
     try:
         now = time.monotonic()
         with _TOOL_FAILURES_LOCK:
@@ -107,7 +109,11 @@ def _record_tool_failure(request_id: str, code: str) -> None:
             total = sum(len(entries) for entries in _TOOL_FAILURES.values())
             if total >= _TOOL_FAILURES_MAX_TOTAL:
                 _evict_oldest_entry_locked()
-            _TOOL_FAILURES.setdefault(request_id, []).append({"code": code, "at": now})
+            entry: dict[str, object] = {"code": code, "at": now}
+            if refusal_holder:
+                # What held the store, for the ledger row of this refused call (`mutation_journal.refusal_holder`).
+                entry["refusal_holder"] = refusal_holder
+            _TOOL_FAILURES.setdefault(request_id, []).append(entry)
     except Exception:  # noqa: BLE001 - the signal channel must never break a tool call
         pass
 
@@ -204,6 +210,7 @@ def _log_tool_failure(
     message: str,
     retry_scope: str | None = None,
     record_breadcrumb: bool = True,
+    refusal_holder: dict[str, object] | None = None,
 ) -> None:
     from .write_intake import preparing_reference
 
@@ -238,7 +245,7 @@ def _log_tool_failure(
 
     _emit_tool_diagnostics(record)
     if record_breadcrumb:
-        _record_tool_failure(_MCP_CALL_TOKEN.get() or request_id, code)
+        _record_tool_failure(_MCP_CALL_TOKEN.get() or request_id, code, refusal_holder)
 
 
 def _log_tool_success(
@@ -337,6 +344,7 @@ DESTRUCTIVE_OPS: frozenset[str] = frozenset(
         "edit_memory",
         "observe_memory",
         "replace_memory",
+        "supersede_guarded_note",
         "manage_memory_file",
         "maintain_memory",
         "schema_memory",
@@ -474,6 +482,16 @@ class Command:
     prepare_arguments: Callable[..., dict[str, typing.Any]] | None = field(
         default=None, compare=False, hash=False
     )
+    #: Admit the call's target, `(vault_root, kwargs)`, before the dispatcher's key replay, so a replay never
+    #: answers for a page the caller may not write or see. It refuses by raising; it writes nothing.
+    admit_before_replay: Callable[..., None] | None = field(default=None, compare=False, hash=False)
+    #: The reply is exactly the leaf's own fields, a closed service contract. The writer keeps its graph and advice
+    #: state in the stored terminal, not in the reply, and the caller chooses no detail level.
+    leaf_reply: bool = False
+    #: Rebuild a `leaf_reply` reply from the vault, `(vault_root, kwargs)`, for a commit whose writer kept only its
+    #: portable receipt, which holds no leaf content. It writes nothing. None, or a failure, leaves the reply
+    #: lost, and the caller hears that the save is stored.
+    recover_reply: Callable[..., Mapping[str, typing.Any] | None] | None = field(default=None, compare=False, hash=False)
 
     def __post_init__(self) -> None:
         if self.renderings and self.argument_rules is None:
@@ -1019,7 +1037,8 @@ def _published_parameters(
             if parameter.kind is not inspect.Parameter.VAR_KEYWORD
         ]
     default_response_detail = getattr(command, "response_detail", None)
-    if default_response_detail is not None:
+    # A command whose reply is its leaf's own fields has a fixed detail and publishes no argument for it.
+    if default_response_detail is not None and not getattr(command, "leaf_reply", False):
         response_detail_help = help_text["response_detail"]
         response_detail = inspect.Parameter(
             "response_detail",
@@ -1119,6 +1138,7 @@ def bind_vault(
             if key in selectors or key not in defaults or value != defaults[key]
         }
 
+    @thread_cpu.sampled
     def wrapper(**kwargs):
         from .governance import authorization_request
         from .governance import principal as principal_module
@@ -1128,6 +1148,17 @@ def bind_vault(
         principal = principal_module.current_principal()
         if principal is None:
             raise authorization_request.AuthorizationContextUnavailable
+        view_refusal: BaseException | None = None
+        if command is not None:
+            from . import cli_ops
+
+            try:
+                view = mcp_read_view()
+                if view is not None:
+                    _admit_read_view(command, view, injected[0] if injected else None)
+                    principal = principal.with_read_view(view)
+            except cli_ops.OpError as error:
+                view_refusal = error
 
         context = (
             capabilities.active_surface(surface_descriptor)
@@ -1141,6 +1172,32 @@ def bind_vault(
         with context, principal_module.request_scope(principal), principal_module.invocation_scope():
             if command is None:
                 return leaf(*injected, **kwargs)
+            if view_refusal is not None:
+                # Before the call ledger, the writer lease and the leaf: a view this call cannot take reads nothing.
+                from .commands import invocation_is_read_only
+                from .governance.egress import SelectorCoverageError
+
+                try:
+                    view_write = not invocation_is_read_only(command, kwargs)
+                except SelectorCoverageError:
+                    view_write = True
+                refusal = cli_ops.public_refusal(view_refusal)
+                _log_tool_failure(
+                    tool=command.name,
+                    request_id=mcp_request_id(),
+                    code=str(refusal["code"]),
+                    duration_ms=0.0,
+                    message=str(refusal["message"]),
+                )
+                return agent_refusal_result(
+                    refusal,
+                    view_refusal,
+                    command.name,
+                    set_arguments(kwargs),
+                    (p.name for p in visible),
+                    write=view_write,
+                    default_detail=getattr(command, "response_detail", None),
+                )
             if command.executor == "control_plane":
                 # The gateway answers these before the cell sees them. A call that
                 # arrives anyway is refused here, ahead of the call ledger, the
@@ -1318,6 +1375,14 @@ def bind_vault(
                     from . import write_intake
 
                     return write_intake.prepare_reference_result(result)
+                if (
+                    principal.read_view is not None
+                    and (served := _READ_VIEW_SERVED.get()) is not None
+                    and not (isinstance(result, dict) and isinstance(result.get("error"), dict))
+                ):
+                    # The echo confirms the view to its caller; a release that ignored the key sends none,
+                    # and neither does a leaf that answers with a refusal envelope.
+                    served["view"] = principal.read_view
                 return result
             except Exception as error:
                 from . import cli_ops
@@ -1348,6 +1413,7 @@ def bind_vault(
                     duration_ms=duration_ms,
                     message=str(refusal.get("message") or ""),
                     retry_scope=retry_scope,
+                    refusal_holder=mutation_journal.refusal_holder(error),
                 )
                 return agent_refusal_result(
                     refusal,
@@ -1389,19 +1455,74 @@ def _request_dependencies() -> types.ModuleType | None:
     return dependencies
 
 
-def mcp_idempotency_key() -> str | None:
-    """Consume an explicit key without enlarging advertised tool schemas."""
+_ABSENT = object()
+
+
+def _mcp_request_meta(key: str) -> object:
+    """One request metadata value of the current MCP call, or `_ABSENT`."""
     dependencies = _request_dependencies()
     if dependencies is None:
-        return None
+        return _ABSENT
     try:
         request_context = dependencies.get_context().request_context
     except (LookupError, RuntimeError):
-        return None
+        return _ABSENT
     metadata = request_context.meta if request_context is not None else None
-    if metadata is None or MCP_IDEMPOTENCY_META_KEY not in metadata:
+    if metadata is None or key not in metadata:
+        return _ABSENT
+    return metadata[key]
+
+
+def mcp_read_view() -> str | None:
+    """The read view that the call selects in its request metadata, or None. Raises `READ_VIEW_UNKNOWN`."""
+    from .governance import read_view
+
+    value = _mcp_request_meta(read_view.META_KEY)
+    return None if value is _ABSENT else read_view.parse(value)
+
+
+def mcp_selects_read_view() -> bool:
+    """Whether the current MCP call sends the read view key, valid or not; outside a call, False."""
+    from .governance import read_view
+
+    return _mcp_request_meta(read_view.META_KEY) is not _ABSENT
+
+
+def _admit_read_view(command: Command, view: str, vault_root: object) -> None:
+    """Refuse a view that `command` does not declare, then a view that no scope of the active policy serves.
+
+    Each operation that accepts a view is its own command in this release, so its command declares the
+    feature; a command that also carries other operations refuses the view on them itself.
+    """
+    from .governance import policy, read_view
+
+    if read_view.FEATURE not in command.mcp_meta.get(capabilities.SERVICE_CAPABILITIES_META_KEY, ()):
+        raise read_view.unsupported(current_rendering() or command.name)
+    if not isinstance(vault_root, Path) or read_view.serving_scope(policy.load(vault_root), view) is None:
+        raise read_view.undeclared(view)
+
+
+#: The view that served the current MCP call, which its wrapper records. A holder rather than a value: the
+#: wrapper runs in a worker thread, whose context changes never reach the middleware that echoes the view.
+_READ_VIEW_SERVED: ContextVar[dict[str, str] | None] = ContextVar("exomem_read_view_served", default=None)
+
+
+@contextmanager
+def read_view_served_scope():
+    """Collect the view that served this call; the holder stays empty for a refusal or a call without a view."""
+    served: dict[str, str] = {}
+    reset = _READ_VIEW_SERVED.set(served)
+    try:
+        yield served
+    finally:
+        _READ_VIEW_SERVED.reset(reset)
+
+
+def mcp_idempotency_key() -> str | None:
+    """Consume an explicit key without enlarging advertised tool schemas."""
+    key = _mcp_request_meta(MCP_IDEMPOTENCY_META_KEY)
+    if key is _ABSENT:
         return None
-    key = metadata[MCP_IDEMPOTENCY_META_KEY]
     if not isinstance(key, str) or not key:
         raise ValueError("INVALID_IDEMPOTENCY_KEY: MCP metadata requires a nonempty string")
     return key

@@ -8,6 +8,7 @@ folder an access prefix names.
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,6 @@ from relayout_fixture import (
     KB,
     RECORD_PAGE,
     RETIRED_LINKER,
-    SCOPE_PARTITION,
     add_container_member_and_companion,
     add_governed_content,
     add_links_from_collection_and_part_pages,
@@ -25,6 +25,11 @@ from relayout_fixture import (
     build_nested_vault,
 )
 from test_relayout_plan import PART_PAGE, full_report, tree_state
+
+from evermatter.cli_ops import OpError
+from evermatter.governance import lifecycle, raw_protection
+from evermatter.governance.principal import library_scope
+from evermatter.relayout import plan, preflight
 
 
 @pytest.fixture
@@ -52,6 +57,74 @@ def paths_of(sample: list[dict]) -> set[str]:
     return {entry["path"] for entry in sample}
 
 
+def test_an_interrupted_governed_deletion_blocks_the_planned_move(plain_vault, capsys, monkeypatch):
+    from test_governance_receipts import _write_restricting_policy
+
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(plain_vault.parent / "writer-state"))
+    source = f"{KB}/Notes/Insights/withheld.md"
+    (plain_vault / source).write_text("# A held page\n", encoding="utf-8")
+    _write_restricting_policy(plain_vault, source.removeprefix(f"{KB}/"))
+    with library_scope():
+        deletion = lifecycle.begin_deletion(plain_vault, source_rel=source, trash_rel=f"{KB}/_trash/withheld.md")
+    assert deletion.tombstone_path is not None and (plain_vault / source).is_file()
+
+    report = full_report(capsys, plain_vault)
+
+    assert {
+        "path": source, "new_path": "Insights/withheld.md", "rule": "lifecycle_tombstone", "approval": None,
+    } in report["disclosure"]["path_authority"]["changes"]["items"]
+
+
+def test_a_marked_raw_folder_and_a_marked_orphan_page_keep_their_mark(plain_vault, capsys):
+    raw_folder = f"{KB}/Sources/Articles/{raw_protection.PREFIX}samples"
+    (plain_vault / raw_folder).mkdir(parents=True)
+    original = f"{raw_folder}/manual.txt"
+    (plain_vault / original).write_bytes(b"Archived original.")
+    orphan = f"{KB}/Notes/Insights/{raw_protection.PREFIX}orphan.md"
+    (plain_vault / orphan).write_text("---\ntype: insight\ntitle: An old note\n---\n", encoding="utf-8")
+
+    report = full_report(capsys, plain_vault)
+
+    moved = {row["current_path"]: row["new_path"] for row in report["moves"]["folder_only"]["items"]}
+    assert raw_protection.marked(moved[original])
+    assert raw_protection.marked(moved[orphan])
+
+
+def test_a_current_raw_release_keeps_its_exact_path_and_hash(plain_vault, capsys):
+    original = f"{KB}/Sources/Articles/{raw_protection.PREFIX}table.txt"
+    companion = f"{original}.md"
+    payload = b"A retained original.\n"
+    (plain_vault / original).write_bytes(payload)
+    identity = "00000000-0000-4000-8000-000000000912"
+    protected = raw_protection.protect(
+        f"---\nexomem_id: {identity}\n---\n\n# Original companion\n", artifact_path=original,
+        digest=hashlib.sha256(payload).hexdigest(),
+    ).encode()
+    (plain_vault / companion).write_bytes(protected)
+    binding, _, digest = raw_protection.binding(plain_vault, companion)
+    grant = plain_vault / KB / "_Governance/grants/release.yaml"
+    grant.parent.mkdir(parents=True)
+    grant.write_text(yaml.safe_dump({
+        "governance_version": 1, "id": "01ARZ3NDEKTSV4RRFFQ69G5FB9", "kind": "raw-artifact",
+        "path": companion, "ref": binding["original_ref"], "content_hash": digest,
+        "to_audience": "external", "released_at": "2026-01-02T00:00:00Z", "why": "Approved for a supplier.",
+        "raw_protection": {
+            "version": 1, "artifact_sha256": binding["artifact_sha256"], "revision": binding["revision"],
+            "surface": "local", "issuer_family": "fixture", "purpose": None, "includes_location": True,
+        },
+    }), encoding="utf-8")
+
+    report = full_report(capsys, plain_vault)
+
+    [change] = report["disclosure"]["path_authority"]["changes"]["items"]
+    assert change["rule"] == "exact_release_grant" and change["path"] == companion
+    assert change["new_path"] == companion.removeprefix(f"{KB}/")
+
+    (plain_vault / original).write_bytes(b"The original changed since approval.\n")
+    report = full_report(capsys, plain_vault)
+    assert report["disclosure"]["path_authority"]["changes"]["items"] == []
+
+
 def test_a_vault_with_no_policy_and_no_access_file_reports_none_and_zero_differences(
     plain_vault, capsys
 ):
@@ -68,6 +141,37 @@ def test_a_vault_with_no_policy_and_no_access_file_reports_none_and_zero_differe
         "untranslatable_selectors": 0,
     }
     assert "Disclosure differences: 0 (" in report["outcome"]
+
+
+@pytest.fixture
+def renamed_note_vault(tmp_path):
+    schema = tmp_path / KB / "_Schema"
+    schema.mkdir(parents=True)
+    (schema / "SKILL.md").write_text("")
+    note = tmp_path / KB / "Notes/Insights/old-name.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("---\ntype: insight\ntitle: A finding\n---\n\n# A finding\n")
+    return tmp_path
+
+
+def test_apply_preflight_names_a_path_ref_to_a_renamed_page(renamed_note_vault):
+    from test_vault_store_readers import restrict_external
+
+    restrict_external(renamed_note_vault, f'refs: ["{KB}/Notes/Insights/old-name.md"]')
+
+    with pytest.raises(OpError, match="Replace the untranslatable path selectors") as refused:
+        preflight.require_plan(plan(renamed_note_vault))
+
+    assert refused.value.code == "RELAYOUT_PATH_REFERENCE"
+
+
+def test_apply_preflight_names_a_changed_access_tier(renamed_note_vault):
+    (renamed_note_vault / KB / "_access.yaml").write_text('readonly: ["Notes/Insights/old-name.md"]\n')
+
+    with pytest.raises(OpError, match="Resolve the scope or access changes") as refused:
+        preflight.require_plan(plan(renamed_note_vault))
+
+    assert refused.value.code == "RELAYOUT_DISCLOSURE_CHANGED"
 
 
 def test_a_scope_that_selects_pages_by_path_loses_the_pages_the_plan_renames(
@@ -89,6 +193,7 @@ def test_a_scope_over_a_renamed_area_keeps_every_member_once_its_paths_are_trans
     governed_vault, capsys
 ):
     """A scope over the Insights area and a scope over a project keep their members: the planner translates their paths."""
+    (governed_vault / "Insights/Idea.md").unlink()
     disclosure = disclosure_of(capsys, governed_vault)
 
     for name in ("area", "project"):
@@ -97,8 +202,21 @@ def test_a_scope_over_a_renamed_area_keeps_every_member_once_its_paths_are_trans
         assert (scope["entering"], scope["leaving"]) == (0, 0)
 
 
+def test_a_scope_cannot_silently_drop_an_unmanaged_page_when_its_selector_is_translated(governed_vault, capsys):
+    scope_file = governed_vault / KB / "_Governance/scopes/area.yaml"
+    scope_file.write_text(scope_file.read_text().replace(f"{KB}/Notes/Insights/**", "Notes/Insights/**"))
+    outside = "Notes/Insights/Outside.md"
+    page = governed_vault / outside
+    page.parent.mkdir(parents=True)
+    page.write_text("# Outside the managed folder\n")
+
+    disclosure = disclosure_of(capsys, governed_vault)
+
+    assert outside in paths_of(scope_named(disclosure, "area")["leaving_sample"])
+
+
 def test_the_plan_lists_each_selector_that_names_a_page_whose_name_changes(governed_vault, capsys):
-    """The operator edits these two selectors by hand; the plan cannot translate a name that the title rule picks."""
+    """The plan reports selectors that lose pages to title naming or partition flattening."""
     disclosure = disclosure_of(capsys, governed_vault)
 
     listed = {
@@ -107,6 +225,10 @@ def test_the_plan_lists_each_selector_that_names_a_page_whose_name_changes(gover
     }
     assert listed == {
         ("paths", f"{KB}/Notes/Insights/dup-*"): [f"{KB}/Notes/Insights/dup-1.md"],
+        ("paths", f"{KB}/Notes/Research/Pricing/*"): [
+            f"{KB}/Notes/Research/Pricing/pricing-experiments.md",
+            f"{KB}/Notes/Research/Pricing/pricing-model.md",
+        ],
         ("refs", f"{KB}/Notes/Insights/rust-go.md"): [f"{KB}/Notes/Insights/rust-go.md"],
     }
 
@@ -150,6 +272,24 @@ def test_the_frames_of_a_video_with_a_titled_page_keep_inheriting_its_scopes(
     broken = {item["page"] for item in disclosure["broken_inheritance_edges"]["items"]}
     assert broken == {f"{GHOST}.frames/frame-001.md"}
     assert disclosure["files_not_evaluated"]["membership_unresolved_after"] == 0
+
+
+def test_the_plan_reports_a_frame_whose_parent_page_cannot_move(governed_vault, capsys):
+    video = f"{KB}/Notes/Insights/clip.mp4"
+    frame = f"{video}.frames/frame.md"
+    (governed_vault / video).write_bytes(b"video")
+    (governed_vault / f"{video}.md").write_text("# Clip\n", encoding="utf-8")
+    collision = governed_vault / KB / "Insights" / "clip.mp4.md"
+    collision.parent.mkdir()
+    collision.write_text("# Another clip\n", encoding="utf-8")
+    (governed_vault / frame).parent.mkdir()
+    (governed_vault / frame).write_text(f"---\nparent_media: {video}\n---\n", encoding="utf-8")
+
+    disclosure = disclosure_of(capsys, governed_vault)
+
+    (edge,) = [item for item in disclosure["broken_inheritance_edges"]["items"] if item["page"] == frame]
+    assert edge["reason"] == "parent_page_absent_after_the_move"
+    assert disclosure["files_not_evaluated"]["membership_unresolved_after"] == 1
 
 
 def test_the_access_tier_of_a_page_that_the_plan_renames_changes_when_the_prefix_names_the_file(
@@ -204,22 +344,16 @@ def test_files_that_a_container_or_a_companion_gives_their_scopes_are_not_evalua
     # The member's page and its artifact sit in the payload tree; the memo binary is a companion's artifact.
     assert (held["scopes_from_a_document_container"], held["scopes_from_a_companion"]) == (2, 1)
     # Every planned file is evaluated or counted under a reason; none is both.
-    outside = held["outside_the_managed_folder"]
-    assert disclosure["files_evaluated"] + sum(held.values()) - outside == report["counts"]["files"]
+    outside_files = sum(entry["files"] for entry in report["outside_content"]["entries"]["items"])
+    assert disclosure["files_evaluated"] + sum(held.values()) == report["counts"]["files"] + outside_files
 
 
-def test_flattening_the_partition_folders_changes_a_scope_only_under_that_alternative(
-    governed_vault, capsys
-):
-    """The plan keeps partition folders; a scope over one of them changes membership only if they would flatten."""
+def test_the_plan_reports_the_scope_that_loses_a_flattened_partition(governed_vault, capsys):
     report = full_report(capsys, governed_vault)
 
     partition = scope_named(report["disclosure"], "partition")
-    assert partition["members_before"] == partition["members_after"] == 2
-    flattened = report["alternatives"]["o1_flatten"]["scopes_whose_members_change"]
-    assert flattened["count"] == 1
-    (changed,) = flattened["scopes"]["items"]
-    assert (changed["scope"], changed["files_that_change_membership"]) == (SCOPE_PARTITION, 2)
+    assert (partition["members_before"], partition["members_after"]) == (2, 0)
+    assert "o1_flatten" not in report["alternatives"]
 
 
 def test_a_policy_that_does_not_compile_is_unknown_and_never_an_empty_diff(governed_vault, capsys):
@@ -257,7 +391,7 @@ def test_an_access_file_that_does_not_parse_is_unknown_and_never_all_open(govern
     assert "Disclosure differences: unknown (" in report["outcome"]
     # The scopes do not read that file, so they are still evaluated.
     assert disclosure["scopes"]["state"] == "evaluated"
-    assert disclosure["figures"]["scopes_changed"] == 2
+    assert scope_named(disclosure, "area")["entering"] == 1
 
 
 def test_the_edits_of_collection_and_part_pages_are_listed_apart_and_written_nowhere(

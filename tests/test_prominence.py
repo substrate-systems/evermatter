@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import mode, prominence
+from evermatter import client_config, mode, prominence
 from evermatter._hooks import evermatter_capture_nudge as capture_hook
 from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
 
@@ -319,6 +319,42 @@ def test_every_guide_shows_the_packaged_learning_instruction() -> None:
     ]
 
     assert differing == [], f"{differing}: these guides do not show the packaged text as a ```text block"
+
+
+@pytest.mark.reads_repository_docs
+def test_the_assistant_instructions_data_follows_the_package_and_the_guide() -> None:
+    """Home builds each paste from docs/assistant-instructions.json, not from this module.
+
+    A level whose gate changes would otherwise keep its old order on Home; a place,
+    field limit or rules file changed in the guide or the code would keep its old
+    value there, and a wrong limit makes an assistant cut the end of the paste.
+    """
+    root = Path(__file__).resolve().parents[1]
+    data = json.loads((root / "docs" / "assistant-instructions.json").read_text(encoding="utf-8"))
+    texts = {"skills": prominence.SKILLS_INSTRUCTION, "learning": prominence.LEARNING_INSTRUCTION}
+
+    assert set(data["before_level"]) == set(prominence.CANON)
+    for level, parts in data["before_level"].items():
+        assert "\n\n".join(texts[part] for part in parts) == prominence.user_instruction(level), level
+
+    guide = (root / "docs" / "prominence.md").read_text(encoding="utf-8")
+    places = guide.split("Paste it into:", 1)[1].split("\n\n", 2)[1]
+    bullets = [" ".join(item.split()) for item in places.split("\n- ")]
+    matched = []
+    for assistant in data["assistants"]:
+        name = assistant["id"]
+        assert assistant["context"] == prominence.context_for_surface(name), name
+        assert "where" in assistant or "file" in assistant, name
+        if "file" in assistant:
+            assert assistant["file"] == client_config.instruction_file(name, root).name, name
+        if "where" in assistant:
+            *path, field = assistant["where"]
+            place = " → ".join(path) + f' → *"{field}"*'
+            [bullet] = [bullet for bullet in bullets if place in bullet]
+            limit = assistant.get("field_limit")
+            assert (f"around {limit} characters" in bullet) if limit else ("characters" not in bullet), name
+            matched.append(bullet)
+    assert sorted(matched) == sorted(bullets), "the guide lists a place the data does not"
 
 
 # --- the capture predicate has to cover lifecycle consequences ---------------

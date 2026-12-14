@@ -414,8 +414,8 @@ def test_a_service_that_names_no_holds_content_keeps_the_old_stop(site, service,
     vault = service[0]
     real_call = link_save._call
 
-    async def older(client, tool, arguments):
-        body = await real_call(client, tool, arguments)
+    async def older(client, tool, *arguments):
+        body = await real_call(client, tool, *arguments)
         if tool == "inspect_memory":
             for source in body.get("sources", []):
                 source.pop("holds_content", None)

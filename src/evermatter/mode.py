@@ -38,6 +38,7 @@ import json
 import logging
 import math
 import os
+import sys
 import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -69,6 +70,7 @@ _QUIET_ALIAS_ENV = "EVERMATTER_QUIET_MODE"
 _CONFIG_PATH_ENV = "EVERMATTER_CONFIG_PATH"
 _RELEASE_ENV = "EVERMATTER_RELEASE_GPU_WHEN_IDLE"
 _PRELOAD_ENV = "EVERMATTER_PRELOAD_MODELS"
+_PRELOAD_RERANKER_ENV = "EVERMATTER_PRELOAD_RERANKER"
 _WATCHER_MAX_EMBED_FILES_ENV = "EVERMATTER_WATCHER_MAX_EMBED_FILES"
 
 
@@ -283,7 +285,7 @@ def resolve_mode() -> str:
 
 
 def preload_models(mode_name: str | None = None) -> bool:
-    """Whether policy permits eager model preload (performance, or an explicit opt-in).
+    """Whether policy permits eager model preload. The reranker also needs preload_reranker().
 
     `EVERMATTER_PRELOAD_MODELS` (truthy/falsy) overrides the mode default. The override
     is read HERE rather than only in `warmup` so `resolved()` — and therefore
@@ -296,6 +298,23 @@ def preload_models(mode_name: str | None = None) -> bool:
     if override is not None and override.strip() != "":
         return _truthy(override)
     return (mode_name or resolve_mode()) == "performance"
+
+
+def preload_reranker(mode_name: str | None = None) -> bool:
+    """Whether model preload also loads the cross-encoder reranker.
+
+    Off macOS the reranker runs on torch, and loading it imports torch and its CUDA libraries
+    into the serving worker even when no request uses it.
+    So preload leaves it to its first use unless `EVERMATTER_PRELOAD_RERANKER` asks for it. On
+    macOS it keeps today's preload: there auto-rerank runs on the Metal GPU. Kept out of `resolved()`:
+    bootstrap serves that whole dict, and no agent acts on this value.
+    """
+    if not preload_models(mode_name):
+        return False
+    override = os.environ.get(_PRELOAD_RERANKER_ENV)
+    if override is not None and override.strip() != "":
+        return _truthy(override)
+    return sys.platform == "darwin"
 
 
 def preload_cpu_caches() -> bool:
@@ -383,13 +402,13 @@ def reap_models_when_idle() -> bool:
     """Whether the idle reaper may unload the MODEL singletons, as opposed to caches.
 
     Preload and idle-unload are contradictory promises about the same object.
-    Preload says no user request ever pays a model load; the reaper hands exactly
+    Preload says no user request pays the load of a model it preloaded; the reaper hands exactly
     that load to whichever request arrives after the idle window closes. That is
     how a process with `preload_models: true` still reports `module_loaded: false`
     and still logs cold loads long after boot — the preload ran, and was undone.
 
-    So preload pins the models it loaded. Caches keep reaping either way: they are
-    cheap to rebuild and nothing promised to hold them. An EXPLICIT
+    Preload pins all model slots. Even a reranker that loads on first use stays resident
+    after that use. The reaper can always drop caches because they are cheap to rebuild. An explicit
     `EVERMATTER_RELEASE_GPU_WHEN_IDLE` stays authoritative in both directions — an
     operator who asked for the VRAM back gets it, and pays the reload.
     """

@@ -1480,37 +1480,57 @@ def owner_without_walk(vault_root: Path, value: str) -> str | None:
     page or several. A caller uses it to word a reply cheaply, never to decide one;
     `resolve_identifier_read_only` decides.
     """
+    owners = owners_without_walk(vault_root, value)
+    return owners[0] if owners is not None and len(owners) == 1 else None
+
+
+def owners_without_walk(vault_root: Path, value: str) -> tuple[str, ...] | None:
+    """Return the published owners, or None when a bounded lookup cannot establish them."""
     memory_id = parse_memory_ref(str(value or "").strip())
     if memory_id is None:
         return None
+    owners = owners_by_id_without_walk(vault_root, (memory_id,))
+    return owners[memory_id] if owners is not None else None
+
+
+def owners_by_id_without_walk(
+    vault_root: Path, ids: Iterable[str]
+) -> dict[str, tuple[str, ...]] | None:
+    """Resolve a batch of memory IDs using published ownership and bounded pending custody."""
+    wanted = _normalized_reference_ids(ids)
+    if not wanted:
+        return {}
     from .cli_ops import OpError
     from .vault_store import read
 
     root = Path(vault_root)
     try:
-        stored = _store_identity_owners(root, [memory_id])
+        stored = _store_identity_owners(root, wanted)
     except OpError as error:
         if error.code != read.DERIVED_BEHIND:
             raise
         return None  # the pending pages outnumber what a check reads: the lookup did not answer
     if stored is not None:
-        rows = list(stored[memory_id])
-    else:
-        answered, _snapshot = _owners_from_projection(root, (memory_id,))
-        if answered is None:
-            return None
-        from .find import RetrievalIndexWarming
+        return stored
+    answered, _snapshot = _owners_from_projection(root, wanted)
+    if answered is None:
+        return None
+    from .find import RetrievalIndexWarming
 
-        try:
-            projection = _settled_projection(root, _pending_reference_projection(root))
-        except RetrievalIndexWarming:
-            return None  # pending custody is not readable yet: the lookup did not answer
-        if projection is not None and projection.blocked_paths:
-            return None
-        rows = list(answered[memory_id])
-        if projection is not None:
-            rows = _apply_pending_identity(root, memory_id, rows, projection=projection)
-    return rows[0] if len(rows) == 1 else None
+    try:
+        projection = _settled_projection(root, _pending_reference_projection(root))
+    except RetrievalIndexWarming:
+        return None  # pending custody is not readable yet: the lookup did not answer
+    if projection is None:
+        return answered
+    if projection.blocked_paths:
+        return None
+    return {
+        identifier: tuple(
+            _apply_pending_identity(root, identifier, list(rows), projection=projection)
+        )
+        for identifier, rows in answered.items()
+    }
 
 
 def _reference_owner_view_read_only(

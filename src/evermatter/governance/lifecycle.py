@@ -1165,6 +1165,9 @@ def _verified_lifecycle_markers(
             lifecycle_only=True,
         )
     except Exception:  # noqa: BLE001 - unverifiable guard evidence must fail closed
+        # A wait that the read's deadline ended, such as for the receipt lock, ends the read instead: it proved
+        # nothing about the markers, and a fail-closed set would answer "everything withheld" in its place.
+        request_budget.checkpoint()
         return None
     intents: dict[str, list[dict[str, Any]]] = {}
     for record in records:
@@ -2231,7 +2234,20 @@ def receipt_markers_absent(vault_root: Path, checkpoint: Callable[[], None]) -> 
         return False
 
 
-_MARKER_FREE_RECORDS: ContextVar[Path | None] = ContextVar("marker_free_records", default=None)
+#: The one tombstone snapshot that every read of one vault's tombstones answers with in a read's body, keyed by the
+#: vault's root. The read rechecks it before its release.
+_PINNED_TOMBSTONES: ContextVar[tuple[Path, TombstoneSnapshot] | None] = ContextVar(
+    "pinned_tombstones", default=None,
+)
+
+
+@contextmanager
+def _pinning(root: Path, snapshot: TombstoneSnapshot) -> Iterator[None]:
+    token = _PINNED_TOMBSTONES.set((root, snapshot))
+    try:
+        yield
+    finally:
+        _PINNED_TOMBSTONES.reset(token)
 
 
 @contextmanager
@@ -2240,11 +2256,50 @@ def marker_free_records(vault_root: Path, checkpoint: Callable[[], None]) -> Ite
     if not receipt_markers_absent(vault_root, checkpoint):
         yield False
         return
-    token = _MARKER_FREE_RECORDS.set(vault_root.resolve())
-    try:
+    with _pinning(vault_root.resolve(), TombstoneSnapshot(frozenset(), _digest([]))):
         yield True
-    finally:
-        _MARKER_FREE_RECORDS.reset(token)
+
+
+@contextmanager
+def pinned_tombstones(vault_root: Path) -> Iterator[TombstoneSnapshot]:
+    """Read the vault's tombstones once and answer every read of them in the block with that snapshot.
+
+    The release compares ``marker_revision`` again (`tombstone_marker_revision`): the markers that a release decided
+    under are the ones that stand when it is released. Reading the receipt history that validates the markers honours
+    the read's deadline, which ends the read and is never taken for unverifiable markers.
+    """
+    from .. import state_paths
+
+    check = request_budget.current_checkpoint()
+    # The receipt lock waits within a read's allowance only when that allowance bounds disclosure
+    # (`receipts._receipt_lock`); otherwise it waits 30 s. A Records query pins under its admission allowance, which
+    # does not, so the pin bounds that wait by the same allowance here.
+    bounded = None if check is None else request_budget.ReadCheckpoint(check.budget, bound_disclosure=True, parent=check)
+    with request_budget.checking(bounded):
+        snapshot = tombstone_snapshot(vault_root)
+    with _pinning(state_paths.resolved_vault_path(vault_root, expanduser=False), snapshot):
+        yield snapshot
+
+
+def pinned_tombstones_current(vault_root: Path, pinned: TombstoneSnapshot) -> bool:
+    """Whether the markers that ``pinned`` was read from still stand, by their physical revision alone.
+
+    A fail-closed set withholds every governed path, so no later marker withholds more. An empty set whose revision
+    could not be named stands while the markers stay absent (`receipt_markers_absent`), which its read proved at its
+    decision. Markers whose revision could not be named prove nothing.
+    """
+    if FAIL_CLOSED_TOMBSTONE in pinned.paths:
+        return True
+    if pinned.marker_revision is None:
+        if pinned.paths:
+            return False
+        if receipt_markers_absent(vault_root, request_budget.checkpoint):
+            return True
+        # The absence check answers False for a deadline too. The deadline ends the read instead, as in
+        # `_verified_lifecycle_markers`: a stale release would answer that the collection is not found.
+        request_budget.checkpoint()
+        return False
+    return tombstone_marker_revision(vault_root) == pinned.marker_revision
 
 
 @dataclass(frozen=True, slots=True)
@@ -2339,8 +2394,9 @@ def tombstone_snapshot(vault_root: Path) -> TombstoneSnapshot:
     from .. import state_paths
 
     root = state_paths.resolved_vault_path(vault_root, expanduser=False)
-    if root == _MARKER_FREE_RECORDS.get():
-        return TombstoneSnapshot(frozenset(), _digest([]))
+    pinned = _PINNED_TOMBSTONES.get()
+    if pinned is not None and pinned[0] == root:
+        return pinned[1]
     return _cached_tombstone_snapshot(str(root), _tombstone_generation(root))
 
 

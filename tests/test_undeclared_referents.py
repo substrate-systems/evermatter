@@ -92,16 +92,22 @@ def _note(call, title: str, *names: str, full: bool = False) -> dict:
 
 
 def _edit(call, path: str, old: str, new: str) -> dict:
+    """Preview one edit, then commit what the preview approved.
+
+    A preview refuses what its commit would refuse. When the edit needs a relation decision, the
+    helper follows the refusal's retry: it previews again with `reviewed_none` and commits that.
+    """
     operation = {"kind": "replace_string", "old_string": old, "new_string": new}
     arguments = {"path": path, "why": "Add a source the review leaned on."}
-    semantic = call("edit_note", {**arguments, "operation": {**operation, "validate_only": True}})["semantic"]
+    preview = call("edit_note", {**arguments, "operation": {**operation, "validate_only": True}})
+    if "retry" in preview.get("error", {}):
+        operation |= {"relation_disposition": "reviewed_none", "relation_review_reason": NO_RELATION}
+        preview = call("edit_note", {**arguments, "operation": {**operation, "validate_only": True}})
+    semantic = preview["semantic"]
     operation["transition_token"] = semantic["transition_token"]
+    if "relation_disposition" in operation:
+        operation["relation_review_hash"] = semantic["transition_hash"]
     edited = call("edit_note", {**arguments, "operation": operation})
-    if "retry" in edited.get("error", {}):
-        edited = call("edit_note", {**arguments, "operation": {
-            **operation, "relation_disposition": "reviewed_none",
-            "relation_review_hash": semantic["transition_hash"], "relation_review_reason": NO_RELATION,
-        }})
     assert "error" not in edited, edited
     return edited
 
@@ -534,3 +540,22 @@ def test_a_restricted_writer_reads_a_folder_of_withheld_pages_like_a_folder_that
 
     assert seen["Saltmarsh"] == ("<folder>/roadmap", ["<folder>/roadmap"])
     assert seen["Harbourworks"] == seen["Saltmarsh"]
+
+
+def test_the_offered_route_without_a_type_asks_for_one_and_lists_the_active_types(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The block's route names no entity type, so following it as offered must say which argument to add."""
+    _vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+
+    refused = call("manage_memory", {
+        "operation": "connections.create_entity",
+        "arguments": {"name": "Kestrel", "summary": "A synthetic concept named Kestrel."},
+    })
+
+    error = refused["error"]
+    assert error["code"] == "MISSING_ARGUMENT"
+    assert "requires entity_type" in error["message"]
+    assert "concept" in error["message"], "the refusal lists the types the registry accepts"
+    assert "--help" not in error["message"], "an MCP caller has no command line to run"

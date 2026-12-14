@@ -38,6 +38,8 @@ from .. import (
     memory_refs,
     name_mentions,
     note_types,
+    originals,
+    page_lineage,
     recall_policy,
     semantic_contract,
     semantic_index,
@@ -425,6 +427,8 @@ class _Derivation:
         #: The prior paths whose claimants this commit changes; links naming them re-resolve.
         self.prior_names: dict[str, set[str]] = {}
         self.prior_changed: set[str] = set()
+        #: The earlier paths that each metered original's note claims for it (`_original_claims`).
+        self.original_claims: dict[str, tuple[str, ...]] = {}
         # The prior paths that a metered page claims or gives up: links that name one re-resolve to it.
         # One basis for the commit, so that the registry loads once and not once per page parse.
         self.type_basis = epistemic_graph.producer_type_basis(root)
@@ -863,7 +867,29 @@ class _Derivation:
     # ------------------------------------------------------------------ dependents
 
     def _paths_and_priors(self, paths: set[str]) -> set[str]:
-        return paths | {prior for path in paths for prior in self.prior_names.get(path, ())}
+        names = paths | {prior for path in paths for prior in self.prior_names.get(path, ())}
+        # A Markdown original keeps its bytes when it moves, so its note claims the paths it left. The
+        # pages that link to one re-derive on the original's account, as if the original claimed it.
+        return names | {claim for path in paths & self.metered for claim in self._original_claims(path)}
+
+    def _original_claims(self, rel: str) -> tuple[str, ...]:
+        """The earlier paths of the original at ``rel`` that its capture note's lineage claims.
+
+        The note is read from the store, not from this batch: an intent that failed runs alone.
+        """
+        if (known := self.original_claims.get(rel)) is not None:
+            return known
+        claims: tuple[str, ...] = ()
+        for note in originals.companion_paths(rel):
+            found = self.source(note)
+            if found is None or not page_lineage.may_hold_lineage(found[0]):
+                continue
+            front, _ = page_lineage.read_front_of_bytes(found[0])
+            if page_lineage.bound_original(front) == rel:
+                claims = page_lineage.original_paths(front)
+                break
+        self.original_claims[rel] = claims
+        return claims
 
     def _dependents(
         self,

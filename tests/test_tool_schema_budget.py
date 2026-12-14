@@ -155,7 +155,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # the measured wire up to 10.
 # `add_plan_item` and `edit_plan_item` name window_start and window_end for a day or period, so the recall agenda can
 # list it (carry-dated-agenda-in-recall); the total and both ceilings round the measured wire up to 10.
-TOTAL_BUDGET = 39_510
+# Domain packs share the read and write tools; `media.attach_readings` joined the write door's enum on 2026-12-13
+# (keep-originals-exact-to-the-agent), 18 B. The total rounds the measured wire up to 10.
+TOTAL_BUDGET = 39_720
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -176,14 +178,18 @@ TOOL_CEILINGS: dict[str, int] = {
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
-    "inspect_memory": 2440,
-    "list_review_items": 750,
+    # `pack.list` and `pack.preview` share the read door (add-domain-packs).
+    "inspect_memory": 2460,
+    "list_review_items": 800,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
     # `maintenance.collections` joined the write door (make-vault-store-canonical D16): 2,761 B.
     # `maintenance.rewrite_identity` and `maintenance.rollback_identity` joined it
     # (rename-stored-identifiers-to-evermatter): 2,824 B.
-    "manage_memory": 2830,
+    # `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` joined the write door
+    # (add-domain-packs): 2,897 B.
+    # `media.attach_readings` joined it (keep-originals-exact-to-the-agent): 2,921 B.
+    "manage_memory": 2930,
     "memory_settings": 1030,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on

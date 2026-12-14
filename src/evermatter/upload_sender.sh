@@ -48,10 +48,8 @@ KEPT=@@STATE_KEPT@@
 C_SAVED=@@CLOUD_SAVED@@
 C_ALREADY=@@CLOUD_ALREADY_SAVED@@
 C_RETAINED=@@CLOUD_RETAINED@@
-C_TICKET=@@CLOUD_TICKET_REFUSED@@
-C_LARGE=@@CLOUD_TOO_LARGE@@
-C_BUSY=@@CLOUD_BUSY@@
 C_ENDED=@@CLOUD_ENDED@@
+NO_RERUN=@@NO_RERUN@@
 
 say() { printf '%s\n' "$1"; }
 # The save's verdict sentence: a personal server sends its own; on Cloud the state names the Cloud line's.
@@ -64,16 +62,14 @@ outcome() {
   esac
 }
 # Cloud only: the gateway's own answers carry no state of the cell's, so they print the Cloud line's sentences
-# and the status read. A 401 or 413 refuses the ticket or the file only on a request that carries them, which
-# passes a second word.
+# and the status read. The server fills the arms from the table that the inline Cloud line also reads. A status
+# that refuses the ticket or the file is the gateway's only on a request that carries them, which passes a
+# second word.
+# The fill is a whole command, so a shell linter can parse this template.
+answer() { @@GATEWAY_ANSWERS@@; }
 gateway() {
   [ -n "$CLOUD" ] || return 1
-  case $1/$2 in
-    429/*|503/*) say "$C_BUSY" ;;
-    401/?*) say "$C_TICKET" ;;
-    413/?*) say "$C_LARGE" ;;
-    *) return 1 ;;
-  esac
+  answer "$1" "$2" || return 1
   say "$READ_STATUS"
 }
 # Cloud only: whether the gateway's own refusal ends this upload, given its status and its headers' file. The
@@ -239,10 +235,13 @@ case $CLOUD/$c in
   /404|/410) clean_upload; unknown ;;
   /*) unknown ;;
   # Cloud keeps this state through every refusal but the gateway's own end of the upload: its secret cannot be
-  # recovered once its file is gone, and the ticket cannot open a second session.
+  # recovered once its file is gone, and the ticket cannot open a second session. Only a bare 401, 404 or 410,
+  # which the gateway may give for the moment, and a "try later" status can change on a rerun.
   *) if ended "$c" "$D/y"; then say "$C_ENDED"; say "$READ_STATUS"; clean_upload; exit 1; fi
      gateway "$c" && exit 1
-     say "$SENT_UNKNOWN"; say "$READ_STATUS"; say "$REOPEN"; exit 1 ;;
+     say "$SENT_UNKNOWN"; say "$READ_STATUS"
+     case $c in @@RERUN_STATUSES@@) say "$REOPEN" ;; *) say "$NO_RERUN" ;; esac
+     exit 1 ;;
 esac
 o=$(header upload-offset "$D/y")
 [ -n "$o" ] || unknown

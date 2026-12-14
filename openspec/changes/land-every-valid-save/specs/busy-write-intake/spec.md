@@ -103,6 +103,68 @@ The generic relation check of a `remember` save SHALL run only in a vault that a
 - **THEN** the call refuses nothing for the relation line
 - **AND** the commit accepts the note
 
+### Requirement: A failure stops being announced a week after it failed
+
+The save notice SHALL stop counting and naming a failed or kept save seven days after it failed, and a count that leaves saves out SHALL say "in the last 7 days". The `unsettled_writes` block SHALL follow the same rule. Only the announcement ends: the save's row, input and review entry stay. A save whose outcome is unknown SHALL stay in the notice. When the notice's bounded read does not reach every save of the registration, it SHALL retire none.
+
+#### Scenario: A failure a week old is no longer announced
+
+- **WHEN** a login's save failed eight days ago and another failed two days ago
+- **THEN** the login's next owner reply counts and names only the newer one
+
+#### Scenario: A retired failure stays in review
+
+- **WHEN** the notice has stopped announcing a failed save
+- **THEN** the save is still listed in review with its input kept
+- **AND** the owner can redeem or dismiss it
+
+#### Scenario: A failure leaves the notice without a store change
+
+- **WHEN** a failed save turns seven days old while no save is written
+- **THEN** the next owner reply no longer counts or names it
+
+#### Scenario: A count that leaves out retired saves says so
+
+- **WHEN** a login holds one failed save two days old and one eight days old
+- **THEN** the notice reads "1 save failed in the last 7 days; see review."
+
+#### Scenario: A backlog beyond the read retires nothing
+
+- **WHEN** one scope of a registration holds more failed saves than the notice's bounded read covers, all older than seven days
+- **AND** another scope of the registration holds one failed save two days old and one eight days old
+- **THEN** the notice counts every one of them and carries no "in the last 7 days"
+
+#### Scenario: An unconfirmed save is never retired
+
+- **WHEN** a save whose outcome is unknown failed thirty days ago
+- **THEN** the notice still counts it as not confirmed
+
+### Requirement: The unsettled list leaves out what the notice retires
+
+A save or recall reply's `unsettled_writes` block SHALL leave out of its saves, counts and summary each failed or kept save that the save notice retires for the caller's registration, unless the login holds receipts under an older access identifier outside the scope index. When it leaves saves out beside ones it names, its summary SHALL end "Older failed saves are left out of this list; they stay in review." A block that leaves nothing out is unchanged.
+
+#### Scenario: An old failure leaves the list
+
+- **WHEN** a login's kept save failed eight days ago and another failed six days ago
+- **THEN** its next save reply's `unsettled_writes` lists and counts only the newer one
+- **AND** its `user_summary` names only the newer one and ends with the sentence about older ones
+
+#### Scenario: A list of old saves alone goes quiet
+
+- **WHEN** every failed and kept save of a login failed over seven days ago
+- **THEN** its save replies carry no `unsettled_writes` block for them
+- **AND** each save is still in review
+
+#### Scenario: An unconfirmed save stays listed
+
+- **WHEN** a save whose outcome is unknown failed thirty days ago
+- **THEN** `unsettled_writes` still lists it as not confirmed
+
+#### Scenario: A registration that retires nothing lists everything
+
+- **WHEN** the notice's bounded read cannot reach every save of a registration
+- **THEN** each login's `unsettled_writes` lists its saves of every age, with no sentence about older ones
+
 ## MODIFIED Requirements
 
 ### Requirement: A save its arguments condemn is refused, not queued
@@ -234,42 +296,6 @@ An owner command's reply object from the serving process SHALL carry `save_notic
 
 - **WHEN** a scope holds three failed rows written by an earlier release, each failed within seven days
 - **THEN** each eligible owner reply carries "3 saves failed; see review." until the owner dismisses them or they pass seven days
-
-### Requirement: A failure stops being announced a week after it failed
-
-The save notice SHALL stop counting and naming a failed or kept save seven days after it failed, and a count that leaves saves out SHALL say "in the last 7 days". Only the notice ends: the save's row, input and review entry stay, and `unsettled_writes` is unchanged. A save whose outcome is unknown SHALL stay in the notice. When the notice's bounded read does not reach every save of the registration, it SHALL retire none.
-
-#### Scenario: A failure a week old is no longer announced
-
-- **WHEN** a login's save failed eight days ago and another failed two days ago
-- **THEN** the login's next owner reply counts and names only the newer one
-
-#### Scenario: A retired failure stays in review
-
-- **WHEN** the notice has stopped announcing a failed save
-- **THEN** the save is still listed in review with its input kept
-- **AND** the owner can redeem or dismiss it
-
-#### Scenario: A failure leaves the notice without a store change
-
-- **WHEN** a failed save turns seven days old while no save is written
-- **THEN** the next owner reply no longer counts or names it
-
-#### Scenario: A count that leaves out retired saves says so
-
-- **WHEN** a login holds one failed save two days old and one eight days old
-- **THEN** the notice reads "1 save failed in the last 7 days; see review."
-
-#### Scenario: A backlog beyond the read retires nothing
-
-- **WHEN** one scope of a registration holds more failed saves than the notice's bounded read covers, all older than seven days
-- **AND** another scope of the registration holds one failed save two days old and one eight days old
-- **THEN** the notice counts every one of them and carries no "in the last 7 days"
-
-#### Scenario: An unconfirmed save is never retired
-
-- **WHEN** a save whose outcome is unknown failed thirty days ago
-- **THEN** the notice still counts it as not confirmed
 
 ### Requirement: A failed save is named on its sender's next owner reply
 

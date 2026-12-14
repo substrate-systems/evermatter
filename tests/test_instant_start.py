@@ -49,6 +49,7 @@ from evermatter import (
 )
 from evermatter import doctor as doctor_module
 from evermatter import find as find_module
+from evermatter import mode as mode_module
 from evermatter.__main__ import main
 from evermatter.governance.principal import library_scope
 
@@ -56,6 +57,8 @@ from evermatter.governance.principal import library_scope
 @pytest.fixture(autouse=True)
 def _reset_readiness(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("EVERMATTER_PRELOAD_MODELS", "1")
+    # These tests model the full preload set; the reranker's default is tested on its own.
+    monkeypatch.setenv("EVERMATTER_PRELOAD_RERANKER", "1")
     # Other test modules may exercise the lean-install soft-fail path first.
     # These tests independently model a fresh process whose warmup can defer
     # embedding work, so they must not inherit that process-global sentinel.
@@ -454,6 +457,31 @@ def test_warm_all_marks_components_ready_in_semantic_lexical_model_order(
     ]
     for c in readiness.COMPONENTS:
         assert readiness.is_ready(c) is True
+
+
+def test_preload_leaves_the_reranker_to_its_first_use_off_macos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lazy reranker must still be ready for the first explicit request."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_PRELOAD_RERANKER", raising=False)
+    monkeypatch.setattr(mode_module.sys, "platform", "linux")
+    loaded: list[str] = []
+    monkeypatch.setattr(warmup, "warm_retrieval_catalog", lambda vr: True, raising=False)
+    monkeypatch.setattr(warmup, "warm_caches", lambda vr, **_kw: {})
+    monkeypatch.setattr("evermatter.semantic_contract.warm_corpus_context", lambda _root: None)
+    monkeypatch.setattr(embeddings, "get_model", lambda: loaded.append("embeddings") or object())
+    monkeypatch.setattr(embeddings, "get_reranker", lambda: loaded.append("reranker") or object())
+    monkeypatch.setattr(embeddings, "clip_enabled", lambda: False)
+
+    warmup.warm_all(tmp_path)
+
+    assert loaded == ["embeddings"]
+    assert readiness.is_ready("reranker") is True
+    assert mode_module.preload_reranker() is False
+
+    monkeypatch.setattr(mode_module.sys, "platform", "darwin")
+    assert mode_module.preload_reranker() is True
 
 
 def test_warm_all_marks_semantic_corpus_ready_before_optional_cache_warm(

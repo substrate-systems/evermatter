@@ -4,7 +4,7 @@ Reclassification (`reclassify_source.py`) moves a Source through `move_file(upda
 
 ## Goals / Non-Goals
 
-**Goals:** move the legacy `Sources/Other` files without changing any append-only byte; make every move reversible; show every referrer outcome before a move.
+**Goals:** move the legacy `Sources/Other` files without changing any append-only byte except a repointed link, which the governed pointer write records; make every move reversible; show every referrer outcome before a move.
 
 **Non-Goals:** rewriting append-only content; redirecting writes; inferring a classification that was never recorded.
 
@@ -12,7 +12,7 @@ Reclassification (`reclassify_source.py`) moves a Source through `move_file(upda
 
 ### 1. A referrer changes only when its bytes change
 
-`rewrite_wikilinks_for_move` reports a change only when the rewritten text differs from the input. The append-only guard keeps refusing any real write to an append-only file. After this fix it refuses only path-form links, which are the links that would dangle.
+`rewrite_wikilinks_for_move` reports a change only when the rewritten text differs from the input. The append-only guard keeps refusing any real write to an append-only file. After this fix it refuses only path-form links, which are the links that would dangle. A link that a move repoints goes through the governed pointer write of `add-curation-relocation-protocol` instead.
 
 ### 2. Canonical frontmatter holds a reversible history
 

@@ -189,6 +189,7 @@ tests/test_recall_multilingual_embeddings.py
 tests/test_recall_multilingual_fixtures.py
 tests/test_recall_multilingual_lexical.py
 tests/test_recall_multilingual_twins_fixture.py
+tests/test_records_contention_drill.py
 tests/test_records_recall_reconcile.py
 tests/test_report_offline.py
 tests/test_retrieve_nudge_conversation.py

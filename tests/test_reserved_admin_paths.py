@@ -2292,14 +2292,14 @@ def test_recall_walk_prunes_reserved_trees_before_enumerating_children(
     private.mkdir(parents=True)
     (private / "private.md").write_text("# Private\n", encoding="utf-8")
 
-    real_iterdir = Path.iterdir
+    real_scandir = os.scandir
 
-    def guarded_iterdir(path: Path):
-        if path == private:
+    def guarded_scandir(path):
+        if Path(path) == private:
             pytest.fail("reserved tree reached corpus child enumeration")
-        return real_iterdir(path)
+        return real_scandir(path)
 
-    monkeypatch.setattr(Path, "iterdir", guarded_iterdir)
+    monkeypatch.setattr(os, "scandir", guarded_scandir)
 
     assert list(find_corpus.walk_md(kb)) == [visible]
 
@@ -4929,6 +4929,10 @@ def test_every_command_and_finite_selector_has_total_path_role_metadata() -> Non
         },
         "query_dataset": {"path"},
         "read_media": {"path", "paths"},
+        "read_guarded_note": {"path"},
+        "create_guarded_note": {"sources"},
+        "supersede_guarded_note": {"path", "sources"},
+        "set_guarded_note_status": {"path"},
     }
 
     for command in (*commands.COMMANDS, *commands.PRODUCT_COMMANDS):

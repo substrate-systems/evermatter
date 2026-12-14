@@ -1181,6 +1181,11 @@ class _HeldFileResponse(FileResponse):
         await send({"type": "http.response.body", "body": f"--{boundary}--".encode("latin-1"), "more_body": False})
 
 
+def _original_busy() -> JSONResponse:
+    return JSONResponse({"code": "ORIGINAL_BUSY", "reason": "other downloads are in progress; retry shortly"},
+                        status_code=503, headers={**_RECOVERY_HEADERS, "retry-after": "5"})
+
+
 class _OriginalDownloadResponse(Response):
     """Starlette sends only a held, verified original; this response owns its lifetime."""
 
@@ -1232,6 +1237,10 @@ class _OriginalDownloadResponse(Response):
                 # A pathsend extension may consume the file after ASGI returns; cleanup must await the actual stream.
                 extensions = {key: value for key, value in scope.get("extensions", {}).items() if key != "http.response.pathsend"}
                 await response({**scope, "extensions": extensions}, receive, checked_send)
+        except artifact_recovery.RecoveryBusy:
+            if started:
+                raise
+            await _original_busy()(scope, receive, send)
         except (artifact_recovery.RecoveryUnavailable, reserved_paths.ReservedPathLeafError):
             if started:
                 raise
@@ -2060,8 +2069,7 @@ class _CloudOriginalDownloadResponse(Response):
                 raise
             # An evicted original whose store cannot supply it is retryable; anything else says nothing about the path.
             if isinstance(error, artifact_recovery.RecoveryBusy):
-                refusal = JSONResponse({"code": "ORIGINAL_BUSY", "reason": "other downloads are in progress; retry shortly"},
-                    status_code=503, headers={**_RECOVERY_HEADERS, "retry-after": "5"})
+                refusal = _original_busy()
             elif too_large := _hydration_too_large(error.__cause__):
                 refusal = too_large
             elif isinstance(error.__cause__, media_store.MediaStoreError):

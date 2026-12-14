@@ -67,6 +67,8 @@ and CPU count at both: a number measured beside other work on the host says so. 
 
 Each arm starts in a fresh process without inherited Evermatter settings. It builds its vault under `TMPDIR`. The optional Python audit reports the paths it
 observes outside scratch under `outside_reads`. See `outside_reads_scope` for its limits.
+`held_outside` checks native code apart from the Python events: the files the process holds open
+or mapped at each sample, as the kernel resolves them. See `held_outside_scope`.
 """
 
 from __future__ import annotations
@@ -323,17 +325,27 @@ class ReadAudit:
 
     SCOPE = (
         "Python open, directory listing and SQLite connection events with path arguments. "
-        "Excludes code, interpreter, kernel paths and the temp directory itself. "
+        "Excludes code, interpreter, kernel paths, the temp directory itself and the directories above scratch. "
         "Relative paths use the working directory. Descriptor-relative opens, symlink targets "
         "and native I/O can escape observation."
     )
+    HELD_SCOPE = (
+        "Files this process holds open or mapped at each sample, named by the kernel: after the build "
+        "and after each condition. Covers native code, symlink targets and descriptor-relative opens. "
+        "Excludes scratch, code, the interpreter, shared libraries, system data and configuration. "
+        "A file opened and closed between two samples escapes it."
+    )
     _EVENTS = frozenset({"open", "os.listdir", "os.scandir", "sqlite3.connect"})
     _KERNEL = ("/proc/", "/sys/", "/dev/")
+    #: What native code may hold outside scratch: shared libraries, locale and zone data, system configuration.
+    _SYSTEM = ("/usr/lib/", "/usr/lib64/", "/lib/", "/lib64/", "/usr/share/", "/etc/")
 
     def __init__(self) -> None:
         self._allowed: tuple[str, ...] | None = None
         self._temp = ""
+        self._walk: frozenset[str] = frozenset()
         self.outside: dict[str, str] = {}
+        self.held: dict[str, str] = {}
         sys.addaudithook(self._hook)
 
     def confine(self, root: Path) -> None:
@@ -354,7 +366,12 @@ class ReadAudit:
             for path in (str(item), os.path.realpath(item))
         }
         self._temp = tempfile.gettempdir()
+        # A guarded writer lists each directory from "/" down to its file, so each ancestor of scratch.
+        self._walk = frozenset(
+            str(parent) for item in (root, os.path.realpath(root)) for parent in Path(item).parents
+        )
         self.outside = {}
+        self.held = {}
         self._allowed = (*sorted(found), *self._KERNEL)
 
     def release(self) -> None:
@@ -376,13 +393,47 @@ class ReadAudit:
             path = urllib.request.url2pathname(authority + uri.path)
         # Python does not give the hook a directory descriptor for relative paths.
         path = os.path.normpath(os.path.join(os.getcwd(), path))
-        # "/" is where a guarded writer starts walking down to its file; its parts are audited as they open.
-        if path in (self._temp, os.sep) or path in allowed or (path + os.sep).startswith(allowed):
+        if (
+            path == self._temp
+            or path in self._walk
+            or path in allowed
+            or (path + os.sep).startswith(allowed)
+        ):
             return
         self.outside.setdefault(path, event)
 
+    def sample_held(self) -> None:
+        """Record the files this process holds now outside scratch, as the kernel resolves them."""
+        allowed = self._allowed
+        if allowed is None or not os.path.isdir("/proc/self/fd"):
+            return
+        held: dict[str, str] = {}
+        for entry in os.listdir("/proc/self/fd"):
+            if int(entry) <= 2:
+                continue  # the standard streams the parent hands down
+            try:
+                target = os.readlink(f"/proc/self/fd/{entry}")
+            except OSError:
+                continue  # closed since the listing
+            # Sockets, pipes and anonymous inodes have no path.
+            if target.startswith(os.sep):
+                held.setdefault(target.removesuffix(" (deleted)"), "descriptor")
+        with open("/proc/self/maps", encoding="utf-8", errors="surrogateescape") as maps:
+            for line in maps:
+                fields = line.rstrip("\n").split(maxsplit=5)
+                if len(fields) == 6 and fields[5].startswith(os.sep):
+                    held.setdefault(fields[5].removesuffix(" (deleted)"), "mapping")
+        for path, kind in held.items():
+            if not (path + os.sep).startswith((*allowed, *self._SYSTEM)):
+                self.held.setdefault(path, kind)
+
     def report(self) -> list[dict[str, str]]:
         return [{"path": path, "event": event} for path, event in sorted(self.outside.items())]
+
+    def report_held(self) -> list[dict[str, str]] | None:
+        if not os.path.isdir("/proc/self/fd"):
+            return None  # no kernel view on this platform
+        return [{"path": path, "kind": kind} for path, kind in sorted(self.held.items())]
 
 
 def _peak_rss_mib() -> float | None:
@@ -421,9 +472,16 @@ def _environment(base: Path) -> Iterator[None]:
         "EVERMATTER_LOG_DIR": str(base / "log"),
         "EVERMATTER_WRITER_LEASE_STATE_DIR": str(base / "state" / "writer-lease"),
         "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+        "EVERMATTER_MEDIA_STORE_CONFIG": str(base / "config" / "media-store.json"),
     }
     for name in ("home", "config", "log", "tmp"):
         (base / name).mkdir(exist_ok=True)
+    # The hard floor follows the host's free disk, so near it every upload of the upload condition
+    # is refused. Each upload is about 30 KiB, so the scratch vault switches the floor off.
+    vault = str((base / "vault").resolve())
+    (base / "config" / "media-store.json").write_text(
+        json.dumps({"vaults": {vault: {"small_save_floor_bytes": 0}}}), encoding="utf-8"
+    )
     temp_directory, tempfile.tempdir = tempfile.tempdir, str(base / "tmp")
     # `mimetypes` reads the system's /etc/mime.types, which is a path outside the scratch root;
     # its built-in table names the types an upload needs.
@@ -556,13 +614,26 @@ def _start_coordinator(base: Path, stack: contextlib.ExitStack) -> str:
     return f"http://127.0.0.1:{listener.getsockname()[1]}"
 
 
+_FENCED_AT_STOP: list[str] = []
+
+
 def _stop_writer() -> None:
     """Close this process's writer-lease manager, as an owner stops the service before an offline apply."""
     from evermatter import writer_lease
+    from evermatter.cli_ops import OpError
 
     manager = writer_lease._MANAGERS.pop(writer_lease.LeaseConfig.from_env(), None)
-    if manager is not None:
+    if manager is None:
+        return
+    try:
         manager.close()
+    except OpError as error:
+        # Before the harness started the renewer, the lease lapsed during read-only turns; a
+        # lapsed lease has nothing left to release. Report it rather than discard the child's
+        # finished measurement.
+        if error.code != "WRITER_FENCED":
+            raise
+        _FENCED_AT_STOP.append(error.message)
 
 
 @contextlib.contextmanager
@@ -666,7 +737,11 @@ def _store_arm(
             ):
                 raise RuntimeError("the vault did not migrate to store mode")
         migrated = time.perf_counter()
-    store_runtime.serve(vault, writer_lease.get_manager())
+    manager = writer_lease.get_manager()
+    store_runtime.serve(vault, manager)
+    # The service starts the renewer with its lifecycle; without it the lease lapses during read-only turns
+    # and a turn reacquires the store, a cost the shipped service never pays.
+    manager.start_renewer()
     rows = [SimpleNamespace(path=path, title=Path(path).stem) for path in named]
     external = RequestPrincipal(audience_id="external", surface="mcp")
 
@@ -996,6 +1071,7 @@ def run(
     records: dict[str, list[dict]] = {name: [] for name in ordered}
     builds = []
     outside: list[dict] = []
+    held: list[dict] | None = []
     for pair in range(pairs):
         order = SHAPES if pair % 2 == 0 else SHAPES[::-1]
         for rows in records.values():
@@ -1014,8 +1090,11 @@ def run(
                 )
             report = json.loads(child.stdout)
             outside.extend(report.pop("outside_reads"))
+            child_held = report.pop("held_outside")
+            held = None if held is None or child_held is None else held + child_held
             builds.append({"pair": pair + 1, "shape": shape, "setup_seconds": report.pop("setup_seconds"),
-                           "rss_peak_mib": report.pop("rss_peak_mib")})
+                           "rss_peak_mib": report.pop("rss_peak_mib"),
+                           "writer_fenced_at_stop": report.pop("writer_fenced_at_stop")})
             for name, result in report.pop("conditions").items():
                 row = records[name][-1]
                 row[shape] = result["metrics"]
@@ -1043,6 +1122,7 @@ def run(
         },
         "conditions": conditions,
         "outside_reads": outside,
+        "held_outside": held,
     }
 
 
@@ -1078,6 +1158,7 @@ def _measure_arm(
                 switch_ms = runtime_resources.configure_gil_switch_interval() * 1000.0
                 built = build(base, pages, seed, script, shared, stack)
                 after_build = _peak_rss_mib()
+                audit.sample_held()
                 cases = build_turns(
                     built.named, turns, turn_words, seed, script=script, common=common
                 )
@@ -1092,6 +1173,7 @@ def _measure_arm(
                     conditions[name] = {
                         "metrics": metrics, "load": load.report(), "window": {"start": start, "end": _host_state()},
                     }
+                    audit.sample_held()
                 peak = _peak_rss_mib()
         finally:
             os.chdir(home)
@@ -1111,6 +1193,9 @@ def _measure_arm(
         "conditions": conditions,
         "outside_reads": audit.report(),
         "outside_reads_scope": audit.SCOPE,
+        "held_outside": audit.report_held(),
+        "held_outside_scope": audit.HELD_SCOPE,
+        "writer_fenced_at_stop": list(_FENCED_AT_STOP),
     }
 
 
@@ -1174,6 +1259,12 @@ def _print_report(report: dict) -> None:
         print(report["outside_reads_scope"])
     for read in (reads or [])[:20]:
         print(f"    {read['event']} {read['path']}")
+    held = report["held_outside"]
+    print(f"\n  files held outside scratch, as the kernel names them: {'not sampled' if held is None else len(held)}")
+    if held is not None:
+        print(report["held_outside_scope"])
+    for item in (held or [])[:20]:
+        print(f"    {item['kind']} {item['path']}")
 
 
 def main(argv: list[str] | None = None) -> int:

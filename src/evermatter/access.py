@@ -37,7 +37,7 @@ from pathlib import Path
 
 import yaml
 
-from .kbdir import managed_root, managed_split_parts
+from .kbdir import Layout, managed_root, managed_split_parts
 
 log = logging.getLogger(__name__)
 
@@ -168,6 +168,30 @@ def bind_bounded_policy(vault_root: Path, state: _PolicyState) -> Iterator[None]
         yield
     finally:
         _BOUND_ACCESS_POLICY.reset(token)
+
+
+def unbounded_policy_state(vault_root: Path) -> _PolicyState:
+    """The Access state that `access_tier` reads, from the file whatever its size and outside any bound state.
+
+    A snapshot read whose Access rules the bounded check cannot prove decides under it, as the store
+    thread would (design D4): invalid YAML gives no rules, and a failed read the degraded state.
+    """
+    token = _BOUND_ACCESS_POLICY.set(None)
+    try:
+        return _policy_state(vault_root)
+    finally:
+        _BOUND_ACCESS_POLICY.reset(token)
+
+
+def policy_file_stamp(vault_root: Path) -> _PolicySignature | str:
+    """The stat of `_access.yaml`, following links, for a recheck at fixed cost. Absence and a failed stat
+    are values of their own."""
+    try:
+        return _policy_signature(access_config_path(vault_root))
+    except FileNotFoundError:
+        return MISSING_POLICY_FINGERPRINT
+    except OSError as error:
+        return f"unreadable:{error.errno}"
 
 
 def _publication_policy_evidence(vault_root: Path) -> tuple[PublicationPolicySnapshot, bytes | None] | None:
@@ -304,7 +328,7 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
     return _bound_to_areas(fingerprint), cfg, False
 
 
-def _kb_relative(rel_path: str) -> str:
+def _kb_relative(rel_path: str, translated_for: Layout | None = None) -> str:
     """Strip a leading `<managed root>/` so config entries are KB-relative.
 
     Callers pass either form (``<managed root>/Reference/x.md`` or
@@ -312,7 +336,7 @@ def _kb_relative(rel_path: str) -> str:
     """
     rel = rel_path.replace("\\", "/").strip("/")
     parts = rel.split("/")
-    below = managed_split_parts(parts, key=str.casefold)
+    below = managed_split_parts(parts, key=str.casefold, layout=translated_for)
     if below is not None:
         return "/".join(below)
     return rel
@@ -324,12 +348,13 @@ def _under(prefix: str, kb_rel: str) -> bool:
     return bool(p) and (kb_rel == p or kb_rel.startswith(p + "/"))
 
 
-def _matches(prefixes: list[str], kb_rel: str) -> bool:
+def _matches(prefixes: list[str], kb_rel: str, *, translated: bool = False) -> bool:
     # layout imports modules that import access, so it waits for the first call.
     from . import layout
 
     # A tier is authored against the wrapper; the served layout reads it, and the file stays as written.
-    return any(_under(p, kb_rel) for p in layout.read_selectors(tuple(prefixes)))
+    values = prefixes if translated else layout.read_selectors(tuple(prefixes))
+    return any(_under(p, kb_rel) for p in values)
 
 
 def matches_below(prefixes: list[str], folder: str) -> bool | None:
@@ -361,12 +386,12 @@ def access_tier(vault_root: Path, rel_path: str) -> str:
     return tier_in(cfg, rel_path)
 
 
-def tier_in(cfg: dict[str, list[str]], rel_path: str) -> str:
+def tier_in(cfg: dict[str, list[str]], rel_path: str, *, translated_for: Layout | None = None) -> str:
     """The tier that the parsed config `cfg` gives `rel_path`, for a caller that holds a config of its own."""
-    if _excluded_under(cfg, False, rel_path):
+    kb_rel = _kb_relative(rel_path, translated_for)
+    if _matches(cfg["excluded"], kb_rel, translated=translated_for is not None):
         return TIER_EXCLUDED
-    kb_rel = _kb_relative(rel_path)
-    if _matches(cfg["readonly"], kb_rel):
+    if _matches(cfg["readonly"], kb_rel, translated=translated_for is not None):
         return TIER_READONLY
     head = kb_rel.split("/", 1)[0]
     # Case-insensitive: an uppercase `SOURCES/` aliases the real `Sources/` on a

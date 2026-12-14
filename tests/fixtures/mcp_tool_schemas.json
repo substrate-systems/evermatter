@@ -760,6 +760,8 @@
             "files.move",
             "files.classify",
             "faces.status",
+            "pack.list",
+            "pack.preview",
             "episodes.material",
             "episodes.inspect",
             "episodes.candidates",
@@ -845,6 +847,10 @@
           "type": "array",
           "description": "Keep only these kinds of item."
         },
+        "continuation": {
+          "type": "string",
+          "description": "Held packs: last reply's continuation."
+        },
         "limit": {
           "type": "integer"
         }
@@ -889,6 +895,7 @@
             "media.replicate",
             "media.attach_speech",
             "media.rename_speakers",
+            "media.attach_readings",
             "review.decide_vocabulary",
             "review.redeem_save",
             "review.question",
@@ -910,6 +917,11 @@
             "faces.set",
             "faces.name",
             "faces.delete",
+            "pack.install",
+            "pack.upgrade",
+            "pack.disable",
+            "pack.enable",
+            "pack.export",
             "episodes.input",
             "episodes.prepare",
             "episodes.disposition",

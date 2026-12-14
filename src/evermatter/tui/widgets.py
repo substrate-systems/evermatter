@@ -296,13 +296,13 @@ class RecoveryPanel(Vertical):
     """
 
     class Chosen(Message):
-        def __init__(self, panel: "RecoveryPanel", action: str) -> None:
+        def __init__(self, panel: RecoveryPanel, action: str) -> None:
             super().__init__()
             self.panel = panel
             self.action = action
 
         @property
-        def control(self) -> "RecoveryPanel":
+        def control(self) -> RecoveryPanel:
             return self.panel
 
     def compose(self) -> ComposeResult:

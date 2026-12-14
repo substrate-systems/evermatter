@@ -863,13 +863,33 @@ def test_start_without_plan_and_reason_is_refused_and_leaves_no_job(server, vaul
 @pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
 def test_a_remote_merge_of_folder_splits_runs_as_the_owners_previewed_job(server, vault) -> None:
     """Defect: a request-bound merge moves about one file per call on a large vault, so the owner cannot finish it."""
+    from evermatter.governance import raw_protection
+
     evidence = vault / "Knowledge Base" / "Evidence"
-    for folder, names in (("Garden", ("a", "b", "c")), ("garden", ("d", "e"))):
+    for folder, names in (("Garden", ("a", "b", "c", "d")), ("garden", ("e",))):
         (evidence / folder).mkdir(parents=True)
         for name in names:
             (evidence / folder / f"{name}.md").write_text("---\ntype: note\n---\n\nBody.\n", encoding="utf-8")
+    # Both files must appear in the paginated receipt even when the summary drops its list.
+    original = evidence / "garden" / f"{raw_protection.PREFIX}rain.md"
+    original.write_bytes(b"# Rain\n")
+    companion = original.with_name(original.name + ".md")
+    companion.write_text(raw_protection.protect(
+        f"---\n{memory_refs.ID_FIELD}: {memory_refs.new_id()}\n---\n# Log\n",
+        artifact_path=original.relative_to(vault).as_posix(), digest=hashlib.sha256(original.read_bytes()).hexdigest(),
+    ))
+    files = ("e.md", original.name, companion.name)
 
     async def scenario(client):
+        collision = evidence / "Garden" / companion.name
+        collision.write_text("Another page.\n")
+        handle, blocked = await _preview_job(client, {"kind": "path-variants"})
+        entries = await _receipt_entries(client, handle["run_id"])
+        assert {entry["path"] for entry in entries if entry["kind"] == "skipped"} == {
+            path.relative_to(vault).as_posix() for path in (original, companion)
+        }
+        assert blocked["receipt"]["result"]["blocked_count"] == 2
+        collision.unlink()
         handle, previewed = await _preview_job(client, {"kind": "path-variants"})
         planned = await _receipt_entries(client, handle["run_id"])
         started = await _call(client, "repair_memory", {
@@ -883,13 +903,13 @@ def test_a_remote_merge_of_folder_splits_runs_as_the_owners_previewed_job(server
 
     assert previewed["state"] == "completed"
     assert {(entry["path"], entry["value"]) for entry in planned if entry["kind"] == "planned"} == {
-        *((f"Knowledge Base/Evidence/garden/{name}.md", f"Knowledge Base/Evidence/Garden/{name}.md") for name in ("d", "e")),
+        *((f"Knowledge Base/Evidence/garden/{name}", f"Knowledge Base/Evidence/Garden/{name}") for name in files),
         ("Knowledge Base/Evidence/garden", "removed once empty"),
     }
     assert started["state"] == "running"
     assert merged["state"] == "completed" and merged["receipt"]["notes"]["outcome"] == "committed"
     assert {entry["path"] for entry in entries if entry["kind"] == "committed"} == {
-        f"Knowledge Base/Evidence/Garden/{name}.md" for name in ("d", "e")
+        f"Knowledge Base/Evidence/Garden/{name}" for name in files
     }
     assert not (evidence / "garden").exists()
 

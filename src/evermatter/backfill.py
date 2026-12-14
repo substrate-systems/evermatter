@@ -37,16 +37,26 @@ from . import (
     media_types,
     preserve,
     prior_claims,
+    prior_extraction,
     recall_policy,
     rename_journal,
     runtime_resources,
     scene_frames,
     semantic_segments,
+    speaker_names,
 )
 from .kbdir import managed_root, managed_root_label, outside_managed_root
 from .vault import (
-    FrontmatterError, MISSING_CONTENT_HASH, PathGuard, PathGuardError, PlannedWrite,
-    VAULT_SCAN_SKIP_DIRS, in_append_only_tree, post_commit_batch_fanout, read_frontmatter_header,
+    MISSING_CONTENT_HASH,
+    VAULT_SCAN_SKIP_DIRS,
+    FrontmatterError,
+    PathGuard,
+    PathGuardError,
+    PlannedWrite,
+    in_append_only_tree,
+    parse_frontmatter,
+    post_commit_batch_fanout,
+    read_frontmatter_header,
     read_guarded_text,
 )
 
@@ -139,22 +149,43 @@ def _ocr_done(sidecar: Path) -> bool:
     return v is not None and v not in _NOT_DONE and not v.startswith("failed:")
 
 
+def _tracks_are_the_labels(page: str) -> bool:
+    """Whether the page declares its recording's tracks and each is single-voice: a track's name is then
+    its speaker's label, and the diarizer has nothing to split, so no reading of it carries `+diarized`."""
+    tracks = preserve.declared_speech_tracks(page)
+    return bool(tracks) and all(track.single_voice for track in tracks)
+
+
 def _needs_rediarize(sidecar: Path, media_type: str | None) -> bool:
     """True for an audio/video sidecar transcribed BEFORE diarization was enabled: a
     completed ASR engine (not pending/failed/no-audio) without the `+diarized` marker —
-    that marker is the re-diarize done-state, which keeps the pass idempotent."""
+    that marker is the re-diarize done-state, which keeps the pass idempotent. A recording of
+    single-voice tracks is done once its page is read by them or holds speakers: names that a person
+    gave those speakers must survive the pass."""
     if media_type not in ("audio", "video"):
         return False
     v = _extracted_engine(sidecar)
     if v is None or v in _NOT_DONE or v.startswith("failed:") or v == "no-audio":
         return False
-    return not v.endswith("+diarized")
+    if v.endswith("+diarized"):
+        return False
+    page = sidecar.read_text("utf-8")
+    return not (_tracks_are_the_labels(page) and ("+tracks" in v or parse_frontmatter(page)[0].get("speakers")))
+
+
+def _person_named_speakers(sidecar: Path) -> bool:
+    """True when a person named a speaker on the page: a re-reading would label that speaker `Speaker A` again."""
+    return any(
+        entry["basis"] == speaker_names.BASIS_PERSON
+        for entry in prior_extraction.names_of(sidecar.read_text("utf-8"))
+    )
 
 
 def _needs_retime(sidecar: Path, media_type: str | None, *, diarize: bool | None = None) -> bool:
     """True for an audio/video sidecar transcribed BEFORE timed transcripts: a
     completed ASR engine (not pending/failed/no-audio) without the `+timed`
-    marker — that marker is the re-time done-state, keeping the pass idempotent."""
+    marker — that marker is the re-time done-state, keeping the pass idempotent. The pass then leaves alone
+    a page whose speakers a person named (`_person_named_speakers`)."""
     if media_type not in ("audio", "video"):
         return False
     v = _extracted_engine(sidecar)
@@ -462,6 +493,11 @@ def backfill_media(
         need_retime = (
             retime and extract_here and not need_ocr and _needs_retime(sidecar, media_type, diarize=diarize)
         )
+        # The re-reading labels the speakers `Speaker A` again, and a name carries across a re-reading only by
+        # the timed lines that this untimed page does not have (`speaker_names.carry`).
+        if need_retime and _person_named_speakers(sidecar):
+            need_retime = False
+            log_fn(f"  [{i}/{len(files)}] {rel}: not re-timed, because a person named its speakers")
         if not (need_sidecar or need_ocr or need_clip or need_scenes or need_rediarize
                 or need_retime):
             stats.skipped += 1
@@ -496,7 +532,8 @@ def backfill_media(
                 continue
             try:
                 speech_guard = None
-                tracks = None
+                basis = ""
+                options: dict[str, object] = {}
                 if media_type in media_engines.SPEECH_KINDS:
                     basis, speech_guard = read_guarded_text(vault_root, sidecar)
                     if preserve.diarize_pin(basis) is not diarize:
@@ -505,10 +542,17 @@ def backfill_media(
                     # The declared tracks, as written, as the worker passes them: a pin that cannot be
                     # read fails this file in extraction instead of reading the recording as one mix.
                     tracks = preserve.speech_tracks_pin(basis)
-                with media_store.logical_view(vault_root, f) as view:
-                    options = {} if diarize is None else {"diarize": diarize, "timestamps": True}
                     if tracks is not None:
                         options["tracks"] = tracks
+                    # The language a caller pinned holds for every later run, this one included.
+                    language, multilingual = preserve.asr_language_pin(basis)
+                    if language is not None:
+                        options["language"] = language
+                    if multilingual:
+                        options["multilingual"] = True
+                if diarize is not None:
+                    options.update(diarize=diarize, timestamps=True)
+                with media_store.logical_view(vault_root, f) as view:
                     if media_type == "image":
                         options.update(_scene_frame_options(sidecar))
                     res = extract.extract_text(view, media_type=media_type, vault_root=vault_root, **options)
@@ -520,15 +564,19 @@ def backfill_media(
                 # (every further attempt would fail the same way); the sidecar is
                 # written when first-time OCR ran or at least one upgrade materialized
                 # — a fully-failed upgrade leaves bytes it already holds untouched.
-                got_diarized = res.engine.endswith("+diarized")
+                got_diarized = res.engine.endswith("+diarized") or (
+                    "+tracks" in res.engine and _tracks_are_the_labels(basis)
+                )
                 got_timed = "+timed" in res.engine
-                if need_rediarize and not got_diarized:
+                # A recording with no speech has nothing to label or time, which is not the diarizer or the
+                # timed rendering being unavailable.
+                if need_rediarize and not got_diarized and not res.no_speech:
                     log_fn(
                         f"  ! diarization unavailable (engine {res.engine}); "
                         "skipping re-diarization for the rest"
                     )
                     rediarize = False
-                if need_retime and not got_timed:
+                if need_retime and not got_timed and not res.no_speech:
                     log_fn(
                         f"  ! timed rendering unavailable (engine {res.engine}); "
                         "skipping re-timing for the rest"
@@ -546,7 +594,7 @@ def backfill_media(
                                     if speech_guard is not None else None)
                     preserve.update_sidecar_extraction(
                         vault_root, sidecar, text=res.sidecar_text, engine=res.engine,
-                        speakers=res.speakers, ocr=res.ocr, binary_hints=hints, commit_batch=commit_batch,
+                        speakers=res.speakers, asr=res.asr, ocr=res.ocr, binary_hints=hints, commit_batch=commit_batch,
                         speaker_verification=res.speaker_verification if diarize is not None else None,
                     )
                     if need_ocr:

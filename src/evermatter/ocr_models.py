@@ -31,6 +31,7 @@ import struct
 import subprocess
 import tempfile
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -292,6 +293,8 @@ class OcrWord:
     #: Tesseract's own confidence for the word, 0-100.
     confidence: float
     text: str
+    #: The word's box in the pixels of the image Tesseract read: left, top, width, height. None when unread.
+    box: tuple[int, int, int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -302,6 +305,8 @@ class OcrReading:
     text: str
     #: Every word of `text` in reading order.
     words: tuple[OcrWord, ...]
+    #: The `-l` models of the pass; None for Tesseract's own default.
+    models: str | None = None
 
     @property
     def confidence(self) -> float | None:
@@ -332,21 +337,35 @@ class OcrReading:
 
     def _spans(self) -> list[tuple[int, int]] | None:
         """Where each word sits in `text`, in reading order; None unless the words are all of it."""
+        found = word_spans(self.text, [word.text for word in self.words])
+        if found is None:
+            return None
         spans: list[tuple[int, int]] = []
-        cursor = 0
-        for word in self.words:
-            previous_end = cursor
-            while cursor < len(self.text) and _is_gap(self.text[cursor]):
-                cursor += 1
-            if not self.text.startswith(word.text, cursor):
-                return None
+        previous_end = 0
+        for start, end in found:
             # A mark right before the word belongs to it, so withholding the word withholds its mark.
-            start = cursor
             while start > previous_end and not self.text[start - 1].isspace():
                 start -= 1
-            spans.append((start, cursor + len(word.text)))
-            cursor += len(word.text)
-        return spans if all(_is_gap(ch) for ch in self.text[cursor:]) else None
+            spans.append((start, end))
+            previous_end = end
+        return spans
+
+
+def word_spans(text: str, words: Sequence[str]) -> list[tuple[int, int]] | None:
+    """Where each of `words` stands in `text`, the word alone, in reading order; None unless they are all of it.
+
+    `text` is a pass's text, or that text with its withheld words removed, and `words` the words it still holds.
+    """
+    spans: list[tuple[int, int]] = []
+    cursor = 0
+    for word in words:
+        while cursor < len(text) and _is_gap(text[cursor]):
+            cursor += 1
+        if not word or not text.startswith(word, cursor):
+            return None
+        spans.append((cursor, cursor + len(word)))
+        cursor += len(word)
+    return spans if all(_is_gap(ch) for ch in text[cursor:]) else None
 
 
 def _is_gap(ch: str) -> bool:
@@ -413,8 +432,30 @@ def _read(cmd: str, image: Path, lang: str | None, psm: str, workdir: Path) -> O
                 continue
             word = (row.get("text") or "").strip()
             if confidence >= 0 and word:
-                words.append(OcrWord(confidence, word))
-    return OcrReading(text, tuple(words))
+                words.append(OcrWord(confidence, word, _box(row)))
+    return OcrReading(text, tuple(words), lang)
+
+
+def _box(row: dict[str, str]) -> tuple[int, int, int, int] | None:
+    """A TSV row's word box (Tesseract's `left`, `top`, `width` and `height` columns), or None when one is unreadable."""
+    try:
+        box = tuple(int(row[column]) for column in ("left", "top", "width", "height"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    return box if all(value >= 0 for value in box) else None  # type: ignore[return-value]
+
+
+@functools.lru_cache(maxsize=4)
+def version(cmd: str) -> str | None:
+    """The version Tesseract states on the first line of `--version` (`tesseract 5.3.0`); None when it states none."""
+    try:
+        first = _run(cmd, ["--version"]).stdout.strip().splitlines()
+    except (OcrFailed, OcrUnavailable):
+        return None
+    fields = first[0].split() if first else []
+    # The first token is the program's own name, a protocol token that the program fixes, not a word a person chose.
+    named = len(fields) > 1 and fields[0].lower() == "tesseract"  # nosemgrep: ep-lexical-intent -- protocol token
+    return fields[1].removeprefix("v") if named else None
 
 
 @dataclass(frozen=True)

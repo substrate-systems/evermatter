@@ -366,8 +366,8 @@ def search_fields(page: find_corpus.ParsedPage) -> dict[str, str]:
         # This field supplies precedence only. It does not add searchable tokens.
         fields["sources"] = "\n".join(sources)
     for name, value in (
-        # The OCR words a media sidecar withheld from search stay out of the projected body too.
-        ("body", find_types.without_low_confidence_ocr(page.body, page.frontmatter)),
+        # The OCR words a media sidecar withheld from search, and its readings' history, stay out of the projected body too.
+        ("body", find_types.searched_media_body(page.body, page.frontmatter)),
         ("status", page.frontmatter.get("status")),
         ("type", page.page_type),
         ("updated", page.updated),

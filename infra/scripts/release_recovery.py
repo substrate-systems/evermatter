@@ -229,7 +229,10 @@ def release_profiles(source: Path) -> dict[str, str]:
     Read from the `PROFILES` literal in `service_upgrade.py` with the parser, so the
     profile set lives in one place and the release tools need not import the package.
     """
-    tree = ast.parse((source / "src" / "evermatter" / "service_upgrade.py").read_text(encoding="utf-8"))
+    operator = source / "src" / "evermatter" / "service_upgrade.py"
+    if not operator.is_file():
+        return {}  # Earlier tags shipped no managed operator under this name.
+    tree = ast.parse(operator.read_text(encoding="utf-8"))
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
             isinstance(target, ast.Name) and target.id == "PROFILES" for target in node.targets
@@ -249,20 +252,27 @@ def write_release_locks(source: Path) -> list[str]:
     dependency set CI tested. A pylock file keeps each package's index, which the
     pinned CUDA torch needs and a requirements file cannot carry.
     """
+    project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))
+    artifacts = project.get("tool", {}).get("hatch", {}).get("build", {}).get("artifacts", [])
+    # Read the tag's own packaging contract. Recovery also builds tags from before lock support.
+    formats = {"toml": "pylock.toml", "txt": "requirements.txt"}
     target = source / RELEASE_LOCK_DIR
-    target.mkdir(parents=True, exist_ok=True)
     names = []
-    for profile, extras in release_profiles(source).items():
-        name = f"pylock.{profile}.toml"
-        command = [
-            "uv", "export", "--frozen", "--format", "pylock.toml", "--no-header",
-            "--no-default-groups", "--no-emit-project", "--project", str(source),
-            "--output-file", str(target / name),
-        ]
-        for extra in filter(None, extras.split(",")):
-            command += ["--extra", extra]
-        run(*command)
-        names.append(name)
+    for extension, fmt in formats.items():
+        if f"/{RELEASE_LOCK_DIR}/pylock.*.{extension}" not in artifacts:
+            continue
+        target.mkdir(parents=True, exist_ok=True)
+        for profile, extras in release_profiles(source).items():
+            name = f"pylock.{profile}.{extension}"
+            command = [
+                "uv", "export", "--frozen", "--format", fmt, "--no-header",
+                "--no-default-groups", "--no-emit-project", "--project", str(source),
+                "--output-file", str(target / name),
+            ]
+            for extra in filter(None, extras.split(",")):
+                command += ["--extra", extra]
+            run(*command)
+            names.append(name)
     return names
 
 
@@ -270,36 +280,32 @@ def require_release_locks(wheel: Path, names: list[str]) -> None:
     """Refuse a freshly built wheel that lacks one of its release's lock files."""
     with zipfile.ZipFile(wheel) as archive:
         members = set(archive.namelist())
-    missing = [name for name in names if f"evermatter/_release_lock/{name}" not in members]
+    package_dir = RELEASE_LOCK_DIR.removeprefix("src/")
+    missing = [name for name in names if f"{package_dir}/{name}" not in members]
     if missing:
         raise ValueError(f"{wheel.name} does not carry its release lock files: {', '.join(missing)}")
 
 
-def _build_wheel(names: list[str], directory: Path, *build_source: str) -> None:
-    """Build a wheel whose lock files `write_release_locks` wrote, and prove the wheel carries them."""
-    before = set(directory.glob("*.whl"))
-    run("uv", "build", "--wheel", "--out-dir", str(directory), *build_source)
-    for wheel in set(directory.glob("*.whl")) - before:
-        require_release_locks(wheel, names)
-
-
-def _compat_build(name: str, kind: str, tag: str, directory: Path) -> None:
-    # The compatibility distribution is the same source tree with only its
-    # distribution name rewritten, so both wheels carry identical module files.
-    with tempfile.TemporaryDirectory(prefix=f"{name}-build-") as temporary:
+def _build_distributions(tag: str, directory: Path, primary: str, missing: dict[str, list[str]]) -> None:
+    # Build every format from one clean tag. A previous export in the checkout may
+    # still contain profiles the tag removed, and Hatch includes ignored artefacts.
+    with tempfile.TemporaryDirectory(prefix="release-build-") as temporary:
         archive = Path(temporary) / "source.tar"
         run("git", "archive", "--output", str(archive), tag)
         source = Path(temporary) / "source"
         source.mkdir()
         shutil.unpack_archive(archive, source)
-        # Exported before the rename: uv.lock names the primary distribution, not this one.
-        names = write_release_locks(source) if kind == "wheel" else []
+        names = write_release_locks(source)
         pyproject = source / "pyproject.toml"
-        pyproject.write_text(compat_pyproject(pyproject.read_text(), name))
-        if kind == "wheel":
-            _build_wheel(names, directory, str(source))
-        else:
-            run("uv", "build", f"--{kind}", "--out-dir", str(directory), str(source))
+        original = pyproject.read_text()
+        for name, kinds in missing.items():
+            # Export before the rename: uv.lock names the primary distribution.
+            pyproject.write_text(original if name == primary else compat_pyproject(original, name))
+            for kind in kinds:
+                before = set(directory.glob("*.whl"))
+                run("uv", "build", f"--{kind}", "--out-dir", str(directory.resolve()), str(source))
+                for wheel in set(directory.glob("*.whl")) - before:
+                    require_release_locks(wheel, names)
 
 
 def cloud_files(tag: str) -> dict[str, tuple[str, str]]:
@@ -686,18 +692,13 @@ def prepare_distributions(tag: str, directory: Path, *, dry_run: bool) -> None:
                 "original publication distributions are incomplete; recover the producer artifact"
             )
     # uv owns the actual wheel/sdist filenames; never infer Python build tags.
+    missing = {}
     for name in packages:
-        kinds = {
-            distribution_kind(p.name, name, version) for p in directory.iterdir()
-        }
-        for kind in ("wheel", "sdist"):
-            if kind not in kinds:
-                if name == package["name"] and kind == "wheel":
-                    _build_wheel(write_release_locks(Path.cwd()), directory)
-                elif name == package["name"]:
-                    run("uv", "build", f"--{kind}", "--out-dir", str(directory))
-                else:
-                    _compat_build(name, kind, tag, directory)
+        kinds = {distribution_kind(p.name, name, version) for p in directory.iterdir()}
+        if needed := [kind for kind in ("wheel", "sdist") if kind not in kinds]:
+            missing[name] = needed
+    if missing:
+        _build_distributions(tag, directory, package["name"], missing)
     files = [
         p
         for p in directory.iterdir()

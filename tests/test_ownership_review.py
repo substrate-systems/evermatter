@@ -23,6 +23,8 @@ from evermatter import (
     context_refs,
     curation,
     due_state,
+    due_state_queue,
+    find_corpus,
     mutation_terminal,
     operation_entries,
     ownership_review,
@@ -600,6 +602,59 @@ def test_the_spelled_keep_call_dismisses_by_reading_only_its_own_page(vault: Pat
 
     assert opened <= {PAGE}
     assert _suggestion(_grow(vault, PAGE, 3)) is None
+
+
+@pytest.mark.parametrize("projection", ["current", "missing", "behind"])
+def test_a_page_created_with_a_projects_list_hands_out_a_keep_call_that_decides_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, projection: str
+) -> None:
+    """The write path holds `projects:` as a frozen tuple. Its project key became the tuple's
+    text, so the keep call's id carried another fingerprint than the item and triage refused it."""
+    if projection != "missing":
+        due_state.reconcile(vault, today=TODAY)
+    if projection == "behind":
+        # A drain that has not applied the creation's due-state items yet.
+        monkeypatch.setattr(due_state_queue, "offer", lambda root, apply, **kw: True)
+
+    created = _create(vault)
+    _keeps_only_the_ownership_row(vault, created)
+
+
+@pytest.mark.parametrize(
+    ("value", "named"),
+    [("no", set()), ("yes", set()), ("0", set()), ("[no, travel]", {"travel"})],
+)
+def test_a_yes_no_or_zero_project_value_names_no_project(value: str, named: set[str]) -> None:
+    # YAML reads `project: no` as False; naming a project "False" would ask the owner about it.
+    fm = parse_frontmatter(f"---\nproject: {value}\n---\nBody.\n")[0]
+    assert find_corpus.all_projects(fm) == named
+
+
+def test_a_page_whose_project_is_an_unquoted_wikilink_hands_out_a_keep_call_that_decides_it(
+    vault: Path,
+) -> None:
+    """YAML reads `project: [[travel]]` as a nested list, which the write path freezes one level
+    deeper than the audit reads it, so the two fingerprints differed again."""
+    _put(vault, PAGE, _text(project="[[travel]]"))
+    _ask(vault, PAGE)
+    due_state.reconcile(vault, today=TODAY)
+    _keeps_only_the_ownership_row(vault, _grow(vault, PAGE, 2), PAGE)
+
+
+def _keeps_only_the_ownership_row(vault: Path, written: dict, page: str | None = None) -> None:
+    asked = _suggestion(written)
+    page = page or written["path"]
+
+    def open_rows() -> list[list[str]]:
+        listing = commands.op_attention(vault, state="open", limit=0)
+        return sorted(item["categories"] for item in listing["items"] if item["path"] == page)
+
+    before = open_rows()
+    kept = _keep(vault, asked)
+
+    assert kept["state"] == "dismissed"
+    # The keep answers the ownership question only; the page's other rows stay open.
+    assert open_rows() == [row for row in before if row != ["ownership_review"]]
 
 
 def test_a_restricted_caller_cannot_tell_a_withheld_page_id_from_no_id(vault: Path) -> None:

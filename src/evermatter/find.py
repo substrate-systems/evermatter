@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from . import (
+    bounded_rerank,
     call_spans,
     chance_band,
     cli_ops,
@@ -141,6 +142,9 @@ PARTIAL_DIMENSION_SCAN = "dimension_scan_bound"
 # result, so a match past the stop ranks after every active hit: it matters only when the released
 # result holds fewer active units than the caller's limit (`settle_partial_coverage`).
 KEYWORD_SCAN_BOUND = "keyword_scan_bound"
+# A unit search whose candidate window could not be proved complete: one name for the degraded lane, the
+# counter and the optional-read stage a deadline cut there reports.
+_CANDIDATE_WINDOW_LANE = "semantic_units_candidate_window"
 
 
 def _record_degradation(lane: str) -> None:
@@ -190,25 +194,6 @@ def _accelerated_device(device: str) -> bool:
     """Whether a resolved torch device is an accelerator worth auto-reranking on."""
     d = (device or "").strip().lower()
     return d == "mps" or d == "cuda" or d.startswith("cuda:")
-
-
-def _rerank_reserve_seconds() -> float:
-    """The rerank reserve, larger when the singleton is not resident.
-
-    The reaper unloads the cross-encoder after 15 idle minutes and the next
-    request reloads it synchronously, inside itself — so on a cold process the
-    reserve has to cover a model load as well as the scoring, or the budget
-    would admit a stage it cannot pay for. Residency is read from the same fact
-    `model_reaper.default_slots()` reads, not from a second bookkeeping.
-    """
-    from . import embeddings as emb
-
-    resident = getattr(emb, "_RERANKER", None) is not None
-    return (
-        request_budget.RERANK_RESERVE_SECONDS
-        if resident
-        else request_budget.RERANK_COLD_RESERVE_SECONDS
-    )
 
 
 def auto_rerank_allowed_by_policy() -> bool:
@@ -274,7 +259,7 @@ _ELIGIBLE_CACHE_LOCK = threading.Lock()
 _ELIGIBLE_CACHE_SIZE = 32
 # Paths that all entries hold together: about 15 MB of path strings at most.
 _ELIGIBLE_CACHE_PATHS = 100_000
-MAX_RERANK_CANDIDATES = 300
+MAX_RERANK_CANDIDATES = bounded_rerank.MAX_CANDIDATES
 #: Why a reranker that cannot judge across languages is skipped, by the way
 #: fusion saw the request cross scripts (`find_candidates.CROSSING_*`).
 _RERANK_CROSSING_REASONS = {
@@ -346,8 +331,12 @@ def _set_rerank_timing_profile(
     unscored_tail_count: int,
     decision: str,
     reason: str,
+    detail: Mapping[str, Any] | None = None,
 ) -> None:
-    """Record bounded-reranker diagnostics only for timing-enabled requests."""
+    """Record bounded-reranker diagnostics only for timing-enabled requests.
+
+    `detail` carries an outcome's own fields, such as how long a busy scorer's slot had been held.
+    """
     if timings is None:
         return
     timings.profile["rerank"] = {
@@ -358,6 +347,7 @@ def _set_rerank_timing_profile(
         "unscored_tail_count": unscored_tail_count,
         "decision": decision,
         "reason": reason,
+        **(detail or {}),
     }
 
 
@@ -833,7 +823,7 @@ class FreshnessSnapshot:
             if parents is None:
                 metadata = _managed_page_metadata(
                     self._root, paths, scope=scope, freshness_key=self.for_scope(scope),
-                    pending=self._pending, parents_only=True,
+                    pending=self._pending, parents_only=True, stage="recall_projection",
                 )
                 parents = {path: row.parent for path, row in metadata.items()}
         except RetrievalIndexWarming as error:
@@ -1947,10 +1937,7 @@ def find(
     if catalog_proof_out is not None:
         catalog_proof_out.clear()
     limit = _validated_find_limit(scope, mode, limit, rerank_max_candidates)
-    effective_rerank_candidate_limit = min(
-        3 * limit,
-        rerank_max_candidates or MAX_RERANK_CANDIDATES,
-    )
+    effective_rerank_candidate_limit = bounded_rerank.candidate_limit(limit, rerank_max_candidates)
     _set_rerank_timing_profile(
         timings,
         requested=rerank_max_candidates,
@@ -2210,7 +2197,7 @@ def find(
         with store_read.snapshot(vault_root) as view:
             registry = store_read.derived_registry(view.connection)
             if registry.parser_behind:
-                _raise_catalog_outcome(lexstore.CatalogReadiness("stale", False, lexstore.backend()))
+                _raise_catalog_outcome(lexstore.CatalogReadiness("stale", False, lexstore.backend()), "search")
     # A filter that names `unit.dimension` at its top level asks for that dimension's group. The
     # groups' display behaviours read edges from the same graph read as membership.
     group_keys: tuple[str, ...] = ()
@@ -2805,12 +2792,12 @@ def find(
         if plan.unit_count >= limit:
             try:
                 # An optional read: a deadline here withdraws the proof, not the search. The stage carries
-                # the name of the `semantic_units_candidate_window` degradation that the cut causes.
-                with _optional_lane("semantic_units_candidate_window"):
+                # the name of the degradation that the cut causes.
+                with _optional_lane(_CANDIDATE_WINDOW_LANE):
                     metadata = _managed_page_metadata(
                         vault_root, represented, scope="vault",
                         freshness_key=snapshot.for_scope("vault"), pending=pending,
-                        include_structure=True, type_basis=type_basis,
+                        include_structure=True, type_basis=type_basis, stage=_CANDIDATE_WINDOW_LANE,
                     )
                 # Complete structural units bound matches before prose, query
                 # filtering and deduplication, including page-only parents.
@@ -2825,8 +2812,8 @@ def find(
             except RetrievalIndexWarming:
                 pass
         if not complete:
-            failed.append("semantic_units_candidate_window")
-            _record_degradation("semantic_units_candidate_window")
+            failed.append(_CANDIDATE_WINDOW_LANE)
+            _record_degradation(_CANDIDATE_WINDOW_LANE)
         return plan
 
     def select_mixed_pages(paths: list[str]) -> set[str]:
@@ -2854,7 +2841,7 @@ def find(
                             metadata = _managed_page_metadata(
                                 vault_root, set(paths), scope="vault",
                                 freshness_key=snapshot.for_scope("vault"), pending=pending,
-                                include_ranking=True, type_basis=type_basis,
+                                include_ranking=True, type_basis=type_basis, stage=_OUTSIDE_KB_STAGE,
                             )
                     except RetrievalIndexWarming:
                         return set(paths)
@@ -3048,7 +3035,7 @@ def find(
                 annotation_candidates = _unit_metadata_records(
                     vault_root, annotation_paths,
                     scope=annotation_scope, freshness_key=snapshot.for_scope(annotation_scope),
-                    plan=filter_plan, pending=pending, type_basis=type_basis,
+                    plan=filter_plan, pending=pending, type_basis=type_basis, stage="matched_units",
                 )
             except (RetrievalIndexWarming, structured_filters.FilterError) as error:
                 # As for the parents read: the offline fallback never follows a deadline refusal.
@@ -3064,7 +3051,7 @@ def find(
                     annotation_candidates = _unit_metadata_records(
                         vault_root, held_paths, scope=annotation_scope,
                         freshness_key=snapshot.for_scope(annotation_scope), plan=filter_plan, pending=pending,
-                        type_basis=type_basis,
+                        type_basis=type_basis, stage="matched_units",
                     )
                     annotation_fallback_paths = annotation_paths - held_paths
 
@@ -3544,13 +3531,14 @@ def _unit_metadata_records(
     vault_root: Path, paths: set[str], *, scope: str, freshness_key: tuple | None,
     plan: structured_filters.FilterPlan, pending: Any | None = None,
     recall_checkpoint: Any | None = None, type_basis: note_types.Basis | None = None,
+    stage: str = "search",
 ) -> dict[str, list[_UnitCandidate]]:
     from . import access, lexstore, semantic_index
 
     metadata_by_path = _managed_page_metadata(
         vault_root, paths, scope=scope, freshness_key=freshness_key, pending=pending,
         include_ranking=True, include_occurrences=True, recall_checkpoint=recall_checkpoint,
-        type_basis=type_basis,
+        type_basis=type_basis, stage=stage,
     )
     if hasattr(plan.dimensions, "prepare"):
         plan.dimensions.prepare(paths)
@@ -3623,7 +3611,7 @@ def _select_indexed_unit_records(
     vault_root: Path, indexed: list[Any], *, plan: structured_filters.FilterPlan,
     scope: str, freshness_key: tuple | None, stale_out: list[str] | None = None,
     parent_reads: UnitParentReads | None = None, recall_checkpoint: Any | None = None,
-    type_basis: note_types.Basis | None = None,
+    type_basis: note_types.Basis | None = None, stage: str = "search",
 ) -> dict[str, tuple[Any, Any, int]]:
     if not indexed:
         return {}
@@ -3631,7 +3619,7 @@ def _select_indexed_unit_records(
         metadata = _unit_metadata_records(
             vault_root, {hit.parent_path for hit in indexed}, scope=scope,
             freshness_key=freshness_key, plan=plan, recall_checkpoint=recall_checkpoint,
-            type_basis=type_basis,
+            type_basis=type_basis, stage=stage,
         )
     except (RetrievalIndexWarming, structured_filters.FilterError):
         if _managed_reader():
@@ -4288,6 +4276,7 @@ def _find_semantic_units(
             return set(snapshot.recall_paths(scope))
         return _eligibility_candidate_paths(
             vault_root, scope=scope, eligibility=eligibility, freshness=snapshot.for_scope(scope),
+            stage="semantic_units",
         )
 
     def widen():
@@ -4322,7 +4311,7 @@ def _find_semantic_units(
         return _select_indexed_unit_records(
             vault_root, indexed, plan=plan, scope=scope, freshness_key=snapshot.for_scope(scope),
             stale_out=stale_out, parent_reads=parent_reads, recall_checkpoint=recall_checkpoint,
-            type_basis=type_basis,
+            type_basis=type_basis, stage="semantic_units",
         )
 
     def dimension_rows(
@@ -4355,7 +4344,7 @@ def _find_semantic_units(
         )
         _set_catalog_timing_profile(timings, result.readiness)
         if not result.readiness.complete:
-            _raise_catalog_outcome(result.readiness)
+            _raise_catalog_outcome(result.readiness, "semantic_units")
         return list(result.value or []), bool(stopped)
 
     def newest_members_read():
@@ -4467,7 +4456,7 @@ def _find_semantic_units(
                     )
                     _set_catalog_timing_profile(timings, catalog_result.readiness)
                     if not catalog_result.readiness.complete:
-                        _raise_catalog_outcome(catalog_result.readiness)
+                        _raise_catalog_outcome(catalog_result.readiness, "semantic_units")
                     indexed = list(catalog_result.value or [])
                     records = select(indexed)
                     if len(records) >= requested_limit or len(indexed) < prefix_size:
@@ -4511,7 +4500,7 @@ def _find_semantic_units(
                 )
                 _set_catalog_timing_profile(timings, catalog_result.readiness)
                 if not catalog_result.readiness.complete:
-                    _raise_catalog_outcome(catalog_result.readiness)
+                    _raise_catalog_outcome(catalog_result.readiness, "semantic_units")
                 indexed = list(catalog_result.value or [])
                 records = (
                     {}
@@ -4782,8 +4771,8 @@ def _find_semantic_units(
         if candidate_window_exhausted and pushed_dimensions and limit is not None:
             return widen()
         if candidate_window_exhausted and _candidate_window is None and failed_out is not None:
-            failed_out.append("semantic_units_candidate_window")
-            _record_degradation("semantic_units_candidate_window")
+            failed_out.append(_CANDIDATE_WINDOW_LANE)
+            _record_degradation(_CANDIDATE_WINDOW_LANE)
         return finish([])
 
     if indexed is None:
@@ -4914,8 +4903,8 @@ def _find_semantic_units(
     if (candidate_window_exhausted and _candidate_window is None
             and (limit is None or len(final_ranking) < limit)):
         if failed_out is not None:
-            failed_out.append("semantic_units_candidate_window")
-        _record_degradation("semantic_units_candidate_window")
+            failed_out.append(_CANDIDATE_WINDOW_LANE)
+        _record_degradation(_CANDIDATE_WINDOW_LANE)
     vector_succeeded = bool(vector_ranking)
     if retrieval_trace is not None:
         intent_weights = config.intent_weights(find_policy.classify_intent(query))
@@ -5404,7 +5393,7 @@ def reading_within_budget() -> Iterator[None]:
         yield
 
 
-def _raise_catalog_outcome(readiness: object, stage: str = "search") -> NoReturn:
+def _raise_catalog_outcome(readiness: object, stage: str) -> NoReturn:
     """End the call on a catalogue read that gave no complete answer.
 
     A deadline stop ends it with the retry refusal, and the budget names `stage`, the needed read that
@@ -6100,6 +6089,7 @@ def _managed_eligible_filter_paths(
             eligibility=eligibility,
             freshness=snapshot.for_scope(scope),
             timings=timings,
+            stage="filter_eligibility",
         )
     except RetrievalIndexWarming:
         # A catalogue behind the live projection is the one case where the
@@ -6122,7 +6112,7 @@ def _managed_eligible_filter_paths(
         )
         if not children.readiness.complete:
             _mark_source(timings, "filter_eligibility", find_types.SOURCE_DECLINED)
-            _raise_catalog_outcome(children.readiness)
+            _raise_catalog_outcome(children.readiness, "filter_eligibility")
         candidate_parents.update(children.value or ())
         candidate_parents = _merge_pending_candidates(
             candidate_parents, pending=pending, scope=scope
@@ -6137,6 +6127,7 @@ def _managed_eligible_filter_paths(
         pending=pending,
         include_units=plan.has_unit_predicate,
         type_basis=type_basis,
+        stage="filter_eligibility",
     )
     return _metadata_eligible_filter_paths(
         plan=plan,
@@ -6233,8 +6224,12 @@ def _managed_page_metadata(
     ordering_only: bool = False,
     recall_checkpoint: Any | None = None,
     type_basis: note_types.Basis | None = None,
+    stage: str = "search",
 ) -> dict[str, Any]:
     """Resolve current page metadata without opening canonical page files.
+
+    `stage` names the caller's lane on the budget when the deadline stops this read; `search` serves a
+    caller that is no lane of its own.
 
     The catalogue supplies stable rows and their emitted parents. Exact pending
     snapshots replace only the identities whose committed bytes they own.
@@ -6267,7 +6262,7 @@ def _managed_page_metadata(
             recall_checkpoint=recall_checkpoint,
         )
         if not result.readiness.complete:
-            _raise_catalog_outcome(result.readiness)
+            _raise_catalog_outcome(result.readiness, stage)
         metadata = dict(result.value or {})
     if pending is not None and not pending.empty:
         # A stable orphan can acquire a newly committed parent that has no
@@ -6469,8 +6464,11 @@ def _eligibility_candidate_paths(
     eligibility: Any,
     freshness: tuple[int, int, str] | None,
     timings: FindTimings | None = None,
+    stage: str = "search",
 ) -> set[str]:
     """Candidate parents for a resolvable plan, from the page catalogue.
+
+    `stage` names the caller's lane on the budget when the deadline stops the read.
 
     The generation binding is not optional: an incomplete readiness proof
     raises rather than returning a partial set, because at this seam a subset
@@ -6486,7 +6484,7 @@ def _eligibility_candidate_paths(
     )
     _set_catalog_timing_profile(timings, result.readiness)
     if not result.readiness.complete:
-        _raise_catalog_outcome(result.readiness)
+        _raise_catalog_outcome(result.readiness, stage)
     return set(result.value or [])
 
 
@@ -6517,7 +6515,7 @@ def _indexed_candidate_parent_paths(
     if not result.readiness.complete:
         # Preserve None as "incomplete" so the caller raises the typed warming
         # boundary rather than regressing to the scan oracle or a false empty.
-        _raise_catalog_outcome(result.readiness)
+        _raise_catalog_outcome(result.readiness, "filter_eligibility")
     return set(result.value or [])
 
 
@@ -6654,7 +6652,7 @@ def _index_resolved_scope_rows(
         freshness=freshness,
     )
     if not result.readiness.complete or result.value is None:
-        _raise_catalog_outcome(result.readiness)
+        _raise_catalog_outcome(result.readiness, "browse")
     return result.value
 
 
@@ -6773,7 +6771,7 @@ def _window_chunks(
             size=size,
         )
         if not result.readiness.complete:
-            _raise_catalog_outcome(result.readiness)
+            _raise_catalog_outcome(result.readiness, "browse")
         if result.value is None:
             raise _BrowseWindowDeclined("no browse index")
         rows = result.value
@@ -6814,7 +6812,7 @@ def _browse_children(
         freshness=freshness_key,
     )
     if not result.readiness.complete:
-        _raise_catalog_outcome(result.readiness)
+        _raise_catalog_outcome(result.readiness, "browse")
     children: dict[str, list[Any]] = {}
     for row in result.value or []:
         children.setdefault(row.parent, []).append(row)
@@ -6847,7 +6845,7 @@ def _keyed_chunks(
             freshness=freshness_key,
         )
         if not result.readiness.complete:
-            _raise_catalog_outcome(result.readiness)
+            _raise_catalog_outcome(result.readiness, "browse")
         return {row.path: row for row in result.value or []}
 
     rows = rows_of(set(members))
@@ -6942,6 +6940,7 @@ def _window_order(
             pending=pending,
             include_units=plan is not None and plan.has_unit_predicate,
             type_basis=type_basis,
+            stage="browse",
         )
         read = {row.path: row.updated for row in emitted_rows if row.path in metadata} | keys
         if any(metadata[rel].updated != updated for rel, updated in read.items()):
@@ -7066,6 +7065,7 @@ def _find_managed_browse(
         freshness_key=freshness_key,
         pending=pending,
         type_basis=type_basis,
+        stage="browse",
     )
     for rel in candidates:
         if pending is not None and pending.covers(rel):
@@ -7408,7 +7408,7 @@ def _find_managed_keyword(
         allowed_paths=allowed_paths, pending_rows=pending_rows,
     )
     if not result.readiness.complete:
-        _raise_catalog_outcome(result.readiness)
+        _raise_catalog_outcome(result.readiness, "keyword")
     view = lexstore._admitted_catalog_view(vault_root)
     pages: dict[str, ParsedPage | None] = page_memo if page_memo is not None else {}
 
@@ -7569,7 +7569,7 @@ def _find_keyword(
             if lexstore.maintained_content_index_enabled():
                 catalog = lexstore.get_store(vault_root).catalog_readiness(scope, freshness_key)
                 if not catalog.complete:
-                    _raise_catalog_outcome(catalog)
+                    _raise_catalog_outcome(catalog, "keyword")
         if scope == "kb" and _kb_missing(vault_root):
             log.error("KB directory missing: %s", managed_root(vault_root))
             return []
@@ -7753,7 +7753,7 @@ def _find_semantic(
                     lexical_freshness,
                 )
                 if not catalog.complete:
-                    _raise_catalog_outcome(catalog)
+                    _raise_catalog_outcome(catalog, "bm25")
 
     def _page_of(rel: str) -> ParsedPage | None:
         if rel not in page_memo:
@@ -7772,6 +7772,7 @@ def _find_semantic(
         rows = _managed_page_metadata(
             vault_root, paths & admitted, scope=scope, freshness_key=lexical_freshness,
             pending=pending, include_ranking=True, ordering_only=True, type_basis=type_basis,
+            stage="ranking_metadata",
         )
         return {rel: row.ranking for rel, row in rows.items() if rel in admitted}
 
@@ -7904,10 +7905,7 @@ def _find_semantic(
         _set_rerank_timing_profile(
             timings,
             requested=rerank_max_candidates,
-            effective=min(
-                3 * limit,
-                rerank_max_candidates or MAX_RERANK_CANDIDATES,
-            ),
+            effective=bounded_rerank.candidate_limit(limit, rerank_max_candidates),
             scorer_input_count=0,
             unscored_tail_count=0,
             decision="skipped",
@@ -7983,10 +7981,7 @@ def _find_semantic(
     # whenever reranking is even possible.
     may_rerank = rerank is True or (rerank is None and auto_rerank)
     target_n = limit * 3 if may_rerank else limit
-    rerank_candidate_limit = min(
-        target_n if may_rerank else 3 * limit,
-        rerank_max_candidates or MAX_RERANK_CANDIDATES,
-    )
+    rerank_candidate_limit = bounded_rerank.candidate_limit(limit, rerank_max_candidates)
     hits: list[Hit] = []
     seen: set[str] = set()
     selected: list[tuple[str, ParsedPage, str | None]] = []
@@ -8409,20 +8404,31 @@ def _find_semantic(
             do_rerank = False
             rerank_outcome = {"decision": "deferred", "reason": "model_warming"}
 
-        if do_rerank and hits:
+        def rerank_failed() -> None:
+            # A due rerank that did not run: the hits are the fused order, a weaker ranking, and never cached.
+            if failed_out is not None and bounded_rerank.STAGE not in failed_out:
+                failed_out.append(bounded_rerank.STAGE)
+            _record_degradation(bounded_rerank.STAGE)
+
+        def rerank_not_run(refused: bounded_rerank.NotRun) -> dict[str, Any]:
+            # A model still loading reads as warming, a busy or failed scorer as degraded; a budget outcome
+            # is already on the budget.
+            if refused.marker == "warming" and degraded_out is not None:
+                degraded_out.append("reranker")
+            elif refused.marker == "degraded":
+                rerank_failed()
+            return refused.outcome
+
+        active_budget = request_budget.current()
+        if do_rerank and hits and active_budget is not None:
             # Last, after every other reason the reranker might already be off: a
             # stage that was never going to run must not be reported as a cost the
-            # budget imposed. Checked before the stage starts rather than cancelled
-            # inside it — `rerank_pairs` does not poll a flag, and a half-applied
-            # rerank would reorder the prefix unpredictably, which is the one
-            # outcome the caller cannot reason about from the hits alone.
-            active_budget = request_budget.current()
-            if active_budget is not None and not active_budget.can_afford(
-                _rerank_reserve_seconds()
-            ):
-                active_budget.note_skipped("rerank")
+            # budget imposed. A cold model loads in the background, never inside a
+            # budgeted request.
+            refused = bounded_rerank.admit(active_budget)
+            if refused is not None:
                 do_rerank = False
-                rerank_outcome = {"decision": "skipped", "reason": "request_budget"}
+                rerank_outcome = rerank_not_run(refused)
 
         if timings is not None and not (do_rerank and hits):
             timings.skipped("rerank")
@@ -8446,7 +8452,13 @@ def _find_semantic(
                             pg = _page_of(h.path)
                             body = (pg.search_body if pg else "") or h.excerpt
                             passages.append(body[:1500])  # CrossEncoder caps at 512 tokens
-                    scores = emb.rerank_pairs(query, passages)
+                    # Under a budget, abandonable batches on the process's one scoring slot. A late answer
+                    # is dropped whole: a half-applied rerank would reorder the prefix unpredictably.
+                    scores = (
+                        emb.rerank_pairs(query, passages)
+                        if active_budget is None
+                        else bounded_rerank.score(active_budget, query, passages)
+                    )
                     if len(scores) != len(rerank_prefix):
                         raise ValueError(
                             "reranker returned a score count that does not match its inputs"
@@ -8529,21 +8541,22 @@ def _find_semantic(
                         prefix_count=len(rerank_prefix),
                     )
                     rerank_outcome = {"decision": "ran", "reason": "ran"}
+                except request_budget.BlockingCallTimeout as timeout:
+                    rerank_outcome = rerank_not_run(bounded_rerank.not_run(timeout, active_budget))
                 except ImportError as e:
                     log.warning("rerank requested but reranker unavailable: %s", e)
                     if timings is not None:
                         timings.error("rerank", e)
-                    rerank_outcome = {
-                        "decision": "unavailable",
-                        "reason": "dependency_unavailable",
-                    }
+                    rerank_outcome = bounded_rerank.failed(e)
+                    rerank_failed()
                 except runtime_resources.ModelBusyError:
                     raise
                 except Exception as e:  # noqa: BLE001 - optional reranker must soft-fail.
                     log.warning("rerank failed: %s; returning fused order", e)
                     if timings is not None:
                         timings.error("rerank", e)
-                    rerank_outcome = {"decision": "failed", "reason": "runtime_failure"}
+                    rerank_outcome = bounded_rerank.failed(e)
+                    rerank_failed()
 
         _set_rerank_timing_profile(
             timings,
@@ -8553,6 +8566,7 @@ def _find_semantic(
             unscored_tail_count=unscored_tail_count,
             decision=rerank_outcome["decision"],
             reason=rerank_outcome["reason"],
+            detail={key: value for key, value in rerank_outcome.items() if key not in ("decision", "reason")},
         )
 
         built = {hit.path: hit for hit in hits}
@@ -8854,7 +8868,7 @@ def _find_outside_kb(
                 if managed or stopped:
                     _mark_source(timings, stage_name, find_types.SOURCE_DECLINED)
                     return []
-                _raise_catalog_outcome(catalog_result.readiness)
+                _raise_catalog_outcome(catalog_result.readiness, _OUTSIDE_KB_STAGE)
             bm25_hits = list(catalog_result.value or [])
             catalog_served = True
         elif managed:
@@ -8945,7 +8959,7 @@ def _find_outside_kb(
             return None
         metadata = _managed_page_metadata(
             vault_root, set(candidates), scope="vault", freshness_key=vault_freshness,
-            pending=None, include_ranking=True, type_basis=type_basis,
+            pending=None, include_ranking=True, type_basis=type_basis, stage=_OUTSIDE_KB_STAGE,
         )
         if any(row.view is not None and row.ranking is None for row in metadata.values()):
             return None
@@ -9837,7 +9851,7 @@ def writer_resolver_is_resident(vault_root: Path) -> bool:
     return find_corpus.store_serves(root) or _RESOLVER_CACHE.get(root) is not None
 
 
-def borrow_preview_resolver(vault_root: Path):
+def borrow_preview_resolver(vault_root: Path, *, schedule_rebuild: bool = True):
     """Borrow the current file-mode resolver without hashing or waiting for a build."""
     root = Path(vault_root)
     live = freshness.preview_reference_generation(root)
@@ -9847,7 +9861,7 @@ def borrow_preview_resolver(vault_root: Path):
         # A busy registry says nothing. A cold or uncertified cache still needs its build, which takes the
         # checkpoint with a blocking read and builds nothing while changes are pending; a certified one
         # is retried. Presence reads only: a build holds the resolver lock for the whole vault.
-        if _RESOLVER_CACHE.get(root) is None or _RESOLVER_CHECKPOINTS.get(root) is None:
+        if schedule_rebuild and (_RESOLVER_CACHE.get(root) is None or _RESOLVER_CHECKPOINTS.get(root) is None):
             _schedule_query_resolver_rebuild(root, require_checkpoint=True)
         return None
     if not _RESOLVER_LOCK.acquire(blocking=False):
@@ -9863,7 +9877,8 @@ def borrow_preview_resolver(vault_root: Path):
             return cached[1]
     finally:
         _RESOLVER_LOCK.release()
-    _schedule_query_resolver_rebuild(root, require_checkpoint=True)
+    if schedule_rebuild:
+        _schedule_query_resolver_rebuild(root, require_checkpoint=True)
     return None
 
 
@@ -10264,6 +10279,10 @@ def writer_resolver_snapshot(
     return resolver
 
 
+#: How long a writer under a request budget waits to peek at the resolver cache before it takes another route.
+_WRITER_RESOLVER_PEEK_SECONDS = 0.1
+
+
 def _writer_resolver_snapshot(
     vault_root: Path,
     *,
@@ -10280,17 +10299,27 @@ def _writer_resolver_snapshot(
     # disk build (on 2026-11-01, 9 of 11 disk builds were this race). A
     # caller-supplied key names one exact state, so it gets one attempt.
     attempts = 2 if freshness_key is None else 1
+    # Under a request budget, a short hold by another cache peek still serves the cache; a whole-vault build
+    # holds the lock for far longer, and the store or corpus route below answers without waiting behind it.
+    # Without a budget the writer waits: in file mode its next route is a disk build, a second whole-vault
+    # resolver beside the one that holds the lock.
+    peek_seconds = _WRITER_RESOLVER_PEEK_SECONDS if request_budget.current() is not None else -1
     # A fixed phase label; its one field names the route taken, a count.
     with call_spans.span("writer.resolver_snapshot", {}) as measured:
         for _attempt in range(attempts):
             current_freshness = (
                 freshness_key if freshness_key is not None else FreshnessSnapshot(root).vault()
             )
-            with _RESOLVER_LOCK:
-                cached = _RESOLVER_CACHE.get(root)
-                if cached and cached[0] == current_freshness:
-                    measured["forked"] = 1
-                    return cached[1].fork()
+            if _RESOLVER_LOCK.acquire(timeout=peek_seconds):
+                try:
+                    cached = _RESOLVER_CACHE.get(root)
+                    if cached and cached[0] == current_freshness:
+                        measured["forked"] = 1
+                        return cached[1].fork()
+                finally:
+                    _RESOLVER_LOCK.release()
+            else:
+                measured["lock_busy"] = 1
             if find_corpus.store_serves(root):
                 resident = semantic_contract.current_store_writer_resolver(root)
                 if resident is not None:

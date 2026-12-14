@@ -50,18 +50,18 @@ MAX_POOL_GIB = 95
 SAMPLE_SECONDS = 10
 IMPORT_JOB_PHASE = "transfer"
 IMPORT_JOB_SAMPLE_SECONDS = 0.5
-DRAIN_POLLS, DRAIN_SECONDS, DRAIN_TIMEOUT = 3, 15, 900
+DRAIN_POLLS, DRAIN_SECONDS, DRAIN_TIMEOUT = 3, 15, 3600
 INDEX_LAPS = {"notes": 1, "media": 3}
 GATEWAY_REQUIRED = "CLOUD_GATEWAY_REQUIRED"  # the cell's documented refusal of a control-plane tool
 APP_LOG_TAIL_BYTES = 20 << 20  # kept per file of the cell's app log; the pod's /tmp holds at most 64 MiB
 TRANSIENT_ATTEMPTS = 8
 MUTATION_BUSY = "MUTATION_BUSY"  # a write that the vault's write boundary refused; the call may be repeated
 BUSY_RETRIES = 30  # refusals of one call before the run calls it a livelock and fails it
-# What is bounded, against the workflow's 140-minute step and the deadline default of 115 minutes:
+# What is bounded, against the workflow's 265-minute step and the deadline default of 240 minutes:
 # - While the stage runs, a tool call is cancelled at the deadline, and so is a kubectl call (`timeout` ends kubectl in the
 #   node's container, `infra.K3s.kubectl`). Far from the deadline a kubectl call ends at `shell.DEFAULT_TIMEOUT_SECONDS`.
 # - Once the stage has ended its work, its evidence reads each take at most WRAP_UP_READ_SECONDS and all of them
-#   WRAP_UP_SECONDS. The stage ends at minute 125 at the latest. These limits stop with the stage.
+#   WRAP_UP_SECONDS. The stage ends at minute 250 at the latest. These limits stop with the stage.
 # - `__main__` then writes the report and copies the logs the stage kept, before the post checks read the cluster.
 #   `scenarios.snapshot_logs` fails on its first read that takes over WRAP_UP_READ_SECONDS, and the diagnostics
 #   (`__main__._collect_diagnostics`) take five reads of one minute at most: about nine minutes are left for teardown.
@@ -121,7 +121,8 @@ for _ in range(int(sys.argv[1])):
 sources = {}
 for entry in index:
     sources.setdefault(entry.imported_from, []).append(entry.original_sha256)
-print(json.dumps({'laps': laps, 'entries': len(index), 'sources': sources}))
+marked = [entry.path for entry in index if entry.imported_from == sys.argv[2]]
+print(json.dumps({'laps': laps, 'entries': len(index), 'sources': sources, 'marked': marked}))
 """
 # The cell's mutation journal, one row per mutation attempt: how many rows it holds and how many refused writes
 # (`MUTATION_BUSY`) it recorded, by command. The row names no cause (`holder_overdue`); the agent's own refusals do.
@@ -1319,16 +1320,26 @@ async def discard(ctx: Context, agent: Agent, plan: LargeImportPlan, folder: Fol
     return leftover, [] if gone is True else ["the stage folder is still in the vault after the discard"]
 
 
+def check_index(queues: Mapping[str, Any]) -> list[str]:
+    """The index build finished; without that, the memory it needed and what it makes searchable are unproven."""
+    if queues["state"] == "drained":
+        return []
+    return [f"the index queues were not empty after {queues['seconds']:.0f} s: {json.dumps(queues['last_counts'])}"]
+
+
 async def wait_index(ctx: Context, *, deadline: float | None = None) -> dict[str, Any]:
     """Report whether every index queue was empty on three successive readings before the deadline."""
     started = time.monotonic()
     deadline = min(started + DRAIN_TIMEOUT, deadline) if deadline is not None else started + DRAIN_TIMEOUT
     polls: list[dict[str, int | None]] = []
+    counts: list[dict[str, Any]] = []  # each reading that differs from the one before: a slow queue moves, a stuck one does not
     while True:
         try:
             polls.append(await asyncio.to_thread(exec_json, ctx, DRAIN_SCRIPT, attempts=1))
         except StepFailure:
             polls.append({"unread": None})
+        if len(polls) < 2 or polls[-1] != polls[-2]:
+            counts.append({"at_seconds": round(time.monotonic() - started, 1), **polls[-1]})
         if is_drained(polls):
             state = "drained"
             break
@@ -1336,12 +1347,20 @@ async def wait_index(ctx: Context, *, deadline: float | None = None) -> dict[str
             state = "timed_out"
             break
         await asyncio.sleep(DRAIN_SECONDS)
-    return {"state": state, "seconds": round(time.monotonic() - started, 1), "polls": len(polls), "last_counts": polls[-1]}
+    return {"state": state, "seconds": round(time.monotonic() - started, 1), "polls": len(polls), "last_counts": polls[-1],
+            "counts": counts}
 
 
-async def check_sources(ctx: Context, agent: Agent, folder: Folder) -> list[str]:
-    """Every filed file has a Source with its SHA-256, read back from the Source pages in the pod."""
-    found = await asyncio.to_thread(exec_json, ctx, INDEX_SCRIPT, str(INDEX_LAPS[folder.name]))
+def check_recall(reply: Any, marked_pages: Sequence[str]) -> list[str]:
+    """A search for the marked file's phrase returns the Source page that the file became."""
+    hits = {hit.get("path") for hit in (reply.get("hits") if isinstance(reply, dict) else None) or []}
+    return [] if hits & set(marked_pages) else ["a search for the marked file's own words did not return its Source page"]
+
+
+async def check_sources(ctx: Context, agent: Agent, folder: Folder) -> tuple[list[str], list[str]]:
+    """Every filed file has a Source with its SHA-256, read back from the Source pages in the pod, and search finds one."""
+    staged = f"{fixture.STAGE_DIR}/{folder.import_id}/{folder.marked_path}"
+    found = await asyncio.to_thread(exec_json, ctx, INDEX_SCRIPT, str(INDEX_LAPS[folder.name]), staged)
     problems = fixture.check_sources(folder.entries, folder.import_id, found["sources"])
     folder.report["read_import_index"] = {
         "source_pages": found["entries"], "lap_seconds": found["laps"],
@@ -1349,8 +1368,8 @@ async def check_sources(ctx: Context, agent: Agent, folder: Folder) -> list[str]
                 "drained; one lap per listed number, each a full walk of the Sources folder",
     }
     body, seconds = await agent.call("search_memory", {"query": folder.sentinel, "detail": "full"})
-    folder.report["recall"] = {"seconds": seconds, "answers_with_the_original_path": folder.marked_path in json.dumps(body)}
-    return problems
+    folder.report["recall"] = {"seconds": seconds, "marked_pages": found["marked"]}
+    return problems, check_recall(body, found["marked"])
 
 
 async def run_folder(ctx: Context, agent: Agent, plan: LargeImportPlan, out: dict, sampler: Sampler, name: str,
@@ -1399,10 +1418,11 @@ async def run_folder(ctx: Context, agent: Agent, plan: LargeImportPlan, out: dic
     criteria["residual"] = fixture.check_residual(folder.entries, folder.residual) + leftover
     with phase("index_drain"):
         folder.report["index_queues"] = await wait_index(ctx, deadline=plan.deadline)
+    criteria["index_drained"] = check_index(folder.report["index_queues"])
     await asyncio.to_thread(enospc_count, ctx, space)
     folder.report["pod_after_index"] = await asyncio.to_thread(pod_health, ctx)
     with phase("source_check"):
-        criteria["sources"] = await check_sources(ctx, agent, folder)
+        criteria["sources"], criteria["recall"] = await check_sources(ctx, agent, folder)
     folder.report["criteria"] = {key: {"passed": not problems, "problems": problems[:10], "problem_count": len(problems)}
                                  for key, problems in criteria.items()}
     return criteria

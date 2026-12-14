@@ -218,6 +218,22 @@ def test_a_language_hint_is_pinned_until_a_later_request_replaces_it(
     assert len(prior_extraction.links_of(sidecar.read_text(encoding="utf-8"))) == 3
 
 
+def test_a_recording_whose_bytes_change_is_read_again_in_its_pinned_language(
+    vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = _Engine(monkeypatch)
+    binary, sidecar, worker = _completed(vault, "rec.mp3")
+    media_processing.reprocess_media(vault, binary, language="et")
+    _run_to_idle(vault, worker)
+
+    binary.write_bytes(b"THE SAME TALK, RE-EXPORTED")
+    media_processing.reconcile_media(vault, binary)
+    assert preserve.asr_language_pin(sidecar.read_text(encoding="utf-8")) == ("et", False)
+    _run_to_idle(vault, worker)
+
+    assert engine.languages == [None, "et", "et"]
+
+
 def test_an_explicit_diarization_choice_persists_for_later_reprocessing(
     vault, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

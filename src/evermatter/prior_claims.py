@@ -343,17 +343,16 @@ def _live(vault_root: Path, rel: str) -> bool:
 
 
 def reserved_claimants(
-    vault_root: Path, rel: str, *, own: str | None = None, newest: bool = False
+    vault_root: Path, rel: str, *, own: str | Iterable[str] | None = None, newest: bool = False
 ) -> tuple[str, ...]:
     """The live pages that claim `rel`, in any spelling of its name, as a prior path.
 
-    None when `own` is one of them: `own` is the current path of a page that moves to `rel`, and
-    a move back into the page's own lineage takes the path it left.
+    None when `own` is one of them: `own` is the current path of a page that moves to `rel`, or of
+    each page that one move carries, and a move back into their own lineage takes the path it left.
     """
     claimants = current(vault_root, newest=newest).reserving(rel)
-    if not claimants or (
-        own is not None and reservation_key(own) in {reservation_key(path) for path in claimants}
-    ):
+    owned = {reservation_key(path) for path in ((own,) if isinstance(own, str) else own or ())}
+    if not claimants or owned & {reservation_key(path) for path in claimants}:
         return ()
     return tuple(path for path in claimants if _live(vault_root, path))
 
@@ -368,7 +367,7 @@ class ReservedPathError(ValueError):
 
 
 def require_unreserved(
-    vault_root: Path, rel: str, *, own: str | None = None, newest: bool = True
+    vault_root: Path, rel: str, *, own: str | Iterable[str] | None = None, newest: bool = True
 ) -> None:
     """Refuse a write that would take `rel` while a live page claims it as a prior path.
 

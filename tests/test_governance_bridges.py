@@ -2633,6 +2633,20 @@ def test_owner_bridge_review_uses_approved_audience_and_hides_it_from_wire(
     assert other["shown"] == other["total"] == other["all_total"] == 0
 
 
+def test_partial_review_counts_stay_unknown_after_egress_filtering(vault: Path) -> None:
+    _write_bridge_fixture(vault, approval=True, review="2026-01-01")
+    report = attention.attention(vault, categories=["bridge_review"], today=dt.date(2026, 7, 28), limit=0).as_dict()
+    report.update(total=None, truncated=None, note="Coverage is partial.")
+    report.pop("all_total")
+    report.pop("state_summary")
+
+    with request_scope(_external("other-audience")):
+        filtered = egress.filter_withheld_entries(vault, report)
+
+    assert filtered["items"] == [] and filtered["shown"] == 0
+    assert filtered["total"] is None and filtered["truncated"] is None and filtered["note"] == "Coverage is partial."
+
+
 def test_release_redacts_short_title_and_encoded_path_aliases_in_direct_and_search_prose(
     vault: Path,
 ) -> None:

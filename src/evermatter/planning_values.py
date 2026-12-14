@@ -172,6 +172,11 @@ class _Adapter:
                 raise registry.RegistryError(
                     "INVALID_PLANNING_AWAITS: awaits is true or false and applies to a status only"
                 )
+            agreed = entry.attributes.get("agreed")
+            if agreed is not None and (name != "commitment" or type(agreed) is not bool):
+                raise registry.RegistryError(
+                    "INVALID_PLANNING_AGREED: agreed is true or false and applies to a commitment only"
+                )
             if entry.replaced_by and entry.replaced_by.partition(".")[0] != name:
                 raise registry.RegistryError(
                     "INVALID_REPLACEMENT: a Planning value is replaced on its own field"
@@ -208,9 +213,10 @@ SPEC = registry.RegistrySpec(
     overlay=registry_path,
     adapter=_Adapter(),
     fields=frozenset({"label", "description", "status", "replaced_by", "attributes"}),
-    attributes=frozenset({"class", "parents", "awaits"}),
+    attributes=frozenset({"class", "parents", "awaits", "agreed"}),
     # A stored item's archive and hierarchy rules must not change under it. `awaits` stays editable:
     # it only decides which open items the agenda lists as waiting, and no stored rule rests on it.
+    # `agreed` stays editable for the same reason: only the census passes it through.
     immutable=frozenset({"attributes.class", "attributes.parents"}),
     # The bootstrap planning block lists kinds, horizons, priorities and commitments.
     # Statuses and health reach an agent through `new` markers and

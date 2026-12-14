@@ -219,6 +219,29 @@ def comparable_graph(root, value):
     return compare(value)
 
 
+class _ReadListing:
+    """A folder listing that the recorder read whole to count it: it iterates, and closes as a
+    context manager, as the iterator of `os.scandir` does."""
+
+    def __init__(self, entries):
+        self._entries = iter(entries)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._entries)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def close(self):
+        pass
+
+
 @contextlib.contextmanager
 def record_store_reads(root, monkeypatch, *, page_paths=None):
     """Record page filesystem reads, sidecar connections, repair and store snapshots.
@@ -230,10 +253,16 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
     `children` and `enumerate` calls of the class that the vault uses. On Linux the backend's own
     native calls are watched as well, which also sees a stat by name. Windows has no such seam, so
     a by-name check that its backend makes inside a single call is not measured there.
+
+    Walk work is recorded inside the vault whatever the path's owner. `listings` holds one
+    `(folder, entry count)` for each `os.scandir` or `os.listdir` call and each held `children` or
+    `enumerate` call, `entries` one vault-relative path for each entry that those calls returned,
+    and `stats` one `(call, path)` for each `os.stat` or `os.lstat` call. A directory entry's own
+    `stat()` makes no `os` call, so `stats` does not see it.
     """
     events = {name: [] for name in (
         "page_io", "sidecars", "snapshots", "snapshot_threads", "request_threads", "machinery",
-        "checkpoints", "protected_reads",
+        "checkpoints", "protected_reads", "listings", "entries", "stats",
     )}
 
     bases = (Path(root), Path(root).resolve())
@@ -270,9 +299,40 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
             rel = relative(path, keywords.get("dir_fd"))
             if page_owned(rel):
                 events["page_io"].append((operation, rel))
+            if rel is not None and operation in ("stat", "lstat"):
+                events["stats"].append((operation, rel))
             return real(path, *arguments, **keywords)
 
         return watched
+
+    def listed(folder, names):
+        events["listings"].append((folder, len(names)))
+        events["entries"].extend(PurePosixPath(folder, name).as_posix() for name in names)
+
+    def counting_scandir(real):
+        """`os.scandir`, read whole so that its entries can be counted; it iterates and closes as the
+        real iterator does."""
+        def scandir(path=".", *arguments, **keywords):
+            rel = relative(path)
+            if page_owned(rel):
+                events["page_io"].append(("scandir", rel))
+            with real(path, *arguments, **keywords) as scanned:
+                entries = list(scanned)
+            if rel is not None:
+                listed(rel, [entry.name for entry in entries])
+            return _ReadListing(entries)
+
+        return scandir
+
+    def counting_listdir(real):
+        def listdir(path=".", *arguments, **keywords):
+            names = real(path, *arguments, **keywords)
+            rel = relative(path)
+            if rel is not None:
+                listed(rel, [os.fsdecode(name) for name in names])
+            return names
+
+        return listdir
 
     def held_parent(real):
         def parent(self, relative, *arguments, **keywords):
@@ -295,10 +355,13 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
     def held_listing(operation, real):
         def listing(self, parent, *arguments, **keywords):
             held = real(self, parent, *arguments, **keywords)
-            for record in held.value if held.ok else ():
+            records = held.value if held.ok else ()
+            for record in records:
                 rel = PurePosixPath(folders.get(id(parent), ""), record.relative_path).as_posix()
                 if page_owned(rel):
                     events["page_io"].append((operation, rel))
+            if held.ok:
+                listed(folders.get(id(parent), "."), [record.relative_path for record in records])
             return held
 
         return listing
@@ -352,9 +415,10 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
                 lambda *a, _name=name, **k: events["machinery"].append(_name),
             )
         watched_calls = [
-            (os, "stat"), (os, "lstat"), (os, "open"), (os, "scandir"),
-            (builtins, "open"), (io, "open"),
+            (os, "stat"), (os, "lstat"), (os, "open"), (builtins, "open"), (io, "open"),
         ]
+        patch.setattr(os, "scandir", counting_scandir(os.scandir))
+        patch.setattr(os, "listdir", counting_listdir(os.listdir))
         if os.name != "nt":
             # The POSIX backend imports `posix`, so a module-level import would stop collection on
             # Windows.

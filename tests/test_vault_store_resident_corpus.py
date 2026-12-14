@@ -32,6 +32,7 @@ from test_vault_store_write_cost import create, edit, grow
 from evermatter import (
     commands,
     find,
+    find_corpus,
     foreground_priority,
     freshness,
     page_citations,
@@ -677,6 +678,40 @@ def test_a_save_that_names_its_page_by_title_reads_no_page_of_the_vault(
     assert builds == [], "the save read every page of the vault to find the page its title names"
 
 
+def test_an_edit_after_a_new_file_the_store_does_not_own_reads_no_page_of_the_vault(
+    warm, writer, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: a file that the store does not own, written after the corpus was warmed,
+    failed the writer's disk proof, so the next edit rebuilt the writer's resolver from every stored page
+    on the store thread. The resident corpus advances by that file instead. The edit's link to the file
+    and the file's link to a stored page resolve as a build from nothing resolves them."""
+    worker_writes(monkeypatch)
+    path = create(warm, "Probe page")
+    atlas = "Reference/Tide Atlas.md"
+    keep_file(warm, atlas, "---\ntitle: The tide atlas\n---\n# The tide atlas\n\nIt charts [[Probe page]].\n")
+    builds = count_resolver_builds(monkeypatch)
+
+    commands.op_edit_memory(
+        warm, path=path, why="cite the atlas",
+        operation={
+            "kind": "replace_string", "old_string": "Revision 0",
+            "new_string": "Revision 1, charted in [[The tide atlas]],",
+        },
+    )
+
+    assert builds == [], "the edit rebuilt the writer's resolver from every page of the vault"
+    with read.snapshot(warm) as view:
+        assert "[[Reference/Tide Atlas" in view.page(path).body.decode()
+    resident = semantic_contract.current_store_writer_resolver(warm)
+    assert resident is not None, "the corpus did not stay resident"
+    assert maps(resident) == maps(vault_module.WikilinkResolver(warm))
+    assert vault_module.normalize_wikilink("Probe page", warm, resolver=resident)[0] == path.removesuffix(".md")
+    context, walks = resident_build(warm, monkeypatch)
+    assert walks == 0, "the reader walked the vault, so the advance left the corpus behind"
+    assert context.pages[atlas].title == "The tide atlas"
+    assert context.as_dict() == full_build(warm, monkeypatch).as_dict()
+
+
 def twin_pages(writer):
     """Two pages that share one title."""
     for folder in ("Notes", "Insights"):
@@ -895,6 +930,24 @@ class ListedWithAttributes:
         return types.SimpleNamespace(**{**fields, "st_file_attributes": marked})
 
 
+class ListingWithAttributes:
+    """A folder's listing as Windows gives it, of ``ListedWithAttributes`` entries. Like ``os.scandir``, it is read
+    as it is or in a ``with`` block, which closes it."""
+
+    def __init__(self, directory, reparse):
+        self._listing = os.scandir(directory)
+        self._reparse = reparse
+
+    def __iter__(self):
+        return (ListedWithAttributes(entry, self._reparse) for entry in self._listing)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exception):
+        self._listing.close()
+
+
 def test_a_folder_replaced_by_a_junction_reaches_the_writers_resolver(warm, monkeypatch):  # noqa: F811
     """Defect that this guards: a census that enters a Windows junction, which the vault walk leaves out as a
     reparse point, so that a folder replaced by a junction to a copy with the same file stats leaves the census
@@ -905,18 +958,22 @@ def test_a_folder_replaced_by_a_junction_reaches_the_writers_resolver(warm, monk
     junctions = set()
     listing = types.SimpleNamespace(**{name: getattr(os, name) for name in dir(os) if not name.startswith("__")})
     listing.stat_result = types.SimpleNamespace(st_file_attributes=0)
-    listing.scandir = lambda directory: (ListedWithAttributes(entry, junctions) for entry in os.scandir(directory))
+    listing.scandir = lambda directory: ListingWithAttributes(directory, junctions)
     monkeypatch.setattr(semantic_contract, "os", listing)
-    lstat = Path.lstat
+    path_lstat, os_lstat = Path.lstat, os.lstat
 
-    def walk_lstat(self, *args, **kwargs):
-        info = lstat(self, *args, **kwargs)
-        if str(self) not in junctions:
+    def marked(path, info):
+        if os.fspath(path) not in junctions:
             return info
         fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
         return types.SimpleNamespace(**{**fields, "st_file_attributes": stat.FILE_ATTRIBUTE_REPARSE_POINT})
 
-    monkeypatch.setattr(Path, "lstat", walk_lstat)
+    # The shared corpus walker takes `os.lstat`; other readers take `Path.lstat`, which no longer calls it.
+    monkeypatch.setattr(Path, "lstat", lambda self, *args, **kwargs: marked(self, path_lstat(self, *args, **kwargs)))
+    monkeypatch.setattr(os, "lstat", lambda path, *args, **kwargs: marked(path, os_lstat(path, *args, **kwargs)))
+    # The shared corpus walker lists in `find_corpus`, and the page census judges a listed folder by its listing.
+    listing.lstat = os.lstat
+    monkeypatch.setattr(find_corpus, "os", listing)
     resolver_follows_the_disk_across(warm, lambda: junctions.add(str(folder)))
     assert "Reference/Folder/Manual" not in vault_module.WikilinkResolver(warm).full_paths, "the walk left the junction out"
 

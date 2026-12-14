@@ -1681,7 +1681,9 @@ def _queue_extraction(
 
 def wants_frame_vectors(media_type: str) -> bool:
     """Whether a recording of this kind gets visual (frame-vector) indexing: a visual kind, unless the operator turned it off."""
-    from . import embeddings  # numpy loads with it, which a caller that never reads frames need not pay for
+    from . import (
+        embeddings,  # numpy loads with it, which a caller that never reads frames need not pay for
+    )
 
     return media_type in media_types.VISUAL_KINDS and embeddings.clip_enabled()
 
@@ -1905,6 +1907,8 @@ def _render_pending_sidecar(
     provenance: _BinaryProvenance,
     original: str | None,
 ) -> str:
+    from . import media_readings, transcript_links
+
     preserve = _preserve_module()
     existing_id: str | None = None
     preserved_notes: str | None = None
@@ -1936,9 +1940,10 @@ def _render_pending_sidecar(
                 if unread == original:
                     return unread
             return render(provenance)
-        preserved_notes = _preservable_notes(
-            body if raw_frontmatter is not None else original
-        )
+        # The readings block moves as it stands (`media_readings.carried`); as notes, its history would be searched.
+        page_text = body if raw_frontmatter is not None else original
+        kept = media_readings.without_block(page_text, frontmatter)
+        preserved_notes = _preservable_notes(page_text if kept is None else kept)
 
     tree, scope, category = preserve.artifact_location(provenance.relative_path)
     rendered = preserve._render_sidecar(
@@ -1961,12 +1966,13 @@ def _render_pending_sidecar(
     if existing_id is not None:
         rendered = preserve._set_frontmatter_field(rendered, *memory_refs.identity_entry(existing_id))
     if original is not None:
-        rendered = preserve.set_diarize_pin(rendered, preserve.diarize_pin(original))
-        # The tracks are a declaration, not an extraction fact: new bytes keep them, as an upload does.
-        rendered = preserve.set_speech_tracks_pin(rendered, preserve.declared_speech_tracks(original))
+        # The label choice, the declared tracks and the pinned language are requests, not extraction facts:
+        # new bytes keep them, as an upload does.
+        rendered = preserve.keep_speech_pins(rendered, original)
         from . import transcript_links
 
         rendered = transcript_links.with_kept_links(rendered, original)
+        rendered = media_readings.carried(rendered, original)
     rendered = _set_fields(rendered, _pending_fields(provenance))
     if preserved_notes:
         rendered = (

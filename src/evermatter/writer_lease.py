@@ -8204,9 +8204,15 @@ class LeaseManager:
             """Keep derived graph health in the durable terminal payload."""
             if not isinstance(result, Mapping):
                 return result
+            # A closed leaf reply (`Command.leaf_reply`) carries only its contract's fields. A canonical terminal
+            # keeps the graph state beside it. A result that no canonical commit wrapped, such as a draft replay,
+            # is the leaf's reply itself and takes none.
+            leaf_reply = _command_field(command, "leaf_reply")
+            if leaf_reply and not is_canonical_terminal(result):
+                return result
             terminal = {**result, **outcome}
             leaf = result.get("leaf_result")
-            if isinstance(leaf, Mapping) and not valid_collection_receipt(leaf):
+            if isinstance(leaf, Mapping) and not valid_collection_receipt(leaf) and not leaf_reply:
                 terminal["leaf_result"] = {**leaf, **outcome}
             return terminal
 
@@ -8537,6 +8543,18 @@ class LeaseManager:
             except Exception:  # noqa: BLE001 - legacy migration is fail-closed
                 return False
 
+        def recovered_reply(root: Path | None) -> dict[str, Any]:
+            """A closed reply that the vault still proves (`Command.recover_reply`); empty when it proves none."""
+            recover = _command_field(command, "recover_reply")
+            if recover is None or root is None or not _is_receipt_vault_root(root):
+                return {}
+            try:
+                reply = recover(root, kwargs)
+            except Exception:  # noqa: BLE001 - an unproven reply is a lost reply; the commit stands
+                logger.warning("%s could not rebuild a receipt-only reply", command.name, exc_info=True)
+                return {}
+            return dict(reply) if isinstance(reply, Mapping) else {}
+
         def resume_graph_sync(result: Any) -> Any:
             """Resume only a durable derived checkpoint after owner death."""
             required = None
@@ -8594,6 +8612,8 @@ class LeaseManager:
                     # with an empty local diagnostics projection.
                     terminal["leaf_result"] = {}
                     receipt_only_failure = evidence.canonical_disposition == "committed_failure"
+                    if not receipt_only_failure:
+                        terminal["leaf_result"] = recovered_reply(root)
                     if terminal.get("_terminal") == "exomem.mutation-terminal":
                         if effective_public_idempotency_key is not None:
                             terminal["idempotency_key"] = effective_public_idempotency_key
@@ -9114,6 +9134,7 @@ class LeaseManager:
                 scope=implicit_idempotency_scope or idempotency_principal_scope,
                 targets=[str(mutation_subject)],
                 wide_hold=wide_hold,
+                refusal=error,
             )
             if handed_off:
                 store_attempt.deferred_refusal = journal_refusal
@@ -9182,9 +9203,14 @@ class LeaseManager:
         projection_root = None if write_intake.intake_replay_running() else receipt_vault_root
 
         def present(terminal: Any) -> Any:
+            if (_command_field(command, "leaf_reply") and is_canonical_terminal(terminal)
+                    and terminal.get("leaf_result") == {}):
+                # A closed reply holds at least its path, so an empty one is a reply that only the portable
+                # receipt kept and the vault no longer proves (`recovered_reply`). The save stands.
+                raise _CommittedResultLost()
             projected = project_terminal(
                 terminal, response_detail, outcome_verb=outcome_verb_of(command, kwargs),
-                vault_root=projection_root,
+                vault_root=projection_root, leaf_reply=_command_field(command, "leaf_reply"),
             )
             return governance_scrubber._trusted_issuance_projection(
                 command.name,
@@ -9243,12 +9269,14 @@ class LeaseManager:
         targets: list[str],
         wide_hold: Mapping[str, Any] | None = None,
         boundary_timing: tuple[float | None, float | None] | None = None,
+        refusal: BaseException | None = None,
     ) -> None:
         """Best-effort mutation-journal write. Never raises.
 
         `boundary_timing` is the `(wait_ms, hold_ms)` the row reports. A refusal that
         never held the boundary passes its own, so the row cannot borrow an earlier
         hold from this context; `None` reads the hold this context just finished.
+        `refusal` is the error of a failed row, from which a busy one adds what held the store.
         """
         # A retry of a parked upload session that refuses for the park's own reason adds no row.
         if outcome == "failed" and mutation_journal.repeats_parked_refusal(error_code):
@@ -9286,6 +9314,7 @@ class LeaseManager:
                 replica_id=self.config.replica_id,
                 scope=scope_kind,
                 targets=targets,
+                refusal_holder=None if refusal is None else mutation_journal.refusal_holder(refusal),
             )
         except Exception:  # noqa: BLE001 - the journal must never break a mutation
             pass
@@ -9846,7 +9875,7 @@ class LeaseManager:
         if vault_or_cell is not None:
             store_mode = False
             try:
-                from . import epistemic_graph, graph_sync
+                from . import epistemic_graph, graph_sync, listing_cache
                 from .vault_store import graph_state, mode, read
 
                 vault_root = Path(vault_or_cell)
@@ -9861,6 +9890,11 @@ class LeaseManager:
                     }
                     with read.snapshot(vault_root) as view:
                         diagnostics["vault_store"] = {"state": "available", "revision": view.revision}
+                        mismatch = listing_cache.record_from(read.listing_mismatch_value(view.connection))
+                    # This server process's own listing cache; the record's folder is left out of this surface.
+                    if isinstance(mismatch, dict):
+                        mismatch = {key: value for key, value in mismatch.items() if key != "folder"}
+                    diagnostics["vault_store"]["listing_cache"] = listing_cache.status(vault_root, mismatch)
                 else:
                     graph_status = graph_sync.status(vault_root)
                 if not store_mode and graph_status["state"] == "current":
@@ -10713,6 +10747,7 @@ def record_caller_refusal(
             scope=None,
             targets=list(targets),
             boundary_timing=(mutation_journal.boundary_wait_ms(error), None),
+            refusal=error,
         )
         if code == "MUTATION_BUSY" and not mutation_journal.repeats_parked_refusal(code):
             mutation_lock.record_client_visible_busy()
@@ -11763,6 +11798,17 @@ def _worker_write_reply(
             )
 
 
+def _command_field(command: Any, name: str) -> Any:
+    """`command`'s optional field `name`, or the default that `Command` declares for it.
+
+    The dispatcher also runs stand-ins that set only the fields they use, so the default is read from `Command`
+    rather than written again here. A name that `Command` does not declare raises.
+    """
+    from .command_surface import Command
+
+    return getattr(command, name, getattr(Command, name))
+
+
 @_invocation_provenance
 @_cloud_read_only_guard
 @_busy_write_intake
@@ -11920,6 +11966,13 @@ def invoke_command(
     if selector_error is not None and command.name == "process_media":
         validate_process_media_operation(kwargs.get("operation", "process"))
 
+    if command.name == "read_agenda":
+        from . import agenda_census
+
+        # Before the disclosure boundary: its receipt would read the unreadable access boundary again and answer
+        # with that failure in place of the census's own refusal.
+        agenda_census.require_readable_boundary(Path(injected[0]))
+
     dispatch_command = command
     if job_start:
         # A job start returns a handle and a later poll reads the live state: replaying a
@@ -11984,6 +12037,9 @@ def invoke_command(
                 from .source_capture import require_authority
 
                 require_authority(injected[0])
+            admit = _command_field(command, "admit_before_replay")
+            if admit is not None and injected and is_vault_root(injected[0]):
+                admit(injected[0], kwargs)
             return get_manager().invoke(
                 dispatch_command,
                 injected,
@@ -12200,7 +12256,8 @@ def invoke_command(
                         Path(injected[0]), request_budget.checkpoint,
                     ))
                     if not empty:
-                        raise store_connection.RecordsSnapshotIneligible("lifecycle_markers")
+                        # The ordinary release path reads the markers on this same commit.
+                        raise store_connection.RecordsSnapshotIneligible("lifecycle_markers", beside=True)
                 if vault_store_mode.store_mode_for_reads(injected[0]):
                     if detached:
                         snapshot_scope.enter_context(vault_store_read.page_snapshot_at_pin(

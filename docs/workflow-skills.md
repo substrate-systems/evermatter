@@ -28,7 +28,7 @@ agent is doing right now.
 - `evermatter-research` - gather sources and save attributed findings.
 - `evermatter-reflect` - extract decisions, failures, patterns, open questions, and next actions.
 - `evermatter-curate` - improve links and compiled-note quality safely.
-- `evermatter-defrag` - reconcile duplicate, stale, or conflicting memory.
+- `evermatter-merge` - merge duplicate, stale, or conflicting memory.
 - `evermatter-review` - drain review and audit queues.
 - `evermatter-media` - search and inspect PDFs, images, audio, video, and other artifacts.
 

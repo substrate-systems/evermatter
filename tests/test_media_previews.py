@@ -560,7 +560,7 @@ def test_an_empty_policy_keeps_an_unavailable_connector_from_hydrating(
     }))
     monkeypatch.setenv(connector_boundary.CONFIG_ENV, str(config))
     reader = _external()
-    assert connector_boundary.snapshot(vault).denied_scopes(reader) == {SCOPE_ID}
+    assert connector_boundary.ceiling(vault, reader).denied == {SCOPE_ID}
     [scope] = (_gov_dir(vault) / "scopes").glob("*.yaml")
     scope.unlink()
     _reset_governance_caches()

@@ -1269,7 +1269,10 @@ def _referrer_outcome(
 
     relocating = destination != rel
     writable_page = connector_boundary.effect_admission(vault_root)
-    paired = move_file_module.paired_move(vault_root, rel, destination) if relocating else None
+    try:
+        paired = move_file_module.paired_move(vault_root, rel, destination) if relocating else None
+    except move_file_module.MoveFileError as error:
+        raise ReclassifyError(error.code, error.reason) from error
     if visible is None:
         visible = egress.visible_page_filter(vault_root)
     lookup = None
