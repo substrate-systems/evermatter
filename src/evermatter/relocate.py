@@ -245,7 +245,7 @@ def _propose(
         # The caller's wait ended before this refusal reached it: it is given once, so a caller
         # who fixed its cause is answered by a fresh derivation the next time.
         refusal = _kept_refusal(held["refusal"])
-        if not _ended_late(answered_by):
+        if not _ended_late(root, answered_by):
             _drop_paused(root, preparation_key)
         if refusal is not None:
             raise refusal
@@ -253,7 +253,7 @@ def _propose(
         sealed = held["concluded"]
         if curation.is_still_proposed(root, sealed["run_id"], sealed["plan_fingerprint"]):
             # Given once, and kept only while this call's own answer is lost at the store's wait.
-            if not _ended_late(answered_by):
+            if not _ended_late(root, answered_by):
                 _drop_paused(root, preparation_key)
             return sealed
         # The run was approved or applied since: that seal is not what this call should answer.
@@ -606,7 +606,7 @@ def _conclude(root: Path, key: str | None, sealed: Mapping[str, Any], answered_b
     if key is None:
         return
     try:
-        if _ended_late(answered_by):
+        if _ended_late(root, answered_by):
             _keep_paused(root, key, {"concluded": dict(sealed)})
             return
     except (OSError, TypeError, ValueError):
@@ -615,15 +615,22 @@ def _conclude(root: Path, key: str | None, sealed: Mapping[str, Any], answered_b
     _drop_paused(root, key)
 
 
-def _ended_late(answered_by: Callable[[], float]) -> bool:
-    """Whether this call ends after the request's deadline, so that its caller no longer waits for it.
+def _ended_late(root: Path, answered_by: Callable[[], float]) -> bool:
+    """Whether this call ends after its caller stopped waiting for it.
 
     Its caller then hears that the outcome is unconfirmed, whatever the call answers. The deadline is
     the request's own (`_answered_by`), not the pause room before it: a call that ends inside the
-    room still answers, and its answer is not kept. The call keeps running on its worker after its
-    caller gave up, which is why the deadline, not the thread it runs on, decides.
+    room still answers, and its answer is not kept. Only two waits end at that deadline: the store
+    thread's acknowledgement, and an MCP request, whose connector binds a budget (`request_budget`)
+    and stops listening when it runs out. A direct call (the CLI, REST, in process) always receives
+    its answer, however late, so nothing is kept for it.
     """
-    return time.monotonic() > answered_by()
+    from . import request_budget
+    from .collection_store import runtime as store_runtime
+
+    if time.monotonic() <= answered_by():
+        return False
+    return request_budget.current() is not None or store_runtime.on_store_thread(root)
 
 
 def _seal(
@@ -680,7 +687,7 @@ def _keep_refusal(
         # A busy store refused the seal of a plan whose steps are all prepared, and `propose` kept them.
         return
     try:
-        if isinstance(error, curation.CurationError) and _ended_late(answered_by):
+        if isinstance(error, curation.CurationError) and _ended_late(root, answered_by):
             _keep_paused(
                 root,
                 key,
