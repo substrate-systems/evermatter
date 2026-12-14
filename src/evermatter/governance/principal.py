@@ -33,10 +33,11 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
+from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -654,6 +655,22 @@ def library_scope() -> Iterator[None]:
         return
     with request_scope(owner_principal(surface="library")):
         yield
+
+
+def owner_local_thread(target: Callable[..., None]) -> Callable[..., None]:
+    """The entry of an owner-local background thread, run under `library_scope`.
+
+    A new thread starts with no principal bound, and an unbound caller under an armed connector boundary
+    reads as the most restrictive one, so a worker would build its artefacts over fewer pages than the
+    owner sees. A worker started on a request's thread never reaches here: its entry is its own thread's.
+    """
+
+    @wraps(target)
+    def run(*args: object, **kwargs: object) -> None:
+        with library_scope():
+            target(*args, **kwargs)
+
+    return run
 
 
 @contextmanager
