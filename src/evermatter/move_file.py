@@ -967,7 +967,11 @@ def move_file(
     boundary = manager.consistency_guard if validate_only else manager.mutation_guard
     # Protect semantic creation and rollback, then release before standalone index fan-out.
     with ExitStack() as mutation_context, ExitStack() as originals_context:
-        mutation_context.enter_context(boundary(vault_root, operation="move_file"))
+        # A store-mode validation takes no boundary: its request snapshot pins the pages, and the commit reruns
+        # the whole move under `mutation_guard`. A check that held the boundary made every save wait for it.
+        # File mode keeps the guard: it reads the disk.
+        if not (validate_only and store_targets.owns_any(vault_root, files=(old_path, new_path))):
+            mutation_context.enter_context(boundary(vault_root, operation="move_file"))
         try:
             return _move_file_local(vault_root, old_path=old_path, new_path=new_path, update_wikilinks=update_wikilinks, allow_curated=allow_curated, today=today, promotion_reason=promotion_reason, content_transform=content_transform, extra_writes=extra_writes, validate_only=validate_only, _validate_prepared_bindings=_validate_prepared_bindings, _referrer_proof=_referrer_proof, originals_context=originals_context, mutation_context=mutation_context, lineage_entry=lineage_entry, undo_lineage=undo_lineage, preview=preview, preview_digest=preview_digest, record_repoints=record_repoints, _preview_call=_preview_call, _stage=_stage, _exact_content=_exact_content, _caller_judges_contract=_caller_judges_contract, fields=fields)
         except originals.RetirementUnconfirmed as error:

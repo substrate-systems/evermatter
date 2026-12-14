@@ -11781,9 +11781,12 @@ def writer_link_visibility(vault_root: Path) -> Callable[[str], bool] | None:
     absent, and an ambiguity names only visible pages.
     """
     from .governance import egress
+    from .governance.principal import effective_principal
 
     # A bound store hands every caller a release filter, the owner's too; "restricted" is the question this answers.
-    if not egress.caller_restricted(vault_root):
+    # The explicit principal keeps a caller that no surface bound restricted: without it, no armed connector
+    # boundary reads that caller as unrestricted.
+    if not egress.caller_restricted(vault_root, principal=effective_principal()):
         return None
     return egress.visible_page_filter(vault_root)
 

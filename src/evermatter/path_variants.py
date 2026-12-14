@@ -422,20 +422,37 @@ def apply(vault_root: Path, *, plan_id: str, why: str) -> dict[str, Any]:
     moved: list[dict] = []
     skipped: list[dict] = []
     total = len(plan["moves"])
+    stopped: dict | None = None
+
+    def skip(unit: dict, outcome: dict) -> None:
+        skipped.append(outcome)
+        maintenance_jobs.record_planned(
+            [(file["from"], f"{outcome['code']}: {outcome['reason']}") for file in _members(unit)],
+            kind=maintenance_jobs.SKIPPED_PAGE,
+        )
+
     for index, unit in enumerate(plan["moves"]):
         maintenance_jobs.checkpoint("moving", done=index, total=total)
-        outcome = _move(root, unit)
+        try:
+            outcome = _move(root, unit)
+        except maintenance_jobs.HoldUnavailable as busy:
+            # The vault stayed busy for the whole wait, so the units left would each wait as long: end with
+            # what moved and name every unit not attempted. Raised past the moves, the busy refusal would end the
+            # job with its committed moves unreported (an uncertain terminal).
+            stopped = {"code": busy.code, "reason": busy.message}
+            for left in plan["moves"][index:]:
+                skip(left, _skipped(left, busy.code, f"not attempted: {busy.message}"))
+            break
         if "to" in outcome:
             moved.append(outcome)
             maintenance_jobs.record_paths([file["to"] for file in _members(outcome)], committed=True)
         else:
-            skipped.append(outcome)
-            maintenance_jobs.record_planned(
-                [(file["from"], f"{outcome['code']}: {outcome['reason']}") for file in _members(unit)],
-                kind=maintenance_jobs.SKIPPED_PAGE,
-            )
+            skip(unit, outcome)
     maintenance_jobs.checkpoint("folders", done=total, total=total)
-    removed, kept, stopped = _remove_emptied(root, plan["folders"], plan_id, why)
+    removed: list[str] = []
+    kept: list[dict] = []
+    if stopped is None:
+        removed, kept, stopped = _remove_emptied(root, plan["folders"], plan_id, why)
     complete = not skipped and not kept and stopped is None
     outcome = {
         "outcome": "committed" if complete and (moved or removed) else "partial" if moved or removed else "unchanged",
@@ -515,7 +532,11 @@ def _remove_emptied(
                 vault.batch_atomic_write(list(_removal_log(root, plan_id, removed, why).writes), vault_root=root)
         return None
 
-    stopped = maintenance_jobs.in_hold(root, "path_variants_commit", remove)
+    try:
+        stopped = maintenance_jobs.in_hold(root, "path_variants_commit", remove)
+    except maintenance_jobs.HoldUnavailable as busy:
+        # Nothing was removed; the moves are committed and the next preview lists these folders again.
+        stopped = {"code": busy.code, "reason": busy.message}
     return removed, kept, stopped
 
 
@@ -564,6 +585,11 @@ def _previewed(root: Path, unit: dict) -> dict:
         )
     except MoveFileError as error:
         return {**unit, **error.as_dict()}
+    except Exception as error:  # noqa: BLE001 - a preview writes nothing, so any failure skips only this unit
+        # A busy boundary (MUTATION_BUSY) or a derived store that lags (DERIVED_BEHIND) is one of them; a job's
+        # stop (JobStop, BulkCancelled) is a BaseException and still ends the job.
+        reason = getattr(error, "reason", None) or getattr(error, "message", None) or str(error)
+        return {**unit, "code": getattr(error, "code", None) or "MOVE_PREVIEW_FAILED", "reason": reason}
     refused = [row for row in result.referrers if row.get("outcome") == "refused"]
     if refused or result.preview_digest is None:
         first = refused[0] if refused else {"code": "MOVE_REFUSED", "cause": "the move cannot commit"}

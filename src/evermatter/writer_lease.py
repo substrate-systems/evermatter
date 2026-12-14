@@ -11417,6 +11417,12 @@ def _collection_store_thread(func):
                 # A start on the store thread waits behind the unit of the job it starts.
                 return func(command, *injected, **kwargs)
 
+            if command.name == "maintain_memory" and curation_module.prepares_beside_store(kwargs):
+                # A relocation derives and prepares its whole plan before it seals, work that grows with the
+                # vault. On the store thread every save queued behind it could be refused as busy; its seal
+                # visits that thread on its own (`relocate._seal`).
+                return func(command, *injected, **kwargs)
+
             from .commands import invocation_issues_ticket
 
             if invocation_issues_ticket(command, kwargs):

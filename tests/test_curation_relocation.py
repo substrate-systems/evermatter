@@ -263,6 +263,30 @@ def test_a_move_step_the_leaf_refuses_keeps_the_refusals_diagnostics_in_a_field(
     assert served["diagnostics"] == "UNSAFE_PATH" and "UNSAFE_PATH" not in served["message"]
 
 
+def test_a_move_whose_page_changed_between_its_validation_and_its_read_is_refused_at_proposal(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure caught: a store-mode validation holds no boundary, so a save that landed after it and
+    before the proposal read the page sealed a plan whose undo was cut from bytes that the move never
+    judged. The pair seals only when both reads saw the same bytes."""
+    read_target = curation._read_target  # noqa: SLF001 -- the proposal's own read of the page
+    saved: list[bool] = []
+
+    def read_after_a_save(vault_root: Path, path: str) -> tuple[str, str]:
+        if path == NOTES[0] and not saved:
+            saved.append(True)
+            _append(vault, NOTES[0], "A save that landed after the validation.")
+        return read_target(vault_root, path)
+
+    monkeypatch.setattr(curation, "_read_target", read_after_a_save)
+
+    with pytest.raises(curation.CurationError) as refused:
+        _propose(vault, _move_step(NOTES[0]))
+
+    assert saved and refused.value.code == "CURATION_BINDING_STALE"
+    assert (vault / NOTES[0]).is_file() and not (vault / _moved(NOTES[0])).exists()
+
+
 def test_two_moved_pages_that_link_to_each_other_propose_and_land_both_rewrites(
     vault: Path,
 ) -> None:

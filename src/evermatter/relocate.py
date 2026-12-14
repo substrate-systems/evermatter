@@ -12,8 +12,9 @@ only, and seals it through the curation lane:
 
 The plan is sealed with `derived_by="relocate"`. Preparing it runs under the request budget: a
 call that runs short keeps the steps it prepared and answers `preparing`, and the same call made
-again goes on from them. A call that seals just before its caller stops waiting keeps its seal
-for that same call. The person approves one fingerprint, apply runs the steps under the
+again goes on from them. A call that ends after its caller stopped waiting keeps its seal or its
+refusal for that same call. The preparation runs on the request's own worker, so it never holds
+the store thread that saves queue for; only the seal visits that thread. The person approves one fingerprint, apply runs the steps under the
 request budget, and one compensation plan undoes them. The page-field
 registry's `carries` attribute says which fields hold project keys. The note writer's own
 placement says where a page lands and what it is named (`note.planned_destination`,
@@ -25,13 +26,24 @@ from __future__ import annotations
 import dataclasses
 import functools
 import hashlib
+import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
-from . import curation, memory_refs, note_types, page_fields, project_keys, repoint_links, vault
+from . import (
+    curation,
+    maintenance_jobs,
+    memory_refs,
+    note_types,
+    page_fields,
+    project_keys,
+    repoint_links,
+    vault,
+)
 from .cli_ops import OpError
 
 #: The most pages one relocation names: a bound on the work its derivation reads.
@@ -121,12 +133,92 @@ def propose(
     """Derive and seal the plan that relocates these pages, and answer with its grouped summary.
 
     A call that runs short of time before the plan seals answers `preparing` with its progress,
-    and keeps the steps it prepared for the same call made again (`_keep_paused`). A call on the
-    store thread keeps its seal (`_conclude`), and one that is refused after the store stopped
-    waiting for it keeps that refusal. The same call made again is handed what was kept once: the
+    and keeps the steps it prepared for the same call made again (`_keep_paused`). A call that
+    ends after its caller stopped waiting keeps its seal (`_conclude`) or its refusal. The same call
+    made again is handed what was kept once: the
     seal only while its run is still proposed, so a stale seal is refused at apply, never kept on.
+    A repeat that finds an earlier call with the same key still preparing answers `preparing` and
+    starts nothing, so a caller that gave up on a slow call never doubles its work.
     """
     root = Path(vault_root)
+    preparation_key = _preparation_key(
+        root,
+        {
+            "pages": list(pages) if pages is not None else None,
+            "review_ref": review_ref,
+            "to_project": to_project,
+            "folder": folder,
+            "from_project": from_project,
+        }
+    )
+    with _claimed(root, preparation_key) as free:
+        if not free:
+            return _still_preparing()
+        return _propose(
+            root,
+            preparation_key,
+            pages=pages,
+            review_ref=review_ref,
+            to_project=to_project,
+            folder=folder,
+            from_project=from_project,
+        )
+
+
+#: The preparations that a call of this process is running now, by vault and key, with when each
+#: began (`time.monotonic`). A call whose caller stopped waiting keeps running on its worker.
+_RUNNING: dict[tuple[Path, str], float] = {}
+_RUNNING_LOCK = threading.Lock()
+
+
+@contextmanager
+def _claimed(root: Path, key: str | None) -> Iterator[bool]:
+    """Claim a preparation's key for this call: yields whether it is free, and releases it on exit.
+
+    A key still held after `PREPARATION_TTL_SECONDS` belongs to a call that no longer runs, so it is
+    taken over. A call with no key keeps nothing and so claims nothing.
+    """
+    if key is None:
+        yield True
+        return
+    claim = (Path(root), key)
+    now = time.monotonic()
+    with _RUNNING_LOCK:
+        began = _RUNNING.get(claim)
+        free = began is None or now - began > PREPARATION_TTL_SECONDS
+        if free:
+            _RUNNING[claim] = now
+    try:
+        yield free
+    finally:
+        if free:
+            with _RUNNING_LOCK:
+                _RUNNING.pop(claim, None)
+
+
+def _still_preparing() -> dict[str, Any]:
+    """The answer to a call whose preparation another call of the same arguments is still running."""
+    return {
+        "action": "relocate",
+        "mutated": False,
+        "sealed": False,
+        "phase": "preparing",
+        # What the running call has prepared is its own to report; none of it is this call's.
+        "progress": {"pages": None, "steps": None, "prepared": None, "this_call": 0},
+        "next_action": "relocate",
+    }
+
+
+def _propose(
+    root: Path,
+    preparation_key: str | None,
+    *,
+    pages: Sequence[str] | None,
+    review_ref: str | None,
+    to_project: str | None,
+    folder: str | None,
+    from_project: str | None,
+) -> dict[str, Any]:
     # The call's start and its request's deadline: the store's acknowledgement deadline counts
     # from both (`_answered_by`), and the phases before the steps spend from them too.
     entry = time.monotonic()
@@ -138,16 +230,6 @@ def propose(
             "INVALID_RELOCATION", "folder and from_project apply only to a relocation with to_project"
         )
     registry, registers = _destination_registry(root, to_project, folder)
-    preparation_key = _preparation_key(
-        root,
-        {
-            "pages": list(pages) if pages is not None else None,
-            "review_ref": review_ref,
-            "to_project": to_project,
-            "folder": folder,
-            "from_project": from_project,
-        }
-    )
     # One read of what an earlier call kept, which can hold every prepared step's page bytes.
     held = _kept(root, preparation_key)
     ended = held is not None and ("concluded" in held or "refusal" in held)
@@ -156,7 +238,7 @@ def propose(
         # The caller's wait ended before this refusal reached it: it is given once, so a caller
         # who fixed its cause is answered by a fresh derivation the next time.
         refusal = _kept_refusal(held["refusal"])
-        if not _ended_late(root, answered_by):
+        if not _ended_late(answered_by):
             _drop_paused(root, preparation_key)
         if refusal is not None:
             raise refusal
@@ -164,7 +246,7 @@ def propose(
         sealed = held["concluded"]
         if curation.is_still_proposed(root, sealed["run_id"], sealed["plan_fingerprint"]):
             # Given once, and kept only while this call's own answer is lost at the store's wait.
-            if not _ended_late(root, answered_by):
+            if not _ended_late(answered_by):
                 _drop_paused(root, preparation_key)
             return sealed
         # The run was approved or applied since: that seal is not what this call should answer.
@@ -391,10 +473,14 @@ def propose(
             )
             # The plan seals the summary it is approved by, so a later preview shows the same groups.
             try:
-                sealed = curation.seal_proposal(root, dataclasses.replace(prepared, summary=summary))
+                sealed = _seal(root, dataclasses.replace(prepared, summary=summary), answered_by)
             except curation.CurationError as error:
                 if shrink(error):
                     continue
+                raise
+            except maintenance_jobs.HoldUnavailable:
+                # Nothing was sealed and every step is prepared: keep them, so the repeat seals at once.
+                pause(derived)
                 raise
             response = {key: value for key, value in sealed.items() if key != "plan"}
             result = {
@@ -405,7 +491,7 @@ def propose(
                 "summary": summary,
                 "next_action": "apply",
             }
-            _conclude(root, preparation_key, result)
+            _conclude(root, preparation_key, result, answered_by)
             return result
     except Exception as error:
         # A refusal ends the proposal. The same call made again derives afresh from the vault as it
@@ -495,24 +581,20 @@ def _kept(root: Path, key: str | None) -> dict[str, Any] | None:
     return held if isinstance(held, dict) and held.get("version") == 1 else None
 
 
-def _conclude(root: Path, key: str | None, sealed: Mapping[str, Any]) -> None:
-    """End a call's kept preparation, and keep its seal when it ran on the store thread.
+def _conclude(root: Path, key: str | None, sealed: Mapping[str, Any], answered_by: Callable[[], float]) -> None:
+    """End a call's kept preparation, and keep its seal when its caller stopped waiting before it ended.
 
-    A write on the store thread answers its caller only until the store's acknowledgement deadline,
-    and a caller that waited that long was told that the outcome is unconfirmed, then makes the same
-    call again. Whether a call overran is known only after the seal, so every seal on that route is
-    kept, and the repeat is returned the seal instead of preparing again from the start, which would
-    overrun again. A call on any other route has its answer, so it keeps nothing. A kept seal is
-    handed back only while its run is still proposed (`propose`), so one that was received and
-    applied is never handed back. One whose pages changed since is refused at apply, as a seal made
-    now would be, and it is given once, so the repeat after that derives afresh.
+    A caller that waited until the request's deadline was told that the outcome is unconfirmed, and
+    makes the same call again. The repeat is returned the seal instead of preparing again from the
+    start, which would overrun again. A call that ends in time has its answer and keeps nothing. A
+    kept seal is handed back only while its run is still proposed (`propose`), so one that was
+    received and applied is never handed back. One whose pages changed since is refused at apply, as
+    a seal made now would be, and it is given once, so the repeat after that derives afresh.
     """
     if key is None:
         return
-    from .collection_store import runtime as store_runtime
-
     try:
-        if store_runtime.on_store_thread(root):
+        if _ended_late(answered_by):
             _keep_paused(root, key, {"concluded": dict(sealed)})
             return
     except (OSError, TypeError, ValueError):
@@ -521,16 +603,41 @@ def _conclude(root: Path, key: str | None, sealed: Mapping[str, Any]) -> None:
     _drop_paused(root, key)
 
 
-def _ended_late(root: Path, answered_by: Callable[[], float]) -> bool:
-    """Whether this call is on the store thread and ends after the store stopped waiting for it.
+def _ended_late(answered_by: Callable[[], float]) -> bool:
+    """Whether this call ends after the request's deadline, so that its caller no longer waits for it.
 
-    Its caller then hears that the outcome is unconfirmed, whatever the call answers. The deadline
-    is the store's own (`_answered_by`), not the pause room before it: a call that ends inside the
-    room still answers, and its answer is not kept.
+    Its caller then hears that the outcome is unconfirmed, whatever the call answers. The deadline is
+    the request's own (`_answered_by`), not the pause room before it: a call that ends inside the
+    room still answers, and its answer is not kept. The call keeps running on its worker after its
+    caller gave up, which is why the deadline, not the thread it runs on, decides.
     """
-    from .collection_store import runtime as store_runtime
+    return time.monotonic() > answered_by()
 
-    return time.monotonic() > answered_by() and store_runtime.on_store_thread(root)
+
+def _seal(root: Path, prepared: curation.PreparedProposal, answered_by: Callable[[], float]) -> dict[str, Any]:
+    """Seal a prepared plan. In a store-mode vault the seal is one short visit to the store thread.
+
+    The preparation ran on this request's worker. The seal takes the vault boundary, which on any thread but
+    the store thread's would hold it while saves wait at it (`curation._step_boundary`, left as it is for the
+    steps that run on the store thread). The visit runs in turn with the saves, and stops asking for that turn
+    when this call's own caller stops waiting. Elsewhere the seal runs here as it always has.
+    """
+    if not maintenance_jobs.visits_store_thread(root):
+        return curation.seal_proposal(root, prepared)
+    try:
+        return maintenance_jobs.in_hold(
+            root,
+            "curation_propose_commit",
+            lambda _boundary: curation.seal_proposal(root, prepared),
+            until=answered_by(),
+        )
+    except maintenance_jobs.HoldUnavailable as busy:
+        raise maintenance_jobs.HoldUnavailable(
+            busy.code,
+            "other requests kept this vault's store busy until this call's wait ended; the steps it prepared are kept",
+            "Make the same call again: it goes on from the steps it prepared.",
+            details=busy.details,
+        ) from busy
 
 
 def _keep_refusal(
@@ -544,8 +651,11 @@ def _keep_refusal(
     """
     if key is None:
         return
+    if isinstance(error, maintenance_jobs.HoldUnavailable):
+        # A busy store refused the seal of a plan whose steps are all prepared, and `propose` kept them.
+        return
     try:
-        if isinstance(error, curation.CurationError) and _ended_late(root, answered_by):
+        if isinstance(error, curation.CurationError) and _ended_late(answered_by):
             _keep_paused(
                 root,
                 key,

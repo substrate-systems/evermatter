@@ -1553,7 +1553,9 @@ def _settle(
 
 
 @contextmanager
-def chunk_hold(vault_root: Path, operation: str, *, stoppable: bool = True) -> Iterator[Any]:
+def chunk_hold(
+    vault_root: Path, operation: str, *, stoppable: bool = True, until: float | None = None
+) -> Iterator[Any]:
     """Hold the mutation boundary for one chunk or one reconcile phase, waiting out a busy boundary for a bounded time.
 
     A busy boundary is another writer's turn, not a failure: the job checks for
@@ -1563,10 +1565,11 @@ def chunk_hold(vault_root: Path, operation: str, *, stoppable: bool = True) -> I
     which says how many writers wait for it (``waiter_count``). A hold that ends while a writer
     waits lets that writer take the boundary before this job asks again (``hand_over``), so a
     writer in another process, which no foreground mark makes the job yield to, is not outrun.
+    ``until`` ends the wait at that monotonic time instead, for a request that is not a job.
     """
     from . import writer_lease
 
-    deadline = time.monotonic() + BUSY_BUDGET_SECONDS
+    deadline = time.monotonic() + BUSY_BUDGET_SECONDS if until is None else until
     with ExitStack() as stack:
         while True:
             if stoppable:
@@ -1603,8 +1606,31 @@ class HoldNotStarted(OpError):
         super().__init__("COLLECTION_STORE_BUSY", message, "Retry shortly.")
 
 
+def _store_server_to_visit(root: Path) -> Any | None:
+    """The store server whose thread a hold of this vault visits, or ``None`` when the hold is this thread's."""
+    from .collection_store import runtime as store_runtime
+    from .vault_store import media as store_media
+
+    return store_runtime._server(root) if store_media.off_store_thread(root) else None  # noqa: SLF001
+
+
+def visits_store_thread(vault_root: Path) -> bool:
+    """Whether ``in_hold`` run on this thread visits the store thread: a store-mode vault served by a service
+    that this thread is not."""
+    return _store_server_to_visit(Path(vault_root).resolve()) is not None
+
+
+class HoldUnavailable(OpError):
+    """``in_hold`` ran nothing of its body: the vault stayed busy for the whole wait.
+
+    A retryable MUTATION_BUSY like any other. A job that has committed units of its own catches it
+    to end with those, instead of waiting out the busy budget once more for each unit that is left.
+    """
+
+
 def in_hold(
-    vault_root: Path, operation: str, body: Callable[[Any], _Held], *, stoppable: bool = True
+    vault_root: Path, operation: str, body: Callable[[Any], _Held], *, stoppable: bool = True,
+    until: float | None = None,
 ) -> _Held:
     """Run ``body(boundary)`` in one hold of the mutation boundary (``chunk_hold``); return its result.
 
@@ -1616,17 +1642,24 @@ def in_hold(
     thread that did not take the hold in time is another request's turn: nothing of ``body`` ran,
     and this thread asks again for up to ``BUSY_BUDGET_SECONDS``, with a check for a stop each
     time. So is a body that raises ``HoldNotStarted``. ``body`` opens the connections that it uses,
-    because a connection belongs to the thread that opened it.
+    because a connection belongs to the thread that opened it. When the budget ends with ``body``
+    never started, the busy refusal is raised as ``HoldUnavailable``; a refusal from ``body`` is not.
+    ``until`` is a monotonic time that ends the wait instead of ``BUSY_BUDGET_SECONDS``: a request that
+    is not a job stops asking when its own caller stops waiting.
     """
-    from .collection_store import runtime as store_runtime
-    from .vault_store import media as store_media
-
     root = Path(vault_root).resolve()
-    server = store_runtime._server(root) if store_media.off_store_thread(root) else None
+    server = _store_server_to_visit(root)
     if server is None:
         # File mode, the store thread itself, or a vault that no service serves: the hold is this thread's.
-        with chunk_hold(vault_root, operation, stoppable=stoppable) as boundary:
-            return body(boundary)
+        began = False
+        try:
+            with chunk_hold(vault_root, operation, stoppable=stoppable, until=until) as boundary:
+                began = True
+                return body(boundary)
+        except OpError as error:
+            if began or error.code != "MUTATION_BUSY":
+                raise
+            raise HoldUnavailable(error.code, error.message, error.remediation, details=error.details) from error
     from . import mutation_lock, writer_lease
     from .vault_store import projector
 
@@ -1652,7 +1685,14 @@ def in_hold(
                 entered = False
                 raise
 
-    boundary, result = _visit_store_thread(server, unit, started=lambda: entered, stoppable=stoppable)
+    try:
+        boundary, result = _visit_store_thread(
+            server, unit, started=lambda: entered, stoppable=stoppable, until=until
+        )
+    except OpError as error:
+        if entered or error.code != "MUTATION_BUSY":
+            raise
+        raise HoldUnavailable(error.code, error.message, error.remediation, details=error.details) from error
     # Released on the store thread. A writer that still waits takes the boundary before the next hold.
     boundary.hand_over()
     return result
@@ -1660,7 +1700,7 @@ def in_hold(
 
 def _visit_store_thread(
     server: Any, unit: Callable[[], _Held], *, started: Callable[[], bool], stoppable: bool,
-    wake_maintenance: bool = True,
+    wake_maintenance: bool = True, until: float | None = None,
 ) -> _Held:
     """Run ``unit`` on the store thread as one request; return its result.
 
@@ -1673,7 +1713,7 @@ def _visit_store_thread(
     from .vault_store import media as store_media
     from .vault_store import projector
 
-    deadline = time.monotonic() + BUSY_BUDGET_SECONDS
+    deadline = time.monotonic() + BUSY_BUDGET_SECONDS if until is None else until
     while True:
         if stoppable:
             raise_if_stopped()

@@ -20,6 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 from test_activate_context_maps import _activate
+from test_connector_boundary import configured_boundary  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import (
     ALPHA,
@@ -51,6 +52,7 @@ from evermatter import (
     project_keys,
     reconcile,
     reserved_paths,
+    semantic_contract,
     warmup,
     working_set,
     working_set_runtime,
@@ -1419,6 +1421,61 @@ def test_a_bound_store_decides_whether_a_caller_is_restricted_as_file_mode_does(
 
     assert in_a_bound_store == in_file_mode
     assert read.holds_file(store_root, f"{folders['store']}/One.md") is restricted
+
+
+#: Who saves, whether the host's connector ceiling fences them from a scope, and whether a page that the
+#: scope holds is withheld from them in a bound store and in file mode. The caller that no surface bound has
+#: no principal: a bound store reads it as the fail-closed floor (`effective_principal`), and file mode reads
+#: it as unrestricted wherever no connector boundary is armed.
+SAVING_CALLERS = {
+    "the owner": (owner_principal(surface="mcp"), False, False, False),
+    "an external caller": (EXTERNAL, False, True, True),
+    "an owner fenced by the connector ceiling": (None, True, True, True),
+    "a caller that no surface bound": (None, False, True, False),
+}
+
+
+@pytest.mark.timeout(300)
+@pytest.mark.parametrize("caller", SAVING_CALLERS)
+def test_a_save_in_a_bound_store_withholds_from_each_restricted_caller_what_file_mode_does(
+    request, vault, caller  # noqa: F811
+):
+    """A store-thread save skips the release filter for the owner, whom it costs minutes. A save that gates
+    the skip on who the caller is, drops the principal that keeps an unbound caller restricted, or drops the
+    filter for everyone, builds the corpus that its link resolution reads with a page that its caller may
+    not see: the page's title shows through a link."""
+    who, fenced, withheld_in_a_bound_store, withheld_in_file_mode = SAVING_CALLERS[caller]
+    if fenced:
+        _config, authenticate = request.getfixturevalue("configured_boundary")
+        who = authenticate("limited")  # the owner's login, denied the private scope by the host
+        hidden = "Knowledge Base/Notes/private.md"
+    else:
+        restrict_external(vault, 'paths: ["Knowledge Base/Notes/Secret/**"]')
+        hidden = "Knowledge Base/Notes/Secret/S.md"
+        (vault / hidden).parent.mkdir(parents=True)
+        (vault / hidden).write_text(
+            "---\ntitle: Merger Plan Codename\ntype: note\n---\n# S\n\nThe keeper's private log.\n"
+        )
+    build_indexes(vault)
+
+    def released(root):
+        """Whether the corpus that a save builds holds the hidden page as a page that its caller may read."""
+        # `None` lifts the owner that the `vault` fixture binds for the whole test, as a call that no surface bound.
+        with request_scope(who):
+            context, _census = semantic_contract.build_corpus_context_with_census(root)
+        return context.pages[hidden].type_basis is not None
+
+    assert released(vault) is not withheld_in_file_mode
+
+    store_root = request.getfixturevalue("stored")
+    bound = request.getfixturevalue("writer")
+    token = preview._BOUND.set((store_root.resolve(), bound, False))
+    try:
+        in_a_bound_store = released(store_root)
+    finally:
+        preview._BOUND.reset(token)
+
+    assert in_a_bound_store is not withheld_in_a_bound_store
 
 
 @pytest.mark.timeout(300)

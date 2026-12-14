@@ -341,6 +341,29 @@ def test_a_save_after_a_save_decides_no_collection_view_again(served, writer, mo
     assert edit_2n - edit_n <= 2, report
 
 
+@pytest.mark.timeout(300)
+def test_an_owners_corpus_admission_decides_no_collection_view_when_the_store_kept_no_decision(
+    served, writer, monkeypatch  # noqa: F811
+):
+    """Defect: a bound store hands the owner a release filter too, so the corpus that an owner's store-thread
+    save builds decided every collection view of the vault again whenever a commit had dropped the kept
+    decisions, which took minutes on a large vault while the saves queued behind it were refused as busy.
+    The owner is withheld nothing from its corpus, so building it decides no view, however the kept
+    decisions stand. (The views that a save itself changes are decided elsewhere, a constant few.)"""
+    write_cost.grow(writer, 1, 8, on_disk=served)
+    runtime._SERVING.pop(served, None)
+    grow_rows(writer, 100, 16)
+    views = len(collection_views(served))
+    writer.handle.release_cache.clear()  # nothing kept: each view that the build decides is decided afresh
+    made = projection_decisions(monkeypatch)
+
+    with request_scope(owner_principal(surface="mcp")):
+        semantic_contract.build_corpus_context_with_census(served)
+
+    assert views >= 16
+    assert not made, f"the owner's corpus build decided {len(made)} of {views} views"
+
+
 def settle_views(store):
     """Run the views tick as the serving store thread does: one path per transaction until none is pending."""
     after = ""
@@ -967,9 +990,10 @@ def test_a_request_that_fails_its_ownership_proof_keeps_no_view_decision(served,
 
 @pytest.mark.timeout(300)
 def test_a_restricted_client_never_reads_what_the_owners_save_admitted(vault, configured_boundary, monkeypatch):  # noqa: F811
-    """Drill: the owner's save keeps a verdict for every page; a connector client denied a scope then builds
-    its corpus under the same bound writer, and the host changes the client's ceiling between its builds.
-    The client's corpus admits only what a fresh decision admits for it, after each change."""
+    """Drill: the owner's save builds the corpus of every page and decides none; a connector client denied a
+    scope then builds its corpus under the same bound writer, and the host changes the client's ceiling
+    between its builds. The client's corpus admits only what a fresh decision admits for it, after each
+    change."""
     config, authenticate = configured_boundary
     build_indexes(vault)
     assert migrate_apply(vault) == 0
@@ -1001,8 +1025,10 @@ def test_a_restricted_client_never_reads_what_the_owners_save_admitted(vault, co
         config.write_text(json.dumps(data))
 
     with bound(vault):
-        pages, owners = corpus(owner_principal(surface="mcp"))
-        assert {PUBLIC, PRIVATE} <= pages and {PUBLIC, PRIVATE} <= owners
+        admitted.clear()
+        with request_scope(owner_principal(surface="mcp")):
+            owners = semantic_contract.build_corpus_context_with_census(vault)[0]
+        assert {PUBLIC, PRIVATE} <= owners.pages.keys() and not admitted, "the owner is withheld nothing"
         _, first = corpus(limited)
         assert PUBLIC in first and PRIVATE not in first
         calls = decided_paths(monkeypatch)
