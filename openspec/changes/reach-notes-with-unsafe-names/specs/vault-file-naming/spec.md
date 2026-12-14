@@ -4,7 +4,7 @@
 
 ### Requirement: An existing name that NFKC makes unsafe stays reachable
 
-When the NFKC form of an existing file name breaks the path rules without adding a path separator, such as a full-width colon that folds to a colon, Evermatter SHALL find the file by the name's NFC form. It SHALL read, find, edit and list the page by its path, id and title, in a file vault and a store vault, and a migration SHALL carry it. A write that takes a path SHALL refuse such a name for a new file or folder.
+When the NFKC form of an existing file name breaks the path rules without adding a path separator, and its NFC form is a valid name, such as a full-width colon that folds to a colon, Evermatter SHALL find the file by the name's NFC form. It SHALL read, find, edit and list the page by its path, id and title, in a file vault and a store vault, and a migration SHALL carry it. A write that takes a path SHALL refuse such a name for a new file or folder.
 
 #### Scenario: An older page named with a full-width colon is reached by every route
 
@@ -34,7 +34,7 @@ When the NFKC form of an existing file name breaks the path rules without adding
 
 ### Requirement: Moving such a page onto its own path gives it a safe name
 
-A move of such a page onto its own path SHALL rename it to the new-note name rule applied to its file name's stem, with the suffix kept. The move SHALL keep the page id, rewrite links to the page, and report both names. A taken name SHALL refuse it with `DEST_EXISTS`. A move to another path named with such a character SHALL be refused with `INVALID_PATH` naming the safe name. Evermatter SHALL NOT rename a folder of such a name.
+A move of such a page onto its own path SHALL rename it to the new-note name rule applied to its file name's stem, with the suffix kept, numbered as a new page's name when a file, a prior claim or another live page's title holds it. The move SHALL keep the page id, rewrite links to the page, and report both names. Another move to such a name SHALL be refused with `INVALID_PATH`, naming the safe name. Evermatter SHALL NOT rename a folder.
 
 #### Scenario: The move renames the page and keeps its links
 
@@ -44,12 +44,19 @@ A move of such a page onto its own path SHALL rename it to the new-note name rul
 - **AND** the reply reports `Plan：notes.md -> Plan notes.md`
 - **AND** the link reads `[[Plan notes]]`
 
-#### Scenario: A taken safe name refuses the move
+#### Scenario: A taken safe name gives the page a number
 
 - **GIVEN** a page `Plan：notes.md` and another page `Plan notes.md`
 - **WHEN** a caller moves `Plan：notes.md` onto its own path
-- **THEN** the move is refused with `DEST_EXISTS`
-- **AND** both pages keep their bytes
+- **THEN** the page is named `Plan notes-2.md`
+- **AND** the other page keeps its bytes
+
+#### Scenario: Another page's title holds the safe name
+
+- **GIVEN** a page `Plan：notes.md` and a page `planning-guide.md` titled `Plan notes` that a link `[[Plan notes]]` reaches
+- **WHEN** a caller moves `Plan：notes.md` onto its own path
+- **THEN** the page is named `Plan notes-2.md`
+- **AND** `[[Plan notes]]` still reaches `planning-guide.md`
 
 #### Scenario: A move to a new name with such a character is refused
 
@@ -66,7 +73,7 @@ A move of such a page onto its own path SHALL rename it to the new-note name rul
 
 ### Requirement: A write on such a page names the rescue
 
-A delete or an overwrite of such a page SHALL be refused with `UNSAFE_PATH`, naming the move onto its own path, and so SHALL an append in a file vault. A refusal that no caller can override, such as `APPEND_ONLY`, SHALL come first.
+An overwrite of such a page SHALL be refused with `UNSAFE_PATH`, naming the move onto its own path, and so SHALL an append in a file vault. A delete SHALL be refused so only when the path rules refuse its Trash name, as for `Plan：notes.md` or a folder `Phase ⒈`; a folder's refusal says to rename it on disk. A refusal that no caller can override, such as `APPEND_ONLY`, SHALL come before the name's refusal.
 
 #### Scenario: A delete, an append and an overwrite name the rescue
 
@@ -75,6 +82,13 @@ A delete or an overwrite of such a page SHALL be refused with `UNSAFE_PATH`, nam
 - **THEN** each write is refused with `UNSAFE_PATH`
 - **AND** the refusal says to move the page onto its own path
 - **AND** the page keeps its bytes
+
+#### Scenario: A delete in such a folder goes to the Trash
+
+- **GIVEN** a page `brief.md` in a folder `Phase ⒈`
+- **WHEN** a caller deletes the folder, and then the page
+- **THEN** the folder's delete is refused with `UNSAFE_PATH`, saying to rename the folder on disk
+- **AND** the page goes to the Trash
 
 #### Scenario: A store vault appends to the page under its name
 
@@ -87,6 +101,7 @@ A delete or an overwrite of such a page SHALL be refused with `UNSAFE_PATH`, nam
 - **GIVEN** a page `Receipt：scan.md` in `Evidence/` and a page `Draft：copy.md` in `Sources/`
 - **WHEN** a caller deletes or overwrites either page, or appends to `Draft：copy.md`
 - **THEN** each write is refused with `APPEND_ONLY`
+- **AND** a move of another page to `Sources/Moved：copy.md` is refused with `APPEND_ONLY`
 - **AND** an append to `Receipt：scan.md` names the move, which renames it `Receipt scan.md` within `Evidence/`
 
 ### Requirement: A listing and a migration count the names that no door opens
@@ -123,7 +138,7 @@ A listing that leaves out an entry whose name the path rules refuse as written, 
 
 ### Requirement: Existing note paths keep their identity
 
-File reads, edits, and deletes SHALL resolve one NFKC filename match within the requested folder. When a name's NFKC form breaks the path rules without adding a path separator, they SHALL resolve its NFC match instead, and a delete SHALL refuse that match, naming the move that renames it. They SHALL refuse ambiguous matches. An in-place rename SHALL fold the new filename and retain the existing folder's spelling.
+File reads, edits, and deletes SHALL resolve one NFKC filename match within the requested folder. When a name's NFKC form breaks the path rules without adding a path separator and its NFC form is a valid name, they SHALL resolve its NFC match instead; a delete whose Trash name the path rules refuse SHALL refuse that match, naming the move that renames it. They SHALL refuse ambiguous matches. An in-place rename SHALL fold the new filename and retain the existing folder's spelling.
 
 #### Scenario: An existing note in a compatibility-spelled folder is trashed
 
@@ -147,3 +162,20 @@ File reads, edits, and deletes SHALL resolve one NFKC filename match within the 
 - **WHEN** a caller reads, edits or deletes `Plan：notes.md`
 - **THEN** the read and the edit resolve `Plan：notes.md`
 - **AND** the delete is refused with `UNSAFE_PATH`, naming the move onto its own path
+
+### Requirement: No Existing File Is Renamed
+
+This capability SHALL govern the derivation of new filenames, and of the safe name that a caller's move of a page onto its own path gives a name that NFKC makes unsafe. Changing a vault's filename style SHALL NOT rename, move, or rewrite any file already on disk, and SHALL NOT alter any wikilink already written, so no link that resolves before the change stops resolving after it. Evermatter SHALL NOT rename an existing file unless a caller moves it.
+
+#### Scenario: Switching style leaves the vault untouched
+
+- **GIVEN** a vault of existing notes written under `slug` style
+- **WHEN** the vault is reconfigured to `title` style
+- **THEN** no existing file is renamed and no existing link target is rewritten
+- **AND** subsequently written notes use the new style
+
+#### Scenario: A mixed vault resolves links under both styles
+
+- **GIVEN** a vault containing notes named under both styles
+- **WHEN** a wikilink is resolved by frontmatter title
+- **THEN** it resolves regardless of which style named the target file

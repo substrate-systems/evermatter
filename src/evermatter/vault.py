@@ -743,17 +743,23 @@ def sanitize_title_filename(title: str, max_length: int = SLUG_MAX_LENGTH) -> st
     return collapsed
 
 
-def safe_file_name(name: str) -> str:
-    """The name that the new-note rule (`sanitize_title_filename`) makes of an existing file name, or "".
+def safe_name_parts(name: str) -> tuple[str, str]:
+    """The stem and suffix that the new-note rule (`sanitize_title_filename`) makes of an existing file name.
 
-    It reads the file name, not the page title: the stem goes through the rule and the suffix stays.
+    It reads the file name, not the page title: the stem goes through the rule and the suffix stays. The stem
+    is "" when the rule leaves no character of it.
     """
     folded = unicodedata.normalize("NFKC", name)
     suffix = PurePosixPath(folded).suffix
     # A suffix that the rule would change, such as the lone dot of `Phase 1.`, is part of the stem.
     if suffix and sanitize_title_filename(suffix) != suffix:
         suffix = ""
-    stem = sanitize_title_filename(folded[: len(folded) - len(suffix)])
+    return sanitize_title_filename(folded[: len(folded) - len(suffix)]), suffix
+
+
+def safe_file_name(name: str) -> str:
+    """`safe_name_parts` joined into one file name, or "" when no stem is left."""
+    stem, suffix = safe_name_parts(name)
     return f"{stem}{suffix}" if stem else ""
 
 
@@ -762,8 +768,8 @@ def kept_name_refusal(path: str, *, action: str | None, leaf_is_folder: bool = F
     may hold (`reserved_paths.kept_as_written`); None for any other path.
 
     `action` says what the door does to an existing page ("deleted"); None for a door that may create the file.
-    `leaf_is_folder` is for the door that creates a folder. Evermatter renames only pages, so a folder of such a
-    name is renamed on disk.
+    `leaf_is_folder` says that `path` names a folder, which a door creates or acts on. Evermatter renames only
+    pages, so a folder of such a name is renamed on disk.
     """
     parts = path.replace("\\", "/").split("/")
     index = next((index for index, part in enumerate(parts) if reserved_paths.kept_as_written(part)), None)
@@ -775,6 +781,12 @@ def kept_name_refusal(path: str, *, action: str | None, leaf_is_folder: bool = F
         return (
             f"the folder {kept} holds a character, such as a full-width colon, that a new name may not hold; "
             "Evermatter cannot rename a folder, so rename it on disk or move its pages to another folder"
+        )
+    if leaf_is_folder and action is not None:
+        return (
+            f"the folder {kept} holds a character, such as a full-width colon, that today's file names may not "
+            f"hold, so it cannot be {action} under that name; Evermatter cannot rename a folder, so rename it on "
+            "disk, then retry"
         )
     if leaf_is_folder:
         use = f": use {safe}" if safe else ""

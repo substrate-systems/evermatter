@@ -19,6 +19,7 @@ from fastmcp import Client
 from evermatter import call_ledger, commands, page_ids, writer_lease
 from evermatter import server as server_module
 from evermatter.governance.principal import library_scope
+from evermatter.vault import normalize_wikilink
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
 OLD_NAME = "Plan：notes.md"
@@ -26,6 +27,7 @@ OLD = f"{INSIGHTS}/{OLD_NAME}"
 SAFE = f"{INSIGHTS}/Plan notes.md"
 IDENTITY = "5f0c2a7e-3b1d-4c8e-9a6f-1d2e3c4b5a69"
 LINKING = f"{INSIGHTS}/rollout-review.md"
+ROLLOUT = f"{INSIGHTS}/percentage-based-feature-flag-rollout.md"
 
 
 def _write_old_note(vault: Path) -> bytes:
@@ -113,12 +115,10 @@ def test_the_rescue_never_takes_a_name_another_page_holds_and_writers_keep_refus
     note = _write_old_note(vault)
     taken = (vault / INSIGHTS / "rrf-fusion-beats-score-normalization.md").read_bytes()
     (vault / SAFE).write_bytes(taken)
-    other = f"{INSIGHTS}/percentage-based-feature-flag-rollout.md"
+    other = ROLLOUT
     rescue = r"move it onto its own path to rename it Plan notes\.md"
 
     with library_scope():
-        with pytest.raises(ValueError, match=r"DEST_EXISTS: destination already exists: Knowledge Base/Notes/Insights/Plan notes\.md"):
-            commands.op_move_file(vault, old_path=OLD, new_path=OLD)
         with pytest.raises(ValueError, match=r"INVALID_PATH: Rollout：plan\.md holds a character .* use Rollout plan\.md"):
             commands.op_move_file(vault, old_path=other, new_path=f"{INSIGHTS}/Rollout：plan.md")
         with pytest.raises(ValueError, match=r"UNSAFE_PATH: Launch：notes\.md holds a character.*: use Launch notes\.md"):
@@ -129,11 +129,45 @@ def test_the_rescue_never_takes_a_name_another_page_holds_and_writers_keep_refus
             commands.op_append_to_file(vault, path=OLD, content="- [finding] One more.\n")
         with pytest.raises(ValueError, match=rf"UNSAFE_PATH: .*if a page already has this name, {rescue}"):
             commands.op_create_file(vault, path=OLD, content="# Plan\n\nBody.\n", overwrite=True)
+        assert (vault / OLD).read_bytes() == note
+        # The safe name is taken, so the rescue takes the number a new page of that name would take.
+        moved = commands.op_move_file(vault, old_path=OLD, new_path=OLD)
 
-    assert (vault / OLD).read_bytes() == note
+    assert moved["new_path"] == f"{INSIGHTS}/Plan notes-2.md", moved
+    assert "title: Plan：notes" in (vault / INSIGHTS / "Plan notes-2.md").read_text(encoding="utf-8")
     assert (vault / SAFE).read_bytes() == taken
+    assert "[[Plan notes-2]]" in (vault / LINKING).read_text(encoding="utf-8")
     assert (vault / other).is_file() and not (vault / INSIGHTS / "Rollout：plan.md").exists()
     assert sorted(path.name for path in (vault / INSIGHTS).glob("Launch*")) == []
+
+
+def test_the_rescue_skips_a_name_that_another_page_title_holds(vault: Path) -> None:
+    """A rescue that named the file after another page's title, so every bare link to that page reached this one."""
+    _write_old_note(vault)
+    other = "Knowledge Base/Notes/Insights/planning-guide.md"
+    (vault / other).write_text(
+        "---\ntype: insight\nstatus: active\ntitle: Plan notes\ncreated: 2026-06-14\nupdated: 2026-06-14\n"
+        "tags: [planning]\n---\n\n# Plan notes\n\n## Observations\n\n- [finding] The guide covers the pilot.\n\n"
+        "## Relations\n\n- supports [[percentage-based-feature-flag-rollout]]\n",
+        encoding="utf-8",
+    )
+    citing = f"{INSIGHTS}/pilot-review.md"
+    (vault / citing).write_text(
+        "---\ntype: insight\nstatus: active\ncreated: 2026-06-14\nupdated: 2026-06-14\ntags: [planning]\n---\n\n"
+        "# Pilot review\n\n## Relations\n\n- supports [[Plan notes]]\n",
+        encoding="utf-8",
+    )
+
+    with library_scope():
+        moved = commands.op_move_file(vault, old_path=OLD, new_path=OLD)
+
+    assert moved["new_path"] == f"{INSIGHTS}/Plan notes-2.md", moved
+    assert not (vault / SAFE).exists()
+    assert "title: Plan：notes" in (vault / INSIGHTS / "Plan notes-2.md").read_text(encoding="utf-8")
+    # The bare link to the guide's title still reaches the guide, and the rescued page keeps its own link.
+    assert normalize_wikilink("Plan notes", vault, strict=True)[0] == other.removesuffix(".md")
+    assert "- supports [[Plan notes]]" in (vault / citing).read_text(encoding="utf-8")
+    assert "[[Plan notes-2]]" in (vault / LINKING).read_text(encoding="utf-8")
 
 
 def test_a_kept_name_in_sources_or_evidence_meets_the_tree_rule_first_and_no_folder_takes_a_kept_name(
@@ -158,15 +192,20 @@ def test_a_kept_name_in_sources_or_evidence_meets_the_tree_rule_first_and_no_fol
             commands.op_append_to_file(vault, path=source, content="More.\n")
         with pytest.raises(ValueError, match=r"UNSAFE_PATH: .*move it onto its own path to rename it Receipt scan\.md"):
             commands.op_append_to_file(vault, path=receipt, content="The kettle failed in May.\n")
+        with pytest.raises(ValueError, match=r"APPEND_ONLY: destination .* is in Sources/"):
+            commands.op_move_file(vault, old_path=ROLLOUT, new_path="Knowledge Base/Sources/Articles/Moved：copy.md")
         moved = commands.op_move_file(vault, old_path=receipt, new_path=receipt)
         commands.op_append_to_file(vault, path=moved["new_path"], content="The kettle failed in May.\n")
         for folder, safe in (("Fold：x", "Fold x"), ("Stage ⒉", "Stage 2")):
             with pytest.raises(ValueError, match=rf"UNSAFE_PATH: {folder} holds .* new folder name may not hold: use {safe}"):
                 commands.op_create_file(vault, path=f"{INSIGHTS}/{folder}", kind="dir")
+        (vault / "Knowledge Base" / "_access.yaml").write_text("readonly:\n  - Reference\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=r"READONLY_PROTECTED"):
+            commands.op_create_file(vault, path="Reference/Fold：x", kind="dir")
 
     assert moved["new_path"] == f"{evidence}/Receipt scan.md"
     assert "failed in May" in (vault / evidence / "Receipt scan.md").read_text(encoding="utf-8")
-    assert (vault / source).is_file()
+    assert (vault / source).is_file() and (vault / ROLLOUT).is_file()
     assert not (vault / INSIGHTS / "Fold：x").exists() and not (vault / INSIGHTS / "Stage ⒉").exists()
 
 
@@ -198,6 +237,11 @@ def test_a_listing_counts_the_names_no_door_opens_and_a_folder_that_folds_to_a_t
         with pytest.raises(ValueError, match=r"INVALID_PATH: brief\.md already has a safe name, but the folder Phase ⒈ "
                                              r"holds .* rename it on disk"):
             commands.op_move_file(vault, old_path=brief, new_path=brief)
+        with pytest.raises(ValueError, match=r"UNSAFE_PATH: the folder Phase ⒈ holds .* cannot be deleted under that name; "
+                                             r".* rename it on disk"):
+            commands.op_delete(vault, path=f"{INSIGHTS}/Phase ⒈", confirm=True, recursive=True)
+        # The page's Trash name flattens its path, which ends in a valid name, so the delete lands.
+        deleted = commands.op_delete(vault, path=brief, confirm=True)
 
     # One outcome carries both omissions: the name no door opens and the name counted as breaking the rules.
     assert "1 entry could not be opened" in listed["outcome"], listed
@@ -207,4 +251,5 @@ def test_a_listing_counts_the_names_no_door_opens_and_a_folder_that_folds_to_a_t
     assert "outcome" not in root, root
     assert "Phase ⒈" in [entry["name"] for entry in listed["entries"]], listed
     assert "wombat pilot" in page["body"], page
+    assert not (vault / brief).exists() and "wombat pilot" in (vault / deleted["trash_path"]).read_text(encoding="utf-8")
     assert not (vault / INSIGHTS / "Phase ⒈" / "next.md").exists()

@@ -203,12 +203,21 @@ class TitleCheck:
         return self._name_holder(file_name)
 
     def unique_page_path(
-        self, directory: Path, stem: str, suffix: str = ".md", *, date_prefix: str = ""
+        self,
+        directory: Path,
+        stem: str,
+        suffix: str = ".md",
+        *,
+        date_prefix: str = "",
+        excluding: str | None = None,
     ) -> Path:
         """The path for a new page's name: `unique_path`'s, or in a `root` vault the vault-wide rule's.
 
         `date_prefix` is the part of `stem` that comes before the name, which the byte cap counts.
+        `excluding` names the vault path of a page being renamed: its own title and its own name in
+        `directory` do not count as taken.
         """
+        title_held = self.held if excluding is None else functools.partial(self.held, excluding=excluding)
         if self.vault_wide:
             return unique_vault_path(
                 directory,
@@ -217,9 +226,11 @@ class TitleCheck:
                 vault_root=self._root,
                 date_prefix=date_prefix,
                 name_held=self.name_held,
-                title_held=self.held,
+                title_held=title_held,
             )
-        return unique_path(directory, stem, suffix, vault_root=self._root, title_held=self.held)
+        return unique_path(
+            directory, stem, suffix, vault_root=self._root, title_held=title_held, excluding=excluding
+        )
 
     @property
     def warning(self) -> str | None:
