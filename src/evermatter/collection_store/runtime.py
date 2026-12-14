@@ -68,6 +68,11 @@ _COMMIT_MOVED = object()
 #: checkout admitted, as `await_open` looks for the store's opening. Each look reads a few
 #: attributes under the queue's lock.
 _WRITER_LOOK_SECONDS = 0.05
+#: The store thread's `_occupant` while it waits for work, so that idle is a state it sets and not a gap.
+_IDLE = object()
+#: The refusal waits that a turn of the store thread explains: the request was never taken, so the thread was
+#: busy with other work (`StoreServer._busy_refusal`).
+_WAITS_ON_THE_THREAD = frozenset({"queue", "intake"})
 #: How often a read that waits for a save of its connection looks at the queue again. A write that
 #: the queue refuses leaves it without ending its wait (``_Call.done``), and each look walks the
 #: queue under its lock.
@@ -2486,11 +2491,13 @@ class StoreServer:
             elif terminal_read and time.monotonic() >= take_before:
                 refusal = TerminalReadUnavailable("terminal_read_not_taken")
             elif take_before is not None and time.monotonic() >= take_before:
-                refusal = self._busy_refusal("the collection store did not take this request within the intake wait")
+                refusal = self._busy_refusal(
+                    "the collection store did not take this request within the intake wait", "intake")
             elif record_request and (len(self._record_requests) >= maximum
                     or any(active.client == request.client for active in self._record_requests)):
                 # One client cannot occupy every acquisition worker; plain reads and writes bypass this pool.
-                refusal = self._busy_refusal("original input acquisition is busy; retry this request shortly")
+                refusal = self._busy_refusal(
+                    "original input acquisition is busy; retry this request shortly", "record_pool")
             if not self._closed:
                 if refusal is None:
                     if record_request:
@@ -2542,8 +2549,8 @@ class StoreServer:
                         refusal = TerminalReadUnavailable(reason)
                     else:
                         refusal = self._busy_refusal(
-                            "the collection store did not take this request within the "
-                            f"{wait_name}"
+                            f"the collection store did not take this request within the {wait_name}",
+                            "intake" if intake_expired else "queue",
                         )
                     break
                 # The queue's own events wake a wait. A writer that another request
@@ -3580,7 +3587,8 @@ class StoreServer:
 
     def missed_read(self):
         """The retryable refusal of a read that did not finish within its completion deadline."""
-        return self._busy_refusal("the collection store did not finish this read within its completion deadline")
+        return self._busy_refusal(
+            "the collection store did not finish this read within its completion deadline", "own_deadline")
 
     def derives_soon(self):
         """Whether the thread derives owed rows before it starts work that outlasts a read's wait.
@@ -3662,28 +3670,43 @@ class StoreServer:
         return (records_snapshot_principal(principal)
                 and unrestricted_source_access(self.root, purpose=principal.purpose, principal=principal))
 
-    def _busy_refusal(self, message):
-        """The retryable refusal for a request this store thread did not serve in time."""
+    def _busy_refusal(self, message, wait):
+        """The retryable refusal for a request this store thread did not serve in time.
+
+        `wait` says which wait ended: `queue` (the request was never taken within the mutation timeout),
+        `intake` (never taken within the intake wait), `record_pool` (the acquisition pool was full) or
+        `own_deadline` (the read's own deadline passed, taken or not).
+        """
         error = connection.busy(message)
         try:
-            error.details["store_thread"] = self._queue_refusal_state()
+            error.details["store_thread"] = self._queue_refusal_state(wait)
         except Exception:  # noqa: BLE001 - optional diagnostics must not replace the original refusal
             pass
         return error
 
-    def _queue_refusal_state(self):
+    def _queue_refusal_state(self, wait):
         """Observe the worker at refusal, without paths, source text or frame locals."""
         from ..stack_sites import package_frames
 
-        # The holder, by its fixed labels: which kind of turn, which call site and which command, and for how long.
-        occupant = self._occupant
-        held = None if occupant is None else {
-            "execution": occupant[0], "site": occupant[1], "command": occupant[3],
-            "held_ms": round((time.perf_counter() - occupant[2]) * 1000, 1)}
-        state = {"alive": self.thread.is_alive(), "queued_requests": len(self._requests), "occupant": held,
+        alive = self.thread.is_alive()
+        state = {"alive": alive, "queued_requests": len(self._requests), "wait": wait,
                  "stack_status": "unavailable", "frames": [], "frames_truncated": None}
+        # The occupant explains only a request that waited for the thread and was never taken. A taken read that
+        # ran past its own deadline would name itself, and a full acquisition pool has nothing to do with the turn.
+        if wait in _WAITS_ON_THE_THREAD:
+            occupant = self._occupant
+            if occupant is None and alive:
+                # Busy outside every tracked turn, such as opening the store: not idle, and no site to name.
+                state["occupant"] = {"execution": "untracked"}
+            elif occupant is None or occupant is _IDLE:
+                state["occupant"] = None
+            else:
+                # The holder, by its fixed labels: which kind of turn, which call site and command, and how long.
+                state["occupant"] = {
+                    "execution": occupant[0], "site": occupant[1], "command": occupant[3],
+                    "held_ms": round((time.perf_counter() - occupant[2]) * 1000, 1)}
         frame = sys._current_frames().get(self.thread.ident)
-        if frame is None or not self.thread.is_alive():
+        if frame is None or not alive:
             return state
         # Bound the diagnostic walk; only shipped package symbols leave this process.
         frames, truncated = package_frames(frame)
@@ -3719,7 +3742,13 @@ class StoreServer:
                     self._anchor_wake.clear()
                     self._ticks["anchors"] = min(self._ticks["anchors"], now)
                 name = self._next_tick(now)
-                request = self._take(self._idle_wait(name, now))
+                # The explicit idle marker: without it a refusal could not tell an idle thread from one busy
+                # outside every tracked turn (`_queue_refusal_state`).
+                self._occupant = _IDLE
+                try:
+                    request = self._take(self._idle_wait(name, now))
+                finally:
+                    self._occupant = None
                 if request is not None:
                     request_id = canonical_request_id(request.context.run(active_mutation_request_id))
                     if request_id is None:

@@ -1,4 +1,4 @@
 ---
-title: A busy save says what held it
+title: Your assistant sees why a save was busy
 ---
-When memory turns a save away as busy, its reply now says what memory was working on and for how long, so you can tell a short wait from a stuck one.
+When memory turns a save away as busy, your assistant can now see what memory was busy with and for how long, so it can tell a short wait from a stuck one.

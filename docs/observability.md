@@ -319,15 +319,25 @@ it with `evermatter logs verify`.
   `evermatter logs verify` accepts a chain that runs from version 1 into version 2.
 - **`refusal_holder`** is on a call that a busy refusal turned away, and on the
   matching `mutations.jsonl` row: what held the store at that moment, as fixed
-  labels and numbers. `source` is `store_thread` (the store thread's current turn:
-  `holder_kind` is its kind of turn, `operation` its call site, `command` the
-  command whose save sent the turn, and `queued_requests` the requests waiting
-  behind it) or `mutation_lock` (the
-  vault boundary's current holder: its `holder_kind` and `operation`). `held_ms`
-  is how long that holder had held it. A null `holder_kind` means nothing held it
-  when the refusal looked. The field holds no stack frame, path, page title or
-  argument text. An agent sees the same facts only in a busy reply's `diagnostics`.
-  Rows that no busy refusal turned away have no such field.
+  labels and numbers. `source` is `store_thread` or `mutation_lock`.
+  A `store_thread` holder carries `wait`, the wait that ended. After `queue` or
+  `intake` the request was never taken, so the store thread's current turn is
+  the cause and the holder names it: `holder_kind` is its kind of turn,
+  `operation` its call site and `command` the command whose save sent the turn.
+  `holder_kind` `untracked` is the thread busy outside any tracked turn, and
+  null is the thread idle, which it marks explicitly while it waits for work.
+  After `record_pool` (the acquisition pool was full) or `own_deadline` (a read
+  passed its own deadline) the thread's turn is not the cause, so no turn is
+  named. `queued_requests` is how many requests waited behind it.
+  A `mutation_lock` holder is the vault boundary's current holder, with its
+  `holder_kind` and `operation`; `cause` names a refusal that the lock did not
+  cause, such as `request_budget`, so it never reads as an idle lock. `held_ms`
+  is how long the holder had held it, and null when its age was never measured
+  (another process's hold). The field holds no stack frame, path, page title or
+  argument text. A person sees none of this in the reply's first sentence: an
+  agent sees the same facts in a busy reply's `diagnostics`, and the operator
+  reads them in the call ledger and `mutations.jsonl`. Rows that no busy
+  refusal turned away have no such field.
 - **`slow_call`** is on a call whose `total_ms` is 2,000 or more, and absent on
   every faster call. It says where the process's CPU went besides the call's
   own work: `gc_pause_ms` and `gc_collections` (the counts of generation 0, 1

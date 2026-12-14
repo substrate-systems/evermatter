@@ -5336,10 +5336,57 @@ def test_a_busy_refusal_names_what_held_the_store_thread(service, monkeypatch, t
     (refusal,) = journal_rows(tmp_path)
     holder = refusal["refusal_holder"]
     assert holder == {"source": "store_thread", "holder_kind": "unit", "operation": occupant["site"],
-                      "command": "edit_memory", "held_ms": holder["held_ms"], "queued_requests": 0}
+                      "command": "edit_memory", "held_ms": holder["held_ms"], "queued_requests": 0,
+                      "wait": "queue"}
     assert holder["held_ms"] >= occupant["held_ms"]
     # The journal row keeps the labels, never the stack frames, a path or the refused item's text.
     assert "Never accepted" not in str(holder) and str(service.root) not in str(holder)
+
+    # A read that ran past its own deadline names no occupant: the turn it would name is the read itself.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        entered.clear()
+        release.clear()
+        occupied = executor.submit(sent_by_a_save)
+        try:
+            assert entered.wait(5)
+            missed = server.missed_read().details["store_thread"]
+        finally:
+            release.set()
+            occupied.result(timeout=5)
+    assert missed["wait"] == "own_deadline" and "occupant" not in missed
+
+
+def test_a_busy_refusal_tells_an_idle_store_thread_from_one_busy_outside_a_tracked_turn(service):
+    """No occupant must not read as idle when the thread is busy with work that no turn tracks."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    server = runtime._SERVERS[service.root]
+    entered, release = threading.Event(), threading.Event()
+    real_derive = server._derive_owed
+
+    def untracked_work():
+        # Between turns the thread derives owed rows: work that sets no occupant.
+        entered.set()
+        assert release.wait(10)
+        return real_derive()
+
+    server._derive_owed = untracked_work
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        # A request wakes the idle thread, and its loop then reaches the work above; the request waits behind it.
+        waiting = executor.submit(server.call, lambda: None)
+        try:
+            assert entered.wait(10)
+            assert server._queue_refusal_state("queue")["occupant"] == {"execution": "untracked"}
+        finally:
+            release.set()
+            server._derive_owed = real_derive
+        waiting.result(timeout=30)
+    deadline = time.monotonic() + 10
+    while server._queue_refusal_state("queue")["occupant"] is not None:
+        assert time.monotonic() < deadline, "the thread never reached its idle wait"
+        time.sleep(0.05)
 
 
 INCIDENT_LOG = "Incident Log"
