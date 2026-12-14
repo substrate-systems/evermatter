@@ -121,6 +121,26 @@ def test_span_counts_how_often_its_thread_waited_for_a_lock(token) -> None:
     assert call_spans.pop_call_spans(token)[0]["fields"]["thread_waits"] >= 1
 
 
+def test_a_stage_that_runs_past_the_call_deadline_says_for_how_long(token) -> None:
+    """A budget-limited call that still overran could not say which stage kept running."""
+    from evermatter import request_budget
+
+    handle = request_budget.set_current(request_budget.RequestBudget(seconds=0.05))
+    try:
+        with call_spans.span("phase.in_time"):
+            pass
+        with call_spans.span("phase.overran"):
+            time.sleep(0.15)
+    finally:
+        request_budget.reset_current(handle)
+
+    rows = {row["name"]: row for row in call_spans.pop_call_spans(token)}
+    assert call_spans.PAST_DEADLINE_MS not in rows["phase.in_time"].get("fields", {})
+    overran = rows["phase.overran"]
+    # The span began before the deadline, so only its part after the deadline counts.
+    assert 50 <= overran["fields"][call_spans.PAST_DEADLINE_MS] < overran["ms"]
+
+
 def test_span_separates_other_threads_cpu_from_its_own(token, monkeypatch) -> None:
     """Wall far above thread CPU is contention when other threads burned the CPU."""
     thread_ticks = iter((1_000_000, 1_500_000))

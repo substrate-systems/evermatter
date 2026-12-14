@@ -476,6 +476,10 @@ milliseconds divided by 5, or above it, points to GIL contention. A count far be
 it means a few long waits: a lock, a SQLite busy wait (about 10 per second) or
 another process. Each disk read also counts once, so check I/O pressure before you
 blame the GIL for a high count.
+When a span ends after its call's request deadline, it also carries
+`past_deadline_ms`: the milliseconds it ran after that deadline. A call that
+overran shows its whole overrun on `command.body`. The innermost span with the
+largest value names the stage that kept running.
 Nested stage measurements overlap; do not add them. These fields do not change
 public wall-time diagnostics. Outside MCP, recall does not sample this CPU clock.
 Missing CPU fields leave consumption unknown.
