@@ -394,8 +394,8 @@ def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_ag
     Each caller's admission is warm. Each job runs through its production path. The next admission decides no
     view again and the cache drops nothing; each caller's admission is the one that an empty release cache
     gives. The views tick, which does change one collection's views, decides that collection's views again
-    and says which it wrote. A write that changes a collection's rows, made inside a collection-free
-    transaction, still drops the kept decisions of every collection.
+    and says which it wrote; so does a batch of the derived index backfill, which writes one collection's
+    index rows. A write that changes a collection's rows, made inside a collection-free transaction, still drops the kept decisions of every collection.
     """
     grow_rows(writer, 100, 3)
     settle_views(writer)
@@ -465,9 +465,16 @@ def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_ag
         writer.invalidate_history_pages()
         settle_views(writer)
 
+    def backfill_derived_rows_of_one_collection():
+        writer.backfill_derived(CID, limit=1)
+
+    # The first batch of a build creates its tables, a schema change that drops every decision; later batches write rows.
+    writer.backfill_derived(CID, limit=1)
     wrong = []
+    scoped = ("the views tick", "the derived index backfill")
     named = {
         "the views tick": publish_views_of_one_collection,
+        "the derived index backfill": backfill_derived_rows_of_one_collection,
         "a collection write in a collection-free transaction": write_a_row_in_a_free_transaction,
     }
     for event, action in {**background, **named}.items():
@@ -485,7 +492,9 @@ def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_ag
             wrong.append((event, "decided again", len(decided_again), "dropped by", dropped))
         elif event == "the views tick" and not (0 < len(decided_again) < len(paths) and dropped.startswith("view write ")):
             wrong.append((event, "decided again", len(decided_again), "of", len(paths), "dropped by", dropped))
-        elif event not in background and event != "the views tick" and not set(decided_again) >= set(paths):
+        elif event == "the derived index backfill" and not (len(decided_again) < len(paths) and str(dropped).startswith("view write ")):
+            wrong.append((event, "decided again", len(decided_again), "of", len(paths), "dropped by", dropped))
+        elif event not in background and event not in scoped and not set(decided_again) >= set(paths):
             wrong.append((event, "decided again", len(decided_again), "of", len(paths)))
     assert not wrong, "\n".join(map(str, wrong))
 
