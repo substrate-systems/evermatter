@@ -106,7 +106,7 @@ A read-only invocation routed to a collection store, such as a Records, Planning
 
 ### Requirement: A Snapshot Read Releases Only What The Rules Permit At Its Commit
 
-A snapshot read SHALL keep a writer that refuses every write bound for the whole read, and SHALL apply the caller's Access rules, release policy, delegated authorization and lifecycle checks at the commit it read, within the Records row-visit allowance. Before returning a page it SHALL recheck writer authority, its contributors and the stats and fingerprints of those inputs that its decision read, and commit any disclosure receipt. A change to one before the recheck MUST withhold the page.
+A snapshot read SHALL keep a writer that refuses every write bound for the whole read, and SHALL apply the caller's Access rules, release policy, delegated authorization and lifecycle checks at the commit it read, within the Records row-visit allowance. Before returning a page it SHALL recheck writer authority, its contributors and the stats and fingerprints its decision read of those inputs, and commit any disclosure receipt. A change to one before its last comparison MUST withhold the page.
 
 #### Scenario: A restricted caller reads while the store thread is held
 
@@ -116,10 +116,16 @@ A snapshot read SHALL keep a writer that refuses every write bound for the whole
 
 #### Scenario: The rules change during the read
 
-- **WHEN** a governed change to the release policy, or an edit of the Access rules that changes the file's size or timestamp, lands after the read decided and before it returns
+- **WHEN** a governed change to a release policy that the bounded check proves, or an edit that changes the content of the Access rules, lands after the read decided and before it returns
 - **THEN** the read withholds the page
 - **AND** it can read one fresh snapshot within its original budget
 - **AND** a second change answers `QUERY_RELEASE_CHANGED`
+
+#### Scenario: A policy that the bounded check cannot prove changes after its last walk
+
+- **WHEN** the bounded check cannot prove the release policy
+- **AND** a policy file changes after the read's second walk of the policy files and before its receipt
+- **THEN** the read's last comparison of that file's own stat was that walk, and the read MAY release the page it decided, as the queue route did
 
 #### Scenario: A lifecycle marker is made after the decision
 
