@@ -26,7 +26,7 @@ The system SHALL create a request-scoped deadline for every MCP tool call at the
 - **THEN** no budget applies and no stage is skipped or truncated
 
 ### Requirement: Heavy Recall Stages Yield To The Remaining Budget
-When a budget applies, the recall path SHALL check the remaining budget against a fixed reserve before starting each heavy stage (`rerank`, the `deep` context pack, `graph_enrich`) and SHALL skip a stage it cannot afford rather than exceed the deadline; the pack assembly SHALL stop adding items at the deadline. Yielding SHALL never reorder the hits that were produced: the ranking equals the unbudgeted call's ranking for the stages that ran. One exception: a budgeted projected search reranks only the ordinary search's capped candidate prefix, so below that prefix its ranking can differ from an unbudgeted search's, even when every stage fits.
+When a budget applies, the recall path SHALL check the remaining budget against a fixed reserve before starting each heavy stage (`rerank`, the `deep` context pack, `graph_enrich`) and SHALL skip a stage it cannot afford rather than exceed the deadline; the pack assembly SHALL stop adding items at the deadline. Yielding SHALL never reorder the hits that were produced: the ranking equals the unbudgeted call's ranking for the stages that ran. One exception: a budgeted projected search reranks only the ordinary search's capped candidate prefix, so a candidate outside that prefix cannot rise into the returned page, and the returned page itself can differ from an unbudgeted search's, even when every stage fits.
 
 #### Scenario: Rerank is skipped under a tight budget
 - **WHEN** `ask_memory` is called with `rerank=true` and the remaining budget is below the rerank reserve
@@ -40,7 +40,7 @@ When a budget applies, the recall path SHALL check the remaining budget against 
 
 #### Scenario: A call that fits the budget is unchanged
 - **WHEN** every requested stage fits inside the remaining budget
-- **THEN** the response is identical to the unbudgeted response and carries no budget block
+- **THEN** the response is identical to the unbudgeted response and carries no budget block, except that a projected search ranks only its capped candidate prefix
 
 ### Requirement: A Budgeted Response Names What It Skipped
 When a budget applied and a stage was skipped or truncated, the recall response SHALL carry a `budget` block with `applied`, `seconds`, `remaining_ms_at_return`, `skipped` and `truncated`, in compact detail as well as full. When nothing was skipped or truncated the block SHALL be omitted. The block SHALL be advisory: the call is a success, and the agent may re-ask with a narrower option set. One exception: a search stopped inside a needed read ends with `SEARCH_DEADLINE_REACHED`.
