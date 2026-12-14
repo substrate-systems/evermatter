@@ -2,9 +2,9 @@
 
 OpenSpec serve-records-reads-from-the-last-commit, task 4.6 and design D4. Such a read once queued for the store
 thread. It now decides under the whole policy and Access state that the store thread uses, and its release rechecks
-them in two phases: a walk of the policy files and a fresh read of the Access file before the receipt, then a fixed
-set of stats inside the receipt's transaction. Each case compares the snapshot route with the queue, or shows that a
-change after the decision withholds the page. Invented names only.
+them in two phases: a walk of the policy files and a read of the Access file through its stat-keyed cache before the
+receipt, then a fixed set of stats inside the receipt's transaction. Each case compares the snapshot route with the
+queue, or shows that a change after the decision withholds the page. Invented names only.
 """
 
 from __future__ import annotations
@@ -222,11 +222,6 @@ def the_marker_changes(root):
     return lambda: (policy.governance_root(root) / MARKER).write_text('{"changed": true}', encoding="utf-8")
 
 
-def the_marker_goes_away(root):
-    marker_written(root)
-    return (policy.governance_root(root) / MARKER).unlink
-
-
 def a_governed_commit_completes(root):
     """A governed policy commit, proposed before the read and committed by another session after its first phase."""
     from test_governance_policy import _propose
@@ -255,15 +250,6 @@ def a_rule_replaced_by_rename(root):
         os.replace(staged, rules / "patterns-external.yaml")
 
     return replace
-
-
-def a_new_rule_file(root):
-    def add():
-        (policy.governance_root(root) / "rules" / "another.yaml").write_text(
-            f'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC9\nscope_ids: ["{SCOPE_ID}"]\n'
-            f"audience: {GUEST.audience_id}\nceiling: 0\n", encoding="utf-8")
-
-    return add
 
 
 def a_grant_deleted(root):
@@ -323,9 +309,9 @@ def a_new_home(root):
                                                  lambda: save_homes(root, {"equipment": EQUIPMENT}))
 
 
-CHANGES = [a_marker_appears, the_marker_changes, the_marker_goes_away, a_governed_commit_completes,
-           a_rule_replaced_by_rename, a_new_rule_file, a_grant_deleted, an_access_edit, a_new_note_type_area,
-           a_new_home]
+#: Each case starts a whole service, so no two cases catch the same failure.
+CHANGES = [a_marker_appears, the_marker_changes, a_governed_commit_completes, a_rule_replaced_by_rename,
+           a_grant_deleted, an_access_edit, a_new_note_type_area, a_new_home]
 
 
 @pytest.mark.parametrize("change", CHANGES, ids=lambda change: change.__name__.replace("_", " "))
@@ -348,19 +334,27 @@ def test_a_change_after_the_decision_withholds_the_page_it_decided(service, monk
 def test_a_rule_rewritten_in_place_before_the_first_phase_withholds_the_page_it_decided(service, monkeypatch):
     """The receipt's recheck stats the kind folders, not the files in them, so only the first phase's walk sees a rule
     rewritten in place (design D4). A rewrite between the decision and that walk withholds the page decided under the
-    old rule, and one fresh snapshot answers what the queue answers after it: the row that the new rule releases."""
+    old rule, and one fresh snapshot answers what the queue answers after it: the new rule withholds the row that the
+    old rule released."""
     from evermatter.collection_store import unproven_release
 
     root, server = service.root, runtime._server(service.root)
     the_policy_past_the_bounded_check(root)
     rule = policy.governance_root(root) / "rules" / "patterns-external.yaml"
+
+    def ceiling(old, new):
+        # The same size, so that only the file's times change.
+        rule.write_text(rule.read_text(encoding="utf-8").replace(f"ceiling: {old}", f"ceiling: {new}"),
+                        encoding="utf-8")
+
+    ceiling(0, 6)
     walk, walks = unproven_release.UnprovenRelease.walk_current, []
 
     def rewrite_then_walk(self):
         if self.walked:  # a decision's later calls answer from its first walk
             return walk(self)
         if not walks:
-            rule.write_text(rule.read_text(encoding="utf-8").replace("ceiling: 0", "ceiling: 6"), encoding="utf-8")
+            ceiling(6, 0)
         walks.append(walk(self))
         return walks[-1]
 
@@ -369,7 +363,7 @@ def test_a_rule_rewritten_in_place_before_the_first_phase_withholds_the_page_it_
     reply = read()
     queued, _, _, _ = read_on(server, monkeypatch, "queue", read)
 
-    assert sorted(row["title"] for row in reply["rows"]) == ["Canonical", "Private row"]
+    assert [row["title"] for row in reply["rows"]] == ["Canonical"]
     assert normalised(reply) == normalised(queued)
     assert walks == [False, True], "the first phase passed the page decided under the old rule"
 

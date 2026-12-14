@@ -1003,9 +1003,10 @@ def test_markers_whose_revision_cannot_be_named_queue_the_read(service, monkeypa
 
 
 def test_an_empty_marker_set_whose_revision_cannot_be_named_reads_on_the_snapshot(service, monkeypatch):
-    """Defect: with no marker at all, markers whose revision cannot be named, as below a reparse point on Windows,
-    queued every restricted read. An empty set reads on its snapshot, and its release proves the markers still absent:
-    a deletion that begins before the release withholds the page."""
+    """Defect: with no marker at all, a marker set whose revision cannot be named queued every restricted read. An empty
+    set that the absence check proves reads on its snapshot, and its release proves the markers still absent: a deletion
+    that begins before the release withholds the page. The absence check refuses a reparse point in the marker folders'
+    ancestry, so such a vault on Windows still queues (design D5)."""
     import dataclasses
 
     from test_collection_field_admission import GUEST
