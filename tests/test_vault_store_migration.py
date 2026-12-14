@@ -1740,6 +1740,40 @@ def test_a_page_with_a_non_text_frontmatter_key_migrates(vault, capsys):
     assert json.loads(frontmatter) == {"2024": "the year of the flood", "title": "Year"}
 
 
+def test_a_page_named_with_a_fullwidth_colon_migrates_reads_and_takes_a_safe_name_in_store_mode(vault, capsys):
+    """An older release saved `Plan：notes.md`; the migration left the page out, so the store never served it."""
+    from evermatter import commands, move_file
+    from evermatter.collection_store import preview
+
+    page, safe = "Knowledge Base/Notes/Plan：notes.md", "Knowledge Base/Notes/Plan notes.md"
+    body = (
+        "---\ntitle: Plan：notes\ntype: note\nevermatter_id: 5f0c2a7e-3b1d-4c8e-9a6f-1d2e3c4b5a69\n---\n"
+        "# Plan：notes\n\nThe quokka rollout waits for review.\n"
+    )
+    (vault / page).write_text(body, encoding="utf-8")
+    build_indexes(vault)
+    capsys.readouterr()
+
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+    assert mode.store_mode_active(vault)
+    with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
+        assert store.execute("SELECT body FROM store_pages WHERE path = ?", (page,)).fetchone() == (body.encode(),)
+    read = commands.op_read_memory(vault, path=page)
+    assert read["body"].startswith("# Plan：notes")
+    listed = commands.op_list_directory(vault, path="Knowledge Base/Notes")
+    assert "Plan：notes.md" in [entry["name"] for entry in listed["entries"]], listed
+
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        token = preview._BOUND.set((vault.resolve(), CollectionWriter(vault, handle), False))
+        try:
+            moved = move_file.move_file(vault, old_path=page, new_path=page, update_wikilinks=False)
+        finally:
+            preview._BOUND.reset(token)
+    assert (moved.old_path, moved.new_path) == (page, safe)
+    after = commands.op_read_memory(vault, path=safe)
+    assert after["body"] == read["body"] and after["ref"] == read["ref"]
+
+
 def test_an_interrupted_rollback_shows_as_its_own_state_and_the_command_finishes_it(
     vault, capsys, tmp_path
 ):

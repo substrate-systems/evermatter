@@ -74,6 +74,7 @@ from .vault import (
     read_guarded_text,
     resolve_under_vault,
     respell_new_path,
+    sanitize_title_filename,
     sibling_name_variants,
     walk_vault_md,
     wikilink_keys,
@@ -1001,6 +1002,30 @@ def _refuse_reserved_destination(
         raise MoveFileError(code=code, reason=error.reason) from None
 
 
+def _safe_leaf(leaf: str, *, onto_itself: bool) -> str:
+    """`leaf`, unless its NFKC form is a name no vault file may hold, such as a full-width colon's colon.
+
+    Only an older release wrote such a name. Moving that page onto its own path gives it the name a new
+    note of that title gets (`vault.sanitize_title_filename`). Any other move to such a name is refused.
+    """
+    if not reserved_paths.kept_as_written(leaf):
+        return leaf
+    name = PurePosixPath(unicodedata.normalize("NFKC", leaf))
+    stem = sanitize_title_filename(name.stem)
+    if not onto_itself:
+        hint = f": use {stem}{name.suffix}" if stem else ""
+        raise MoveFileError(
+            "INVALID_PATH",
+            f"{leaf} holds a character that no file name may hold once normalised, such as a full-width colon; "
+            f"choose a name without it{hint}",
+        )
+    if not stem:
+        raise MoveFileError(
+            "INVALID_PATH", f"no file name is left of {leaf} once unsafe characters are removed; move it to a new name",
+        )
+    return f"{stem}{name.suffix}"
+
+
 def _refuse_taken_destination(vault_root: Path, new_rel: str, replacing: str) -> None:
     """Refuse a file-mode destination that a file, a folder or an original holds, or that is reserved."""
     try:
@@ -1026,6 +1051,9 @@ def _refuse_taken_destination(vault_root: Path, new_rel: str, replacing: str) ->
         if (all(destination.with_name(name).as_posix() == replacing for name in variants)
                 and (originals.is_note_path(new_rel) or not originals.available(vault_root, new_rel))):
             return
+    if new_rel == replacing:
+        # A repeated rescue (a move onto its own path) of a page whose name is already safe.
+        raise MoveFileError(code="DEST_EXISTS", reason=f"{new_rel} already has this name and a safe one; nothing to move.")
     raise MoveFileError(
         code="DEST_EXISTS",
         reason=(
@@ -1238,7 +1266,16 @@ def _move_file_local(
                     "INVALID_PATH", "choose a destination folder whose spelling stays the same when normalised",
                 )
             keep_parent_spelling = True
-        new_rel = destination.with_name(PurePosixPath(folded).name).as_posix()
+        leaf = _safe_leaf(destination.name, onto_itself=new_rel == old_rel)
+        new_rel = destination.with_name(unicodedata.normalize("NFKC", leaf)).as_posix()
+        new_abs = vault_root / new_rel
+    elif reserved_paths.kept_as_written(new_rel):
+        # The store keeps a name as written, so only a name that NFKC turns into one no file may hold changes.
+        if not same_folder:
+            raise MoveFileError(
+                "INVALID_PATH", "choose a destination folder whose spelling stays the same when normalised",
+            )
+        new_rel = destination.with_name(_safe_leaf(destination.name, onto_itself=new_rel == old_rel)).as_posix()
         new_abs = vault_root / new_rel
     respelled = new_rel if keep_parent_spelling else respell_new_path(vault_root, new_rel, replacing=old_rel)
     if respelled == old_rel != new_rel:

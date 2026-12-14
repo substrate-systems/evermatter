@@ -551,8 +551,7 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
     path = PurePosixPath(path.replace("\\", "/")).as_posix()
     classified = reserved_paths.classify_logical(path)
     if classified.disposition is reserved_paths.PathDisposition.ORDINARY:
-        parent, leaf = reserved_paths._leaf_spelling(path)
-        path = PurePosixPath(parent, leaf).as_posix()
+        path = reserved_paths.open_spelling(path)
         classified = reserved_paths.classify_logical(path)
     page_path = claim_page_path(path)
     staged = _OVERLAY.get().get(page_path)
@@ -581,7 +580,10 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
                 return None
         try:
             started_ns = time.time_ns()
-            read = reserved_paths.read_generic_bytes(root, page_path, retries=reserved_paths.FLOOR_READ_RETRIES)
+            read = reserved_paths.read_generic_bytes(
+                root, page_path, retries=reserved_paths.FLOOR_READ_RETRIES,
+                physical=reserved_paths.kept_as_written(page_path),
+            )
             raw = read.data
             remembered_read = (read, started_ns) if memoable else None
         except (reserved_paths.ReservedPathLeafError, RuntimeError) as error:
