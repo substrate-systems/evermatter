@@ -2554,9 +2554,7 @@ def op_bootstrap(
     due_block: dict | None = None
     due_unavailable = False
     budget = request_budget_module.current()
-    check = request_budget_module.current_checkpoint()
-    if check is None and budget is not None:
-        check = request_budget_module.ReadCheckpoint(budget)
+    check = request_budget_module.nearest_checkpoint()
     try:
         from . import due_state as due_state_module
 

@@ -635,6 +635,19 @@ def current_checkpoint() -> ReadCheckpoint | None:
     return _READ_CHECKPOINT.get()
 
 
+def nearest_checkpoint() -> ReadCheckpoint | None:
+    """The read checkpoint for the nearest deadline in force, or None when no budget is bound.
+
+    The bound checkpoint when it ends no later than the current budget; otherwise a new one for that budget. A
+    checkpoint bound outside `leaving` or `bound_to` would let reads run into the reserve the inner budget keeps.
+    """
+    check = current_checkpoint()
+    budget = current()
+    if budget is None or (check is not None and check.budget.deadline <= budget.deadline):
+        return check
+    return ReadCheckpoint(budget)
+
+
 def checkpoint_for_queue() -> ReadCheckpoint | None:
     """The current allowance in the form that a read carries onto the store thread's queue (``ReadCheckpoint.for_queue``).
 
