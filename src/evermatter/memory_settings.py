@@ -322,13 +322,27 @@ def _state_sentences(vault_root: Path) -> list[str]:
         sentences.append("Saves waiting to be applied could not be counted.")
 
     try:
-        from . import due_state
+        from . import due_state, request_budget
         from .vault_store import read as store_read
 
-        # A settings write still holds the writer. Keep the batched page metadata for the whole count.
-        with store_read.request_snapshot(vault_root, holder="memory_settings"):
-            served = due_state.served(vault_root)
         call = capabilities.active_call_text("review_memory", {"mode": "attention"})
+        served = None
+        budget = request_budget.current()
+        try:
+            # The proofs behind this count stop at the deadline only under a bound read checkpoint, as in
+            # bootstrap; without one they wait on a busy link index with no limit. The reserve keeps the rest.
+            with request_budget.leaving(request_budget.DELIVERY_RESERVE_SECONDS):
+                check = request_budget.current_checkpoint()
+                if check is None and request_budget.current() is not None:
+                    check = request_budget.ReadCheckpoint(request_budget.current())
+                # A settings write still holds the writer. Keep the batched page metadata for the whole count.
+                with request_budget.checking(check), store_read.request_snapshot(vault_root, holder="memory_settings"):
+                    served = due_state.served(vault_root)
+        except request_budget.ReadBudgetExhausted:
+            if budget is None:
+                raise
+            budget.note_truncated("memory_settings.due_state")
+            sentences.append(f"Items waiting for review could not all be counted in time; {call} lists them.")
         # `total` is the visible subset the named route lists; `outstanding_total`
         # counts dismissed and snoozed rows that list_review_items does not show.
         if served is not None and served.get("total"):

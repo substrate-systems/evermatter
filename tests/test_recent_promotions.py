@@ -262,6 +262,46 @@ def test_serving_open_edge_notices_stops_at_the_request_deadline_while_the_resol
     assert elapsed < 8
 
 
+def test_the_settings_count_of_review_items_stops_at_the_request_deadline_while_the_resolver_is_busy(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The settings reply counts the same notices. Fails when that count waits on a busy link index past the
+    call's budget, or reports a partial count as whole."""
+    from evermatter import memory_settings
+
+    _as(monkeypatch, "session-a")
+    target = _create_entity(vault, "Tidal Ledger")
+    source = _create_entity(vault, "Harbour Reconciliation")
+    _add_relation(vault, source, f"- supports [[{target.removesuffix('.md')}]]")
+    _as(monkeypatch, "session-b")
+    # Built once first, so the stall is the notice proofs the installed call spent its time in, not a first build.
+    memory_settings._state_sentences(vault)
+
+    held, release = threading.Event(), threading.Event()
+
+    def hold_resolver() -> None:
+        with find._RESOLVER_LOCK:
+            held.set()
+            release.wait(30)
+
+    holder = threading.Thread(target=hold_resolver, daemon=True)
+    holder.start()
+    assert held.wait(5)
+    monkeypatch.setattr(find, "_RESOLVER_CACHE", {})
+    try:
+        started = time.monotonic()
+        with request_budget.bound_to(request_budget.DELIVERY_RESERVE_SECONDS + 1):
+            sentences = memory_settings._state_sentences(vault)
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+        holder.join(5)
+
+    assert elapsed < 12
+    assert any("could not all be counted in time" in sentence for sentence in sentences)
+    assert not any("for the person's review" in sentence for sentence in sentences)
+
+
 def test_serving_open_edge_notices_builds_the_vault_link_index_once(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
