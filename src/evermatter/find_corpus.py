@@ -1408,14 +1408,19 @@ def all_projects(fm: dict) -> set[str]:
     Frozen frontmatter holds a YAML list as a tuple (`semantic_contract`), and an unquoted
     wikilink (`[[travel]]`) parses as a nested list, so sequences and sets are read item by
     item at any depth: `str()` of a container is one wrong key that no page names. A mapping
-    names no project. Empty values are skipped.
+    names no project. Empty values are skipped, and so is a YAML alias cycle (`&p [*p]`).
     """
     out: set[str] = set()
+    reading: set[int] = set()
 
     def add(value: object) -> None:
         if isinstance(value, (list, tuple, set, frozenset)):
+            if id(value) in reading:
+                return
+            reading.add(id(value))
             for item in value:
                 add(item)
+            reading.discard(id(value))
         elif value is not None and value != "" and not isinstance(value, Mapping):
             out.add(str(value))
 
