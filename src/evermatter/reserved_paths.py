@@ -3676,9 +3676,10 @@ def _iter_generic_tree_held(
                     if (on_unsafe_file is not None and record.identity.kind == "file"
                             and child_classification.invalid_code == "UNSAFE_NAME"):
                         on_unsafe_file(record.relative_path)
-                    if entry_failed is not None and child_classification.invalid_code == "UNSAFE_NAME":
+                    if (entry_failed is not None and child_classification.disposition is PathDisposition.INVALID
+                            and (code := omission_code(child)) is not None):
                         # The directory supplied an identity, but the path parser cannot open this name.
-                        candidates.append((record, child, child_classification.invalid_code))
+                        candidates.append((record, child, code))
                     continue
                 candidates.append((record, child, None))
             chosen = None if select is None else frozenset(
@@ -3891,6 +3892,10 @@ UNSAFE_NAME_REASON = (
     "Rename the file on disk if it has this name, or use the note's vault path."
 )
 
+#: The code that a tree walk reports for a name the path rules refuse without UNSAFE_NAME (`omission_code`).
+#: A listing counts such names and never names them: a literal colon or trailing dot is close to an alias.
+REFUSED_NAME = "REFUSED_NAME"
+
 
 def _classify_logical(value: object, *, allow_colon: bool = False) -> PathClassification:
     if not isinstance(value, (str, os.PathLike)):
@@ -3913,23 +3918,47 @@ def _classify_logical(value: object, *, allow_colon: bool = False) -> PathClassi
     literal = _classify_spelling(raw, allow_colon=allow_colon)
     if literal.blocked:
         return literal
-    if classified.blocked:
-        # Inspect folded aliases only to suppress diagnostics for protected paths. Empty
-        # components and Windows' ignored trailing dots and spaces do not prove a name is safe.
-        parts: list[str] = []
-        for token in normal.replace("\\", "/").split("/"):
-            if token.rstrip(" ") == "..":
-                parts.append("..")
-            elif part := token.rstrip(" ."):
-                parts.append(part)
-        if (not allow_colon and any(":" in part for part in parts)) or _classify_vault_parts(tuple(parts)).blocked:
-            return classified
-        if ".." in parts:
-            # The lexical rewrite is a refusal check and cannot authorize an open.
-            collapsed = posixpath.normpath("/" + "/".join(parts)).lstrip("/")
-            if collapsed and _classify_vault_parts(tuple(collapsed.split("/"))).blocked:
-                return classified
+    if classified.blocked and ((not allow_colon and ":" in normal) or _protected_alias(normal, streams=False)):
+        return classified
     return _invalid(UNSAFE_NAME_REASON, code="UNSAFE_NAME")
+
+
+def _protected_alias(normal: str, *, streams: bool) -> bool:
+    """Whether `normal` may name a protected path as Windows reads it, which suppresses its diagnostics.
+
+    Empty components and Windows' ignored trailing dots and spaces do not prove a name is safe. With `streams`,
+    a colon starts a stream name, so a component names the file before its colon.
+    """
+    parts: list[str] = []
+    for token in normal.replace("\\", "/").split("/"):
+        if streams:
+            token = token.split(":", 1)[0]
+        if token.rstrip(" ") == "..":
+            parts.append("..")
+        elif part := token.rstrip(" ."):
+            parts.append(part)
+    if _classify_vault_parts(tuple(parts)).blocked:
+        return True
+    if ".." in parts:
+        # The lexical rewrite is a refusal check and cannot authorize an open.
+        collapsed = posixpath.normpath("/" + "/".join(parts)).lstrip("/")
+        return bool(collapsed) and _classify_vault_parts(tuple(collapsed.split("/"))).blocked
+    return False
+
+
+def omission_code(value: str) -> str | None:
+    """The code under which a listing reports that it left out `value`, without naming it, or None.
+
+    UNSAFE_NAME for a fold that adds a separator, as `classify_logical` decides. REFUSED_NAME for another name
+    that the path rules refuse, such as a literal colon or a trailing dot or space. None for a name that the
+    rules accept, and for a refused name that may spell a protected path: a listing never hints at one.
+    """
+    classification = classify_logical(value)
+    if classification.disposition is not PathDisposition.INVALID:
+        return None
+    if classification.invalid_code is not None:
+        return classification.invalid_code
+    return None if _protected_alias(unicodedata.normalize("NFKC", value), streams=True) else REFUSED_NAME
 
 
 def _classify_spelling(text: str, *, allow_colon: bool) -> PathClassification:
@@ -3969,7 +3998,11 @@ def kept_as_written(value: str) -> bool:
 
     Such a path names an existing file only through `physical=True`: a door never opens or creates its fold.
     """
-    return open_spelling(value) != unicodedata.normalize("NFKC", value).replace("\\", "/")
+    # Per component: a fold that adds a separator (`＼`) keeps its NFKC key, so it is not kept as written.
+    return any(
+        name_key(component) != unicodedata.normalize("NFKC", component)
+        for component in value.replace("\\", "/").split("/")
+    )
 
 
 def name_key(name: str) -> str:

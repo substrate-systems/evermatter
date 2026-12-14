@@ -580,6 +580,7 @@ def parent_binding_for_path(root: Path, path: str, *, content: bytes | None = No
                 return None
         try:
             started_ns = time.time_ns()
+            # Read-only: a kept name opens as written here. A write door must not copy this; it refuses the name.
             read = reserved_paths.read_generic_bytes(
                 root, page_path, retries=reserved_paths.FLOOR_READ_RETRIES,
                 physical=reserved_paths.kept_as_written(page_path),

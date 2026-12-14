@@ -22,6 +22,7 @@ from .vault import (
     document_newline,
     in_append_only_tree,
     in_curated_tree,
+    kept_name_refusal,
     plan_log_writes,
     read_guarded_text,
     resolve_under_vault,
@@ -94,7 +95,8 @@ def append_to_file(
             inspect_generic_file(vault_root, rel_path)
     except ReservedPathLeafError as error:
         code = "RESERVED_PATH" if error.code == "RESERVED_PATH" else "UNSAFE_PATH"
-        raise AppendError(code=code, reason="generic source is unavailable") from error
+        kept = kept_name_refusal(rel_path, action="appended to") if code == "UNSAFE_PATH" else None
+        raise AppendError(code=code, reason=kept or "generic source is unavailable") from error
 
     # Sources/ is fully immutable. Evidence/ allows appends to sidecars and
     # description files (description.md style); the raw artifacts there are

@@ -47,6 +47,7 @@ from .vault import (
     in_append_only_tree,
     in_curated_tree,
     kb_root,
+    kept_name_refusal,
     normalize_body_wikilinks,
     plan_log_writes,
     read_guarded_text,
@@ -135,7 +136,9 @@ def create_file(
     except ReservedPathLeafError as error:
         if error.code != "MISSING":
             code = "RESERVED_PATH" if error.code == "RESERVED_PATH" else "UNSAFE_PATH"
-            raise CreateFileError(code=code, reason="generic destination is unavailable") from error
+            # Whether a page already holds the name is not probed: one text serves a new file and an existing page.
+            kept = kept_name_refusal(rel_path, action=None) if code == "UNSAFE_PATH" else None
+            raise CreateFileError(code=code, reason=kept or "generic destination is unavailable") from error
 
     append_only = in_append_only_tree(rel_path)
     if append_only:

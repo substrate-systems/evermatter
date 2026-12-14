@@ -108,21 +108,61 @@ def test_a_note_named_with_a_fullwidth_colon_is_read_edited_listed_and_moved_to_
 
 
 def test_the_rescue_never_takes_a_name_another_page_holds_and_writers_keep_refusing_the_name(vault: Path) -> None:
-    """A rescue that replaced the page already at the safe name, or a writer that made a new full-width colon name."""
+    """A rescue that replaced the page already at the safe name, a writer that made a new full-width colon name, or a
+    write on the page that failed with a message naming no way out."""
     note = _write_old_note(vault)
     taken = (vault / INSIGHTS / "rrf-fusion-beats-score-normalization.md").read_bytes()
     (vault / SAFE).write_bytes(taken)
     other = f"{INSIGHTS}/percentage-based-feature-flag-rollout.md"
+    rescue = r"move it onto its own path to rename it Plan notes\.md"
 
     with library_scope():
         with pytest.raises(ValueError, match=r"DEST_EXISTS: destination already exists: Knowledge Base/Notes/Insights/Plan notes\.md"):
             commands.op_move_file(vault, old_path=OLD, new_path=OLD)
         with pytest.raises(ValueError, match=r"INVALID_PATH: Rollout：plan\.md holds a character .* use Rollout plan\.md"):
             commands.op_move_file(vault, old_path=other, new_path=f"{INSIGHTS}/Rollout：plan.md")
-        with pytest.raises(ValueError, match=r"UNSAFE_PATH"):
+        with pytest.raises(ValueError, match=r"UNSAFE_PATH: Launch：notes\.md holds a character.*: use Launch notes\.md"):
             commands.op_create_file(vault, path=f"{INSIGHTS}/Launch：notes.md", content="# Launch\n\nBody.\n")
+        with pytest.raises(ValueError, match=rf"UNSAFE_PATH: .*cannot be deleted under that name; {rescue}"):
+            commands.op_delete(vault, path=OLD, confirm=True)
+        with pytest.raises(ValueError, match=rf"UNSAFE_PATH: .*cannot be appended to under that name; {rescue}"):
+            commands.op_append_to_file(vault, path=OLD, content="- [finding] One more.\n")
+        with pytest.raises(ValueError, match=rf"UNSAFE_PATH: .*if a page already has this name, {rescue}"):
+            commands.op_create_file(vault, path=OLD, content="# Plan\n\nBody.\n", overwrite=True)
 
     assert (vault / OLD).read_bytes() == note
     assert (vault / SAFE).read_bytes() == taken
     assert (vault / other).is_file() and not (vault / INSIGHTS / "Rollout：plan.md").exists()
     assert sorted(path.name for path in (vault / INSIGHTS).glob("Launch*")) == []
+
+
+def test_a_listing_counts_the_names_no_door_opens_and_a_folder_that_folds_to_a_trailing_dot_opens(vault: Path) -> None:
+    """A listing that left out a literal colon or trailing-dot name without saying so, counted one that aliases a
+    protected folder, or a kept folder name that no door opened. `Phase ⒈` folds to `Phase 1.`, a trailing dot,
+    so only its name as written is a path."""
+    (vault / INSIGHTS / "Ratio:draft.md").write_text("# Ratio\n\nA draft.\n", encoding="utf-8")
+    (vault / INSIGHTS / "Old drafts.").mkdir()
+    # A trailing dot that Windows drops makes this name an alias of the governance folder: never counted.
+    (vault / "Knowledge Base" / "_Governance.").mkdir()
+    (vault / INSIGHTS / "Phase ⒈").mkdir()
+    (vault / INSIGHTS / "Phase ⒈" / "brief.md").write_text(
+        "---\ntype: insight\nstatus: active\ncreated: 2026-06-14\nupdated: 2026-06-14\ntags: [planning]\n---\n\n"
+        "# Brief\n\n## Observations\n\n- [finding] The wombat pilot starts in spring.\n",
+        encoding="utf-8",
+    )
+
+    with library_scope():
+        listed = commands.op_list_directory(vault, path=INSIGHTS)
+        root = commands.op_list_directory(vault, path="Knowledge Base")
+        overview = commands.op_browse_memory(vault, path=INSIGHTS)
+        page = commands.op_read_memory(vault, path=f"{INSIGHTS}/Phase ⒈/brief.md")
+        with pytest.raises(ValueError, match=r"UNSAFE_PATH: the folder Phase ⒈ holds .* move its pages to another folder"):
+            commands.op_create_file(vault, path=f"{INSIGHTS}/Phase ⒈/next.md", content="# Next\n\nBody.\n")
+
+    assert "leaves out 2 entries whose names break the vault's file-name rules" in listed["outcome"], listed
+    assert "Ratio" not in str(listed) and "Old drafts" not in str(listed)
+    assert any("must be renamed" in warning for warning in overview["warnings"]), overview
+    assert "outcome" not in root, root
+    assert "Phase ⒈" in [entry["name"] for entry in listed["entries"]], listed
+    assert "wombat pilot" in page["body"], page
+    assert not (vault / INSIGHTS / "Phase ⒈" / "next.md").exists()

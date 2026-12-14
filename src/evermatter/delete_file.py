@@ -56,6 +56,7 @@ from .vault import (
     in_append_only_tree,
     in_curated_tree,
     kb_root,
+    kept_name_refusal,
     parse_frontmatter,
     plan_log_entry,
     resolve_under_vault,
@@ -289,6 +290,12 @@ def _delete_file_local(
             ),
         )
 
+    # The Trash name is the path's NFKC form, which no file may hold for such a page. This runs before the link
+    # and custody checks, so their overrides never lead to a refusal that only a rename resolves.
+    if (kept := kept_name_refusal(binary_rel, action="deleted")) is not None and reserved_paths.classify_logical(
+        planned_trash_path(vault_root, binary_rel, now or dt.datetime.now())
+    ).disposition is reserved_paths.PathDisposition.INVALID:
+        raise DeleteFileError("UNSAFE_PATH", kept)
     if (held := source_custody.erase_refusal_at(vault_root, rel_path)) is not None:
         raise DeleteFileError(*held)
     append_only = in_append_only_tree(rel_path)

@@ -4,7 +4,7 @@
 
 ### Requirement: An existing name that NFKC makes unsafe stays reachable
 
-When the NFKC form of an existing file name breaks the path rules without adding a path separator, such as a full-width colon that folds to a colon, Evermatter SHALL find the file by the name's NFC form. It SHALL read, find, edit and list the page by its path, id and title, in a file vault and a store vault, and a migration to a store vault SHALL carry it. No writer SHALL create such a name.
+When the NFKC form of an existing file name breaks the path rules without adding a path separator, such as a full-width colon that folds to a colon, Evermatter SHALL find the file by the name's NFC form. It SHALL read, find, edit and list the page by its path, id and title, in a file vault and a store vault, and a migration SHALL carry it. A write that takes a path SHALL refuse such a name for a new file.
 
 #### Scenario: An older page named with a full-width colon is reached by every route
 
@@ -12,6 +12,12 @@ When the NFKC form of an existing file name breaks the path rules without adding
 - **WHEN** an agent reads it by its path, its id and its title, searches for its words, edits it and lists its folder
 - **THEN** each read returns the page, the search finds it, the edit lands in `Plan：notes.md`, and the listing names it
 - **AND** no file named `Plan notes.md` appears
+
+#### Scenario: A folder whose name folds to a trailing dot is reached
+
+- **GIVEN** a folder `Phase ⒈` that holds a page `brief.md`
+- **WHEN** an agent lists the folder's parent and reads the page by its path
+- **THEN** the listing names `Phase ⒈` and the read returns the page
 
 #### Scenario: A migration carries the page into the store
 
@@ -23,12 +29,12 @@ When the NFKC form of an existing file name breaks the path rules without adding
 #### Scenario: A writer still refuses a new name with such a character
 
 - **WHEN** a caller creates a file at a new path whose name holds a full-width colon
-- **THEN** the write is refused
+- **THEN** the write is refused, and the refusal names the safe name
 - **AND** no file with that name or its NFKC form appears
 
 ### Requirement: Moving such a page onto its own path gives it a safe name
 
-A move onto its own path, of a page whose name NFKC makes unsafe, SHALL give the page the name that a new note of its title gets. The move SHALL keep the page id, rewrite the wikilinks to the page, and report both names. A target that another page holds SHALL refuse the move with `DEST_EXISTS`. A move to another path whose name holds such a character SHALL be refused with `INVALID_PATH` that names the safe name.
+A move of such a page onto its own path SHALL rename it to the new-note name rule applied to its file name's stem, with the suffix kept. The move SHALL keep the page id, rewrite links to the page, and report both names. A taken name SHALL refuse it with `DEST_EXISTS`. A move to another path named with such a character SHALL be refused with `INVALID_PATH` naming the safe name. A delete, append or overwrite of such a page SHALL be refused, naming this move.
 
 #### Scenario: The move renames the page and keeps its links
 
@@ -47,6 +53,37 @@ A move onto its own path, of a page whose name NFKC makes unsafe, SHALL give the
 
 #### Scenario: A move to a new name with such a character is refused
 
-- **WHEN** a caller moves a page to `Rollout：plan.md`
+- **WHEN** a caller moves a page to `Rollout：plan.md`, in a file vault or a store vault
 - **THEN** the move is refused with `INVALID_PATH`
 - **AND** the refusal names `Rollout plan.md`
+
+#### Scenario: A delete, an append and an overwrite name the rescue
+
+- **GIVEN** a page `Plan：notes.md`
+- **WHEN** a caller deletes it, appends to it or overwrites it
+- **THEN** each write is refused with `UNSAFE_PATH`
+- **AND** the refusal says to move the page onto its own path
+- **AND** the page keeps its bytes
+
+### Requirement: A listing and a migration count the names that no door opens
+
+A listing that leaves out an entry whose name the path rules refuse as written, such as a literal colon or a trailing dot or space, SHALL say in its outcome how many entries it left out and why, and SHALL NOT name them. It SHALL NOT count a name that may spell a protected path as Windows reads it. A migration to a store vault SHALL count each such file or folder in its report as an `unsafe-name` skip.
+
+#### Scenario: A listing counts the names it leaves out
+
+- **GIVEN** a folder that holds a file `Ratio:draft.md` and a folder `Old drafts.`
+- **WHEN** an agent lists the folder
+- **THEN** the outcome says that the listing leaves out 2 entries whose names break the file-name rules
+- **AND** neither name appears in the reply
+
+#### Scenario: A listing does not count an alias of a protected folder
+
+- **GIVEN** a folder `_Governance.` beside the protected `_Governance` folder
+- **WHEN** an agent lists their parent folder
+- **THEN** the reply has no outcome about left-out entries
+
+#### Scenario: A migration reports the file it leaves out
+
+- **GIVEN** a file vault that holds a file `Ratio:draft.md`
+- **WHEN** the vault migrates to a store vault
+- **THEN** the migration report counts 1 `unsafe-name` skip

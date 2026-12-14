@@ -74,7 +74,7 @@ from .vault import (
     read_guarded_text,
     resolve_under_vault,
     respell_new_path,
-    sanitize_title_filename,
+    safe_file_name,
     sibling_name_variants,
     walk_vault_md,
     wikilink_keys,
@@ -1005,25 +1005,25 @@ def _refuse_reserved_destination(
 def _safe_leaf(leaf: str, *, onto_itself: bool) -> str:
     """`leaf`, unless its NFKC form is a name no vault file may hold, such as a full-width colon's colon.
 
-    Only an older release wrote such a name. Moving that page onto its own path gives it the name a new
-    note of that title gets (`vault.sanitize_title_filename`). Any other move to such a name is refused.
+    A write that takes a path never creates such a name, but an older release, an outside editor or the
+    evidence writer may have made one. Moving that page onto its own path renames it to
+    `vault.safe_file_name` of its file name. Any other move to such a name is refused, naming that safe name.
     """
     if not reserved_paths.kept_as_written(leaf):
         return leaf
-    name = PurePosixPath(unicodedata.normalize("NFKC", leaf))
-    stem = sanitize_title_filename(name.stem)
+    safe = safe_file_name(leaf)
     if not onto_itself:
-        hint = f": use {stem}{name.suffix}" if stem else ""
+        hint = f": use {safe}" if safe else ""
         raise MoveFileError(
             "INVALID_PATH",
             f"{leaf} holds a character that no file name may hold once normalised, such as a full-width colon; "
             f"choose a name without it{hint}",
         )
-    if not stem:
+    if not safe:
         raise MoveFileError(
             "INVALID_PATH", f"no file name is left of {leaf} once unsafe characters are removed; move it to a new name",
         )
-    return f"{stem}{name.suffix}"
+    return safe
 
 
 def _refuse_taken_destination(vault_root: Path, new_rel: str, replacing: str) -> None:
@@ -1271,11 +1271,12 @@ def _move_file_local(
         new_abs = vault_root / new_rel
     elif reserved_paths.kept_as_written(new_rel):
         # The store keeps a name as written, so only a name that NFKC turns into one no file may hold changes.
-        if not same_folder:
+        leaf = _safe_leaf(destination.name, onto_itself=new_rel == old_rel)
+        if not same_folder and reserved_paths.kept_as_written(destination.parent.as_posix()):
             raise MoveFileError(
                 "INVALID_PATH", "choose a destination folder whose spelling stays the same when normalised",
             )
-        new_rel = destination.with_name(_safe_leaf(destination.name, onto_itself=new_rel == old_rel)).as_posix()
+        new_rel = destination.with_name(leaf).as_posix()
         new_abs = vault_root / new_rel
     respelled = new_rel if keep_parent_spelling else respell_new_path(vault_root, new_rel, replacing=old_rel)
     if respelled == old_rel != new_rel:

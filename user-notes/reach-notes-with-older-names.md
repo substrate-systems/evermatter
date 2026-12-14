@@ -1,4 +1,4 @@
 ---
 title: Older pages with unusual names open again
 ---
-Pages that an older version named with a character such as a full-width colon open, show up in search and lists, and accept edits again. Your assistant can give such a page a safe name too.
+Pages that an older version named with a character such as a full-width colon open and show up in search and lists again, and your assistant can rename such a page to a safe name.

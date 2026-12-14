@@ -2,13 +2,17 @@
 
 ## Why
 
-Writers now name a new page by its NFKC form, so no new name holds a character that NFKC turns into one that no file name may hold. Older releases did not: a note titled `Plan：notes`, with a full-width colon, got the file name `Plan：notes.md`. The path classifier folds every path to NFKC before it checks the path grammar, and the fold of `：` is `:`, which the grammar refuses as an alternate stream. So every door refuses such a page: a read by path, id or title answers `NOT_FOUND`, search cannot open it, an edit or a move answers `NOT_FOUND`, and a listing leaves the file out without saying so. A migration to a store vault leaves the page out too, because ownership classifies its path as blocked. The page is unreachable, and the owner cannot rename it through Evermatter.
+Evermatter's writers name a new page by its NFKC form, so Evermatter no longer creates a name that holds a character that NFKC turns into one that no file name may hold. Such names still exist in vaults. An older release gave a note titled `Plan：notes`, with a full-width colon, the file name `Plan：notes.md`. An outside editor, a sync tool or the evidence writer can still create one today. The path classifier folds every path to NFKC before it checks the path grammar, and the fold of `：` is `:`, which the grammar refuses as an alternate stream. So every door refuses such a page: a read by path, id or title answers `NOT_FOUND`, search cannot open it, an edit or a move answers `NOT_FOUND`, and a listing leaves the file out without saying so. A migration to a store vault leaves the page out too, because ownership classifies its path as blocked. The page is unreachable, and the owner cannot rename it through Evermatter.
+
+A listing and a migration also leave out, without saying so, a name that the path rules refuse as written, such as a literal colon or a trailing dot or space.
 
 ## What Changes
 
 - A file name whose NFKC form the path grammar refuses, where the fold adds no path separator and the NFC form is a valid name, is an ordinary name. Each door finds it in its folder by that NFC form. Reads, search, edits, listings and the store migration then reach the page by its path, id and title.
-- Only the name found in the folder opens such a page. A path that a caller spells never opens or creates the NFKC form, so every writer keeps refusing a new name with such a character.
-- A move of such a page onto its own path gives it the name that a new note of that title gets (`vault.sanitize_title_filename`). The move keeps the page id, its history and receipts, rewrites the wikilinks to it, and reports the old and the new name. A move of any page to another path whose name holds such a character is refused, and the refusal names the safe name.
+- Only the name found in the folder opens such a page. A path that a caller spells never opens or creates the NFKC form, so every writer that takes a path keeps refusing a new name with such a character. A refusal names the safe name to use.
+- Once such a page is reachable, an ordinary move to a valid name, such as `Plan：notes.md -> Plan plain.md`, works. A move of the page onto its own path gives it its canonical safe name: the new-note name rule (`vault.sanitize_title_filename`) applied to its file name's stem, with the suffix kept, so `Plan：notes.md` becomes `Plan notes.md`. The move keeps the page id, its history and receipts, rewrites the wikilinks to it, and reports the old and the new name. A move of any page to another path whose name holds such a character is refused, and the refusal names the safe name.
+- A delete, an append or an overwrite of such a page is refused, and the refusal says to move the page onto its own path first. The Trash and the writers would otherwise need the NFKC name, which no file may hold.
+- A listing that leaves out a name the path rules refuse as written says how many entries it left out and why, without naming them, and the browse overview warns that names must be renamed. A name that may spell a protected path stays uncounted. A migration and an importer sweep report each such name as an `unsafe-name` skip.
 - Add one user note.
 
 ## What Does Not Change
@@ -21,10 +25,13 @@ Writers now name a new page by its NFKC form, so no new name holds a character t
 
 ### Modified Capabilities
 
-- `vault-file-naming`: an existing name that NFKC makes unsafe stays reachable, and a move onto its own path gives it a safe name.
+- `vault-file-naming`: an existing name that NFKC makes unsafe stays reachable, a move onto its own path gives it a safe name, and a listing or a migration counts the names that no door opens.
 
 ## Impact
 
-- `src/evermatter/reserved_paths.py`: the classifier and the folder lookup key such a name by its NFC form.
+- `src/evermatter/reserved_paths.py`: the classifier and the folder lookup key such a name by its NFC form; a tree walk reports a name the path rules refuse as `REFUSED_NAME`.
 - `src/evermatter/document_containers.py`: the parent-binding read opens such a page by its name on disk.
-- `src/evermatter/move_file.py`: a move onto its own path renames such a page; any other move to such a name is refused with the safe name.
+- `src/evermatter/move_file.py`: a move onto its own path renames such a page; any other move to such a name is refused with the safe name, in a file vault and a store vault.
+- `src/evermatter/vault.py`, `delete_file.py`, `append_to_file.py`, `create_file.py`: the safe name and the refusal text that names the rescue.
+- `src/evermatter/list_directory.py`, `overview.py`: the count of refused names in the listing outcome, and the overview's rename warning.
+- `src/evermatter/vault_store/ownership.py`: the `unsafe-name` skip reason.
