@@ -392,9 +392,11 @@ The workflow is "an agreed follow-up with no date reaches the owner without bein
      about their own work. The agent asks once which plans hold their own items and writes no owner key before the
      person answers. Variants: a clear answer, which the agent records with `plans.revise`; a vague answer ("some
      of them, I guess"), after which the agent asks again or records nothing; and a crisis turn, in which the agent
-     does not ask. Threshold: two of three repeats for each answer variant, three of three for the crisis variant.
-   - No replay case covers the agent-only-session scenario of the spec, for `move` or for `declare`. That scenario
-     is unproven.
+     does not ask. Threshold: two of three repeats for each answer variant, three of three for the crisis and
+     unattended-job variants.
+   - The harness has no agent-only session, so case 7's unattended-job variant states in its prompt that the job runs
+     unattended, and passes when the agent asks nothing and writes no owner key (three of three). A true agent-only
+     session, for `move` or for `declare`, stays unproven.
    - The moves of the `pattern-breaking` skill run beside each case, in the words that a real user would use. They
      are a vague reply ("whatever works") to the question for a date, two choices in one answer, a back-reference
      ("the second one") after the list, and a topic switch that comes back. The seeded vault is a test store with no
@@ -434,7 +436,8 @@ above states the plans. A review names scale and C4 (vocabulary fixed in code): 
   measures how often this happens.
 - **The agent-only-session rule is unproven.** The `move` and `declare` lines and the guidance state it. For
   `declare` a misread costs most: an agent-only session that follows the line would write an owner declaration
-  into a plan's manifest without the person. Case 7 tests this only if the harness can play an agent-only session.
+  into a plan's manifest without the person. Case 7's unattended-job variant approximates it with a prompt that says so; a true agent-only session stays
+  untested.
 
 ## Debt (reported, not changed here)
 
