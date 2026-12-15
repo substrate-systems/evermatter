@@ -15,7 +15,7 @@
 ## 3. Proof
 
 - [x] 3.1 Unit tests: deny on a standing item that bears on the question, no deny on one that does not or on a position, `unchecked` named in the reason, the per-prompt reset, the fail-open paths, the installer entry.
-- [ ] 3.2 Move the regression fixture's decision to a `[decision]` observation on a compiled note, among a dozen other standing units on the subject.
+- [x] 3.2 Move the regression fixture's decision to a `[decision]` observation on a compiled note, among a dozen other standing units on the subject.
 - [ ] 3.3 Real-model run of four cases: decided, open question, revisited decision, decided with hooks disabled; report the wrong-fire rate; more than one wrong fire in ten open-question runs fails the change.
 - [ ] 3.4 Real Claude Code run of the incident's shape once the standing marker ships.
 
