@@ -4830,7 +4830,7 @@ class _PacketRelease:
     declared_purpose: str | None = None
     grants_hash: str | None = None
 
-    def decide(self, rel_path: str) -> None:
+    def decide(self, rel_path: str, *, tombstones: frozenset[str] | None = None) -> None:
         """Decide `rel_path` for this caller, record the outcome, and add it to
         `withheld` when it may not be released. Only with a file policy."""
         vault_root = self.vault_root
@@ -4842,6 +4842,7 @@ class _PacketRelease:
             audience=self.who.audience_id,
             purpose=self.declared_purpose,
             grants_hash=self.grants_hash,
+            tombstones=tombstones,
             authorization_session=self.who.authorization_session_id,
             authorization_context=self.who.verified_authorization_session,
         )
@@ -4890,9 +4891,13 @@ class _PacketRelease:
         return rel_path in self.withheld and decision is not None and decision.level > LEVEL_NONE
 
 
-def _floor_withholds(vault_root: Path, rel_path: str, who: RequestPrincipal) -> bool:
+def _floor_withholds(
+    vault_root: Path, rel_path: str, who: RequestPrincipal, tombstones: frozenset[str] | None = None,
+) -> bool:
     """Apply tombstone and RAW admission before any file-policy decision."""
-    return lifecycle.is_tombstoned(vault_root, rel_path) or not content_permits(
+    if tombstones is None:
+        tombstones = lifecycle.tombstoned_paths(vault_root)
+    return lifecycle.is_tombstoned_in(tombstones, rel_path) or not content_permits(
         vault_root, rel_path, who
     )
 
@@ -4911,8 +4916,10 @@ def _packet_release(
     """Decide every path `packet` names for `who`, or `None` when there is
     nothing to decide: no governance, no gate and nothing withheld."""
     named_paths, prose_names, interpretations, unresolvable = _working_set_paths(packet)
+    # One lifecycle snapshot per pass. The terminal guard takes its own after compilation.
+    tombstones = lifecycle.tombstoned_paths(vault_root) if named_paths or prose_names else frozenset()
     tombstoned = {
-        path for path in named_paths if path and _floor_withholds(vault_root, path, who)
+        path for path in named_paths if path and _floor_withholds(vault_root, path, who, tombstones)
     }
     withheld = set(release.withheld_paths) | tombstoned
     if not release_gate_active and policy.empty and not withheld:
@@ -4936,7 +4943,7 @@ def _packet_release(
     withheld |= {
         path
         for path in resolved_paths
-        if path and _floor_withholds(vault_root, path, who)
+        if path and _floor_withholds(vault_root, path, who, tombstones)
     }
 
     ctx = _PacketRelease(
@@ -4956,7 +4963,7 @@ def _packet_release(
         # Announced, the store decides every named page on one request instead of one per page.
         with deciding(named):
             for rel_path in named:
-                ctx.decide(rel_path)
+                ctx.decide(rel_path, tombstones=tombstones)
 
     # A candidate the guard could not resolve to a single real page has
     # a SET of interpretations instead (R3): a plain string containing `#`

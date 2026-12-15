@@ -383,7 +383,7 @@ def test_the_wait_on_a_stranded_batch_grows_to_its_cap(
     finally:
         drain.stop(timeout=5)
 
-    # The first pass waits the idle poll; the waits after it double from the floor and then hold at the cap.
+    # The drain wakes immediately on start. Later waits double from the retry floor and hold at the cap.
     gaps = [later - earlier for earlier, later in zip(starts[1:], starts[2:], strict=False)]
     assert len(gaps) >= 6, starts
     assert all(gap >= 0.35 for gap in gaps[3:]), gaps

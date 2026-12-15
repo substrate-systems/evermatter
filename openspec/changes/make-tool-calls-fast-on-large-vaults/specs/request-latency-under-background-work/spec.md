@@ -26,6 +26,16 @@ A store-thread commit hook SHALL wait for the resolver lock only up to a short b
 - **THEN** the store thread's commit hook moves the resident resolver
 - **AND** the next reader gets a resolver that holds the saved page without a whole-vault rebuild
 
+### Requirement: A save lets the writer reuse current resolver maps
+
+On a store-mode miss without a required checkpoint, the writer's shared resolver SHALL reuse resident maps only after proving currency. The proof SHALL cover the store snapshot, corpus configuration, and Markdown files the store does not own. If the proof fails and the cache still misses, the resolver SHALL rebuild. The reused maps SHALL equal a full build from the same inputs.
+
+#### Scenario: A writer asks for the resolver after a save
+
+- **WHEN** a save commits and the store thread advances the resident corpus
+- **AND** a writer requests the shared resolver at that revision without requiring a checkpoint
+- **THEN** the resolver includes the saved page without reading every page again
+
 ### Requirement: The sweep re-reads only what moved
 
 The sweep SHALL skip opening a file only when the walk reliably matches its last held version. Both modification and change time SHALL predate the hash by more than the settling window. The sweep SHALL check every path against known hashes and held deletes. It SHALL hash every file at least once a day.

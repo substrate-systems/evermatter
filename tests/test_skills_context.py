@@ -26,12 +26,14 @@ from evermatter import (
     commands,
     context_catalogue,
     context_views,
+    find_corpus,
     lexstore,
     memory_refs,
     query_log,
     served_context,
     skills_context,
     state_migration,
+    vault,
     vault_skills,
     working_set_runtime,
 )
@@ -265,6 +267,32 @@ def test_a_catalogue_from_before_skills_rebuilds_and_lists_them(skills_vault):
         rebuilt.close()
 
     assert listed == {"alpha", "mid", "zeta"}
+
+
+def test_catalogue_update_rechecks_the_same_page_bytes_after_a_fold_basis_upgrade(skills_vault, monkeypatch):
+    _write(skills_vault, ZETA, (
+        "---\nname: zeta\ndescription: Check merged settings.\n"
+        "defaults: &defaults {mode: normal, label: example}\n"
+        "settings: {<<: *defaults, mark: checked}\n---\n\n# Check\n"
+    ))
+    _refresh(skills_vault)
+    catalogue = context_catalogue.ContextCatalogue(skills_vault)
+    try:
+        assert catalogue.built()
+        assert {entry.skill for entry in catalogue.entries_by_id(catalogue.skill_ids())} == {"alpha", "mid", "zeta"}
+
+        monkeypatch.setattr(context_catalogue, "FOLD_BASIS", context_catalogue.FOLD_BASIS + 1)
+        monkeypatch.setattr(vault, "_YAML_MERGE_PAIRS", 3)
+        find_corpus.CACHE.clear()
+        lexstore.ensure_fresh(skills_vault)
+
+        assert not catalogue.built()
+        catalogue.update()
+
+        assert catalogue.built()
+        assert {entry.skill for entry in catalogue.entries_by_id(catalogue.skill_ids())} == {"alpha", "mid"}
+    finally:
+        catalogue.close()
 
 
 def _set_budgets(root: Path, **budgets: int) -> None:

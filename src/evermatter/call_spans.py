@@ -336,7 +336,12 @@ def past_deadline_fields(began: float) -> dict[str, int]:
 
 @recall_timing.collect_span
 @contextmanager
-def span(name: str, fields: dict[str, Any] | None = None):
+def span(
+    name: str,
+    fields: dict[str, Any] | None = None,
+    *,
+    observations: list[dict[str, Any]] | None = None,
+):
     """Time one named phase of the current MCP call.
 
     Records on the way out whatever happened, the exception path included: a
@@ -355,18 +360,23 @@ def span(name: str, fields: dict[str, Any] | None = None):
         yield fields
     finally:
         measured = {**(fields or {}), **cpu_fields(cpu)} if cpu is not None else fields
-        record_span(name, (time.perf_counter() - started) * 1000.0, measured)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        record_span(name, elapsed_ms, measured)
+        # A REST activation has no MCP ledger token.
+        # Keep the same duration in its host log without caller fields.
+        if observations is not None:
+            observations.append({"name": name, "ms": round(elapsed_ms, 3)})
 
 
 @contextmanager
-def entered(name: str, manager: Any):
+def entered(name: str, manager: Any, *, observations: list[dict[str, Any]] | None = None):
     """Enter `manager` under it, recording only the time its entry took as `name`.
 
     For a guard whose acquisition is the question: the body's time stays with
     the enclosing span, so a slow acquisition and a slow body read apart.
     """
     with contextlib.ExitStack() as stack:
-        with span(name):
+        with span(name, observations=observations):
             value = stack.enter_context(manager)
         yield value
 
@@ -482,6 +492,11 @@ UNIT_PARENTS_INTERPRETED = "unit_parents_interpreted"
 #: decisions without kept hits.
 VIEWS_DECIDED = "views_decided"
 VIEWS_KEPT = "views_kept"
+# One store read can answer many paths.
+# A later stage can replay those answers without deciding a view.
+STORE_READS = "store_reads"
+STORE_REPLAYS = "store_replays"
+SKILL_VIEW_FIELDS = (VIEWS_DECIDED, VIEWS_KEPT, STORE_READS, STORE_REPLAYS)
 
 #: The meter open on this thread of control, innermost first: the counts a
 #: span collects from code several calls below it. A ContextVar rather than a
