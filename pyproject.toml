@@ -190,7 +190,7 @@ media-cpu = [
 # faster-whisper) bundles ffmpeg for audio/video decode. See README for sm_120.
 media = [
     "evermatter[media-cpu]",
-    "faster-whisper>=1.1",  # 1.1.0 added BatchedInferencePipeline and the multilingual option
+    "faster-whisper>=1.2,<2",  # the decoding policy in media_models.json, declared sets included, is checked on 1.2.x; the set path calls encode and detect_language, which a major release may change
     "ctranslate2>=4.6.3,<5",
     # CUDA-12 runtime owned by CTranslate2 on Linux and Windows. torch's cuBLAS
     # major is independent; the media parent discovers these wheel directories

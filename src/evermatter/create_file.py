@@ -374,7 +374,7 @@ def create_file(
         token = creation_token
         try:
             if not validate_only:
-                semantic_writes.require_profile_preview(vault_root, fm.get("type"), previewed=draft_hash is not None)
+                semantic_writes.require_profile_preview(vault_root, fm.get("type"), previewed=draft_hash is not None, step="create")
             preflight = semantic_writes.preflight_creation(
                 vault_root,
                 path=rel_path,

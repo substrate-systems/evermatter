@@ -1,10 +1,12 @@
-"""A relocation that runs on the store thread answers before the store stops waiting for it.
+"""A relocation prepares on its request's worker, and a store-mode write waits only for the store thread.
 
-A store-mode write runs on the store thread while its caller waits until an acknowledgement
-deadline, then hears that the outcome is unconfirmed (`MUTATION_ACKNOWLEDGEMENT_PENDING`). Each
-case drives the real dispatcher, the real service and its store thread. Pages are invented. The
-relocation's own clock stands in for work that took time, so no case depends on how fast the
-machine runs.
+A relocation derives and prepares its whole plan before it seals. It runs on the request's worker, so
+a save sent meanwhile is not queued behind it, and only its seal visits the store thread. A call whose
+caller stopped waiting keeps its seal or its refusal for the same call made again. A store-mode write
+that is still running at the acknowledgement deadline ends as unconfirmed
+(`MUTATION_ACKNOWLEDGEMENT_PENDING`). Each case drives the real dispatcher, the real service and its
+store thread. Pages are invented. The relocation's own clock stands in for work that took time, so no
+case depends on how fast the machine runs.
 """
 
 from __future__ import annotations
@@ -12,11 +14,14 @@ from __future__ import annotations
 import shutil
 import threading
 import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import pytest
 from conftest import FIXTURE_VAULT
+from test_collection_store_s1_gate import LATER
 from test_collection_store_service import call, service  # noqa: F401
+from test_collection_store_writer import CID
 from test_name_drift import AREA, _page, _pier_batch, _put
 
 from evermatter import curation, relocate, request_budget, writer_lease
@@ -50,8 +55,9 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
 
 @pytest.fixture
 def served(service, monkeypatch: pytest.MonkeyPatch) -> Path:  # noqa: F811
-    """The served vault with its schema and top index, and the store routing that sends a
-    relocation to the store thread as a store-mode vault does."""
+    """The served vault with its schema and top index, and the store routing that sends a curation
+    write to the store thread as a store-mode vault does. A relocation's preparation stays on its own
+    worker (`curation.prepares_beside_store`)."""
     root = service.root
     schema = "Knowledge Base/_Schema"
     shutil.copytree(FIXTURE_VAULT / schema, root / schema, dirs_exist_ok=True)
@@ -137,25 +143,27 @@ def test_a_relocation_that_spent_the_window_answers_preparing_and_the_next_call_
     assert sealed["sealed"] is True and sealed["next_action"] == "apply"
 
 
-@pytest.mark.parametrize(("action", "continues"), [("relocate", True), ("propose", False)])
+@pytest.mark.parametrize(("action", "continues"), [("resume", True), ("propose", False)])
 def test_a_store_call_that_outruns_its_caller_says_whether_the_same_call_goes_on(
     served, pier_pages, clock, monkeypatch, action: str, continues: bool  # noqa: F811
 ) -> None:
-    """Failure caught: a caller of a store-mode `relocate` whose first step outlasted the store's
-    wait was told to retry only with a replay identity that it cannot present, because the text
-    that names the same call was set only on the in-process route. A call that does not continue
-    keeps the replay-identity advice."""
+    """Failure caught: a caller of a store-mode `resume` whose step outlasted the store's wait was
+    told to retry only with a replay identity that it cannot present, because the text that names
+    the same call was set only on the in-process route. A call that does not continue keeps the
+    replay-identity advice. (A relocation no longer queues on the store thread: its caller's own
+    request holds the wait.)"""
     release, finished = threading.Event(), threading.Event()
-    prepare = curation._prepare_step  # noqa: SLF001
 
-    def step_held_past_the_window(*arguments, **keywords):
-        release.wait(30)
-        try:
-            return prepare(*arguments, **keywords)
-        finally:
-            finished.set()
+    def held_past_the_window(real):
+        def held(*arguments, **keywords):
+            release.wait(30)
+            try:
+                return real(*arguments, **keywords)
+            finally:
+                finished.set()
 
-    monkeypatch.setattr(curation, "_prepare_step", step_held_past_the_window)
+        return held
+
     plan = {
         "version": 1,
         "title": "Rename one page",
@@ -167,12 +175,16 @@ def test_a_store_call_that_outruns_its_caller_says_whether_the_same_call_goes_on
             }
         ],
     }
-    arguments = {"pages": pier_pages} if continues else {"plan": plan}
+    if continues:
+        monkeypatch.setattr(curation, "resume", held_past_the_window(curation.resume))
+        arguments = {"run_id": "0" * 32, "plan_id": "0" * 32}
+    else:
+        monkeypatch.setattr(curation, "_prepare_step", held_past_the_window(curation._prepare_step))  # noqa: SLF001
+        arguments = {"plan": plan}
 
     try:
         with pytest.raises(OpError) as pending:
-            # The relocation's clock is far behind, so that its first step starts inside the window.
-            _relocate(served, clock, action, window=1.0, ahead=-1000.0, **arguments)
+            _relocate(served, clock, action, window=1.0, **arguments)
     finally:
         release.set()
 
@@ -197,16 +209,19 @@ def _seal_as_the_store_stops_waiting(
     monkeypatch.setattr(curation, "seal_proposal", late_seal)
 
 
-@pytest.mark.parametrize("room", [0.5, 20.0], ids=["inside-the-pause-room", "well-before-the-deadline"])
-def test_a_store_seal_is_handed_back_to_the_same_call_once(
-    served, clock, monkeypatch, room: float  # noqa: F811
+@pytest.mark.parametrize(
+    ("room", "kept"),
+    [(-0.5, True), (0.5, False), (20.0, False)],
+    ids=["after-the-deadline", "inside-the-pause-room", "well-before-the-deadline"],
+)
+def test_a_seal_is_kept_only_when_it_ends_after_its_caller_stopped_waiting(
+    served, clock, monkeypatch, room: float, kept: bool  # noqa: F811
 ) -> None:
-    """Failure caught: a seal that the lease could not acknowledge in time was lost with its
-    caller's wait, so the repeat scanned the corpus, prepared every step and sealed again, and
-    could end late again without its answer ever arriving. Whether a call overran is known only
-    after its seal, so every store seal is kept, and a seal that ended well before the deadline is
-    handed back as well. The repeat is handed the seal once, while its run is still proposed, and a
-    later call derives afresh."""
+    """Failure caught: a seal that its caller could not hear was lost with the caller's wait, so the
+    repeat scanned the corpus, prepared every step and sealed again, and could end late again without
+    its answer ever arriving. A seal that its caller did hear was kept too, so a caller that changed
+    its mind got the old plan back. The repeat is handed a kept seal once, while its run is still
+    proposed, and a later call derives afresh."""
     ref, scans = _pier_batch(served, monkeypatch, 3)
     _seal_as_the_store_stops_waiting(clock, monkeypatch, room=room)
 
@@ -216,12 +231,9 @@ def test_a_store_seal_is_handed_back_to_the_same_call_once(
     _relocate(served, clock, review_ref=ref)
 
     assert first["sealed"] is True
-    assert (repeat["run_id"], repeat["plan_fingerprint"]) == (
-        first["run_id"],
-        first["plan_fingerprint"],
-    )
-    assert after_the_repeat == 1, "the repeat prepared the batch again"
-    assert len(scans) == 2, "a later call was handed the seal that had been given once"
+    if kept:
+        assert (repeat["run_id"], repeat["plan_fingerprint"]) == (first["run_id"], first["plan_fingerprint"])
+    assert (after_the_repeat, len(scans)) == ((1, 2) if kept else (2, 3)), "the scans show what each call was handed"
 
 
 def test_a_kept_seal_stays_for_a_repeat_that_ends_late_too(
@@ -231,7 +243,7 @@ def test_a_kept_seal_stays_for_a_repeat_that_ends_late_too(
     repeat whose own answer was lost at the store's wait left the third identical call with nothing
     to be handed."""
     ref, scans = _pier_batch(served, monkeypatch, 3)
-    _seal_as_the_store_stops_waiting(clock, monkeypatch)
+    _seal_as_the_store_stops_waiting(clock, monkeypatch, room=-0.5)
 
     first = _relocate(served, clock, review_ref=ref)
     late_repeat = _relocate(served, clock, review_ref=ref, ahead=100.0)
@@ -356,3 +368,88 @@ def test_a_refusal_that_ends_inside_the_pause_room_is_not_kept(
 
     assert repeat["sealed"] is True
     assert len(scans) == 2, "the repeat was refused by a kept answer"
+
+
+@contextmanager
+def _relocating_while_its_first_step_is_held(served: Path, clock: _Clock, monkeypatch: pytest.MonkeyPatch, pages):
+    """A relocation of `pages` on its own worker, held in its first step; yields what it has prepared
+    and the thread's answer. The step goes on when the block ends."""
+    release, entered = threading.Event(), threading.Event()
+    prepared: list[str] = []
+    answers: list[dict] = []
+    prepare = curation._prepare_step  # noqa: SLF001
+
+    def step_held_until_released(*arguments, **keywords):
+        prepared.append("step")
+        entered.set()
+        assert release.wait(30), "the test released the held step"
+        return prepare(*arguments, **keywords)
+
+    monkeypatch.setattr(curation, "_prepare_step", step_held_until_released)
+    worker = threading.Thread(target=lambda: answers.append(_relocate(served, clock, pages=pages)), daemon=True)
+    worker.start()
+    try:
+        assert entered.wait(30), "the relocation did not reach its first step"
+        yield prepared, answers
+    finally:
+        release.set()
+        worker.join(30)
+
+
+def test_a_save_commits_within_its_wait_while_a_relocation_prepares(
+    served, pier_pages, clock, monkeypatch  # noqa: F811
+) -> None:
+    """Failure caught: a relocation prepared its whole plan on the store thread, so every save sent
+    meanwhile queued behind it and was refused as busy when its wait ended, however long the
+    preparation took."""
+    with _relocating_while_its_first_step_is_held(served, clock, monkeypatch, pier_pages) as (_prepared, answers):
+        saved = call(
+            served,
+            "record_memory",
+            action="append",
+            collection=CID,
+            item={"title": "Saved beside a relocation"},
+            item_key=LATER,
+            why="a save while a relocation prepares",
+        )
+        assert answers == [], "the relocation was still preparing when the save committed"
+
+    assert saved["outcome"] == "committed"
+    assert answers[0]["sealed"] is True
+
+
+def test_a_repeat_of_a_relocation_that_is_still_preparing_starts_no_second_preparation(
+    served, pier_pages, clock, monkeypatch  # noqa: F811
+) -> None:
+    """Failure caught: a caller that gave up on a slow relocation and sent it again started a second
+    preparation of the same pages beside the first, so each retry doubled the work that made the
+    first one slow. The repeat answers that the call is still preparing and when to ask again, takes
+    none of the first call's progress and prepares nothing."""
+    with _relocating_while_its_first_step_is_held(served, clock, monkeypatch, pier_pages) as (prepared, answers):
+        repeat = _relocate(served, clock, pages=pier_pages)
+        prepared_for_the_repeat = len(prepared)
+
+    assert (repeat["phase"], repeat["sealed"], repeat["progress"]["this_call"]) == ("preparing", False, 0)
+    assert repeat["next_action"] == "relocate"
+    assert repeat["retry_after_ms"] > 0, "the repeat was told to ask again at once"
+    assert prepared_for_the_repeat == 1, "the repeat prepared a step of its own"
+    assert answers[0]["sealed"] is True
+    assert len(prepared) == answers[0]["steps"], "a step was prepared twice"
+
+
+def test_a_call_whose_claim_was_taken_over_does_not_release_the_new_calls_claim(
+    clock, tmp_path: Path  # noqa: F811
+) -> None:
+    """Failure caught: a call held its key past its time and another took it over, and the first call's
+    exit then released the key by name, so the new call was no longer claimed and a repeat started a
+    second preparation beside it."""
+    stale, current = ExitStack(), ExitStack()
+    with stale, current:
+        assert stale.enter_context(relocate._claimed(tmp_path, "one-call")) is True  # noqa: SLF001
+        clock.ahead = relocate.PREPARATION_TTL_SECONDS + 1
+        assert current.enter_context(relocate._claimed(tmp_path, "one-call")) is True  # noqa: SLF001
+
+        stale.close()
+
+        with relocate._claimed(tmp_path, "one-call") as repeat:  # noqa: SLF001
+            assert repeat is False, "the stale call's exit dropped the new call's claim"

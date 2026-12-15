@@ -315,6 +315,42 @@ def test_a_signal_cannot_cut_the_busy_gap_short(
     assert starts[1] - ends[0] >= 0.4
 
 
+def test_a_busy_pass_does_not_leave_the_drain_spinning_on_work_it_cannot_finish(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect that this guards: a busy pass set the wait to zero, and a later pass that had work pending
+    but made no progress doubled that zero, so a stranded batch kept the drain running pass after pass and
+    taking the vault's boundary each time. After the busy gap the waits back off again."""
+    monkeypatch.setattr(derived_drain, "RETRY_SECONDS", 0.1)
+    monkeypatch.setattr(derived_receipts, "due_component_count", lambda *_a, **_k: 0)
+    monkeypatch.setattr(derived_receipts, "recoverable_batch_count", lambda *_a, **_k: 0)
+    monkeypatch.setattr(derived_receipts, "stranded_batch_count", lambda *_a, **_k: 1)
+    starts: list[float] = []
+
+    def pass_without_progress(*_args, cadence=None, **_kwargs) -> int:
+        starts.append(time.monotonic())
+        if cadence is not None:
+            cadence.busy = len(starts) == 1  # only the first pass meets a held boundary
+        return 0
+
+    monkeypatch.setattr(derived_drain, "drain_once", pass_without_progress)
+    drain = derived_drain.DerivedDrain(
+        vault,
+        dispatch=lambda _root, _status: True,
+        observe_current_generation=lambda _root: "generation-1",
+        visibility_publisher=lambda _root, _receipt: True,
+        retire_visibility=lambda _root, _batches: (),
+    ).start()
+    try:
+        time.sleep(1.0)
+    finally:
+        drain.stop(timeout=5)
+
+    gaps = [later - earlier for earlier, later in zip(starts[1:], starts[2:], strict=False)]
+    assert len(starts) <= 6, f"the drain ran {len(starts)} passes in a second with no progress to make"
+    assert all(gap >= 0.1 for gap in gaps), gaps
+
+
 def test_the_drain_yields_to_requests_and_never_under_a_boundary(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

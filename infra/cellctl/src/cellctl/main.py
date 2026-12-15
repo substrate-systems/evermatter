@@ -373,6 +373,9 @@ def build_cluster_config() -> ClusterConfig:
     upload_cell_ids = json.loads(os.environ.get("CELLCTL_UPLOAD_CELL_IDS", "[]"))
     if not isinstance(upload_cell_ids, list):
         raise ValueError("upload cell IDs must be a JSON array")
+    upload_all_cells = json.loads(os.environ.get("CELLCTL_UPLOAD_ALL_CELLS", "false"))
+    if not isinstance(upload_all_cells, bool):
+        raise ValueError("upload all-cells switch must be a JSON boolean")
     upload_session_cell_ids = json.loads(os.environ.get("CELLCTL_UPLOAD_SESSION_CELL_IDS", "[]"))
     if not isinstance(upload_session_cell_ids, list):
         raise ValueError("upload session cell IDs must be a JSON array")
@@ -458,6 +461,7 @@ def build_cluster_config() -> ClusterConfig:
         media_slot_cell_ids=tuple(media_slot_cell_ids),
         media_slot_all_cells=media_slot_all_cells,
         upload_cell_ids=tuple(upload_cell_ids),
+        upload_all_cells=upload_all_cells,
         upload_session_cell_ids=tuple(upload_session_cell_ids),
         upload_session_max_bytes=upload_session_max_bytes,
         upload_public_key=os.environ.get("CELLCTL_UPLOAD_PUBLIC_KEY", ""),

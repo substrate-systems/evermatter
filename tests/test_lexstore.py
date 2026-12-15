@@ -2660,3 +2660,59 @@ def test_present_invalid_companions_never_fall_back_to_legacy_fields(tmp_path, c
     raw = (tmp_path / rel).read_bytes().replace(b"type: source\n", f"type: source\ngovernance_companion: {companion}\n".encode())
     assert duplicates.derive_page_payload(rel, raw) is None
 
+
+
+# ------------------------------------------------- admitted statistics kept per kind
+
+
+def test_page_and_unit_figures_of_two_admitted_sets_are_each_built_once_and_a_write_builds_again(
+    tmp_path: Path,
+) -> None:
+    """Catches page and unit figures evicting each other from one shared bound.
+
+    A request ranks pages and semantic units of the carry's set and the task lane's set in both scopes: four page
+    keys and four unit keys. With one bound for both kinds, each round evicted the figures the next round needed, so
+    every alternation counted the corpus again. A write to an admitted page must still count that set again.
+    """
+    from evermatter import call_spans
+
+    def write(name: str, content: str) -> str:
+        path = tmp_path / "Knowledge Base/Notes" / f"{name}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"---\ntype: insight\nexomem_id: {uuid.uuid5(uuid.NAMESPACE_URL, name)}\n---\n# {name}\n\n{content}\n",
+            encoding="utf-8",
+        )
+        find_module.clear_cache()
+        return path.relative_to(tmp_path).as_posix()
+
+    tides = write("tides", "- [fact] harbor tides rise ^rise")
+    gauges = write("gauges", "- [fact] harbor gauges read depth ^depth")
+    moorings = write("moorings", "- [fact] mooring chains hold boats ^chains")
+    carry, lane = {tides, gauges}, {gauges, moorings}
+    lexstore.ensure_fresh(tmp_path)
+
+    def built_in_one_round() -> tuple[int, int]:
+        store = lexstore.get_store(tmp_path)
+        with closing(store._connect()) as connection:
+            connection.execute("BEGIN")
+            with call_spans.meter(call_spans.STATS_REBUILT) as pages:
+                for scope in ("kb", "vault"):
+                    for admitted in (carry, lane):
+                        store._admitted_corpus_statistics(connection, scope, set(admitted))
+            with call_spans.meter(call_spans.STATS_REBUILT) as units:
+                for scope in ("kb", "vault"):
+                    for admitted in (carry, lane):
+                        view = lexstore._SelectedUnits(tmp_path, connection, admitted=set(admitted))
+                        store._admitted_unit_statistics(connection, scope, set(admitted), view)
+        return int(pages[call_spans.STATS_REBUILT]), int(units[call_spans.STATS_REBUILT])
+
+    assert built_in_one_round() == (4, 4)
+    assert built_in_one_round() == (0, 0)
+    assert built_in_one_round() == (0, 0)
+
+    write("tides", "- [fact] harbor tides rise and turn ^rise")
+    lexstore.ensure_fresh(tmp_path)
+    # Only the carry holds the rewritten page: its two scopes count again, the lane's figures stay.
+    assert built_in_one_round() == (2, 2)
+    assert built_in_one_round() == (0, 0)

@@ -80,7 +80,8 @@ def test_inventory_counts_follow_a_write_to_a_collection_whose_state_the_sweep_k
         return {row["collection_id"]: (row["committed"], row["held"]) for row in rows}
 
     assert counts() == dict.fromkeys(cids, (0, 0))
-    assert cids[0] in store.handle.release_cache.states  # The premise: the sweep did not evict it.
+    # The premise: the sweep did not evict it. A state is kept per collection and per lineage reading.
+    assert cids[0] in {cid for cid, _classes in store.handle.release_cache.states}
     store.append_record(cids[0], item={"title": "One"}, item_key=KEY, why="capture")
     with pytest.raises(collections.CollectionError, match="SCHEMA_FIELD_TYPE"):
         store.append_record(cids[0], item={"title": "Bad", "count": "invalid"},

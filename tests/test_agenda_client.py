@@ -405,15 +405,23 @@ def test_an_unreadable_ledger_entry_is_skipped_and_counted(own_session, capsys):
     assert _sessions() == []
 
 
-@pytest.mark.parametrize("corrupt", ["undecryptable", "unparsable"])
+@pytest.mark.parametrize("corrupt", ["undecryptable", "unparsable", "another_session", "another_family"])
 def test_a_corrupt_leftover_record_is_skipped_and_later_ones_removed(corrupt, own_session, capsys):
     """A readable ledger entry over a corrupt record made every later sweep fail, oldest first."""
     assert run(capsys)[0] == 0
     authority = _authority()
     [bad] = _leave_expired("agenda-read", 1, age_s=7200)
-    _leave_expired("agenda-read", 1, age_s=3600)
+    _leave_expired("agenda-read", 2, age_s=3600)
     storage = authority._storage.raw if corrupt == "undecryptable" else authority._storage
-    asyncio.run(storage.put(bad.session_id, {"not": "a session record"}, collection=authority.sessions_collection))
+    value = {"not": "a session record"}
+    if corrupt == "another_family":  # the session's family record, stored under a key that is not its own family id
+        family = asyncio.run(storage.get(bad.family_id, collection=authority.refresh_families_collection))
+        asyncio.run(storage.put(bad.family_id, {**family, "family_id": "synthetic-other-family"},
+                                collection=authority.refresh_families_collection))
+    else:
+        if corrupt == "another_session":  # a valid record, stored under a key that is not its own session id
+            value = {**bad.to_dict(), "session_id": "synthetic-other-session"}
+        asyncio.run(storage.put(bad.session_id, value, collection=authority.sessions_collection))
     code, printed = run(capsys)
     problem = printed.pop("diagnostics")["local_session"]
     assert (code, printed) == (0, CENSUS)
@@ -442,12 +450,43 @@ def test_a_settings_file_that_never_answers_ends_by_the_deadline(own_session, tm
     """The port lookup read service.env before the deadline started, so a file that blocked held the call open."""
     pipe = tmp_path / "blocking-service.env"
     os.mkfifo(pipe)
+    # The session settings in the environment, so the setup gets past them to the port lookup, which opens the pipe.
+    for name, value in (("EVERMATTER_JWT_SIGNING_KEY", "synthetic-signing-root"),
+                        ("EVERMATTER_GITHUB_USER_ID", str(OWNER_ID)), ("EVERMATTER_GITHUB_USERNAME", "example-owner")):
+        monkeypatch.setenv(name, value)
     monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(pipe))
     started = time.monotonic()
-    code, printed = run(capsys, "--deadline", "1")
-    assert time.monotonic() - started < 3
-    assert code == 1 and printed["success"] is False
+    try:
+        code, printed = run(capsys, "--deadline", "1")
+        elapsed = time.monotonic() - started
+    finally:
+        try:  # a writer that opens and closes ends the left-behind setup thread's read
+            os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+    assert code == 1 and printed["error"]["code"] == "AGENDA_DEADLINE_PASSED"
+    assert elapsed < 1.5, elapsed
     assert own_session.seen == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe")
+def test_a_token_file_call_whose_settings_file_never_answers_ends_by_the_deadline(local, tmp_path, monkeypatch,
+                                                                                    capsys):
+    """With a token file and the port only in service.env, the port lookup ran before any bound and hung the call."""
+    pipe = tmp_path / "blocking-service.env"
+    os.mkfifo(pipe)
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(pipe))
+    started = time.monotonic()
+    try:
+        code, printed = run(capsys, "--deadline", "1")
+        elapsed = time.monotonic() - started
+    finally:
+        try:  # a writer that opens and closes ends the left-behind lookup thread's read
+            os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+    assert code == 1 and printed["error"]["code"] == "AGENDA_DEADLINE_PASSED"
+    assert elapsed < 1.5, elapsed
 
 
 def test_a_setup_error_answers_one_envelope(own_session, monkeypatch, capsys):
@@ -463,12 +502,16 @@ def test_a_setup_error_answers_one_envelope(own_session, monkeypatch, capsys):
     assert own_session.seen == []
 
 
-def test_a_refused_own_session_names_the_settings_that_differ(own_session, capsys):
-    """The refusal told the caller to unset a token file it never set, and named no cause it could fix."""
-    own_session.answer = lambda handler: (own_session.seen.append(handler.path), (401, b""))[1]
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_own_session_names_the_settings_that_differ(status, own_session, capsys):
+    """The refusal told the caller to unset a token file it never set, and named no cause it could fix.
+
+    A 403 is the local door's own ingress check, which reads no session: it must not send the caller to the settings.
+    """
+    own_session.answer = lambda handler: (own_session.seen.append(handler.path), (status, b""))[1]
     code, printed = run(capsys)
     assert code == 1 and printed["error"]["code"] == "LOCAL_SERVICE_REFUSED"
-    assert printed["error"]["details"] == {"cause": "session_settings_differ"}
+    assert printed["error"].get("details") == ({"cause": "session_settings_differ"} if status == 401 else None)
     assert "EVERMATTER_LOCAL_TOKEN_FILE" not in printed["error"]["message"]
     assert _sessions() == []  # the refused session is still revoked and deleted
 

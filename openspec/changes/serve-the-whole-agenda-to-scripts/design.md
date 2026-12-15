@@ -55,9 +55,9 @@ Decisions:
 - `evermatter agenda` is a subcommand of the entry module, outside the command registry. `_main` dispatches it
   first, ahead of the lean commands, because `_run_command` imports vault code.
 - Its code lives in a new module, `evermatter/agenda_client.py`. That module imports the standard library and the
-  hook module only. Its one job: find the listener, post `{}` to `/api/read_agenda`, print one JSON object. With
-  no token file, it also loads `agenda_session`, which imports the session settings and store only (see "The
-  command's own session").
+  hook module. Its one job: find the listener, post `{}` to `/api/read_agenda`, print one JSON object. With no
+  token file, it also loads `agenda_session`, which imports the session settings and store, and no vault code
+  (see "The command's own session").
 - The listener comes from the hook module's one lookup, so the CLI and the hooks share the `service.env` port
   fallback. The subcommand takes no token or port flags.
 - That lookup gains the cause of a miss: no token file set, an unreadable token file, an empty token, or no port.
@@ -68,25 +68,35 @@ Decisions:
   change: the hook module ships into every hook folder and the plugin, so it changes only in its lookup.
 - One deadline governs the call. The clock starts at the entry module's first statement, the earliest code the
   package controls. The default is 18 seconds. `--deadline SECONDS` may lower it and refuses a higher value.
-- Before each socket read and send, the CLI sets the socket's timeout to the time that remains. Its opener uses
-  an HTTP handler whose connection does this. The code lives in `agenda_client.py`, not in the hook module.
+- The CLI sends the request on a daemon thread and waits for it until the deadline. Past the deadline it answers
+  and exits, and leaves the thread behind. The listener lookup, which reads the token file and, with no exported
+  port, `service.env`, waits the same way, and so does its own session's setup. The code lives in
+  `agenda_client.py`, not in the hook module.
 - Checked on a loopback listener that sent its answer one byte at a time: with one fixed timeout, `urlopen` read
   the whole answer long after the deadline, because that timeout bounds each socket operation, not the
-  exchange. With the timeout set before each read, the call ended at the deadline, through `http.client` and
-  through `urllib` alike, whether the headers or the body came slowly. So the deadline bounds the whole call.
+  exchange. With the request on a thread joined with the time left, the call ended at the deadline whether the
+  headers or the body came slowly, or no answer came. So the deadline bounds the exchange.
+- Rejected: setting the socket's timeout to the time left before each read. `http.client` reads through a file
+  object over the socket, so that needs a socket wrapper that relies on private socket internals.
 - The interpreter's own start-up runs before that clock. The default leaves two seconds of a 20-second scheduler
   budget for it.
 - Exit codes and output:
   - 0 with the service's success envelope, `complete: false` answers included;
   - 1 with `{success: false, error: {code: "LOCAL_SERVICE_UNREACHABLE"}}` and the lookup's cause when there is
     no usable token or port, or when the connection fails or the service answers neither success nor a refusal;
-  - 1 with `LOCAL_SERVICE_REFUSED` when the listener answers HTTP 401 or 403. When the refused bearer is the
-    command's own session, the cause is `session_settings_differ`: the command and the running service read
-    different session settings, because the environment overrides `service.env` or the service started before
-    `service.env` changed. The message names those two fixes and no token file;
+  - 1 with `LOCAL_SESSION_UNAVAILABLE` and the token-file remedy when no token file is set and the command cannot
+    open its own session (the session settings are missing or unreadable, or the session store fails);
+  - 1 with `LOCAL_SERVICE_REFUSED` when the listener answers HTTP 401 or 403. A 401 refuses the bearer. When
+    that bearer is the command's own session, the cause is `session_settings_differ`: the command and the running
+    service read different session settings, because the environment overrides `service.env`, the service
+    started before `service.env` changed, or the command runs as another user, whose session store defaults to its
+    own folder. The message names those three fixes and no token file. The local door
+    sends a 403 only for its own ingress check (host, origin, transit or stamp), before it reads any bearer, so
+    that message names the door's refusal and neither a token nor the session settings;
   - 1 with the service's own envelope when it refuses the caller (`AGENDA_OWNER_ONLY`,
     `AGENDA_BOUNDARY_UNREADABLE`);
-  - 1 with `AGENDA_DEADLINE_PASSED` when the deadline passes before the answer is read;
+  - 1 with `AGENDA_DEADLINE_PASSED` when the deadline passes before the listener's settings, the command's own
+    session or the answer is read;
   - 1 with `AGENDA_READ_FAILED` when the request fails in any other way;
   - 2 for a usage error.
 
@@ -149,9 +159,10 @@ Decisions:
   short is finished by a later sweep.
 - The sweep lists only the ledger, which holds the sessions not yet removed. It picks `agenda-read`'s ended
   entries by their keys, so another client's entries cannot use up its limit, and reads at most three readable
-  ones, oldest first. It skips an unreadable entry, or an entry whose session record cannot be decrypted, so one
-  bad value cannot stop every later sweep. Such values come only from corruption: a change of signing key
-  starts a new ledger, since the collections' names derive from the key. Apart from them, its cost stays constant: each call adds one entry and removes its own, plus up to three left by earlier
+  ones, oldest first. It skips an unreadable entry, or an entry whose session or family record cannot be read:
+  undecryptable, unparsable or stored under another id. So one bad value cannot stop every later sweep. Such
+  values come from corruption, not from a change of signing key, which starts a new ledger, since the
+  collections' names derive from the key. Apart from them, its cost stays constant: each call adds one entry and removes its own, plus up to three left by earlier
   runs, so the ledger shrinks after any run of kills.
   - The session store had no cleanup of ended sessions to reuse, and its storage had no delete. The local file
     backend gains one that also removes the record's lock file; the remote store already has one.
@@ -174,7 +185,7 @@ Decisions:
   gets the same answer. No message suggests handing the caller the signing key or loosening the file's
   permissions.
 - A set token file keeps the earlier behaviour: the command sends that token and mints nothing.
-- The whole call stays within its deadline. The command keeps the last second of it, or a quarter of a shorter
+- The whole call stays within its deadline while the session store answers (see Debt). The command keeps the last second of it, or a quarter of a shorter
   deadline, for the cleanup. Setup, mint and request share what comes before, and the cleanup gets what remains.
   - The setup reads `service.env`, imports the session modules, builds the authority and then looks up the
     listener's port, which may also come from `service.env`. It runs on a daemon thread, so a settings file on a
@@ -506,6 +517,11 @@ through. C4: absent.
 
 ## Debt (reported, not changed here)
 
+- A session store that stops answering during the own session's mint or cleanup holds the process past the
+  deadline, and nothing prints meanwhile: `wait_for` gives up, then `asyncio.run` joins the executor worker still
+  blocked on the store before the command can print, and the interpreter joins it again at exit. Bounding it
+  needs the session work off the main thread, the read's answer kept once it arrives, and an exit that skips both
+  joins after the answer prints.
 - The command's own session is the short-term answer. The long-term one is a same-user Unix socket that checks
   its peer's credentials, so a local caller needs no token at all.
 - `local_transfer_client.local_listener` is a second listener lookup, without the `service.env` port fallback.
@@ -514,8 +530,6 @@ through. C4: absent.
 - `agenda._titles` asks for each collection's admission a second time after `read` already did.
 - `writer_lease.invoke_command` checks the boundary for `read_agenda` by its name, before the disclosure boundary
   opens. A command attribute for an early boundary refusal would replace the name check.
-- `agenda_client._DeadlineSocket` keeps the reader's reference count through the socket's private `_io_refs` and
-  `_decref_socketios`, which a later Python may change.
 - Recall's read files a deadline that passes while a collection is admitted as `busy`, and loses every row read
   when the deadline passes in `_titles`. Recall keeps that read here; the census does not use it.
 - Planning validation names shipped values in code (C4): `planning._validate_lifecycle` names `candidate`,

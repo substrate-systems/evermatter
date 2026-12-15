@@ -77,9 +77,29 @@ _REQUEST_ARGUMENTS = (
     "category", "content", "kind", "tags", "context", "relations",
     "verdict", "check_by", "as_of", "until", "id",
 )
-#: The operations that relocate a unit and edit none: they take a destination and the home unit.
+#: The operations that relocate a unit and edit none:
+#: they take a destination and the home unit.
 # nosemgrep: ep-word-set -- this command's own operation names, fixed by its tool schema
 _RELOCATION_OPERATIONS = frozenset({"embed", "move"})
+#: The operations that preview with `validate_only`;
+#: an add or an update previews as `operation="validate"`.
+# nosemgrep: ep-word-set -- this command's own operation names, fixed by its tool schema
+_CLAIM_OPERATIONS = frozenset({"supersede", "assess"})
+#: The operations that preview as `operation="validate"`.
+# nosemgrep: ep-word-set -- this command's own operation names, fixed by its tool schema
+_VALIDATE_PREVIEWED = frozenset({"add", "update"})
+
+
+def profile_preview_step(op: str) -> str:
+    """The preview step that a profile page's `op` takes.
+
+    `semantic_writes.require_profile_preview` names it in its refusal.
+    """
+    if op in _CLAIM_OPERATIONS:
+        return "observe_claim"
+    return "observe" if op in _VALIDATE_PREVIEWED else "observe_other"
+
+
 #: The arguments that a relocation refuses.
 # nosemgrep: ep-word-set -- this command's own argument names, fixed by its tool schema
 _RELOCATION_FORBIDDEN = (
@@ -958,6 +978,7 @@ def observe_memory(
                     path=editable.rel_path,
                     after_source=after_source,
                     operation="observe",
+                    profile_step=profile_preview_step(op),
                     # The semantic seam is keyed on the newline-normalized logical
                     # source, so hand it that hash instead of forwarding the
                     # caller's `expected_hash`, which is over the file's raw bytes.

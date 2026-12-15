@@ -226,6 +226,8 @@ class RegistrySpec:
     #: Whether a page's derived rows read this registry. False: a store commit that changes only
     #: its overlay derives no page again, because nothing derived from a page reads it.
     page_input: bool = True
+    #: Refuses a save that only the owner may make, from the overlay text before and after, before anything is written.
+    commit_guard: Callable[[Path, str | None, str], None] | None = None
     instance_id: str = PUBLIC_INSTANCE
     binding_revision: str | None = None
 
@@ -486,18 +488,24 @@ def load(
     """The current snapshot of one registry for one vault (pack only without a vault)."""
     if vault_root is None:
         return _pack_only(spec)
-    from .. import registry_history, vault
     from . import instances
 
     if spec.binding_revision is None and spec.instance_id == PUBLIC_INSTANCE:
         spec = instances.select(Path(vault_root), spec, configured=configured)
     if spec.binding_revision is not None:
         instances.recheck(Path(vault_root), spec, configured=configured)
-    root = Path(vault_root)
-    path = spec.overlay(root)
-    key = _cache_key(vault_root, spec)
+    return _load_selected(spec, Path(vault_root), authorize_overlay=authorize_overlay)
+
+
+def _load_selected(
+    spec: RegistrySpec, root: Path, *, authorize_overlay: Callable[[str, str], None] | None = None,
+) -> Snapshot:
+    """Read the selected registry after admission or inside its shared compiler's owner boundary."""
+    from .. import registry_history, vault
     from ..vault_store import read
 
+    path = spec.overlay(root)
+    key = _cache_key(root, spec)
     relative = path.relative_to(root).as_posix()
 
     def admitted(snapshot: Snapshot) -> Snapshot:
@@ -1047,6 +1055,8 @@ def commit(
     if spec.binding_revision is None and spec.instance_id == PUBLIC_INSTANCE:
         spec = instances.select(root, spec, authoring=True)
     path = spec.overlay(root)
+    if spec.commit_guard is not None:
+        spec.commit_guard(root, previous, rendered)
     # Preserve the history writer's held bootstrap before binding an absent root.
     vault._create_parent_dirs_held(root, root, [])
     admission = contract.capture_admission(

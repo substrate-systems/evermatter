@@ -408,10 +408,11 @@ above with these additions.
 
 1. Inventory every source and check its extraction before you read it: the processing state, the language
    fields in the sidecar (`asr_language`, `asr_language_probability`, `asr_language_source`,
-   `asr_language_mode`), and faults such as a wrong language or one line repeated. A `multilingual` mode
-   means the engine read the recording in several languages, so `asr_language` is then not a wrong-language
-   fault. Reprocess a faulty extraction with
-   `manage_memory(operation="media.reprocess", arguments={"path": ..., "language": <code>})` before you rely on it.
+   `asr_language_mode`, and `asr_languages` under a declared set), and faults such as a wrong language or one
+   line repeated. A `multilingual` mode means the engine read the recording in several languages, so
+   `asr_language` is then not a wrong-language fault. Reprocess a faulty extraction with
+   `manage_memory(operation="media.reprocess", arguments={"path": ..., "language": <code>})`, or with
+   `"languages": [<code>, <code>]` for a recording that switches language for long stretches, before you rely on it.
 2. Build a timeline. Order recordings by capture time, and mark recorder splits (one session in several
    files), overlaps and duplicates, so each session counts once.
 3. Read transcripts by time range and documents by page. Cite `[m:ss]` ranges and `[page N]` markers, not

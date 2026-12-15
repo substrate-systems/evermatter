@@ -21,14 +21,14 @@ use. When the helper finds no usable token or port, it SHALL report the cause.
 ### Requirement: The agenda subcommand works under one deadline
 `evermatter agenda` SHALL run under one deadline, counted from the entry module's first statement. The deadline
 SHALL be 18 seconds by default. `--deadline` SHALL lower it and SHALL refuse a higher value as a usage error. The
-CLI SHALL set the socket's timeout to the time that remains before each socket read, and SHALL end its own
-session's setup and cleanup by the deadline, so the deadline bounds the whole call.
+CLI SHALL end the listener lookup, the request, and its own session's setup and cleanup, by the deadline,
+however slowly the service answers. A session store that stops answering is outside this bound: then nothing prints until it answers.
 
 #### Scenario: The own session's steps share the deadline
 - **WHEN** the command opens its own session
 - **THEN** the setup, the mint and the request end by the deadline less a cleanup reserve of one second, or a
-  quarter of a shorter deadline, and the cleanup ends by the deadline: at most 18 seconds in all, inside a
-  20-second scheduler budget
+  quarter of a shorter deadline, and the cleanup ends by the deadline: while the session store answers, at most
+  18 seconds in all, inside a 20-second scheduler budget
 
 #### Scenario: A stuck setup answers by the deadline
 - **WHEN** the command opens its own session and reading its settings or its port hangs
@@ -68,20 +68,33 @@ a usage error.
 - **THEN** the CLI prints the error envelope with `LOCAL_SERVICE_UNREACHABLE` and exits 1
 
 #### Scenario: No usable listener settings
-- **WHEN** the token file that is set cannot be read, the token is empty, or no port is set in the environment or
-  in `service.env`
+- **WHEN** the token file that is set cannot be read or holds no token, or no port is set in the environment or
+  in `service.env` while a token file or the session settings are found
 - **THEN** the CLI prints the error envelope with `LOCAL_SERVICE_UNREACHABLE` and the cause that the shared
-  helper reports, and exits 1
+  helper reports, `token_file_unreadable`, `token_empty` or `no_port`, and exits 1
+
+#### Scenario: No token file and no session settings
+- **WHEN** no token file is set, and the session settings are neither in the environment nor in a `service.env`
+  that this user can read, whether or not a port is set
+- **THEN** the CLI prints the error envelope with `LOCAL_SESSION_UNAVAILABLE`, cause `session_settings` and the
+  token-file remedy, sends no request and exits 1
 
 #### Scenario: The token is wrong
 - **WHEN** the listener refuses the token with HTTP 401
 - **THEN** the CLI prints the error envelope with `LOCAL_SERVICE_REFUSED` and exits 1
 
+#### Scenario: The listener's door refuses the call
+- **WHEN** the local listener answers HTTP 403, which its door sends only for its own ingress check, before it
+  reads any credential
+- **THEN** the CLI prints the error envelope with `LOCAL_SERVICE_REFUSED`, whose message names that refusal and
+  no token or session settings remedy, and exits 1
+
 #### Scenario: The service refuses the command's own session
-- **WHEN** the listener refuses the session the command opened with HTTP 401 or 403
+- **WHEN** the listener refuses the session the command opened with HTTP 401
 - **THEN** the CLI prints the error envelope with `LOCAL_SERVICE_REFUSED` and cause `session_settings_differ`
 - **AND** the message says that the command and the running service read different session settings, and names
-  unsetting the overriding environment settings or restarting the service, not a token file
+  unsetting the overriding environment settings, `FASTMCP_HOME` among them, restarting the service, or running
+  the command as the service's user, not a token file
 - **AND** the command still revokes and deletes its session, and exits 1
 
 #### Scenario: The service refuses the caller

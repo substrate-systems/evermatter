@@ -154,7 +154,7 @@ class SessionStoreUnavailable(RuntimeError):
 
 
 class _UnreadableRecord(SessionStoreUnavailable):
-    """One stored value cannot be decrypted: that record is bad, the store itself answered."""
+    """One stored value cannot be read as its record: that record is bad, the store itself answered."""
 
 
 class InvalidRefreshToken(ValueError):
@@ -1067,9 +1067,7 @@ class SessionAuthority:
         except ValueError as error:
             raise _UnreadableRecord("refresh family record is corrupt") from error
         if family.family_id != family_id:
-            raise SessionStoreUnavailable(
-                "refresh family record does not match its authoritative storage key"
-            )
+            raise _UnreadableRecord("refresh family record does not match its authoritative storage key")
         return family
 
     async def _family_is_active(self, family: RefreshFamilyRecord) -> bool:
@@ -1759,7 +1757,7 @@ class SessionAuthority:
         except ValueError as error:
             raise _UnreadableRecord("session record is corrupt") from error
         if record.session_id != session_id:
-            raise SessionStoreUnavailable("session record does not match its authoritative storage key")
+            raise _UnreadableRecord("session record does not match its authoritative storage key")
         return record
 
     async def _remove_expiring(self, entry: _ExpiringEntry) -> bool:

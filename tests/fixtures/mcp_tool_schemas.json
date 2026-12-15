@@ -999,9 +999,13 @@
     "description": "See and change how Evermatter works for the person, and what it is doing for them now. Call it with nothing to show the settings and the current state; change or reset a setting only when the person asks.",
     "inputSchema": {
       "properties": {
+        "more": {
+          "type": "string",
+          "description": "Continuation token."
+        },
         "change": {
           "type": "object",
-          "description": "Settings to change, by name, such as {\"involvement\": \"light\"}. Only when the person asks."
+          "description": "Settings to change, by name, such as {\"involvement\": \"light\"}."
         },
         "reset": {
           "items": {
@@ -1016,7 +1020,7 @@
             "conversation"
           ],
           "type": "string",
-          "description": "conversation or coding: change only that context's involvement; without it the change applies everywhere."
+          "description": "Limit an involvement change to conversation or coding."
         },
         "why": {
           "type": "string",

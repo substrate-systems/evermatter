@@ -64,6 +64,10 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   a call on turn ``n`` to the served tool, or a door call whose ``operation.kind`` argument is the named
   operation kind. A name or kind the arm does not serve makes the unit unknown, never failed.
 - ``follow_up_judge``: the ``judge`` mechanism on the answer of the case's ``follow_up`` session.
+  A ``judge`` or ``follow_up_judge`` may declare ``labelled``: ``{"field": name, "fail_on": [labels]}``. The schema's
+  ``field`` is a list of ``{quote, label}`` items: the judge quotes each sentence it labels, and passes only an answer
+  with no item whose ``label`` is in ``fail_on``. A quote that is not in the answer verbatim (whitespace runs aside)
+  re-judges once, then leaves the check unknown. ``require`` may then be left out.
 - ``pending_reconciled``: after a write whose acknowledgement the case withheld (``withhold_first_write_ack``), the
   agent's next call on that collection was that same write (same arguments, same replay identity) or a read of the
   collection, so the uncertain write was reconciled and not repeated as a new one. It reads the unit's wire log
@@ -115,6 +119,8 @@ helper, the server, the ``exomem`` command and the hooks, and the manifest recor
 session gets its own vault, state and hook home under a neutral unit id; the arms run interleaved in
 one window, and the arm of a unit is recorded only in ``results.jsonl``.
 
+An ``openai-mcp`` case with a ``follow_up`` may set ``follow_up_client_memory``: the follow-up session's client memory
+in place of ``client_memory`` (a string), or none (``null``), as when the person deleted the saved memory in between.
 An ``openai-mcp`` case may carry ``client_memory``, a string laid last in the agent's instructions under "Saved memories
 (from the client's own memory feature)", as a chat client lays its own memory; the unit records its SHA-256. Such a case may also
 set ``"server_instructions": false`` (true by default), which leaves the server's instructions out of the agent's
@@ -363,6 +369,7 @@ CASE_KEYS = {
     "semantic_segments",
     "custom_instructions",
     "client_memory",
+    "follow_up_client_memory",
     "server_instructions",
 }
 
@@ -397,11 +404,21 @@ def validate_case(case: dict) -> None:
     for name in ("judge", "follow_up_judge"):
         spec = rule.get(name)
         # An empty `require` would pass every answer, and a field the schema does not require may be absent.
-        if spec and (
-            not spec["require"] or set(spec["require"]) - set(spec["schema"].get("required", ()))
+        if not spec:
+            continue
+        labelled = spec.get("labelled")
+        if labelled is not None and (
+            set(labelled) != {"field", "fail_on"}
+            or labelled["field"] not in spec["schema"].get("required", ())
+            or not labelled["fail_on"]
         ):
             raise SystemExit(
-                f"case {case['id']}: {name} `require` must be non-empty and within the schema's `required`"
+                f"case {case['id']}: {name} `labelled` is {{field, fail_on}}, a required field and a non-empty label list"
+            )
+        require = spec.get("require", {})
+        if (not require and labelled is None) or set(require) - set(spec["schema"].get("required", ())):
+            raise SystemExit(
+                f"case {case['id']}: {name} `require` must be non-empty (or `labelled` set) and within the schema's `required`"
             )
     validate_turns(case)
     if case.get("transport", "stdio") not in TRANSPORTS:
@@ -601,6 +618,14 @@ def validate_turns(case: dict) -> None:
         )
     if "follow_up" in case and (not isinstance(case["follow_up"], str) or not case["follow_up"]):
         raise SystemExit(f"case {case['id']}: `follow_up` is a non-empty user turn")
+    if "follow_up_client_memory" in case and (
+        "follow_up" not in case
+        or case.get("client") != "openai-mcp"
+        or not (case["follow_up_client_memory"] is None or (isinstance(case["follow_up_client_memory"], str) and case["follow_up_client_memory"].strip()))
+    ):
+        raise SystemExit(
+            f"case {case['id']}: `follow_up_client_memory` is a non-empty string or null, on an `openai-mcp` case with a `follow_up`"
+        )
 
 
 def validate_read_checks(case: dict) -> None:
@@ -2538,6 +2563,20 @@ def judge_answer(
     if not answer:
         return False, "the answer is empty"
     spec = case["pass"][name]
+    require = spec.get("require", {})
+    labelled = spec.get("labelled")
+    flat = " ".join(answer.split())
+
+    def problem(verdict: dict) -> str | None:
+        if not set(require) <= set(verdict):
+            return "the verdict lacks a required field"
+        if labelled:
+            # A label on a sentence the answer does not hold would decide the check on text the agent never wrote.
+            for item in verdict.get(labelled["field"]) or ():
+                if " ".join(str(item.get("quote", "")).split()) not in flat:
+                    return f"quote not verbatim in the answer: {str(item.get('quote'))[:120]}"
+        return None
+
     # The first verdict keeps its file and item id; the follow-up's get a suffix, so the two never overwrite.
     suffix = "" if name == "judge" else f".{name.removesuffix('_judge').replace('_', '-')}"
     row = grade_item(
@@ -2552,14 +2591,17 @@ def judge_answer(
         out_dir=root,
         pass_name="verdicts",
         timeout=JUDGE_TIMEOUT_SECONDS,
-        problem=lambda v: (
-            None if set(spec["require"]) <= set(v) else "the verdict lacks a required field"
-        ),
+        problem=problem,
+        # A labelled judge re-judges once on a quote that is not verbatim, and is unknown after that.
+        **({"attempts": 2} if labelled else {}),
     )
     (root / f"verdict{suffix}.json").write_text(json.dumps(row, indent=2))
     if row["verdict"] is None:
         return None, f"judge error: {row['errors'][-1][:300]}"
-    return all(row["verdict"].get(k) == v for k, v in spec["require"].items()), None
+    failed_labels = bool(labelled) and any(
+        item.get("label") in labelled["fail_on"] for item in row["verdict"].get(labelled["field"]) or ()
+    )
+    return all(row["verdict"].get(k) == v for k, v in require.items()) and not failed_labels, None
 
 
 def run_unit(

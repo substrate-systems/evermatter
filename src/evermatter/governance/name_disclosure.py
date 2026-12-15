@@ -16,7 +16,7 @@ decision for the moved page's scopes, under the same grants, reaches it.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -26,11 +26,16 @@ from .decisions import decide
 
 
 def withholder(
-    vault_root: Path, target_rel: str, target_frontmatter: Mapping[str, Any] | None,
+    vault_root: Path, target_rel: str, target_frontmatter: Mapping[str, Any] | None, *,
+    classes_at: str | None, linking: Iterable[str] = (),
 ) -> Callable[[str, str], bool] | None:
     """`withholds(rel, text)`: whether the name of `target_rel` written into page `rel`, whose bytes are
     `text`, would reach a reader of `rel` that may not read `target_rel`. None when the policy restricts no
     reader, so every page may take the name.
+
+    `classes_at` is the stored path whose effective sensitivity classes the target holds, None when no
+    stored item answers for them. `linking` names the pages the caller will ask about, so their stored
+    classes are read in one batch.
 
     `target_frontmatter` is None when the target's final frontmatter is unknown. A policy that cannot be
     read, a membership that it cannot decide, or that unknown frontmatter withholds: the page keeps a link
@@ -48,8 +53,12 @@ def withholder(
         return lambda _rel, _text: True
     if compiled.blocked:
         return lambda _rel, _text: True
+    membership.prefetch_classes(root, [*([classes_at] if classes_at is not None else []), *linking], compiled)
+    target_classes = None if classes_at is None else membership.effective_classes(root, classes_at, compiled)
     try:
-        target = membership.prospective_scopes(root, target_rel, target_frontmatter, policy=compiled)
+        target = membership.prospective_scopes(
+            root, target_rel, target_frontmatter, classes=target_classes, policy=compiled,
+        )
     except membership.MembershipUnresolved:
         return lambda _rel, _text: True
     audiences, purposes = projections.equivalence_domains(compiled)
@@ -77,7 +86,10 @@ def withholder(
             return False
         frontmatter, _body, _block = parse_frontmatter(text)
         try:
-            scopes = membership.prospective_scopes(root, rel, frontmatter, policy=compiled)
+            # The rewritten link names the same item, so the linking page keeps its stored classes.
+            scopes = membership.prospective_scopes(
+                root, rel, frontmatter, classes=membership.effective_classes(root, rel, compiled), policy=compiled,
+            )
         except membership.MembershipUnresolved:
             return True
         if scopes not in decided:

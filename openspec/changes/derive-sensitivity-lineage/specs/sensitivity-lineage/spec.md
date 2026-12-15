@@ -1,0 +1,344 @@
+## ADDED Requirements
+
+### Requirement: The store keeps each item's effective sensitivity classes
+
+A store-mode vault SHALL keep, for every stored page, Records row and binary, its effective sensitivity classes: its own classes plus the effective classes of every item that its claims name. The store thread SHALL keep lineage for every store vault, local and Cloud, with or without a class scope. Classes, inheriting relations and link-field relations SHALL be registry data, and code SHALL branch only on closed attributes.
+
+#### Scenario: A note that cites a labelled page holds its class
+
+- **WHEN** a note's `sources` field names a page labelled `health`, by path, by title or by `memory:` reference
+- **THEN** the note's effective classes hold `health` once its derivation commits
+
+#### Scenario: A late label reaches every citer
+
+- **WHEN** the owner adds `health` to a page that three generations of notes cite through an extension of an inheriting relation
+- **THEN** the derivation that commits the label gives `health` to every transitive citer in the same transaction
+
+### Requirement: A claim is a citation through an inheriting relation
+
+A claim SHALL be a citation through a relation whose registry entry carries the closed behaviour `inherits_sensitivity`, as the item states it. A relation whose `direction` is `symmetric` SHALL claim both ways, and a reverse-bound field SHALL put the claim on the other item. A part or frame SHALL claim its scope parent, and a binary SHALL claim its companion page and each page that embeds it.
+
+#### Scenario: Each stated form is a claim
+
+- **WHEN** an item cites a labelled page through a frontmatter field bound to an inheriting relation, an authored relation line, a relationship that the store holds outside the page, a row's source binding, or a link field whose declaration names an inheriting relation
+- **THEN** the item holds the page's classes
+
+#### Scenario: A symmetric relation inherits from either side
+
+- **WHEN** a page states a symmetric inheriting relation to a labelled page
+- **THEN** both pages hold the label's class
+
+#### Scenario: A structural edge is not a claim
+
+- **WHEN** a page links a labelled page through a body wikilink with no inheriting relation
+- **THEN** the page gains no class from the link
+
+### Requirement: A claim names every stored item that answers to its lookup keys
+
+A claim SHALL name every stored item that answers to one of its lookup keys: the path, stem and title keys, identities, canonical references and prior paths. It SHALL resolve against every item and retired name, withheld ones included, and take the classes of a matching retired name. An ambiguous claim, a namesake and a reused path SHALL only add classes. A claim that names nothing SHALL give no class, and the owner's status SHALL count and list it.
+
+#### Scenario: A restricted writer cites a name that carries a withheld class
+
+- **WHEN** a restricted writer saves a row that cites a name it can guess, and a withheld item or a retired name with that name holds a class withheld from the writer
+- **THEN** the row holds that class and the write refuses, so the writer learns one bit per write about the name; the store keeps this channel, because a resolution that skipped withheld items would under-restrict the row
+
+#### Scenario: A claim written before its target exists
+
+- **WHEN** a note cites a title that no page holds and a page with that title and a class is saved later
+- **THEN** the note gains the class in the transaction that derives the new page
+
+#### Scenario: A claim that names nothing
+
+- **WHEN** a note cites a title that no item holds and no retired name holds
+- **THEN** the note gains no class from it, and the owner's status lists the claim
+
+#### Scenario: A classified source shares its title with its citer
+
+- **WHEN** a note cites a title shared by itself and a classified source
+- **THEN** the note inherits the source's classes
+
+### Requirement: A removed item's classes stay under its retired names
+
+When a stored item that holds a class is removed, the store SHALL keep its classes in durable store data under each of its names, as retired names, and under each name that its reverse claims named, as retired claims. The unknown marker SHALL retire like a class. An item that answers to the name of a retired claim SHALL hold its classes. No pass SHALL rebuild or prune them. A store-mode rollback SHALL keep them and export them with the audit trail, and a new migration SHALL restore them.
+
+#### Scenario: A removed source keeps classifying its citer
+
+- **WHEN** the owner removes a page labelled `health` that a note cites
+- **THEN** the note keeps `health`, also after an owner pass, and after a store-mode rollback and a new migration
+
+#### Scenario: Deletion replaces a pending save or a replacement reuses the path
+
+- **WHEN** a note cites a page and the owner removes the page before the store indexes its new class
+- **THEN** the store SHALL protect the note from the deletion transaction onwards, including when a new page takes that path before indexing
+- **AND** once the saves that the removed page's claims depend on are derived, the note SHALL hold the classes that those claims name, and no unknown marker
+
+#### Scenario: A delete while a labelled save waits for a retry
+
+- **WHEN** a note cites a page, the page's source gains `health` in a save whose indexing failed and waits for a retry, and the page is deleted
+- **THEN** the note SHALL stay withheld from filtering callers until that save is derived
+- **AND** the note SHALL then hold `health`
+
+#### Scenario: A file is removed while the page that embeds it waits for a retry
+
+- **WHEN** a note cites a file, the page that embeds the file gains `health` in a save whose indexing failed, and the file is removed
+- **THEN** the store SHALL retire the file's classes in the removal transaction, and withhold the note until that save is derived
+- **AND** the note SHALL then hold `health`
+
+#### Scenario: A delete reaches the store before the first lineage batch
+
+- **WHEN** a vault upgrades and the owner deletes a classified page before the store creates its derived lineage tables
+- **THEN** the store SHALL preserve the removed page's evidence in the delete transaction
+- **AND** the first lineage pass SHALL protect its remaining citers
+
+#### Scenario: The deleted page has unchanged bytes but a pending dependency
+
+- **WHEN** a note cites an unchanged page whose source has a new class awaiting derivation
+- **AND** the owner deletes that page
+- **THEN** the store SHALL retain protection for the note even after it removes the deleted page's edges
+- **AND** the store SHALL read the deleted page's claims under the claim rules current at the delete, and SHALL resolve them only after the stored proof has caught up with those rules
+
+#### Scenario: A removed page keeps classifying the page that its own claim named
+
+- **WHEN** the owner deletes a page labelled `health` that names another page through a symmetric inheriting relation or a reverse-bound field
+- **THEN** the named page keeps `health` after the recheck and an owner pass, and a later page that takes its name holds `health`
+
+#### Scenario: A removed page whose classes are unknown
+
+- **WHEN** the owner deletes a page whose label names no registered class, and a note cites it
+- **THEN** the note keeps the unknown marker after the recheck and stays withheld from filtering callers under a class policy
+- **AND** this holds when other saves still wait for indexing at the delete
+
+
+### Requirement: A pending removal resolves once what its claims name is final
+
+When a removal's claims may still bring a class that stored lineage lacks, the store SHALL keep a pending removal. It SHALL resolve it once no pending save can change what the claims name and every pending removal that it depends on resolves with it or earlier. A save that cannot change them SHALL NOT delay it, a failed one included. Only above the request overlay's bound SHALL removals wait for the whole derivation queue. A rollback SHALL keep and export pending removals.
+
+#### Scenario: A file removal survives a rollback before it resolves
+
+- **WHEN** a file is removed while the page that embeds it waits to index a new `health` label, and the owner rolls the store back and migrates again before the removal resolves
+- **THEN** the rollback export SHALL list the pending removal
+- **AND** after the new migration, the note that cites the file SHALL hold `health`
+
+#### Scenario: Deleting the citer of a pending removal
+
+- **WHEN** a page is deleted while the new `health` label of its source waits for a retry, the label is derived, and the page that cited the deleted one is deleted before the lineage tick runs
+- **THEN** the second delete SHALL NOT trust stored lineage, and the note that cites the second page SHALL hold `health`
+
+#### Scenario: A live page between two pending removals
+
+- **WHEN** two pages are deleted while a source's new `health` label waits for a retry, and a live page cites the first deleted page and is cited by the second
+- **THEN** once the label is derived, the live page and the note that cites the second deleted page SHALL hold `health`
+
+#### Scenario: A page that keeps failing to index does not hold an unrelated removal
+
+- **WHEN** one page keeps failing to index, and a page whose claims it cannot change is deleted
+- **THEN** the lineage tick SHALL resolve that removal and release its citers without waiting for the failing page
+- **AND** while a removal waits, `memory_settings` SHALL name the pages and items that it waits for
+
+### Requirement: The owner assesses a retired name whose classes are unknown
+
+`memory_settings` SHALL list, for the owner alone, each removed item that left a name holding the unknown marker, with its path, its unreadable label value and its names. The owner SHALL be able to set, and later reset, the classes of a listed name there, in a change of its own. The store SHALL record each assessment, SHALL release no citer before a recheck, and SHALL refuse any other caller.
+
+#### Scenario: The owner assesses a removed page's name
+
+- **WHEN** the owner deletes a page whose label names no registered class, a later note cites its title, and the owner sets the classes of that name in `memory_settings`
+- **THEN** `memory_settings` listed the page's path, its label value and every name it left before the change, and after the recheck that name contributes the assessed classes
+- **AND** the note keeps every class and uncertainty that another origin supplies
+
+#### Scenario: The owner corrects an assessment
+
+- **WHEN** the owner sets the classes of an assessed name again
+- **THEN** the citers keep their protections until the recheck replaces only that name's contribution
+- **AND** the store records each assessment with its caller, time, replaced classes and assessed classes
+
+#### Scenario: Repeated removals share a name
+- **WHEN** an owner assesses the `name_id` of one unreadable removal
+- **THEN** the store changes only that removal's spelling, lookup type and direction
+- **AND** other origins and known classes still protect every citer, even across pages of results
+
+#### Scenario: The owner restores uncertainty
+- **WHEN** the owner replaces a prior assessment with `{"unknown": true}`
+- **THEN** the store withholds the affected citers and records the change against the same removed name
+- **AND** the owner sees the restoration with its caller and time, distinct from a name with no assessment
+- **AND** a null assessment cannot release a citer
+
+#### Scenario: The owner reads past the first group of removed items
+- **WHEN** the owner supplies the returned `sensitivity_lineage.more` value as `more` in a settings read
+- **THEN** the view continues after the last removal in the previous group while the decisions stay unchanged
+
+#### Scenario: An assessment sent with another setting
+
+- **WHEN** the owner sends an assessment and another setting in one `memory_settings` change
+- **THEN** the change refuses by name and writes neither
+
+#### Scenario: A restricted caller assesses a retired name
+
+- **WHEN** a caller from whom a class policy withholds anything sets the classes of a listed retired name
+- **THEN** the change refuses by name, and the name's citers keep the unknown marker
+
+#### Scenario: Failed pages exceed the overlay budget
+- **WHEN** pending and failed page derivations together exceed the overlay limit
+- **THEN** a filtering read under a class policy returns the retry outcome before parsing their bodies
+
+### Requirement: Lineage follows every change
+
+A page derivation SHALL update the lineage of each page it derives, refreshes or removes in its own transaction. It SHALL give a new class to every transitive citer in that transaction. A database trigger SHALL record lineage debt in the Records item transaction when the write changes a value that the row's lineage reads. The store thread SHALL derive the pending lineage. At every committed snapshot, every citer SHALL hold every class its target holds.
+
+#### Scenario: A build without the page step leaves debt
+
+- **WHEN** a build that predates lineage derives a page
+- **THEN** a database trigger records lineage debt for it, filtering reads under a class policy refuse with the retry outcome, and the next store-thread tick with lineage repairs it
+
+#### Scenario: A move of a hub writes few rows
+
+- **WHEN** the owner moves a page that many notes cite
+- **THEN** the number of lineage rows the move writes does not grow with the citers, and every citer keeps the page's classes
+
+#### Scenario: A revision that changes no row input
+
+- **WHEN** the owner revises a collection's manifest without changing its floor, its projects, its inheriting link fields or its shared view page
+- **THEN** no row of the collection owes a lineage proof, and a later restricted update of a row proves it in its own transaction, however many revisions passed since its last proof
+
+### Requirement: Restricted row writes check derived lineage
+
+Under a class policy, the store SHALL check a restricted row write against derived lineage before publication. It SHALL prove the write's rows in its transaction when its collection's owed rows fit the bulk write limit. When only waiting rows stop the write, it SHALL refuse with the retry outcome. A write whose own changes owe more proofs than the limit, or that rows with unknown classes stop, SHALL refuse with a non-retryable error that names the owner's repair.
+
+#### Scenario: A fenced writer saves an unclassified Records row
+
+- **WHEN** a restricted caller appends a row in an allowed collection and that collection's pending row count fits the bulk write limit
+- **THEN** the store derives the row's lineage in the item transaction and commits if the updated release check admits the collection
+
+#### Scenario: Another collection's backlog
+
+- **WHEN** a restricted caller appends a row while another collection's owed rows exceed the bulk write limit, the vault's lineage stays within the overlay's bound, and no row of the caller's collection cites those rows
+- **THEN** the store derives the new row's lineage in the item transaction, and the write commits
+
+#### Scenario: A backlog beyond the overlay's bound
+
+- **WHEN** a restricted caller appends a row while the vault's owed rows exceed the overlay's bound
+- **THEN** the write refuses with the retryable outcome until the row tick drains the backlog below the bound
+
+#### Scenario: A proven class withholds a row while lineage is unsettled
+
+- **WHEN** a restricted caller writes to a collection whose row holds a proven class that the caller may not read, while the vault's lineage is unsettled
+- **THEN** the write refuses with the content-free refusal, as it does while lineage is settled
+
+#### Scenario: The collection's earlier rows wait for lineage
+
+- **WHEN** a restricted caller writes to a collection whose rows owed a lineage proof before the write
+- **THEN** the write refuses with the retryable outcome, and the same write sent after the row tick commits
+
+#### Scenario: A restricted write owes more proofs than one write makes
+
+- **WHEN** a restricted caller's revision owes a lineage proof for more rows of its collection than the bulk write limit
+- **THEN** the write refuses at once with a non-retryable error that names the owner as the repair, the same write after the row tick refuses the same way, and the owner's same revision commits
+
+#### Scenario: A row with unknown classes
+
+- **WHEN** a restricted caller writes to a collection that holds a row whose classes are unknown, and whose known classes would not withhold it
+- **THEN** the write refuses at once with a non-retryable error that says rows of the collection come from sources the store cannot assess and names the owner's repair, and every restricted write to that collection refuses the same way until the owner repairs or retracts the row
+
+#### Scenario: A running import meets a row with unknown classes
+
+- **WHEN** the collection of a restricted caller's running import gains a row whose classes are unknown
+- **THEN** the job pauses with that error's code and repair, its continuation refuses the same way, and the same continuation resumes the job once the owner repairs or retracts the row
+
+#### Scenario: A store that has yet to create its lineage tables
+
+- **WHEN** a restricted caller writes under a class policy before the owner pass creates the lineage tables
+- **THEN** the write refuses with the retryable outcome, as a filtering read does
+
+### Requirement: A lost class is proven before it releases
+
+A class that an item loses SHALL stay until a recheck on the store thread proves that no own holder, retired name or retired claim supports it. Support SHALL be proven only by reachability from an own holder, a retired name or a retired claim, so a cycle with none of them SHALL lose the class whole.
+
+#### Scenario: Two pages joined by a symmetric relation lose their only label
+
+- **WHEN** the owner removes the only label of one of two pages joined by a symmetric inheriting relation
+- **THEN** both pages are released after the recheck
+
+#### Scenario: A recheck under continuous saves completes
+
+- **WHEN** the owner removes a label while other pages keep saving
+- **THEN** the recheck completes within a bounded number of store-thread ticks
+
+#### Scenario: A citation still supports a removed own label
+
+- **WHEN** an owner removes an own label and the item still cites a source that holds its class
+- **THEN** the class remains on the item and its citers during and after recheck
+
+### Requirement: An item whose classes the store cannot prove is withheld
+
+Under a class policy, an item whose effective classes the store cannot prove at the request's snapshot SHALL be withheld from a filtering caller and never read as unclassified. With no class scope in the policy, no read SHALL read lineage.
+
+#### Scenario: The unproven causes
+
+- **WHEN** an item or an item that would give it a class has a pending derivation, a Records row has a debt row, a derivation failed, own classes cannot be read, or a row's source facts are incomplete
+- **THEN** the item is withheld from filtering callers under a class policy
+
+#### Scenario: A restricted write that cites a file with no identity
+
+- **WHEN** a caller from whom a class policy withholds anything imports from, or cites, a file with no memory identity
+- **THEN** the write, or in a bulk upsert each row that cites the file, refuses at once with a non-retryable error that names the fix, and the owner's write of the same file still commits with its rows withheld from filtering callers
+
+#### Scenario: A page whose YAML an outside edit broke
+
+- **WHEN** a labelled page's frontmatter stops parsing and a note cites it
+- **THEN** both are withheld from filtering callers under a class policy until the page parses again
+
+#### Scenario: An unregistered class token
+
+- **WHEN** a page's `sensitivity` field holds a token that the registry does not hold, or a value that is not a list of strings
+- **THEN** the page and its citers are withheld under a class policy, and the owner's status names the value
+
+### Requirement: A read refuses while lineage is unsettled
+
+Under a class policy, a filtering read SHALL refuse with the retry outcome and serve no partial result while the store cannot prove lineage for the vault: the store has no lineage tables, a page debt row remains, the readiness mark is absent, the claim-rules digest differs, or the pending items exceed the overlay bound. A write's reply filter SHALL withhold every item instead of refusing.
+
+#### Scenario: A body edit to a hub adds no refusal
+
+- **WHEN** a hub that many notes cite gets a body edit that changes no class, claim or name
+- **THEN** no filtering read refuses and no citer is withheld for it
+
+#### Scenario: A registry edit that leaves the claim rules equal
+
+- **WHEN** a registry edit leaves the claim-rules digest equal
+- **THEN** no filtering read refuses
+
+#### Scenario: Pending edits can pass a class through a retired name or another pending page
+
+- **WHEN** a pending edit can inherit a class from a retired name or another pending edit
+- **THEN** the overlay withholds the affected citers until derivation proves their classes
+
+#### Scenario: An existing claim names a row that was just created
+
+- **WHEN** a caller reads a citer of a newly created row whose lineage debt has not settled
+- **THEN** the overlay withholds the citer until derivation proves its classes
+
+#### Scenario: Many pages wait for derivation
+
+- **WHEN** a burst of saves leaves many pages waiting for derivation
+- **THEN** the number of statements that a filtering read runs for its overlay does not grow with the number of pending pages
+
+### Requirement: A read that shows an earlier version of a row decides on its history classes
+
+A Records row SHALL keep a history companion that holds earlier own classes, citations, and collection floors. The store SHALL rebuild former floors from the manifest versions that applied during the row's lifetime. A read that shows an earlier version SHALL decide on the row's current and historical classes. A caller denied a history class SHALL receive the existing withheld shape for those revisions.
+
+#### Scenario: A row drops its classified source
+
+- **WHEN** a row that bound a source labelled `health` is edited to drop that binding
+- **THEN** its current version is released to a caller denied `health`, and both collection history events and record history withhold its earlier versions
+
+#### Scenario: A rebuild preserves a row's old collection floor
+
+- **WHEN** the owner removes a collection floor after a row has held it and the store rebuilds lineage
+- **THEN** the former floor still protects the row's history
+
+### Requirement: The owner sees why lineage withholds
+
+`memory_settings`, `store-mode status` and `doctor` SHALL report the lineage state and the counts of unproven items by cause, led by one sentence an agent can repeat. `doctor` SHALL compare stored lineage with a fresh derivation.
+
+#### Scenario: The owner asks why pages are withheld
+
+- **WHEN** the owner reads `memory_settings` while some pages are withheld because their classes cannot be decided
+- **THEN** the result leads with one sentence that says how many and why, and its diagnostics hold the counts by cause, unregistered class values, claims that name nothing, pending rechecks and retired names

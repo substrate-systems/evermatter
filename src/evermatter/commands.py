@@ -6899,9 +6899,19 @@ def op_move_file(
             fields=fields,
         )
     except move_file_module.MoveFileError as e:
-        # The outcome leads; a support code follows, marked as diagnostics.
-        raise ValueError(f"{e.code}: {e.reason}" + (f" (diagnostics: {e.diagnostics})" if e.diagnostics else "")) from e
+        raise _refusal_with_diagnostics(e.code, e.reason, e.diagnostics) from e
     return result.as_dict()
+
+
+def _refusal_with_diagnostics(code: str, reason: str, diagnostics: str) -> Exception:
+    """A move refusal as the error a client reads: the reason leads, and the support code behind it
+    (`diagnostics`) travels as a field of its own, never in the message. A refusal without one stays the
+    "CODE: reason" text."""
+    if diagnostics:
+        from .cli_ops import OpError
+
+        return OpError(code, reason, details={"diagnostics": diagnostics})
+    return ValueError(f"{code}: {reason}")
 
 
 _FOLDER_DELETE_REFUSAL = (
@@ -11642,6 +11652,7 @@ def op_process_media(
     operation: ProcessMediaOperation = "process",
     language: str | None = None,
     multilingual: bool = False,
+    languages: list[str] | None = None,
     store: str | None = None,
     diarize: bool | None = None,
     binary_sha256: str | None = None,
@@ -11679,7 +11690,10 @@ def op_process_media(
         path: Governed KB media path; omit for bounded all-media work. Attach-speech and rename-speakers take one recording.
         paths: 1-32 unique governed paths, not for status.
         language: Speech language code; omit to detect.
-        multilingual: Detect language per window (slower).
+        multilingual: Detect language per window (slower), when the languages are unknown; for known languages use `languages`.
+        languages: Process or reprocess a recording that switches between two or more languages: the codes it holds.
+            Each long stretch is read in its own language; short phrases keep the language around them. Not with `language` or `multilingual`.
+            Only the faster-whisper engine reads a set; another engine refuses the call.
         store: Replicate only: the name of a store the vault declares.
         diarize: Request or skip speaker labels on selected audio or video. Omit to keep the item's preference.
         binary_sha256: Attach-speech and attach-readings: SHA-256 of the original, as its Source records it.
@@ -11713,7 +11727,7 @@ def op_process_media(
     if readings or retract or reader is not None:
         raise OpError("READINGS_ARGUMENTS", "readings, retract and reader belong to attach-readings")
     if operation in {"attach-speech", "rename-speakers"}:
-        if any(value is not None for value in (paths, language, store, diarize, tracks)) or multilingual:
+        if any(value is not None for value in (paths, language, languages, store, diarize, tracks)) or multilingual:
             raise OpError("MEDIA_SPEECH_ARGUMENTS", f"{operation} takes one path and its own fields only")
         return _speech_media(
             vault_root, operation, path=path, binary_sha256=binary_sha256, binary_size=binary_size,
@@ -11734,18 +11748,30 @@ def op_process_media(
         raise OpError("STORE_NOT_APPLICABLE", "store applies to replicate only")
     if operation == "reprocess" and path is None and paths is None:
         raise OpError("MEDIA_PATH_REQUIRED", "reprocess needs the path or paths of the media to extract again")
+    from .extract import LANGUAGE_SET_SEPARATOR
+
+    # One route per declaration: a set is `languages`, never a list in `language`.
+    if language is not None and LANGUAGE_SET_SEPARATOR in language:
+        raise OpError("INVALID_LANGUAGE", "language takes one code; give two or more codes as languages")
     try:
-        language, mode = media_processing.declared_language(language, multilingual)
+        language, mode = media_processing.declared_language(language, multilingual, languages)
     except media_processing.MediaProcessingError as error:
         raise OpError(error.code, error.reason) from error
-    multilingual = mode == LANGUAGE_MODE_MULTILINGUAL
+    # A set travels as its codes in `language`; only the bare mode carries no language.
+    multilingual = mode == LANGUAGE_MODE_MULTILINGUAL and language is None
+    # Refused here, before a job is queued: an engine that reads one language per file would fail every job.
+    if mode == LANGUAGE_MODE_MULTILINGUAL and language is not None:
+        from .extract import MultilingualUnsupported, configured_engine, reads_language_sets
+
+        if not reads_language_sets():
+            raise OpError("LANGUAGES_UNSUPPORTED", str(MultilingualUnsupported(configured_engine())))
     if mode is not None and operation not in {"process", "reprocess"}:
         raise OpError(
-            "LANGUAGE_NOT_APPLICABLE", "language and multilingual apply to process and reprocess only"
+            "LANGUAGE_NOT_APPLICABLE", "language, languages and multilingual apply to process and reprocess only"
         )
     if mode is not None and path is None and paths is None:
         raise OpError(
-            "MEDIA_PATH_REQUIRED", "a language or multilingual mode needs the path or paths of the media it applies to"
+            "MEDIA_PATH_REQUIRED", "a language, a set of languages or the multilingual mode needs the path or paths of the media it applies to"
         )
     if operation == "status":
         # Reads only, so there is no batch to scope.
@@ -12292,9 +12318,9 @@ def _media_remediation(code: str) -> str:
     if code == "UNSUPPORTED_MEDIA":
         return "Select a supported governed media artifact."
     if code == "INVALID_LANGUAGE":
-        return "Give the language as the short alphabetic code the speech model uses, or omit it."
+        return "Give each language as the short alphabetic code the speech model uses, or omit it."
     if code == "LANGUAGE_NOT_APPLICABLE":
-        return "Omit the language and the multilingual mode, or select audio or video media."
+        return "Omit the language, the languages and the multilingual mode, or select audio or video media."
     if code == "DIARIZE_NOT_APPLICABLE":
         return "Select audio or video with process or reprocess, or omit the speaker-label choice."
     if code == "TRANSCRIPT_COMPLETE":
@@ -16660,7 +16686,7 @@ def op_reclassify_source(
             preview_digest=preview_digest,
         )
     except reclassify_module.ReclassifyError as error:
-        raise ValueError(f"{error.code}: {error.reason}") from error
+        raise _refusal_with_diagnostics(error.code, error.reason, error.diagnostics) from error
     return result.as_dict()
 
 
@@ -16696,7 +16722,7 @@ def op_propose_reclassification(
             preview_run_id=preview_run_id, cursor=cursor,
         )
     except reclassify_source.ReclassifyError as error:
-        raise ValueError(f"{error.code}: {error.reason}") from error
+        raise _refusal_with_diagnostics(error.code, error.reason, error.diagnostics) from error
 
 
 def op_revert_reclassification(
@@ -16718,7 +16744,7 @@ def op_revert_reclassification(
     try:
         result = reclassify_module.revert(vault_root, path=path, reason=reason)
     except reclassify_module.ReclassifyError as error:
-        raise ValueError(f"{error.code}: {error.reason}") from error
+        raise _refusal_with_diagnostics(error.code, error.reason, error.diagnostics) from error
     return result.as_dict()
 
 
@@ -18004,16 +18030,17 @@ def _unreviewed_profile_refusal(
     """A new profile note's commit refuses it without the hash of its preview (`note.note`)."""
     if not leaf["validate_only"]:
         semantic_writes_module.require_profile_preview(
-            vault_root, note_type, previewed=leaf["draft_hash"] is not None, basis=basis
+            vault_root, note_type, previewed=leaf["draft_hash"] is not None, basis=basis, step="create",
         )
 
 
 def _profile_successor_refusal(
     vault_root: Path, note_type: str, leaf: Mapping[str, Any], basis: note_types.Basis
 ) -> None:
-    """A replacement's commit refuses a profile successor, before its fields (`replace.replace`). The predecessor's
-    type needs the page, so only the successor's counts here."""
-    semantic_writes_module.refuse_profile_supersession(vault_root, note_type, basis=basis)
+    """A replacement's commit refuses a profile predecessor or successor, before its fields (`replace.replace`)."""
+    semantic_writes_module.refuse_profile_supersession(
+        vault_root, replace_module.predecessor_type(vault_root, leaf.get("old_path") or ""), note_type, basis=basis,
+    )
 
 
 #: A `remember` commit validates the fields first; a replacement refuses a profile first.
@@ -18344,6 +18371,38 @@ def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mappin
 _DECLARED_REFUSAL_SECONDS = 0.5
 
 
+def _unreviewed_profile_observation_refusal(
+    vault_root: Path, arguments: Mapping[str, Any], _budget: Any,
+) -> Exception | None:
+    """The `PROFILE_PREVIEW_REQUIRED` refusal that an observation's commit gives a profile page, or None.
+
+    A commit that changes a profile page needs the transition token of its preview (`require_profile_preview`,
+    which `semantic_writes.preflight_existing` runs). This reads only a page that the call names by the path
+    of a file; a title or a unit reference can name another page once an earlier save lands. The page's type and the
+    registry that selects the profile type are what `declared_refusal_before_queueing` guards.
+    """
+    leaf = _arguments_with_defaults(op_observe_memory, arguments)
+    path = str(leaf["path"] or "").strip()
+    if (
+        leaf["unit_ref"] or leaf["transition_token"] or leaf["validate_only"] or leaf["operation"] == "validate"
+        or not page_names_module.names_file(vault_root, path)
+    ):
+        return None
+    try:
+        rel = page_names_module.resolve_reference(vault_root, path)
+        source, _guard = vault.read_guarded_text(vault_root, vault_root / rel)
+        page_type = vault.parse_frontmatter(source)[0].get("type")
+        semantic_writes_module.require_profile_preview(
+            vault_root, page_type, previewed=False,
+            step=observe_memory_module.profile_preview_step(str(leaf["operation"]).strip().lower()),
+        )
+    except semantic_writes_module.SemanticWriteError as error:
+        return observe_memory_module.ObserveMemoryError(error.code, error.reason).leaf_error()
+    except Exception:  # noqa: BLE001 - a page that cannot be named or read is the commit's to judge
+        return None
+    return None
+
+
 #: The busy check of each command whose saves carry values that a collection declares: each reads the
 #: declaration within the budget it is given and answers the refusal its own commit would give, or None.
 _DECLARED_VALUE_REFUSALS = MappingProxyType({
@@ -18352,6 +18411,7 @@ _DECLARED_VALUE_REFUSALS = MappingProxyType({
     # The registry's own command names whose `note_type` argument the declared check resolves.
     "remember": _note_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
     "replace_memory": _replacement_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
+    "observe_memory": _unreviewed_profile_observation_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
 })
 
 
@@ -18430,13 +18490,101 @@ def _edit_memory_source_refusal(vault_root: Path, arguments: Mapping[str, Any], 
     return _edited_source_refusal(vault_root, arguments, lambda error: ValueError(_leaf_error_message(error)))
 
 
-def _observation_source_refusal(vault_root: Path, arguments: Mapping[str, Any], _budget: Any) -> Exception | None:
+def _unknown_target_page_refusal(
+    vault_root: Path,
+    raw: str,
+    budget: Any,
+    *,
+    field: str,
+    open_target: Callable[[Path, str], object],
+    refusal_for: Callable[[Exception, str], Exception],
+) -> Exception | None:
+    """The refusal that a commit gives a target page that the vault does not hold, or None.
+
+    The commit resolves the name as a title, then opens the page (`open_target`, the commit's own step, which
+    raises an error whose `code` is `NOT_FOUND` or `OLD_NOT_FOUND` for a missing page); this runs those same two
+    steps against the resident title index, which it never builds. A save that may make the page appear
+    (`Command.creates_no_page` unset), open now or accepted before this one queues, leaves the check to the
+    replay; a queue of observations does not. The refusal names the nearest titles (`page_names.near_titles`),
+    so the caller can send the right one: `refusal_for` builds the commit's own error from the missing page's
+    error and that remediation.
+    """
+    from . import save_answer, write_intake
+
+    if not raw or memory_refs_module.names_reference(raw) or page_names_module.names_file(vault_root, raw):
+        return None
+    marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining())
+    if marker is None or any(entry.creates_page for entry in save_answer.others_in_flight()):
+        return None
+    missing = None
+    near: list[tuple[str, str]] = []
+    try:
+        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+            resolver = find_module.writer_resolver_snapshot(vault_root, allow_disk=False)
+            if resolver is None:
+                return None
+            resolved = page_names_module.resolve_page(
+                vault_root, raw, prefer=page_names_module.prefer_editable, field=field, resolver_for=lambda: resolver,
+            )
+            try:
+                open_target(vault_root, resolved)
+            except Exception as error:  # noqa: BLE001 - only a missing page is refused here; the commit judges any other
+                if getattr(error, "code", None) in {"NOT_FOUND", "OLD_NOT_FOUND"}:
+                    missing = error
+            if missing is not None:
+                near = page_names_module.near_titles(vault_root, resolver, raw)
+    except Exception:  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
+        return None
+    if missing is None:
+        return None
+    if budget.remaining() <= 0 or any(entry.creates_page for entry in save_answer.others_in_flight()):
+        return None
+    if write_intake.page_created_since(vault_root, marker, seconds=budget.remaining()) is not False:
+        return None
+    if near:
+        # The public tool shape names a page by its title everywhere, so a storage path would be the one place it leaks.
+        by_title = capabilities_module.shows_links_by_title()
+        listed = "; ".join(f"\u201c{title}\u201d" if by_title else f"\u201c{title}\u201d ({path})" for title, path in near)
+        remediation = f"No note has that title or path. The closest are {listed}. Send the call again with one of them."
+    else:
+        remediation = (
+            "No note has that title or path, and no close title was found. Find the note with "
+            f"{capabilities_module.active_tools_text('find')}, or create it with "
+            f"{capabilities_module.active_tools_text('remember')}, then send the call again."
+        )
+    return refusal_for(missing, remediation)
+
+
+def _unknown_observed_page_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
+    """The `NOT_FOUND` refusal that an observation's commit gives a page that the vault does not hold, or None."""
+
+    def refusal_for(error: Exception, remediation: str) -> Exception:
+        refusal = observe_memory_module.page_refusal(error)
+        refusal.remediation = remediation
+        return refusal.leaf_error()
+
+    return _unknown_target_page_refusal(
+        vault_root, str(arguments.get("path") or "").strip(), budget, field="path",
+        open_target=edit_module.admitted_target, refusal_for=refusal_for,
+    )
+
+
+def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
+    """The `OLD_NOT_FOUND` refusal that a replacement's commit gives a predecessor that the vault does not hold, or None."""
+    return _unknown_target_page_refusal(
+        vault_root, str(arguments.get("old_path") or "").strip(), budget, field="old_path",
+        open_target=replace_module.require_predecessor_page,
+        refusal_for=lambda error, remediation: ValueError(f"{_leaf_error_message(error)} Remediation: {remediation}"),
+    )
+
+
+def _observation_source_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
     # A unit reference can move the observation to the page that holds the unit, which an earlier save can change.
     if arguments.get("unit_ref"):
         return None
     return _edited_source_refusal(
         vault_root, arguments, lambda error: observe_memory_module.page_refusal(error).leaf_error(),
-    )
+    ) or _unknown_observed_page_refusal(vault_root, arguments, budget)
 
 
 #: The busy check of each command whose commit refuses its target page or file for what the vault already
@@ -18445,6 +18593,7 @@ _TARGET_REFUSALS = MappingProxyType({
     "preserve_evidence": _taken_evidence_name_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
     "edit_memory": _edit_memory_source_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
     "observe_memory": _observation_source_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
+    "replace_memory": _unknown_predecessor_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
 })
 
 
@@ -18855,7 +19004,8 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         "path",
         _MCRC,
         ("observe_memory",),
-        {"public_title": "Check or edit a note entry", "surface": "primary", "actions": ("update", "save"), "first_run_safe": False},
+        {"public_title": "Check or edit a note entry", "surface": "primary", "actions": ("update", "save"), "first_run_safe": False,
+         "creates_no_page": True},
     ),
     (
         "replace_memory",
@@ -19531,6 +19681,7 @@ def _build_product_commands() -> tuple[Command, ...]:
                 busy_intake=name in _BUSY_INTAKE_COMMANDS,
                 receipted_intake=registered is not None and any(entry.receipted for entry in registered.entries),
                 sets_any_frontmatter_field=bool(meta.get("sets_any_frontmatter_field", False)),
+                creates_no_page=bool(meta.get("creates_no_page", False)),
                 takes_upload=bool(meta.get("takes_upload", False)),
                 prepare_arguments=meta.get("prepare_arguments"),
                 admit_before_replay=meta.get("admit_before_replay"),

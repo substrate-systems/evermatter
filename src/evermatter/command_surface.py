@@ -475,6 +475,9 @@ class Command:
     #: and no added link behind it (a page's status can change what the relation barrier judges). A save that writes only fixed fields of its own,
     #: such as a supersession's `status` and `superseded_by`, leaves it unset.
     sets_any_frontmatter_field: bool = False
+    #: A queueable save that only changes pages that already exist and never makes a missing page appear. A check
+    #: that refuses a page the vault lacks (`commands.declared_refusal_before_queueing`) can then hold behind it.
+    creates_no_page: bool = False
     #: A save that takes an `upload` declaration. With one it issues a single-use ticket instead of writing, so the
     #: writer lease never replays its reply to another call (`writer_lease._replay_route`).
     takes_upload: bool = False

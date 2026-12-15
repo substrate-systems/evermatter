@@ -454,6 +454,29 @@ def _error(code: str, reason: str) -> CurationError:
     return CurationError(code, reason)
 
 
+@dataclass
+class CurationMoveRefused(CurationError):
+    """A move step that the move leaf refused with a support code behind its reason.
+
+    The reason leads and names what to change; the support code (`diagnostics`) travels as a field of
+    the error a client reads, in the shape `OpError` gives its details, never in the message.
+    """
+
+    diagnostics: str = ""
+
+    def as_public_dict(self) -> dict[str, Any]:
+        from .cli_ops import OpError
+
+        return OpError(self.code, self.reason, details={"diagnostics": self.diagnostics}).as_public_dict()
+
+
+def _move_refusal(code: str, reason: str, diagnostics: str) -> CurationError:
+    """A move leaf's refusal as the curation error that keeps its diagnostics."""
+    if diagnostics:
+        return CurationMoveRefused(code, reason, diagnostics=diagnostics)
+    return _error(code, reason)
+
+
 def _write_refusal(error: Exception, what: str) -> CurationError:
     """The refusal for an artifact write that did not land: a collision only where a create-only
     target already exists, else the write's own code and the cause. The cause is the batch writer's
@@ -472,8 +495,9 @@ def _write_refusal(error: Exception, what: str) -> CurationError:
     return _error("CURATION_STORE_WRITE_FAILED", f"{what} was not written: {cause}")
 
 
-#: How long a caller refused by `_run_claim` waits before it retries: one step's short work.
-_RUN_BUSY_RETRY_AFTER_MS: Final[int] = 1000
+#: How long a caller refused by `_run_claim`, or told that another call of its arguments still prepares
+#: (`relocate`), waits before it retries: one step's short work.
+RUN_BUSY_RETRY_AFTER_MS: Final[int] = 1000
 
 
 @dataclass
@@ -498,7 +522,7 @@ class CurationRunBusy(CurationError):
             "error_code": self.code,
             "status": "retryable",
             "committed": self.leaf_committed,
-            "retry_after_ms": _RUN_BUSY_RETRY_AFTER_MS,
+            "retry_after_ms": RUN_BUSY_RETRY_AFTER_MS,
         }
 
 
@@ -594,6 +618,23 @@ def is_still_proposed(vault_root: Path, run_id: str, plan_fingerprint: str) -> b
     except (CurationError, OSError):
         return False
     return state.get("phase") == "proposed" and state.get("plan_fingerprint") == plan_fingerprint
+
+
+#: The actions that prepare a whole plan before they write anything, so a request worker runs them and only the
+#: seal visits the store thread (`prepares_beside_store`). `propose` is absent: a caller-given plan is small and
+#: seals on the store thread as it always has.
+# nosemgrep: ep-word-set -- members of the closed curation action enum above, decided per action's code.
+_PREPARES_BESIDE_STORE: Final[frozenset[str]] = frozenset({"relocate"})
+
+
+def prepares_beside_store(kwargs: Mapping[str, Any]) -> bool:
+    """Whether these `maintain_memory` arguments run a curation action whose preparation runs on the request worker.
+
+    A store-mode vault's write runs on the store thread, and relocate's derivation and preparation read work that
+    grows with the vault, while every save queued behind them could be refused as busy. Only its seal needs the
+    store thread (`relocate._seal`); apply and resume, which commit pages, stay there.
+    """
+    return kwargs.get("mode") == "curation" and kwargs.get("curation_action") in _PREPARES_BESIDE_STORE
 
 
 def guards_own_boundary(kwargs: Mapping[str, Any]) -> bool:
@@ -2582,6 +2623,12 @@ def _prepare_step(
             if kind == "move":
                 # The undo lands the pre-step bytes from the sealed `restore` delta, so no preimage.
                 source, before_hash = _read_target(vault_root, path)
+                # The validation (a store-mode one holds no boundary) and this read are two reads of one
+                # page: seal the pair only when both saw the same bytes, or the delta below is cut from
+                # bytes the move never judged.
+                judged = next((row["content_hash"] for row in validation.before if row.get("path") == path), None)
+                if judged != before_hash:
+                    raise _error("CURATION_BINDING_STALE", f"{path!r} changed while its move was validated")
                 after_text = validation.after_text
                 if after_text is None or after_text == source:
                     # Recovery tells a rename that ran from one that did not by the destination's
@@ -4422,7 +4469,7 @@ def _dispatch_step(
         try:
             result = move_module.move_file(vault_root, **call, _stage=stage)
         except move_module.MoveFileError as error:
-            raise _error(error.code, error.reason) from error
+            raise _move_refusal(error.code, error.reason, error.diagnostics) from error
         return result.as_dict()
     if kind == REPOINT_STEP_KIND:
         from . import repoint_links
@@ -4668,7 +4715,7 @@ def _adopt_rename(
                 exact_content=kind != "move",
             )
         except move_module.MoveFileError as error:
-            raise _error(error.code, error.reason) from error
+            raise _move_refusal(error.code, error.reason, error.diagnostics) from error
         if not pending.consumed:
             raise _error("CURATION_OUTCOME_UNCERTAIN", "the adopted move did not commit its witness")
     validated = _validate_witness(
@@ -5912,12 +5959,15 @@ def _stopped(
         committed: bool | None = error.leaf_committed
     else:
         committed = False if step_id is not None and refusals(after) > refusals(before) else None
-    return {
+    stopped = {
         "code": getattr(error, "code", None),
         "reason": getattr(error, "reason", None) or getattr(error, "message", None) or str(error),
         "step": step_id,
         "committed": committed,
     }
+    if isinstance(error, CurationMoveRefused) and error.diagnostics:
+        stopped["diagnostics"] = error.diagnostics
+    return stopped
 
 
 #: The refusals that say only that another writer held the run or the vault for a moment.

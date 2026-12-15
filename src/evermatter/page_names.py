@@ -17,6 +17,7 @@ pages hold resolves to nothing, exactly like an unknown title.
 from __future__ import annotations
 
 import base64
+import difflib
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,6 +43,8 @@ from .kbdir import kb_page_target, managed_join, managed_root
 MAX_CANDIDATES = 5
 #: Newest-first ordering reads the frontmatter of the candidates, so the read is bounded.
 _MAX_CANDIDATES_READ = 100
+#: A refusal for a name that matches no page offers at most this many near titles.
+MAX_NEAR_TITLES = 3
 #: The retry names the id of the page the caller picks; the caller fills it in.
 ID_PLACEHOLDER = "<id>"
 #: Pages that share one id (a copied file) cannot be told apart by it, so the retry names a path.
@@ -393,6 +396,60 @@ def resolve_page(
     if len(paths) > 1:
         raise _ambiguous(root, paths, field, named=f"are titled \u201c{raw}\u201d")
     return resolve_reference(root, paths[0] if paths else raw)
+
+
+#: Titles that a value contains, or resembles, are looked for by one scan of the held titles. A resemblance costs a
+#: string ratio per title, which grows with the title count, so it is skipped above this many titles to stay within the
+#: 0.5 s that a call-time refusal has; a containment is one substring test per title and is always run.
+MAX_TITLES_RESEMBLED = 5_000
+#: A value shorter than this contains in too many titles to name any of them.
+MIN_CONTAINED_KEY = 3
+
+
+def _titles_nearest(key: str, held: Iterable[str]) -> list[str]:
+    """The held titles that `key` is contained in, shortest first, then those it resembles, best first."""
+    titles = list(held)
+    containing = sorted(
+        (title for title in titles if len(key) >= MIN_CONTAINED_KEY and key in title), key=lambda t: (len(t), t),
+    )
+    if len(titles) > MAX_TITLES_RESEMBLED:
+        return containing
+    matcher = difflib.SequenceMatcher()
+    matcher.set_seq2(key)
+    scored: list[tuple[float, str]] = []
+    for title in titles:
+        matcher.set_seq1(title)
+        # The cheap upper bounds first, as `difflib.get_close_matches` does, so the full ratio runs rarely.
+        if matcher.real_quick_ratio() >= 0.6 and matcher.quick_ratio() >= 0.6 and (score := matcher.ratio()) >= 0.6:
+            scored.append((score, title))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return list(dict.fromkeys([*containing, *(title for _score, title in scored)]))
+
+
+def near_titles(root: Path, resolver: Any, raw: str) -> list[tuple[str, str]]:
+    """The titles of visible, editable pages that `raw` nearly spells, each with its path, closest first.
+
+    A title that contains the value comes before a title that only resembles it. The pages are the ones
+    `resolve_page` could have named: a withheld page is dropped as the list is walked, so it never takes a slot
+    from a page the caller may see. The cost is bounded by `MAX_TITLES_RESEMBLED`.
+    """
+    visible = egress.visible_page_filter(root)
+    near: list[tuple[str, str]] = []
+    with egress.decide_without_receipt(root):
+        # The value is ranked against titles that the vault holds, so a spelling the vault lacks never decides anything.
+        for title in _titles_nearest(vault.title_key(raw), resolver.titles):
+            for candidate in vault.wikilink_candidates(
+                resolver.candidates_by_key, resolver.titles[title], title_key=title, visible=visible,
+            ):
+                if (
+                    candidate.display_title
+                    and prefer_editable(candidate.path)
+                    and not reserved_paths.classify_logical(candidate.path).blocked
+                ):
+                    near.append((candidate.display_title, candidate.path))
+            if len(near) >= MAX_NEAR_TITLES:
+                break
+    return near[:MAX_NEAR_TITLES]
 
 
 def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:

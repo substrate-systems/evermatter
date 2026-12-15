@@ -999,10 +999,12 @@ class DerivedDrain:
                 if pending and processed:
                     interval = RETRY_SECONDS
                 elif pending:
+                    # A busy pass leaves the wait at zero, and doubling zero stays zero: without the floor a
+                    # stranded batch keeps the drain taking the boundary pass after pass.
                     interval = min(
                         MAX_RETRY_SECONDS,
                         RETRY_SECONDS
-                        if interval >= IDLE_POLL_SECONDS
+                        if interval >= IDLE_POLL_SECONDS or interval < RETRY_SECONDS
                         else interval * 2,
                     )
                 else:

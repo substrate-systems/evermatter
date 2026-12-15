@@ -30,6 +30,8 @@ def check_entry(kind: str, spec: dict[str, Any]) -> None:
         raise ValueError(f"{kind}: the media model manifest entry names no licence source")
     if "recognisers" in spec:
         _check_recognisers(kind, spec)
+    if "faster_whisper" in spec:
+        _check_declared_set(kind, spec)
 
 
 #: The keys each node of a recogniser group must hold. The reader reads them on a picture's path, so a
@@ -83,6 +85,48 @@ def _check_recognisers(kind: str, spec: dict[str, Any]) -> None:
         for code in replaceable:
             if code == text_scripts.HAN_SCRIPT or code in others:
                 raise ValueError(f"{kind}: {where} may not replace {code}: Han never replaces, and another recogniser reads it")
+
+
+_DECLARED_SET_KEYS = (
+    "window_seconds", "detection_batch", "detection_batch_cpu", "min_vote_seconds", "switch_margin",
+    "max_gap_seconds", "max_run_seconds",
+)
+
+
+def _check_declared_set(kind: str, spec: dict[str, Any]) -> None:
+    """Refuse the thresholds of a declared language set that the engine cannot honour.
+
+    The engine reads at most one window of `chunk_seconds` from each clip and silently drops the rest,
+    so a run or a detection window longer than that would lose speech without any error.
+    """
+    values = spec["faster_whisper"].get("declared_set")
+    where = f"{kind}: faster_whisper.declared_set"
+    if not isinstance(values, dict):
+        raise ValueError(f"{where} is missing")
+    missing = [key for key in _DECLARED_SET_KEYS if key not in values]
+    if missing:
+        raise ValueError(f"{where} lacks {', '.join(missing)}")
+    numbers = {key: values[key] for key in _DECLARED_SET_KEYS}
+    if any(isinstance(value, bool) or not isinstance(value, int | float) for value in numbers.values()):
+        raise ValueError(f"{where} holds a value that is not a number")
+    engine_window = spec["chunk_seconds"]
+    if not 0 < values["max_run_seconds"] <= engine_window:
+        raise ValueError(
+            f"{where}.max_run_seconds is {values['max_run_seconds']}; it must be above 0 and at most "
+            f"{engine_window}, the engine's window in seconds"
+        )
+    if not 0 < values["window_seconds"] <= values["max_run_seconds"]:
+        raise ValueError(f"{where}.window_seconds must be above 0 and at most max_run_seconds")
+    if not 0 < values["switch_margin"] <= 1:
+        raise ValueError(f"{where}.switch_margin must be above 0 and at most 1: it is a lead in probability")
+    if values["min_vote_seconds"] < 0 or values["max_gap_seconds"] < 0:
+        raise ValueError(f"{where}.min_vote_seconds and max_gap_seconds must not be negative")
+    if values["min_vote_seconds"] > values["window_seconds"]:
+        # No window could ever vote, and every recording would fall back to the likeliest rule.
+        raise ValueError(f"{where}.min_vote_seconds must be at most window_seconds")
+    for key in ("detection_batch", "detection_batch_cpu"):
+        if not isinstance(values[key], int) or values[key] < 1:
+            raise ValueError(f"{where}.{key} must be a whole number of windows, at least 1")
 
 
 def model_spec(kind: str) -> dict[str, Any]:

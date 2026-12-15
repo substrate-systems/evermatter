@@ -2168,7 +2168,9 @@ A client then points at `http://127.0.0.1:8764/mcp` with
   - The command reads the session settings (`EVERMATTER_JWT_SIGNING_KEY`,
     `EVERMATTER_GITHUB_USER_ID`, `EVERMATTER_GITHUB_USERNAME` and any shared
     session storage) from its environment, else from `service.env`. So it runs
-    as a user that can read `service.env`.
+    as the service's user: unless `service.env` names shared session storage,
+    another user keeps its own session store, so the service refuses its
+    session even when that user can read `service.env`.
   - The signing key can forge any owner session. Use the command's own
     session only for a script that runs as the service's user. Give a script
     under another user, or in a sandbox, a token file instead, never the key.
@@ -2181,13 +2183,15 @@ A client then points at `http://127.0.0.1:8764/mcp` with
   - When the service refuses the command's own session, it answers
     `LOCAL_SERVICE_REFUSED` with cause `session_settings_differ`. Unset any
     session setting your environment exports, since it overrides
-    `service.env`, or restart the service if `service.env` changed after it
-    started.
+    `service.env`; restart the service if `service.env` changed after it
+    started; or run the command as the service's user.
   - Each call revokes and deletes its session after the answer, and removes
     up to three ended sessions that killed runs left. So repeated calls
     leave no records behind.
   - The whole call, the session's setup and cleanup included, ends by the
-    deadline. Any unexpected failure prints one JSON error envelope with
+    deadline while the session store answers. A session store that stops
+    answering, such as one on a hung mount, holds the command, and nothing
+    prints until it answers. Any unexpected failure prints one JSON error envelope with
     `AGENDA_READ_FAILED`, never a traceback.
 - `evermatter attach <file> --scope <scope> --category <category>` sends a file's
   bytes to the local `/upload` and prints the handle the service returns. It

@@ -98,11 +98,10 @@ def _unreadable_boundary() -> OpError:
 
 
 def require_readable_boundary(root: Path) -> None:
-    """Refuse when the access boundary cannot be read. The dispatcher runs it before its disclosure boundary opens.
+    """Refuse with `AGENDA_BOUNDARY_UNREADABLE` when the access boundary cannot be read; it reads no content.
 
-    That boundary's receipt reads the access boundary again after the census, and its own failure would then
-    answer in place of `AGENDA_BOUNDARY_UNREADABLE`. The refusal reads the access boundary but no content, and takes
-    no input, so it needs no receipt. Every other refusal stays in the census, inside the boundary.
+    The dispatcher calls it before the disclosure boundary opens, whose receipt would read the access boundary
+    again and answer its own failure instead.
     """
     from .governance.principal import effective_principal
 

@@ -50,6 +50,7 @@ from . import (
     link_record,
     preserve,
     private_json,
+    query_data,
     semantic_segments,
     upload_sessions,
 )
@@ -860,6 +861,7 @@ class _FiledDiscussion:
     kept: int
     held: int
     stated: int | None
+    bounded: bool = False
 
 
 def _local_media(text: str) -> Path:
@@ -1001,11 +1003,24 @@ async def _file_discussion(
     reduced = link_discussion.reduce(
         info, provider=tie.key, provider_id=tie.provider_id, page_url=tie.address,
         max_comments=settings["max_comments"], now=dt.datetime.now(dt.UTC),
+        # The bound that dataset.query reads: a larger file would be kept but refused when read.
+        max_bytes=query_data.MAX_FILE_BYTES,
     )
     if not reduced.held:
         return None
     path = directory / "discussion.json"
-    if not path.is_file():  # a rerun sends the bytes of the first reduction
+    if path.is_file():  # a rerun sends the bytes of the first reduction
+        # The counts the line reports are the sent file's own, not a fresh reduction's under newer settings.
+        try:
+            sent = json.loads(path.read_bytes())
+            reduced = link_discussion.Discussion(
+                document=sent, kept=sent["comments_kept"], held=sent["comments_in_metadata"],
+                stated=None if sent["comment_count"] == link_discussion.UNKNOWN else sent["comment_count"],
+                bounded=bool(sent.get("stopped_by_size")),
+            )
+        except (ValueError, KeyError, TypeError):
+            path.unlink(missing_ok=True)  # a damaged cache file is rebuilt from this run's reduction
+    if not path.is_file():
         # The service sends a file larger than one request in parts, so only its own refusal below bounds the size.
         path.write_bytes(reduced.to_bytes())
     name = _discussion_name(tie)
@@ -1041,7 +1056,7 @@ async def _file_discussion(
     page = stored.get("page") or (stored.get("caption") or {}).get("page")
     if stored.get("state") not in ("stored", "already_stored") or not page:
         raise _unconfirmed("the discussion page", stored)
-    filed = _FiledDiscussion(page, reduced.kept, reduced.held, reduced.stated)
+    filed = _FiledDiscussion(page, reduced.kept, reduced.held, reduced.stated, reduced.bounded)
     private_json.write_object(directory / "discussion-page.json", asdict(filed))
     return filed
 
@@ -1243,11 +1258,26 @@ async def _save_local_file(
         parts = [f"{lead} with its link"]
         if filed is not None:
             parts[0] += f" and {filed.kept} of {filed.held} comments" if filed.kept < filed.held else f" and {filed.kept} comments"
+            # The site's count can include removed or held comments, so the line states it and claims no cause.
+            if filed.stated is None:
+                parts[0] += " (the site's total is unknown)"
+            elif filed.stated != filed.held:
+                parts[0] += f" (the site states {filed.stated})"
+            if filed.bounded:
+                parts[0] += "; the rest would make the file too large to read back"
         first = f"Saved: {parts[0]}; nothing was downloaded."
         if earlier_note:
             first += " The earlier note on this link stays."
         if not_kept is not None:
             first += f" The comments were not kept: {not_kept}."
+        if filed is None and not_kept is None and metadata is not None and settings is not None:
+            stated = link_discussion.stated_count(metadata)
+            if stated:
+                # The downloader writes the count but no comments unless asked, so name the option that fetches them.
+                # The Source is now saved, and a rerun cannot add comments to it, so the advice is for the next post.
+                first += (f" The metadata holds none of the {stated} comments the site states, so this post is saved"
+                          " without them and saving it again will not add them. To keep a post's comments, have the"
+                          " downloader write them (yt-dlp --write-comments) before you save it.")
         if tie.untied:
             first += " The metadata was not tied to the link, so none of it was used."
         diagnostics = [f"source: {source}", f"size: {size:,} bytes", f"raw protected: {'yes' if protect else 'no'}"]

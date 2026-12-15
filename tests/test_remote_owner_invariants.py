@@ -11,6 +11,7 @@ the vault root. Both are pinned here structurally, the second behaviourally too.
 from __future__ import annotations
 
 import ast
+import functools
 import os
 from pathlib import Path
 
@@ -24,11 +25,29 @@ _ENV_MARKERS = (".env", "env_path", "service_env", "environment_file", "dotenv")
 _LOADERS = {"load_dotenv", "load_dotenv_func", "dotenv_values", "dotenv_settings"}
 
 
-def _modules() -> list[tuple[str, ast.Module]]:
-    return [
-        (str(path.relative_to(SRC)), ast.parse(path.read_text(encoding="utf-8")))
+@functools.cache
+def _sources() -> tuple[tuple[str, str, str], ...]:
+    """Each package module's name, source text and case-folded text, read once per run."""
+    return tuple(
+        (str(path.relative_to(SRC)), text, text.casefold())
         for path in sorted(SRC.rglob("*.py"))
-    ]
+        for text in [path.read_text(encoding="utf-8")]
+    )
+
+
+@functools.cache
+def _tree(name: str) -> ast.Module:
+    return ast.parse(next(text for module, text, _ in _sources() if module == name))
+
+
+def _modules(*words: str) -> list[tuple[str, ast.Module]]:
+    """The modules whose source names any of `words`, ignoring case, each parsed once per run.
+
+    Parsing the whole package was most of this module's time. A scan for a name or a marker finds nothing in a
+    file whose text never names it, so only the files that do are parsed.
+    """
+    folded = [word.casefold() for word in words]
+    return [(name, _tree(name)) for name, _, text in _sources() if any(word in text for word in folded)]
 
 
 def _call_name(node: ast.Call) -> str | None:
@@ -59,9 +78,8 @@ def _importers(modules: list[tuple[str, ast.Module]], target: str) -> set[str]:
 
 
 def test_only_the_operator_setup_wizard_writes_an_environment_file() -> None:
-    modules = _modules()
     writers: set[str] = set()
-    for name, tree in modules:
+    for name, tree in _modules(*_ENV_MARKERS):
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and _call_name(node) in _WRITE_CALLS:
                 text = ast.unparse(node).casefold()
@@ -71,11 +89,14 @@ def test_only_the_operator_setup_wizard_writes_an_environment_file() -> None:
 
     # ...and that writer is reachable only from the operator's CLI, never from
     # a product command, a REST route, a transfer route or the MCP server.
-    assert _importers(modules, "remote_setup_wizard") <= {"setup_wizard.py", "__main__.py"}
+    def importers(target: str) -> set[str]:
+        return _importers(_modules(target), target)
+
+    assert importers("remote_setup_wizard") <= {"setup_wizard.py", "__main__.py"}
     # `rename_migration` is the operator's `setup --migrate` body: only the setup wizard runs it
     # (never a product command, route or server), so it may reach the wizard it belongs to.
-    assert _importers(modules, "setup_wizard") <= {"__main__.py", "rename_migration.py"}
-    assert _importers(modules, "rename_migration") <= {"setup_wizard.py"}
+    assert importers("setup_wizard") <= {"__main__.py", "rename_migration.py"}
+    assert importers("rename_migration") <= {"setup_wizard.py"}
 
 
 #: Every in-process `.env` loader must resolve its file through one of these
@@ -93,7 +114,7 @@ def test_every_env_file_loader_reads_only_the_working_directory_env() -> None:
     the behavioural tests below -- and `tests/test_dotenv_guard.py` -- do
     that."""
     offenders: list[str] = []
-    for name, tree in _modules():
+    for name, tree in _modules(*_LOADERS):
         for function in ast.walk(tree):
             if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
@@ -112,9 +133,16 @@ def test_every_env_file_loader_reads_only_the_working_directory_env() -> None:
                 # Map the names of a path that their caller has already guarded;
                 # each caller is checked here, because both are loader names.
                 continue
-            if (name, function.name) == ("agenda_session.py", "_authority"):
-                # Reads the installer's service.env, never a working-directory file. The service loads that
-                # same file through its unit, so the guard adds nothing; its vault walk would load vault code.
+            if (name, function.name) == ("agenda_session.py", "_read_service_env") and not (
+                function.args.args or function.args.posonlyargs or function.args.kwonlyargs
+                or function.args.vararg or function.args.kwarg
+            ):
+                # Exempt only while it takes no path: it reads the installer's service.env, which it locates itself through
+                # `credentials.service_env_path()` (a caller-set
+                # EVERMATTER_SERVICE_ENV can name another file), never a working-directory `.env`. On
+                # systemd the service's unit loads the same file; launchd keeps the values set at install.
+                # Routing it through `dotenv_guard` would import vault code, which `evermatter agenda` must
+                # not load (`test_agenda_client.py::test_the_subcommand_loads_no_registry_vault_store_or_query_code`).
                 continue
             if (name, function.name) == ("managed_stop.py", "_file_placement"):
                 # Decodes the loaded unit's EnvironmentFile text only to compare its placement
@@ -129,17 +157,13 @@ def test_every_env_file_loader_reads_only_the_working_directory_env() -> None:
     # working directory.
     guard = next(
         node
-        for module, tree in _modules()
-        if module == "dotenv_guard.py"
-        for node in ast.walk(tree)
+        for node in ast.walk(_tree("dotenv_guard.py"))
         if isinstance(node, ast.FunctionDef) and node.name == "dotenv_load_guard"
     )
     assert "path.parent.resolve()" in ast.unparse(guard)
     convenience = next(
         node
-        for module, tree in _modules()
-        if module == "dotenv_guard.py"
-        for node in ast.walk(tree)
+        for node in ast.walk(_tree("dotenv_guard.py"))
         if isinstance(node, ast.FunctionDef) and node.name == "working_directory_dotenv"
     )
     assert "Path.cwd() / '.env'" in ast.unparse(convenience)

@@ -699,6 +699,7 @@
           "required": ["enabled"],
           "properties": {"enabled": {"type": "boolean"}}
         },
+        "uploadAllCells": {"type": "boolean", "description": "Select every cell for uploads and downloads; the uploadCellIds list is then ignored."},
         "uploadCellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}},
         "uploadSessions": {
           "type": "object",

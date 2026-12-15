@@ -86,9 +86,8 @@ def test_admission_identity_scan_uses_index_without_external_sort(store):
     with request_scope(_external()), runtime.read_session(store.root, store.handle.path) as session:
         session.connection.set_trace_callback(statements.append)
         assert session.admit(CID).visible_count == 1
-    scans = [sql for sql in statements if sql.startswith(
-        "SELECT row_id,item_key,row_version,payload_hash,view_path,governance_json "
-    )]
+    # Every row scan selects the subject columns first; the columns after them vary with lineage reading.
+    scans = [sql for sql in statements if sql.startswith(f"SELECT {governance._ROW_COLUMNS}")]
     assert scans
     for sql in scans:
         plan = [row[3] for row in store.connection.execute("EXPLAIN QUERY PLAN " + sql)]

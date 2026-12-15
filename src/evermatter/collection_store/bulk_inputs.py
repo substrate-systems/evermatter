@@ -261,6 +261,9 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
                     "source is not a preserved Sources or Evidence page; give that page's vault path, such as "
                     f"{managed_join('Sources/<folder>/<name>.md')}, not its title or a link", source=reference)
                 continue
+            if settlement is None:
+                # An import's settlement cites its job's own Source, which the job's start and batches check.
+                writer._operation.require_identified_sources((resolved,))
             values = (settlement.prepared_row(index, manifest, reference, resolved, raw["item"])
                       if settlement is not None else None)
             if values is None:

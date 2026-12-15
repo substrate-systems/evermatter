@@ -712,6 +712,28 @@ def test_an_edit_after_a_new_file_the_store_does_not_own_reads_no_page_of_the_va
     assert context.as_dict() == full_build(warm, monkeypatch).as_dict()
 
 
+def test_the_writers_shared_resolver_after_a_commit_reads_no_page_of_the_vault(
+    warm, writer, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: the writer's shared resolver is keyed on the store revision that every commit
+    moves, so after every save its next caller (a writer, or the query-resolver warm-up beside requests) read
+    every page of the vault again. It now takes the resident corpus's maps, which equal a build from the store."""
+    worker_writes(monkeypatch)
+    first = create(warm, "Probe page")
+    find.shared_resolver(warm)
+    builds = count_resolver_builds(monkeypatch)
+
+    second = create(warm, "Second probe")
+    edit(warm, first)
+    move(warm, second)
+    shared = find.shared_resolver(warm)
+
+    assert builds == [], "a commit left the writer's resolver to a whole-vault rebuild"
+    built = vault_module.WikilinkResolver(warm)
+    assert maps(shared) == maps(built)
+    assert shared.link_index == built.link_index
+
+
 def twin_pages(writer):
     """Two pages that share one title."""
     for folder in ("Notes", "Insights"):

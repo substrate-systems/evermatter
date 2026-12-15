@@ -9774,6 +9774,15 @@ def _get_query_resolver(
         cached = _RESOLVER_CACHE.get(root)
         if not require_checkpoint and cached and cached[0] == freshness:
             return cached[1]
+        # A store-mode key moves with every commit, so a miss follows every save. The resident corpus holds
+        # the maps of a build at this snapshot when its proof holds, as a detached copy that needs no page
+        # read; taken outside `_RESOLVER_LOCK`, because the corpus proof takes the corpus lock. A declined
+        # proof leaves the build from the store below.
+        resident = None
+        if not require_checkpoint and find_corpus.store_serves(root):
+            from . import semantic_contract
+
+            resident = semantic_contract.current_store_writer_resolver(root)
         with request_budget.locked(_RESOLVER_LOCK) if bound_wait else _RESOLVER_LOCK:
             cached = _RESOLVER_CACHE.get(root)
             if require_checkpoint and checkpoint is None:
@@ -9783,7 +9792,7 @@ def _get_query_resolver(
                 return cached[1]
             # A matching disk digest alone cannot certify when the resolver was built.
             # Rebuild against the observed checkpoint instead of stamping old entries.
-            resolver = WikilinkResolver(root)
+            resolver = resident if resident is not None else WikilinkResolver(root)
             _RESOLVER_CACHE[root] = (freshness, resolver)
             if checkpoint is not None:
                 _RESOLVER_CHECKPOINTS[root] = checkpoint

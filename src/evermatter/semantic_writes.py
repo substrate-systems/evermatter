@@ -2035,23 +2035,78 @@ def _is_profile(vault_root: Path, *page_types: object, basis: note_types.Basis |
     return any(types.selects(semantic_contract.normalized_compiled_type(value), note_types.profile) for value in page_types)
 
 
+#: What the caller sends to preview and then commit a profile change, by the step its operation takes. The rule is
+#: one; each tool shape spells its own arguments (the public tools preview with `preview=true` and commit with
+#: `review`; a grouped command previews with `validate_only` or an observation's `operation="validate"`, and
+#: commits with the proof its preview returned, which each operation names its own way).
+_PROFILE_PREVIEW_STEPS = {
+    ("public", "edit"): (
+        "preview this exact change first (preview=true), show the owner the resulting lines, then send the same "
+        "call with `review` set to the preview's `review_token`. To remove a line, preview an edit_note change "
+        "that deletes it."
+    ),
+    ("grouped", "edit"): (
+        "preview this exact change first (validate_only=true), show the owner the resulting lines, then send the "
+        "same call with `transition_token` set to the preview's `transition_token`. To remove a line, preview a "
+        "change that deletes it."
+    ),
+    ("grouped", "observe"): (
+        'preview this exact observation first (operation="validate"), show the owner the resulting lines, '
+        "then send the same call with `transition_token` set to the preview's `transition_token`."
+    ),
+    # A supersede or an assess previews with `validate_only`; `operation="validate"` would preview another change.
+    ("grouped", "observe_claim"): (
+        "preview this exact observation first (validate_only=true), show the owner the resulting lines, "
+        "then send the same call with `transition_token` set to the preview's `transition_token`."
+    ),
+    # An insert, a remove, an embed or a move has no preview of its own.
+    ("grouped", "observe_other"): (
+        "this observation has no preview of its own: preview the same change as an edit_memory change "
+        "(validate_only=true), show the owner the resulting lines, then send that edit_memory call with "
+        "`transition_token` set to the preview's `transition_token`."
+    ),
+    ("grouped", "create"): (
+        "preview this exact note first (validate_only=true), show the owner the resulting lines, then send the "
+        "same call with `draft_id`, `draft_hash` and `draft_token` set to the preview's."
+    ),
+    ("grouped", "overwrite"): (
+        "preview this exact file first (validate_only=true), show the owner the resulting lines, then send the "
+        "same call with `draft_token` set to the preview's `draft_token`."
+    ),
+    ("grouped", "append"): (
+        "preview this exact append first (validate_only=true), show the owner the resulting lines, then send the "
+        "same call with `semantic_transition_token` set to the preview's `transition_token`."
+    ),
+}
+# A public creation and a public observation preview and commit as a public edit does, so they share its step.
+_PUBLIC_STEP = _PROFILE_PREVIEW_STEPS[("public", "edit")]
+#: The step of a governed write, by the operation its preflight runs; an observation names its own (`profile_step`).
+_PREFLIGHT_STEPS = {"observe": "observe", "tier2_overwrite": "overwrite", "tier2_append": "append"}
+
+
+def _profile_preview_step(step: str) -> str:
+    return _PROFILE_PREVIEW_STEPS.get((capabilities.current_tool_shape(), step), _PUBLIC_STEP)
+
+
 def require_profile_preview(
-    vault_root: Path, *page_types: object, previewed: bool, basis: note_types.Basis | None = None
+    vault_root: Path,
+    *page_types: object,
+    previewed: bool,
+    basis: note_types.Basis | None = None,
+    step: str = "edit",
 ) -> None:
     """Refuse a commit that creates or changes a profile page without the proof of its preview.
 
     `previewed` is whether the write carries what its own preview returned: the transition token
     for an in-place change (bound to the exact before and after bytes), the draft hash for a
-    creation. Every governed write path calls this one check.
+    creation. Every governed write path calls this one check; `step` is the preview step the caller
+    takes (a key of `_PROFILE_PREVIEW_STEPS`), so the refusal names the arguments that caller sends.
     """
     # A one-call profile rewrite the owner never saw is what this stops; a wrong firing costs the agent one preview call.
     if not previewed and _is_profile(vault_root, *page_types, basis=basis):
         raise SemanticWriteError(
             PROFILE_PREVIEW_REQUIRED,
-            "a profile page changes only from a reviewed preview: preview this exact change first "
-            "(preview=true), show the owner the resulting lines, then send the same call with `review` "
-            "set to the preview's `review_token`. To remove a line, preview an edit_note change that "
-            "deletes it.",
+            f"a profile page changes only from a reviewed preview: {_profile_preview_step(step)}",
         )
 
 
@@ -2208,6 +2263,7 @@ def preflight_existing(
     relationship_plan: unit_edges.StoredPlan | None = None,
     retire_units: tuple[str, ...] = (),
     accepted_relation: tuple[str, str] | None = None,
+    profile_step: str | None = None,
 ) -> ExistingPreflight:
     """Evaluate an existing-page transition without mutating any shared state.
 
@@ -2238,6 +2294,7 @@ def preflight_existing(
             relationship_plan=relationship_plan,
             retire_units=retire_units,
             accepted_relation=accepted_relation,
+            profile_step=profile_step,
         )
     if validate_only and preflight.contract_result.should_block and semantic_contract.spells_unlinked_reason():
         # A typed tool's preview refuses what its commit refuses, naming the tool's own retry arguments, so it never
@@ -2276,6 +2333,7 @@ def _preflight_existing(
     relationship_plan: unit_edges.StoredPlan | None = None,
     retire_units: tuple[str, ...] = (),
     accepted_relation: tuple[str, str] | None = None,
+    profile_step: str | None = None,
 ) -> ExistingPreflight:
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     relation_disposition = relation_review.normalize_relation_disposition(relation_disposition)
@@ -2459,7 +2517,10 @@ def _preflight_existing(
             )
     with mutation_timing_span(timings, "preflight.contracts"):
         if not validate_only:
-            require_profile_preview(root, before.page_type, after.page_type, previewed=transition_token is not None)
+            require_profile_preview(
+                root, before.page_type, after.page_type, previewed=transition_token is not None,
+                step=profile_step or _PREFLIGHT_STEPS.get(operation, "edit"),
+            )
         before_contracts = memory_schema.resolve_contracts(
             loaded_contracts,
             projects=before.projects,

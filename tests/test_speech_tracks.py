@@ -336,3 +336,14 @@ def test_the_facts_of_a_multitrack_run_merge_what_each_track_reported() -> None:
     merged = extract._merged_facts([first, second])
 
     assert (merged.language, merged.speech_seconds, merged.duration_seconds) == ("en", 7.0, 12.0)
+
+
+def test_the_seconds_each_language_holds_add_up_across_tracks_and_the_longest_names_the_recording() -> None:
+    # One track holds mostly Estonian; the other, which a single-track reading would name, mostly English.
+    first = AsrFacts(language="en", languages={"et": 10.0, "en": 40.0}, speech_seconds=50.0, duration_seconds=60.0)
+    second = AsrFacts(language="et", languages={"et": 45.0, "en": 5.0}, speech_seconds=50.0, duration_seconds=60.0)
+
+    merged = extract._merged_facts([first, second])
+
+    assert merged.languages == {"et": 55.0, "en": 45.0}
+    assert merged.language == "et" and merged.speech_seconds == 100.0

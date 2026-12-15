@@ -956,3 +956,56 @@ def test_graph_enriched_pack_missing_sidecar_soft_fails(cluster: Path) -> None:
     assert pack["graph"]["reason"] == "graph sidecar unavailable"
     assert pack["claims"]
     assert pack["neighborhood"]
+
+
+def test_a_long_dated_page_packs_its_newest_units_before_older_ones(tmp_path: Path) -> None:
+    """An append-only page states its current fact last; the per-page cap used to keep the first eight units."""
+    rel = "Knowledge Base/Entities/People/Mara.md"
+    visits = "".join(
+        f"## Claim\n- as_of: 2026-01-{day:02d}\n\nMara had a routine visit number {day}.\n\n" for day in range(1, 12)
+    )
+    newest = (
+        "## Claim\n- as_of: 2026-02-01\n\nZelotin was prescribed for Mara; the start was not confirmed.\n\n"
+        "## Claim\n- as_of: 2026-02-10\n\nMara started Zelotin on 2026-02-09.\n"
+    )
+    _write(tmp_path, rel, f"---\ntype: entity\n---\n# Mara\n\n{visits}{newest}")
+    find_module.clear_cache()
+
+    pack = context_pack.assemble_pack(tmp_path, [_hit(rel)])
+
+    excerpts = [unit["excerpt"] for unit in pack["semantic_units"][rel]["units"]]
+    assert len(excerpts) == 8
+    assert any("started Zelotin" in text for text in excerpts)
+    assert any("5 semantic units omitted" in item for item in pack["truncation"])
+
+
+def test_a_long_undated_page_keeps_its_opening_when_packed(tmp_path: Path) -> None:
+    """A page with no dates keeps document order: its summary and first parts survive the cap, not its tail."""
+    rel = "Knowledge Base/Notes/Insights/Long undated note.md"
+    parts = "".join(f"## Claim\nPart {number} of the argument.\n\n" for number in range(1, 13))
+    _write(tmp_path, rel, f"---\ntype: insight\n---\n# Long undated note\n\n## Summary\nThe whole argument in brief.\n\n{parts}")
+    find_module.clear_cache()
+
+    pack = context_pack.assemble_pack(tmp_path, [_hit(rel)])
+
+    excerpts = [unit["excerpt"] for unit in pack["semantic_units"][rel]["units"]]
+    assert any("Part 1 of" in text for text in excerpts)
+    assert not any("Part 12 of" in text for text in excerpts)
+
+
+def test_a_long_dated_page_keeps_its_newest_unit_under_a_tight_character_cap(tmp_path: Path) -> None:
+    """When the shared character cap binds before the per-page cap, the newest dated unit still packs first."""
+    rel = "Knowledge Base/Entities/People/Mara.md"
+    visits = "".join(
+        f"## Claim\n- as_of: 2026-01-{day:02d}\n\nMara had a routine visit number {day}, described at some length "
+        "so that each unit costs real room in the pack.\n\n"
+        for day in range(1, 12)
+    )
+    _write(tmp_path, rel, f"---\ntype: entity\n---\n# Mara\n\n{visits}## Claim\n- as_of: 2026-02-10\n\nMara started Zelotin.\n")
+    find_module.clear_cache()
+
+    pack = context_pack.assemble_pack(tmp_path, [_hit(rel)], max_unit_total_chars=2500)
+
+    excerpts = [unit["excerpt"] for unit in pack["semantic_units"][rel]["units"]]
+    assert any("started Zelotin" in text for text in excerpts)
+    assert len(excerpts) < 12
