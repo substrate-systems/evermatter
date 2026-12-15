@@ -596,8 +596,11 @@ def test_the_committed_record_admits_every_case() -> None:
     digests = admission.admitted_digests(
         admission.load_admissions(case_ids={case["id"] for case in cases})
     )
-    unadmitted = [case["id"] for case in cases if case["digest"] not in digests]
+    # A probe measures a coverage gap and never passes or fails, so no line may admit it.
+    unadmitted = [case["id"] for case in cases if case["digest"] not in digests and not case.get("probe")]
     assert not unadmitted, f"cases with no admission line: {unadmitted}"
+    admitted_probes = [case["id"] for case in cases if case.get("probe") and case["digest"] in digests]
+    assert not admitted_probes, f"probes with an admission line: {admitted_probes}"
 
 
 _REFS = {

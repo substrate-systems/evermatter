@@ -7,6 +7,8 @@ never parses a note itself.
     python arm_side.py seed VAULT WORK [--no-instruction]  # note JSON, list of notes or null on stdin; places WORK/CLAUDE.md unless told not to; prints the probe of each
     python arm_side.py seed_sources VAULT WORK  # list of Sources on stdin; captures each; prints the receipts
     python arm_side.py seed_collections VAULT   # list of collections on stdin; creates each; prints the pages written
+    python arm_side.py seed_plans VAULT         # list of plans on stdin; creates each Planning collection and its items; prints them
+    python arm_side.py break_plan_values VAULT  # makes the vault's Planning status registry unreadable
     python arm_side.py prominence LEVEL         # sets the capture prominence; prints the level the arm then resolves
     python arm_side.py records VAULT PATH...    # prints the rows of each Records collection, by knowledge-base path
     python arm_side.py collections VAULT        # prints every collection of the vault with its schema, rows and automatic flag
@@ -26,6 +28,7 @@ never parses a note itself.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import io
 import json
@@ -290,6 +293,120 @@ def seed_collections(vault: Path, collections: list[dict]) -> list[dict]:
             )
     due_state.reconcile(vault)
     return written
+
+
+def parses_vault_owner() -> bool:
+    """Whether the arm's own ``follow_up`` declaration reads ``vault_owner`` and ``vault_owner_default``.
+
+    An arm from before they shipped refuses the manifest that names them, so a plan is seeded without them and
+    the unit records ``vault_owner_supported: false``: the arm then has no agenda part to read them with.
+    """
+    from evermatter import structured_collections
+
+    return hasattr(structured_collections.FollowUpDeclaration, "vault_owner")
+
+
+def plan_memory(vault: Path, **arguments) -> dict:
+    """The arm's ``plan_memory`` command, through the dispatcher that its tools use (a plan lives in the store)."""
+    from evermatter import commands, writer_lease
+
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "plan_memory")
+    return writer_lease.invoke_command(command, vault, **arguments)
+
+
+def resolve_days(value):
+    """``value`` with each ``{"days_from_today": N}`` replaced by the UTC day N days from now, as an ISO date.
+
+    A case cannot hold a calendar date: it would pass the day it was written and rot after. The vault has no time
+    zone set, so the arm's agenda reads the day in UTC as well.
+    """
+    if isinstance(value, dict) and set(value) == {"days_from_today"}:
+        return (dt.datetime.now(dt.UTC).date() + dt.timedelta(days=value["days_from_today"])).isoformat()
+    if isinstance(value, dict):
+        return {key: resolve_days(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [resolve_days(item) for item in value]
+    return value
+
+
+def seed_plans(vault: Path, plans: list[dict]) -> list[dict]:
+    """Create each Planning collection as the arm's own ``plan_memory`` command does, then add its items.
+
+    A plan is ``{title, fields?, dated?, follow_up?, items?}``. The manifest is the arm's own serializer's output:
+    ``fields`` are the item fields beyond ``title`` (the arm's scaffold adds the Planning core fields),
+    ``dated`` and ``follow_up`` are the manifest's blocks of those names, and ``items`` are item mappings,
+    each date a ``{"days_from_today": N}`` value or an ISO date. An arm that does not parse ``vault_owner``
+    (``parses_vault_owner``) is seeded without it and without ``vault_owner_default``; a ``follow_up`` left
+    with neither ``owner`` nor a default is left out. A refused write raises: a seed that is missing would
+    measure nothing. Plans live in the store, so this runs in a unit that has one, after it is enrolled.
+    """
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.vault import (
+        kb_root,
+        render_frontmatter_document,
+        serialize_frontmatter,
+    )
+
+    if not has_store():
+        raise RuntimeError("plans are read from the collection store: seed them in a unit with a store")
+    why, supported, written = "seeded by the incident harness", parses_vault_owner(), []
+    with served_store(), request_scope(owner_principal(surface="mcp")):
+        for spec in plans:
+            follow_up = dict(spec.get("follow_up") or {})
+            if not supported:
+                follow_up.pop("vault_owner", None)
+                follow_up.pop("vault_owner_default", None)
+                follow_up = follow_up if follow_up.get("owner") else {}
+            manifest = {
+                "type": "collection",
+                "title": spec["title"],
+                "semantic_profile": "planning",
+                "collection_version": 1,
+                "schema_version": 1,
+                "lifecycle": "active",
+                **({"follow_up": follow_up} if follow_up else {}),
+                **({"dated": spec["dated"]} if spec.get("dated") else {}),
+                "storage": {"strategy": "sqlite", "source": "Items", "format_version": 1},
+                "item_schema": {
+                    "natural_key": ["title"],
+                    "fields": {"title": {"type": "string", "required": True}, **spec.get("fields", {})},
+                },
+            }
+            path = (kb_root(vault) / "Planning" / spec["title"] / "_collection.md").relative_to(vault).as_posix()
+            writes = [
+                plan_memory(
+                    vault,
+                    action="create",
+                    manifest_path=path,
+                    manifest_text=render_frontmatter_document(serialize_frontmatter(manifest), "", blank_line=True),
+                    why=why,
+                )
+            ]
+            for item in spec.get("items", ()):
+                writes.append(plan_memory(vault, action="add", collection=path, item=resolve_days(item), why=why))
+            # A write's receipt names no outcome that holds across arms, so the plan itself says what it holds.
+            held = plan_memory(vault, action="query", collection=path, limit=500)
+            titles = sorted(row.get("title") for row in held.get("rows") or ())
+            if any(done.get("error") for done in writes) or titles != sorted(item["title"] for item in spec.get("items", ())):
+                raise RuntimeError(
+                    f"seeding the plan {spec['title']!r} failed: {json.dumps([*writes, held], default=str)[:600]}"
+                )
+            written.append({"path": path, "vault_owner_supported": supported, "follow_up": follow_up or None})
+    return written
+
+
+def break_plan_values(vault: Path) -> dict:
+    """Make the vault's Planning status registry unreadable, so the agenda cannot classify a plan's statuses.
+
+    The vault overlay is where a vault adds its own statuses; written after the seed, because a write checks
+    against the registry. The arm's agenda then names each plan as unchecked and counts nothing for it.
+    """
+    from evermatter import planning_values
+
+    path = planning_values.registry_path(vault)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"entries: [")
+    return {"broken": path.relative_to(vault).as_posix()}
 
 
 def build_indexes(vault: Path) -> dict:
@@ -891,6 +1008,10 @@ if __name__ == "__main__":
         result = seed_sources(Path(args[0]), Path(args[1]), json.load(sys.stdin))
     elif command == "seed_collections":
         result = seed_collections(Path(args[0]), json.load(sys.stdin))
+    elif command == "seed_plans":
+        result = seed_plans(Path(args[0]), json.load(sys.stdin))
+    elif command == "break_plan_values":
+        result = break_plan_values(Path(args[0]))
     elif command == "build_indexes":
         result = build_indexes(Path(args[0]))
     elif command == "prepare_intake":
