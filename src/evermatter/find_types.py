@@ -85,6 +85,7 @@ class ParsedPage:
     frontmatter_valid: bool = True
     # Parser-owned root lets canonical membership retain portable storage bindings.
     vault_root: Path | None = None
+    frontmatter_limit_hit: bool = False
 
     @property
     def page_type(self) -> str | None:
@@ -977,6 +978,7 @@ class FindTimings:
         self._t0 = time.perf_counter()
         self._request_trace = recall_timing.CURRENT.get()
         self.stages = StagesTable()
+        self._skill_counts: dict[str, int] = {}
         self.cache: dict[str, Any] = {"enabled": False, "hit": False}
         self.profile: dict[str, Any] = {}
         # Every span's (start, end). `unattributed_ms` merges these rather than
@@ -1102,7 +1104,22 @@ class FindTimings:
             # ledger keeps its existing name bound; spans are inclusive timings.
             # Off the MCP path record_span is a no-op.
             call_spans.record_span(f"recall.{name}", elapsed, ledger_fields)
+            if name == "working_set.skills" and measured:
+                for key in call_spans.SKILL_VIEW_FIELDS:
+                    if key in measured:
+                        self._skill_counts[key] = self._skill_counts.get(key, 0) + int(measured[key])
             entry.update(fields)
+
+    def activation_spans(self) -> list[dict[str, Any]]:
+        """Keep the same view counts on the host log for REST, which has no MCP ledger span."""
+        spans = []
+        for name, stage in self.stages.items():
+            if "ms" in stage:
+                span = {"name": name, "ms": stage["ms"]}
+                if name == "working_set.skills" and self._skill_counts:
+                    span["fields"] = dict(self._skill_counts)
+                spans.append(span)
+        return spans
 
     def mark_source(self, name: str, source: str) -> None:
         """Declare, from inside an open span, where that stage answered from.

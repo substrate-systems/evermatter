@@ -150,6 +150,8 @@ def test_exact_grants_refuse_cross_delivery_expiry_and_path_override(vault, monk
             vault, operation="download", artifact=stored["path"]
         )
     url = handoff["deliveries"]["https"]["url"]
+    # A link says how long it stays valid, so an agent never reads a bare epoch number as already past.
+    assert 0 < handoff["deliveries"]["https"]["valid_for_seconds"] <= handoff["ttl_seconds"]
     assert client.get(url + "&path=" + stored["path"]).status_code == 404
     native = handoff["deliveries"]["native_resource"]["uri"].removeprefix("exomem://original/")
     assert client.get("/download", params={"grant": native}).status_code == 404
@@ -1230,6 +1232,36 @@ def test_an_original_fetched_back_past_the_request_deadline_is_still_delivered(
         vault, relative, who, canonical=canonical, strict_exit=canonical,
     ) as (held, _):
         assert held.size == len(source)
+
+
+def test_a_slow_final_check_or_later_file_spends_the_first_links_lifetime(vault, selected_store, monkeypatch):
+    from test_media_store import _preserved
+
+    from evermatter import artifact_recovery, commands
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    pages = [_preserved(vault, filename=name).relative_to(vault).as_posix() for name in ("first.txt", "last.txt")]
+    monkeypatch.setattr(artifact_recovery, "signing_root", lambda: "private-authority")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://archive.example")
+    verify = artifact_recovery.require_current
+    now = int(time.time())
+
+    def slow_check(*args, **kwargs):
+        nonlocal now
+        result = verify(*args, **kwargs)
+        now += 5
+        return result
+
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(artifact_recovery, "require_current", slow_check)
+    with request_scope(owner_principal(surface="mcp")):
+        single = commands.op_transfer_artifact(vault, operation="download", artifact=pages[0])
+        for link in single["deliveries"].values():
+            assert link["valid_for_seconds"] == link["expires_at"] - now
+        batch = commands.op_transfer_artifact(vault, operation="download", artifacts=pages)
+    for item in batch["artifacts"]:
+        for link in item["deliveries"].values():
+            assert link["valid_for_seconds"] == link["expires_at"] - now
 
 
 def test_a_batch_download_stops_fetching_once_the_call_is_out_of_time(vault, selected_store, monkeypatch):

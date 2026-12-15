@@ -10,12 +10,12 @@ On a large vault, a read tool call can miss its latency bar, and a save can wait
 - Give each read tool a CPU budget, and bring lexical scoring, the semantic masks and session-start context within it. Use array operations, integer ids and caches that survive writes. Native code is used only for a loop that a profile shows cannot be expressed that way.
 - The store thread does not wait for a resolver build: it waits for the resolver lock only up to a short bound, and a lock wait no longer shrinks later derivation batches.
 - Fold the catalogue from the store's changed-page log, not the whole vault.
-- Leave the query resolver's whole-vault warm-up as it is for now. Its wait on the read paths is measured first, and a follow-up builds it off its lock only if that wait matters.
+- After a store commit, let writers and warm-ups reuse the current resident maps when callers require no checkpoint. Measure reader waits before moving the fallback build outside the lock.
 - Make the sweep compare each file's stat, taken by the walk, with the version that it last hashed. It skips the per-file open and observation when the two match. A version within the settling window is never trusted, and a daily full-hash pass stays.
 - Make a busy boundary in the sweep's final media step non-fatal, so the pass keeps its follow-up work.
 - Measure, per thread, how much time holds the interpreter lock. Move bulk computation to a separate process only for a Python-bound job that the measurement names. File hashing and embedding inference already release the lock, so moving them alone would not free it. The measurement names the holders, and any work that writes stays with the single writer.
 - Measure the read tools against the existing `watch-ordinary` and `watch-deep` bars, set the pending `activation-observed` threshold, and add per-span CPU budgets as contract data.
-- Find why the matrix load and the working-set and query-resolver warm-ups keep running beside a request although they yield, and fix it. Give media eviction a yield hook.
+- Find and fix the causes that let the matrix load and the working-set and query-resolver warm-ups run beside a request. Include matrix catch-up. Give media eviction a yield hook.
 - Make the latency watch judge each hot span's CPU, and record each call's CPU on the REST door.
 - Profile and budget the other hot activation spans (skills, the vocabulary delta, carry, projection, resolve, dataset values), with caches that survive writes that do not touch them.
 - The store thread tries the corpus lock without waiting for a reader's build, as it does the resolver lock.

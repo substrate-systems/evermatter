@@ -494,6 +494,16 @@ def test_a_page_whose_frontmatter_does_not_read_fails_the_plan_and_names_the_fix
     assert "frontmatter does not read" in failure["reason"] and "repeated key" in failure["reason"]
 
 
+def test_a_page_with_an_impossible_date_refuses_the_plan_by_name():
+    """The lenient reader turns an impossible date into empty front matter; the plan must stop and name the page."""
+    from evermatter.relayout import facts
+
+    page = b"---\ntitle: Scan\nevidence_file: Evidence/scan.pdf\nupdated: 2026-02-30\n---\n\nBody.\n"
+    with pytest.raises(OpError) as refused:
+        facts.read_fact("Notes/scan.md", page)
+    assert refused.value.code == "RELAYOUT_FRONTMATTER" and "Notes/scan.md" in str(refused.value)
+
+
 def test_a_quoted_link_is_resolved_by_what_it_reads_as(vault):
     """`''` in a single-quoted value is one apostrophe, so the link names the page and moves with it."""
     from evermatter import vault as vault_module

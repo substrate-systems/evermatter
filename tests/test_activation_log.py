@@ -279,8 +279,10 @@ def test_stage_attribution_is_recorded_without_public_timing_payload(
     packet = commands.op_activate_context(vault, turn=TURN)
     assert "timings" not in packet
     [logged] = _rows(activation_log)
-    assert logged["spans"]
-    assert any(span["name"] == "working_set.readiness" for span in logged["spans"])
+    stages = {span["name"]: span for span in logged["spans"]}
+    assert "working_set.readiness" in stages
+    for name in ("activation.request_snapshot", "activation.agenda", "activation.registry_notice"):
+        assert set(stages[name]) == {"name", "ms"}
     [observed] = watch.verdicts()
     assert observed["observed"] == 1
     # One sample is below the bar's minimum, so the bar judges nothing yet.

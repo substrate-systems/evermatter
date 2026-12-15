@@ -394,7 +394,7 @@ class ContextCatalogue:
 
     def built(self) -> bool:
         """Whether one complete fold has finished: a cold catalogue is not a small one."""
-        return self._meta("built") == "1"
+        return self._meta("built") == _built_basis()
 
     def tags_filled(self) -> bool:
         """Whether one full fold has stored every entry's tags since `entry_tags` was added."""
@@ -497,7 +497,7 @@ class ContextCatalogue:
         try:
             with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=0)) as conn:
                 conn.execute("BEGIN")
-                if conn.execute("SELECT value FROM catalogue_meta WHERE key = 'built'").fetchone() != ("1",):
+                if conn.execute("SELECT value FROM catalogue_meta WHERE key = 'built'").fetchone() != (_built_basis(),):
                     return found, False
                 wanted = set(names)
                 # The previous index can seek a name. Bound its whole range before filtering by status.
@@ -1420,7 +1420,7 @@ class _Fold:
 
     def _meta_updates(self, freshness_stamp: str | None) -> dict[str, str]:
         updates = {
-            "built": "1",
+            "built": _built_basis(),
             "conventions_hash": self.registry.conventions_hash,
             "status_dependency": json.dumps(list(self.basis.dependency)),
             "activation_token": json.dumps(list(self.activation_token)),
@@ -1432,6 +1432,19 @@ class _Fold:
         if freshness_stamp is not None:
             updates["freshness_key"] = freshness_stamp
         return updates
+
+
+#: Bump when a fold reads page bytes differently in a way a served answer depends on.
+#: Kept apart from `semantic_index.PARSER_VERSION`, which moves for index-only reasons: each bump
+#: here empties the catalogue for one full fold, while map, domain, topic and profile views abstain.
+#: Still 1 under the bounded YAML merge reader: the only rows it would refuse are headers past its
+#: merge budget, and the skills extension re-reads every served header through that reader anyway.
+FOLD_BASIS = 1
+
+
+def _built_basis() -> str:
+    """Make updates and rollbacks refold entries that another fold basis read; basis 1 keeps the stored "1"."""
+    return str(FOLD_BASIS)
 
 
 def _read_page(absolute: Path, vault_root: Path) -> Any:
