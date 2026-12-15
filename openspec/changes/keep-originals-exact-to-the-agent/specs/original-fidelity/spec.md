@@ -142,7 +142,7 @@ The client class's image limits SHALL come from a data file naming each row's do
 
 ### Requirement: Measured client ceilings size the call and the inline image
 
-Where a client's measured behaviour is stricter than its provider's documentation, its row SHALL keep `call_bytes` and `inline_bytes` under the measured ceilings with a stated margin, and SHALL name the client, transport and date of the measurement, and say that it holds for the client release of that date. Tile sizing SHALL keep each tile's worst-case PNG within `inline_bytes`, and a call's images, with the readings its entries repeat, SHALL stay within `call_bytes`, which leaves room for the reply's fixed text.
+Where a client's measured behaviour is stricter than its provider's documentation, its row SHALL keep `call_bytes` and `inline_bytes` under the measured ceilings with a stated margin, and SHALL name the client, transport and date of the measurement, and say that it holds for the client release of that date. Tile sizing SHALL keep each tile's worst-case PNG within `inline_bytes`, and a call's images and repeated readings SHALL stay within `call_bytes`.
 
 #### Scenario: A client that drops a large reply and re-encodes a large image
 
@@ -152,7 +152,7 @@ Where a client's measured behaviour is stricter than its provider's documentatio
 #### Scenario: Readings add text to every tile entry
 
 - **WHEN** the page holds readings that overlap every tile of a call, and the call's images alone fill `call_bytes`
-- **THEN** the call leaves tiles out and lists them with `next_call`, so that its images and the readings its entries repeat, which the reply sends twice, stay within `call_bytes`
+- **THEN** the call leaves tiles out and lists them with `next_call`, so that its images and the readings its entries repeat, which the reply sends twice, stay within `call_bytes`, which leaves room for the reply's fixed text
 
 ### Requirement: Replies say what reaches the model
 
