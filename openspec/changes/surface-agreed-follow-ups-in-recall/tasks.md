@@ -160,12 +160,14 @@ what it exercises.
 
 ## 11. Real-model replay
 
-- [ ] 11.1 Add plan seeding to the incidents harness. Today `seed_collections` creates Records only. Proof: a seeded
+- [x] 11.1 Add plan seeding to the incidents harness. Today `seed_collections` creates Records only. Proof: a seeded
   case reads its plan item through the real tools.
-- [ ] 11.2 Write the cases of the design's proof plan: the stdio case, the cross-session case with its
+- [x] 11.2 Write the cases of the design's proof plan: the stdio case, the cross-session case with its
   `follow_up` turn, the crisis case, "stop reminding me", the injected failure, the owner ask (case 7, with its
-  answer, vague-answer and crisis variants), and the case with no recall as a probe. Give each admitted case its `incident` line. Run the probe with `--admit state` and do not commit its
-  admission line. No case covers the agent-only-session scenario, which stays unproven. Proof: each case has a
+  answer, vague-answer, crisis and unattended-job variants), and the case with no recall as a probe. Give each
+  admitted case its `incident` line. Run the probe with `--admit state` and do not commit its
+  admission line. The harness has no agent-only session, so the unattended-job variant states it in its prompt; a
+  true agent-only session stays unproven. Proof: each case has a
   stated pass threshold, and the probe's line is not in `admissions.jsonl`.
 - [ ] 11.3 Run the cases and the pattern-breaking moves on the real models, with a stdio client and with a hook
   client. State the cost first, as the Measurement spend rule says. Proof: the judge's verdicts meet each case's

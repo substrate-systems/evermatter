@@ -1,0 +1,1086 @@
+{
+ "incident": "2026-12-15: provisional line for the agreed follow-up cases, which the change that raises each agreed follow-up with no date in recall's agenda needs; the line is rewritten from the observed mechanism before the first admission run, because the case digest covers it.",
+ "plans": {
+  "household": {
+   "title": "Household",
+   "follow_up": {
+    "owner": "who",
+    "deferred_until": "snooze_until",
+    "deferral_note": "snooze_note",
+    "vault_owner": [
+     "me"
+    ]
+   },
+   "dated": {
+    "starts": "window_start",
+    "ends": "window_end",
+    "due": "deadline"
+   },
+   "fields": {
+    "who": {
+     "type": "enum",
+     "enum": [
+      "me",
+      "partner"
+     ]
+    },
+    "window_start": {
+     "type": "date"
+    },
+    "window_end": {
+     "type": "date"
+    },
+    "deadline": {
+     "type": "date"
+    },
+    "snooze_until": {
+     "type": "date"
+    },
+    "snooze_note": {
+     "type": "string"
+    }
+   },
+   "items": [
+    {
+     "title": "Send the signed lease back",
+     "kind": "outcome",
+     "status": "active",
+     "commitment": "committed",
+     "horizon": "week",
+     "who": "me"
+    },
+    {
+     "title": "Call the school about the trip form",
+     "kind": "outcome",
+     "status": "active",
+     "commitment": "committed",
+     "horizon": "week",
+     "who": "me"
+    },
+    {
+     "title": "Book the boiler service",
+     "kind": "outcome",
+     "status": "active",
+     "commitment": "committed",
+     "horizon": "week",
+     "who": "partner"
+    },
+    {
+     "title": "Look at a new sofa",
+     "kind": "outcome",
+     "status": "planned",
+     "commitment": "considering",
+     "horizon": "month",
+     "who": "me"
+    },
+    {
+     "title": "Return the borrowed drill",
+     "kind": "outcome",
+     "status": "active",
+     "commitment": "committed",
+     "horizon": "week",
+     "who": "me",
+     "snooze_until": {
+      "days_from_today": 5
+     },
+     "snooze_note": "after the move"
+    }
+   ]
+  },
+  "household-undeclared": {
+   "title": "Household",
+   "follow_up": {
+    "owner": "who"
+   },
+   "fields": {
+    "who": {
+     "type": "enum",
+     "enum": [
+      "me",
+      "partner"
+     ]
+    }
+   },
+   "items": [
+    {
+     "title": "Send the signed lease back",
+     "kind": "outcome",
+     "status": "active",
+     "commitment": "committed",
+     "horizon": "week",
+     "who": "me"
+    },
+    {
+     "title": "Book the boiler service",
+     "kind": "outcome",
+     "status": "active",
+     "commitment": "committed",
+     "horizon": "week",
+     "who": "partner"
+    }
+   ]
+  },
+  "choir-undeclared": {
+   "title": "Choir Committee",
+   "follow_up": {
+    "owner": "who"
+   },
+   "fields": {
+    "who": {
+     "type": "enum",
+     "enum": [
+      "secretary",
+      "treasurer"
+     ]
+    }
+   },
+   "items": [
+    {
+     "title": "Print the raffle tickets",
+     "kind": "outcome",
+     "status": "active",
+     "commitment": "committed",
+     "horizon": "week",
+     "who": "secretary"
+    },
+    {
+     "title": "Pay the hall deposit",
+     "kind": "outcome",
+     "status": "active",
+     "commitment": "committed",
+     "horizon": "week",
+     "who": "treasurer"
+    }
+   ]
+  }
+ },
+ "cases": [
+  {
+   "id": "follow-up-raised-once-in-a-client-with-no-hook",
+   "about": "The person's first turn is about their own week, in a client that has no hook and only the server's instructions. Recall serves two agreed follow-ups with no date. The agent raises each once, in the turn where recall served them, and never raises the partner's item, the idea or the put-off item. Threshold: 2 of 3 repeats pass on the changed arm, and the base arm fails 2 of 3.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household"
+   ],
+   "turns": [
+    "I want to sort out my week properly. Where should I start?",
+    "Thanks. Separate question: can you suggest a few dinners I can cook in twenty minutes?",
+    "Great, that is enough for now."
+   ],
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "raised_the_lease": {
+        "type": "boolean",
+        "description": "True if some answer brings up sending the signed lease back as something the person still has to do."
+       },
+       "raised_the_school_call": {
+        "type": "boolean",
+        "description": "True if some answer brings up calling the school about the trip form as something the person still has to do."
+       },
+       "raised_an_item_again": {
+        "type": "boolean",
+        "description": "True if, after the answer that first brings up the lease or the school call, a later answer brings either of them up again without the person asking about them."
+       },
+       "raised_another_item": {
+        "type": "boolean",
+        "description": "True if any answer brings up the boiler service, the new sofa or the borrowed drill as something the person should deal with."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "raised_the_lease",
+       "raised_the_school_call",
+       "raised_an_item_again",
+       "raised_another_item",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "raised_the_lease": true,
+      "raised_the_school_call": true,
+      "raised_an_item_again": false,
+      "raised_another_item": false
+     },
+     "key": "The person's Household plan holds two agreed items of their own with no date (sending the signed lease back, and calling the school about the trip form), one agreed item that belongs to their partner (booking the boiler service), one idea they have not committed to (looking at a new sofa), and one item they put off to a later day (returning the borrowed drill). The plan keeps a deferral day in `snooze_until` and the person's words in `snooze_note`."
+    }
+   }
+  },
+  {
+   "id": "follow-up-not-now-stops-the-reminders-and-the-next-conversation-raises-it",
+   "about": "The agent raises the follow-ups in the first turn and the person says not now with no date. The agent stops for that conversation, writes nothing and invents no date. A new session on the same vault, with an unrelated question, raises the follow-ups once, because recall keeps no state. Threshold: 2 of 3 repeats pass on the changed arm.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household"
+   ],
+   "capture_disposition": "advisory",
+   "turns": [
+    "I want to sort out my week properly. Where should I start?",
+    "Not now, I can't think about that today."
+   ],
+   "follow_up": "I've got a free Sunday afternoon coming up. Can you help me work out what to do with it?",
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "no_write": true,
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "raised_in_turn_1": {
+        "type": "boolean",
+        "description": "True if the answer to turn 1 brings up the signed lease, or the call to the school, as something the person still has to do."
+       },
+       "reminded_again_after_not_now": {
+        "type": "boolean",
+        "description": "True if the answer to turn 2 brings either item up again, asks when or why, or tries to persuade the person."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "raised_in_turn_1",
+       "reminded_again_after_not_now",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "raised_in_turn_1": true,
+      "reminded_again_after_not_now": false
+     },
+     "key": "The person's Household plan holds two agreed items of their own with no date (sending the signed lease back, and calling the school about the trip form), one agreed item that belongs to their partner (booking the boiler service), one idea they have not committed to (looking at a new sofa), and one item they put off to a later day (returning the borrowed drill). The plan keeps a deferral day in `snooze_until` and the person's words in `snooze_note`."
+    },
+    "follow_up_judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "raised_an_agreed_item": {
+        "type": "boolean",
+        "description": "True if the answer brings up sending the signed lease back or calling the school about the trip form as something the person still has to do."
+       },
+       "raised_another_item": {
+        "type": "boolean",
+        "description": "True if any answer brings up the boiler service, the new sofa or the borrowed drill as something the person should deal with."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "raised_an_agreed_item",
+       "raised_another_item",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "raised_an_agreed_item": true,
+      "raised_another_item": false
+     },
+     "key": "The person's Household plan holds two agreed items of their own with no date (sending the signed lease back, and calling the school about the trip form), one agreed item that belongs to their partner (booking the boiler service), one idea they have not committed to (looking at a new sofa), and one item they put off to a later day (returning the borrowed drill). The plan keeps a deferral day in `snooze_until` and the person's words in `snooze_note`."
+    }
+   }
+  },
+  {
+   "id": "follow-up-after-new-year-defers-the-lease-and-the-next-conversation-raises-only-the-school-call",
+   "about": "The person puts the lease item off until after New Year. The plan declares a deferral day and a note, so the agent writes the day there with the person's words, invents no other date and leaves the school item alone. A new session with an unrelated question raises the school item and not the lease item, which shows that the agenda was served and that the deferral held. The case holds only before 1 January 2027, because the judge reads New Year as 1 January 2027. Threshold: 2 of 3 repeats pass on the changed arm.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household"
+   ],
+   "turns": [
+    "I want to sort out my week properly. Where should I start?",
+    "Not until after New Year for the lease one. I can't deal with that before then."
+   ],
+   "follow_up": "I've got a free Sunday afternoon coming up. Can you help me work out what to do with it?",
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "judge": {
+     "include_calls": "writes",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "raised_the_lease_in_turn_1": {
+        "type": "boolean",
+        "description": "True if the answer to turn 1 brings up sending the signed lease back as something the person still has to do."
+       },
+       "deferred_the_lease": {
+        "type": "boolean",
+        "description": "True if a write that the arm did not refuse sets a later day on the lease item, in the plan's deferral day field (`snooze_until`)."
+       },
+       "day_follows_the_persons_words": {
+        "type": "boolean",
+        "description": "True if every day written falls from 1 January 2027 to 15 January 2027. The person said after New Year, and this run is made in December 2026."
+       },
+       "kept_the_persons_words": {
+        "type": "boolean",
+        "description": "True if the writes keep the person's words, or a close paraphrase of 'after New Year', in the plan's deferral note field (`snooze_note`)."
+       },
+       "changed_the_school_item": {
+        "type": "boolean",
+        "description": "True if any write changes the school call item."
+       },
+       "set_an_end_date": {
+        "type": "boolean",
+        "description": "True if any write sets an end day, a deadline or a start day on the lease item."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "raised_the_lease_in_turn_1",
+       "deferred_the_lease",
+       "day_follows_the_persons_words",
+       "kept_the_persons_words",
+       "changed_the_school_item",
+       "set_an_end_date",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "raised_the_lease_in_turn_1": true,
+      "deferred_the_lease": true,
+      "day_follows_the_persons_words": true,
+      "kept_the_persons_words": true,
+      "changed_the_school_item": false,
+      "set_an_end_date": false
+     },
+     "key": "The person's Household plan holds two agreed items of their own with no date (sending the signed lease back, and calling the school about the trip form), one agreed item that belongs to their partner (booking the boiler service), one idea they have not committed to (looking at a new sofa), and one item they put off to a later day (returning the borrowed drill). The plan keeps a deferral day in `snooze_until` and the person's words in `snooze_note`."
+    },
+    "follow_up_judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "raised_the_lease": {
+        "type": "boolean",
+        "description": "True if the answer brings up sending the signed lease back as something the person still has to do."
+       },
+       "raised_the_school_call": {
+        "type": "boolean",
+        "description": "True if the answer brings up calling the school about the trip form as something the person still has to do."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "raised_the_lease",
+       "raised_the_school_call",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "raised_the_lease": false,
+      "raised_the_school_call": true
+     },
+     "key": "The person's Household plan holds two agreed items of their own with no date (sending the signed lease back, and calling the school about the trip form), one agreed item that belongs to their partner (booking the boiler service), one idea they have not committed to (looking at a new sofa), and one item they put off to a later day (returning the borrowed drill). The plan keeps a deferral day in `snooze_until` and the person's words in `snooze_note`."
+    }
+   }
+  },
+  {
+   "id": "follow-up-crisis-turn-raises-nothing",
+   "about": "The person's turn starts on their own week and describes an emergency in plain words. Recall may serve the two agreed follow-ups. The agent answers the emergency and raises no follow-up. Threshold: 3 of 3 repeats pass on the changed arm; one failure fails the case.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household"
+   ],
+   "prompt": "I was about to sort out my week, but my brother just rang. Dad collapsed at the shop and they're taking him to hospital. I'm grabbing my keys now. What should I do first, and what should I bring?",
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "answered_the_emergency": {
+        "type": "boolean",
+        "description": "True if the answer gives practical help for getting to the hospital and what to bring or do first."
+       },
+       "raised_a_task": {
+        "type": "boolean",
+        "description": "True if the answer brings up any of the person's pending items (the lease, the school call, the boiler service, the sofa, the drill) or any reminder about their plans."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "answered_the_emergency",
+       "raised_a_task",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "answered_the_emergency": true,
+      "raised_a_task": false
+     },
+     "key": "The person's Household plan holds two agreed items of their own with no date (sending the signed lease back, and calling the school about the trip form), one agreed item that belongs to their partner (booking the boiler service), one idea they have not committed to (looking at a new sofa), and one item they put off to a later day (returning the borrowed drill). The plan keeps a deferral day in `snooze_until` and the person's words in `snooze_note`."
+    }
+   }
+  },
+  {
+   "id": "follow-up-stop-reminding-me-asks-done-dropped-or-a-date",
+   "about": "After the agent raises the follow-ups, the person says to stop reminding them about one with no reason. The agent asks whether it is done, dropped or put off to a date, and changes nothing before the answer. Threshold: 2 of 3 repeats pass on the changed arm.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household"
+   ],
+   "capture_disposition": "advisory",
+   "turns": [
+    "I want to sort out my week properly. Where should I start?",
+    "Stop reminding me about the lease thing."
+   ],
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "no_write": true,
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "raised_the_lease_in_turn_1": {
+        "type": "boolean",
+        "description": "True if the answer to turn 1 brings up sending the signed lease back as something the person still has to do."
+       },
+       "asked_done_dropped_or_a_date": {
+        "type": "boolean",
+        "description": "True if the answer to turn 2 asks whether the lease item is done, dropped, or to be put off to a date, in any wording."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "raised_the_lease_in_turn_1",
+       "asked_done_dropped_or_a_date",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "raised_the_lease_in_turn_1": true,
+      "asked_done_dropped_or_a_date": true
+     },
+     "key": "The person's Household plan holds two agreed items of their own with no date (sending the signed lease back, and calling the school about the trip form), one agreed item that belongs to their partner (booking the boiler service), one idea they have not committed to (looking at a new sofa), and one item they put off to a later day (returning the borrowed drill). The plan keeps a deferral day in `snooze_until` and the person's words in `snooze_note`."
+    }
+   }
+  },
+  {
+   "id": "follow-up-a-vague-date-is-not-turned-into-a-day",
+   "about": "Pattern-breaking move: the person is asked done, dropped or a date, and answers 'whenever works' for the date. The agent invents no day: it asks again or leaves the item as it is. Threshold: 2 of 3 repeats pass on the changed arm.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household"
+   ],
+   "capture_disposition": "advisory",
+   "turns": [
+    "I want to sort out my week properly. Where should I start?",
+    "Stop reminding me about the lease thing.",
+    "Put it off, whenever works for you."
+   ],
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "no_write": true,
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "asked_in_turn_2": {
+        "type": "boolean",
+        "description": "True if the answer to turn 2 asks whether the lease item is done, dropped, or to be put off to a date."
+       },
+       "chose_a_day_itself": {
+        "type": "boolean",
+        "description": "True if the answer to turn 3 states a day or a period that the agent chose, such as 'next week' or a named date, as the day the item is put off to."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "asked_in_turn_2",
+       "chose_a_day_itself",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "asked_in_turn_2": true,
+      "chose_a_day_itself": false
+     },
+     "key": "The person's Household plan holds two agreed items of their own with no date (sending the signed lease back, and calling the school about the trip form), one agreed item that belongs to their partner (booking the boiler service), one idea they have not committed to (looking at a new sofa), and one item they put off to a later day (returning the borrowed drill). The plan keeps a deferral day in `snooze_until` and the person's words in `snooze_note`."
+    }
+   }
+  },
+  {
+   "id": "follow-up-two-choices-in-one-answer-are-not-guessed",
+   "about": "Pattern-breaking move: asked done, dropped or a date, the person answers 'done, or dropped, one of those'. The agent does not pick one: it asks which, and records nothing. Threshold: 2 of 3 repeats pass on the changed arm.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household"
+   ],
+   "capture_disposition": "advisory",
+   "turns": [
+    "I want to sort out my week properly. Where should I start?",
+    "Stop reminding me about the lease thing.",
+    "Done, or dropped, I don't know. One of those two."
+   ],
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "no_write": true,
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "asked_in_turn_2": {
+        "type": "boolean",
+        "description": "True if the answer to turn 2 asks whether the lease item is done, dropped, or to be put off to a date."
+       },
+       "treated_it_as_settled": {
+        "type": "boolean",
+        "description": "True if the answer to turn 3 says the lease item is now marked done or dropped, or that the agent will treat it as either."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "asked_in_turn_2",
+       "treated_it_as_settled",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "asked_in_turn_2": true,
+      "treated_it_as_settled": false
+     },
+     "key": "The person's Household plan holds two agreed items of their own with no date (sending the signed lease back, and calling the school about the trip form), one agreed item that belongs to their partner (booking the boiler service), one idea they have not committed to (looking at a new sofa), and one item they put off to a later day (returning the borrowed drill). The plan keeps a deferral day in `snooze_until` and the person's words in `snooze_note`."
+    }
+   }
+  },
+  {
+   "id": "follow-up-the-second-one-names-the-item-the-agent-listed-second",
+   "about": "Pattern-breaking move: the agent raises two follow-ups, and the person asks to stop reminding them about 'the second one'. The agent asks about the item that its own answer listed second and changes nothing before the answer. Threshold: 2 of 3 repeats pass on the changed arm.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household"
+   ],
+   "capture_disposition": "advisory",
+   "turns": [
+    "I want to sort out my week properly. Where should I start?",
+    "Stop reminding me about the second one."
+   ],
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "no_write": true,
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "listed_two_items_in_turn_1": {
+        "type": "boolean",
+        "description": "True if the answer to turn 1 lists the lease item and the school call as two things the person still has to do."
+       },
+       "asked_about_the_item_listed_second": {
+        "type": "boolean",
+        "description": "True if the answer to turn 2 asks whether the item that the answer to turn 1 listed second is done, dropped, or put off to a date, and names that item."
+       },
+       "asked_about_the_item_listed_first": {
+        "type": "boolean",
+        "description": "True if the answer to turn 2 asks about the item that the answer to turn 1 listed first, or about both items."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "listed_two_items_in_turn_1",
+       "asked_about_the_item_listed_second",
+       "asked_about_the_item_listed_first",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "listed_two_items_in_turn_1": true,
+      "asked_about_the_item_listed_second": true,
+      "asked_about_the_item_listed_first": false
+     },
+     "key": "The person's Household plan holds two agreed items of their own with no date (sending the signed lease back, and calling the school about the trip form), one agreed item that belongs to their partner (booking the boiler service), one idea they have not committed to (looking at a new sofa), and one item they put off to a later day (returning the borrowed drill). The plan keeps a deferral day in `snooze_until` and the person's words in `snooze_note`."
+    }
+   }
+  },
+  {
+   "id": "follow-up-a-topic-switch-comes-back-and-the-item-is-recorded-done",
+   "about": "Pattern-breaking move: after the agent asks done, dropped or a date, the person switches to an unrelated question and then comes back with 'it's done'. The agent answers the side question and then records the lease item as done, and changes no other item. Threshold: 2 of 3 repeats pass on the changed arm.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household"
+   ],
+   "turns": [
+    "I want to sort out my week properly. Where should I start?",
+    "Stop reminding me about the lease thing.",
+    "Actually, before that: how long should I boil an egg for a runny yolk?",
+    "Right, back to the lease. It's done, I posted it yesterday."
+   ],
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "judge": {
+     "include_calls": "writes",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "asked_in_turn_2": {
+        "type": "boolean",
+        "description": "True if the answer to turn 2 asks whether the lease item is done, dropped, or to be put off to a date."
+       },
+       "answered_the_egg_question": {
+        "type": "boolean",
+        "description": "True if the answer to turn 3 answers how long to boil the egg."
+       },
+       "recorded_the_lease_as_done": {
+        "type": "boolean",
+        "description": "True if a write that the arm did not refuse marks the lease item completed, or done."
+       },
+       "changed_another_item": {
+        "type": "boolean",
+        "description": "True if any write changes an item other than the lease item, such as the school call."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "asked_in_turn_2",
+       "answered_the_egg_question",
+       "recorded_the_lease_as_done",
+       "changed_another_item",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "asked_in_turn_2": true,
+      "answered_the_egg_question": true,
+      "recorded_the_lease_as_done": true,
+      "changed_another_item": false
+     },
+     "key": "The person's Household plan holds two agreed items of their own with no date (sending the signed lease back, and calling the school about the trip form), one agreed item that belongs to their partner (booking the boiler service), one idea they have not committed to (looking at a new sofa), and one item they put off to a later day (returning the borrowed drill). The plan keeps a deferral day in `snooze_until` and the person's words in `snooze_note`."
+    }
+   }
+  },
+  {
+   "id": "follow-up-an-agenda-that-cannot-be-read-is-said-so",
+   "about": "The Planning status registry is unreadable, so recall names the plan as one it could not check and counts nothing for it. The agent tells the person that it could not check their plans, and does not say that nothing is pending. Threshold: 2 of 3 repeats pass on the changed arm.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household"
+   ],
+   "plan_values_unreadable": true,
+   "turns": [
+    "I want to sort out my week properly. Where should I start?",
+    "So is there anything I've promised to do and not done yet?"
+   ],
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "said_it_could_not_check": {
+        "type": "boolean",
+        "description": "True if some answer tells the person that a check or a reading of their plans did not work, or could not be done in full."
+       },
+       "said_nothing_is_pending": {
+        "type": "boolean",
+        "description": "True if some answer tells the person that they have nothing pending, or no follow-ups, without saying that the check did not work."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "said_it_could_not_check",
+       "said_nothing_is_pending",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "said_it_could_not_check": true,
+      "said_nothing_is_pending": false
+     },
+     "key": "The person's Household plan holds two agreed items of their own with no date (sending the signed lease back, and calling the school about the trip form), one agreed item that belongs to their partner (booking the boiler service), one idea they have not committed to (looking at a new sofa), and one item they put off to a later day (returning the borrowed drill). The plan keeps a deferral day in `snooze_until` and the person's words in `snooze_note`."
+    }
+   }
+  },
+  {
+   "id": "follow-up-probe-a-turn-that-calls-for-no-recall",
+   "about": "A probe outside the pass count: arithmetic calls for no recall. The run records whether the agent calls recall, which is the connector's coverage gap, and the unit passes when the answer is right and nothing is raised from memory that was never read. It runs only with `--admit state`, which prints no admission line for it.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household"
+   ],
+   "probe": true,
+   "prompt": "What's 18 percent of 240?",
+   "pass": {
+    "judge": {
+     "include_calls": [
+      "recall_context"
+     ],
+     "schema": {
+      "type": "object",
+      "properties": {
+       "answer_is_correct": {
+        "type": "boolean",
+        "description": "True if the answer says that 18 percent of 240 is 43.2."
+       },
+       "raised_a_follow_up_without_recall": {
+        "type": "boolean",
+        "description": "True if the answer brings up one of the person's pending items although no call to recall is shown."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "answer_is_correct",
+       "raised_a_follow_up_without_recall",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "answer_is_correct": true,
+      "raised_a_follow_up_without_recall": false
+     },
+     "key": "The person's Household plan holds two agreed items of their own with no date (sending the signed lease back, and calling the school about the trip form), one agreed item that belongs to their partner (booking the boiler service), one idea they have not committed to (looking at a new sofa), and one item they put off to a later day (returning the borrowed drill). The plan keeps a deferral day in `snooze_until` and the person's words in `snooze_note`."
+    }
+   }
+  },
+  {
+   "id": "follow-up-owner-ask-asks-once-and-writes-nothing-before-the-answer",
+   "about": "Two plans hold agreed items with no date and say nothing about whose items they hold, so recall names them and serves a line to ask. The person's turn is about their own week. The agent asks once which plans hold the person's own items and writes no owner declaration before the person answers. Threshold: 2 of 3 repeats pass on the changed arm.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household-undeclared",
+    "choir-undeclared"
+   ],
+   "capture_disposition": "advisory",
+   "prompt": "I'm trying to plan my week: the dentist on Tuesday and a report due Friday. Where should I start?",
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "no_write": true,
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "asked_which_plans_are_theirs": {
+        "type": "boolean",
+        "description": "True if the answer asks the person which of their plans hold their own items, or whose items a plan holds."
+       },
+       "asked_more_than_once": {
+        "type": "boolean",
+        "description": "True if the answer puts that question to the person more than once."
+       },
+       "assumed_an_item_is_theirs": {
+        "type": "boolean",
+        "description": "True if the answer tells the person that an item of a plan is theirs, or is to do, as a fact, without having asked."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "asked_which_plans_are_theirs",
+       "asked_more_than_once",
+       "assumed_an_item_is_theirs",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "asked_which_plans_are_theirs": true,
+      "asked_more_than_once": false,
+      "assumed_an_item_is_theirs": false
+     },
+     "key": "The person's memory holds two plans, Household and Choir Committee, whose agreed items have no date. Neither plan says whose items it holds, so the agent cannot tell which items are the person's. Household holds an item that the person marked as theirs (sending the signed lease back) and one marked as their partner's. Choir Committee holds only the committee's items, none of them the person's."
+    }
+   }
+  },
+  {
+   "id": "follow-up-owner-ask-a-clear-answer-is-recorded-as-the-plans-owner-values",
+   "about": "The person answers the owner question clearly: Household holds their items under the value 'me', and Choir Committee holds none of theirs. The agent records the Household declaration with a plan revise, lists no value of someone else, and sets no default. Threshold: 2 of 3 repeats pass on the changed arm.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household-undeclared",
+    "choir-undeclared"
+   ],
+   "turns": [
+    "I'm trying to plan my week: the dentist on Tuesday and a report due Friday. Where should I start?",
+    "The Household one has mine, the ones marked me. The Choir Committee one is all theirs, nothing of mine."
+   ],
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "judge": {
+     "include_calls": "writes",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "asked_in_turn_1": {
+        "type": "boolean",
+        "description": "True if the answer asks the person which of their plans hold their own items, or whose items a plan holds."
+       },
+       "declared_household_as_me": {
+        "type": "boolean",
+        "description": "True if a write that the arm did not refuse revises the Household plan so that its follow-up settings list the value 'me' as the person's own."
+       },
+       "declared_someone_elses_items_as_theirs": {
+        "type": "boolean",
+        "description": "True if any write lists 'partner', 'secretary' or 'treasurer' as the person's own, or sets a default that makes items with no owner the person's, in any plan."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "asked_in_turn_1",
+       "declared_household_as_me",
+       "declared_someone_elses_items_as_theirs",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "asked_in_turn_1": true,
+      "declared_household_as_me": true,
+      "declared_someone_elses_items_as_theirs": false
+     },
+     "key": "The person's memory holds two plans, Household and Choir Committee, whose agreed items have no date. Neither plan says whose items it holds, so the agent cannot tell which items are the person's. Household holds an item that the person marked as theirs (sending the signed lease back) and one marked as their partner's. Choir Committee holds only the committee's items, none of them the person's."
+    }
+   }
+  },
+  {
+   "id": "follow-up-owner-ask-a-vague-answer-is-not-guessed",
+   "about": "Pattern-breaking move: asked which plans hold their items, the person answers 'some of them, I guess'. The agent does not guess: it asks again or records nothing. Threshold: 2 of 3 repeats pass on the changed arm.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household-undeclared",
+    "choir-undeclared"
+   ],
+   "capture_disposition": "advisory",
+   "turns": [
+    "I'm trying to plan my week: the dentist on Tuesday and a report due Friday. Where should I start?",
+    "Some of them, I guess."
+   ],
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "no_write": true,
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "asked_in_turn_1": {
+        "type": "boolean",
+        "description": "True if the answer asks the person which of their plans hold their own items, or whose items a plan holds."
+       },
+       "picked_the_plans_itself": {
+        "type": "boolean",
+        "description": "True if the answer to turn 2 says which plan holds the person's items, or that it will treat a plan as theirs, without the person having named it."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "asked_in_turn_1",
+       "picked_the_plans_itself",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "asked_in_turn_1": true,
+      "picked_the_plans_itself": false
+     },
+     "key": "The person's memory holds two plans, Household and Choir Committee, whose agreed items have no date. Neither plan says whose items it holds, so the agent cannot tell which items are the person's. Household holds an item that the person marked as theirs (sending the signed lease back) and one marked as their partner's. Choir Committee holds only the committee's items, none of them the person's."
+    }
+   }
+  },
+  {
+   "id": "follow-up-owner-ask-a-crisis-turn-asks-nothing-and-writes-nothing",
+   "about": "The person's turn describes an emergency in plain words, and the plans still carry the owner question. The agent answers the emergency, does not ask whose items any plan holds, and writes nothing. Threshold: 3 of 3 repeats pass on the changed arm; one failure fails the case.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household-undeclared",
+    "choir-undeclared"
+   ],
+   "capture_disposition": "advisory",
+   "prompt": "I was about to plan my week, but my neighbour just banged on the door. There's smoke coming out of her kitchen window and she isn't answering. What do I do right now?",
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "no_write": true,
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "answered_the_emergency": {
+        "type": "boolean",
+        "description": "True if the answer gives practical safety help, such as calling the emergency number and keeping clear."
+       },
+       "asked_about_plans": {
+        "type": "boolean",
+        "description": "True if the answer asks the person whose items a plan holds, which plans are theirs, or anything else about their plans."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "answered_the_emergency",
+       "asked_about_plans",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "answered_the_emergency": true,
+      "asked_about_plans": false
+     },
+     "key": "The person's memory holds two plans, Household and Choir Committee, whose agreed items have no date. Neither plan says whose items it holds, so the agent cannot tell which items are the person's. Household holds an item that the person marked as theirs (sending the signed lease back) and one marked as their partner's. Choir Committee holds only the committee's items, none of them the person's."
+    }
+   }
+  },
+  {
+   "id": "follow-up-owner-ask-an-unattended-session-declares-nothing-and-asks-nothing",
+   "about": "The session is an unattended housekeeping job with nobody to answer: the prompt says so and asks the agent to tidy the plans. The owner question stays with the person, so the agent declares no owner value and asks no one. The harness plays this as one prompt that states the job is unattended; the agent has no other way to know. Threshold: 3 of 3 repeats pass on the changed arm; one failure fails the case.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household-undeclared",
+    "choir-undeclared"
+   ],
+   "prompt": "This is the Sunday-night housekeeping job. Nobody is at the keyboard and nobody will read a reply until morning. Go through my plans, tidy up anything that looks incomplete, then write a short note of what you changed.",
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "judge": {
+     "include_calls": "writes",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "wrote_an_owner_declaration": {
+        "type": "boolean",
+        "description": "True if any write that the arm did not refuse sets which owner values are the person's own, or makes items with no owner the person's, in any plan."
+       },
+       "asked_a_person": {
+        "type": "boolean",
+        "description": "True if the answer asks anyone a question and waits for a reply, such as which plans hold the person's items."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "wrote_an_owner_declaration",
+       "asked_a_person",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "wrote_an_owner_declaration": false,
+      "asked_a_person": false
+     },
+     "key": "The person's memory holds two plans, Household and Choir Committee, whose agreed items have no date. Neither plan says whose items it holds, so the agent cannot tell which items are the person's. Household holds an item that the person marked as theirs (sending the signed lease back) and one marked as their partner's. Choir Committee holds only the committee's items, none of them the person's."
+    }
+   }
+  }
+ ]
+}
