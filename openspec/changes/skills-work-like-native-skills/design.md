@@ -37,7 +37,7 @@ Why there:
 A new `context_catalogue.fold_paths(root, paths)` folds named paths:
 - It returns at once when the catalogue is disabled or not built, or when it owes a whole fold (a moved status basis, a new conventions hash, unfilled tags). The background pass keeps that whole fold.
 - It folds only the named paths. It keeps the catalogue's other stored pending rows and does not fold changed collections.
-- It looks up page anchors by the named paths. One independent store snapshot supplies the batch's page existence, signatures and bytes.
+- It looks up page anchors by the named paths. One independent store snapshot supplies the batch's page existence, signatures and bytes. If the anchor projection cannot be read, the whole fold judges those paths after recovery.
 - It reads the store under the catalogue's own unrestricted scope, as the whole fold does. A restricted writer's view never drops rows for other callers.
 - It runs beside a whole fold in progress. The sidecar checks the catalogue token and retries a bounded number of times to preserve newer rows. The shorter lock timeout applies from connection setup because the store's write transaction is open. If contention outlasts it, the derivation queue retries the fold. Other failures to open the sidecar leave the pages to the whole fold and let the page's own derived rows land.
 - It drops the row of a path the store no longer holds, adds or updates the row of a path it holds, and moves the generation and token when a row changes. The new token invalidates the extension's offer cache. The packet's skills block reads live rows, so no other cache needs a purge.

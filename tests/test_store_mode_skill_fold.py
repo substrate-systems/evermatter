@@ -26,6 +26,7 @@ from evermatter import (
     readiness,
     skills_extension,
     vault_skills,
+    working_set_index,
     working_set_runtime,
 )
 from evermatter import context_catalogue as cc
@@ -239,17 +240,20 @@ def test_a_fold_that_fails_lands_on_the_derivation_retry(served, monkeypatch):
     assert rows.get(SKILL) == NAME
 
 
-def test_a_catalogue_that_cannot_open_leaves_the_page_derived_and_owed_to_the_whole_fold(served, monkeypatch):
-    """A shut sidecar must not hold back the skill page's search and graph rows, which a failed batch would."""
+@pytest.mark.parametrize(
+    ("sidecar", "reader"),
+    [(cc.ContextCatalogue, "_connect"), (working_set_index.WorkingSetIndex, "anchor_rows_by_id")],
+    ids=["catalogue", "activation"],
+)
+def test_an_unreadable_sidecar_leaves_the_page_derived_and_owed_to_the_whole_fold(served, monkeypatch, sidecar, reader):
+    """An unreadable projection leaves the skill for the whole fold without delaying the page's derived rows."""
     root, writer = served
-    real_connect = cc.ContextCatalogue._connect
-    monkeypatch.setattr(cc.ContextCatalogue, "_connect", lambda self, **_kwargs: None)
-
-    _create_skill(root, writer)
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(sidecar, reader, lambda *_args, **_kwargs: None)
+        _create_skill(root, writer)
 
     assert read_write.rows(root, "SELECT path FROM store_derivation_queue WHERE path = ?", SKILL) == []
-
-    monkeypatch.setattr(cc.ContextCatalogue, "_connect", real_connect)
+    assert SKILL not in _skill_rows(root)
     _whole_fold(root)
 
     assert _skill_rows(root).get(SKILL) == NAME

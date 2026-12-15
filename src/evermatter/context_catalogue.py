@@ -1061,23 +1061,22 @@ class _Fold:
         self.basis = lifecycle_statuses.Basis(vault_root)
         self.types = note_types.Basis(vault_root)
         index = working_set_index.WorkingSetIndex(vault_root)
+        anchor_rows: Iterable[tuple[str, str, str]] | None
         if self.only is None:
             self.activation_token = index.token()
             anchors = index.anchors()
             # A page anchor's id is its page; plan and project anchors have no page of their own.
             # Records manifests are anchors too, but they enter as collections below.
-            self.page_anchor_kinds = {
-                row.path: row.kind for row in anchors if row.anchor_id == row.path and row.kind != "collection"
-            }
-            self.other_anchors = [row for row in anchors if row.anchor_id != row.path and row.kind != "collection"]
+            anchor_rows = ((row.anchor_id, row.path, row.kind) for row in anchors)
+            self.other_anchors = [row for row in anchors if row.anchor_id != row.path and row.kind != KIND_COLLECTION]
             self.collections = _collections(vault_root, self.activation_token)
         else:
-            kinds = index.page_anchor_kinds(self.only)
-            if kinds is None:
-                raise FoldFailed("the activation index could not supply the named pages")
-            self.page_anchor_kinds = kinds
+            anchor_rows = index.anchor_rows_by_id(self.only)
             self.other_anchors = []
             self.collections = {}
+        self.page_anchor_kinds = None if anchor_rows is None else {
+            path: kind for anchor_id, path, kind in anchor_rows if anchor_id == path and kind != KIND_COLLECTION
+        }
         self.thread_folders = recap_folder.recap_folders(vault_root)
         self.stored = {row.entry_id: row for row in _stored(conn, self.only)}
         self.stored_pending = {str(path) for (path,) in _selected(conn, "SELECT path FROM pending", "path", self.only)}
@@ -1165,7 +1164,12 @@ class _Fold:
         either: it runs inside the store transaction that derives the graph rows of its pages, which
         a reader cannot see yet. It leaves the stored graph token behind, so the next fold pulls.
         """
-        if self.meta.get("built") != "1" or self._owes_full(self._basis_state(), fill_tags=True):
+        if (
+            self.page_anchor_kinds is None
+            or self.meta.get("built") != "1"
+            or self._owes_full(self._basis_state(), fill_tags=True)
+        ):
+            # An unreadable anchor projection leaves the paths to the whole fold along with the catalogue's other rows.
             return False
         for rel in sorted(self._eligible(set(self.only or ()), None)):
             self._fold_path(rel)
@@ -1296,8 +1300,7 @@ class _Fold:
 
     def _kind_of(self, rel: str) -> tuple[str, str] | None:
         """`(kind, anchor_kind)` a page is, or None when it is not an entry. Anchor, collection, thread, then note."""
-        anchor_kind = self.page_anchor_kinds.get(rel)
-        if anchor_kind is not None:
+        if self.page_anchor_kinds and (anchor_kind := self.page_anchor_kinds.get(rel)) is not None:
             return KIND_ANCHOR, anchor_kind
         if rel in self.collections:
             return KIND_COLLECTION, ""

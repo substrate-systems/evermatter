@@ -2924,20 +2924,19 @@ class WorkingSetIndex:
             return set(), False
         return paths, complete
 
-    def page_anchor_kinds(self, paths: Iterable[str]) -> dict[str, str] | None:
-        """Look up only the named page anchors, without opening the sidecar for schema writes."""
-        if disabled() or not self.path.is_file():
-            return {}
+    def anchor_rows_by_id(self, anchor_ids: Iterable[str]) -> tuple[tuple[str, str, str], ...] | None:
+        """Read the identity, path and kind of the named anchors. None means the projection could not be read."""
+        if disabled():
+            return ()
         try:
             with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=0)) as conn:
-                return dict(conn.execute(
+                return tuple(conn.execute(
                     """
-                    SELECT anchors.anchor_id, anchors.kind
+                    SELECT anchors.anchor_id, anchors.path, anchors.kind
                     FROM json_each(?) AS wanted
                     JOIN anchors ON anchors.anchor_id = wanted.value
-                    WHERE anchors.path = anchors.anchor_id AND anchors.kind != 'collection'
                     """,
-                    (json.dumps(list(paths)),),
+                    (json.dumps(list(anchor_ids)),),
                 ))
         except sqlite3.Error:
             return None
