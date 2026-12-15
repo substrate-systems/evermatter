@@ -5,6 +5,81 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.246.0](https://github.com/substrate-systems/evermatter/compare/v0.245.0...v0.246.0) (2026-12-15)
+
+
+### What's new
+
+- **Codex memory hooks stay as you set them**
+
+  Setting up memory for Codex again no longer rewrites hooks you already set up correctly\, keeps your Windows setup when run on another computer\, and stops your own Python add\-ons from interfering\.
+
+- **Plans are saved on the first try more often**
+
+  When a new plan item has several problems\, Evermatter names all of them at once\, so your assistant can fix them together instead of failing one problem at a time\.
+
+- **Vault copy of your lists stays current**
+
+  On a busy vault\, the copy of your lists and records kept in your vault folder now stays up to date while you keep saving\, instead of waiting for a quiet moment\.
+
+- **Saves wait less during cleanups**
+
+  Saves wait less while other writes and cleanups run\, and a path\-name cleanup that meets a busy vault stops with what it moved instead of an unknown result\.
+
+- **Recordings in two languages read better**
+
+  When Evermatter runs on your own Windows or Linux computer with an NVIDIA graphics card\, a recording with long stretches in two languages is written in each stretch\'s own language when you name both\.
+
+- **Saved links show the site\'s comment count**
+
+  A link you save with its downloaded details now keeps the whole discussion\, and tells you how many comments the site states beside how many were kept\.
+
+- **Corrections about a page reach it**
+
+  When your assistant looks something up\, it now also sees what other pages say about it\, such as a correction you saved on another page\, and summaries keep the names of linked pages\.
+
+- **A wrong note name is caught at once**
+
+  If your assistant adds a line to a note that does not exist\, or changes a profile without your review\, it now hears so right away\, with the closest note titles\, instead of after a delay\.
+
+- **Saves and lookups stay quick on large vaults**
+
+  On a large vault\, a save no longer makes the next save or link lookup reread every page\, and background upkeep no longer keeps saves waiting while it retries\.
+
+- **Notes that cite private pages stay private**
+
+  When you keep a category such as health private\, Evermatter also keeps notes and records that cite a page with that label private\.
+
+
+### Features
+
+* **cloud:** offer upload and download tools on every cell behind one switch ([#4171](https://github.com/substrate-systems/evermatter/issues/4171)) ([d230b11](https://github.com/substrate-systems/evermatter/commit/d230b113355b5c63da705cf5b4205600268efbec))
+* keep notes private when they cite classified material ([#3989](https://github.com/substrate-systems/evermatter/issues/3989)) ([7352e29](https://github.com/substrate-systems/evermatter/commit/7352e29c993551bc6fbde8cb1bb0b9aebc53e84e))
+* **media:** read a recording that switches language in each language it speaks ([#4182](https://github.com/substrate-systems/evermatter/issues/4182)) ([e7451f3](https://github.com/substrate-systems/evermatter/commit/e7451f32489dfdffac6dec7b253461cf2b9b872c))
+
+
+### Bug Fixes
+
+* **agenda:** bound the whole call, tell the listener's own refusal apart, and guard loaders on every pull request ([#4172](https://github.com/substrate-systems/evermatter/issues/4172)) ([feb5001](https://github.com/substrate-systems/evermatter/commit/feb5001bf5e5110dc3a930a45fc22cd79eccbd46))
+* **install-hook:** keep Codex hooks isolated and leave an owner's wiring as written ([#4178](https://github.com/substrate-systems/evermatter/issues/4178)) ([478521c](https://github.com/substrate-systems/evermatter/commit/478521c1a6cc00aeb099fc87d57c60d479c001a4))
+* **link-capture:** keep a post's whole discussion by default and state the site's comment count ([#4165](https://github.com/substrate-systems/evermatter/issues/4165)) ([ed08944](https://github.com/substrate-systems/evermatter/commit/ed08944b0b3753a466a0da1c4075d7e7f4d5a1d1))
+* **memory:** refuse an unknown target note at call time, naming the closest titles ([#4169](https://github.com/substrate-systems/evermatter/issues/4169)) ([38b43c5](https://github.com/substrate-systems/evermatter/commit/38b43c5a508d2b3612d6c16d3acfb84ca13369a2))
+* **recall:** let a fact saved on another page reach the subject it is about ([#4177](https://github.com/substrate-systems/evermatter/issues/4177)) ([68248b7](https://github.com/substrate-systems/evermatter/commit/68248b7b2d4f5e56ea1b73a89b10740ce5ef104d))
+* **store:** publish the collection replica between store-thread turns ([#4154](https://github.com/substrate-systems/evermatter/issues/4154)) ([32c4fff](https://github.com/substrate-systems/evermatter/commit/32c4fffba0b64041a321ac04d06de7453fca08ff))
+* **store:** stop background upkeep from stalling tool calls on large vaults ([#4175](https://github.com/substrate-systems/evermatter/issues/4175)) ([bd82e39](https://github.com/substrate-systems/evermatter/commit/bd82e39634990711401ab97a50cd0bfff48f959b))
+* **store:** the owner's saves and check-only moves stop holding the store ([#4147](https://github.com/substrate-systems/evermatter/issues/4147)) ([e666dcd](https://github.com/substrate-systems/evermatter/commit/e666dcd533352d4a14f3873e385ad92857438bb2))
+* **vault:** keep move refusal diagnostics as a field and tidy the refusal text ([#4167](https://github.com/substrate-systems/evermatter/issues/4167)) ([69cd83a](https://github.com/substrate-systems/evermatter/commit/69cd83ae0cd8be58b8003ce34c52f658fcec402f))
+* **vault:** stop a note named X.md.md from reserving its original's name ([#4170](https://github.com/substrate-systems/evermatter/issues/4170)) ([c63ff95](https://github.com/substrate-systems/evermatter/commit/c63ff951ce473cab9be3a3350c142c2378c1f681))
+* **writes:** make four write refusals name everything the next call needs ([#4190](https://github.com/substrate-systems/evermatter/issues/4190)) ([26d41b9](https://github.com/substrate-systems/evermatter/commit/26d41b98114d8c015f999d2f4d31cef1ff6880d4))
+
+
+### Performance
+
+* **activation:** stop repeating unchanged work on each context activation ([#4176](https://github.com/substrate-systems/evermatter/issues/4176)) ([0ccc900](https://github.com/substrate-systems/evermatter/commit/0ccc9007fdf0b3e5bcd40965e7ed9c7ab72404b2))
+* cut per-row SQLite calls from the owner activation path ([#4192](https://github.com/substrate-systems/evermatter/issues/4192)) ([2c95638](https://github.com/substrate-systems/evermatter/commit/2c956388168278702e560f04598afa346c09bd79))
+* **egress:** skip full-release receipt rows for an unrestricted owner under an empty policy ([#4183](https://github.com/substrate-systems/evermatter/issues/4183)) ([434e820](https://github.com/substrate-systems/evermatter/commit/434e820e2efbc29124701335597e4e98be676f26))
+
+
 ## [0.245.0](https://github.com/substrate-systems/evermatter/compare/v0.244.0...v0.245.0) (2026-12-14)
 
 
