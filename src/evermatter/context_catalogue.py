@@ -46,6 +46,7 @@ from . import (
     note_types,
     page_fields,
     recap_folder,
+    reserved_paths,
     sidecar_store,
     source_taxonomy,
     topic_carriers,
@@ -98,6 +99,8 @@ EDGES_WARMING = "warming"
 WRITE_ATTEMPTS = 3
 #: How long a named fold waits on a locked sidecar, in milliseconds (the default is 5,000).
 NAMED_FOLD_BUSY_MS = 500
+#: Read an oversized page on its own so a bulk import holds only one body chunk at a time.
+NAMED_FOLD_BODY_BATCH_BYTES = 8 * 1024 * 1024
 
 #: Names bound in one SQL statement, below SQLite's lowest default limit of 999.
 SQL_VARIABLE_CHUNK = 500
@@ -273,23 +276,26 @@ class ContextCatalogue:
             except OSError:
                 log.warning("context catalogue could not be removed: %s", self.path, exc_info=True)
 
-    def _connect(self) -> sqlite3.Connection | None:
+    def _connect(self, *, named: bool = False) -> sqlite3.Connection | None:
         if disabled():
             return None
         if self._conn is not None:
             return self._conn
+        # A named fold already holds the vault store's writer. Bound the very first sidecar operation.
+        busy_ms = NAMED_FOLD_BUSY_MS if named else sidecar_store.BUSY_TIMEOUT_MS
+        conn = None
         try:
             sidecar_store.ensure_sidecar_parent(self.path)
-            conn = sqlite3.connect(self.path, timeout=5.0)
-        except (OSError, sqlite3.Error):
-            log.warning("context catalogue unavailable at %s", self.path, exc_info=True)
-            return None
-        sidecar_store.apply_sidecar_pragmas(conn)
-        try:
+            conn = sqlite3.connect(self.path, timeout=busy_ms / 1000)
+            sidecar_store.apply_sidecar_pragmas(conn, busy_timeout_ms=busy_ms)
             self._ensure_schema(conn)
-        except sqlite3.Error:
-            log.warning("context catalogue schema could not be prepared", exc_info=True)
-            conn.close()
+        except (OSError, sqlite3.Error) as error:
+            if conn is not None:
+                conn.close()
+            code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+            if named and code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise FoldFailed("the context catalogue is busy preparing the named fold") from error
+            log.warning("context catalogue unavailable at %s", self.path, exc_info=True)
             return None
         self._conn = conn
         return conn
@@ -885,17 +891,13 @@ class ContextCatalogue:
             return {"entries": 0, "generation": 0, "disabled": True}
         started = _behind_seq()
         deleted = list(deleted)
-        conn = self._connect()
+        conn = self._connect(named=named is not None)
         if conn is None:
             # A named fold runs inside the store's derivation transaction: a sidecar that cannot open leaves the
             # pages owed to the whole fold instead of failing the page's own derived rows for as long as it stays shut.
             return {"generation": 0, "changed": False, "folded": 0, "owed": True} if named is not None else {
                 "entries": 0, "generation": 0, "unavailable": True,
             }
-        if named is not None:
-            # The store's write transaction is open around a named fold, so it waits on the sidecar for a
-            # fraction of the default; the derivation queue's backoff retries a fold that gives up.
-            conn.execute(f"PRAGMA busy_timeout={NAMED_FOLD_BUSY_MS}")
         for _attempt in range(WRITE_ATTEMPTS):
             token = sidecar_store.read_meta_token(conn)
             try:
@@ -1059,14 +1061,23 @@ class _Fold:
         self.basis = lifecycle_statuses.Basis(vault_root)
         self.types = note_types.Basis(vault_root)
         index = working_set_index.WorkingSetIndex(vault_root)
-        self.activation_token = index.token()
-        anchors = index.anchors()
-        # A page anchor's id is its page; plan and project anchors have no page of their own.
-        # Records manifests are anchors too, but they enter as collections below.
-        self.page_anchors = {row.path: row for row in anchors if row.anchor_id == row.path and row.kind != "collection"}
-        self.other_anchors = [row for row in anchors if row.anchor_id != row.path and row.kind != "collection"]
-        # The collection set's discovery can read beside the store thread, which a named fold may run on, in its own transaction.
-        self.collections = _collections(vault_root, self.activation_token) if self.only is None else {}
+        if self.only is None:
+            self.activation_token = index.token()
+            anchors = index.anchors()
+            # A page anchor's id is its page; plan and project anchors have no page of their own.
+            # Records manifests are anchors too, but they enter as collections below.
+            self.page_anchor_kinds = {
+                row.path: row.kind for row in anchors if row.anchor_id == row.path and row.kind != "collection"
+            }
+            self.other_anchors = [row for row in anchors if row.anchor_id != row.path and row.kind != "collection"]
+            self.collections = _collections(vault_root, self.activation_token)
+        else:
+            kinds = index.page_anchor_kinds(self.only)
+            if kinds is None:
+                raise FoldFailed("the activation index could not supply the named pages")
+            self.page_anchor_kinds = kinds
+            self.other_anchors = []
+            self.collections = {}
         self.thread_folders = recap_folder.recap_folders(vault_root)
         self.stored = {row.entry_id: row for row in _stored(conn, self.only)}
         self.stored_pending = {str(path) for (path,) in _selected(conn, "SELECT path FROM pending", "path", self.only)}
@@ -1285,9 +1296,9 @@ class _Fold:
 
     def _kind_of(self, rel: str) -> tuple[str, str] | None:
         """`(kind, anchor_kind)` a page is, or None when it is not an entry. Anchor, collection, thread, then note."""
-        anchor = self.page_anchors.get(rel)
-        if anchor is not None:
-            return KIND_ANCHOR, anchor.kind
+        anchor_kind = self.page_anchor_kinds.get(rel)
+        if anchor_kind is not None:
+            return KIND_ANCHOR, anchor_kind
         if rel in self.collections:
             return KIND_COLLECTION, ""
         folder, _, name = rel.rpartition("/")
@@ -2213,6 +2224,8 @@ def _fold_named(root: Path, named: list[str]) -> dict[str, Any]:
         return {"generation": 0, "changed": False, "folded": 0, "owed": True}  # a cold catalogue: its first fold covers these pages
     catalogue = ContextCatalogue(root)
     try:
-        return catalogue._write(full=False, named=named)  # noqa: SLF001 - the one sidecar write, in its named mode
+        # The isolated scope sees committed pages; one snapshot supplies existence, signature and body for the batch.
+        with reserved_paths.prefetch_generic_pages(root, named, max_bytes=NAMED_FOLD_BODY_BATCH_BYTES):
+            return catalogue._write(full=False, named=named)  # noqa: SLF001 - the one sidecar write, in its named mode
     finally:
         catalogue.close()

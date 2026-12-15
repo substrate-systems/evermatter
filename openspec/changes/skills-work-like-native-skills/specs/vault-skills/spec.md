@@ -57,6 +57,11 @@ In a store-mode vault, the step that derives a commit's rows SHALL fold the comm
 - **WHEN** an agent writes `Knowledge Base/Skills/plan-a-trip/SKILL.md` with a name and a description in a store-mode vault, and its write settles
 - **THEN** the next recall's catalogue lists the skill named `plan-a-trip`
 
+#### Scenario: An MCP skill list waits for an acknowledged write
+
+- **WHEN** a caller lists skills immediately after an acknowledged skill write in a store-mode vault
+- **THEN** the list waits within the store's derivation budget and lists the skill if its fold completes within that wait
+
 #### Scenario: A moved skill is listed at its new path only
 
 - **WHEN** an agent moves a skill's folder and the move settles

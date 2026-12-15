@@ -138,7 +138,9 @@ def uri(name: str, path: str = vault_skills.SKILL_FILE) -> str:
     return f"{SCHEME}{name}/{quote(path, safe='/')}"
 
 
-def _offered(root: Path, who: principal.RequestPrincipal) -> tuple[_Offer, context_views.CallerView] | None:
+def _offered(
+    root: Path, who: principal.RequestPrincipal, *, catch_up: bool = False,
+) -> tuple[_Offer, context_views.CallerView] | None:
     """The skills this caller is offered and the caller's view, or None when the extension serves it none.
 
     A caller from whom egress could withhold anything, or whose connector has a ceiling, is served none: its bytes
@@ -146,15 +148,16 @@ def _offered(root: Path, who: principal.RequestPrincipal) -> tuple[_Offer, conte
     own filter does not decide this, because a bound store gives the owner's view one too. None is also answered
     while the catalogue is not ready, and when `EVERMATTER_ACTIVATION_SKILLS=off`.
 
-    The offer is computed once per token: the catalogue's own token and pending paths, which move on every page edit,
-    the governance policy and tombstones that decide each skill's release, and whether the view filters. A list, a get
-    and each read reuse it, and each skill's manifest built under it, for at most `RELIST_SECONDS`.
+    The offer is computed once per token: the catalogue's token and pending paths, the governance policy and
+    tombstones that decide each skill's release, and whether the view filters. A list, a get and each read reuse it,
+    and each skill's manifest built under it, for at most `RELIST_SECONDS`.
     """
     if not vault_skills.enabled() or not connector_boundary.unrestricted(root, who):
         return None
     if egress.caller_restricted(root, principal=who):
         return None
-    with store_read.request_snapshot(root, holder="skills/offer"):
+    # A store write acknowledges before derivation, so a list waits for it at its read door.
+    with store_read.request_snapshot(root, catch_up=catch_up, holder="skills/offer"):
         return _catalogue_offer(root, who)
 
 
@@ -347,7 +350,7 @@ def list_skills(root: Path, who: principal.RequestPrincipal, cursor: str | None)
     """One page of the caller's skills, by name; empty for a caller the extension does not serve."""
     after = _after(cursor)
     with principal.request_scope(who), state_paths.resolution_scope():
-        offered = _offered(root, who)
+        offered = _offered(root, who, catch_up=True)
         offer = None if offered is None else offered[0]
         names = [name for name in sorted(offer.skills) if name > after] if offer is not None else []
         page = names[:PAGE_SIZE]

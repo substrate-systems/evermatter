@@ -10,17 +10,26 @@ brought the context catalogue forward: a recall schedules a whole-vault fold, an
 from __future__ import annotations
 
 import sqlite3
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from datetime import timedelta
+from threading import Event
 
 import pytest
 import test_vault_store_read_write as read_write
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 
-from evermatter import commands, context_views, readiness, vault_skills, working_set_runtime
+from evermatter import (
+    commands,
+    context_views,
+    readiness,
+    skills_extension,
+    vault_skills,
+    working_set_runtime,
+)
 from evermatter import context_catalogue as cc
-from evermatter.collection_store import connection, preview
+from evermatter.collection_store import connection, preview, runtime
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import principal
 from evermatter.vault_store import derivation, importer
@@ -133,6 +142,36 @@ def test_a_new_skill_is_offered_on_the_next_recall(served):
     assert rows.get(SKILL) == NAME
 
 
+def test_a_skills_list_waits_for_an_acknowledged_create_to_derive(served, monkeypatch):
+    root, writer = served
+    with monkeypatch.context() as store_thread, _store_thread(root, writer), principal.request_scope(OWNER):
+        store_thread.setattr(runtime, "on_store_thread", lambda vault_root: vault_root == root)
+        invoke_command(
+            _command("manage_memory_file"), root, operation="create", path=SKILL,
+            content=SKILL_BODY, frontmatter=dict(SKILL_FRONTMATTER),
+        )
+    assert read_write.rows(root, "SELECT path FROM store_derivation_queue WHERE path = ?", SKILL) == [(SKILL,)]
+
+    waiting = Event()
+    caught_up = derivation.caught_up
+
+    def wait_for_derivation(*args, **kwargs):
+        waiting.set()
+        return caught_up(*args, **kwargs)
+
+    # The fixture plays the managed store thread. It drains once the reader is waiting.
+    monkeypatch.setattr(runtime, "drains", lambda vault_root: vault_root == root)
+    monkeypatch.setattr(derivation, "caught_up", wait_for_derivation)
+    monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 20.0)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        result = executor.submit(skills_extension.list_skills, root, OWNER, None)
+        assert waiting.wait(5), "the skill list answered before the queued write could derive"
+        _settle(root, writer)
+        skills = result.result(timeout=25)["skills"]
+
+    assert [skill["frontmatter"]["name"] for skill in skills].count(NAME) == 1
+
+
 def test_a_moved_skill_is_listed_at_its_new_path_only(served):
     root, writer = served
     _create_skill(root, writer)
@@ -178,29 +217,18 @@ def test_an_imported_skill_is_offered_on_the_next_recall(served):
 
 
 def test_a_fold_that_fails_lands_on_the_derivation_retry(served, monkeypatch):
-    """A fold that the sidecar gives up on fails its intent, and the queue's retry after the backoff lands it."""
+    """Contention during schema preparation keeps the intent queued for retry."""
     root, writer = served
-    real_commit = cc._Fold.commit
-    locked = [True]
-    tried: list[str] = []
+    monkeypatch.setattr(cc, "NAMED_FOLD_BUSY_MS", 0)
+    with closing(sqlite3.connect(cc.sidecar_path(root))) as locked, locked:
+        locked.execute("DROP INDEX entries_stance")
+        locked.execute("BEGIN IMMEDIATE")
+        _create_skill(root, writer)
 
-    def commit_while_locked(plan, conn, **keywords):
-        if SKILL in plan.new and locked[0]:
-            tried.append(SKILL)
-            raise sqlite3.OperationalError("database is locked")  # the sidecar write answers this as unavailable
-        return real_commit(plan, conn, **keywords)
-
-    monkeypatch.setattr(cc._Fold, "commit", commit_while_locked)
-
-    # The write's batch fails, and so does each retry of its path while the sidecar stays locked.
-    _create_skill(root, writer)
-
-    assert tried
     assert SKILL not in _skill_rows(root)
     queued = read_write.rows(root, "SELECT failed_code FROM store_derivation_queue WHERE path = ?", SKILL)
     assert queued == [(derivation.FAILED,)]
 
-    locked[0] = False
     later = derivation._now() + timedelta(seconds=derivation.MAX_RETRY_SECONDS)
     monkeypatch.setattr(derivation, "_now", lambda: later)
     _settle(root, writer)
@@ -215,7 +243,7 @@ def test_a_catalogue_that_cannot_open_leaves_the_page_derived_and_owed_to_the_wh
     """A shut sidecar must not hold back the skill page's search and graph rows, which a failed batch would."""
     root, writer = served
     real_connect = cc.ContextCatalogue._connect
-    monkeypatch.setattr(cc.ContextCatalogue, "_connect", lambda self: None)
+    monkeypatch.setattr(cc.ContextCatalogue, "_connect", lambda self, **_kwargs: None)
 
     _create_skill(root, writer)
 

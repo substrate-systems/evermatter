@@ -31,14 +31,15 @@ The store's derivation step (`vault_store/derivation._derive`) writes the derive
 
 Why there:
 - Every commit that queues its paths reaches it: a governed write, a move, a delete and a page that the file watcher imports. A relayout queues only the moves that carry a body; a skill folder that a relayout moves without its body keeps its old row until the background whole fold.
-- A reader that waits for derivation to catch up also waits for the fold, because the queue rows go only after the fold. On the default path a save acknowledges at its commit and the store thread derives it before its next request; a recall that follows waits for that.
+- A reader that waits for derivation also waits for the fold. The queue rows go only after the fold. A save normally acknowledges at commit. Recall and the MCP skill list then use the store's bounded derivation wait before reading the catalogue.
 - A recall request never runs it. Readers only wait for derivation.
 
 A new `context_catalogue.fold_paths(root, paths)` folds named paths:
 - It returns at once when the catalogue is disabled or not built, or when it owes a whole fold (a moved status basis, a new conventions hash, unfilled tags). The background pass keeps that whole fold.
 - It folds only the named paths. It keeps the catalogue's other stored pending rows and does not fold changed collections.
+- It looks up page anchors by the named paths. One independent store snapshot supplies the batch's page existence, signatures and bytes.
 - It reads the store under the catalogue's own unrestricted scope, as the whole fold does. A restricted writer's view never drops rows for other callers.
-- It runs beside a whole fold that is in progress. The sidecar write checks the catalogue token when it begins and retries a bounded number of times, so the two never overwrite each other. Only a real error fails the fold: an exception, or an `unavailable` result, which the sidecar write returns when its attempts or read budget run out or its write fails. A sidecar that cannot open leaves the pages owed to the whole fold and fails nothing, so the page's own derived rows still land. The fold waits on a locked sidecar for a fraction of the usual time, because the store's write transaction is open around it; the derivation queue's backoff retries a fold that gives up.
+- It runs beside a whole fold in progress. The sidecar checks the catalogue token and retries a bounded number of times to preserve newer rows. The shorter lock timeout applies from connection setup because the store's write transaction is open. If contention outlasts it, the derivation queue retries the fold. Other failures to open the sidecar leave the pages to the whole fold and let the page's own derived rows land.
 - It drops the row of a path the store no longer holds, adds or updates the row of a path it holds, and moves the generation and token when a row changes. The new token invalidates the extension's offer cache. The packet's skills block reads live rows, so no other cache needs a purge.
 
 A failed fold fails the batch's intents through the derivation's own failure record (`_record_failure`). The derivation queue then retries them with its backoff and owes the store thread a drain. A failure never falls back to the slot that drops jobs, and never hides a skill behind a pending marker.

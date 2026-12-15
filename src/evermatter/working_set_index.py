@@ -2924,6 +2924,24 @@ class WorkingSetIndex:
             return set(), False
         return paths, complete
 
+    def page_anchor_kinds(self, paths: Iterable[str]) -> dict[str, str] | None:
+        """Look up only the named page anchors, without opening the sidecar for schema writes."""
+        if disabled() or not self.path.is_file():
+            return {}
+        try:
+            with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=0)) as conn:
+                return dict(conn.execute(
+                    """
+                    SELECT anchors.anchor_id, anchors.kind
+                    FROM json_each(?) AS wanted
+                    JOIN anchors ON anchors.anchor_id = wanted.value
+                    WHERE anchors.path = anchors.anchor_id AND anchors.kind != 'collection'
+                    """,
+                    (json.dumps(list(paths)),),
+                ))
+        except sqlite3.Error:
+            return None
+
     def anchors(self) -> tuple[AnchorRow, ...]:
         """Every anchor row, copy-on-write cached on the sidecar's write token."""
         conn = self._connect()
