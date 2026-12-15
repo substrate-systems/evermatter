@@ -319,13 +319,16 @@ def test_a_carrying_block_serves_the_durable_sentence_and_the_structured_work_cu
     assert prominence._STRUCTURED_WORK_CAPTURE not in block["say"]
 
 
-def test_a_hookless_client_learns_where_a_dated_or_awaited_commitment_goes() -> None:
-    """Without the capture skill, an agent saved a course and an awaited approval as a note the agenda cannot read."""
+def test_a_hookless_client_learns_how_to_save_a_stated_commitment() -> None:
+    """The capture rules tell a client where to file a commitment, including one without a date."""
     from test_retrieve_nudge_working_set import hook
 
     block = prominence.capture_policy("silent", "advisory")
 
-    assert prominence._DATED_CAPTURE in block["rules"]
+    assert "Planning" in block["rules"]
+    assert "without a date" in block["rules"]
+    assert "plans.create" in block["rules"]
+    assert "in waiting" in block["rules"]
     # Past the installed hook's bound the whole rule would be omitted, the route with it.
     assert hook._capture_rules_text(block) == block["rules"]
 
