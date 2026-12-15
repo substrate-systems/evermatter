@@ -71,7 +71,11 @@ def embed(
     expected_revision: int | None, expected_fingerprint: str | None, reason: str | None,
 ) -> dict:
     """Add one embed and the home block ID it needs, atomically."""
-    from .observe_memory import _RelationshipPage, _splice_relationship_anchors
+    from .observe_memory import (
+        _RelationshipPage,
+        _splice_relationship_anchors,
+        profile_preview_step,
+    )
 
     if not mode.store_mode_for_reads(root):
         raise OpError("UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault")
@@ -132,6 +136,8 @@ def embed(
     preflight = semantic_writes.preflight_existing(
         root, path=destination.rel_path, after_source=after, operation="edit",
         expected_before_hash=destination.raw_hash, relationship_plan=plan,
+        # This call takes no preview, so a profile page names the edit_memory preview instead.
+        profile_step=profile_preview_step("embed"),
     )
     expectations = {destination.rel_path: Expect(revision=destination_meta.revision, sha256=destination_meta.sha256)}
     if home_meta is not None:

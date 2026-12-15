@@ -2832,7 +2832,8 @@ def _store_resident_entry(
         return entry
     disk = _disk_page_census(root)
     if disk is None:
-        log.info("semantic corpus advance declined reason=%s", "census_unsafe")
+        # DEBUG, as the census logs its cause: a tree that holds an alias declines every lookup until it goes.
+        log.debug("semantic corpus advance declined reason=%s", "census_unsafe")
         return None
     if disk != frozenset(item for item in entry[0] if item[1] == "f"):
         entry = _advance_unowned_files(root, cache_key, entry, disk, registry, language)

@@ -1008,4 +1008,4 @@ def test_a_long_dated_page_keeps_its_newest_unit_under_a_tight_character_cap(tmp
 
     excerpts = [unit["excerpt"] for unit in pack["semantic_units"][rel]["units"]]
     assert any("started Zelotin" in text for text in excerpts)
-    assert len(excerpts) < 12
+    assert len(excerpts) < 8

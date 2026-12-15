@@ -592,10 +592,10 @@ def init_vault(
                 vault_root, why="initializing this vault in store mode"
             )
             report["store_mode"] = True
+            # No downtime figure: the upgrade estimate prices a stop and restart, and init migrates a vault
+            # that nothing serves yet, before this report returns.
             report["store_migration"] = {
                 "pages": migration["pages"],
-                "expected_downtime_seconds": migration["downtime"]["expected_seconds"],
-                "expected_downtime_basis": migration["downtime"].get("basis"),
                 "collection_store": migration["collection_store"],
             }
         return report

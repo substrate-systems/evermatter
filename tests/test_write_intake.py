@@ -8551,16 +8551,19 @@ def test_an_observation_of_an_unknown_note_behind_the_queue_is_refused_naming_wh
     _wait_for_state(vault, first, "applied")
 
 
-def test_the_closest_titles_come_nearest_first_and_a_large_vault_skips_the_resemblance_scan() -> None:
-    """Defect: titles that contain the value came in alphabetical order, so the nearest title could be left out, and the
-    scan over every title took seconds on a large vault, past the call's budget."""
+def test_the_closest_titles_come_nearest_first_and_a_large_vault_keeps_its_resemblances_within_the_budget() -> None:
+    """Defect: titles that contain the value came in alphabetical order, so the nearest title could be left out; the
+    scan over every title took seconds on a large vault, past the call's budget; and a title-count cap then dropped
+    every misspelling's suggestion on a vault above the cap."""
     held = ["a rollout plan for the flag review board", "rollout plan", "rollout plans", "rollout plam", "unrelated page"]
     assert page_names._titles_nearest("rollout plan", held) == [  # noqa: SLF001
         "rollout plan", "rollout plans", "a rollout plan for the flag review board", "rollout plam",
     ]
-    large = [f"filler title {number}" for number in range(page_names.MAX_TITLES_RESEMBLED + 1)]
-    assert page_names._titles_nearest("filler titel 1", large) == []  # noqa: SLF001
-    assert page_names._titles_nearest("filler title 1", large)[0] == "filler title 1"  # noqa: SLF001
+    large = [f"filler title {number}" for number in range(6_000)]
+    assert page_names._titles_nearest("filler titel 1", large)[0] == "filler title 1"  # noqa: SLF001
+    # A spent budget still names the titles that contain the value, and no resemblance.
+    assert page_names._titles_nearest("filler titel 1", large, budget_s=0) == []  # noqa: SLF001
+    assert page_names._titles_nearest("filler title 1", large, budget_s=0)[0] == "filler title 1"  # noqa: SLF001
 
 
 def test_a_public_tool_names_the_closest_titles_without_their_paths(

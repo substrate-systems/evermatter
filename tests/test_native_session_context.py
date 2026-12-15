@@ -138,8 +138,8 @@ def test_the_first_prompt_gets_the_session_blocks_before_the_activation_text(
         context.index(marker)
         for marker in (
             "Keep the source for each claim.",
-            "exomem-review",
             "Depot Ledger",
+            "exomem-review",
             hook._MCP_ACTIVATION_HEAD[:30],
         )
     ]
@@ -667,3 +667,150 @@ def test_the_native_text_asks_for_recall_per_new_subject() -> None:
     assert "Before you answer" in instructions and "once per new subject" in instructions
     assert "`conversation`" in instructions
     assert len(instructions) <= 900
+
+
+# --- the session-start fetch (`--session-start`) ---------------------------------------------------------
+
+
+def _session_start(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], source: str = "startup") -> str:
+    event = {"hook_event_name": "SessionStart", "source": source, "session_id": SESSION, "cwd": "/tmp"}
+    monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(event)))
+    assert hook.main(["--session-start"]) == 0
+    output = capsys.readouterr().out
+    if not output.strip():
+        return ""
+    specific = json.loads(output)["hookSpecificOutput"]
+    assert specific["hookEventName"] == "SessionStart"
+    return specific["additionalContext"]
+
+
+def test_a_session_starts_with_its_session_context_and_the_first_prompt_repeats_none(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The prompt fetch rarely answers inside its budget, so without this most sessions start without the goals."""
+    packet = _packet(capture_policy={"say": "Save durable material without asking."})
+    bodies = _serve(monkeypatch, packet)
+
+    started = _session_start(monkeypatch, capsys, source="compact")
+
+    assert "continuity" not in bodies[0], "a session start begins a new run of turns"
+    assert "Keep the source for each claim." in started and "Depot Ledger" in started
+    assert started.index("Save durable material without asking.") < started.index(hook._SESSION_CONTEXT_HEADER), (
+        "the capture policy the token is stamped with reaches the agent, first"
+    )
+    assert hook._MCP_ACTIVATION_HEAD[:30] not in started, "the prompt adds the activation text"
+    assert "session start | lane=mcp hits=0 session=ready" in _log_text(tmp_path)
+    packet["map"] = {**MAP, "items": [], "unchanged": True}
+    packet["skills"] = {"state": "unchanged"}
+    packet["stance"] = {**STANCE, "items": [], "state": "unchanged"}
+    packet.pop("capture_policy")
+
+    first_prompt = _prompt(monkeypatch, capsys)
+
+    assert bodies[1]["continuity"] == "token-1"
+    assert first_prompt == hook._mcp_activation_context()
+
+
+def test_a_slow_service_holds_a_session_start_no_longer_than_its_budget_and_leaves_the_prompt_back_off_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The first prompt waits for this hook; a late answer must not count as delivered or pause prompt fetches."""
+    monkeypatch.setattr(hook, "SESSION_START_BUDGET_SECONDS", 1.2)
+    release = threading.Event()
+    late = json.dumps({"success": True, "data": _packet()}).encode("utf-8")
+    answer_requests(monkeypatch, lambda request, timeout=None: release.wait(10) and _Response(late))
+    before = set(threading.enumerate())
+    try:
+        started = time.monotonic()
+        context = _session_start(monkeypatch, capsys)
+        waited = time.monotonic() - started
+    finally:
+        release.set()
+        for thread in set(threading.enumerate()) - before:
+            thread.join(5)
+
+    assert context == ""
+    assert 1.2 <= waited < 2.5
+    assert _state_files(tmp_path) == [], "no block state and no prompt back-off from a late answer"
+    assert "session start | lane=mcp hits=0 session=timeout" in _log_text(tmp_path)
+
+
+@pytest.mark.parametrize("setting", ["off", "disabled"])
+def test_a_person_who_turned_the_hook_off_gets_nothing_at_session_start(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], setting: str
+) -> None:
+    """A session start must honour the level a person chose, as every prompt does."""
+    if setting == "off":
+        monkeypatch.setenv("EVERMATTER_PROMINENCE", "off")
+    else:
+        monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_DISABLE", "1")
+    bodies = _serve(monkeypatch, _packet())
+
+    assert _session_start(monkeypatch, capsys) == ""
+    assert bodies == []
+
+
+def test_a_session_start_without_a_service_returns_at_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """A machine without the service must not pay the session-start budget on every session."""
+    monkeypatch.setattr(hook, "_credentialed_lanes", lambda: iter(()))
+
+    started = time.monotonic()
+    context = _session_start(monkeypatch, capsys)
+
+    assert context == ""
+    assert time.monotonic() - started < 1.0
+
+
+def test_a_long_skills_list_keeps_the_goals_in_view_within_the_client_cap(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Claude Code shows a longer context only as a 2,000-character preview, which held no goals in a real session."""
+    skills = {
+        "state": "ready",
+        "items": [
+            {"name": f"skill-{at:03d}", "summary": "Does one long described thing. " * 6, "ref": f"exomem://skill/{at}"}
+            for at in range(120)
+        ],
+    }
+    profiles = {
+        "state": "ready",
+        "about": "The person's standing goals.",
+        "profiles": [{"domain": "depot", "label": "Depot", "state": "ready",
+                      "lines": [{"ref": "p.md#one", "text": "Every schedule works offline."}]}],
+    }
+    _serve(monkeypatch, _packet(skills=skills, domain_profiles=profiles))
+    # A lower cap stands in for a vault whose real listing is longer than the hook's own skills bound; the agenda
+    # stays shown while the skills give way, so the skills must not refill the room it takes.
+    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 3000)
+    monkeypatch.setattr(hook, "_format_agenda_block", lambda block, room: "- agenda: " + "x" * 890)
+
+    started = _session_start(monkeypatch, capsys)
+    prompt_context = _prompt(monkeypatch, capsys)
+
+    for context in (started, prompt_context):
+        assert len(context) <= hook.HOOK_CONTEXT_MAX_CHARS
+    assert started.index("Every schedule works offline.") < started.index("Keep the source for each claim.")
+    assert started.index("Depot Ledger") < started.index("skill-000")
+    assert started.rstrip().endswith(hook._CONTEXT_CUT_LINE)
+    assert "- agenda: " in started
+
+
+def test_blocks_that_alone_pass_the_cap_give_way_before_the_goals(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A long stance and map pushed the whole context over the cap, and the client then showed no goals at all."""
+    stance = {"state": "ready", "generation": "stance-9",
+              "items": [{"ref": f"stance.md#r{at}", "text": "A long standing rule about the depot. " * 4} for at in range(40)]}
+    profiles = {"state": "ready", "about": "Goals.", "profiles": [
+        {"domain": "depot", "label": "Depot", "state": "ready", "lines": [{"ref": "p.md#one", "text": "Every schedule works offline."}]}]}
+    _serve(monkeypatch, _packet(stance=stance, domain_profiles=profiles))
+    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 4500)
+
+    context = _prompt(monkeypatch, capsys)
+
+    assert len(context) <= 4500
+    assert "Every schedule works offline." in context
+    assert hook._CONTEXT_CUT_LINE in context
+    assert context.endswith(hook._mcp_activation_context())

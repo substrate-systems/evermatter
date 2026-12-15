@@ -4925,11 +4925,14 @@ def _read_catalogue_rows(
         else "p.rowid IN (SELECT rowid FROM fts)" if paths is None
         else "EXISTS(SELECT 1 FROM fts WHERE fts.rowid = p.rowid)"
     )
-    found = conn.execute(
-        "SELECT p.path, p.title, p.emitted_parent_path, p.in_vault, p.in_kb, "
-        f"(1{raw_clause}), p.content_hash, {has_text}, p.rowid, p.updated, p.is_nav FROM {pages_from}",
+    # One step, not one per row: sqlite3 releases the GIL around every step, so a per-row read convoys behind busy
+    # threads. Every column is TEXT or INTEGER, so the JSON round trip keeps each value exact.
+    (found_json,) = conn.execute(
+        "SELECT json_group_array(json_array(p.path, p.title, p.emitted_parent_path, p.in_vault, p.in_kb, "
+        f"(1{raw_clause}), p.content_hash, {has_text}, p.rowid, p.updated, p.is_nav)) FROM {pages_from}",
         (*raw_params, *wanted),
-    ).fetchall()
+    ).fetchone()
+    found = json.loads(found_json)
     # A page with no content hash is an unparseable one, whose text is its identity (`_page_identity`).
     unparsed = [row[0] for row in found if row[6] is None and row[7]]
     texts = dict(conn.execute(
@@ -4949,11 +4952,12 @@ def _read_catalogue_rows(
         unit_revisions if paths is None
         else f"json_each(?) AS wanted CROSS JOIN {unit_revisions} ON parent_path = wanted.value"
     )
+    (revisions_json,) = conn.execute(
+        f"SELECT json_group_array(json_array(parent_path, revision)) FROM {revisions_from}", wanted
+    ).fetchone()
     revisions = {
         parent_path: (revision, _framed(parent_path, revision.encode()))
-        for parent_path, revision in conn.execute(
-            f"SELECT parent_path, revision FROM {revisions_from}", wanted
-        )
+        for parent_path, revision in json.loads(revisions_json)
     }
     return rows, revisions
 

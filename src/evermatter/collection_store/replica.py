@@ -458,20 +458,49 @@ class _Publisher:
         self.steps = None
         self.step = None
         self.patience = 0.0
+        # ``(first, longest)`` once the swap holds a finished copy: a busy step is then tried again (`enter_store_step`).
+        self.swap_retry = None
         self.verifications = {}
         self.locations = {}
         # The token whose stage a committed ready intent owns. Before that, the stage's own context retires it.
         self.claimed = None
 
     def enter_step(self, *, advance_identity=True):
-        writer, self.authority_check = self.steps.enter_context(
-            self.step(self.patience, self.cancelled)
-        )
+        writer, self.authority_check = self.enter_store_step()
         self.writer = writer
         if advance_identity:
             self.enter_identity_step()
         else:
             self.steps.enter_context(state_paths.resolution_scope())
+
+    def enter_store_step(self):
+        """Enter the next boundary step; during a swap, keep the finished copy while the store is too busy for it.
+
+        A refused step has no effect, and the copy took long to make. So the swap's first step, and each step
+        that resumes it after a hash or fsync outside the boundary (`outside`), is tried again in this call.
+        Between ticks an orderly publication could settle and retire the stage under the open copy. The
+        swap rechecks metadata, topology and versions before any effect, so a copy gone stale fails there.
+        """
+        pause = None
+        while True:
+            try:
+                return self.steps.enter_context(self.step(self.patience, self.cancelled))
+            except connection.CollectionStoreError as error:
+                if self.swap_retry is None or error.code != "COLLECTION_STORE_BUSY":
+                    raise
+                first, longest = self.swap_retry
+                # Every arrival waited at the gate of a step that held it, so the next one comes after the pause
+                # the publisher takes after such a step; a step that gated nobody tries again sooner.
+                pause = longest if getattr(error, "gate_held", False) else (
+                    first if pause is None else min(pause * 2, longest))
+                if time.monotonic() + pause >= self.deadline:
+                    raise
+                refused = error
+            resume = time.monotonic() + pause
+            while (left := resume - time.monotonic()) > 0:
+                if self.cancelled is not None and self.cancelled():
+                    raise refused
+                time.sleep(min(0.05, left))
 
     def enter_identity_step(self, *, required=True):
         # An advancing name operation can try the gate while holding write
@@ -1677,12 +1706,12 @@ def _publisher(root, writer, authority_check, deadline, cancelled):
 
 
 def publish_replica_concurrently(
-    vault_root, *, step, deadline, cancelled=None, lease=None, patience=5.0, stage_new=True,
+    vault_root, *, step, deadline, cancelled=None, lease=None, patience=5.0, stage_new=True, swap_retry=None,
 ) -> PublicationResult:
     """Coalesced publication (A9) with witnessed, optimistic boundary steps.
 
     ``step(patience, cancelled)`` is the caller's context manager for one brief
-    boundary step: at an idle instant it holds the boundary, rechecks lease and
+    boundary step: within ``patience`` seconds it holds the boundary, rechecks lease and
     custody, and yields this vault's writer with its authority check, which must
     validate the fencing token with the lease coordinator (A3). Copying,
     byte verification and file fsync run outside canonical and identity exclusion.
@@ -1691,6 +1720,10 @@ def publish_replica_concurrently(
 
     With stage_new disabled, settle the recorded replica and verify filenames without building another copy.
     ``lease`` asks the coordinator and raises once the lease is lost; an unclaimed stage is retired only after it passes.
+    ``swap_retry`` is ``(first, longest)``: once the copy is finished, a step refused as busy, the swap's
+    first or one that resumes it after a hash or fsync, is tried again with the copy kept, until the
+    deadline or a stop. It pauses ``longest`` seconds after a step that held the gate, else ``first``
+    seconds, doubling up to ``longest``. None tries each step once.
 
     The result can carry a head older than the live one: the next window or orderly
     boundary publishes the newer head. Orderly publication in this process stops the
@@ -1707,7 +1740,7 @@ def publish_replica_concurrently(
 
         with reserved_paths._subsystem_authority_scope(_OWNER):
             with ExitStack() as steps:
-                writer, authority_check = steps.enter_context(step(0.0, stop))
+                writer, authority_check = steps.enter_context(step(patience, stop))
                 publisher = _publisher(root, writer, authority_check, deadline, stop)
                 del writer, authority_check
                 publisher.steps, publisher.step, publisher.patience = steps, step, patience
@@ -1730,7 +1763,7 @@ def publish_replica_concurrently(
                     lease=lease,
                 ))
                 with ExitStack() as steps:
-                    publisher.steps = steps
+                    publisher.steps, publisher.swap_retry = steps, swap_retry
                     publisher.enter_step()
                     return _outcome(None, lambda: publisher.swap(pending, artifact, staging.close),
                                     metadata=lambda: publisher.metadata)

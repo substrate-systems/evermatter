@@ -1515,14 +1515,15 @@ def _guard_generation_observation(
             "generation": f"unsupported:{version}",
             "event_ids": (),
         }
-    table_rows = conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
-    if require_clear:
-        # The shipped legacy schema has a fixed, small set of tables.
-        tables = {str(row[0]) for row in table_rows.fetchmany(65)}
-        if len(tables) > 64:
-            return {"state": "blocked", "generation": "structurally-unknown", "event_ids": ()}
-    else:
-        tables = {str(row[0]) for row in table_rows}
+    # One step, not one per row: sqlite3 releases the GIL around every step, and each release convoys behind busy
+    # threads. A read that requires clear reads at most 65 names: the shipped legacy schema has a fixed, small set.
+    (names,) = conn.execute(
+        "SELECT json_group_array(name) FROM (SELECT name FROM sqlite_master WHERE type='table' LIMIT ?)",
+        (65 if require_clear else -1,),
+    ).fetchone()
+    tables = set(json.loads(names))
+    if require_clear and len(tables) > 64:
+        return {"state": "blocked", "generation": "structurally-unknown", "event_ids": ()}
     required_tables = (
         _V4_GUARD_TABLES
         if version == 4

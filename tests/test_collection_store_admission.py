@@ -300,8 +300,8 @@ def test_clean_retry_with_new_token_publishes_current_head_and_epoch(producer, m
 
     def inspect_bootstrap(*args, **kwargs):
         assert not manager._collection_store.reporting_ready(manager._fencing_token)
-        manager._renew_collection_store(manager._fencing_token)
-        assert manager.client.status().collection_store_head.commit_seq == 1
+        # The new token reports no head before bootstrap. The coordinator may still hold the released token's live head.
+        assert manager._renew_collection_store(manager._fencing_token) is None
         return publish(*args, **kwargs)
 
     monkeypatch.setattr(replica, "publish_replica", inspect_bootstrap)

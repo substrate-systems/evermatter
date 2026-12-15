@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import difflib
+import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -399,45 +400,64 @@ def resolve_page(
 
 
 #: Titles that a value contains, or resembles, are looked for by one scan of the held titles. A resemblance costs a
-#: string ratio per title, which grows with the title count, so it is skipped above this many titles to stay within the
-#: 0.5 s that a call-time refusal has; a containment is one substring test per title and is always run.
-MAX_TITLES_RESEMBLED = 5_000
+#: string ratio per title, so its scan stops after this many seconds to stay within the 0.5 s that a call-time refusal
+#: has, and ranks the titles it reached; a containment is one substring test per title and is always run. A time budget,
+#: not a title count, because a count either drops every resemblance on a large vault or overruns on a slow machine.
+RESEMBLANCE_BUDGET_S = 0.25
+#: The titles scanned between two reads of the clock.
+_RESEMBLANCE_CLOCK_STRIDE = 256
 #: A value shorter than this contains in too many titles to name any of them.
 MIN_CONTAINED_KEY = 3
 
 
-def _titles_nearest(key: str, held: Iterable[str]) -> list[str]:
-    """The held titles that `key` is contained in, shortest first, then those it resembles, best first."""
+def _titles_nearest(key: str, held: Iterable[str], *, budget_s: float = RESEMBLANCE_BUDGET_S) -> list[str]:
+    """The held titles that `key` is contained in, shortest first, then those it resembles, best first.
+
+    The resemblances are ranked over the titles that the scan reached within `budget_s`; `_titles_nearest_scan`
+    also says whether it reached them all.
+    """
+    return _titles_nearest_scan(key, held, budget_s=budget_s)[0]
+
+
+def _titles_nearest_scan(key: str, held: Iterable[str], *, budget_s: float) -> tuple[list[str], bool]:
+    """`_titles_nearest`'s titles, and whether the resemblance scan reached every held title."""
     titles = list(held)
     containing = sorted(
         (title for title in titles if len(key) >= MIN_CONTAINED_KEY and key in title), key=lambda t: (len(t), t),
     )
-    if len(titles) > MAX_TITLES_RESEMBLED:
-        return containing
     matcher = difflib.SequenceMatcher()
     matcher.set_seq2(key)
     scored: list[tuple[float, str]] = []
-    for title in titles:
+    deadline = time.monotonic() + budget_s
+    complete = True
+    for place, title in enumerate(titles):
+        if place % _RESEMBLANCE_CLOCK_STRIDE == 0 and time.monotonic() >= deadline:
+            complete = False
+            break
         matcher.set_seq1(title)
         # The cheap upper bounds first, as `difflib.get_close_matches` does, so the full ratio runs rarely.
         if matcher.real_quick_ratio() >= 0.6 and matcher.quick_ratio() >= 0.6 and (score := matcher.ratio()) >= 0.6:
             scored.append((score, title))
     scored.sort(key=lambda item: (-item[0], item[1]))
-    return list(dict.fromkeys([*containing, *(title for _score, title in scored)]))
+    return list(dict.fromkeys([*containing, *(title for _score, title in scored)])), complete
 
 
-def near_titles(root: Path, resolver: Any, raw: str) -> list[tuple[str, str]]:
+def near_titles(
+    root: Path, resolver: Any, raw: str, *, budget_s: float = RESEMBLANCE_BUDGET_S,
+) -> tuple[list[tuple[str, str]], bool]:
     """The titles of visible, editable pages that `raw` nearly spells, each with its path, closest first.
 
     A title that contains the value comes before a title that only resembles it. The pages are the ones
     `resolve_page` could have named: a withheld page is dropped as the list is walked, so it never takes a slot
-    from a page the caller may see. The cost is bounded by `MAX_TITLES_RESEMBLED`.
+    from a page the caller may see. The resemblance scan stops after `budget_s`; the second value says whether it
+    reached every title, so a caller never reports a partial scan as the whole vault.
     """
     visible = egress.visible_page_filter(root)
     near: list[tuple[str, str]] = []
     with egress.decide_without_receipt(root):
         # The value is ranked against titles that the vault holds, so a spelling the vault lacks never decides anything.
-        for title in _titles_nearest(vault.title_key(raw), resolver.titles):
+        ranked, complete = _titles_nearest_scan(vault.title_key(raw), resolver.titles, budget_s=budget_s)
+        for title in ranked:
             for candidate in vault.wikilink_candidates(
                 resolver.candidates_by_key, resolver.titles[title], title_key=title, visible=visible,
             ):
@@ -449,7 +469,7 @@ def near_titles(root: Path, resolver: Any, raw: str) -> list[tuple[str, str]]:
                     near.append((candidate.display_title, candidate.path))
             if len(near) >= MAX_NEAR_TITLES:
                 break
-    return near[:MAX_NEAR_TITLES]
+    return near[:MAX_NEAR_TITLES], complete
 
 
 def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:

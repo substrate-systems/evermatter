@@ -233,11 +233,15 @@ def install(conn: sqlite3.Connection) -> None:
     from ..governance import page_admission, scope_sets
     from . import sensitivity_lineage
 
-    inner = f"gv_{secrets.token_hex(8)}_pages"
+    # One draw of 8 random bytes for each name, not one draw per name: each draw is a system call that releases the
+    # GIL, and each release convoys behind busy threads.
+    drawn = secrets.token_hex(8 * (1 + len(TRUSTED_SOURCES) + len(_DERIVED)))
+    tokens = iter(drawn[start:start + 16] for start in range(0, len(drawn), 16))
+    inner = f"gv_{next(tokens)}_pages"
     slot = Slot(
         inner,
-        {table: f"tv_{secrets.token_hex(8)}_{table}" for table in TRUSTED_SOURCES},
-        {view: f"gv_{secrets.token_hex(8)}_{view}" for view in _DERIVED},
+        {table: f"tv_{next(tokens)}_{table}" for table in TRUSTED_SOURCES},
+        {view: f"gv_{next(tokens)}_{view}" for view in _DERIVED},
     )
 
     def bound() -> Admitted:
@@ -274,7 +278,7 @@ def install(conn: sqlite3.Connection) -> None:
         conn.create_function("exomem_gv_classes", 0, lambda: int(bound().include_sensitivity()))
         # The uncorrelated flag runs once on the stale route. CASE skips lineage probes under a plain policy.
         classes = f"CASE WHEN (SELECT exomem_gv_classes()) THEN {sensitivity_lineage.classes_sql('p.path', 'p.sha256')} END"
-    conn.execute(f"""CREATE TEMP VIEW "{inner}" AS
+    views = [f"""CREATE TEMP VIEW "{inner}" AS
         WITH ctl(epoch, fill) AS MATERIALIZED (SELECT exomem_gv_epoch(), exomem_gv_fill()),
              lv(id, level) AS MATERIALIZED (SELECT key, value FROM json_each((SELECT exomem_gv_sets()))),
              ov(path, level) AS MATERIALIZED (SELECT key, value FROM json_each((SELECT exomem_gv_over())))
@@ -293,18 +297,22 @@ def install(conn: sqlite3.Connection) -> None:
         LEFT JOIN page_admission AS f
           ON s.epoch <> (SELECT epoch FROM ctl) AND f.path = p.path AND f.sha256 = p.sha256
          AND f.facts_version = {page_admission.FACTS_VERSION} AND f.simple = 1
-        WHERE (SELECT exomem_gv_open())""")
+        WHERE (SELECT exomem_gv_open())"""]
     levels = _floor_levels()
     for name, (columns, cut) in _PUBLIC.items():
-        conn.execute(f'CREATE TEMP VIEW {name} AS SELECT {columns} FROM "{inner}" WHERE {cut.format(**levels)}')
+        views.append(f'CREATE TEMP VIEW {name} AS SELECT {columns} FROM "{inner}" WHERE {cut.format(**levels)}')
     for view, name in slot.derived.items():
-        conn.execute(f'CREATE TEMP VIEW "{name}" AS {_DERIVED[view]}')
-        conn.execute(f'CREATE TEMP VIEW "{view}" AS SELECT * FROM "{name}"')
+        views.append(f'CREATE TEMP VIEW "{name}" AS {_DERIVED[view]}')
+        views.append(f'CREATE TEMP VIEW "{view}" AS SELECT * FROM "{name}"')
     for table, name in slot.trusted.items():
         # Each source filters on a key column, so a count or an existence test over the view names the view to the
         # store guard; with none, SQLite flattens the view and probes the table with no column and no view name. The
         # filter must be one SQLite cannot drop: `path IS NOT NULL` folds away on a key it knows is never NULL.
-        conn.execute(f'CREATE TEMP VIEW "{name}" AS {TRUSTED_SOURCES[table]}')
+        views.append(f'CREATE TEMP VIEW "{name}" AS {TRUSTED_SOURCES[table]}')
+    # One script, not one `execute` for each view: `execute` releases the GIL around a statement's prepare and again
+    # around each step, and each release convoys behind busy threads; the script releases it once for each statement.
+    # Every caller installs on a new connection with no open transaction, so the script's leading COMMIT never runs.
+    conn.executescript(";\n".join(views))
     conn.governed_slot = slot  # type: ignore[attr-defined] - a store connection class carries the slot
 
 

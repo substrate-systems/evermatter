@@ -5760,6 +5760,33 @@ def test_a_planning_status_for_a_store_collection_is_refused_while_the_store_is_
         write_intake.stop(root)
 
 
+def test_an_add_with_two_bad_values_and_no_parent_is_refused_at_once_while_the_store_is_busy(service, monkeypatch):
+    """Defect: once a refusal named every bad value and the new item's parent chain, the call-time check, which named
+    only the first bad value, no longer matched the commit's refusal, so the add came back "Queued, not saved yet"
+    and failed at its replay."""
+    from evermatter import write_intake
+
+    root = service.root
+    text = sqlite_text(manifest_text("planning").replace(CID, RELEASE_PLAN_ID).replace("title: Work", f"title: {RELEASE_PLAN}"))
+    call(root, "plan_memory", action="create", manifest_path=manifest_path("planning").replace("Work", "Release"),
+         manifest_text=text, why="plan the releases")
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "plan_memory")
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), request_scope(OWNER):
+            with pytest.raises(OpError) as refusal:
+                writer_lease.invoke_command(
+                    command, root, implicit_idempotency_scope="principal:session-b", action="add",
+                    collection=RELEASE_PLAN, item={"title": "Ship it", "status": "bogus", "priority": "bogus"},
+                    why="plan it")
+        message = refusal.value.message
+        assert refusal.value.code == "INVALID_PLAN"
+        assert "status must be one of" in message and "priority must be one of" in message
+        assert "once committed, kind work-item takes an active parent" in message
+        assert _queue_listing(root) == []
+    finally:
+        write_intake.stop(root)
+
+
 def test_an_area_update_that_deletes_a_field_it_lacks_is_refused_for_its_value_while_the_store_is_busy(
         service, monkeypatch):
     """Defect: an update of an area that deleted a parent it never had and set an undeclared effort queued, and its
@@ -6026,6 +6053,253 @@ def test_a_passive_read_declines_an_active_store_publication(service, monkeypatc
     with ThreadPoolExecutor(max_workers=1) as pool:
         with manager._store_publication_window(manager._fencing_token, patience=5):
             assert pool.submit(read_beside_publication).result(timeout=1) == "COLLECTION_STORE_BUSY"
+
+
+def _replica_reaches(root, commit_seq):
+    head = json.loads(store_meta(root).get(schema.META_PUBLISHED_REPLICA_HEAD) or "null")
+    return head is not None and int(head["commit_seq"]) >= commit_seq
+
+
+def test_the_replica_publishes_while_the_store_thread_is_never_idle(service, monkeypatch):
+    """Defect: under back-to-back store requests and reads beside the store thread, an acknowledged row
+    never reaches the vault replica. Each publication step waited for an instant with no store borrower,
+    and the store thread borrows the store for each whole request, so that instant never came."""
+    root, manager = service.root, service.manager
+    server = runtime._SERVERS[root]
+    _published(SimpleNamespace(meta=lambda: store_meta(root)))
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 1.0)  # due a moment after the row, not a minute
+    stop, turns, refusals = threading.Event(), [], []
+
+    def requests():
+        while not stop.is_set():
+            try:
+                server.call(lambda: time.sleep(0.02), wake_maintenance=False)
+                turns.append(1)
+            except (OpError, CollectionStoreError) as error:
+                refusals.append(error.code)
+
+    def reads_beside():
+        while not stop.is_set():
+            try:
+                with manager._collection_store_checkout():
+                    time.sleep(0.04)
+            except (OpError, CollectionStoreError) as error:
+                refusals.append(error.code)
+
+    # Three callers keep the queue full, and three overlapping reads keep a borrower beside the thread.
+    load = [threading.Thread(target=work, daemon=True) for work in (requests,) * 3 + (reads_beside,) * 3]
+    for thread in load:
+        thread.start()
+    try:
+        _until(lambda: len(turns) > 20)
+        assert call(root, "record_memory", action="append", collection=CID, item={"title": "Under load"},
+                    item_key=LATER, why="a save under load")["outcome"] == "committed"
+        committed = int(store_meta(root)[schema.META_COMMIT_SEQ])
+        _until(lambda: _replica_reaches(root, committed), seconds=20)
+    finally:
+        stop.set()
+        for thread in load:
+            thread.join(10)
+    # Each publication step held the store thread and gated its borrowers; every one of them still got through.
+    assert refusals == []
+
+
+@pytest.mark.parametrize("held", ["at the swap", "during the hash"])
+def test_a_refused_swap_keeps_its_copy_and_publishes_it_once_the_store_drains(service, monkeypatch, held):
+    """Defect: a swap step that a read beside the store thread kept from draining threw the finished
+    copy away, and the next attempt copied the whole store again. The swap leaves the boundary to hash
+    the copy, and the step that resumes it after the hash was refused the same way."""
+    root, manager = service.root, service.manager
+    _published(SimpleNamespace(meta=lambda: store_meta(root)))
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 1.0)
+    publish = replica.publish_replica_concurrently
+    # A short drain, so a read held past it refuses the step at once.
+    monkeypatch.setattr(replica, "publish_replica_concurrently", lambda *a, **k: publish(*a, **{**k, "patience": 0.5}))
+    copies, refusals = [], []
+    reading, done = threading.Event(), threading.Event()
+
+    def read_beside():
+        with manager._collection_store_checkout():
+            reading.set()
+            done.wait(30)
+
+    reader = threading.Thread(target=read_beside, daemon=True)
+
+    def hold_a_read(now):
+        # On the publisher's thread: the read starts while no step holds the gate, and lasts past the next step.
+        if now == held and not reading.is_set():
+            reader.start()
+            assert reading.wait(5)
+
+    stage, file_sha256 = snapshot.staged_collection_snapshot, snapshot._file_sha256
+
+    @contextmanager
+    def counted_copy(*args, **kwargs):
+        with stage(*args, **kwargs) as artifact:
+            copies.append(artifact.path.name)
+            hold_a_read("at the swap")
+            yield artifact
+
+    def hashing(*args):
+        if copies:  # the first hash after the copy is the swap's check of the copied bytes
+            hold_a_read("during the hash")
+        return file_sha256(*args)
+
+    monkeypatch.setattr(snapshot, "staged_collection_snapshot", counted_copy)
+    monkeypatch.setattr(snapshot, "_file_sha256", hashing)
+    window = manager._store_publication_window
+
+    @contextmanager
+    def observed(*args, **kwargs):
+        with ExitStack() as step:
+            try:
+                step.enter_context(window(*args, **kwargs))
+            except CollectionStoreError as error:
+                if reading.is_set():
+                    refusals.append(error.code)
+                raise
+            yield
+
+    monkeypatch.setattr(manager, "_store_publication_window", observed)
+    assert call(root, "record_memory", action="append", collection=CID, item={"title": "After the copy"},
+                item_key=LATER, why="a save the next copy carries")["outcome"] == "committed"
+    committed = int(store_meta(root)[schema.META_COMMIT_SEQ])
+    try:
+        _until(lambda: "COLLECTION_STORE_BUSY" in refusals, seconds=20)
+        assert not _replica_reaches(root, committed)
+    finally:
+        done.set()
+        if reader.is_alive():
+            reader.join(10)
+    _until(lambda: _replica_reaches(root, committed), seconds=20)
+    assert len(copies) == 1, copies
+
+
+def test_a_publication_step_waiting_for_the_boundary_lets_its_holder_retire_the_store(service):
+    """Defect: a publication step that waited for the vault boundary marked the store as handed off, so the
+    boundary's holder, an adoption retiring the live store, was refused as still borrowed."""
+    manager = service.manager
+    outcome = []
+
+    def step():
+        try:
+            with manager._store_publication_window(manager._fencing_token, patience=10):
+                outcome.append("held")
+        except CollectionStoreError as error:
+            outcome.append(error.code)
+
+    stepper = threading.Thread(target=step, daemon=True)
+    with manager._mutation_coordinator_for(service.root).hold(timeout_seconds=5, operation="adopt_local"):
+        stepper.start()
+        _until(lambda: manager._store_publishing)
+        # Polled: a background tick can borrow the store for a moment. The defect refused for the step's
+        # whole patience (10 s), so a retire within 5 s still tells them apart.
+        _until(manager._collection_store.retire_idle_handle, seconds=5)
+    stepper.join(10)
+    assert outcome == ["held"]
+
+
+def _publication_step(manager, outcome, *, patience):
+    """A publication step on its own thread that records "held" or the cause of its refusal."""
+    def step():
+        try:
+            with manager._store_publication_window(manager._fencing_token, patience=patience):
+                outcome.append("held")
+        except CollectionStoreError as error:
+            outcome.append(error.reason)
+
+    stepper = threading.Thread(target=step, daemon=True)
+    stepper.start()
+    return stepper
+
+
+def test_a_read_within_its_allowance_passes_a_publication_step_that_still_drains(service):
+    """Defect: a read that cannot wait, such as a save's busy check, was refused as busy for as long as a
+    publication step waited for the reads already in flight, though the step held nothing yet."""
+    from evermatter import request_budget
+
+    manager = service.manager
+    _published(SimpleNamespace(meta=lambda: store_meta(service.root)))
+    reading, done, outcome = threading.Event(), threading.Event(), []
+
+    def read_in_flight():
+        with manager._collection_store_checkout():
+            reading.set()
+            done.wait(10)
+
+    reader = threading.Thread(target=read_in_flight, daemon=True)
+    reader.start()
+    assert reading.wait(5)
+    stepper = _publication_step(manager, outcome, patience=20)
+    try:
+        _until(lambda: manager._store_publishing)
+        # The allowance only makes the read one that cannot wait; it is long enough for a slow machine.
+        check = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=5), bound_store_reads=True)
+        with request_budget.checking(check):
+            assert runtime.read_served(service.root, lambda: "answered") == "answered"
+    finally:
+        done.set()
+        reader.join(10)
+    stepper.join(15)
+    assert outcome == ["held"]
+
+
+def test_a_save_in_flight_reads_the_store_through_a_publication_step(service):
+    """Defect: a save whose guard was in flight when a publication step began waited at the step's gate to
+    read the store, while the step waited for the save, until the step's drain gave up."""
+    root, manager = service.root, service.manager
+    _published(SimpleNamespace(meta=lambda: store_meta(root)))
+    guarded, gated, outcome, read = threading.Event(), threading.Event(), [], []
+
+    def save():
+        with request_scope(OWNER), manager.writer_authority_guard(vault_root=root):
+            guarded.set()
+            assert gated.wait(10)
+            with manager._collection_store_checkout():
+                read.append(True)
+
+    saver = threading.Thread(target=save, daemon=True)
+    saver.start()
+    assert guarded.wait(10)
+    # The drain gives up after half its patience, before a checkout waiting at the gate would.
+    stepper = _publication_step(manager, outcome, patience=4)
+    _until(lambda: manager._store_publishing)
+    gated.set()
+    saver.join(10)
+    stepper.join(10)
+    assert read and outcome == ["held"]
+
+
+def test_a_publication_step_ends_when_a_save_in_flight_waits_for_the_store_thread(service):
+    """Defect: a save whose guard was in flight when a publication step began, and whose next request then
+    waited for the store thread, kept the step and every arrival at its gate waiting for the whole drain.
+    The step holds that thread, so the save could not finish before its own request was refused."""
+    root, manager = service.root, service.manager
+    server = runtime._SERVERS[root]
+    _published(SimpleNamespace(meta=lambda: store_meta(root)))
+    guarded, turn_held, saved = threading.Event(), threading.Event(), []
+
+    def save():
+        with request_scope(OWNER), manager.writer_authority_guard(vault_root=root):
+            guarded.set()
+            assert turn_held.wait(10)
+            server.call(lambda: None, wake_maintenance=False)
+            saved.append(True)
+
+    saver = threading.Thread(target=save, daemon=True)
+    saver.start()
+    assert guarded.wait(10)
+    # A drain bound (half the patience) past the save request's acceptance deadline: only the early end
+    # refuses the step before that request is refused.
+    with server.publication_turn(until=time.monotonic() + 10, cancelled=lambda: False):
+        turn_held.set()
+        with pytest.raises(CollectionStoreError) as refused:
+            with manager._store_publication_window(manager._fencing_token, patience=20,
+                                                   waits_on_store=server.waits_for_thread):
+                pytest.fail("the step drained a save that waits for the store thread it holds")
+    saver.join(10)
+    assert refused.value.reason.endswith("it waits for the store thread")
+    assert saved
 
 
 def counted_appends(monkeypatch):

@@ -308,9 +308,13 @@ def move(
                              for ref in sorted(all_old_refs - {old_ref})))
         key = hashlib.sha256(json.dumps([old_ref, destination, target.raw_hash, anchor]).encode()).hexdigest()
         plan = StoredPlan(key, writes=tuple(planned), anchor_landings=landings, moved_unit_refs=(old_ref,))
+    from .observe_memory import profile_preview_step
+
     preflight = semantic_writes.preflight_existing(
         root, path=home, after_source=new_home, operation="edit",
         expected_before_hash=located.guard.expected_content_hash, relationship_plan=plan,
+        # This call takes no preview, so a profile page names the edit_memory preview instead.
+        profile_step=profile_preview_step("move"),
     )
     preflight = replace(preflight, store_expectations=expect, anchor_landings=landings)
     committed = semantic_writes.commit_existing(root, preflight=preflight, history_reason=reason)

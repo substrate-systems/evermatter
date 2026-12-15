@@ -565,7 +565,7 @@ class _UnitPackPlan:
     dropped_fields: int = 0
 
 
-def _newest_first_within(units: list[semantic_units.SemanticUnit]) -> list[semantic_units.SemanticUnit]:
+def _in_fill_order(units: list[semantic_units.SemanticUnit]) -> list[semantic_units.SemanticUnit]:
     """The units that fill the page's cap: its undated units in document order, then its dated units newest first.
 
     An append-only page records its current state in its last dated units, so filling in document order dropped
@@ -1185,7 +1185,7 @@ def assemble_pack(
                     page=page,
                     parent=parent,
                     selected=selected,
-                    fillers=_newest_first_within(
+                    fillers=_in_fill_order(
                         [unit for unit in units if id(unit) not in selected_ids]
                     ) if page.rel_path in original_paths else [],
                     dropped_provenance=dropped_provenance,

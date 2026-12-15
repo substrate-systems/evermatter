@@ -18518,6 +18518,7 @@ def _unknown_target_page_refusal(
         return None
     missing = None
     near: list[tuple[str, str]] = []
+    scanned_all = True
     try:
         with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
             resolver = find_module.writer_resolver_snapshot(vault_root, allow_disk=False)
@@ -18532,7 +18533,11 @@ def _unknown_target_page_refusal(
                 if getattr(error, "code", None) in {"NOT_FOUND", "OLD_NOT_FOUND"}:
                     missing = error
             if missing is not None:
-                near = page_names_module.near_titles(vault_root, resolver, raw)
+                # Half of what the call has left, so the scan never spends the budget that the refusal itself needs.
+                near, scanned_all = page_names_module.near_titles(
+                    vault_root, resolver, raw,
+                    budget_s=min(page_names_module.RESEMBLANCE_BUDGET_S, budget.remaining() / 2),
+                )
     except Exception:  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
         return None
     if missing is None:
@@ -18548,7 +18553,9 @@ def _unknown_target_page_refusal(
         remediation = f"No note has that title or path. The closest are {listed}. Send the call again with one of them."
     else:
         remediation = (
-            "No note has that title or path, and no close title was found. Find the note with "
+            "No note has that title or path, and no close title was found"
+            + ("" if scanned_all else " among the titles checked in time")
+            + ". Find the note with "
             f"{capabilities_module.active_tools_text('find')}, or create it with "
             f"{capabilities_module.active_tools_text('remember')}, then send the call again."
         )
