@@ -65,6 +65,8 @@ def test_timing_the_store_leaves_the_callers_vault_and_release_settings_intact(m
     report = harness.run(pages=24, turns=1, repeat=1, turn_words=12, seed=4, arm="store")
 
     assert report["bounded"]["lexical.query.match.recorded"] == 1
+    assert report["bounded"]["lexical.query.cpu_p95_ms"] > 0
+    assert len(report["conditions"]["none"]["raw"][0]["bounded"]["ranking_sha256"]) == 64
     assert report["bounded"]["cold_p95_ms"] is None
     assert os.environ.get("EVERMATTER_VAULT_PATH") == original_vault
     assert "EVERMATTER_WRITER_LEASE_URL" not in os.environ

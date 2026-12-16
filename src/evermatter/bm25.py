@@ -40,7 +40,6 @@ import logging
 import math
 import operator
 import re
-import sys
 import threading
 import unicodedata
 from collections import Counter, OrderedDict
@@ -49,10 +48,13 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import find as find_module
 from . import freshness, recall_policy, text_scripts
+
+if TYPE_CHECKING:
+    import numpy as np
 
 log = logging.getLogger(__name__)
 
@@ -499,10 +501,7 @@ class CorpusStatistics:
             return []
         wanted = set(query_tokens)
         idfs = [(word, self._idf(word) or 0) for word in query_tokens]
-        units: dict[int, tuple[set[str], int]] = {}
-        for stem, unit, needed in term_units or ():
-            stems, _needed = units.setdefault(int(unit), (set(), int(needed)))
-            stems.add(str(stem))
+        units = _scoring_units(term_units)
         counted = set(corroboration_tokens) if corroboration_tokens is not None else wanted
         groups = [frozenset(group) for group in corroboration_groups or () if group]
         scored = []
@@ -513,7 +512,7 @@ class CorpusStatistics:
                 # Eligibility and scoring share one document counter; groups
                 # remain alternatives to the distinct-unit count.
                 matched = (
-                    sum(len(stems.intersection(counts)) >= needed for stems, needed in units.values())
+                    sum(len(stems.intersection(counts)) >= needed for stems, needed in units)
                     if term_units is not None and corroboration_tokens is None
                     else len(counted.intersection(counts))
                 )
@@ -530,6 +529,14 @@ class CorpusStatistics:
             scored.append((path, float(total)))
         # The k smallest by this key are `sorted(...)[:k]`; paths are unique, so no tie is left open.
         return heapq.nsmallest(max(0, k), scored, key=lambda item: (-item[1], item[0]))
+
+
+def _scoring_units(term_units: Sequence[Sequence[object]] | None) -> Iterable[tuple[set[str], int]]:
+    units: dict[int, tuple[set[str], int]] = {}
+    for stem, unit, needed in term_units or ():
+        stems, _needed = units.setdefault(int(unit), (set(), int(needed)))
+        stems.add(str(stem))
+    return units.values()
 
 
 def query_words(
@@ -549,10 +556,19 @@ def query_words(
 
 
 #: Bound retained page-word slots per admitted corpus; a slot is one page
-#: holding one word. Total bytes depend on the number of word dictionaries
+#: holding one word. Total bytes depend on the number of posting lists
 #: and their overhead; the slot limit does not bound those bytes.
 #: A word past the limit is counted for its request and not kept.
 POSTINGS_SLOTS_MAX = 1 << 18
+
+
+@dataclass(frozen=True, slots=True)
+class WordPosting:
+    ids: np.ndarray
+    frequencies: np.ndarray
+
+    def __len__(self) -> int:
+        return self.ids.size
 
 
 class CorpusPostings:
@@ -576,10 +592,14 @@ class CorpusPostings:
         lengths: Mapping[str, int],
         page_terms: Mapping[str, tuple[Sequence[str], Sequence[int]]] | None = None,
     ) -> None:
-        # Interned, so every kept slot shares its page's one path string.
-        self.lengths = MappingProxyType({sys.intern(path): length for path, length in lengths.items()})
+        import numpy as np
+
+        # Dense ids are local to this admitted snapshot and sort in path order for ties.
+        self.paths = tuple(sorted(lengths))
+        self._ids = {path: index for index, path in enumerate(self.paths)}
+        self._lengths = np.fromiter((lengths[path] for path in self.paths), dtype=np.intp)
         self._page_terms = page_terms
-        self._postings: OrderedDict[str, Mapping[str, int]] = OrderedDict()
+        self._postings: OrderedDict[str, WordPosting] = OrderedDict()
         self._slots = 0
         self._lock = threading.Lock()
 
@@ -597,7 +617,7 @@ class CorpusPostings:
         documents: Iterable[tuple[str, Sequence[str]]],
         words: Iterable[str],
         document_frequency: Mapping[str, int],
-    ) -> dict[str, Mapping[str, int]] | None:
+    ) -> dict[str, WordPosting] | None:
         """Count `words` over `documents`, pages of the corpus that should include
         every page holding any of them, and keep what fits.
 
@@ -607,37 +627,44 @@ class CorpusPostings:
         never kept, and the caller counts from each candidate's text instead.
         """
         wanted = set(words)
-        found: dict[str, dict[str, int]] = {word: {} for word in wanted}
+        found: dict[str, dict[int, int]] = {word: {} for word in wanted}
         for path, document in documents:
-            key = sys.intern(path)
+            key = self._ids[path]
             for word in wanted.intersection(document):
                 found[word][key] = document.count(word)
         return self._keep(found, document_frequency)
 
     def counted_from_page_terms(
         self, words: Iterable[str], document_frequency: Mapping[str, int],
-    ) -> dict[str, Mapping[str, int]] | None:
+    ) -> dict[str, WordPosting] | None:
         """`counted` over the corpus's own page terms, which hold every page; None when it keeps none."""
         held = self._page_terms
         if held is None:
             return None
         wanted = set(words)
-        found: dict[str, dict[str, int]] = {word: {} for word in wanted}
-        for path in self.lengths:
+        found: dict[str, dict[int, int]] = {word: {} for word in wanted}
+        for page_id, path in enumerate(self.paths):
             terms, counts = held[path]
             for word in wanted.intersection(terms):
-                found[word][path] = counts[terms.index(word)]
+                found[word][page_id] = counts[terms.index(word)]
         return self._keep(found, document_frequency)
 
     def _keep(
-        self, found: dict[str, dict[str, int]], document_frequency: Mapping[str, int],
-    ) -> dict[str, Mapping[str, int]] | None:
+        self, found: dict[str, dict[int, int]], document_frequency: Mapping[str, int],
+    ) -> dict[str, WordPosting] | None:
+        import numpy as np
+
         if any(len(pages) != document_frequency.get(word, 0) for word, pages in found.items()):
             return None
-        postings = {word: MappingProxyType(pages) for word, pages in found.items()}
+        postings = {}
+        for word, pages in found.items():
+            ids = np.fromiter(pages, dtype=np.intp, count=len(pages))
+            frequencies = np.fromiter(pages.values(), dtype=np.intp, count=len(pages))
+            ids.flags.writeable = frequencies.flags.writeable = False
+            postings[word] = WordPosting(ids, frequencies)
         with self._lock:
             for word, pages in postings.items():
-                if word in self._postings or len(pages) > POSTINGS_SLOTS_MAX:
+                if not pages or word in self._postings or len(pages) > POSTINGS_SLOTS_MAX:
                     continue
                 while self._postings and self._slots + len(pages) > POSTINGS_SLOTS_MAX:
                     self._slots -= len(self._postings.popitem(last=False)[1])
@@ -645,7 +672,7 @@ class CorpusPostings:
                 self._slots += len(pages)
         return postings
 
-    def kept(self, words: Iterable[str]) -> dict[str, Mapping[str, int]]:
+    def kept(self, words: Iterable[str]) -> dict[str, WordPosting]:
         """The kept postings of `words`, marked as recently used."""
         with self._lock:
             held = {}
@@ -656,17 +683,68 @@ class CorpusPostings:
                     held[word] = pages
             return held
 
-    def documents(
-        self, paths: Iterable[str], postings: Mapping[str, Mapping[str, int]],
-    ) -> Iterator[tuple[str, int, dict[str, int]]]:
-        """`(path, length, counts)` of each path, for `CorpusStatistics.score_counts`."""
-        for path in paths:
-            counts = {}
-            for word, pages in postings.items():
-                frequency = pages.get(path)
-                if frequency:
-                    counts[word] = frequency
-            yield path, self.lengths[path], counts
+    def score(
+        self,
+        statistics: CorpusStatistics,
+        paths: Sequence[str],
+        postings: Mapping[str, WordPosting],
+        query_tokens: Sequence[str],
+        k: int,
+        *,
+        min_matched_terms: int = 1,
+        term_units: Sequence[Sequence[object]] | None = None,
+        corroboration_tokens: Sequence[str] | None = None,
+        corroboration_groups: Sequence[Sequence[str]] | None = None,
+    ) -> list[tuple[str, float]]:
+        """Score admitted MATCH candidates from sparse postings, with the scalar scorer's order of operations."""
+        if not paths or not query_tokens or not statistics.average_length or k <= 0:
+            return []
+        import numpy as np
+
+        size = len(self.paths)
+        candidates = np.fromiter((self._ids[path] for path in paths), dtype=np.intp, count=len(paths))
+        wanted = set(query_tokens)
+
+        def term_counts(words: Iterable[str]) -> np.ndarray:
+            counts = np.zeros(size, dtype=np.intp)
+            for word in words:
+                if (posting := postings.get(word)) is not None:
+                    counts[posting.ids] += 1
+            return counts
+
+        eligible = term_counts(wanted) > 0
+        groups = [frozenset(group) for group in corroboration_groups or () if group]
+        if min_matched_terms > 1 or groups:
+            corroborated = np.zeros(size, dtype=bool)
+            if min_matched_terms > 1:
+                if term_units is not None and corroboration_tokens is None:
+                    matched = np.zeros(size, dtype=np.intp)
+                    for stems, needed in _scoring_units(term_units):
+                        matched += term_counts(stems) >= needed
+                else:
+                    matched = term_counts(set(corroboration_tokens) if corroboration_tokens is not None else wanted)
+                corroborated |= matched >= min_matched_terms
+            for group in groups:
+                corroborated |= term_counts(group) == len(group)
+            eligible &= corroborated
+        candidates = candidates[eligible[candidates]]
+        if not candidates.size:
+            return []
+        eligible.fill(False)
+        eligible[candidates] = True
+
+        k1, b = statistics.k1, statistics.b
+        norm = k1 * (1 - b + b * self._lengths / statistics.average_length)
+        scores = np.zeros(size)
+        # Do not reduce across terms: reordering additions can turn an exact tie into a different rank.
+        for word in query_tokens:
+            if (posting := postings.get(word)) is None:
+                continue
+            matched = eligible[posting.ids]
+            ids, frequency = posting.ids[matched], posting.frequencies[matched]
+            scores[ids] += statistics._idf(word) * (frequency * (k1 + 1) / (frequency + norm[ids]))
+        ranked = candidates[np.lexsort((candidates, -scores[candidates]))[:k]]
+        return [(self.paths[page_id], float(scores[page_id])) for page_id in ranked]
 
 
 def score_token_corpus(

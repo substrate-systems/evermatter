@@ -56,11 +56,12 @@ share an active interval with the other worker and at least one query in that pa
 There is no separate cold-cache pass beside uploads.
 
 Per shape it also reports the stage's thread CPU time and voluntary context switches, and the
-time of `lexical.query` and of each of its stages (`lexical.query.admission`, `.catalogue_rows`,
+wall and thread CPU time of `lexical.query` and of each of its stages (`lexical.query.admission`, `.catalogue_rows`,
 `.match`, `.statistics`, `.postings`, `.scoring`), read from the same call trace the service
 records. `other` is the time left in `lexical.query` after subtracting the stages. It includes
 unit selection and SQL construction. Live calls also add other catalogue queries to that total,
-including the carry term query and its own admission check.
+including the carry term query and its own admission check. Each raw result includes a digest of the
+ordered hit paths and availability of every timed turn for comparison across revisions.
 A stage that a path does not run is `None`, never 0. `rss_peak_mib` is the highest child peak
 resident set. Each condition's `window` holds its UTC start and end and the host's 1-minute load
 and CPU count at both: a number measured beside other work on the host says so. Native serve share and index update cost have no native path to measure today.
@@ -76,6 +77,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import hashlib
 import io
 import itertools
 import json
@@ -890,6 +892,7 @@ class _Turn(NamedTuple):
     cpu_ms: float
     switches: int | None
     spans: dict[str, float]
+    span_cpu: dict[str, float]
 
 
 _TOKENS = itertools.count()
@@ -914,14 +917,17 @@ def _measure(
         after = call_spans.thread_waits()
         switches = None if before is None or after is None else after - before
         call_spans.MCP_CALL_TOKEN.reset(handle)
-    spans = {
-        record["name"]: float(record["ms"]) for record in call_spans.pop_call_spans(token) or ()
+    records = call_spans.pop_call_spans(token) or ()
+    spans = {record["name"]: float(record["ms"]) for record in records}
+    span_cpu = {
+        record["name"]: record["fields"][call_spans.THREAD_CPU_US] / 1000
+        for record in records if call_spans.THREAD_CPU_US in record.get("fields", {})
     }
     if QUERY_SPAN in spans:
         staged = sum(spans.get(stage_name, 0.0) for stage_name in LexicalStage)
         # Spans are rounded to 0.01 ms each, so their sum can pass the whole by a few hundredths.
         spans[OTHER_SPAN] = round(max(0.0, spans[QUERY_SPAN] - staged), 2)
-    return hits, state, _Turn(started, finished, wall, cpu, switches, spans)
+    return hits, state, _Turn(started, finished, wall, cpu, switches, spans, span_cpu)
 
 
 def _quantiles(values: list[float], digits: int) -> tuple[float | None, float | None]:
@@ -944,6 +950,7 @@ def _time_shape(
     first = 0
     kept: list[int] = []
     dropped: list[int] = []
+    ranking = hashlib.sha256()
     try:
         # One extra pass for the bounded shape with the term-frequency cache
         # emptied before every turn: the cost right after a publish.
@@ -960,6 +967,7 @@ def _time_shape(
                         cold.append(measured.wall_ms)
                         continue
                     turns.append(measured)
+                    ranking.update(json.dumps([state, [hit.path for hit in hits]]).encode())
                     if state != "available":
                         unavailable += 1
                         continue
@@ -973,6 +981,7 @@ def _time_shape(
     summary: dict[str, Any] = {
         "samples": len(turns), "available": len(turns) - unavailable, "unavailable": unavailable,
         "cold_samples": len(cold), "cold_unavailable": cold_unavailable,
+        "ranking_sha256": ranking.hexdigest(),
     }
     summary["p50_ms"], summary["p95_ms"] = _quantiles(wall, 1)
     summary["max_ms"] = round(max(wall), 1) if wall else None
@@ -991,6 +1000,8 @@ def _time_shape(
         summary[f"{name}.p50_ms"], summary[f"{name}.p95_ms"] = _quantiles(recorded, 2)
         # Turns that recorded the span: a stage this path never runs is absent, not zero.
         summary[f"{name}.recorded"] = len(recorded)
+        cpu = [turn.span_cpu[name] for turn in turns if name in turn.span_cpu]
+        summary[f"{name}.cpu_p50_ms"], summary[f"{name}.cpu_p95_ms"] = _quantiles(cpu, 2)
     return summary
 
 
@@ -1046,7 +1057,10 @@ def _compare(raw: list[dict], contention: str, repeat: int) -> dict[str, Any]:
             "end": raw[-1]["window"][raw[-1]["order"][-1]]["end"],
         },
         **{
-            shape: {metric: _spread([r[shape][metric] for r in raw]) for metric in raw[0][shape]}
+            shape: {
+                metric: _spread([r[shape][metric] for r in raw])
+                for metric in raw[0][shape] if metric != "ranking_sha256"
+            }
             for shape in SHAPES
         },
         "raw": raw,

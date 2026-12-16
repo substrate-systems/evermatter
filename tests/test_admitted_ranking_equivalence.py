@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from rank_bm25 import BM25Okapi
 
-from evermatter import bm25, lexstore
+from evermatter import bm25, call_spans, lexstore
 from evermatter import find as find_module
 
 pytestmark = pytest.mark.skipif(not lexstore.fts5_available(), reason="this SQLite build lacks FTS5")
@@ -107,9 +107,6 @@ QUERIES = (
 
 def test_kept_postings_rank_exactly_as_the_full_ranking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Seeded random vaults and admissions: every pruned ranking, cold and from kept postings, equals the full one."""
-    documents_read = []
-    documents = bm25.CorpusPostings.documents
-    monkeypatch.setattr(bm25.CorpusPostings, "documents", lambda self, *a: documents_read.append(1) or documents(self, *a))
     compared = 0
     for seed in range(4):
         root = tmp_path / f"vault-{seed}"
@@ -130,7 +127,49 @@ def test_kept_postings_rank_exactly_as_the_full_ranking(tmp_path: Path, monkeypa
                     )
                     compared += 1
     assert compared == 4 * 4 * len(QUERIES) * 2
-    assert documents_read  # the control: rankings were read from postings, not from each page's text
+
+
+def test_an_unadmitted_edit_keeps_the_warm_ranking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = _random_vault(tmp_path, 3, pages=30)
+    admitted = set(paths[::2])
+    query = "harbor lantern river"
+    expected = _full_ranking(tmp_path, admitted, query, 10, 2)
+    assert _admitted_ranking(tmp_path, admitted, query, 10, 2) == expected
+
+    _write(tmp_path, paths[1], "harbor lantern river " * 40)
+    lexstore.ensure_fresh(tmp_path)
+
+    def unexpected_count(*args):
+        pytest.fail("an unadmitted write discarded warm postings")
+
+    monkeypatch.setattr(bm25.CorpusPostings, "counted_from_page_terms", unexpected_count)
+    with call_spans.meter(call_spans.STATS_REBUILT) as work:
+        assert _admitted_ranking(tmp_path, admitted, query, 10, 2) == expected
+    assert work[call_spans.STATS_REBUILT] == 0
+
+
+def test_posting_arrays_keep_group_eligibility_and_repeated_term_scores() -> None:
+    documents = {
+        "a": ["harbor", "lantern", "copper"],
+        "b": ["harbor", "lantern", "copper"],  # equal score; path wins even when offered second
+        "c": ["harbor", "quorum", "meadow"],  # the group counts on its own
+        "d": ["harbor", "lantern", "quorum"],  # one unit and only half the group
+        "e": ["quorum", "meadow"],  # the group counts only for a query match
+    }
+    tokens = ["harbor", "copper", "harbor", "unknown"]
+    filters = dict(
+        min_matched_terms=2,
+        term_units=[["harbor", 1, 2], ["lantern", 1, 2], ["copper", 2, 1]],
+        corroboration_groups=[["quorum", "meadow"], ["meadow", "unknown"]],
+    )
+    statistics = bm25.CorpusStatistics.of(documents)
+    postings = bm25.CorpusPostings({path: len(words) for path, words in documents.items()})
+    words = bm25.query_words(tokens, term_units=filters["term_units"], corroboration_groups=filters["corroboration_groups"])
+    counts = postings.counted(documents.items(), words, statistics.document_frequency)
+    assert counts is not None
+    expected = statistics.score(documents, tokens, 5, **filters)
+    assert [path for path, _ in expected] == ["a", "b", "c"]
+    assert postings.score(statistics, list(reversed(documents)), counts, tokens, 5, **filters) == expected
 
 
 def test_a_withheld_page_moves_no_score_of_a_kept_postings_ranking(tmp_path: Path) -> None:
