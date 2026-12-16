@@ -12,8 +12,11 @@ from __future__ import annotations
 import json
 import random
 import sqlite3
+import tracemalloc
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import numpy as np
 import pytest
 from rank_bm25 import BM25Okapi
 
@@ -95,6 +98,19 @@ def _admitted_ranking(root: Path, admitted: set[str], query: str, k: int, min_ma
     return result.value
 
 
+@pytest.fixture
+def array_calls(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    calls: list[int] = []
+    score = bm25.CorpusPostings.score
+
+    def observed(self, statistics, paths, postings, *args, **kwargs):
+        calls.append(len(paths))
+        return score(self, statistics, paths, postings, *args, **kwargs)
+
+    monkeypatch.setattr(bm25.CorpusPostings, "score", observed)
+    return calls
+
+
 #: Query kinds: every word on every page, only rare words, a mix, two words required, and a word no page holds.
 QUERIES = (
     ("all common", "harbor lantern river", 1),
@@ -105,8 +121,18 @@ QUERIES = (
 )
 
 
-def test_kept_postings_rank_exactly_as_the_full_ranking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_kept_postings_rank_exactly_as_the_full_ranking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, array_calls: list[int],
+) -> None:
     """Seeded random vaults and admissions: every pruned ranking, cold and from kept postings, equals the full one."""
+    count_calls = []
+    count = bm25.CorpusPostings.counted_from_page_terms
+
+    def observed(self, words, frequency):
+        count_calls.append(tuple(words))
+        return count(self, words, frequency)
+
+    monkeypatch.setattr(bm25.CorpusPostings, "counted_from_page_terms", observed)
     compared = 0
     for seed in range(4):
         root = tmp_path / f"vault-{seed}"
@@ -122,14 +148,24 @@ def test_kept_postings_rank_exactly_as_the_full_ranking(tmp_path: Path, monkeypa
             for kind, query, required in QUERIES:
                 expected = _full_ranking(root, admitted, query, 10, required)
                 for warmth in ("counted", "kept"):
+                    array_calls.clear()
+                    count_calls.clear()
                     assert _admitted_ranking(root, admitted, query, 10, required) == expected, (
                         seed, admission, kind, warmth,
                     )
+                    if expected:
+                        assert len(array_calls) == 1 and array_calls[0] >= len(expected), (seed, admission, kind, warmth)
+                    if warmth == "kept":
+                        assert not count_calls
+                    elif admitted and kind == "all common":
+                        assert len(count_calls) == 1
                     compared += 1
     assert compared == 4 * 4 * len(QUERIES) * 2
 
 
-def test_an_unadmitted_edit_keeps_the_warm_ranking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_unadmitted_edit_keeps_the_warm_ranking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, array_calls: list[int],
+) -> None:
     paths = _random_vault(tmp_path, 3, pages=30)
     admitted = set(paths[::2])
     query = "harbor lantern river"
@@ -143,12 +179,15 @@ def test_an_unadmitted_edit_keeps_the_warm_ranking(tmp_path: Path, monkeypatch: 
         pytest.fail("an unadmitted write discarded warm postings")
 
     monkeypatch.setattr(bm25.CorpusPostings, "counted_from_page_terms", unexpected_count)
+    array_calls.clear()
     with call_spans.meter(call_spans.STATS_REBUILT) as work:
         assert _admitted_ranking(tmp_path, admitted, query, 10, 2) == expected
     assert work[call_spans.STATS_REBUILT] == 0
+    assert array_calls == [len(admitted)]
 
 
-def test_posting_arrays_keep_group_eligibility_and_repeated_term_scores() -> None:
+@pytest.mark.parametrize(("extra_matches", "other_pages"), [(0, 0), (20, 0), (20, 200)])
+def test_posting_arrays_keep_group_eligibility_and_repeated_term_scores(extra_matches: int, other_pages: int) -> None:
     documents = {
         "a": ["harbor", "lantern", "copper"],
         "b": ["harbor", "lantern", "copper"],  # equal score; path wins even when offered second
@@ -162,14 +201,46 @@ def test_posting_arrays_keep_group_eligibility_and_repeated_term_scores() -> Non
         term_units=[["harbor", 1, 2], ["lantern", 1, 2], ["copper", 2, 1]],
         corroboration_groups=[["quorum", "meadow"], ["meadow", "unknown"]],
     )
+    documents.update({f"match-{i}": ["harbor"] for i in range(extra_matches)})
+    candidates = list(reversed(documents))
+    documents.update({f"other-{i}": ["lantern", "quorum", "meadow"] for i in range(other_pages)})
     statistics = bm25.CorpusStatistics.of(documents)
     postings = bm25.CorpusPostings({path: len(words) for path, words in documents.items()})
     words = bm25.query_words(tokens, term_units=filters["term_units"], corroboration_groups=filters["corroboration_groups"])
     counts = postings.counted(documents.items(), words, statistics.document_frequency)
     assert counts is not None
-    expected = statistics.score(documents, tokens, 5, **filters)
+    expected = statistics.score({path: documents[path] for path in candidates}, tokens, 5, **filters)
     assert [path for path, _ in expected] == ["a", "b", "c"]
-    assert postings.score(statistics, list(reversed(documents)), counts, tokens, 5, **filters) == expected
+    assert postings.score(statistics, candidates, counts, tokens, 5, **filters) == expected
+
+
+@pytest.mark.parametrize(("pages", "units"), [(150_000, 40), (1_000_000, 96)])
+def test_five_matches_do_not_allocate_corpus_sized_scoring_arrays(pages: int, units: int) -> None:
+    paths = [f"page-{i:07d}" for i in range(pages)]
+    candidates = paths[::pages // 5]
+    words = [f"word-{i}" for i in range(units)]
+    frequency = dict.fromkeys(words, len(candidates)) | {"common": pages}
+    statistics = bm25.CorpusStatistics.from_counts(pages, pages * (units + 2), frequency)
+    corpus = bm25.CorpusPostings(dict.fromkeys(paths, units + 2))
+    postings = corpus.counted(((path, words) for path in candidates), words, frequency)
+    assert postings is not None
+    # The common corroborating term may cover the corpus even when the query matches five pages.
+    common = np.ones((pages, 2), dtype=np.intp)
+    common[:, 0] = np.arange(pages)
+    common.flags.writeable = False
+    postings["common"] = common
+    filters = dict(min_matched_terms=2, term_units=[(word, i, 1) for i, word in enumerate(frequency)])
+    expected = statistics.score_counts(
+        ((path, units + 2, dict.fromkeys(frequency, 1)) for path in candidates), words, 5, **filters,
+    )
+    tracemalloc.start()
+    try:
+        ranked = corpus.score(statistics, candidates, postings, words, 5, **filters)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert ranked == expected and len(ranked) == 5
+    assert peak < 128 * 1024  # even one bool per admitted page would exceed this
 
 
 def test_a_withheld_page_moves_no_score_of_a_kept_postings_ranking(tmp_path: Path) -> None:
@@ -197,6 +268,39 @@ def test_an_edited_page_is_ranked_from_its_new_text_after_postings_were_kept(tmp
     after = _admitted_ranking(tmp_path, admitted, query, 5, 1)
     assert after == _full_ranking(tmp_path, admitted, query, 5, 1)
     assert after[0][0] == paths[11], json.dumps(after)
+
+
+def test_a_pinned_ranking_survives_an_admitted_edit_and_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, array_calls: list[int],
+) -> None:
+    paths = _random_vault(tmp_path, 3, pages=30)
+    admitted = set(paths)
+    query = "quillon harbor"
+    old = _full_ranking(tmp_path, admitted, query, 30, 1)
+    assert _admitted_ranking(tmp_path, admitted, query, 30, 1) == old
+    original = lexstore.LexicalStore._admitted_postings
+
+    def publish() -> None:
+        _write(tmp_path, paths[11], "quillon harbor lantern river")
+        (tmp_path / paths[12]).unlink()
+        lexstore.ensure_fresh(tmp_path)
+
+    def publish_after_pin(conn, *args):
+        assert conn.in_transaction
+        with ThreadPoolExecutor(max_workers=1) as writer:
+            writer.submit(publish).result(timeout=10)
+        return original(conn, *args)
+
+    array_calls.clear()
+    with monkeypatch.context() as pinned:
+        pinned.setattr(lexstore.LexicalStore, "_admitted_postings", staticmethod(publish_after_pin))
+        assert _admitted_ranking(tmp_path, admitted, query, 30, 1) == old
+    assert array_calls == [30]
+    array_calls.clear()
+    fresh = _admitted_ranking(tmp_path, admitted, query, 30, 1)
+    assert fresh == _full_ranking(tmp_path, admitted, query, 30, 1)
+    assert fresh[0][0] == paths[11] and paths[12] not in dict(fresh)
+    assert array_calls == [29]
 
 
 def test_words_no_admitted_page_holds_keep_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

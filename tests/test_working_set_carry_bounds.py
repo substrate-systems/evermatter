@@ -502,13 +502,10 @@ def test_incremental_statistics_equal_a_full_rebuild_after_an_add_an_edit_and_a_
     words = sorted({word for text in later.values() for word in text.split()})
     counted = postings.counted_from_page_terms(words, statistics.document_frequency)
     assert counted is not None
-    assert {
-        word: {postings.paths[page_id]: count for page_id, count in zip(pages.ids, pages.frequencies, strict=True)}
-        for word, pages in counted.items()
-    } == {
-        word: {path: text.split().count(word) for path, text in later.items() if word in text.split()}
-        for word in words
-    }
+    assert list(postings._candidate_counts(list(later), counted)) == [
+        (path, len(text.split()), {word: text.split().count(word) for word in set(text.split())})
+        for path, text in later.items()
+    ]
 
 
 def test_a_corpus_past_the_word_bound_keeps_no_base_and_its_figures_stay_exact(

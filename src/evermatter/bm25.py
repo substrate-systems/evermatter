@@ -42,6 +42,7 @@ import operator
 import re
 import threading
 import unicodedata
+from bisect import bisect_left
 from collections import Counter, OrderedDict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -55,6 +56,9 @@ from . import freshness, recall_policy, text_scripts
 
 if TYPE_CHECKING:
     import numpy as np
+
+    WordPosting = tuple[int, int] | np.ndarray
+    _PostingBuilder = tuple[int, int] | dict[int, int]
 
 log = logging.getLogger(__name__)
 
@@ -562,13 +566,18 @@ def query_words(
 POSTINGS_SLOTS_MAX = 1 << 18
 
 
-@dataclass(frozen=True, slots=True)
-class WordPosting:
-    ids: np.ndarray
-    frequencies: np.ndarray
+def _record_posting(found: dict[str, _PostingBuilder], word: str, page: int, count: int) -> None:
+    previous = found.get(word)
+    if isinstance(previous, dict):
+        previous[page] = count
+    elif previous is None or previous[0] == page:
+        found[word] = (page, count)
+    else:
+        found[word] = {previous[0]: previous[1], page: count}
 
-    def __len__(self) -> int:
-        return self.ids.size
+
+def _posting_size(posting: WordPosting | _PostingBuilder) -> int:
+    return 1 if isinstance(posting, tuple) else len(posting)
 
 
 class CorpusPostings:
@@ -595,9 +604,8 @@ class CorpusPostings:
         import numpy as np
 
         # Dense ids are local to this admitted snapshot and sort in path order for ties.
-        self.paths = tuple(sorted(lengths))
-        self._ids = {path: index for index, path in enumerate(self.paths)}
-        self._lengths = np.fromiter((lengths[path] for path in self.paths), dtype=np.intp)
+        self._paths = sorted(lengths)
+        self._lengths = np.fromiter((lengths[path] for path in self._paths), dtype=np.intp, count=len(lengths))
         self._page_terms = page_terms
         self._postings: OrderedDict[str, WordPosting] = OrderedDict()
         self._slots = 0
@@ -627,12 +635,13 @@ class CorpusPostings:
         never kept, and the caller counts from each candidate's text instead.
         """
         wanted = set(words)
-        found: dict[str, dict[int, int]] = {word: {} for word in wanted}
+        found: dict[str, _PostingBuilder] = {}
         for path, document in documents:
-            key = self._ids[path]
-            for word in wanted.intersection(document):
-                found[word][key] = document.count(word)
-        return self._keep(found, document_frequency)
+            if hits := wanted.intersection(document):
+                page = bisect_left(self._paths, path)
+                for word in hits:
+                    _record_posting(found, word, page, document.count(word))
+        return self._keep(found, wanted, document_frequency)
 
     def counted_from_page_terms(
         self, words: Iterable[str], document_frequency: Mapping[str, int],
@@ -642,34 +651,41 @@ class CorpusPostings:
         if held is None:
             return None
         wanted = set(words)
-        found: dict[str, dict[int, int]] = {word: {} for word in wanted}
-        for page_id, path in enumerate(self.paths):
+        found: dict[str, _PostingBuilder] = {}
+        for page_id, path in enumerate(self._paths):
             terms, counts = held[path]
             for word in wanted.intersection(terms):
-                found[word][page_id] = counts[terms.index(word)]
-        return self._keep(found, document_frequency)
+                _record_posting(found, word, page_id, counts[terms.index(word)])
+        return self._keep(found, wanted, document_frequency)
 
     def _keep(
-        self, found: dict[str, dict[int, int]], document_frequency: Mapping[str, int],
+        self, found: dict[str, _PostingBuilder], wanted: set[str], document_frequency: Mapping[str, int],
     ) -> dict[str, WordPosting] | None:
         import numpy as np
 
-        if any(len(pages) != document_frequency.get(word, 0) for word, pages in found.items()):
+        if any((_posting_size(found[word]) if word in found else 0) != document_frequency.get(word, 0)
+               for word in wanted):
             return None
-        postings = {}
-        for word, pages in found.items():
-            ids = np.fromiter(pages, dtype=np.intp, count=len(pages))
-            frequencies = np.fromiter(pages.values(), dtype=np.intp, count=len(pages))
-            ids.flags.writeable = frequencies.flags.writeable = False
-            postings[word] = WordPosting(ids, frequencies)
+        postings: dict[str, WordPosting] = {}
+        pair = np.dtype((np.intp, 2))
+        while found:
+            word, pages = found.popitem()
+            if isinstance(pages, tuple):
+                postings[word] = pages
+            else:
+                # One array per word, ordered by ID for queries that probe a few pages.
+                packed = np.fromiter(((page, pages[page]) for page in sorted(pages)), dtype=pair, count=len(pages))
+                packed.flags.writeable = False
+                postings[word] = packed
         with self._lock:
             for word, pages in postings.items():
-                if not pages or word in self._postings or len(pages) > POSTINGS_SLOTS_MAX:
+                slots = _posting_size(pages)
+                if word in self._postings or slots > POSTINGS_SLOTS_MAX:
                     continue
-                while self._postings and self._slots + len(pages) > POSTINGS_SLOTS_MAX:
-                    self._slots -= len(self._postings.popitem(last=False)[1])
+                while self._postings and self._slots + slots > POSTINGS_SLOTS_MAX:
+                    self._slots -= _posting_size(self._postings.popitem(last=False)[1])
                 self._postings[word] = pages
-                self._slots += len(pages)
+                self._slots += slots
         return postings
 
     def kept(self, words: Iterable[str]) -> dict[str, WordPosting]:
@@ -696,20 +712,56 @@ class CorpusPostings:
         corroboration_tokens: Sequence[str] | None = None,
         corroboration_groups: Sequence[Sequence[str]] | None = None,
     ) -> list[tuple[str, float]]:
-        """Score admitted MATCH candidates from sparse postings, with the scalar scorer's order of operations."""
+        """Score unique admitted MATCH paths, with the scalar scorer's order of operations."""
         if not paths or not query_tokens or not statistics.average_length or k <= 0:
             return []
         import numpy as np
 
-        size = len(self.paths)
-        candidates = np.fromiter((self._ids[path] for path in paths), dtype=np.intp, count=len(paths))
+        # On a handful of pages, batch the term arithmetic instead of dispatching
+        # separate array operations for each small posting.
+        if len(paths) <= 16:
+            return _score_few_candidates(
+                statistics,
+                self._candidate_counts(paths, postings), query_tokens, k,
+                min_matched_terms=min_matched_terms, term_units=term_units,
+                corroboration_tokens=corroboration_tokens, corroboration_groups=corroboration_groups,
+            )
+
+        corpus_size = len(self._paths)
+        candidates = (
+            np.arange(corpus_size, dtype=np.intp) if len(paths) == corpus_size else
+            np.fromiter((bisect_left(self._paths, path) for path in paths), dtype=np.intp, count=len(paths))
+        )
+        dense = len(paths) * 4 >= corpus_size
+        size = corpus_size if dense else len(paths)
+        if not dense:
+            candidates.sort()
+
+        # Dense queries can index directly by corpus ID. Otherwise project postings
+        # onto the candidate IDs before any eligibility or scoring pass.
+        local = {}
+        for word, posting in postings.items():
+            if isinstance(posting, tuple):
+                ids, frequency = np.asarray([posting[0]]), np.asarray([posting[1]])
+            else:
+                ids, frequency = posting.T
+            if dense:
+                local[word] = ids, frequency
+            elif ids.size < size:
+                index = np.searchsorted(candidates, ids).clip(max=size - 1)
+                take = candidates[index] == ids
+                local[word] = index[take], frequency[take]
+            else:
+                index = np.searchsorted(ids, candidates).clip(max=ids.size - 1)
+                take = ids[index] == candidates
+                local[word] = np.flatnonzero(take), frequency[index[take]]
         wanted = set(query_tokens)
 
         def term_counts(words: Iterable[str]) -> np.ndarray:
             counts = np.zeros(size, dtype=np.intp)
             for word in words:
-                if (posting := postings.get(word)) is not None:
-                    counts[posting.ids] += 1
+                if (posting := local.get(word)) is not None:
+                    counts[posting[0]] += 1
             return counts
 
         eligible = term_counts(wanted) > 0
@@ -727,24 +779,106 @@ class CorpusPostings:
             for group in groups:
                 corroborated |= term_counts(group) == len(group)
             eligible &= corroborated
-        candidates = candidates[eligible[candidates]]
-        if not candidates.size:
+        selected = candidates[eligible[candidates]] if dense else np.flatnonzero(eligible)
+        if not selected.size:
             return []
-        eligible.fill(False)
-        eligible[candidates] = True
+        if dense:
+            eligible.fill(False)
+            eligible[selected] = True
 
         k1, b = statistics.k1, statistics.b
-        norm = k1 * (1 - b + b * self._lengths / statistics.average_length)
+        lengths = self._lengths if dense else self._lengths[candidates]
+        norm = k1 * (1 - b + b * lengths / statistics.average_length)
         scores = np.zeros(size)
         # Do not reduce across terms: reordering additions can turn an exact tie into a different rank.
         for word in query_tokens:
-            if (posting := postings.get(word)) is None:
+            if (posting := local.get(word)) is None:
                 continue
-            matched = eligible[posting.ids]
-            ids, frequency = posting.ids[matched], posting.frequencies[matched]
+            ids, frequency = posting
+            matched = eligible[ids]
+            ids, frequency = ids[matched], frequency[matched]
             scores[ids] += statistics._idf(word) * (frequency * (k1 + 1) / (frequency + norm[ids]))
-        ranked = candidates[np.lexsort((candidates, -scores[candidates]))[:k]]
-        return [(self.paths[page_id], float(scores[page_id])) for page_id in ranked]
+        ranked = selected[np.lexsort((selected, -scores[selected]))[:k]]
+        return [(self._paths[slot if dense else candidates[slot]], float(scores[slot])) for slot in ranked]
+
+    def _candidate_counts(
+        self, paths: Sequence[str], postings: Mapping[str, WordPosting],
+    ) -> Iterator[tuple[str, int, dict[str, int]]]:
+        rows: dict[int, dict[str, int]] = {bisect_left(self._paths, path): {} for path in paths}
+        for word, posting in postings.items():
+            if isinstance(posting, tuple):
+                page, frequency = posting
+                if page in rows:
+                    rows[page][word] = frequency
+            elif len(posting) <= len(rows):
+                for page, frequency in posting.tolist():
+                    if page in rows:
+                        rows[page][word] = frequency
+            else:
+                ids = posting[:, 0]
+                for page, counts in rows.items():
+                    index = bisect_left(ids, page)
+                    if index < len(ids) and ids[index] == page:
+                        counts[word] = int(posting[index, 1])
+        for page, counts in rows.items():
+            yield self._paths[page], int(self._lengths[page]), counts
+
+
+def _score_few_candidates(
+    statistics: CorpusStatistics,
+    documents: Iterable[tuple[str, int, dict[str, int]]],
+    query_tokens: Sequence[str],
+    k: int,
+    *,
+    min_matched_terms: int,
+    term_units: Sequence[Sequence[object]] | None,
+    corroboration_tokens: Sequence[str] | None,
+    corroboration_groups: Sequence[Sequence[str]] | None,
+) -> list[tuple[str, float]]:
+    import numpy as np
+
+    wanted = set(query_tokens)
+    counted = wanted if corroboration_tokens is None else set(corroboration_tokens)
+    groups = [frozenset(group) for group in corroboration_groups or () if group]
+    units = _scoring_units(term_units) if corroboration_tokens is None else ()
+    # A stem can count for several distinct units; keep duplicates here.
+    single, compound = [], []
+    for stems, needed in units:
+        if len(stems) == needed == 1:
+            single.extend(stems)
+        else:
+            compound.append((stems, needed))
+
+    paths, lengths, frequencies = [], [], []
+    for path, length, counts in documents:
+        if wanted.isdisjoint(counts):
+            continue
+        if min_matched_terms > 1 or groups:
+            matched = 0
+            if min_matched_terms > 1:
+                if term_units is not None and corroboration_tokens is None:
+                    matched = sum(word in counts for word in single) + sum(
+                        len(stems.intersection(counts)) >= needed for stems, needed in compound
+                    )
+                else:
+                    matched = len(counted.intersection(counts))
+            if not ((min_matched_terms > 1 and matched >= min_matched_terms)
+                    or any(group.issubset(counts) for group in groups)):
+                continue
+        paths.append(path)
+        lengths.append(length)
+        frequencies.append([counts.get(word, 0) for word in query_tokens])
+    if not paths:
+        return []
+    k1, b = statistics.k1, statistics.b
+    norm = k1 * (1 - b + b * np.asarray(lengths) / statistics.average_length)
+    freq = np.asarray(frequencies)
+    idfs = np.asarray([statistics._idf(word) for word in query_tokens])
+    contributions = idfs * (freq * (k1 + 1) / (freq + norm[:, None]))
+    # Accumulate in query order, including the scalar scorer's initial +0.0.
+    contributions[:, 0] += 0.0
+    totals = np.add.accumulate(contributions, axis=1)[:, -1]
+    return sorted(zip(paths, map(float, totals)), key=lambda item: (-item[1], item[0]))[:k]
 
 
 def score_token_corpus(
