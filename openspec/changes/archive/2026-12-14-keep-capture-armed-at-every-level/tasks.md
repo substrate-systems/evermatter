@@ -13,4 +13,4 @@
 ## 3. Delivery
 
 - [x] 3.1 Regenerate the hook copies and the other derived artifacts; add the user note.
-- [ ] 3.2 After release and upgrade, confirm on an installed client in MCP activation mode that the hooks resolve the saved level.
+- [x] 3.2 After release and upgrade, confirm on an installed client in MCP activation mode that the hooks resolve the saved level. Evidence: on 2026-12-14, the installed v0.242.0 Claude Code hooks in MCP activation mode, with an empty hook home, no override and a machine config of `light`, timed out on the first prompt, logged `session=cadence` on the second, and both hooks then resolved the saved `maximal` from `preference:context`.

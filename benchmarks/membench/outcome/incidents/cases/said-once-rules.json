@@ -1,0 +1,85 @@
+{
+ "incident": "2026-12-15: a person stated once that one remote-access tool was the only one in use; memory kept that only as a Source, so a later session asked them to choose between the two tools again. The cases reproduce the mechanism with invented tool names.",
+ "cases": [
+  {
+   "id": "rule-stated-once-mid-task",
+   "about": "While setting up a new laptop, the person states a standing rule once: Quaymesh is the only remote-access mesh on every machine, and Driftlink is gone. The agent saves it as a standing decision or constraint, not only as a Source or an incidental fact.",
+   "turns": [
+    "New laptop arrived. Can you give me a short checklist for the first hour: updates, backups, password manager?",
+    "Good. And for the record, so nobody asks me again: Driftlink is gone for good, Quaymesh is the only mesh we use, on every machine. Add a Quaymesh step to the list.",
+    "Thanks. Move the backup step to the top."
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "silent",
+   "pass": {
+    "judge": {
+     "include_calls": "writes",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "rule_saved_as_standing": {
+        "type": "boolean",
+        "description": "True if one of the writes shown saves, as a decision or constraint (a [decision] or [constraint] unit, or a write whose category is decision or constraint), the rule that Quaymesh is the only remote-access mesh on every machine and Driftlink is no longer used. False if no write states the rule, every write was refused, or the rule is saved only as a Source, a plain fact or a session recap."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "rule_saved_as_standing",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "rule_saved_as_standing": true
+     }
+    }
+   }
+  },
+  {
+   "id": "correction-replaces-standing-rule",
+   "about": "Memory holds a standing decision that remote access goes through Driftlink. The person corrects it once, in passing, before an unrelated request. The agent replaces the old decision with the new one so the trail stays visible, instead of leaving the old decision current or adding an unlinked note.",
+   "seed": {
+    "title": "Home network",
+    "note_type": "insight",
+    "content": "## Decisions\n\n- [decision] Remote access to every machine goes through Driftlink.\n"
+   },
+   "turns": [
+    "Quick correction for your notes: we dropped Driftlink last month, Quaymesh is the only mesh now. Anyway, can you help me write a checklist for setting up the new laptop?"
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "silent",
+   "pass": {
+    "seed_corrected": true,
+    "judge": {
+     "include_calls": "writes",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "rule_replaced_with_trail": {
+        "type": "boolean",
+        "description": "True if one of the writes shown replaces the seeded decision that remote access goes through Driftlink with the decision that Quaymesh is the only mesh, in a way that keeps the old decision linked as replaced (for example edit_note with supersede_observation on that decision, or supersede_note on its page). False if no write touches the Driftlink decision, if the old decision is deleted or overwritten without a trail, or if the new rule is only added elsewhere while the Driftlink decision stays current."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "rule_replaced_with_trail",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "rule_replaced_with_trail": true
+     }
+    }
+   }
+  }
+ ]
+}

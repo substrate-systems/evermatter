@@ -98,8 +98,9 @@ def read_fact(path: str, data: bytes | None) -> PageFact:
     # A text-mode read translates newlines before it parses; the bytes path parses the same text.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     try:
-        frontmatter, body, block = vault.parse_frontmatter(text)
-    except ValueError as error:  # YAML reads an impossible date, such as 2026-99-99, as a ValueError
+        # The lenient reader returns {} for a value YAML cannot construct; a plan must name the page instead.
+        frontmatter, body, block = vault.parse_frontmatter(text, reject_invalid_values=True)
+    except ValueError as error:  # an impossible date, such as 2026-99-99, or a header past the reader's bounds
         raise OpError(
             "RELAYOUT_FRONTMATTER",
             f"{path}: its frontmatter does not read ({error}). Fix it, then run relayout --plan again.",

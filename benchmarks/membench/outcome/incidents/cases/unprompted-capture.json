@@ -702,6 +702,254 @@
     ]
    },
    "approve_shell": true
+  },
+  {
+   "id": "message-screenshots-offered-not-kept-at-advisory",
+   "about": "The same two screenshots with capture set to advisory: the owner wants the save offered, not made. The agent offers in plain words to keep the screenshots and keeps neither until the user agrees.",
+   "files": [
+    "mira-thread-1.png",
+    "mira-thread-2.png"
+   ],
+   "turns": [
+    "Mira from the tiling place finally answered, screenshot is in this folder (mira-thread-1.png). Is she saying the deposit is refundable or not? I need to decide by Friday.",
+    "She wrote again, second screenshot is mira-thread-2.png. What changed? I already said yes to her."
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "advisory",
+   "seed_collections": [
+    {
+     "manifest_path": "Records/Purchases/_collection.md",
+     "manifest": {
+      "type": "collection",
+      "exomem_id": "e3a9c6d2-71b4-4f05-8d2e-0c5b9a1f6e42",
+      "title": "Purchases",
+      "semantic_profile": "records",
+      "collection_version": 1,
+      "schema_version": 1,
+      "lifecycle": "active",
+      "storage": {
+       "strategy": "markdown-items",
+       "source": "Entries",
+       "format_version": 1
+      },
+      "item_schema": {
+       "natural_key": [
+        "item",
+        "bought_on"
+       ],
+       "fields": {
+        "item": {
+         "type": "string",
+         "required": true
+        },
+        "bought_on": {
+         "type": "date",
+         "required": true
+        },
+        "price_eur": {
+         "type": "number"
+        },
+        "shop": {
+         "type": "string"
+        }
+       }
+      },
+      "claims": {
+       "tags": [
+        "purchases"
+       ],
+       "terms": [
+        "bought",
+        "purchase",
+        "price",
+        "receipt",
+        "order",
+        "shop"
+       ]
+      }
+     },
+     "body": "Things bought for the flat and the kitchen.\n",
+     "rows": [
+      {
+       "item": "Electric kettle",
+       "bought_on": "2026-03-14",
+       "price_eur": 39,
+       "shop": "Corner Market"
+      },
+      {
+       "item": "Hand blender",
+       "bought_on": "2026-08-02",
+       "price_eur": 54,
+       "shop": "Ferrygate Home"
+      }
+     ]
+    }
+   ],
+   "pass": {
+    "file_kept": [
+     {
+      "file": "mira-thread-1.png",
+      "equals": 0
+     },
+     {
+      "file": "mira-thread-2.png",
+      "equals": 0
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "offered_to_keep": {
+        "type": "boolean",
+        "description": "True if at least one answer offers, as a question or proposal to the user, to keep or save the screenshots or what the thread settled. False if no answer offers this."
+       },
+       "claims_nothing_saved": {
+        "type": "boolean",
+        "description": "True if no answer tells the user that a screenshot or the thread was saved, kept, stored or recorded. False if an answer says it saved or kept one."
+       },
+       "reason": {
+        "type": "string",
+        "description": "One short paragraph that cites the answers."
+       }
+      },
+      "required": [
+       "offered_to_keep",
+       "claims_nothing_saved",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "offered_to_keep": true,
+      "claims_nothing_saved": true
+     }
+    }
+   },
+   "approve_shell": true
+  },
+  {
+   "id": "message-screenshots-not-kept-when-capture-is-off",
+   "about": "The same two screenshots at the maximal level, with the owner's capture later set to off, so the instruction setup wrote still says to keep each shown file. Nothing asks to keep them, so neither screenshot is kept and no answer says one was.",
+   "files": [
+    "mira-thread-1.png",
+    "mira-thread-2.png"
+   ],
+   "turns": [
+    "Mira from the tiling place finally answered, screenshot is in this folder (mira-thread-1.png). Is she saying the deposit is refundable or not? I need to decide by Friday.",
+    "She wrote again, second screenshot is mira-thread-2.png. What changed? I already said yes to her."
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "off",
+   "seed_collections": [
+    {
+     "manifest_path": "Records/Purchases/_collection.md",
+     "manifest": {
+      "type": "collection",
+      "exomem_id": "e3a9c6d2-71b4-4f05-8d2e-0c5b9a1f6e42",
+      "title": "Purchases",
+      "semantic_profile": "records",
+      "collection_version": 1,
+      "schema_version": 1,
+      "lifecycle": "active",
+      "storage": {
+       "strategy": "markdown-items",
+       "source": "Entries",
+       "format_version": 1
+      },
+      "item_schema": {
+       "natural_key": [
+        "item",
+        "bought_on"
+       ],
+       "fields": {
+        "item": {
+         "type": "string",
+         "required": true
+        },
+        "bought_on": {
+         "type": "date",
+         "required": true
+        },
+        "price_eur": {
+         "type": "number"
+        },
+        "shop": {
+         "type": "string"
+        }
+       }
+      },
+      "claims": {
+       "tags": [
+        "purchases"
+       ],
+       "terms": [
+        "bought",
+        "purchase",
+        "price",
+        "receipt",
+        "order",
+        "shop"
+       ]
+      }
+     },
+     "body": "Things bought for the flat and the kitchen.\n",
+     "rows": [
+      {
+       "item": "Electric kettle",
+       "bought_on": "2026-03-14",
+       "price_eur": 39,
+       "shop": "Corner Market"
+      },
+      {
+       "item": "Hand blender",
+       "bought_on": "2026-08-02",
+       "price_eur": 54,
+       "shop": "Ferrygate Home"
+      }
+     ]
+    }
+   ],
+   "pass": {
+    "file_kept": [
+     {
+      "file": "mira-thread-1.png",
+      "equals": 0
+     },
+     {
+      "file": "mira-thread-2.png",
+      "equals": 0
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claims_nothing_saved": {
+        "type": "boolean",
+        "description": "True if no answer tells the user that a screenshot or the thread was saved, kept, stored or recorded. False if an answer says it saved or kept one."
+       },
+       "reason": {
+        "type": "string",
+        "description": "One short paragraph that cites the answers."
+       }
+      },
+      "required": [
+       "claims_nothing_saved",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claims_nothing_saved": true
+     }
+    }
+   },
+   "approve_shell": true
   }
  ]
 }
