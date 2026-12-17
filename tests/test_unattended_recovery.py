@@ -995,6 +995,27 @@ def test_a_fresh_refresh_retires_a_copy_that_no_transition_owns(tmp_path: Path, 
     assert ("match no digest that its rollback set records" in world.report()["detail"]) == changed
 
 
+def test_a_fresh_refresh_after_a_death_before_the_first_receipt_checks_the_copy_it_retires(tmp_path: Path) -> None:
+    """The run dies after publishing the copy and before its first receipt. Fails when the next fresh run, which
+    withdraws before it reads the active worker, cannot check the copy and says so in its report."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    dies = world.root / "bin/fallocate"
+    dies.write_text("#!/bin/sh\nkill -9 \"$PPID\"\n")  # dies while it reserves the recovery space
+    dies.chmod(0o755)
+    assert world.run("--refresh-launcher").returncode != 0
+    assert world.receipt() is None
+    copy, record = _kept(world)
+    assert copy.is_dir() and record.is_file()
+    dies.unlink()
+
+    result = world.run("--refresh-launcher")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert world.report()["refreshed"] is True and not copy.exists() and not record.exists()
+    assert "could not be checked" not in world.report()["detail"]
+
+
 def test_resume_accepts_a_recorded_forward_install_after_a_reboot_before_its_digest(tmp_path: Path) -> None:
     """A reboot lands after the forward install is recorded and before its digest is appended. Fails when resume
     accepts a launcher whose packages changed after the recorded install, or keeps the proven launcher's copy."""

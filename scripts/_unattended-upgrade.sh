@@ -42,6 +42,7 @@ UNATT_ACTIVE=0             # 1 inside an unattended run, where a death is a stop
 UNATT_DETAIL=""            # what went wrong, for the report
 UNATT_COPY_NOTE=""         # a launcher copy retired without a matching digest, for every report of the run (D4c)
 UNATT_RESTORE_CHANGED=0    # 1 after resume stopped a replacement whose launcher matches no recorded digest (D4c)
+UNATT_SUPERSEDE_FAILURE=""  # why a resume could not supersede a verified replacement, when it is not the replacement itself
 UNATT_STEP=""              # the step the run is in
 UNATT_UNIT_STATE="unchanged"   # unchanged, serving, serving_new_release, stopped or unknown
 UNATT_NEXT=""              # the operator's next step; empty takes the default of unattended_report
@@ -660,8 +661,12 @@ unattended_image() {
         [[ "$action" != match ]] \
             || set -- "$@" "$(sed -n "s/^$UNATT_DIGEST_HEADER//p" "$directory/$UNATT_RECORD_NAME" | tr '\n' ' ')"
     fi
+    local worker=()
+    # A fresh run that withdraws before reading the active worker runs this with the launcher's own interpreter.
+    # Its root is the launcher itself, so protecting it would refuse every layout check.
+    [[ "$ACTIVE_PYTHON" == "$VENV_PYTHON" ]] || worker=("${ACTIVE_PYTHON%/bin/*}")
     "$ACTIVE_PYTHON" -I -S "$SCRIPT_DIR/launcher_rollback.py" "$action" "$VENV_PYTHON" \
-        "$directory/$UNATT_IMAGE_NAME" "$UNATT_RECORD_NAME" "$UNATT_RESERVE_NAME" "$@" "$VAULT" "$MANAGED_STATE_ROOT" "$UNIT_FILE" "$BINDING_PATH" "${ACTIVE_PYTHON%/bin/*}"
+        "$directory/$UNATT_IMAGE_NAME" "$UNATT_RECORD_NAME" "$UNATT_RESERVE_NAME" "$@" "$VAULT" "$MANAGED_STATE_ROOT" "$UNIT_FILE" "$BINDING_PATH" "${worker[@]}"
 }
 
 unattended_image_proof() {
@@ -1201,8 +1206,10 @@ unattended_supersede_ready_replacement() {
     if [[ -z "$UNATT_STOP_ATTEMPT" && ( -s "$ROLLBACK_SET" || -e "$RUNTIME_DIR/$UNATT_IMAGE_NAME" ) ]]; then
         unattended_read_rollback || return 1
         if [[ -n "$UNATT_IMAGE" ]]; then
+            UNATT_SUPERSEDE_FAILURE="the saved launcher copy could not be compared with the serving launcher"
             state="$(unattended_image observe "$RUNTIME_DIR" "$UNATT_IMAGE")" || return 1
             if [[ "$state" == restored ]]; then
+                UNATT_SUPERSEDE_FAILURE="the restored launcher could not be verified against its copy and package set"
                 unattended_check_packages "$VENV_PYTHON" "$ROLLBACK_SET" &&
                     [[ "$(unattended_observe_worker_generation "$UNATT_VERIFIED_SUPERVISOR")" == "$UNATT_VERIFIED_WORKER" ]] &&
                     unattended_verify_unit_launcher "$UNATT_VERIFIED_SUPERVISOR" &&
@@ -1210,6 +1217,7 @@ unattended_supersede_ready_replacement() {
                 UNATT_RESTORED_VERSION="$UNATT_ROLLBACK_VERSION"
                 unattended_finish_rollback_refresh || return 1
             fi
+            UNATT_SUPERSEDE_FAILURE=""
         fi
     fi
     # D4c: decide before the receipt changes. The stop record outlives the receipt's capture until the proved
@@ -1647,7 +1655,7 @@ print(s.get("phase", "missing"), proof, s.get("captured_boot", ""))')
             unattended_supersede_ready_replacement || retired=$?
             [[ "$retired" == 0 ]] && return 0
             [[ "$retired" == 2 ]] || unattended_die unknown "retry: $(unattended_resume_command)" \
-                "the replacement worker could not be verified"
+                "${UNATT_SUPERSEDE_FAILURE:-the replacement worker could not be verified}"
         fi
         UNATT_UNIT_STATE="unknown"
         evermatter_assert_stopped_resume_authority "$UNATT_HELPER" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \

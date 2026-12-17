@@ -199,6 +199,7 @@ The script SHALL keep the runtime receipt across reboots until verification or e
 - **THEN** no run retires the private copy, the rollback set or the receipt
 - **AND** the run reports a failed refresh that names the explicit resume
 - **AND** explicit resume stops the verified replacement through protected stop, restores the saved copy and starts and verifies it
+- **AND** a resume that dies after that stop and before the restore leaves the next resume to install forward and verify, as after a crash during an install
 
 #### Scenario: A reboot before a recorded forward install is accepted
 
@@ -216,7 +217,7 @@ The script SHALL keep the runtime receipt across reboots until verification or e
 
 - **WHEN** a run retires the copy and rollback set and stops before it clears the receipt
 - **THEN** explicit resume, finding the receipt marked `copy_retired`, treats the missing copy and set as already retired, for a forward install and for a rollback, and finishes clearing the receipt
-- **AND** a missing set under a receipt without that mark stays a refused, reported state
+- **AND** a resume that must restore from a set that is missing under a receipt without that mark refuses and reports it
 
 #### Scenario: Another operator meets an unfinished launcher refresh
 
