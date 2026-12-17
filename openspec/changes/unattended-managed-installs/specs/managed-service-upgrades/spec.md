@@ -193,6 +193,23 @@ The script SHALL keep the runtime receipt across reboots until verification or e
 - **THEN** explicit resume verifies the saved environment at the original path and continues the rollback
 - **AND** the script neither exchanges the failed environment back nor retries the forward install
 
+#### Scenario: A changed launcher serves after an interrupted refresh
+
+- **WHEN** a reboot or crash leaves a launcher serving whose installed files match no digest that the rollback set records
+- **THEN** no run retires the private copy, the rollback set or the receipt
+- **AND** the run reports a failed refresh that names the explicit resume
+- **AND** explicit resume stops the verified replacement through protected stop, restores the saved copy and starts and verifies it
+
+#### Scenario: A copy that no transition owns
+
+- **WHEN** a fresh refresh finds a published copy and rollback set but no receipt or stop record
+- **THEN** it retires them when the launcher's installed files match a digest the rollback set records, and otherwise refuses and names the explicit resume
+
+#### Scenario: A crash after the copy is retired
+
+- **WHEN** a run retires the copy and rollback set and stops before it clears the receipt
+- **THEN** explicit resume treats the missing copy and set as already retired, for a forward install and for a rollback, and finishes clearing the receipt
+
 #### Scenario: Another operator meets an unfinished launcher refresh
 
 - **WHEN** an install, restart, handoff, or fresh refresh finds an earlier launcher receipt in the runtime
