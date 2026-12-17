@@ -516,6 +516,40 @@ def test_direct_restore_notice_rechecks_an_expiring_download_credential(deferred
 
 
 @codecs
+def test_a_legacy_companion_page_of_a_deferred_original_answers_read_only_not_missing(deferred_recording):
+    # The page exists; its download pins the evicted original, so "path does not exist" would be false.
+    client, path, _, _ = deferred_recording
+    token = upload_tokens.mint_bound("transport-secret", audience="owner")
+    response = client.get("/download", params={"path": f"{path}.md"}, headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 409 and response.json()["code"] == "MEDIA_RESTORE_READ_ONLY"
+
+
+@codecs
+def test_a_direct_download_sends_no_bytes_once_its_credential_expires_mid_request(vault, deferred_recording,
+                                                                                 monkeypatch):
+    from types import SimpleNamespace
+
+    from evermatter import auth_sessions
+
+    client, path, _, _ = deferred_recording
+    page = next(item for item in (vault / path).parent.iterdir() if item.name != f"{Path(path).name}.md")
+    token = upload_tokens.mint_bound("transport-secret", audience="owner")
+    direct = {"params": {"path": page.relative_to(vault).as_posix()}, "headers": {"Authorization": f"Bearer {token}"}}
+    assert client.get("/download", **direct).status_code == 200
+
+    calls = []
+
+    async def expire_on_the_second_check(who):
+        calls.append(who)
+        if len(calls) == 2:
+            monkeypatch.setattr(upload_tokens, "time", SimpleNamespace(time=lambda: 10**12))
+        return True
+
+    monkeypatch.setattr(auth_sessions, "origin_session_active", expire_on_the_second_check)
+    assert client.get("/download", **direct).status_code == 401
+
+
+@codecs
 def test_restore_notice_holds_when_the_vault_path_runs_through_a_symlink(vault, deferred_recording, tmp_path):
     # The service takes its vault path as configured, unresolved, so a symlinked parent reaches the notice as given.
     from evermatter import artifact_recovery, media_store

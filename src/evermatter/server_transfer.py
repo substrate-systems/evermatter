@@ -3419,9 +3419,15 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
             except media_store.MediaStoreError as error:
                 if isinstance(error, media_store.RestoreReadOnly):
                     active = await auth_sessions.origin_session_active(who)
+                    # A legacy `<original>.md` page pins its original too, so the deferral names that original,
+                    # whose own release the notice checks; the page path holds no evicted binding.
+                    try:
+                        held = Path(error.snapshot.path).resolve().relative_to(Path(vault_root).resolve()).as_posix()
+                    except ValueError:
+                        held = None
                     notice = await run_in_threadpool(
-                        artifact_recovery.restore_notice, vault_root, rel, who, expected=error.snapshot,
-                    ) if active else None
+                        artifact_recovery.restore_notice, vault_root, held, who, expected=error.snapshot,
+                    ) if active and held is not None else None
                     if not active or not _authorized(request, scope="download"):
                         return JSONResponse({"code": "UNAUTHORIZED", "reason": "missing or invalid download credential"},
                                             status_code=401)
@@ -3432,7 +3438,8 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
                     {"code": "ORIGINAL_UNAVAILABLE", "reason": "the stored original is unavailable; retry later"},
                     status_code=503,
                 )
-            if not await auth_sessions.origin_session_active(who):
+            # The credential is checked again after the awaits, as the restore branch does: it can expire mid-request.
+            if not await auth_sessions.origin_session_active(who) or not _authorized(request, scope="download"):
                 return JSONResponse(
                     {"code": "UNAUTHORIZED", "reason": "missing or invalid download credential"},
                     status_code=401,
