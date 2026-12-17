@@ -1,8 +1,8 @@
 ## 1. Service
 
-- [ ] 1.1 Add `repositories` (list of at most 4 strings of at most 512 characters) to `recall_context`, `activate` and the REST door; reject other values with an error that names the limit. Regenerate the MCP schema fixture.
-- [ ] 1.2 Resolve working subjects over `repositories` in order, then `repository`, then the workspace key, then the workspace folder, each project once.
-- [ ] 1.3 List subject domains cut by the cap or the budget in `omitted` (domain_profiles.py ~196).
+- [x] 1.1 Add `repositories` (list of at most 4 strings of at most 512 characters) to `recall_context`, `activate` and the REST door; reject other values with an error that names the limit. Regenerate the MCP schema fixture.
+- [x] 1.2 Resolve working subjects over `repositories` in order, then `repository`, then the workspace key, then the workspace folder, each project once.
+- [x] 1.3 List subject domains cut by the cap or the budget in `omitted` (domain_profiles.py ~196).
 - [ ] 1.4 Tests: two repositories serve two profiles in order; the cap lists the cut one; five are refused before any read; an older-service unknown-parameter answer leaves the single-repository profile.
 
 ## 2. Hooks
@@ -13,7 +13,7 @@
 
 ## 3. Instructions
 
-- [ ] 3.1 Server instructions and the `recall_context` description: pass the repositories the task touches, as remote URLs.
+- [x] 3.1 Server instructions and the `recall_context` description: pass the repositories the task touches, as remote URLs.
 
 ## 4. Proof
 
