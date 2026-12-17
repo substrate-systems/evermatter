@@ -214,6 +214,9 @@ def uv(args):
     state["launcher_version"] = args[args.index("--compile-bytecode") - 1].split("==")[1]
     state["refreshed"] = True
     save(state)
+    if CONFIG.get("install_writes_launcher"):
+        # A real install replaces package files, so the launcher's installed digest changes.
+        Path(python).parents[1].joinpath("installed-release").write_text(state["launcher_version"])
     return 0
 
 
@@ -441,6 +444,13 @@ def launcher_or_active(which, args):
         trace("restore launcher")
         if CONFIG.get("rollback_install_fails"):
             return 1
+        restored = subprocess.run([sys.executable, *args], check=False).returncode
+        if restored == 0:
+            # The saved copy holds the release that the fixture's launcher started with.
+            state = load()
+            state["launcher_version"] = LAUNCHER_VERSION
+            save(state)
+        return restored
     version_probe = [arg for arg in args if arg not in ("-I", "-B")]
     if version_probe[:1] == ["-c"] and "importlib.metadata" in version_probe[1]:
         print(state["launcher_version"] if which == "launcher" else CONFIG["active_version"])

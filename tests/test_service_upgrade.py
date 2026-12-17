@@ -1151,7 +1151,7 @@ def test_rollback_refuses_a_wheel_that_imports_from_outside_the_copy(tmp_path: P
     subprocess.run([python, "-I", "-B", "-c", statement], check=True)
     result = subprocess.run(
         [sys.executable, "-I", "-S", ROOT / "scripts/launcher_rollback.py", "prepare", python,
-         scratch / "image", "record", "reserve"], capture_output=True, text=True,
+         scratch / "image", "record", "reserve", "unattended.XXXXXX"], capture_output=True, text=True,
     )
     message = "unsupported package finder" if kind == "finder" else "external package"
     assert result.returncode and message in result.stderr

@@ -7,6 +7,7 @@ worker so that installing and recovering can share the time budget.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -862,3 +863,198 @@ def test_resume_after_exchange_needs_an_empty_group_before_install_or_start(tmp_
     assert world.run("--refresh-launcher", "--resume-stopped-transition").returncode != 0
     assert world.stopped() and world.state()["starts"] == 0 and world.receipt() == receipt
     assert world.lines("uv pip install") == installs and world.report()["unit_state"] == "unknown"
+
+
+# D4c: the published launcher copy and its rollback set retire only on a launcher that a recorded digest proves.
+RESUME = ("--refresh-launcher", "--resume-stopped-transition")
+DIGEST_LINE = "# launcher-digest: "
+
+
+def _serve_after_reboot(world: World, **options: object) -> tuple[dict, int]:
+    """A reboot lands, and Restart=always starts a ready replacement under the unit."""
+    _, receipt = _record_reboot(world)
+    supervisor = receipt["worker_pid"] + 20
+    world.update_state(service={"state": "active", "pid": supervisor, "alive": True})
+    world.set(**options, status={**world.config["status"], "worker_pid": supervisor + 1})
+    return receipt, supervisor
+
+
+def _kept(world: World) -> tuple[Path, Path]:
+    return world.runtime / "launcher-rollback", world.runtime / "unattended-rollback.txt"
+
+
+def test_a_replacement_that_regenerated_bytecode_still_retires_the_copy(tmp_path: Path) -> None:
+    """A serving interpreter rewrites source-backed bytecode. Fails when the check reads generated files and so
+    keeps the copy of a launcher whose installed files did not change."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path, kill_before_receipt_phase="installed")
+    (tmp_path / "launcher/startup.py").write_text("value = 1")
+    cache = tmp_path / "launcher/__pycache__/startup.cpython-313.pyc"
+    cache.parent.mkdir()
+    cache.write_bytes(b"snapshot")
+    assert world.run("--refresh-launcher").returncode != 0
+    _, supervisor = _serve_after_reboot(world, kill_before_receipt_phase=None)
+    cache.write_bytes(b"regenerated")
+    cache.with_name(cache.name + ".4242").write_bytes(b"partial")
+
+    resumed = world.run(*RESUME)
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert world.report()["step"] == "maintenance:stop_superseded" and world.receipt() is None
+    assert not any(path.exists() for path in _kept(world))
+    assert world.state()["service"]["pid"] == supervisor and len(world.lines("protected stop dispatch")) == 1
+
+
+def test_a_restore_that_cleared_stale_bytecode_still_retires_the_copy(tmp_path: Path) -> None:
+    """A stopped restore deletes changed bytecode that the snapshot held. Fails when the check reads that
+    deletion as a changed launcher."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path, install_fails=True, kill_after_receipt_phase="installed")
+    (tmp_path / "launcher/startup.py").write_text("value = 1")
+    cache = tmp_path / "launcher/__pycache__/startup.cpython-313.pyc"
+    cache.parent.mkdir()
+    cache.write_bytes(b"snapshot")
+    assert world.run("--refresh-launcher").returncode != 0 and world.stopped()
+    assert world.receipt()["rollback_install"]["version"] == LAUNCHER_VERSION
+    cache.write_bytes(b"stale")
+    world.set(kill_after_receipt_phase=None)
+
+    resumed = world.run(*RESUME)
+
+    assert resumed.returncode != 0 and not cache.exists()
+    assert world.report()["restored_version"] == LAUNCHER_VERSION and world.report()["unit_state"] == "serving"
+    assert world.receipt() is None and not any(path.exists() for path in _kept(world))
+
+
+def test_a_refreshed_launcher_records_its_digest_and_retires_the_copy(tmp_path: Path) -> None:
+    """The forward install changes the launcher's installed files. Fails when the success path refuses its own
+    verified launcher or leaves the copy behind."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path, install_writes_launcher=True)
+
+    result = world.run("--refresh-launcher")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert (tmp_path / "launcher/installed-release").read_text() == SERVING_VERSION
+    assert world.report()["refreshed"] is True and world.receipt() is None
+    assert not any(path.exists() for path in _kept(world))
+
+
+@pytest.mark.parametrize("install", ["forward", "rollback"])
+def test_resume_clears_a_receipt_whose_copy_was_already_retired(tmp_path: Path, install: str) -> None:
+    """A crash between the retirement and the receipt clear leaves no copy and no set. Fails when the receipt is
+    not marked before the copy goes, or when resume then demands the retired set."""
+    require_posix_executable_scripts()
+    world = _world(
+        tmp_path, install_writes_launcher=True, install_fails=install == "rollback", kill_after_receipt_phase="accepted",
+    )
+    assert world.run("--refresh-launcher").returncode != 0
+    receipt = world.receipt()
+    assert receipt["phase"] == "accepted" and receipt["copy_retired"] is True
+    copy, record = _kept(world)
+    # Only the forward launcher differs from the snapshot, so only it appends its digest.
+    assert (DIGEST_LINE in record.read_text()) == (install == "forward")
+    # Finish the retirement that the crash interrupted: the copy goes first, then its record.
+    shutil.rmtree(copy)
+    record.unlink()
+    supervisor, starts = world.state()["service"]["pid"], world.state()["starts"]
+    world.set(kill_after_receipt_phase=None, status={**world.config["status"], "worker_pid": supervisor + 1})
+
+    resumed = world.run(*RESUME)
+
+    if install == "forward":
+        assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+        assert world.report()["refreshed"] is True
+    else:
+        assert resumed.returncode != 0 and world.report()["restored_version"] == LAUNCHER_VERSION
+        assert world.report()["unit_state"] == "serving"
+    assert world.receipt() is None and not copy.exists() and not record.exists()
+    assert world.state()["service"]["pid"] == supervisor and world.state()["starts"] == starts
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["matching", "changed"])
+def test_a_fresh_refresh_retires_a_copy_that_no_transition_owns(tmp_path: Path, changed: bool) -> None:
+    """No transition can restore from a set without a receipt. Fails when the next fresh run keeps the copy, or
+    retires the copy of a launcher that matches no recorded digest without saying so in the report."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path, install_fails=True, kill_after_receipt_phase="accepted")
+    assert world.run("--refresh-launcher").returncode != 0
+    copy, record = _kept(world)
+    assert copy.is_dir() and record.is_file()
+    # An older release cleared the receipt before the copy and died in between.
+    world.receipt_path.unlink()
+    if changed:
+        (tmp_path / "launcher/local-patch.py").write_text("patched = True\n")
+    world.set(install_fails=False, kill_after_receipt_phase=None)
+
+    result = world.run("--refresh-launcher")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert world.report()["refreshed"] is True and world.receipt() is None
+    assert not copy.exists() and not record.exists()
+    assert ("match no digest that its rollback set records" in world.report()["detail"]) == changed
+
+
+def test_resume_accepts_a_recorded_forward_install_after_a_reboot_before_its_digest(tmp_path: Path) -> None:
+    """A reboot lands after the forward install is recorded and before its digest is appended. Fails when resume
+    accepts a launcher whose packages changed after the recorded install, or keeps the proven launcher's copy."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path, install_writes_launcher=True, kill_before_receipt_phase="starting")
+    assert world.run("--refresh-launcher").returncode != 0
+    assert world.receipt()["phase"] == "installed" and world.receipt()["forward_install"]["packages"]
+    starts, installs = world.state()["starts"], world.lines("uv pip install")
+    receipt, supervisor = _serve_after_reboot(world, kill_before_receipt_phase=None)
+    copy, record = _kept(world)
+    saved = record.read_text()
+    assert DIGEST_LINE not in saved
+    extra = tmp_path / "launcher/bin/forward-extra"
+    extra.touch()
+
+    refused = world.run(*RESUME)
+    assert refused.returncode != 0 and "packages changed after the recorded install" in refused.stderr
+    assert world.receipt() == receipt and copy.is_dir() and record.read_text() == saved
+    assert RESUME_COMMAND in world.report()["next_step"]
+
+    extra.unlink()
+    resumed = world.run(*RESUME)
+
+    assert resumed.returncode == 0, resumed.stderr + resumed.stdout
+    assert world.report()["refreshed"] is True and world.receipt() is None
+    assert not copy.exists() and not record.exists()
+    assert world.state()["service"]["pid"] == supervisor and world.state()["starts"] == starts
+    assert world.lines("uv pip install") == installs and world.lines("restore launcher") == []
+
+
+def test_resume_restores_the_copy_under_a_changed_serving_launcher(tmp_path: Path) -> None:
+    """A reboot starts a launcher that the forward install changed before the install was recorded. Nothing
+    proves it, so no run retires its copy until the explicit resume stops it and restores the copy. Fails when a
+    run retires that copy, or when the resume supersedes the recorded stop instead of restoring."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path, install_writes_launcher=True, kill_before_receipt_phase="installed")
+    assert world.run("--refresh-launcher").returncode != 0
+    installed = tmp_path / "launcher/installed-release"
+    assert installed.exists() and "forward_install" not in world.receipt()
+    installs = world.lines("uv pip install")
+    receipt, supervisor = _serve_after_reboot(world, kill_before_receipt_phase=None, cleanup_preparation_fails=True)
+    copy, record = _kept(world)
+    saved = record.read_text()
+
+    fresh = world.run("--unattended")
+    assert fresh.returncode != 0 and RESUME_COMMAND in fresh.stderr
+    refused = world.run(*RESUME)
+    report = world.report()
+    assert refused.returncode != 0 and report["outcome"] == "failed" and report["unit_state"] == "serving"
+    assert "matches no digest" in report["detail"] and RESUME_COMMAND in report["next_step"]
+    assert world.receipt() == receipt and copy.is_dir() and record.read_text() == saved
+    assert world.state()["service"]["pid"] == supervisor and world.lines("restore launcher") == []
+
+    world.set(cleanup_preparation_fails=False)
+    resumed = world.run(*RESUME)
+
+    report = world.report()
+    assert resumed.returncode != 0 and report["restored_version"] == LAUNCHER_VERSION
+    assert report["unit_state"] == "serving" and "matched no digest" in report["detail"]
+    assert world.receipt() is None and not copy.exists() and not record.exists() and not installed.exists()
+    assert len(world.lines("restore launcher")) == 1 and len(world.lines("protected stop dispatch")) == 2
+    assert not world.stopped() and world.state()["service"]["pid"] != supervisor
+    assert world.lines("uv pip install") == installs

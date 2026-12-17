@@ -59,13 +59,28 @@ def check_mounts(root: Path) -> None:
         require(not Path(os.fsdecode(mount)).is_relative_to(root), "mount inside the launcher")
 
 
-def entries(root: Path):
-    with os.scandir(root) as listing:
+def entries(root: Path, missing: list[Path] | None = None):
+    # With `missing`, a path that vanishes during the walk is collected there instead of raising.
+    try:
+        listing = os.scandir(root)
+    except FileNotFoundError:
+        if missing is None:
+            raise
+        missing.append(root)
+        return
+    with listing:
         for entry in sorted(listing, key=lambda e: e.name):
             path = Path(entry.path)
             if entry.is_dir(follow_symlinks=False):
-                yield from entries(path)
-            yield path, entry.stat(follow_symlinks=False)
+                yield from entries(path, missing)
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                if missing is None:
+                    raise
+                missing.append(path)
+                continue
+            yield path, info
 
 
 def capacity(root: Path, runtime: Path) -> tuple[int, int]:
@@ -107,50 +122,76 @@ def source_cache(path: Path) -> bool:
     return source.is_file() and not source.is_symlink()
 
 
-def digest(root: Path, *, sync: bool = False, caches: list[Path] | None = None) -> str:
+def digest(root: Path, *, sync: bool = False, caches: list[Path] | None = None,
+           missing: list[Path] | None = None) -> str:
     installed = hashlib.sha256(str(root.stat().st_mode).encode() + b"\0")
     generated = hashlib.sha256()
     interpreter = (root / "bin/python").resolve(strict=True)
-    for path, info in entries(root):
+    for path, info in entries(root, missing):
         relative = path.relative_to(root)
         # A failed start can populate source-backed caches. Sourceless bytecode is package content.
         cache = stat.S_ISREG(info.st_mode) and source_cache(path)
+        result = generated if cache or (stat.S_ISDIR(info.st_mode) and path.name == "__pycache__") else installed
+        record = [os.fsencode(relative) + b"\0" + str(info.st_mode).encode() + b"\0"]
+        try:
+            if stat.S_ISREG(info.st_mode):
+                with path.open("rb") as stream:
+                    record.append(hashlib.file_digest(stream, "sha256").digest())
+                    if sync:
+                        os.fsync(stream.fileno())
+            elif stat.S_ISDIR(info.st_mode):
+                if sync:
+                    flush(path)
+            else:
+                require(stat.S_ISLNK(info.st_mode), "special file in the launcher")
+                target = path.resolve(strict=True)
+                require(target.is_relative_to(root) or (relative.parent == Path("bin") and target == interpreter),
+                        "external package link in the launcher")
+                record.append(os.fsencode(os.readlink(path)) + b"\0")
+        except FileNotFoundError:
+            if missing is None:
+                raise
+            missing.append(path)
+            continue
+        # The entry counts only once it was read whole, so a vanished file leaves no partial record.
         if cache and caches is not None:
             caches.append(path)
-        result = generated if cache or (stat.S_ISDIR(info.st_mode) and path.name == "__pycache__") else installed
-        result.update(os.fsencode(relative) + b"\0" + str(info.st_mode).encode() + b"\0")
-        if stat.S_ISREG(info.st_mode):
-            with path.open("rb") as stream:
-                result.update(hashlib.file_digest(stream, "sha256").digest())
-                if sync:
-                    os.fsync(stream.fileno())
-        elif stat.S_ISDIR(info.st_mode):
-            if sync:
-                flush(path)
-        else:
-            require(stat.S_ISLNK(info.st_mode), "special file in the launcher")
-            target = path.resolve(strict=True)
-            require(target.is_relative_to(root) or (relative.parent == Path("bin") and target == interpreter),
-                    "external package link in the launcher")
-            result.update(os.fsencode(os.readlink(path)) + b"\0")
+        for part in record:
+            result.update(part)
     if sync:
         flush(root)
     return installed.hexdigest() + "." + generated.hexdigest()
 
 
-def copy_identity(root: Path, image: Path) -> str:
-    return " ".join(str(p.lstat().st_ino) for p in (root, image.parent, image))
+def installed_digest(root: Path, *, sync: bool = False) -> str:
+    # A serving interpreter can replace or remove bytecode during the walk. Any other vanished file is a change.
+    for _ in range(2):
+        missing: list[Path] = []
+        result = digest(root, sync=sync, missing=missing)
+        if all(source_cache(path) for path in missing):
+            return result.partition(".")[0]
+    raise ValueError("launcher changed during the check")
 
 
-def reclaim_copies(root: Path, image: Path, protected: list[Path]) -> None:
+def copy_identity(image: Path) -> str:
+    # The launcher's own inode stays out: a copy abandoned before a launcher reinstall is still this owner's.
+    return " ".join(str(p.lstat().st_ino) for p in (image.parent, image))
+
+
+def reclaim_copies(root: Path, image: Path, protected: list[Path], template: str) -> None:
+    # The shell's mktemp template names the scratch directories, so the pattern follows it.
+    stem = template.rstrip("X")
+    require(len(template) - len(stem) >= 3 and "/" not in template and not any(c in stem for c in "*?["),
+            "expected a scratch name template")
     # The operator lock excludes other preparations. A matching name alone never proves ownership.
-    for scratch in image.parent.parent.glob("unattended.??????"):
+    for scratch in image.parent.parent.glob(stem + "?" * (len(template) - len(stem))):
         if scratch.is_symlink() or not scratch.is_dir() or scratch.stat().st_uid != os.getuid():
             continue
         marker, old = scratch / "copy-owner", scratch / image.name
         if marker.is_symlink() or not marker.is_file() or old.is_symlink() or not old.is_dir():
             continue
-        if marker.read_text() != copy_identity(root, old):
+        # Markers from before the launcher inode was dropped carry it first; the copy's own inodes still match.
+        if marker.read_text().split()[-2:] != copy_identity(old).split():
             continue
         directory = old.resolve(strict=True)
         require(not any(p.resolve().is_relative_to(directory) for p in [root, *protected]),
@@ -168,7 +209,7 @@ def snapshot(root: Path, image: Path) -> str:
     check_space(image.parent, size, 2)
     image.mkdir(mode=0o700)
     with (image.parent / "copy-owner").open("x") as marker:
-        marker.write(copy_identity(root, image))
+        marker.write(copy_identity(image))
         marker.flush()
         os.fsync(marker.fileno())
     flush(image.parent)
@@ -256,7 +297,18 @@ def main() -> None:
                 "unrecognized launcher copy")
         check_mounts(image.resolve(strict=True))
         shutil.rmtree(image)
+        # A copy that a crash brings back half-deleted after its record is gone could never be retired.
+        flush(image.parent)
         return
+    if action == "match":
+        # D4c: the copy may go only when the launcher's installed files match a digest its record keeps.
+        sync = args[:1] == ["--sync"]
+        proof, recorded, *protected = args[1:] if sync else args
+        check_layout(root, image.parent, list(map(Path, protected)))
+        actual = installed_digest(root, sync=sync)
+        print(actual)
+        known = {proof.split()[2].partition(".")[0], *(item.partition(".")[0] for item in recorded.split())}
+        sys.exit(0 if actual in known else 3)
     if action == "publish":
         runtime = Path(args[0])
         proof = args[1]
@@ -271,12 +323,13 @@ def main() -> None:
         return
     if action == "prepare":
         require(Path(python).parent == root / "bin", "expected the managed launcher in bin")
-        check_layout(root, image.parent, list(map(Path, args)))
+        template, *protected = args
+        check_layout(root, image.parent, list(map(Path, protected)))
         for name in (image.name, reserve_name, record_name):
             destination = image.parent.parent / name
-            require(not any(Path(p).resolve().is_relative_to(destination) for p in args),
+            require(not any(Path(p).resolve().is_relative_to(destination) for p in protected),
                     "managed data inside the reserved recovery paths")
-        reclaim_copies(root, image, list(map(Path, args)))
+        reclaim_copies(root, image, list(map(Path, protected)), template)
         print(snapshot(root, image))
     else:
         proof, *protected = args

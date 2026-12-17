@@ -359,6 +359,29 @@ restore the original copy and record before you resume. The restore works even i
 If a reboot starts the restored launcher, resume verifies it in place and reports the failed install.
 The next fresh refresh discards abandoned copies only after verifying ownership.
 
+The script removes the copy and its record only when the launcher's installed files match a
+digest that the record keeps. The record keeps the digest of the saved copy. When the
+refreshed launcher serves and passes its checks, the script adds that launcher's digest to
+the record. Bytecode that Python writes or clears does not count as a change. The script marks
+the receipt before it removes the copy, so resume can finish after a crash at that point.
+
+A reboot or crash can leave a launcher serving that matches no recorded digest while the
+receipt records no install. No run then removes the copy, the record or the receipt, and the
+report names a failed refresh and the resume command. That resume stops the serving
+replacement through the protected stop, restores the saved copy, then starts and verifies
+the unit. The report then names the restored version. If the script cannot prepare the
+protected stop, the replacement keeps serving and the report repeats the resume command.
+
+A reboot can also land after the receipt records the forward install and before the script
+adds the launcher's digest. Resume then checks the serving launcher's readiness and package
+list against the receipt. When both match, resume adds the digest, removes the copy and
+reports the refresh as completed. A changed package list fails the resume and keeps the copy
+and the receipt.
+
+A fresh refresh that finds a copy and record with no receipt and no recorded stop removes
+both, because nothing can restore from them. When the launcher matches no digest in the
+record, the report's `detail` says so.
+
 Only older transitions with a freeze alone need the shared cache. Resume uses the recorded
 cache path when present and reinstalls that package list offline.
 

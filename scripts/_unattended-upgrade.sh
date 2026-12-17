@@ -35,9 +35,13 @@ UNATT_IMAGE_NAME=launcher-rollback
 UNATT_RESERVE_NAME=launcher-recovery-space
 UNATT_VERSION_HEADER='# launcher-version: '
 UNATT_IMAGE_HEADER='# launcher-image: '
+UNATT_DIGEST_HEADER='# launcher-digest: '   # a verified forward launcher's installed digest, appended to the record (D4c)
+UNATT_SCRATCH_TEMPLATE=unattended.XXXXXX   # the run's scratch directory; prepare reclaims abandoned ones by this name
 UNATT_OWNS_RESERVE=0
 UNATT_ACTIVE=0             # 1 inside an unattended run, where a death is a stop-and-report outcome (unattended_exit)
 UNATT_DETAIL=""            # what went wrong, for the report
+UNATT_COPY_NOTE=""         # a launcher copy retired without a matching digest, for every report of the run (D4c)
+UNATT_RESTORE_CHANGED=0    # 1 after resume stopped a replacement whose launcher matches no recorded digest (D4c)
 UNATT_STEP=""              # the step the run is in
 UNATT_UNIT_STATE="unchanged"   # unchanged, serving, serving_new_release, stopped or unknown
 UNATT_NEXT=""              # the operator's next step; empty takes the default of unattended_report
@@ -271,8 +275,9 @@ unattended_resume_next() {
 
 # Write the report for the run as it stands. $1 is the outcome.
 unattended_report() {
-    local outcome="$1" next="$UNATT_NEXT" finished=""
+    local outcome="$1" next="$UNATT_NEXT" finished="" detail="$UNATT_DETAIL"
     [[ "$outcome" == "running" ]] || finished="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    [[ -z "$UNATT_COPY_NOTE" ]] || detail="${detail:+$detail; }$UNATT_COPY_NOTE"
     if [[ "$outcome" == "running" && -z "$next" && "$UNATT_UNIT_STATE" == "stopped" ]]; then
         next="$(unattended_resume_next)"
     elif [[ "$outcome" == "running" && -z "$next" && "$UNATT_RECEIPT_OPEN" == 1 ]]; then
@@ -289,7 +294,7 @@ unattended_report() {
         fi
     fi
     evermatter_write_unattended_report "$UNATT_HELPER" "$RUNTIME_DIR" \
-        "outcome=$outcome" "step=$UNATT_STEP" "detail=$UNATT_DETAIL" "unit_state=$UNATT_UNIT_STATE" \
+        "outcome=$outcome" "step=$UNATT_STEP" "detail=$detail" "unit_state=$UNATT_UNIT_STATE" \
         "journal_unit=$SERVICE_ID" "run_unit=$(unattended_unit_name)" "next_step=$next" \
         "refreshed=$([[ "$UNATT_REFRESHED" == 1 ]] && echo true || echo false)" "triggers=$UNATT_TRIGGERS" \
         "rollback_version=$UNATT_ROLLBACK_VERSION" "restored_version=$UNATT_RESTORED_VERSION" \
@@ -342,7 +347,8 @@ unattended_exit() {
         fi
     fi
     unattended_unlock_stop
-    [[ -z "$UNATT_SCRATCH" ]] || rm -rf -- "$UNATT_SCRATCH"
+    [[ -z "$UNATT_SCRATCH" ]] || rm -rf -- "$UNATT_SCRATCH" \
+        || echo "upgrade: could not remove the run's scratch directory $UNATT_SCRATCH" >&2
     unattended_unlock_operator
     if [[ "$status" == "$UNATTENDED_DEFER_STATUS" && "$UNATT_DEFERRED" == 1 ]]; then
         unattended_report deferred || echo "upgrade: the unattended report could not be written to $RUNTIME_DIR" >&2
@@ -350,7 +356,8 @@ unattended_exit() {
         [[ -n "$UNATT_DETAIL" ]] || UNATT_DETAIL="the script ended with status $status"
         unattended_report failed || echo "upgrade: the unattended report could not be written to $RUNTIME_DIR" >&2
     fi
-    [[ -z "$UNATT_BACKUP_SCRATCH" ]] || rm -rf -- "$UNATT_BACKUP_SCRATCH"
+    [[ -z "$UNATT_BACKUP_SCRATCH" ]] || rm -rf -- "$UNATT_BACKUP_SCRATCH" \
+        || echo "upgrade: could not remove the backup's scratch directory $UNATT_BACKUP_SCRATCH" >&2
     exit "$status"
 }
 
@@ -634,7 +641,7 @@ unattended_preconditions() {
         "another managed operator holds the unit binding"
     unattended_read_unit_stop || unattended_die unknown "inspect the recorded managed operation" "could not read the stop reservation"
     unattended_require_fresh_stop
-    unattended_clear_rollback || unattended_die unchanged "" "could not clear the previous rollback set"
+    unattended_retire_copy "" note || unattended_die unchanged "" "could not retire the previous rollback set"
     UNATT_ROLLBACK_VERSION="$(evermatter_installed_version "$VENV_PYTHON" -I || true)"
     unattended_prepare_rollback || unattended_die unchanged \
         "check free space and the launcher directory in the journal, then retry the upgrade" \
@@ -646,10 +653,12 @@ unattended_preconditions() {
 unattended_image() {
     local action="$1" directory="$2"
     shift 2
-    if [[ "$action" == clear || "$action" == publish ]]; then
+    if [[ "$action" == clear || "$action" == publish || "$action" == match ]]; then
         local proof
         proof="$(unattended_image_proof "$directory/$UNATT_RECORD_NAME")" && [[ -n "$proof" ]] || return 1
         set -- "$@" "$proof"
+        [[ "$action" != match ]] \
+            || set -- "$@" "$(sed -n "s/^$UNATT_DIGEST_HEADER//p" "$directory/$UNATT_RECORD_NAME" | tr '\n' ' ')"
     fi
     "$ACTIVE_PYTHON" -I -S "$SCRIPT_DIR/launcher_rollback.py" "$action" "$VENV_PYTHON" \
         "$directory/$UNATT_IMAGE_NAME" "$UNATT_RECORD_NAME" "$UNATT_RESERVE_NAME" "$@" "$VAULT" "$MANAGED_STATE_ROOT" "$UNIT_FILE" "$BINDING_PATH" "${ACTIVE_PYTHON%/bin/*}"
@@ -687,7 +696,7 @@ unattended_check_packages() {
 unattended_prepare_rollback() {
     local freeze="$UNATT_SCRATCH/$UNATT_RECORD_NAME"
     [[ -n "$UNATT_ROLLBACK_VERSION" ]] || return 1
-    UNATT_IMAGE="$(unattended_image prepare "$UNATT_SCRATCH")" || return 1
+    UNATT_IMAGE="$(unattended_image prepare "$UNATT_SCRATCH" "$UNATT_SCRATCH_TEMPLATE")" || return 1
     (
         umask 077
         exec >"$freeze" || exit 1
@@ -956,20 +965,22 @@ unattended_clear_unit_stop() {
 }
 
 unattended_withdraw_unit_stop() {
-    local receipt
-    if [[ -e "$TRANSITION_RECEIPT" || -L "$TRANSITION_RECEIPT" ]]; then
-        receipt="$(unattended_read_receipt)" || return 1
-        if [[ "$UNATT_STOP_EXACT_WORKER" != True ]]; then
+    local receipt phase=""
+    if [[ "$UNATT_STOP_EXACT_WORKER" != True ]]; then
+        if [[ -e "$TRANSITION_RECEIPT" || -L "$TRANSITION_RECEIPT" ]]; then
+            receipt="$(unattended_read_receipt)" || return 1
             json_get "$receipt" 'sys.exit(0 if s["phase"] == "captured" and s.get("stop_attempt") == sys.argv[1] else 1)' \
                 "$UNATT_STOP_ATTEMPT" || return 1
+            phase=captured
+        fi
+        # A stop that was never armed proves that nothing was installed, so a failed check only goes into the
+        # report. Publication precedes the receipt. A fresh retry can withdraw before reading the active worker.
+        ACTIVE_PYTHON="${ACTIVE_PYTHON:-$VENV_PYTHON}" unattended_retire_copy "$phase" note || return 1
+        if [[ -n "$phase" ]]; then
             evermatter_clear_transition_receipt "$UNATT_HELPER" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
                 "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" || return 1
             UNATT_RECEIPT_OPEN=0
         fi
-    fi
-    if [[ "$UNATT_STOP_EXACT_WORKER" != True ]]; then
-        # Publication precedes the receipt. A fresh retry can withdraw before reading the active worker.
-        ACTIVE_PYTHON="${ACTIVE_PYTHON:-$VENV_PYTHON}" unattended_clear_rollback || return 1
     fi
     unattended_clear_unit_stop || return 1
     UNATT_STOP_ATTEMPT=""
@@ -1010,6 +1021,7 @@ unattended_finish_superseded_stop() {
     unattended_step maintenance:stop_superseded
     UNATT_NEXT="finish clearing the previous stop's receipt with: $(unattended_resume_command)"
     unattended_report running || return 1
+    unattended_retire_copy superseded refuse || return 1
     if [[ -n "$UNATT_STOP_ATTEMPT" ]]; then
         unattended_clear_unit_stop || return 1
         UNATT_STOP_ATTEMPT=""
@@ -1017,7 +1029,6 @@ unattended_finish_superseded_stop() {
     fi
     evermatter_clear_transition_receipt "$UNATT_HELPER" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" || return 1
-    unattended_clear_rollback || return 1
     UNATT_STOP_SUPERSEDED=1
     UNATT_NEXT=""
     unattended_report completed || return 1
@@ -1035,7 +1046,32 @@ unattended_post_stop_phase() {
     "$UNATT_HELPER" "$EXOMEM_TRANSITION_RECEIPT_TOOL" post-stop-phase "$1"
 }
 
-unattended_clear_rollback() {
+# D4c: 0 when the launcher's installed files match a digest that the rollback set records, or when no copy is
+# left to retire; 3 when they match none; 1 when the check could not run. With --sync, which only a verified
+# forward install may pass, the launcher is synced and its digest appended to the set before the check passes.
+unattended_copy_proven() {
+    local image="$RUNTIME_DIR/$UNATT_IMAGE_NAME" digest status=0 sync=()
+    [[ "${1:-}" != --sync ]] || sync=(--sync)
+    if [[ ! -e "$ROLLBACK_SET" && ! -L "$ROLLBACK_SET" ]]; then
+        [[ ! -e "$image" && ! -L "$image" ]]
+        return
+    fi
+    [[ -f "$ROLLBACK_SET" && ! -L "$ROLLBACK_SET" ]] || return 1
+    if [[ -z "$(unattended_image_proof "$ROLLBACK_SET")" ]]; then
+        # An older release's freeze-only set records no digest and never had a copy.
+        [[ ! -e "$image" && ! -L "$image" ]]
+        return
+    fi
+    digest="$(unattended_image match "$RUNTIME_DIR" "${sync[@]}")" || status=$?
+    if [[ "$status" == 3 && ${#sync[@]} -gt 0 && "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+        printf '%s%s\n' "$UNATT_DIGEST_HEADER" "$digest" >>"$ROLLBACK_SET" && sync -- "$ROLLBACK_SET" || return 1
+        status=0
+    fi
+    return "$status"
+}
+
+# Retire the published copy, then its rollback set, whose proof the copy's removal reads.
+unattended_retire_image() {
     local version
     if [[ -e "$ROLLBACK_SET" || -L "$ROLLBACK_SET" ]]; then
         [[ -f "$ROLLBACK_SET" && ! -L "$ROLLBACK_SET" ]] || return 1
@@ -1048,12 +1084,56 @@ unattended_clear_rollback() {
     rm -f -- "$ROLLBACK_SET"
 }
 
+unattended_copy_retirement_recorded() {
+    [[ "$(evermatter_transition_receipt_field "$UNATT_HELPER" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+        "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" copy_retired 2>/dev/null)" == True ]]
+}
+
+# D4c: the one path that retires the published copy and its rollback set. $1 is the receipt's phase to record
+# with the retirement, or empty when no receipt exists. $2 is `refuse` to keep the copy, the set and the receipt
+# when the check fails, or `note` when this transition cannot have changed the launcher, so a failed check only
+# goes into the report. The rest goes to unattended_copy_proven. Returns the check's status when it refuses.
+# The caller clears the receipt afterwards; the mark lets a resume finish after a crash in between.
+unattended_retire_copy() {
+    local phase="$1" failure="$2" status=0
+    shift 2
+    if [[ -z "$phase" ]] || ! unattended_copy_retirement_recorded; then
+        unattended_copy_proven "$@" || status=$?
+        if [[ "$status" != 0 ]]; then
+            [[ "$failure" == note ]] || return "$status"
+            if [[ "$status" == 3 ]]; then
+                UNATT_COPY_NOTE="the launcher's installed files match no digest that its rollback set records, so its unowned copy was retired"
+            else
+                UNATT_COPY_NOTE="the launcher could not be checked against its rollback set, so its unowned copy was retired"
+            fi
+            echo "upgrade: $UNATT_COPY_NOTE" >&2
+        fi
+        if [[ -n "$phase" ]]; then
+            "$UNATT_HELPER" "$EXOMEM_TRANSITION_RECEIPT_TOOL" phase \
+                --path "$TRANSITION_RECEIPT" --service-id "$SERVICE_ID" --binding-path "$BINDING_PATH" \
+                --state-root "$MANAGED_STATE_ROOT" --vault "$VAULT" --target-port "$PORT" --phase "$phase" \
+                --copy-retired || return 1
+        fi
+    fi
+    unattended_retire_image
+}
+
+# The check refused under a receipt while the launcher serves. Nothing changes, and the run reports the resume.
+unattended_keep_copy() {
+    # The serving launcher was verified. The exit path must not stop it as a failed start.
+    UNATT_RECEIPT_OPEN=0
+    unattended_die serving "finish the refresh with: $(unattended_resume_command)" \
+        "$1; the launcher copy, its rollback set and the receipt are kept"
+}
+
+# The forward launcher serves verified. Its digest joins the rollback set, so the copy retires on proof.
 unattended_finish_installed_refresh() {
+    UNATT_UNIT_STATE="serving"
+    unattended_retire_copy accepted refuse --sync \
+        || unattended_keep_copy "the refreshed launcher's copy could not be retired on proof"
     evermatter_clear_transition_receipt "$UNATT_HELPER" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" || return 1
     UNATT_RECEIPT_OPEN=0
-    UNATT_UNIT_STATE="serving"
-    unattended_clear_rollback || return 1
     UNATT_REFRESHED=1
     unattended_unlock_operator
     echo "Launcher refreshed to $SERVING_VERSION and verified."
@@ -1095,8 +1175,14 @@ sys.exit(0 if same and s.get("launcher_python") == sys.argv[3] else 1)' \
 }
 
 unattended_supersede_ready_replacement() {
-    local state
+    local state proven=0
     unattended_verify_ready_replacement || return $?
+    if unattended_copy_retirement_recorded; then
+        evermatter_update_transition_receipt "$UNATT_HELPER" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+            "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" superseded || return 1
+        unattended_finish_superseded_stop
+        return
+    fi
     if [[ -z "$UNATT_STOP_ATTEMPT" && ( -s "$ROLLBACK_SET" || -e "$RUNTIME_DIR/$UNATT_IMAGE_NAME" ) ]]; then
         unattended_read_rollback || return 1
         if [[ -n "$UNATT_IMAGE" ]]; then
@@ -1111,19 +1197,60 @@ unattended_supersede_ready_replacement() {
             fi
         fi
     fi
-    evermatter_update_transition_receipt "$UNATT_HELPER" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
-        "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" superseded || return 1
+    # D4c: decide before the receipt changes. The stop record outlives the receipt's capture until the proved
+    # stop, and the install only follows that, so while it remains the transition cannot have changed the launcher.
+    if [[ -n "$UNATT_STOP_ATTEMPT" ]]; then
+        unattended_retire_copy superseded note || return 1
+    else
+        unattended_copy_proven || proven=$?
+        case "$proven" in
+            0) ;;
+            3)
+                unattended_stop_changed_launcher
+                return 2
+                ;;
+            *) unattended_keep_copy "the serving launcher could not be checked against its rollback set" ;;
+        esac
+        "$UNATT_HELPER" "$EXOMEM_TRANSITION_RECEIPT_TOOL" phase \
+            --path "$TRANSITION_RECEIPT" --service-id "$SERVICE_ID" --binding-path "$BINDING_PATH" \
+            --state-root "$MANAGED_STATE_ROOT" --vault "$VAULT" --target-port "$PORT" --phase superseded \
+            --copy-retired || return 1
+    fi
     unattended_finish_superseded_stop
 }
 
+# D4c: a verified replacement serves a launcher that matches no digest its rollback set records, and the
+# receipt records no install. Stop it as a failed start (D13), so the stopped path restores the saved copy.
+unattended_stop_changed_launcher() {
+    echo "upgrade: the serving launcher matches no digest that its rollback set records; stopping it to restore the saved copy" >&2
+    UNATT_STARTED_MAIN="$UNATT_VERIFIED_SUPERVISOR"
+    unattended_cleanup_failed_refresh \
+        || unattended_die "$UNATT_UNIT_STATE" "finish the refresh with: $(unattended_resume_command)" \
+            "the serving launcher matches no digest that its rollback set records and could not be stopped to restore it; the launcher copy, its rollback set and the receipt are kept"
+    UNATT_RESTORE_CHANGED=1
+}
+
 unattended_record_launcher_install() {
-    local proof="$1" version="$2" digest active_version=()
+    local proof="$1" version="$2" digest packages active_version=() extra=()
     digest="$(evermatter_supervisor_revision "$VENV_PYTHON")" || return 1
-    [[ "$proof" != --rollback-install ]] || active_version+=("$SERVING_VERSION")
+    if [[ "$proof" == --rollback-install ]]; then
+        active_version+=("$SERVING_VERSION")
+    else
+        packages="$(unattended_package_digest "$VENV_PYTHON")" || return 1
+        extra+=(--packages "$packages")
+    fi
     "$UNATT_HELPER" "$EXOMEM_TRANSITION_RECEIPT_TOOL" phase \
         --path "$TRANSITION_RECEIPT" --service-id "$SERVICE_ID" --binding-path "$BINDING_PATH" \
         --state-root "$MANAGED_STATE_ROOT" --vault "$VAULT" --target-port "$PORT" --phase installed \
-        --clear-cleanup-stop "$proof" "$VENV_PYTHON" "$ACTIVE_PYTHON" "$version" "$digest" "${active_version[@]}"
+        --clear-cleanup-stop "${extra[@]}" "$proof" "$VENV_PYTHON" "$ACTIVE_PYTHON" "$version" "$digest" "${active_version[@]}"
+}
+
+# The digest of a launcher's own offline package list. A forward install records it, so a resume can prove
+# that the launcher it accepts is the one installed. The rollback set's freeze belongs to the old launcher.
+unattended_package_digest() {
+    local freeze
+    freeze="$(unattended_freeze "$1")" && [[ -n "$freeze" ]] || return 1
+    printf '%s\n' "$freeze" | sha256sum | cut -d' ' -f1
 }
 
 unattended_check_recorded_group() {
@@ -1222,10 +1349,11 @@ unattended_cleanup_failed_refresh() {
 }
 
 unattended_resume_launcher_install() {
-    local receipt="$1" phase="$2" install_proof="$3" unit_state=unknown version digest
+    local receipt="$1" phase="$2" install_proof="$3" unit_state=unknown version digest packages
     evermatter_service_is_stopped "$SERVICE_ID" && unit_state=stopped
     unattended_step resume:installed
-    if [[ "$install_proof" == rollback_install || -s "$ROLLBACK_SET" ]]; then
+    # D4c: once the receipt records the retirement, the copy and the set are gone on purpose.
+    if ! json_get "$receipt" 'sys.exit(0 if s.get("copy_retired") is True else 1)'; then
         unattended_read_rollback || unattended_die "$unit_state" "restore the original rollback record and resume" \
             "the launcher rollback record is missing or invalid"
     fi
@@ -1266,6 +1394,12 @@ sys.exit(0 if same and proof["digest"] == sys.argv[5] else 1)' \
         unattended_die "$unit_state" "restore the recorded launcher and retry: $(unattended_resume_command)" \
             "the installed launcher could not be verified against the receipt"
     fi
+    # A receipt from before the package digest proves the version and the supervisor modules alone.
+    packages="$(json_get "$receipt" 'print((s.get("forward_install") or {}).get("packages", ""))')" || packages=""
+    if [[ -n "$packages" && "$(unattended_package_digest "$VENV_PYTHON" || true)" != "$packages" ]]; then
+        unattended_die "$unit_state" "restore the recorded launcher and retry: $(unattended_resume_command)" \
+            "the installed launcher's packages changed after the recorded install"
+    fi
     if [[ "$unit_state" == stopped ]]; then
         UNATT_MAIN_PID="$(json_get "$receipt" 'print(s["worker_pid"])')"
         UNATT_RECEIPT_OPEN=1
@@ -1283,15 +1417,17 @@ sys.exit(0 if same and proof["digest"] == sys.argv[5] else 1)' \
 }
 
 unattended_finish_rollback_refresh() {
-    evermatter_update_transition_receipt "$UNATT_HELPER" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
-        "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" accepted || return 1
+    local cause="the launcher install of $SERVING_VERSION failed"
+    UNATT_UNIT_STATE="serving"
+    unattended_retire_copy accepted refuse \
+        || unattended_keep_copy "the restored launcher's copy could not be retired on proof"
     evermatter_clear_transition_receipt "$UNATT_HELPER" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" || return 1
     UNATT_RECEIPT_OPEN=0
-    unattended_clear_rollback || return 1
     UNATT_STEP="launcher_install"
+    [[ "$UNATT_RESTORE_CHANGED" == 0 ]] || cause="the launcher that served matched no digest that its rollback set records"
     unattended_die serving "read the install error in the journal (journalctl --user -u $(unattended_unit_name)), then run again" \
-        "the launcher install of $SERVING_VERSION failed; the launcher is restored to $UNATT_RESTORED_VERSION and serving"
+        "$cause; the launcher is restored to $UNATT_RESTORED_VERSION and serving"
 }
 
 unattended_resume_unit_stop() {
@@ -1518,7 +1654,11 @@ print(s.get("phase", "missing"), proof, s.get("captured_boot", ""))')
         if [[ -n "$UNATT_IMAGE" ]]; then
             image_state="$(unattended_image check "$RUNTIME_DIR" "$UNATT_IMAGE")" \
                 || unattended_die stopped "restore the original private copy and resume" "the saved launcher copy is missing or changed"
-            if [[ "$image_state" == ready ]] && ! unattended_reserve_recovery; then
+            if [[ "$UNATT_RESTORE_CHANGED" == 1 ]]; then
+                # The launcher that served matches no recorded digest. Restore the copy; never install over it.
+                echo "Restoring the saved launcher copy over the launcher that matched no recorded digest..."
+                image_state=rollback
+            elif [[ "$image_state" == ready ]] && ! unattended_reserve_recovery; then
                 image_state=rollback
             fi
         fi
@@ -1528,7 +1668,7 @@ print(s.get("phase", "missing"), proof, s.get("captured_boot", ""))')
     cp -p "$UNIT_FILE" "$UNIT_FILE.before-maintenance"
 
     unattended_step launcher_install
-    echo "Installing $LAUNCHER_REQUIREMENT into the stopped launcher..."
+    [[ "$UNATT_RESTORE_CHANGED" == 1 ]] || echo "Installing $LAUNCHER_REQUIREMENT into the stopped launcher..."
     if [[ "$image_state" == ready ]] && unattended_install_launcher --refresh-package exomem \
         && installed="$(evermatter_installed_version "$VENV_PYTHON" -I || true)" \
         && evermatter_assert_install_applied "$LAUNCHER_REQUIREMENT" "$UNATT_ROLLBACK_VERSION" "$installed" "$SERVING_VERSION"; then
@@ -1537,7 +1677,8 @@ print(s.get("phase", "missing"), proof, s.get("captured_boot", ""))')
             || unattended_die stopped "" "the installed launcher's identity could not be recorded"
         unattended_start_and_verify
     else
-        echo "Launcher install failed; reinstalling ${UNATT_ROLLBACK_VERSION:-the recorded set} from the local rollback set, offline..." >&2
+        [[ "$UNATT_RESTORE_CHANGED" == 1 ]] \
+            || echo "Launcher install failed; reinstalling ${UNATT_ROLLBACK_VERSION:-the recorded set} from the local rollback set, offline..." >&2
         unattended_release_reserve || return 1
         unattended_step launcher_install_rollback
         unattended_install_rollback >/dev/null \
@@ -1551,8 +1692,6 @@ print(s.get("phase", "missing"), proof, s.get("captured_boot", ""))')
         unattended_start_and_verify
         unattended_finish_rollback_refresh
     fi
-    evermatter_update_transition_receipt "$UNATT_HELPER" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
-        "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" accepted
     unattended_finish_installed_refresh
 }
 
@@ -1567,7 +1706,7 @@ unattended_run() {
     UNATT_STARTED_MAIN=0; UNATT_VERIFIED_WORKER=""
     UNATT_OPERATOR_FD=""; UNATT_STOP_FD=""; UNATT_STOP_ATTEMPT=""; UNATT_STOP_BINDING=""
     UNATT_STOP_PHASE=""; UNATT_STOP_GROUP=""; UNATT_STOP_BOOT=""; UNATT_STOP_EXACT_WORKER=False; UNATT_STOP_WORKER=""
-    UNATT_STOP_SUPERSEDED=0; UNATT_REFRESH_DEFERRED=0
+    UNATT_STOP_SUPERSEDED=0; UNATT_REFRESH_DEFERRED=0; UNATT_COPY_NOTE=""; UNATT_RESTORE_CHANGED=0
     UNATT_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     ACTIVE_PYTHON=""; SERVING_VERSION=""; LISTENER_PIDS_BEFORE=""
     PORT="$(evermatter_service_port "$UNIT_FILE")"
@@ -1583,7 +1722,7 @@ unattended_run() {
         unattended_lock_operator && unattended_release_reserve || die "could not release the reserved recovery space"
     fi
     unattended_report running || die "the report could not be written to $RUNTIME_DIR"
-    UNATT_SCRATCH="$(mktemp -d "$RUNTIME_DIR/unattended.XXXXXX")"
+    UNATT_SCRATCH="$(mktemp -d "$RUNTIME_DIR/$UNATT_SCRATCH_TEMPLATE")"
 
     local extras active_record
     if [[ "$RESUME_STOPPED_TRANSITION" == 1 ]]; then

@@ -35,7 +35,8 @@ _PHASES = {
 _LAUNCHER_INSTALL_PHASES = {"installed", "starting", "started", "accepted", "failed"}
 # The phases of an unattended launcher refresh after its stop was proved.
 _POST_STOP_PHASES = _LAUNCHER_INSTALL_PHASES | {"stopped"}
-_CLEANUP_STOP_PHASES = (_LAUNCHER_INSTALL_PHASES - {"installed"}) | {"superseded"}
+# A proved stop with no recorded install can also be cleaned up: a reboot can start a launcher that resume restores.
+_CLEANUP_STOP_PHASES = (_LAUNCHER_INSTALL_PHASES - {"installed"}) | {"superseded", "stopped"}
 
 
 class ReceiptError(RuntimeError):
@@ -232,7 +233,7 @@ def _read(expected: dict[str, Any]) -> dict[str, Any]:
     # Existing receipts may have no install proof. A phase alone cannot supply its artifact identity.
     optional = {
         "stop_attempt", "captured_boot", "observed_processes", "forward_install", "rollback_install", "stopped_control_group",
-        "adopted_from", "cleanup_stop",
+        "adopted_from", "cleanup_stop", "copy_retired",
     }
     if set(payload) - optional != required or payload.get("schema_version") != _SCHEMA_VERSION:
         raise ReceiptError("transition receipt schema is invalid")
@@ -252,6 +253,8 @@ def _read(expected: dict[str, Any]) -> dict[str, Any]:
         _validate_stopped_control_group(payload["stopped_control_group"])
     if "cleanup_stop" in payload:
         _validate_cleanup_stop(payload["cleanup_stop"], payload["phase"])
+    if payload.get("copy_retired", True) is not True:
+        raise ReceiptError("transition receipt copy retirement is invalid")
     if "adopted_from" in payload:
         source = payload["adopted_from"]
         if not isinstance(source, str) or not Path(source).is_absolute() or "\0" in source:
@@ -372,17 +375,22 @@ def _validate_launcher_install(payload: dict[str, Any]) -> None:
     fields = {"python", "active_python", "version", "digest"}
     if rollback:
         fields.add("active_version")
+    # A forward install records its package set's digest. Receipts written before that field have none.
+    optional = set() if rollback else {"packages"}
     if (
         payload["phase"] not in _LAUNCHER_INSTALL_PHASES
         or not isinstance(value, dict)
-        or set(value) != fields
+        or set(value) - optional != fields
         or any(not isinstance(item, str) or not item or "\0" in item for item in value.values())
         or not Path(value["python"]).is_absolute()
         or not Path(value["active_python"]).is_absolute()
-        or len(value["digest"]) != 64
-        or any(char not in "0123456789abcdef" for char in value["digest"])
+        or not all(_is_sha256(value[key]) for key in {"digest"} | (optional & set(value)))
     ):
         raise ReceiptError("transition receipt launcher install proof is invalid")
+
+
+def _is_sha256(value: str) -> bool:
+    return len(value) == 64 and all(char in "0123456789abcdef" for char in value)
 
 
 def _validate_stopped_control_group(value: Any) -> None:
@@ -465,6 +473,7 @@ def _parser() -> argparse.ArgumentParser:
                     "state_root",
                     "stop_attempt",
                     "captured_boot",
+                    "copy_retired",
                 ),
             )
         elif action == "phase":
@@ -473,6 +482,8 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--stopped-control-group")
             command.add_argument("--cleanup-stop", nargs=2, metavar=("ATTEMPT", "BOOT"))
             command.add_argument("--clear-cleanup-stop", action="store_true")
+            command.add_argument("--copy-retired", action="store_true")
+            command.add_argument("--packages", metavar="SHA256")
             install = command.add_mutually_exclusive_group()
             install.add_argument(
                 "--forward-install", nargs=4, metavar=("PYTHON", "ACTIVE_PYTHON", "VERSION", "DIGEST"),
@@ -569,6 +580,12 @@ def _run(args: argparse.Namespace) -> None:
             }
             if rollback:
                 payload[name]["active_version"] = active_version[0]
+            elif args.packages is not None:
+                payload[name]["packages"] = args.packages
+        if args.packages is not None and args.forward_install is None:
+            raise ReceiptError("the package digest is recorded only with a forward install")
+        if args.copy_retired:
+            payload["copy_retired"] = True
         _validate_launcher_install(payload)
         payload["observed_pids"] = sorted({*payload["observed_pids"], *observed})
         if observed and "stop_attempt" in payload:
