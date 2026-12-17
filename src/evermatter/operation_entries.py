@@ -215,6 +215,11 @@ _UNIT_GUARD = (
     _guard("expected_fingerprint", "as_sent"),
     _guard("expected_revision", "as_sent"),
 )
+# nosemgrep: ep-word-set -- closed tool-schema field names of observe_memory's embed and move.
+_RELOCATION_FIELDS = (
+    "path", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason", "validate_only",
+    "transition_token",
+)
 # The same arguments on an append pin the page or unit it adds to.
 _UNIT_PINS = ("expected_hash", "expected_fingerprint", "expected_revision")
 
@@ -875,7 +880,7 @@ _TOOL_HELP = {
     "preserve_evidence": ("write", "Preserve evidence", "Preserve original text or attached files as governed Evidence. File attachments stay in top-level files."),
     "read_review": ("read", "Read review", "Read review queues, provenance, drift, backlog or one review item's bounded context. Submit meaning questions through triage_memory."),
     "triage_memory": ("write", "Triage memory", "Save a review decision or submit a meaning question. These writes do not grant mutation authority."),
-    "read_media": ("read", "Read media", "Show images, video frames or stored previews, or inspect media processing status."),
+    "read_media": ("read", "Read media", "Show images, video frames or stored previews, measure audio, or inspect media processing status."),
     "change_media": ("write", "Change media", "Process, retry, reprocess, replicate or attach speech to media, or rename its speakers."),
     "read_connections": ("read", "Read connections", "Find links, relations and entity candidates, or inspect a bounded graph neighborhood."),
     "change_connections": ("write", "Change connections", "Create a governed entity or accept a reviewed relation using current fingerprints."),
@@ -971,9 +976,10 @@ _REMAINING = {
         _row("acknowledge", "import_memory", ("import_id", "paths"), ("import_id",), destructive=True, verb="updated"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
     )),
     "read_media": ("media", (
-        _row("video", "read_media", ("path", "max_frames", "start_sec", "end_sec", "max_side"), ("path",)),
+        _row("video", "read_media", ("path", "max_frames", "start_sec", "end_sec", "max_side", "at_sec"), ("path",)),
         _row("image", "read_media", ("path", "paths", "max_side", "region", "rotate", "tile", "tile_side")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
         _row("preview", "read_media", ("path",), ("path",)),
+        _row("audio", "read_media", ("path", "start_sec", "end_sec"), ("path",)),
     )),
     "process_media": ("operation", (
         _row("status", "read_media", ("path", "paths")),
@@ -1040,8 +1046,11 @@ _REMAINING = {
         _row("insert", "change_observations", None, ("path", "content", "category"), verb="saved", custody=_custody("append", "path", pins=_UNIT_PINS)),  # nosemgrep: ep-word-set -- closed tool-schema field names.
         _row("update", "change_observations", None, ("path",), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", "id", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("remove", "change_observations", ("path", "unit", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path",), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
-        _row("embed", "change_observations", ("path", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path", "unit_ref"), verb="saved", custody=_custody("append", "path", "unit_ref", pins=_UNIT_PINS)),  # nosemgrep: ep-word-set -- closed tool-schema field names.
-        _row("move", "change_observations", ("path", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path", "unit_ref"), destructive=True, verb="moved", custody=_custody("update", "path", "unit_ref", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
+        # An embed or a move previews with validate_only, as a claim correction does, and commits with its token.
+        _row("embed", "change_observations", _RELOCATION_FIELDS, ("path", "unit_ref"), constraints=(_literal("validate_only", False, True),), verb="saved", custody=_custody("append", "path", "unit_ref", pins=_UNIT_PINS)),  # nosemgrep: ep-word-set -- closed tool-schema field names.
+        _row("embed", "prepare_note", _RELOCATION_FIELDS, ("path", "unit_ref"), kind="validate-embed", constraints=(_literal("validate_only", True, implied=True),)),
+        _row("move", "change_observations", _RELOCATION_FIELDS, ("path", "unit_ref"), constraints=(_literal("validate_only", False, True),), destructive=True, verb="moved", custody=_custody("update", "path", "unit_ref", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
+        _row("move", "prepare_note", _RELOCATION_FIELDS, ("path", "unit_ref"), kind="validate-move", constraints=(_literal("validate_only", True, implied=True),)),
         # A claim correction previews with validate_only, which reads like `validate`: it lands nothing and never queues.
         _row("supersede", "change_observations", None, ("path",), constraints=(_literal("validate_only", False, True),), verb="saved", custody=_custody("update", "path", "unit_ref", "unit", "id", guard=_UNIT_GUARD, binding="observation")),
         _row("supersede", "prepare_note", None, ("path",), kind="validate-supersede", constraints=(_literal("validate_only", True, implied=True),)),

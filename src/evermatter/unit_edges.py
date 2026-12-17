@@ -99,8 +99,6 @@ def relationship_page(
         raise ValueError("relationship page limit must be between 1 and 50")
     if not mode.store_mode_for_reads(root):
         return RelationshipPage()
-    if anchor is None:
-        return RelationshipPage(total=0)
     with (
         request_budget.bound_to(derivation.READ_WAIT_SECONDS) as budget,
         egress.release_decision_context(root),
@@ -124,13 +122,16 @@ def relationship_page(
                     "SELECT 1 FROM sqlite_schema WHERE name='store_relationships'",
                 ).fetchone():
                     return RelationshipPage()
+                # A missing anchor or identity cannot prove a zero total until the pass has covered every page.
+                read.require_current_parser(conn, exact=True)
+                if anchor is None:
+                    return RelationshipPage(total=0)
                 meta = snapshot.page_meta(path)
                 reference = relationships.page_reference(meta.frontmatter_json) if meta else None
                 locator = (path, anchor, reference)
                 identity = relationships.identities_at(conn, {locator}).get(locator)
                 if identity is None:
                     return RelationshipPage(total=0)
-                read.require_current_parser(conn)
                 keep = egress.reader_view(root)
                 restricted = egress.caller_restricted(root)
 

@@ -1922,6 +1922,8 @@ def _parse_page_state(
     normalized_id = read_identity(frontmatter).id
     registry = relation_registry or globals()["relation_registry"].core_registry()
     language = language_registry or semantic_language_registry.core_registry()
+    # Both the resident resolver and a full build need the original body. Blanking prose first can change the title.
+    title = vault.resolve_display_title(frontmatter, body, rel_path)
     body, prose_carriers = authored_body(body, rel_path)
     candidates = semantic_units.scan_semantic_units(body, path=rel_path)
     document = semantic_units.parse_semantic_units(
@@ -1937,7 +1939,6 @@ def _parse_page_state(
         project=None,
         page_type=page_type,
     )
-    title = vault.resolve_display_title(frontmatter, body, rel_path)
     # Collected here, where the body is already in scope, so fact derivation
     # never re-reads the file. Deduped by normalized target and capped, because
     # a pathological page would otherwise inflate the corpus fact graph.

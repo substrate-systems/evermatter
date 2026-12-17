@@ -429,6 +429,28 @@ def _public_lexical_repair(value: object) -> dict[str, object] | None:
     }
 
 
+def public_parser_pass(value: Mapping[str, Any] | None) -> dict[str, object]:
+    """Project the store's parser pass into fixed, content-free fields: a state, two page counts and two parser versions.
+
+    A missing or unreadable measurement reads ``unknown`` with no counts, never ``current`` or zero.
+    """
+    from .vault_store.read import PASS_CURRENT, PASS_RUNNING, PASS_UNKNOWN
+
+    state = value.get("state") if isinstance(value, Mapping) else None
+
+    def count(name: str) -> int | None:
+        raw = value.get(name) if isinstance(value, Mapping) else None
+        return raw if type(raw) is int and raw >= 0 else None
+
+    return {
+        "state": state if state in (PASS_RUNNING, PASS_CURRENT) else PASS_UNKNOWN,
+        "pages_done": count("pages_done"),
+        "pages_total": count("pages_total"),
+        "required_parser": count("required_parser"),
+        "recorded_parser": count("recorded_parser"),
+    }
+
+
 def _public_catalogue_lag(retrieval: Mapping[str, Any]) -> dict[str, object]:
     """Project a served catalogue lag into fixed, content-free fields."""
     raw_scopes = retrieval.get("lagging_scopes")
@@ -831,6 +853,12 @@ def _bounded_coordination_status(
     return value
 
 
+def configured_vault_path() -> Path | None:
+    # A relative path would probe whichever boundary the service's cwd happens to name.
+    raw = os.environ.get("EVERMATTER_VAULT_PATH", "").strip()
+    return Path(raw) if Path(raw).is_absolute() else None
+
+
 def runtime_readiness(
     *,
     mcp_tool_surface_sha256: str | None,
@@ -844,17 +872,7 @@ def runtime_readiness(
     coordination: Mapping[str, Any]
     configured_vault: Path | None = None
     try:
-        configured_raw = os.environ.get("EVERMATTER_VAULT_PATH", "").strip()
-        # Only an absolute path names a boundary this process can probe. A
-        # relative one resolves against whatever the service's cwd happens to
-        # be, so it would measure some other boundary and publish that as this
-        # vault's state; that is a blind "free", which is the failure being
-        # fixed here. Fall through to the process-local `unknown` instead.
-        configured_vault = (
-            Path(configured_raw)
-            if configured_raw and Path(configured_raw).is_absolute()
-            else None
-        )
+        configured_vault = configured_vault_path()
         measured = _bounded_coordination_status(
             configured_vault,
             _coordination_readiness_status,
@@ -901,6 +919,20 @@ def runtime_readiness(
         matrix_warm=readiness.matrix_warm_state(),
         vault_store=_vault_store_at_start,
     )
+
+
+def measure_parser_pass(vault: Path) -> dict[str, Any] | None:
+    """Measure parser diagnostics off the event loop. None when the vault has no store.
+
+    A read that fails is ``unknown``: readiness must answer, and a guess of ``current`` would hide a pass.
+    """
+    try:
+        from .vault_store import read
+
+        found = read.parser_pass_now(vault)
+        return None if found is None else public_parser_pass(found.figures())
+    except Exception:  # noqa: BLE001 - readiness must answer; an unknown pass is still an answer
+        return public_parser_pass(None)
 
 
 # Read once at start, not per probe: only cell-init changes the mode and the outcome, and it runs before this

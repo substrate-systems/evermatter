@@ -204,6 +204,30 @@ def test_a_recording_far_below_the_call_limit_in_the_vector_lane_still_follows_i
     assert step["after"] == NOTE and isinstance(step["similarity"], float)
 
 
+def test_missing_text_of_a_citation_still_marks_the_search_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The note takes the last slot, but the missing segment still reduces coverage."""
+    _growers_vault(tmp_path, distractors=False)
+    _vector_lane(monkeypatch, tmp_path, [NOTE, RECORDING])
+    index = embeddings.get_embedding_index(tmp_path)
+    read = index._texts_for
+
+    def change_recording(pairs, **kwargs):
+        index.upsert_file(RECORDING, ["new transcript"], _toward_turn(0.8)[None, :], 2.0)
+        return read(pairs, **kwargs)
+
+    monkeypatch.setattr(index, "_texts_for", change_recording)
+    degraded = []
+    hits = find_module.find(
+        tmp_path, query=QUERY, limit=1, scope="kb-only", mode="hybrid", graph=False, rerank=False,
+        prefer_source_passages=True, degraded_out=degraded,
+    )
+
+    assert [hit.path for hit in hits] == [NOTE]
+    assert "recall_projection" in degraded
+
+
 def test_a_listed_recording_whose_best_line_scores_at_chance_is_not_placed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

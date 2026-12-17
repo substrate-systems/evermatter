@@ -2661,6 +2661,33 @@ def test_present_invalid_companions_never_fall_back_to_legacy_fields(tmp_path, c
     assert duplicates.derive_page_payload(rel, raw) is None
 
 
+def test_page_signatures_match_the_per_row_read(tmp_path):
+    """A scope larger than SQLite's value limit must keep every path, hash and exact timestamp."""
+    for rel in ("Knowledge Base/café ✓.md", "Knowledge Base/it's.md", "Knowledge Base/plain.md", "Notes/x.md"):
+        _write_page(tmp_path, rel, "Signature body.")
+    lexstore.ensure_fresh(tmp_path)
+    with closing(sqlite3.connect(lexstore.lexical_path(tmp_path))) as conn:
+        with conn:
+            # A path JSON must escape, a mtime_ns a double cannot hold, and a row without a hash.
+            conn.execute("UPDATE pages SET path = 'Knowledge Base/say \"hi\" \\ back.md' WHERE path = 'Knowledge Base/plain.md'")
+            conn.execute("UPDATE pages SET mtime_ns = 1765432109876543219 WHERE path = 'Knowledge Base/café ✓.md'")
+            conn.execute("UPDATE pages SET content_hash = NULL WHERE path = 'Knowledge Base/it''s.md'")
+            conn.executemany(
+                "INSERT INTO pages(path, content_hash, mtime_ns, in_kb, in_vault) VALUES (?, ?, ?, 1, 1)",
+                # The cursor must advance within a group of pages saved at the same time.
+                ((f"Knowledge Base/page-{i}.md", "a" * 64, 42) for i in range(80)),
+            )
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4096)
+        for col in ("in_vault", "in_kb"):
+            reference = {
+                path: (digest, mtime_ns)
+                for path, digest, mtime_ns in conn.execute(f"SELECT path, content_hash, mtime_ns FROM pages WHERE {col} = 1")
+                if digest is not None
+            }
+            assert lexstore.LexicalStore._page_signatures(conn, col) == reference
+        assert reference["Knowledge Base/café ✓.md"][1] == 1765432109876543219
+        assert 'Knowledge Base/say "hi" \\ back.md' in reference and "Knowledge Base/it's.md" not in reference
+
 
 # ------------------------------------------------- admitted statistics kept per kind
 

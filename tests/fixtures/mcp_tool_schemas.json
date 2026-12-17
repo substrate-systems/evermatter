@@ -736,6 +736,7 @@
             "media.video",
             "media.image",
             "media.preview",
+            "media.audio",
             "media.status",
             "review.item_context",
             "review.item",
@@ -752,6 +753,8 @@
             "connections.inbound_links",
             "connections.resolve_entity",
             "connections.resolve_relation",
+            "observations.embed",
+            "observations.move",
             "files.list",
             "files.trash",
             "files.reclassify",
@@ -1565,7 +1568,7 @@
     }
   },
   "save_source": {
-    "description": "Under proactive capture, keep unasked each file the user shows you (screenshot, attachment, document); never a repository file you work on, nor one holding a secret such as a key, token or card code. Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, send only title and its https url. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); never a repository file you work on, nor one holding a secret such as a key, token or card code. Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, send only title and its https url. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "title": {

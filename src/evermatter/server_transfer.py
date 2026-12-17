@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import functools
 import hashlib
+import io
 import json
 import logging
 import mimetypes
@@ -1186,8 +1187,148 @@ def _original_busy() -> JSONResponse:
                         status_code=503, headers={**_RECOVERY_HEADERS, "retry-after": "5"})
 
 
+class _HeldReader(io.RawIOBase):
+    """A held original as a read-only, seekable file for a decoder; every read checks the held version."""
+
+    def __init__(self, held: reserved_paths.GenericFileCopy):
+        super().__init__()
+        self.held = held
+        self.position = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self.position
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        base = 0 if whence == io.SEEK_SET else self.position if whence == io.SEEK_CUR else self.held.size
+        self.position = max(0, base + offset)
+        return self.position
+
+    def readinto(self, buffer) -> int:
+        length = min(len(buffer), self.held.size - self.position)
+        if length <= 0:
+            return 0
+        buffer[:length] = reserved_paths.read_held(self.held, self.position, length)
+        self.position += length
+        return length
+
+
+# How long a person's browser or client waits before it asks again: a download slot frees when a download ends, and
+# a restore with no estimate yet is asked about at this pace.
+_EXCERPT_BUSY_RETRY_SECONDS = 5
+_RESTORING_RETRY_SECONDS = 30
+
+
+def _encode_excerpt(held: reserved_paths.GenericFileCopy, start: float, end: float, deadline: float) -> bytes:
+    from . import audio_read
+
+    # No path in the reasons: a link holder learns no vault path from a failed decode, as from a whole-file link.
+    decoded = audio_read.decode_range(_HeldReader(held), start, end, deadline=deadline)
+    return audio_read.encode_flac(decoded, deadline=deadline)
+
+
+async def _send_excerpt(vault_root: Path, capability: str, found: tuple, scope, receive, send) -> None:
+    """Serve a ranged claim: hold the original, verify it, decode the range and send it as FLAC (D6).
+
+    Nothing is filed in the vault. A restoring original, a busy download slot and a disk without room to restore each
+    answer 503 with their own code, never `ORIGINAL_UNAVAILABLE`; each sends a `Retry-After` where waiting can help.
+    """
+    from . import audio_read, disk_report, media_restore
+    from .cli_ops import OpError
+
+    descriptor, who, _, (start, end) = found
+
+    def frames(copy: reserved_paths.GenericFileCopy) -> bool:
+        # The audio read's own gate: audio, like frames, is a direct representation of the original.
+        return egress.release_allows_frames(vault_root, copy.relative_path, principal=who, artifact_copy=copy)
+
+    def possible() -> bool:
+        # Before any restore starts: a holder who lost release must not set a restore of the original going.
+        with principal_module.request_scope(who):
+            return (egress.release_allows_download(vault_root, descriptor["path"], principal=who)
+                    and egress.release_allows_frames(vault_root, descriptor["path"], principal=who))
+
+    def refusal(status: int, body: dict, retry_after: int | None = None) -> JSONResponse:
+        headers = dict(_RECOVERY_HEADERS)
+        if retry_after is not None:
+            headers["retry-after"] = str(retry_after)
+        return JSONResponse(body, status_code=status, headers=headers)
+
+    try:
+        if not await auth_sessions.origin_session_active(who):
+            raise artifact_recovery.RecoveryUnavailable
+        deadline = artifact_recovery.request_deadline()
+        async with artifact_recovery.staged(
+            vault_root, descriptor["path"], who, expected=descriptor, preflight=possible, additional_release=frames,
+            restore=media_store.RESTORE_BACKGROUND,
+        ) as (held, _, proofs):
+            body = await run_in_threadpool(_encode_excerpt, held, start, end, deadline)
+            # Authority is live: the grant can expire, the session end or the release change while the range decodes.
+            # The session check awaits, so it runs first: nothing may await between the last release and grant
+            # checks and the send, or a release withdrawn meanwhile would still be served.
+            if not await auth_sessions.origin_session_active(who):
+                raise artifact_recovery.RecoveryUnavailable
+            await run_in_threadpool(artifact_recovery.require_current, vault_root, held, who, byte_proofs=proofs,
+                                    additional_release=frames)
+            artifact_recovery.excerpt_claim(vault_root, capability)
+    except media_restore.MediaRestoring as restoring:
+        estimate = restoring.estimate_seconds
+        response = refusal(503, {
+            "code": media_restore.RESTORING_CODE,
+            "reason": "the recording is being restored from its media store; open this link again later",
+            "estimated_seconds": "unknown" if estimate is None else estimate,
+            "estimate_basis": restoring.estimate_basis or "unknown",
+        }, retry_after=_RESTORING_RETRY_SECONDS if estimate is None else estimate)
+    except artifact_recovery.RecoveryBusy:
+        response = refusal(503, {"code": "EXCERPT_BUSY",
+                                 "reason": "other downloads are running; open this link again in a few seconds"},
+                           retry_after=_EXCERPT_BUSY_RETRY_SECONDS)
+    except (artifact_recovery.RecoveryUnavailable, reserved_paths.ReservedPathLeafError) as error:
+        # Answered as the whole-file route answers: a store fault is not "this original is gone".
+        cause = error.__cause__
+        if too_large := _hydration_too_large(cause):
+            response = too_large
+        elif isinstance(cause, media_store.MediaStoreError) and cause.code == media_restore.RESTORE_EXPIRED_CODE:
+            response = refusal(503, {"code": cause.code,
+                                     "reason": "the restore waited too long for room; open this link again later"},
+                               retry_after=_RESTORING_RETRY_SECONDS)
+        elif isinstance(cause, media_store.MediaStoreError):
+            response = refusal(503, {"code": "ORIGINAL_UNAVAILABLE",
+                                     "reason": "the recording is kept in its media store, which is unreachable now"})
+        else:
+            response = refusal(404, {"code": "ORIGINAL_UNAVAILABLE", "reason": "original recovery is unavailable"})
+    except audio_read.AudioReadError as error:
+        response = refusal(503 if error.code == "AUDIO_TIMEOUT" else 422, {"code": error.code, "reason": error.reason})
+    except disk_report.SpaceRefusal as error:
+        # No room to restore the original. Retry-After only where eviction can free the room: else the reason
+        # says what the person must free, and a retry would not help.
+        # Rebuilt in the caller's view: a refusal keeps the figures of whoever was bound when it was built, and the
+        # hold builds it with no caller bound, so reading the old one under the caller's scope would still show them.
+        with principal_module.request_scope(who):
+            answer = error.renewed().as_public_dict()
+        response = refusal(503, {"code": answer["code"], "reason": answer["message"]},
+                           retry_after=_RESTORING_RETRY_SECONDS if answer.get("waiting_can_help") else None)
+    except OpError as error:
+        # Any other refusal with a code is an answer for the person, never a server error.
+        response = refusal(422, {"code": error.code, "reason": error.message})
+    else:
+        name = artifact_recovery.excerpt_file_name(descriptor["file_name"], start, end)
+        response = Response(body, media_type="audio/flac", headers={
+            # Inline: a phone or browser plays the server-encoded FLAC instead of only saving it.
+            **_RECOVERY_HEADERS, "content-disposition": "inline; filename*=utf-8''" + quote(name, safe="")})
+    await response(scope, receive, send)
+
+
 class _OriginalDownloadResponse(Response):
-    """Starlette sends only a held, verified original; this response owns its lifetime."""
+    """Starlette sends only a held, verified original; this response owns its lifetime.
+
+    A claim that names a time range is an audio excerpt: it is decoded and sent as FLAC, never as the whole file.
+    """
 
     def __init__(self, vault_root: Path, capability: str):
         super().__init__(headers=_RECOVERY_HEADERS)
@@ -1196,6 +1337,13 @@ class _OriginalDownloadResponse(Response):
         self.capability = download_links.expand(capability) or ""
 
     async def __call__(self, scope, receive, send):
+        try:
+            ranged = artifact_recovery.excerpt_claim(self.vault_root, self.capability)
+        except artifact_recovery.RecoveryUnavailable:
+            ranged = None
+        if ranged is not None and ranged[3] is not None:
+            await _send_excerpt(self.vault_root, self.capability, ranged, scope, receive, send)
+            return
         started = False
         try:
             descriptor, who, _ = artifact_recovery.claim(

@@ -458,7 +458,10 @@ jobs:
           EVERMATTER_TEST_TIER: harness
           FASTMCP_MCP_CAMELCASE_COMPAT: "false"
         # Contiguous chunks keep most cached fixture consumers on one runner.
-        # Six chunks retain 1.5x predicted headroom within the 900-second cap.
+        # The 22-minute session cap leaves the job's 30-minute limit room for setup and reruns. Chunks are
+        # sized from the committed durations baseline, and cases added after its last refresh get the average
+        # time, so one chunk can outrun its prediction. A 900-second cap failed whole Full runs on main with
+        # every test passing.
         # Failed tests rerun once as in core-tests.
         run: >-
           uv run --frozen --python ${{ matrix.python-version }} python -m pytest -q
@@ -471,7 +474,7 @@ jobs:
           --group=${{ matrix.shard }}
           --splitting-algorithm=duration_based_chunks
           --durations-path="$EXOMEM_DURATIONS_PATH"
-          --session-timeout=900
+          --session-timeout=1320
           --durations=50
           --durations-min=1
           --junitxml=test-results/junit-harness-${{ matrix.python-version }}-shard-${{ matrix.shard }}.xml
@@ -781,7 +784,9 @@ jobs:
         run: >-
           uv run --frozen --extra frame-codecs python -m pytest -q -n 4 --dist worksteal
           -o faulthandler_timeout=100
-          tests/test_cloud_video_frames.py tests/test_cloud_image_view.py tests/test_image_view.py tests/test_media_previews.py tests/test_camera_raw.py
+          tests/test_cloud_video_frames.py tests/test_video_frames.py tests/test_audio_read.py tests/test_audio_excerpt.py
+          tests/test_cloud_image_view.py tests/test_image_view.py
+          tests/test_media_previews.py tests/test_camera_raw.py
           tests/test_media_preview_recovery.py tests/test_capture_metadata.py
           tests/test_capture_backfill.py tests/test_capture_backfill_store.py tests/test_capture_recovery.py tests/test_capture_match.py
           tests/test_speech_attach_door.py tests/test_speech_track_containers.py tests/test_speech_track_door.py

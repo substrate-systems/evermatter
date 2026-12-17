@@ -2794,6 +2794,31 @@ def _step_digest(step: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical_json_bytes(step)).hexdigest()
 
 
+def _phase_seconds(phase: str, started: float, **counts: int) -> float:
+    """Keep individual timings after the caller stops waiting. Call spans combine repeated steps."""
+    import time
+
+    from . import writer_lease
+
+    elapsed = time.monotonic() - started
+    # A trace failure must not turn a completed step into an apparent refusal.
+    with suppress(Exception):
+        writer_lease.log_active_mutation_phase(phase, elapsed_ms=round(elapsed * 1000, 3), **counts)
+    return elapsed
+
+
+@contextmanager
+def timed_phase(phase: str) -> Iterator[None]:
+    """Time one attempt, including a refusal that makes the proposal derive again."""
+    import time
+
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        _phase_seconds(phase, started)
+
+
 @dataclass
 class Preparation:
     """The steps of a derived plan prepared so far, so that preparing can stop between steps and
@@ -2964,6 +2989,8 @@ def _prepare_manifest(
                 )
         except CurationError as error:
             # A derived plan drops the page whose step its leaf refused and prepares again.
+            if preparation is not None:
+                _phase_seconds("relocate_step", started, ordinal=ordinal, refused=1)
             error.step_id = error.step_id or str(step["step_id"])
             raise
         exact: dict[str, str] = item.pop("exact")
@@ -2991,7 +3018,8 @@ def _prepare_manifest(
         if preparation is not None:
             preparation.steps.append({"digest": _step_digest(step), "item": item, "exact": exact})
             preparation.this_call += 1
-            preparation.slowest = max(preparation.slowest, time.monotonic() - started)
+            elapsed = _phase_seconds("relocate_step", started, ordinal=ordinal)
+            preparation.slowest = max(preparation.slowest, elapsed)
     duplicate_fold.seal_chains(manifest, projection)
     if duplicate_fold.sealed_size(manifest) > duplicate_fold.MANIFEST_BUDGET:
         raise _error(
@@ -6037,13 +6065,15 @@ def _advance(
                 )
         except (CurationError, OpError) as error:
             # A refusal, or a busy vault at a self-guarded leaf's own guard or a step's settle hold.
+            _phase_seconds("curation_step_stopped", started)
             if ran == 0:
                 raise
             stop = error
             break
-        slowest = max(slowest, time.monotonic() - started)
         if not result.get("mutated"):
+            # Resuming a completed run only reads its result.
             break
+        slowest = max(slowest, _phase_seconds("curation_step", started))
         ran += 1
         if result.get("phase") not in _OPEN_RUN_PHASES:
             break

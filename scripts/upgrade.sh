@@ -175,6 +175,8 @@ managed_post_switch() {
     served="$(printf '%s' "$result" | "$VENV_PYTHON" -c \
         'import json,sys; s=json.load(sys.stdin); assert s.get("ok") and s.get("phase")=="ready"; print(s["active"]["version"])')" \
         || die "managed service did not report a verified active release"
+    # Only the promoted worker can report the pass caused by this upgrade.
+    ! unattended_active || unattended_report_parser_pass
     port="$(evermatter_service_port "$UNIT_FILE")"
     if [[ "$CLI_SYNC" == "always" ]] || { [[ "$CLI_SYNC" == "auto" ]] && evermatter_uv_tool_name >/dev/null; }; then
         cli_required=1

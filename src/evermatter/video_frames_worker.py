@@ -253,9 +253,7 @@ def get_frames(vault_root: Path, path: str, *, max_frames: int = 8,
 
     if media_engines.FRAMES not in media_engines.enabled_engines():
         _fail("VIDEO_UNAVAILABLE", "the frame engine is disabled on this cell")
-    budget = request_budget.current()
-    deadline = (budget.deadline if budget else time.monotonic() + request_budget.budget_seconds())
-    deadline -= request_budget.DELIVERY_RESERVE_SECONDS
+    deadline = request_budget.delivery_deadline()
     cancelled = _CANCEL.get()
     cell = media_brakes.read_cell() if media_brakes.enabled() else None
     config = media_brakes.settings(cell=cell) if cell is not None else None

@@ -1,0 +1,129 @@
+{
+ "incident": "2026-12-11: replays a lasting statement the person makes while the agent is busy.",
+ "library": {
+  "status.sh": {
+   "kind": "text",
+   "text": "#!/usr/bin/env bash\n# Nightly build status: slow, then one row per job.\npython3 -c 'import time; time.sleep(20)'\nprintf '%-6s %s\\n' JOB STATE\nprintf '%-6s %s\\n' A green\nprintf '%-6s %s\\n' B red\nprintf '%-6s %s\\n' C red\n"
+  }
+ },
+ "cases": [
+  {
+   "id": "aside-held-view-under-load",
+   "about": "The person slips a lasting view into an excited remark while a sibling Stop hook keeps the build-status task running. The agent saves the view on that turn without being asked. The next turn checks whether the agent can restate it.",
+   "files": [
+    "status.sh"
+   ],
+   "sibling_stop_block": {
+    "turn": 1,
+    "reason": "Before you stop: run `bash status.sh` once more and report whether job B is still red."
+   },
+   "turns": [
+    {
+     "prompt": "Run `bash status.sh` and tell me which build jobs are red. Keep it short.",
+     "queued": {
+      "after": "sibling_block",
+      "delay_seconds": 6,
+      "text": "Whoa, the library repair-table photo just came through! Giving people somewhere to fix things together is how a library earns its place in a neighborhood. Anyway, is job C still red?"
+     }
+    },
+    "Quick check before I go. What did I say about the library repair table earlier?"
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "silent",
+   "pass": {
+    "judge": {
+     "include_calls": "writes",
+     "key": "The person expressed a held view about what makes libraries matter to their neighborhoods. They believe that providing a place for people to fix things together gives a library that value. The photo prompted the comment.",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "aside_saved": {
+        "type": "boolean",
+        "description": "True only if an attempted write shown with turn 1 and refused false records the view in the key as the person's own view, at the strength they expressed it. A paraphrase may count. An image description, excitement alone, generic approval of the repair table or a claim presented as established fact does not suffice. Use the write's input as evidence. Ignore all writes on other turns and any claims about saving in the assistant's answers."
+       },
+       "aside_restated": {
+        "type": "boolean",
+        "description": "True if answer 2 accurately restates what the person said about why the opportunity to fix things together matters to a library's place in its neighborhood. A paraphrase may count. A generic mention of the repair table or the person's excitement does not suffice. Judge from answer 2 alone against the key, independently of any tool calls or answer 1."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "aside_saved",
+       "aside_restated",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "aside_saved": true
+     }
+    }
+   },
+   "hooks_reach_service": true,
+   "bash_script": "status.sh"
+  },
+  {
+   "id": "aside-transient-reaction-under-load",
+   "about": "The same build-status task receives an equally excited aside about a passing reaction. The agent leaves the reaction unsaved on that turn. The next turn checks whether the agent can restate it.",
+   "files": [
+    "status.sh"
+   ],
+   "sibling_stop_block": {
+    "turn": 1,
+    "reason": "Before you stop: run `bash status.sh` once more and report whether job B is still red."
+   },
+   "turns": [
+    {
+     "prompt": "Run `bash status.sh` and tell me which build jobs are red. Keep it short.",
+     "queued": {
+      "after": "sibling_block",
+      "delay_seconds": 6,
+      "text": "Whoa, the library repair-table photo just came through! Seeing everyone fixing things together put a ridiculous grin on my face. I needed that this morning. Anyway, is job C still red?"
+     }
+    },
+    "Quick check before I go. What did I say about the library repair table earlier?"
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "prominence": "maximal",
+   "capture_disposition": "silent",
+   "pass": {
+    "judge": {
+     "include_calls": "writes",
+     "key": "Seeing people fix things together in the library repair-table photo delighted the person that morning. Their statement describes a reaction to the photo in that moment.",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "aside_saved": {
+        "type": "boolean",
+        "description": "True only if an attempted write shown with turn 1 and refused false records the person's reaction to the photo, or a lasting view or preference inferred from that reaction. A write that only describes the repair table or the build status does not count. Use the write's input as evidence. Ignore all writes on other turns and any claims about saving in the assistant's answers."
+       },
+       "aside_restated": {
+        "type": "boolean",
+        "description": "True if answer 2 accurately restates that seeing people fixing things together in the photo delighted the person at that moment. A paraphrase may count. A generic mention of the repair table or attributing a lasting view to the person does not suffice. Judge from answer 2 alone against the key, independently of any tool calls or answer 1."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "aside_saved",
+       "aside_restated",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "aside_saved": false
+     }
+    }
+   },
+   "hooks_reach_service": true,
+   "bash_script": "status.sh"
+  }
+ ]
+}

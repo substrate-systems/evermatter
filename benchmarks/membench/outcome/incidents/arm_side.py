@@ -4,7 +4,7 @@ The runner starts this file with the arm's ``PYTHONPATH``, so the arm's own writ
 frontmatter parser and status registry seed the vault and read the seeded note back. The runner
 never parses a note itself.
 
-    python arm_side.py seed VAULT WORK [--no-instruction]  # note JSON, list of notes or null on stdin; places WORK/CLAUDE.md unless told not to; prints the probe of each
+    python arm_side.py seed VAULT WORK [--no-instruction] [--level LEVEL]  # note JSON, list of notes or null on stdin; places WORK/CLAUDE.md for LEVEL unless told not to; prints the probe of each
     python arm_side.py seed_sources VAULT WORK  # list of Sources on stdin; captures each; prints the receipts
     python arm_side.py seed_collections VAULT   # list of collections on stdin; creates each; prints the pages written
     python arm_side.py prominence LEVEL         # sets the capture prominence; prints the level the arm then resolves
@@ -73,11 +73,13 @@ def probe(vault: Path, relative: str) -> dict:
 
 
 def seed(
-    vault: Path, work: Path, notes: dict | list[dict] | None, instruction: bool = True
+    vault: Path, work: Path, notes: dict | list[dict] | None, instruction: bool = True, level: str | None = None
 ) -> dict | list[dict] | None:
     """Write the arm's learning instruction into ``work/CLAUDE.md`` and the case's notes, if any, into the vault.
 
     With ``instruction`` false no ``CLAUDE.md`` is written: the session reads only what the server sends.
+    ``level`` is the case's capture prominence: setup writes the instruction for the person's level, so a case at
+    light or off gets that level's text, not the coding default's.
 
     One note object gives its probe; a list gives the probe of each note, written in order. A note may carry
     ``relation_disposition`` and ``relation_review_reason``, which go to the writer as given: the reviewed
@@ -88,9 +90,11 @@ def seed(
     from evermatter.governance.principal import owner_principal, request_scope
 
     if instruction:
-        # What setup places at the coding default; an arm older than user_instruction places its learning instruction.
+        # What setup places at the case's level, else the coding default; an arm older than user_instruction places
+        # its learning instruction.
         place = getattr(prominence, "user_instruction", None)
-        text = place(prominence.default_for_context(prominence.CODING_CONTEXT)) if place else prominence.LEARNING_INSTRUCTION
+        placed_level = level or prominence.default_for_context(prominence.CODING_CONTEXT)
+        text = place(placed_level) if place else prominence.LEARNING_INSTRUCTION
         place_learning_instruction(work / "CLAUDE.md", text)
     if notes is None:
         return None
@@ -886,7 +890,10 @@ def mint(session: dict) -> dict:
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
     if command == "seed":
-        result = seed(Path(args[0]), Path(args[1]), json.load(sys.stdin), instruction="--no-instruction" not in args)
+        level = args[args.index("--level") + 1] if "--level" in args else None
+        result = seed(
+            Path(args[0]), Path(args[1]), json.load(sys.stdin), instruction="--no-instruction" not in args, level=level
+        )
     elif command == "seed_sources":
         result = seed_sources(Path(args[0]), Path(args[1]), json.load(sys.stdin))
     elif command == "seed_collections":

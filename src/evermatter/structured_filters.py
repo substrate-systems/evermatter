@@ -2489,10 +2489,23 @@ def _evaluate_node(
         runtime = _resolve_runtime_field(
             node.field, page=page, unit=unit, instance=instance, dimensions=dimensions
         )
-        return all(
-            _evaluate_operator(node.field, runtime, operator, operand)
-            for operator, operand in node.operators
-        )
+        if node.field.name in _MEMBERSHIP_FIELDS:
+            # An unseen edge can still establish membership. Propagate unknown through $ne and $not.
+            unsettled = getattr(dimensions, "unsettled", ())
+            result: bool | None = True
+            for operator, operand in node.operators:
+                wanted = {
+                    scalar.value
+                    for scalar in (operand if isinstance(operand, tuple) else (operand,))
+                    if isinstance(scalar, TypedScalar)
+                }
+                matched = not wanted.isdisjoint(runtime)
+                if not matched and not wanted.isdisjoint(unsettled):
+                    result = None
+                elif matched == (operator == "$ne"):
+                    return False
+            return result
+        return all(_evaluate_operator(node.field, runtime, op, arg) for op, arg in node.operators)
     if isinstance(node, AllOf):
         values = [
             _evaluate_node(child, page=page, unit=unit, instance=instance, dimensions=dimensions)
@@ -2580,15 +2593,6 @@ def _evaluate_operator(
     if runtime is FOREIGN_ENTRY:
         # A distinct entry equals, contains and belongs to no operand value.
         return operator == "$ne"
-    if field.name in _MEMBERSHIP_FIELDS:
-        wanted = {
-            scalar.value
-            for scalar in (operand if isinstance(operand, tuple) else (operand,))
-            if isinstance(scalar, TypedScalar)
-        }
-        if operator == "$ne":
-            return not (wanted & runtime)
-        return bool(wanted & runtime)
     if field.name in _KNOWN_ARRAY_FIELDS and not isinstance(runtime, (list, tuple)):
         return False
     if operator in {"$in", "$all", "$between"}:

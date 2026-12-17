@@ -1177,3 +1177,18 @@ def test_only_a_coding_client_session_is_seeded_with_the_learning_instruction(
         **session,
     )
     assert seeded["instruction"] is written
+
+
+def test_the_preflight_names_each_dependency_the_interpreter_lacks_or_has_at_a_wrong_version(tmp_path: Path) -> None:
+    # A stale interpreter broke read_page mid-run on 2026-12-15 and the failures read as product behaviour.
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "arm"\nversion = "0"\n'
+        'dependencies = ["pytest", "pytest<1", "a-package-no-interpreter-has>=1", '
+        '"another-one; python_version < \'3.0\'"]\n',
+        encoding="utf-8",
+    )
+
+    missing = incidents.missing_dependencies(tmp_path)
+
+    assert missing[1:] == ["a-package-no-interpreter-has>=1"]
+    assert missing[0].startswith("pytest<1 (installed ")

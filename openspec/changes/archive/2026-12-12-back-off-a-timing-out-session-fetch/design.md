@@ -10,7 +10,7 @@ On an install whose service answers the empty-turn request slower than the budge
 
 The hook keeps one small state file per session next to the continuity token: the count of consecutive `timeout` outcomes and the time of the last one. After two in a row, a prompt sends no request for one minute after the last timeout, then tries once. Each further timeout doubles the pause, up to ten minutes. An answer inside the budget ends the run, whatever the answer says: a usable one, an abstention, a refusal or a missing lane. A prompt that skips logs `session=skipped` and otherwise behaves as a timeout, so it carries the activation text alone.
 
-- One request, no retry and no state write from work past the deadline are unchanged. The count is written on the prompt's own thread after the join, never by the worker.
+- The hook contacts only the first credentialed lane. After HTTP 400 it retries once without repository and workspace identity within the same deadline. The prompt thread records the timeout count after the join. The worker writes no state.
 - A record dated in the future (a clock set back) holds nothing, so a clock change cannot freeze the fetch.
 - A lifecycle event clears the file with the rest of the session's activation state. A compaction therefore grants two fresh tries.
 - A hook that cannot reach the state keeps the earlier behaviour: it fetches on every prompt.
