@@ -255,7 +255,10 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             return reply
         # An unknown outcome, or a fault past the dispatch: only the owner settles it (decision 12).
         _finish(vault_root, intake_id, claim, _unknown(error, overrides))
-        raise _unknown_reply(error, taken) from error
+        reply = _unknown_reply(error, taken)
+        if reply is error:
+            raise
+        raise reply from error
     finally:
         write_intake._REDEEM.reset(token)  # noqa: SLF001
         if not same_row and not running.detached:
@@ -616,7 +619,13 @@ def _unknown_reply(error: Exception, taken: _Taken) -> Exception:
     """The refusal of a redeem whose outcome is now unknown. It advises no retry: a second redeem is refused."""
     from .write_intake_settle import unknown_step
 
-    if not isinstance(error, OpError):
+    from .writer_lease import _HeadUnreported, _PartialResultLost
+
+    # A commit that left parts unapplied is known to have committed: its own reply says what to send next. Only a
+    # head report still owed is unknown here, because its own advice is the same-identity retry a redeem refuses.
+    if not isinstance(error, OpError) or (
+        isinstance(error, _PartialResultLost) and not isinstance(error, _HeadUnreported)
+    ):
         return error
     details = {key: value for key, value in (error.details or {}).items() if key != "retry_after_ms"}
     step = unknown_step(taken.title, read_first=taken.read_first, redeemed=True)

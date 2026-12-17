@@ -673,6 +673,24 @@ def test_an_unconfirmed_kept_save_does_not_advise_a_redeem_that_will_be_refused(
     assert "redeem the kept save" in step and "same call again" not in step
 
 
+def test_a_redeem_that_committed_part_of_its_save_keeps_its_own_next_step(vault: Path, monkeypatch) -> None:
+    """A committed partial result is not an unknown outcome: the redeem must not tell the agent to resend it whole."""
+    mcp = _mcp(monkeypatch)
+    ref = _kept_remember(vault, 88)
+    invoke = writer_lease.invoke_command
+
+    def partly_applied(command, *args, **kwargs):
+        if command.name == "remember":
+            raise writer_lease._PartialResultLost(None)  # noqa: SLF001
+        return invoke(command, *args, **kwargs)
+
+    monkeypatch.setattr(writer_lease, "invoke_command", partly_applied)
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"note_type": None}))["error"]
+    assert "send only what it lacks" in error["message"], error
+    assert "Whether it was saved is not known" not in error["message"], error
+    assert "redeem the kept save" not in error["message"], error
+
+
 def test_a_refused_note_type_is_not_kept_in_the_validation_message(vault: Path, monkeypatch) -> None:
     mcp = _mcp(monkeypatch)
     ref = _kept_remember(vault, 89)

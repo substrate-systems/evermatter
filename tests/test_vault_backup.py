@@ -392,8 +392,11 @@ def test_back_up_now_waits_for_the_running_flight_then_backs_up(
     flight.start()
     held.wait()
 
-    outcome = vault_backup.run_now(vault)
+    told = []
+    outcome = vault_backup.run_now(vault, waiting=lambda: told.append(True))
     flight.join()
+
+    assert told == [True], "the owner is told that the run waits"
 
     assert outcome["backup"]["state"] == vault_backup.COMPLETE
     assert len(_snapshot_ids(repository, tmp_path)) == 2

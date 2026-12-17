@@ -160,4 +160,10 @@ At most one cycle SHALL run per vault across the service thread and the CLI. Eve
 #### Scenario: A second runner
 
 - **WHEN** a cycle runs and the owner starts `exomem backup run`
-- **THEN** the second runner reports "already running" and runs no restic call
+- **THEN** the owner's run says that it waits, waits for the running flight to finish, and then runs its own backup
+- **AND** a flight still running after the wait's bound leaves the owner's run reporting "already running" with no restic call
+
+#### Scenario: A scheduled cycle meets a running flight
+
+- **WHEN** a flight runs and the service's scheduled cycle or the store-default migration starts another
+- **THEN** that runner reports "already running" at once and runs no restic call

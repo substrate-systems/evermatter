@@ -1103,8 +1103,8 @@ class CollectionStoreRuntime:
         def step(patience, cancelled):
             nonlocal resumed
             # Not on the first step, which the tick has just authorised: renewing there would cost one coordinator
-            # round trip and head read per tick attempt. A zero patience never waits, so it needs no renewal.
-            if resumed and patience > 0:
+            # round trip and head read per tick attempt.
+            if resumed:
                 try:
                     manager._renew_collection_store(token)
                 except OpError as error:

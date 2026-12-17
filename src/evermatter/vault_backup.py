@@ -30,7 +30,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -1036,9 +1036,13 @@ def _has_snapshot(backup: dict[str, Any] | None) -> bool:
 
 
 def run_cycle(vault: Path, *, force: bool = False, init: bool = False, stop: threading.Event | None = None,
-              wait: float = 0) -> dict[str, Any]:
+              wait: float = 0, waiting: Callable[[], None] | None = None) -> dict[str, Any]:
     """Run each due activity once, in one flight. `force` makes the backup due now. `wait` is how long to wait
-    for a flight that is already running before refusing with `already_running`. Returns what ran."""
+    for a flight that is already running before refusing with `already_running`; `waiting` is told when that wait
+    starts. Returns what ran."""
+    if wait < 0:
+        # FileLock reads a negative timeout as "wait forever"; no caller may ask for that.
+        raise ValueError("wait must not be negative")
     vault = Path(vault).resolve()
     config = load_config(vault)
     if config is None:
@@ -1047,11 +1051,18 @@ def run_cycle(vault: Path, *, force: bool = False, init: bool = False, stop: thr
     record = _read_record(vault) or {}
     if not (force or any(_due(record.get(name), now) for name in _ACTIVITIES)):
         return {"ran": []}
-    lock = FileLock(private_state.store(vault, STORE_DIRNAME) / "flight.lock", timeout=wait)
+    lock = FileLock(private_state.store(vault, STORE_DIRNAME) / "flight.lock", timeout=0)
     try:
         lock.acquire()
     except Timeout:
-        raise BackupError("already_running") from None
+        if wait <= 0:
+            raise BackupError("already_running") from None
+        if waiting is not None:
+            waiting()
+        try:
+            lock.acquire(timeout=wait)
+        except Timeout:
+            raise BackupError("already_running") from None
     try:
         # One bulk pass for the walks and the sample: they yield to foreground requests and end when the service stops.
         with foreground_priority.bulk(stop=stop):
@@ -1102,13 +1113,16 @@ def run_cycle(vault: Path, *, force: bool = False, init: bool = False, stop: thr
 RUN_NOW_WAIT_SECONDS = 2 * 60 * 60
 
 
-def run_now(vault: Path, *, init_repository: bool = False) -> dict[str, Any]:
+def run_now(vault: Path, *, init_repository: bool = False, wait: float | None = None,
+            waiting: Callable[[], None] | None = None) -> dict[str, Any]:
     """Owner operation: back up now. The check and the sampled restore stay on their own intervals.
 
-    A flight that is already running finishes first, then this one runs: its snapshot may predate the request,
-    so it does not stand in for a backup taken now."""
+    A flight that is already running finishes first, within `wait`, then this one runs: its snapshot may predate the
+    request, so it does not stand in for a backup taken now. `wait` defaults to `RUN_NOW_WAIT_SECONDS`; a caller
+    with its own deadline passes a shorter one."""
     _require_owner(Path(vault))
-    return run_cycle(vault, force=True, init=init_repository, wait=RUN_NOW_WAIT_SECONDS)
+    bound = RUN_NOW_WAIT_SECONDS if wait is None else wait
+    return run_cycle(vault, force=True, init=init_repository, wait=bound, waiting=waiting)
 
 
 def _checked_target(vault: Path, target: Path) -> Path:
