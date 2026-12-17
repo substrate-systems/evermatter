@@ -874,6 +874,19 @@ def _restore_route(spec: RegistrySpec, version: str) -> str:
     })
 
 
+def _restore_line(spec: RegistrySpec, what: str, route: str, owner_notes: list[str]) -> str:
+    """The receipt line for a restore: the longest owner-value sentence that keeps it within the terminal's bound."""
+    from .. import mutation_terminal
+
+    bound = mutation_terminal._VOCABULARY_RECEIPT_CHARS  # a line past it would drop the whole receipt
+    head = f"{spec.name}: {what}. Pages keep their bytes; a page using a removed key is now unregistered debt. "
+    for note in [*(f"{note} " for note in owner_notes), ""]:
+        line = f"{head}{note}Undo: {route}"
+        if len(line) <= bound:
+            return line
+    return line
+
+
 def _removal_line(
     spec: RegistrySpec, key: str, outcome: Mapping[str, Any], route: str, carried: str | None = None
 ) -> str:
@@ -1271,6 +1284,9 @@ def restore(
             if preview is not None:
                 return preview
     removed = sorted(set(snapshot.entries) - set(after_entries))
+    # A restore can set, change or drop an owner's value on a domain: the receipt says so.
+    owner_changes = getattr(spec.adapter, "owner_changes", None)
+    owner_notes = owner_changes(snapshot.typed, restored) if owner_changes is not None else []
     # Taxonomy subjects share one overlay; an exact restore can remove keys on both axes.
     from . import registry_specs
 
@@ -1315,11 +1331,13 @@ def restore(
         "removed_by_registry": removed_by_registry,
         "findings": [*(dict(item) for item in after.findings), *notices],
         "vocabulary_receipt": [
-            f"{spec.name}: restored version {version}"
-            # Registries that share this overlay lose keys too: name each one only when several do.
-            + _removed_clause(removed_by_registry, removed)
-            + ". Pages keep their bytes; a page using a removed key is now unregistered debt. "
-            f"Undo: {_restore_route(spec, history['version'])}"
+            _restore_line(
+                spec,
+                # Registries that share this overlay lose keys too: name each one only when several do.
+                f"restored version {version}{_removed_clause(removed_by_registry, removed)}",
+                _restore_route(spec, history["version"]),
+                owner_notes,
+            )
         ],
         "saved": {
             "path": spec.overlay(root).relative_to(root).as_posix(),

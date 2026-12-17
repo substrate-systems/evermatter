@@ -13,7 +13,9 @@ still tagged with it and flows to the entry that replaced it. A subject under a 
 as the parent; no child overrides upward. A row or plan item has no domains and takes the vault-wide value.
 
 A registry overlay that cannot be read counts as unreadable, not as empty: the resolver then answers
-`advisory` (ask first), because an owner value may be hidden in the part it could not read.
+`advisory` (ask first), for every page, because an owner value may be hidden in the part it could not read.
+A row that holds a value it cannot read (the wrong shape, or a value outside the closed range, such as an
+unquoted `off`, which YAML 1.1 loads as false) counts as `advisory` for that domain alone.
 
 The resolver reads at owner level: a capture value is the owner's setting, and a caller that cannot read
 the project registry must not get a higher value than the owner set. It reads only the cached registry
@@ -51,9 +53,16 @@ BLOCK_LEAD = (
 )
 
 #: Served in place of the block when the owner's registry cannot be read, so no value is silently dropped.
+#: The repair, named once wherever a value could not be read.
+REPAIR = "The owner can fix the domain settings file or restore a kept version."
+
 UNREADABLE_BLOCK = (
-    "The owner's saving settings for some subjects could not be read. Ask before saving anything unasked until they can."
+    "The owner's saving settings for some subjects could not be read. Ask before saving anything unasked until they can. "
+    + REPAIR
 )
+
+#: What an owner value that is present but cannot be read counts as: ask first.
+UNREADABLE_VALUE = "advisory"
 
 #: Ends the save line: the person may not have asked for this save, so they hear of it and can undo it.
 SAVE_NEXT_STEP = "If the person did not ask for this save, tell them you made it and offer to undo it."
@@ -62,15 +71,29 @@ SAVE_NEXT_STEP = "If the person did not ask for this save, tell them you made it
 IN_FORCE = "in_force"
 #: The value is above the vault-wide one, so it lowers nothing.
 RAISES = "raises"
-#: A lower value on the domain's chain decides instead; `DomainValue.lowered_by` names the domain holding it.
+#: A lower value on the domain's chain decides instead; `DomainValue.held_by` names the domain holding it.
 OVERRIDDEN = "overridden"
 #: The overlay holds a value on a key the registry no longer resolves.
 UNRESOLVED = "unresolved"
+#: The domain's row holds a value that cannot be read; it counts as ask-first.
+UNREADABLE = "unreadable"
+
+
+@dataclass(frozen=True, slots=True)
+class Applied:
+    """The saving value that applies to one domain, and the domain whose own row holds it."""
+
+    value: str
+    #: The domain whose row holds the value: the domain itself, an ancestor, or a deprecated predecessor whose
+    #: value flows to it. None when the vault-wide value decides, or when nothing on the chain is lower.
+    holder: str | None = None
+    #: The holder's value could not be read, so `value` is the ask-first stand-in.
+    unreadable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class DomainValue:
-    """One domain's own saving value and whether it is in force."""
+    """One domain's own saving value, and the value that applies to it with the domain that holds it."""
 
     key: str
     value: str
@@ -78,7 +101,9 @@ class DomainValue:
     #: The entry is deprecated; its value still applies, and flows to `replaced_by` when it has one.
     deprecated: bool = False
     replaced_by: str | None = None
-    lowered_by: str | None = None
+    #: What applies to this domain (the lowest on its chain and the vault-wide value) and who holds it.
+    applies: str = ""
+    held_by: str | None = None
 
 
 def rank(value: str) -> int:
@@ -104,7 +129,7 @@ def _taxonomy(vault_root: Path) -> Any:
 
 def _unreadable(wide: str) -> str:
     # A registry that cannot be read must not hand back a value the owner may have lowered: ask first.
-    return lowest(wide, "advisory")
+    return lowest(wide, UNREADABLE_VALUE)
 
 
 def _successor(taxonomy: Any, key: str) -> str | None:
@@ -113,26 +138,57 @@ def _successor(taxonomy: Any, key: str) -> str | None:
     return None if resolution.status == "unregistered" else resolution.key
 
 
-def _values(taxonomy: Any) -> dict[str, str]:
-    """Each key's own lowest value: its own, deprecated or not, and every deprecated predecessor's that flows to it."""
-    found: dict[str, str] = {}
+def _row_value(taxonomy: Any, key: str, definition: Any) -> str | None:
+    """A row's own saving value; the ask-first stand-in when the row holds one that cannot be read."""
+    if definition.proactive_capture:
+        return definition.proactive_capture
+    return UNREADABLE_VALUE if key in taxonomy.unreadable_domains else None
+
+
+def _rows(taxonomy: Any) -> dict[str, dict[str, str]]:
+    """At each key, the owner values that apply there, by the key whose row holds each.
+
+    A key's own row, deprecated or not, applies to it; a deprecated key's row also applies to its replacement.
+    Kept with the taxonomy snapshot, so a save reads each snapshot's rows once.
+    """
+    cached = taxonomy.derived.get("capture_rows")
+    if cached is not None:
+        return cached
+    found: dict[str, dict[str, str]] = {}
     for key, definition in taxonomy.domains.items():
-        value = definition.proactive_capture
-        if not value:
+        value = _row_value(taxonomy, key, definition)
+        if value is None:
             continue
         targets = [key]
         if definition.status == "deprecated" and (successor := _successor(taxonomy, key)) is not None:
             targets.append(successor)
         for target in targets:
-            found[target] = lowest(found.get(target, value), value)
+            found.setdefault(target, {})[key] = value
+    for key in taxonomy.unreadable_domains - set(taxonomy.domains):
+        found[key] = {key: UNREADABLE_VALUE}  # a row the registry does not list may still hold an owner's value
+    taxonomy.derived["capture_rows"] = found
     return found
 
 
-def _holder(taxonomy: Any, values: Mapping[str, str], raw: str) -> tuple[str, str] | None:
-    """The lowest value on a domain's chain and the key that holds it, or None when nothing on the chain has one.
+def _unread_at(taxonomy: Any, key: str, value: str) -> bool:
+    """True when a row that applies at `key` holds `value` only as the stand-in for a value it could not read."""
+    return any(row in taxonomy.unreadable_domains and held == value for row, held in _rows(taxonomy).get(key, {}).items())
 
-    The chain is the domain, its replacement when it is deprecated, and every ancestor of either. Of equal
-    values the farthest key holds it, so a child that repeats its parent's value names the parent.
+
+def _values(taxonomy: Any) -> dict[str, str]:
+    """Each key's own lowest value: its own row's and every deprecated predecessor's that flows to it."""
+    cached = taxonomy.derived.get("capture_values")
+    if cached is None:
+        cached = taxonomy.derived["capture_values"] = {
+            key: lowest(*held.values()) for key, held in _rows(taxonomy).items()
+        }
+    return cached
+
+
+def _chain(taxonomy: Any, raw: str) -> list[str] | None:
+    """The keys whose rows decide a domain, nearest first, or None when `raw` names no registered domain.
+
+    The chain is the domain, its replacement when it is deprecated, and every ancestor of either.
     """
     from . import source_taxonomy
 
@@ -141,17 +197,83 @@ def _holder(taxonomy: Any, values: Mapping[str, str], raw: str) -> tuple[str, st
     except source_taxonomy.TaxonomyError:
         return None
     if resolution.status == "unregistered":
-        return None
+        return [resolution.key] if resolution.key in taxonomy.unreadable_domains else None
     starts = [resolution.key]
     if resolution.status == "deprecated" and (successor := _successor(taxonomy, resolution.key)) is not None:
         starts.append(successor)
+    return list(dict.fromkeys(candidate for start in starts for candidate in (start, *taxonomy.domain_ancestors(start))))
+
+
+def _holder(taxonomy: Any, values: Mapping[str, str], raw: str) -> tuple[str, str] | None:
+    """The lowest value on a domain's chain and the key it applies at, or None when nothing on the chain has one.
+
+    Of equal values the farthest key holds it, so a child that repeats its parent's value names the parent.
+    """
     best: tuple[str, str] | None = None
-    for start in starts:
-        for candidate in (start, *taxonomy.domain_ancestors(start)):
-            value = values.get(candidate)
-            if value is not None and (best is None or rank(value) <= rank(best[0])):
-                best = (value, candidate)
+    for candidate in _chain(taxonomy, raw) or ():
+        value = values.get(candidate)
+        if value is not None and (best is None or rank(value) <= rank(best[0])):
+            best = (value, candidate)
     return best
+
+
+def _decider(taxonomy: Any, chain: Iterable[str], *, without: str | None = None) -> tuple[str, str] | None:
+    """The lowest value on a chain and the key whose own row holds it, or None when no row on it has one.
+
+    Of equal values the farthest chain key holds it, as in `_holder`, so the block, the view and the reply
+    name the same domain. Within one chain key its own row comes first. `without` leaves one row out: the row
+    a set is about to replace.
+    """
+    rows = _rows(taxonomy)
+    best: tuple[str, str, str] | None = None
+    for at in chain:
+        for holder, value in sorted(rows.get(at, {}).items(), key=lambda item: (item[0] != at, item[0])):
+            if holder == without:
+                continue
+            if best is None or rank(value) < rank(best[0]) or (rank(value) == rank(best[0]) and at != best[2]):
+                best = (value, holder, at)
+    return None if best is None else (best[0], best[1])
+
+
+def _applied(taxonomy: Any, wide: str, raw: str) -> Applied:
+    """What applies to one domain, and the domain whose row holds it; the vault-wide value when no row is lower.
+
+    A domain whose own row holds the lowest value holds it, even when an ancestor or a predecessor holds the same.
+    """
+    chain = _chain(taxonomy, raw) or ()
+    found = _decider(taxonomy, chain)
+    if found is None or rank(found[0]) > rank(wide):
+        return Applied(wide)
+    value, holder = found
+    if chain and _rows(taxonomy).get(chain[0], {}).get(chain[0]) == value:
+        holder = chain[0]
+    return Applied(value, holder, unreadable=holder in taxonomy.unreadable_domains)
+
+
+def applied(vault_root: Path, raw: str) -> Applied:
+    """What applies to one domain now, from the resolver, and the domain whose row holds it."""
+    wide = vault_wide()
+    taxonomy = _taxonomy(Path(vault_root))
+    if not taxonomy.readable:
+        return Applied(_unreadable(wide), unreadable=True)
+    return _applied(taxonomy, wide, raw)
+
+
+def inherited(vault_root: Path, key: str) -> Applied | None:
+    """The value one domain takes from rows other than its own (an ancestor's or a deprecated predecessor's), or None.
+
+    A set on the domain may not go above it: the domain takes the lowest value on its chain.
+    """
+    taxonomy = _taxonomy(Path(vault_root))
+    if not taxonomy.readable:
+        return None
+    found = _decider(taxonomy, _chain(taxonomy, key) or (), without=key)
+    return None if found is None else Applied(found[0], found[1], unreadable=found[1] in taxonomy.unreadable_domains)
+
+
+def readable(vault_root: Path) -> bool:
+    """False when the owner's domain registry could not be read as a whole."""
+    return _taxonomy(Path(vault_root)).readable
 
 
 def _value(vault_root: Path, domains: Callable[[], Iterable[str]]) -> str:
@@ -159,14 +281,14 @@ def _value(vault_root: Path, domains: Callable[[], Iterable[str]]) -> str:
     wide = vault_wide()
     try:
         taxonomy = _taxonomy(Path(vault_root))
-        values = _values(taxonomy) if taxonomy.readable else None
-        if values is not None and not values:
+        if not taxonomy.readable:
+            return _unreadable(wide)  # for every page, those with no domains too: the value may be in what was unread
+        values = _values(taxonomy)
+        if not values:
             return wide
         named = tuple(domains())
         if not named:
             return wide
-        if values is None:
-            return _unreadable(wide)
         return lowest(wide, *(found[0] for raw in named if (found := _holder(taxonomy, values, raw))))
     except Exception:  # noqa: BLE001 - a read that fails lowers, never raises, a save's advice
         log.debug("capture scopes unreadable (non-fatal)", exc_info=True)
@@ -239,20 +361,27 @@ def cap_effective_capture(vault_root: Path, context: Mapping[str, Any], effectiv
     }
 
 
-def _save_say(value: str, named: list[str], more: int, *, unreadable: bool = False) -> str:
+def _save_say(value: str, named: list[str], more: int, *, unreadable: bool = False, unread_names: bool = False) -> str:
+    """The save line: whose setting lowers saving here, what to do, and what to tell the person."""
     if unreadable:
-        lead = "The owner's saving settings could not be read"
+        lead = f"The owner's saving settings could not be read: {PHRASE[value]}. {REPAIR}"
+    elif named and unread_names:
+        lead = f"The owner's saving setting for {', '.join(named)}{f' and {more} more' if more else ''} could not be read: {PHRASE[value]}. {REPAIR}"
     elif named:
-        lead = f"The owner's setting for {', '.join(named)}{f' and {more} more' if more else ''} lowers saving here"
+        lead = f"The owner's setting for {', '.join(named)}{f' and {more} more' if more else ''} lowers saving here: {PHRASE[value]}."
     else:
-        lead = "A lowered saving setting applies to this page"
-    return f"{lead}: {PHRASE[value]}. {SAVE_NEXT_STEP}"
+        lead = f"A lowered saving setting applies to this page: {PHRASE[value]}."
+    return f"{lead} {SAVE_NEXT_STEP}"
 
 
-def _bounded_line(value: str, named: list[str], *, unreadable: bool = False) -> dict[str, Any]:
+def _bounded_line(
+    value: str, named: list[str], *, unreadable: bool = False, unread_names: bool = False,
+) -> dict[str, Any]:
     """The save line naming as many of `named` as `SAY_MAX_CHARS` and `MAX_NAMED_DOMAINS` allow."""
     for count in range(min(len(named), MAX_NAMED_DOMAINS), -1, -1):
-        say = _save_say(value, named[:count], len(named) - count, unreadable=unreadable)
+        say = _save_say(
+            value, named[:count], len(named) - count, unreadable=unreadable, unread_names=unread_names and count > 0,
+        )
         if len(say) <= SAY_MAX_CHARS:
             return {"value": value, "domains": named[:count], "say": say}
     raise AssertionError("the neutral save line is shorter than its bound")  # pragma: no cover
@@ -292,37 +421,43 @@ def diagnostic(vault_root: Path, frontmatter: Mapping[str, Any]) -> dict[str, An
         vocabulary_topics.FROM_CARRIER: caller.domains_admitted and caller.carriers_admitted,
     }
     admitted = [key for key, (_value, found_in) in holders.items() if any(admitted_by_origin[o] for o in found_in)]
-    return _bounded_line(value, admitted)
+    # The line says "could not be read" only when every domain it names holds a value that could not be.
+    unread = bool(admitted) and all(_unread_at(taxonomy, key, holders[key][0]) for key in admitted)
+    return _bounded_line(value, admitted, unread_names=unread)
 
 
 def domain_values(vault_root: Path, *, with_unresolved: bool = False) -> tuple[DomainValue, ...]:
-    """Every domain that carries its own value, in key order, with whether the value is in force.
+    """Every domain that carries its own value, in key order, with what applies to it and the domain that holds that.
 
-    `with_unresolved` also reads the overlay's own rows to find a value on a key the registry no longer
-    resolves; the settings view asks for it, the activation block does not.
+    A row that holds a value it cannot read is listed too, at the ask-first stand-in. `with_unresolved` also
+    reads the overlay's own rows to find a value on a key the registry no longer resolves; the settings view
+    asks for it, the activation block does not.
     """
     taxonomy = _taxonomy(Path(vault_root))
     wide = vault_wide()
-    values = _values(taxonomy)
     found: dict[str, DomainValue] = {}
     for key, definition in taxonomy.domains.items():
-        value = definition.proactive_capture
-        if not value:
+        value = _row_value(taxonomy, key, definition)
+        if value is None:
             continue
-        holder_value, holder = _holder(taxonomy, values, key) or (value, key)
-        if rank(value) > rank(wide):
-            state, lowered_by = RAISES, None
-        elif rank(holder_value) < rank(value):
-            state, lowered_by = OVERRIDDEN, holder
+        now = _applied(taxonomy, wide, key)
+        if key in taxonomy.unreadable_domains:
+            state = UNREADABLE
+        elif now.holder == key:
+            state = IN_FORCE
+        elif now.holder is None:
+            state = RAISES
         else:
-            state, lowered_by = IN_FORCE, None
+            state = OVERRIDDEN
         found[key] = DomainValue(
-            key, value, state, definition.status == "deprecated", definition.replaced_by, lowered_by
+            key, value, state, definition.status == "deprecated", definition.replaced_by, now.value, now.holder
         )
+    for key in taxonomy.unreadable_domains - set(taxonomy.domains):
+        found[key] = DomainValue(key, UNREADABLE_VALUE, UNREADABLE, applies=UNREADABLE_VALUE, held_by=key)
     if with_unresolved:
         for key, value in _overlay_values(Path(vault_root)).items():
-            if key not in taxonomy.domains:
-                found[key] = DomainValue(key, value, UNRESOLVED)
+            if key not in taxonomy.domains and key not in found:
+                found[key] = DomainValue(key, value, UNRESOLVED, applies=wide)
     return tuple(sorted(found.values(), key=lambda item: item.key))
 
 
@@ -341,20 +476,22 @@ def _overlay_values(vault_root: Path) -> dict[str, str]:
     }
 
 
-def _lowered(taxonomy: Any, wide: str) -> list[tuple[str, str]]:
-    """Each key whose own value decides below the vault-wide one: what the owner has quieted, as (key, value).
+def _lowered(taxonomy: Any, wide: str) -> list[tuple[str, str, bool]]:
+    """Each key whose own value decides below the vault-wide one: what the owner has quieted, as (key, value, unread).
 
     A deprecated key whose value flows to a replacement is named by the replacement, and a key under a
-    quieter or equally quiet ancestor by that ancestor.
+    quieter or equally quiet ancestor by that ancestor. `unread` is true when a row holding the value could
+    not be read, so the value is the ask-first stand-in.
     """
     values = _values(taxonomy)
     lowered = []
     for key in sorted(values):
-        if taxonomy.domains[key].status == "deprecated" and _successor(taxonomy, key) is not None:
+        definition = taxonomy.domains.get(key)
+        if definition is not None and definition.status == "deprecated" and _successor(taxonomy, key) is not None:
             continue
         value, holder = _holder(taxonomy, values, key) or (values[key], key)
         if holder == key and rank(value) < rank(wide):
-            lowered.append((key, value))
+            lowered.append((key, value, _unread_at(taxonomy, key, value)))
     return lowered
 
 
@@ -363,8 +500,8 @@ def block(vault_root: Path) -> dict[str, str] | None:
 
     It names the canonical key, never the entry's label, which an agent's own save may rewrite. One sentence
     per domain, within `BLOCK_MAX_CHARS`; past it the block says how many it left out and the call that lists
-    them. A registry that cannot be read is served as such, never as no lowered domain. It reads the registry
-    snapshot only, never the turn.
+    them. A registry that cannot be read is served as such, never as no lowered domain, and a domain whose value
+    could not be read says so beside the repair. It reads the registry snapshot only, never the turn.
     """
     taxonomy = _taxonomy(Path(vault_root))
     if not taxonomy.readable:
@@ -372,14 +509,49 @@ def block(vault_root: Path) -> dict[str, str] | None:
     items = _lowered(taxonomy, vault_wide())
     if not items:
         return None
-    sentences = [f"{key}: {PHRASE[value]}." for key, value in items]
+    sentences = [
+        f"{key}: {PHRASE[value]}." if not unread else f"{key}: {PHRASE[value]}; its saving setting could not be read."
+        for key, value, unread in items
+    ]
+    repair = [REPAIR] if any(unread for _key, _value, unread in items) else []
     for shown in range(len(sentences), 0, -1):
         left_out = len(sentences) - shown
         tail = [f"{left_out} more not shown: call memory_settings."] if left_out else []
-        text = " ".join([BLOCK_LEAD, *sentences[:shown], *tail])
+        text = " ".join([BLOCK_LEAD, *sentences[:shown], *tail, *repair])
         if len(text) <= BLOCK_MAX_CHARS:
             return {"say": text}
     return {"say": f"{BLOCK_LEAD} {len(sentences)} not shown: call memory_settings."}
+
+
+def changed_values(before: Any, after: Any) -> list[tuple[str, str | None, str | None]]:
+    """Each domain whose own saving value differs between two taxonomy snapshots, as (key, was, now).
+
+    A row that holds a value it cannot read shows as `could not be read`, so a restore never reads as a clean change.
+    """
+    def own(taxonomy: Any, key: str) -> str | None:
+        definition = taxonomy.domains.get(key)
+        if definition is None:
+            return None
+        return definition.proactive_capture or ("could not be read" if key in taxonomy.unreadable_domains else None)
+
+    keys = sorted(set(before.domains) | set(after.domains))
+    return [(key, was, now) for key in keys if (was := own(before, key)) != (now := own(after, key))]
+
+
+def restore_notes(before: Any, after: Any) -> list[str]:
+    """The receipt sentences for a restore that sets, changes or drops owner values on domains, longest first.
+
+    Empty when the restore touches none. The last one is short enough for any receipt line.
+    """
+    changes = changed_values(before, after)
+    if not changes:
+        return []
+    clauses = [f"{key} {now or 'unset'} (was {was or 'unset'})" for key, was, now in changes]
+    notes = []
+    for shown in range(min(len(clauses), MAX_NAMED_DOMAINS), 0, -1):
+        more = f" and {len(clauses) - shown} more" if len(clauses) > shown else ""
+        notes.append(f"Domain saving values now: {', '.join(clauses[:shown])}{more}.")
+    return [*notes, "Some domain saving values changed: call memory_settings to see them."]
 
 
 def carried_note(value: str, replacement: str | None, *, removed: bool) -> str:

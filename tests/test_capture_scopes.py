@@ -37,6 +37,26 @@ def write_domains(vault: Path, **rows: dict) -> None:
     source_taxonomy.clear_cache()
 
 
+def write_overlay(vault: Path, text: str) -> None:
+    """Replace the vault's domain overlay with the raw text an owner could have typed by hand."""
+    path = source_taxonomy.registry_path(vault)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    source_taxonomy.clear_cache()
+
+
+#: Owner values that are present but cannot be read, each as hand-typed YAML beside a readable `finance` row.
+#: An unquoted `off` is what YAML 1.1 loads as false; it is the likeliest hand edit.
+UNREADABLE_ROWS = {
+    "domains-not-a-mapping": "domains:\n  - health\n  - finance\n",
+    "row-of-the-wrong-shape": "domains:\n  health: [off]\n  finance:\n    proactive_capture: 'off'\n",
+    "value-outside-the-range": "domains:\n  health:\n    proactive_capture: loud\n  finance:\n    proactive_capture: 'off'\n",
+    "unquoted-off": "domains:\n  health:\n    proactive_capture: off\n  finance:\n    proactive_capture: 'off'\n",
+}
+#: The first shape poisons the whole section; the others poison one row.
+WHOLE_REGISTRY = {"domains-not-a-mapping"}
+
+
 @pytest.fixture
 def served(vault, tmp_path, monkeypatch):
     """The fixture vault under the owner, with a vault-wide saving value of `silent` and no hooks or surface set."""
@@ -62,7 +82,7 @@ def test_a_subject_takes_the_lowest_value_along_its_parent_chain(served) -> None
     assert capture_scopes.value_for(served, ["fitness"]) == "advisory", "a child never raises its parent's value"
     assert capture_scopes.value_for(served, ["therapy"]) == "off"
     rows = {item.key: item for item in capture_scopes.domain_values(served)}
-    assert (rows["fitness"].state, rows["fitness"].lowered_by) == (capture_scopes.OVERRIDDEN, "health")
+    assert (rows["fitness"].state, rows["fitness"].held_by) == (capture_scopes.OVERRIDDEN, "health")
     assert rows["therapy"].state == capture_scopes.IN_FORCE
     # The block names the keys that decide; fitness and sleep are covered by health.
     assert capture_scopes.block(served)["say"].endswith("health: ask first. therapy: save only when asked.")
@@ -137,10 +157,12 @@ def test_a_registry_that_cannot_be_read_asks_first_and_says_so(served) -> None:
 
     assert capture_scopes.value_for(served, ["travel"]) == "advisory"
     assert capture_scopes.value_for_page(served, {"topics": ["travel"]}) == "advisory"
-    assert capture_scopes.value_for(served, []) == "silent", "nothing names a domain, so no domain value could apply"
-    assert "could not be read" in capture_scopes.block(served)["say"]
+    assert capture_scopes.value_for(served, []) == "advisory", "the owner's value may be in what was not read, whatever the page names"
+    assert capture_scopes.value_for_page(served, {}) == "advisory"
+    assert capture_scopes.block(served)["say"] == capture_scopes.UNREADABLE_BLOCK
     line = capture_scopes.diagnostic(served, {"topics": ["travel"]})
-    assert line["value"] == "advisory" and "could not be read" in line["say"]
+    assert line["value"] == "advisory" and "could not be read" in line["say"] and capture_scopes.REPAIR in line["say"]
+    assert capture_scopes.REPAIR in capture_scopes.UNREADABLE_BLOCK
 
 
 def test_the_sweep_withholds_an_advisory_for_an_off_domain_and_keeps_it_elsewhere(served) -> None:
@@ -375,3 +397,135 @@ def test_a_keep_rule_that_saves_tables_yields_to_the_lowered_subject_and_off_nee
 
     envelope.set_disposition("proactive_capture", "off")
     assert table_calls.CAPTURE_SCOPES_YIELD not in table_calls.keep_rule()
+
+
+@pytest.mark.parametrize("shape", UNREADABLE_ROWS)
+def test_an_owner_value_that_cannot_be_read_never_resolves_above_advisory(served, shape) -> None:
+    """An unquoted `off` loads as false: reading it as no value would let the assistant save freely in the subject the owner shut."""
+    write_overlay(served, UNREADABLE_ROWS[shape])
+    whole = shape in WHOLE_REGISTRY
+
+    assert capture_scopes.value_for(served, ["health"]) == "advisory"
+    assert capture_scopes.value_for_page(served, {"topics": ["health"]}) == "advisory"
+    assert capture_scopes.diagnostic(served, {"topics": ["health"]})["value"] == "advisory"
+    say = capture_scopes.block(served)["say"]
+    assert "could not be read" in say and capture_scopes.REPAIR in say
+    # A page that names no domain: the whole registry unread may hide any value; one unread row cannot reach it.
+    assert capture_scopes.value_for_page(served, {}) == ("advisory" if whole else "silent")
+    assert capture_scopes.value_for(served, ["travel"]) == ("advisory" if whole else "silent")
+    if not whole:
+        # The readable rows beside the unreadable one keep their own value; the stand-in lowers nothing else.
+        assert capture_scopes.value_for(served, ["finance"]) == "off"
+        assert "health: ask first; its saving setting could not be read." in say
+
+
+def test_a_row_that_cannot_be_read_is_listed_as_such_in_the_values(served) -> None:
+    """The settings view lists from these values; a stand-in listed as the owner's own choice would misstate the setting."""
+    write_overlay(served, UNREADABLE_ROWS["unquoted-off"])
+
+    rows = {item.key: item for item in capture_scopes.domain_values(served)}
+
+    assert (rows["health"].state, rows["health"].applies, rows["health"].held_by) == (
+        capture_scopes.UNREADABLE, "advisory", "health",
+    )
+    assert rows["finance"].state == capture_scopes.IN_FORCE
+
+
+def test_a_value_that_cannot_be_read_under_a_quieter_ancestor_does_not_raise_it(served) -> None:
+    """The stand-in is ask-first, never a value above what an ancestor already holds."""
+    write_overlay(
+        served,
+        "domains:\n  health:\n    proactive_capture: 'off'\n  therapy:\n    parent: health\n    proactive_capture: off\n",
+    )
+
+    assert capture_scopes.value_for(served, ["therapy"]) == "off"
+
+
+def test_a_save_line_for_an_unread_domain_says_which_and_what_to_repair(served) -> None:
+    """A save reply that said only 'a lowered setting applies' would leave the owner no way to find the damaged row."""
+    write_overlay(served, UNREADABLE_ROWS["unquoted-off"])
+
+    line = capture_scopes.diagnostic(served, {"topics": ["health"]})
+
+    assert line["domains"] == ["health"]
+    assert "saving setting for health could not be read" in line["say"] and capture_scopes.REPAIR in line["say"]
+    assert len(line["say"]) <= capture_scopes.SAY_MAX_CHARS
+
+
+def test_the_domain_value_map_is_read_once_per_registry_snapshot_and_follows_an_edit(served) -> None:
+    """Resolving every save's page against a map rebuilt per call would cost each save a registry walk; a stale map would serve the old value."""
+    write_domains(served, **HEALTH_ADVISORY)
+    taxonomy = capture_scopes._taxonomy(served)  # noqa: SLF001 - the snapshot the resolver reads
+
+    assert capture_scopes._values(taxonomy) is capture_scopes._values(taxonomy)  # noqa: SLF001
+    assert capture_scopes.value_for(served, ["health"]) == "advisory"
+
+    write_domains(served, health={"label": "Health", "proactive_capture": "off"})
+
+    assert capture_scopes.value_for(served, ["health"]) == "off"
+
+
+def test_the_owners_own_settings_write_is_quoted_so_it_reads_back(served) -> None:
+    """An unquoted `off` in the overlay would read as false; the settings tool must never write one."""
+    from evermatter import memory_settings
+
+    for value in ("off", "advisory"):
+        memory_settings._write_domain_value(served, "health", value, "A test value.")  # noqa: SLF001
+        data = yaml.safe_load(source_taxonomy.registry_path(served).read_text(encoding="utf-8"))
+        assert data["domains"]["health"]["proactive_capture"] == value
+        assert capture_scopes.value_for(served, ["health"]) == value
+
+
+def _restore_receipt(vault: Path, *, to_text: str | None = None) -> str:
+    """Restore the newest kept version of the domain registry and return its one receipt line."""
+    from evermatter import commands
+
+    history = commands.op_schema_memory(vault, subject="domains", operation="history")
+    restored = commands.op_schema_memory(
+        vault, subject="domains", operation="restore", version=history["versions"][0]["version"],
+        expected_hash=history["content_hash"], why="Return to the kept version.",
+    )
+    [line] = restored["vocabulary_receipt"]
+    return line
+
+
+def test_a_restore_says_when_it_sets_changes_or_drops_an_owner_domain_value(served) -> None:
+    """A restore rewrites the owner's overlay whole: without a line about the values it moves, a quiet subject can reopen unseen."""
+    from evermatter import memory_settings
+
+    write_domains(served, **HEALTH_ADVISORY, finance={"label": "Finance", "proactive_capture": "off"})
+    memory_settings._write_domain_value(served, "finance", None, "Clear finance.")  # noqa: SLF001 - keeps the version that holds it
+    sets = _restore_receipt(served)
+    memory_settings._write_domain_value(served, "health", "off", "Quieten health.")  # noqa: SLF001
+    changes = _restore_receipt(served)
+    write_domains(served, **HEALTH_ADVISORY, finance={"label": "Finance"})
+    memory_settings._write_domain_value(served, "finance", "off", "Quieten finance.")  # noqa: SLF001
+    drops = _restore_receipt(served)
+
+    assert "Domain saving values now: finance off (was unset)." in sets
+    assert "health advisory (was off)" in changes
+    assert "finance unset (was off)" in drops
+    assert capture_scopes.value_for(served, ["finance"]) == "silent", "the restore removed the value it names"
+
+
+@pytest.mark.parametrize("count", [2, 12])
+def test_a_restore_receipt_keeps_to_the_terminals_line_bound_however_many_values_it_moves(served, count) -> None:
+    """A receipt line past the terminal's bound drops the whole receipt, and with it the undo route."""
+    from evermatter import mutation_terminal
+    from evermatter.vocabulary import contract, registry
+
+    keys = [f"subject-{n:02d}-{'x' * 12}" for n in range(count)]
+    write_domains(served, **{key: {"label": key, "proactive_capture": "off"} for key in keys})
+    spec = source_taxonomy.DOMAIN_SPEC
+    contract.save(
+        served, spec, delta={"upsert": {"extra": {"label": "Extra"}}},
+        expected_hash=registry.load(spec, served).content_hash, why="Keep the version that holds the values.",
+    )
+    write_domains(served, extra={"label": "Extra"})  # a hand edit that drops every value
+
+    line = _restore_receipt(served)
+
+    assert len(line) <= mutation_terminal._VOCABULARY_RECEIPT_CHARS  # noqa: SLF001
+    assert "Domain saving values now: " in line or "Some domain saving values changed" in line
+    assert "Undo: " in line
+    assert capture_scopes.value_for(served, [keys[0]]) == "off"

@@ -34,11 +34,25 @@ A deprecated entry's value SHALL stay in force for pages still tagged with it an
 - **THEN** the receipt says the value went with it and that no domain carries it now
 
 ### Requirement: An unreadable registry asks first
-A domain overlay that cannot be read SHALL count as unreadable, not as empty. The resolver SHALL answer advisory for it, and activation SHALL serve a short block saying that the owner's subject settings could not be read, so the agent asks before saving unasked. Activation SHALL NOT serve the cleared marker for it.
+A domain overlay that cannot be read SHALL count as unreadable, not as empty, and so SHALL a `domains` section that is not a mapping. The resolver SHALL answer advisory for it, for every page including one with no domains. Activation SHALL serve a short block saying that the owner's subject settings could not be read and naming the repair, so the agent asks before saving unasked, and SHALL NOT serve the cleared marker.
 
 #### Scenario: An overlay that fails to parse
 - **WHEN** the domain overlay holds invalid YAML and the vault-wide value is silent
 - **THEN** a page resolves to advisory, the next activation carries the block that says the settings could not be read, and a caller that held a list is not told the list is cleared
+
+### Requirement: A value that cannot be read asks first
+A domain row of the wrong shape, or a saving value outside off, advisory and silent (an unquoted `off`, which YAML reads as false), SHALL resolve that domain to advisory. The block, the save line and the settings view SHALL say that the value could not be read and name the repair: fix the domain settings file or restore a kept version.
+
+#### Scenario: An unquoted off
+- **WHEN** the owner types `proactive_capture: off` without quotes for `health` and the vault-wide value is silent
+- **THEN** a page with the topic `health` resolves to advisory, and the block says that `health`'s setting could not be read
+
+### Requirement: A restore says what it did to the owner's domain values
+A restore of the domain registry SHALL name each domain whose saving value it sets, changes or drops, within the receipt line's bound, and SHALL say only that some values changed when the names do not fit.
+
+#### Scenario: A restore drops a value
+- **WHEN** the owner restores a kept version in which `finance` has no saving value and the registry now gives it off
+- **THEN** the receipt says `finance unset (was off)`
 
 ### Requirement: Every capture decision with domains uses the resolver
 Every server path that decides capture authority for a page or a context domain SHALL take its value from the resolver. A Records disposition SHALL hold under `off` and ask at most under `advisory`. A workflow contract SHALL permit proactive capture only when the resolved value is `silent`. A naming advisory SHALL NOT be offered for a page whose value is `off`.

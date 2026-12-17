@@ -254,6 +254,9 @@ def _registered_domain(vault_root: Path, raw: object) -> tuple[str, Any]:
     )
 
 
+UNREAD = "could not be read"
+
+
 def _domain_change(vault_root: Path, value: object) -> tuple[str, str]:
     """Validate one `{"value", "domain"}` change; return the domain's key and its value.
 
@@ -276,11 +279,25 @@ def _domain_change(vault_root: Path, value: object) -> tuple[str, str]:
             + (f"; set the value on {entry.replaced_by} instead." if entry.replaced_by else "."),
         )
     wide = capture_scopes.vault_wide()
-    if capture_scopes.rank(chosen) > capture_scopes.rank(wide):
-        allowed = [v for v in envelope.RANGES["proactive_capture"] if capture_scopes.rank(v) <= capture_scopes.rank(wide)]
+    above = capture_scopes.inherited(vault_root, key)
+    # A domain only lowers: it takes the lowest value on its chain, so a set above the vault-wide value, an
+    # ancestor's or a deprecated predecessor's does nothing. The domain that decides is the one named.
+    ceiling = above if above is not None and capture_scopes.rank(above.value) < capture_scopes.rank(wide) else None
+    limit = (ceiling.value if ceiling else wide)
+    if capture_scopes.rank(chosen) > capture_scopes.rank(limit):
+        allowed = " or ".join(v for v in envelope.RANGES["proactive_capture"] if capture_scopes.rank(v) <= capture_scopes.rank(limit))
+        if ceiling is None:
+            raise _domain_refusal(
+                f"the vault-wide saving value is {wide}, and a domain only lowers it, so {chosen} on {key} would do "
+                f"nothing; choose {allowed}, or change the vault-wide value first."
+            )
+        holds = (
+            f"{ceiling.holder}'s saving value could not be read, so it counts as {ceiling.value} for {key}"
+            if ceiling.unreadable else f"{ceiling.holder} holds {ceiling.value} for {key}"
+        )
         raise _domain_refusal(
-            f"the vault-wide saving value is {wide}, and a domain only lowers it, so {chosen} on {key} would do "
-            f"nothing; choose {' or '.join(allowed)}, or change the vault-wide value first."
+            f"{holds}, and a domain takes the lowest value on its chain, so {chosen} on {key} would do nothing; "
+            f"choose {allowed}, or change {ceiling.holder} first."
         )
     return key, chosen
 
@@ -312,21 +329,32 @@ def _write_domain_value(vault_root: Path, key: str, value: str | None, why: obje
 
 
 def _domain_values_view(vault_root: Path) -> list[dict[str, Any]] | str:
-    """Each domain with its own value, and whether it is in force; the sentence 'could not be read' when it cannot be."""
+    """Each domain with its own value, the value that applies to it and the domain that holds that.
+
+    The sentence 'could not be read' stands in when the registry cannot be read as a whole.
+    """
     from . import capture_scopes
 
     try:
+        if not capture_scopes.readable(vault_root):
+            return f"{UNREAD}. {capture_scopes.REPAIR}"
         items = capture_scopes.domain_values(vault_root, with_unresolved=True)
         wide = capture_scopes.vault_wide()
     except Exception:  # noqa: BLE001 - an unreadable registry is said so, never shown as no domain values
-        return "could not be read"
+        return f"{UNREAD}. {capture_scopes.REPAIR}"
     view = []
     for item in items:
-        note = None
-        if item.state == capture_scopes.RAISES:
+        who = item.held_by or "the vault-wide value"
+        if item.state == capture_scopes.UNREADABLE:
+            note = (
+                f"{UNREAD}, so it counts as advisory (ask first). {capture_scopes.REPAIR} "
+                f'Or reset saving_without_asking with domain "{item.key}" to remove it.'
+                + (f" {who} holds {item.applies}, which is lower and applies." if item.held_by != item.key else "")
+            )
+        elif item.state == capture_scopes.RAISES:
             note = f"not in force: it is above the vault-wide value, {wide}, and a domain only lowers it."
         elif item.state == capture_scopes.OVERRIDDEN:
-            note = f"not in force: {item.lowered_by} has a lower value, and a subject takes the lowest value on its chain."
+            note = f"not in force: {who} holds {item.applies}, which is lower, and a domain takes the lowest value on its chain."
         elif item.state == capture_scopes.UNRESOLVED:
             note = (
                 "not in force: no registered domain has this key now. "
@@ -336,11 +364,17 @@ def _domain_values_view(vault_root: Path) -> list[dict[str, Any]] | str:
             note = "the domain is deprecated; its value still applies to pages tagged with it" + (
                 f" and passes to {item.replaced_by}." if item.replaced_by else "."
             )
+        else:
+            note = None
         view.append({
             "domain": item.key,
-            "value": item.value,
+            # The stand-in for a value that could not be read is shown as that, never as a value the owner chose.
+            "value": UNREAD if item.state == capture_scopes.UNREADABLE else item.value,
             "meaning": SAVING_WITHOUT_ASKING_MEANING[item.value],
+            "state": item.state,
             "in_force": item.state == capture_scopes.IN_FORCE,
+            "applies": item.applies,
+            "held_by": who,
             **({"note": note} if note else {}),
         })
     return view
@@ -770,7 +804,11 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
 
 
 def _unresolved_value_key(vault_root: Path, raw: object) -> str | None:
-    """The overlay key of a value that no registered domain carries, as `raw` spells it, or None."""
+    """The overlay key of a row that holds a value the typed registry cannot carry, as `raw` spells it, or None.
+
+    That is a value on a key no registered domain has, or a value that could not be read: both are removed
+    from the overlay's own row, since a registry save only writes values it reads.
+    """
     from . import capture_scopes
 
     if not isinstance(raw, str):
@@ -780,7 +818,8 @@ def _unresolved_value_key(vault_root: Path, raw: object) -> str | None:
         items = capture_scopes.domain_values(vault_root, with_unresolved=True)
     except Exception:  # noqa: BLE001 - an overlay that cannot be read holds no row this tool can address
         return None
-    return next((item.key for item in items if item.state == capture_scopes.UNRESOLVED and item.key in spelled), None)
+    stranded = (capture_scopes.UNRESOLVED, capture_scopes.UNREADABLE)
+    return next((item.key for item in items if item.state in stranded and item.key in spelled), None)
 
 
 def _drop_unresolved_value(vault_root: Path, key: str, why: object) -> None:
@@ -804,6 +843,8 @@ def _drop_unresolved_value(vault_root: Path, key: str, why: object) -> None:
         row.pop("proactive_capture", None)
         if not row:
             rows.pop(key)
+    else:
+        rows.pop(key, None)  # a row of the wrong shape holds nothing the registry reads: the reset removes it
     registry.commit(
         spec, vault_root, spec.adapter.render(document),
         operation="save", why=_why_text(why), before_hash=snapshot.content_hash, previous=snapshot.overlay_text,
@@ -820,9 +861,15 @@ def _reset_domain(vault_root: Path, domain: object, why: object = None) -> None:
     try:
         key, _entry = _registered_domain(vault_root, domain)
     except OpError as error:
-        stranded = _unresolved_value_key(vault_root, domain) if error.code == "UNKNOWN_DOMAIN" else None
+        key = None
+        if error.code != "UNKNOWN_DOMAIN":
+            raise
+        stranded = _unresolved_value_key(vault_root, domain)
         if stranded is None:
             raise
+    else:
+        stranded = _unresolved_value_key(vault_root, key)
+    if stranded is not None:
         _drop_unresolved_value(vault_root, stranded, why)
         return
     # A domain without a value has nothing to remove; a save would only rewrite its row and add a history version.
@@ -984,7 +1031,11 @@ def op_memory_settings(
         # A domain write is a vault write, so the save projection leads with the leaf's stated `outcome` (named by its
         # `operation`) and spreads the rest of the leaf; the show's own `user_summary` would otherwise replace the sentence.
         reply["operation"] = DOMAIN_SETTING
-        reply["outcome"] = reply["user_summary"] = _domain_outcome(scoped[DOMAIN_SETTING], change)
+        from . import capture_scopes
+
+        reply["outcome"] = reply["user_summary"] = _domain_outcome(
+            scoped[DOMAIN_SETTING], change, capture_scopes.applied(vault_root, scoped[DOMAIN_SETTING]["domain"])
+        )
     if change and context is None and "involvement" in change:
         # The identity-wide write landed, but the detected context's own saved
         # override is still in force there — the reply says so.
@@ -999,14 +1050,29 @@ def op_memory_settings(
     return reply
 
 
-def _domain_outcome(prior: dict[str, Any], change: dict[str, Any] | None) -> str:
-    """What a domain change or reset did and what it replaced, in one sentence the agent can repeat."""
+def _domain_outcome(prior: dict[str, Any], change: dict[str, Any] | None, now: Any) -> str:
+    """What a domain change or reset did, the value that applies now with the domain holding it, and what it replaced.
+
+    `now` is the resolver's answer after the write (`capture_scopes.Applied`).
+    """
+    from . import capture_scopes
+
     nested = (change or {}).get(DOMAIN_SETTING)
-    now = nested.get("value") if isinstance(nested, dict) else None
-    none = "no value of its own, so the vault-wide value applies"
-    before = SAVING_WITHOUT_ASKING_MEANING.get(prior["value"], none) if prior["value"] else none
-    after = SAVING_WITHOUT_ASKING_MEANING.get(now, none) if now else none
-    return f"Saving without asking in {prior['domain']} is now {now or 'unset'}: {after} It was {prior['value'] or 'unset'}: {before}"
+    chosen = nested.get("value") if isinstance(nested, dict) else None
+    key = prior["domain"]
+    was = "Its earlier value could not be read." if prior["value"] == UNREAD else f"It was {prior['value'] or 'unset'}."
+    meaning = SAVING_WITHOUT_ASKING_MEANING[now.value]
+    if chosen is not None and now.holder == key:
+        return f"Saving without asking in {key} is now {chosen}: {meaning} {was}"
+    if now.holder is None:
+        applies = f"the vault-wide value, {now.value}, applies"
+    elif now.unreadable:
+        applies = f"{now.holder}'s saving value could not be read, so {now.value} applies"
+    else:
+        applies = f"{now.holder}'s {now.value} {'still ' if chosen is None else ''}applies"
+    head = f"is now {chosen}" if chosen is not None else "is now unset"
+    repair = f" {capture_scopes.REPAIR}" if now.unreadable else ""
+    return f"Saving without asking in {key} {head}, and {applies}: {meaning} {was}{repair}"
 
 
 def _domain_prior(vault_root: Path, change: dict[str, Any] | None, domain: object) -> dict[str, Any]:
@@ -1021,7 +1087,10 @@ def _domain_prior(vault_root: Path, change: dict[str, Any] | None, domain: objec
     if target is None:
         return {}
     try:
-        own = {item.key: item.value for item in capture_scopes.domain_values(vault_root, with_unresolved=True)}
+        own = {
+            item.key: UNREAD if item.state == capture_scopes.UNREADABLE else item.value
+            for item in capture_scopes.domain_values(vault_root, with_unresolved=True)
+        }
         try:
             key, _entry = _registered_domain(vault_root, target)
         except OpError:
@@ -1065,6 +1134,17 @@ def _applied() -> str:
     return prominence._applied_context(None)
 
 
+def _domain_clause(item: dict[str, Any]) -> str:
+    """One domain's value for a summary: its own when it holds, else what applies and who holds it."""
+    from . import capture_scopes
+
+    if item["state"] == capture_scopes.UNREADABLE:
+        return f"{item['domain']} could not be read, so it asks first"
+    if item["in_force"]:
+        return f"{item['domain']} is {item['value']}"
+    return f"{item['domain']} is {item['value']} but {item['held_by']} holds {item['applies']}"
+
+
 def _current_values_text(vault_root: Path) -> str:
     """The current setting values in one plain clause, for the stale-change refusal."""
     from . import envelope, prominence, review_state
@@ -1081,11 +1161,10 @@ def _current_values_text(vault_root: Path) -> str:
         f"link suggestions are {classes['link_acceptance']['disposition']}",
         f"structure suggestions are {classes['structural_suggestions']['disposition']}",
     ]
-    if isinstance(domains, list) and domains:
-        parts.append("saving without asking by domain: " + ", ".join(
-            f"{item['domain']} is {item['value']}" + ("" if item["in_force"] else " (not in force)")
-            for item in domains
-        ))
+    if isinstance(domains, str):
+        parts.append(f"saving without asking by domain {domains}")
+    elif domains:
+        parts.append("saving without asking by domain: " + ", ".join(_domain_clause(item) for item in domains))
     if quiet:
         parts.append(f"notices: {quiet}")
     return "; ".join(parts) + "."

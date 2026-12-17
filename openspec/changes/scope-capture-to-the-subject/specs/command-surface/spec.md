@@ -26,6 +26,17 @@
 - **WHEN** the overlay holds a value on a key the registry no longer resolves and the owner resets it with that key
 - **THEN** the value is removed and the show no longer lists the key
 
+### Requirement: Settings name the domain that holds the value in force
+Every `memory_settings` reply about a domain SHALL state the value that applies, from the resolver, and name the domain that holds it. A change SHALL refuse a value above the lowest value on the domain's chain (an ancestor's, or a deprecated predecessor's that flows to it), naming that domain. A reset SHALL name the domain whose value still applies, and SHALL stay allowed on a deprecated domain and on a value that could not be read.
+
+#### Scenario: A replacement is set above its predecessor
+- **WHEN** `health` is deprecated in favour of `wellbeing` and carries off, and the owner sets advisory for `wellbeing`
+- **THEN** nothing changes and the reply says that `health` holds off for `wellbeing`
+
+#### Scenario: A reset under a quieter parent
+- **WHEN** the owner resets `therapy`, a child of `health` that carries advisory
+- **THEN** the reply says that `health`'s advisory still applies
+
 ### Requirement: An agent's vocabulary save does not set a domain's saving value
 An agent's own vocabulary save SHALL NOT set a domain's saving value; only the owner's settings path SHALL.
 

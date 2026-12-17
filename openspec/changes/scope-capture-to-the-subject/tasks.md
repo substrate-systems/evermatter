@@ -6,7 +6,7 @@
 ## 2. Resolver and callers
 
 - [x] 2.1 Move `vocabulary_topics` `_domains` to a module function used by `PageTieSelection` and the resolver
-- [x] 2.2 `capture_scopes.value_for(domains)` and `value_for_page(page)`: owner-level read; the lowest value along each domain's parent chain and the vault-wide value, with no child exception; a deprecated entry keeps the owner's value, which applies to pages still tagged with it and passes to its replacement; an unreadable registry answers advisory; cached registry reads only
+- [x] 2.2 `capture_scopes.value_for(domains)` and `value_for_page(page)`: owner-level read; the lowest value along each domain's parent chain and the vault-wide value, with no child exception; a deprecated entry keeps the owner's value, which applies to pages still tagged with it and passes to its replacement; an unreadable registry, and an owner value that cannot be read, answer advisory (the registry for every page); the value map is kept per registry snapshot
 - [x] 2.3 Callers: `capture_sweep`; `records_disposition` (off holds, advisory caps at ask, honouring an explicit vault-wide value); workflow-contract `effective_capture` (permits proactive capture only when the resolved value is silent); `working_set_learning.build_advisory` (no advisory for an off page)
 
 ## 3. Serve
@@ -18,8 +18,8 @@
 
 ## 4. Settings
 
-- [x] 4.1 `memory_settings` view lists domain values and says why a value is not in force (above the vault-wide value, a parent decides, key no longer resolves with how to reset it); a deprecated domain's value is in force with its replacement named
-- [x] 4.2 `change` and `reset` with `domain`, validated, written through 1.1; refuse a deprecated domain and a value above the vault-wide one; reset a key the registry no longer resolves; the deprecate and remove receipt names the domain that carries the value now; tool schema budget
+- [x] 4.1 `memory_settings` view lists domain values with what applies and the domain that holds it, and says why a value is not in force (above the vault-wide value, a parent or a deprecated predecessor decides, key no longer resolves with how to reset it, value could not be read); a deprecated domain's value is in force with its replacement named
+- [x] 4.2 `change` and `reset` with `domain`, validated, written through 1.1; refuse a deprecated domain and a value above the vault-wide, an ancestor's or a predecessor's one, naming the domain that holds it; reset names what still applies, and clears a key the registry no longer resolves or a value that could not be read; the deprecate, remove and restore receipts say where an owner value went; tool schema budget
 
 ## 5. Proof
 
