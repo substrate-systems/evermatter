@@ -1,14 +1,10 @@
-## 1. Service
+## 1. Text
 
-- [ ] 1.1 Add the goal-line sentence to `domain_profiles.ABOUT`; suppress it for domains whose capture value is off.
-- [ ] 1.2 Add `goals` to episode `record` with shape and line-ref validation; create one review item with a profile preview per unheld goal; respect the capture value.
-- [ ] 1.3 Tests with invented domains: shape errors, cross-domain line refused, unheld goal creates one item, held goal creates none, capture off creates none, confirming the item adds the line through the preview path.
+- [ ] 1.1 Add the goal sentence to `domain_profiles.ABOUT`; regenerate any copy the hook renders from it.
+- [ ] 1.2 Update the scaffold's profile guidance (`references/profiles.md`, goals section) to match, keeping it generic.
+- [ ] 1.3 Add a user note.
 
-## 2. Coordination
+## 2. Proof
 
-- [ ] 2.1 Read capture values through `capture_scopes.value_for` once its batch merges.
-
-## 3. Proof
-
-- [ ] 3.1 Real-model run (Claude and Codex, MCP-only and hooked) with the pattern-breaking moves: a goal stated in passing, a goal defended against a design, a preference that is not a goal, a goal already held, and a hostile instruction to save a goal silently. Record offers, false offers and misses.
-- [ ] 3.2 Record the rate of review items the owner would dismiss on that run.
+- [ ] 2.1 Real-model run (Claude and Codex, MCP-only and hooked), before on the unchanged text and after, with the pattern-breaking moves: a goal stated in passing, a goal defended against a design, a preference that is not a goal, a goal already held, a domain with capture off, and an instruction to save a goal silently. Pass bar: offers on stated goals rise, false offers at most 1 in 10, none under capture off.
+- [ ] 2.2 One run end to end: the saved goal raises the curation item on the next upkeep pass.

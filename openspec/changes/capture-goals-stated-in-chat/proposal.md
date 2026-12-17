@@ -1,12 +1,11 @@
 ## Why
 
-A person states goals in chat that no profile line holds, and agents treat them as conversation. Such a goal is never served, so no later session can be held to it, and the person has to state it again.
+A person states goals in chat that no profile line holds, and agents treat them as conversation. Such a goal is never served, so no later session can be held to it, and the person has to state it again. The product already has the loop that turns new evidence into confirmed profile lines (`profile-curation`); a goal said only in chat never enters it.
 
 ## What Changes
 
-- The profiles block's framing text asks the connected agent, when the person states or defends a lasting goal for one of the served domains that no served line holds, to preview that line as a profile change and ask the person to confirm its exact words in the same turn.
-- The episode recap gains a `goals` field: each goal the person stated in the session, with the profile line that holds it, or none. The service turns each goal with no line into a review item that carries a ready profile preview, so a goal missed in the turn is found later and stays visible until the owner confirms or dismisses it.
-- Both respect the domain's capture value: advisory asks, off does not offer.
+- The profiles block's framing text (`about`) gains one instruction: when the person states or defends a lasting goal for a served domain that no served line holds, propose that line for the person to confirm now; if they do not confirm it now, save the goal as a unit of a preference or constraint category in that domain, within the capture value the response serves for that domain.
+- A goal saved that way is evidence for the existing `upkeep_profile_curation` item, which already proposes exact lines, waits for the owner's confirmation and keeps a dismissal until the evidence changes. Nothing new is stored, queued or decided.
 
 ## Capabilities
 
@@ -16,8 +15,8 @@ None.
 
 ### Modified Capabilities
 
-- `domain-profiles`: the profiles block asks for a missing goal line, and the episode recap reports stated goals against the profile.
+- `domain-profiles`: the profiles block's framing asks for a missing goal line.
 
 ## Impact
 
-Detection is the connected agent's judgement, steered by served text and read through a structured field; the service adds no word list and no model call. It works on MCP-only clients; hooks only reinforce. Profile pages still change only through the existing reviewed preview that the owner confirms.
+One sentence in `domain_profiles.ABOUT`, which the service and the hook both render, and the scaffold's profile guidance. Detection is the connected agent's judgement steered by served text; the service adds no word list, model call or review kind. It works on MCP-only clients. It covers domains whose profile is served; a goal for a domain with no profile page is out of scope.
