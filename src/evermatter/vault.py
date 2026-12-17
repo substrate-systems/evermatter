@@ -7790,17 +7790,26 @@ class _PlanByPath(Mapping[str, PlannedWrite]):
     admitted write.
     """
 
-    def __init__(self, vault_resolved: Path, plan: tuple[PlannedWrite, ...]) -> None:
+    def __init__(
+        self, vault_resolved: Path, plan: tuple[PlannedWrite, ...], stored_pages: Mapping[Path, str],
+    ) -> None:
         self._vault_resolved = vault_resolved
         self._plan = plan
+        self._stored_pages = stored_pages
         self._by_path: dict[str, PlannedWrite] | None = None
+
+    def relative(self, path: Path) -> str:
+        # A page's Markdown projection can lag or point elsewhere. Only file targets follow it.
+        if path in self._stored_pages:
+            return self._stored_pages[path]
+        return path.resolve().relative_to(self._vault_resolved).as_posix()
 
     def _resolved(self) -> dict[str, PlannedWrite]:
         if self._by_path is None:
             by_path = {}
             for write in self._plan:
                 try:
-                    by_path[write.path.resolve().relative_to(self._vault_resolved).as_posix()] = write
+                    by_path[self.relative(write.path)] = write
                 except (ValueError, OSError):
                     continue  # The ordinary target check owns external-state and invalid paths.
             self._by_path = by_path
@@ -7825,6 +7834,7 @@ def _validate_batch_write_access(
     defer_registry: bool = False,
     granted_paths: frozenset[str] = frozenset(),
     planned_images: tuple[Any, ...] | None = None,
+    stored_pages: Mapping[Path, str] | None = None,
 ) -> None:
     """Fail closed when any planned target is outside or newly write-protected.
 
@@ -7867,7 +7877,7 @@ def _validate_batch_write_access(
         if registry_primary is not None and "registry-history" in roles.values()
         else set()
     )
-    proposed_by_path = _PlanByPath(vault_resolved, full_plan)
+    proposed_by_path = _PlanByPath(vault_resolved, full_plan, stored_pages or {})
     for write in writes:
         for target in (write.path, *write.ensure_directories):
             if _batch_state_target(vault_root, target):
@@ -7875,7 +7885,7 @@ def _validate_batch_write_access(
                 # placement authority is the state seam, not `_access.yaml`.
                 continue
             try:
-                rel = target.resolve().relative_to(vault_resolved).as_posix()
+                rel = proposed_by_path.relative(target)
             except (ValueError, OSError) as error:
                 # No host path: callers copy this text into replies an agent reads.
                 raise target_unavailable() from error

@@ -16,6 +16,7 @@ from . import (
     edit,
     epistemic_graph,
     markdown_regions,
+    relocation_proof,
     request_budget,
     semantic_blocks,
     semantic_units,
@@ -69,8 +70,12 @@ def _choose_block(
 def embed(
     root: Path, *, path: str, unit_ref: str, expected_hash: str | None,
     expected_revision: int | None, expected_fingerprint: str | None, reason: str | None,
+    validate_only: bool = False, transition_token: str | None = None,
 ) -> dict:
-    """Add one embed and the home block ID it needs, atomically."""
+    """Add one embed and the home block ID it needs, atomically.
+
+    `validate_only` previews the embed and writes nothing; its `transition_token` commits that exact embed.
+    """
     from .observe_memory import (
         _RelationshipPage,
         _splice_relationship_anchors,
@@ -79,6 +84,7 @@ def embed(
 
     if not mode.store_mode_for_reads(root):
         raise OpError("UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault")
+    transition_token = relocation_proof.open_token(root, "embed", transition_token)
     located = unit_references.locate(root, unit_ref, expected_fingerprint=expected_fingerprint)
     raw, guard, state, unit = located.raw, located.guard, located.state, located.unit
     home = state.path
@@ -113,13 +119,12 @@ def embed(
     same = home == destination.rel_path
     writes = ()
     if page.edits:
-        proposed = vault.PlannedWrite(root / home, updated, guard=guard)
         try:
             if home_meta is None:
                 raise ValueError("the store does not hold the unit's home")
             if vault.in_append_only_tree(home) is not None:
                 raise ValueError("the unit's home is append-only")
-            vault._validate_batch_write_access(root, (proposed,))
+            proposed = unit_references.plan_reference_edit(root, home, updated, guard)
         except (ValueError, OSError) as error:
             raise OpError("UNIT_PAGE_NOT_WRITABLE", f"the unit needs a block ID in {home}, which cannot be edited") from error
         if not same:
@@ -128,17 +133,29 @@ def embed(
     newline = vault.document_newline(text)
     target = vault._wikilink_path_key(home)
     embed_text = f"![[{target}#^{block}]]"
-    after = text.rstrip("\r\n") + newline * 2 + embed_text + newline
+    prefix = text.rstrip("\r\n")
+    after = prefix + newline * 2 + embed_text + newline
+    # The home's written bytes are in the key, so a preview's token commits only the anchor that preview showed.
+    written = vault.content_hash(updated) if writes else ""
     plan = StoredPlan(
-        hashlib.sha256(f"{unit_ref}\0{home}\0{guard.expected_content_hash}\0{block}".encode()).hexdigest(),
+        hashlib.sha256(f"{unit_ref}\0{home}\0{guard.expected_content_hash}\0{block}\0{written}".encode()).hexdigest(),
         writes=writes, guards=(guard,), target_paths=(home,),
     )
     preflight = semantic_writes.preflight_existing(
         root, path=destination.rel_path, after_source=after, operation="edit",
         expected_before_hash=destination.raw_hash, relationship_plan=plan,
-        # This call takes no preview, so a profile page names the edit_memory preview instead.
-        profile_step=profile_preview_step("embed"),
+        transition_token=transition_token, validate_only=validate_only, profile_step=profile_preview_step("embed"),
     )
+    if validate_only:
+        from .unit_moves import relocation_preview
+
+        shown = [(destination.rel_path, destination.raw_text, after)]
+        if writes:
+            shown.append((home, raw, updated))
+        return relocation_preview(root, {
+            "operation": "embed", "path": destination.rel_path, "embed": embed_text,
+            "unit_ref": semantic_units._anchored_unit_ref(state.document.parent_ref, anchor),
+        }, preflight, shown, home=home, same_page_append_at=len(prefix) if same and page.edits else None)
     expectations = {destination.rel_path: Expect(revision=destination_meta.revision, sha256=destination_meta.sha256)}
     if home_meta is not None:
         expectations[home] = Expect(revision=home_meta.revision, sha256=guard.expected_content_hash)

@@ -100,7 +100,8 @@ LINEAGE_REFUSALS: dict[str, str] = {
         "create_guarded_note", "edit_memory", "manage_memory_file:append", "manage_memory_file:classify",
         "manage_memory_file:create",
         "manage_memory_file:move", "manage_memory_file:propose-reclassification", "observe_memory:assess",
-        "observe_memory:supersede", "observe_memory:validate", "remember", "replace_memory",
+        "observe_memory:embed", "observe_memory:move", "observe_memory:supersede", "observe_memory:validate",
+        "remember", "replace_memory",
         "supersede_guarded_note",
     ), "WRITE_REFUSED"),
     **dict.fromkeys((

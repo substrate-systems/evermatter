@@ -10178,7 +10178,7 @@ def op_observe_memory(
         reason: Rationale kept with the prior interpretation.
         target_fingerprints: Exact corrective refs/current fingerprints.
             Omit for page/heading links; echo for episode unit leaves.
-        validate_only: Preview a supersede or assess without writing; echo its transition_token.
+        validate_only: Preview a supersede, assess, embed or move without writing; echo its transition_token.
 
     Returns:
         The unit, its stable reference, parent hashes and feedback. Echo
@@ -18720,7 +18720,10 @@ def _unknown_target_page_refusal(
         # The public tool shape names a page by its title everywhere, so a storage path would be the one place it leaks.
         by_title = capabilities_module.shows_links_by_title()
         listed = "; ".join(f"\u201c{title}\u201d" if by_title else f"\u201c{title}\u201d ({path})" for title, path in near)
-        remediation = f"No note has that title or path. The closest are {listed}. Send the call again with one of them."
+        among = "" if scanned_all else " among the titles checked in time"
+        remediation = (
+            f"No note has that title or path. The closest{among} are {listed}. Send the call again with one of them."
+        )
     else:
         remediation = (
             "No note has that title or path, and no close title was found"
