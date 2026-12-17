@@ -294,22 +294,17 @@ def relocation_preview(
             "UNIT_PAGE_NOT_WRITABLE",
             "The operation needs write access to every page it changes. Check the home and destination.",
         ) from error
-    semantic = preflight.as_dict()
-    # The unsigned inner token is only for semantic preflight. The caller must echo the signed proof below.
-    semantic.pop("transition_token", None)
     # A relocation commits with `transition_token`, never with `review`, and a public caller previews on the read
     # door, so "the same call" would only preview again: the step names the call that commits.
-    if "next_action" in semantic:
-        public = capabilities.current_tool_shape() == "public"
-        semantic["next_action"] = semantic["next_action"].replace(
-            semantic_writes.PROFILE_PREVIEW_NEXT_ACTION,
-            semantic_writes.profile_preview_next_action(
-                "`transition_token` set to this preview's top-level `transition_token`",
-                "the same operation and arguments to manage_memory" if public else "the same call without validate_only",
-                relocation=True,
-            ),
-        )
-        semantic.pop("review_token", None)
+    public = capabilities.current_tool_shape() == "public"
+    semantic = preflight.as_dict(profile_step=semantic_writes.profile_preview_next_action(
+        "`transition_token` set to this preview's top-level `transition_token`",
+        "the same operation and arguments to manage_memory" if public else "the same call without validate_only",
+        relocation=True,
+    ))
+    # The unsigned inner token is only for semantic preflight. The caller must echo the signed proof below.
+    semantic.pop("transition_token", None)
+    semantic.pop("review_token", None)
     pages, rendered_all = changed_lines(shown, referrers=referrers, same_page_append_at=same_page_append_at)
     return egress.RelocationPreview({
         **reply, "mutated": False, "pages": pages, "pages_complete": complete and rendered_all,

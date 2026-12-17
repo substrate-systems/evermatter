@@ -7358,6 +7358,14 @@ def _held_fast_evidence(vault_root: Path, rel_path: str) -> Any | None:
         return None
 
 
+#: What a relocation preview says when the caller cannot read a page the move or embed changes in full.
+RELOCATION_WITHHELD_NEXT_ACTION = (
+    "This preview shows no lines and gives no `transition_token`, because you cannot read in full every page this "
+    "change rewrites. Tell the owner that this move or embed can't be previewed here. A change that adds a line to a "
+    "profile page needs a client that can read both pages in full; any other change can be sent without a token."
+)
+
+
 class RelocationPreview(dict):
     """A move or embed preview with the exact source and destination held off the wire."""
 
@@ -12344,9 +12352,10 @@ def filter_withheld_entries(
         announce((*primary_paths, *resolved_paths) if primary_paths else resolved_paths)
     if primary_paths and not all(_full_text(path) for path in primary_paths):
         # A primary page can supply lines to another page, and the token names the page it binds.
+        # The step is the same whatever the page holds, so it reveals nothing the caller cannot read.
         payload = {
             "operation": payload["operation"], "path": payload["path"], "mutated": False,
-            "pages": [], "pages_complete": False,
+            "pages": [], "pages_complete": False, "next_action": RELOCATION_WITHHELD_NEXT_ACTION,
         }
     filtered = _walk(payload)
     if title_read is not None and filtered != payload:
