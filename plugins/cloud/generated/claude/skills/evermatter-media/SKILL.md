@@ -2,7 +2,7 @@
 name: evermatter-media
 description: 'Find, view, cite and keep media in Evermatter: PDFs, images, audio and video, with their transcripts, pages and frames. Use when the user asks about a recording, photo, scan or video, wants to look inside one, or shares media to keep.'
 metadata:
-  skill_contract: d0e54dce15a57cf05a149af3444927c0e2c16bfa789675f9c30f2f6d8e9235b8
+  skill_contract: 840648b08a506bb75e3058d1016986af00415c73632ae022c70ca6dd04e35786
   version: "0.2.0"
 ---
 
@@ -24,8 +24,8 @@ The user asks about, views or shares a PDF, image, audio recording or video.
 ## Workflow
 1. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and follow its method through the steps below: it decides what to look for and where it goes.
 2. Find media with `search_memory(query=..., file_types=["image", "video"])` or the artifact's terms. When the user gives a reference instead of a file, such as a title, a screenshot or an earlier mention, search Evermatter first with `search_memory`: an earlier private upload has no link. Only when the item is not there, resolve it to its link with your own search and vision, then check `inspect_memory(operation="sources.by_url", arguments={"url": ...})` before you save it.
-3. Look inside: `inspect_memory(operation="media.image", arguments={...})` for an image, `media.video` for frames of a video, `media.preview` for a page or excerpt, and `read_page` for the extracted text, OCR or transcript. Check processing with `media.status`; `manage_memory(operation="media.retry", ...)` or `media.reprocess` fixes a failed or faulty run.
-4. Get the original bytes with `download_files` when the user needs the file itself.
+3. Look inside: `inspect_memory(operation="media.image", arguments={...})` for an image, `media.video` for frames of a video, `media.audio` to measure a passage of a recording, `media.preview` for a page or excerpt, and `read_page` for the extracted text, OCR or transcript. Check processing with `media.status`; `manage_memory(operation="media.retry", ...)` or `media.reprocess` fixes a failed or faulty run.
+4. Get the original bytes with `download_files` when the user needs the file itself. To let the person hear a passage, pass on the audio read's excerpt link instead.
 5. Keep new media before you analyse it: `save_source(files=...)`, or `save_evidence(files=...)` for proof; `upload_files` when you hold no file handle.
 6. Cite the artifact with its timestamps, pages or frames. Write a note only for a durable finding, with the artifact in `sources`.
 7. For a set of recordings and documents to compile, follow the multi-source steps of the source compilation pass in [writing](../evermatter/references/writing.md).
@@ -35,6 +35,18 @@ A `media.image` view with a pixel `max_side` is a scaled JPEG: good for what a p
 
 ## When an operation seems missing
 If `read_instructions` says this client's tool list is older than this release, tell the person to refresh this connector, and do not say that the feature does not exist. If it says the list is not tracked, say only that you cannot find the operation here.
+
+## Frames at an exact time
+For the frame on screen at one moment, call `media.video` with `"at_sec": <seconds>` instead of a window. Each frame in a reply carries its own `timestamp_sec`; a reply to `at_sec` also gives `requested_sec`, the time you asked for. Cite the frame's own time, never the requested one. Without `at_sec`, `start_sec` and `end_sec` sample a window, and every listed time is a decoded frame's time.
+
+## Measuring audio
+`inspect_memory(operation="media.audio", arguments={"path": ..., "start_sec": ..., "end_sec": ...})` reads at most a capped stretch and returns a spectrogram, peak and RMS levels and one-third-octave band energies. `effective` gives the seconds it actually read. A search hit on a recording names its matched moment in `transcript_match_at`; read the seconds around it. You cannot hear the audio: report what the numbers show, never what it sounds like. The measurement can show where energy sits and where it stops. It cannot settle what a lossy file lost near its band edge, or whether a lossless file was lossy at an earlier stage: repeat the reply's `lossy_note` when it matters.
+
+## The excerpt link
+An audio read's `excerpt` holds a link that downloads the range it read as a lossless file, which the person can play. Pass the link to the person as it is; never fetch it, inline it or paste its bytes. It expires, so read again for a fresh one. When `excerpt` says the link is unavailable, give its `reason` and keep the measurement.
+
+## When an original is restoring
+An original that was moved to storage answers `MEDIA_RESTORING` while it comes back. The reply gives an estimate when it has one. Retry the same read after that time; the restore keeps running between calls. Never download or upload the file again to get around it.
 
 ## Declaring the language
 When a recording's languages are unknown at ingest, ask the user once which languages it holds. Declare one on the first processing with `manage_memory(operation="media.process", arguments={"path": ..., "language": <code>})`. When the user names two or more languages that each speak for long stretches, such as a lecture with a talk in another language, declare them as `"languages": [<code>, <code>]`: each long stretch is then read in its own language, and a short phrase keeps the language around it. A set is slower, and only the faster-whisper engine reads one; another engine refuses the call and says so. Use `"multilingual": true` only when the user cannot name the languages.
@@ -63,4 +75,4 @@ What the media shows or says, cited by timestamp, page or frame, and what was ke
 Media stays in Sources or Evidence. Notes cite it instead of pasting whole transcripts.
 
 ## Mistakes to avoid
-Do not claim visual or audio content from a file name. Do not discard media after extracting text. Read an extracted text in full before concluding from it.
+Do not claim visual or audio content from a file name, or describe how audio sounds from its measurement. Do not discard media after extracting text. Read an extracted text in full before concluding from it.

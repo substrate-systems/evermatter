@@ -408,7 +408,8 @@ def log_activation_call(
     along, and the conversation's presence: its `generation.conversation` state
     and the counts of its surviving `recent` entries and refs, the content-free
     `activation_result` and the leaf's `budget` (stage names and milliseconds, null
-    when no budget was bound), the call's `trigger`, and the final guard's `kept` of `found` task-context
+    when no budget was bound), the skills stage's store reads, replays and fresh and kept view counts,
+    the call's `trigger`, and the final guard's `kept` of `found` task-context
     items, its milliseconds and what stopped it (null when the guard did not run). Never recorded:
     the turn or any hash of it, any conversation text or hash of it, unit, statement or
     title text, the continuity token, the raw session, or any identity beyond

@@ -493,9 +493,12 @@ def resolve_original_relative(vault: Path, value: str) -> str:
             raise
         relative = canonical_vault_rel(vault, value)
         snapshot = original_state(vault, relative)
-        if snapshot.state != "evicted" and snapshot.local_path is None:
-            raise
-        return relative
+        if snapshot.state == "evicted" or snapshot.local_path is not None:
+            return relative
+        if snapshot.state in ("local", "cached"):
+            # A file now at the path arrived after the first look (a restore placed it): resolve it again.
+            return reserved_paths.resolve_physical_relative(vault, value)
+        raise
 
 
 def resolve_original_path(vault: Path, value: str) -> tuple[Path, str]:

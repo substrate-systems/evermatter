@@ -736,6 +736,7 @@
             "media.video",
             "media.image",
             "media.preview",
+            "media.audio",
             "media.status",
             "review.item_context",
             "review.item",

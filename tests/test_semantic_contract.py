@@ -88,6 +88,16 @@ def test_managed_origin_references_are_not_ordinary_graph_links(tmp_path: Path) 
     assert raw.document.note_relations
 
 
+def test_a_page_title_does_not_depend_on_the_route_that_reads_it(tmp_path: Path) -> None:
+    """Defect that this guards: the corpus took a page's title from the body with its attribution blanked,
+    and the resolver's full build from the page's bytes, so a page with no frontmatter title whose unclosed
+    attribution comment came before its heading had a different title on each route."""
+    rel_path = "Knowledge Base/Notes/Insights/page.md"
+    source = "---\ntype: insight\nstatus: active\n---\n\n<!-- exomem-origin:v2 unfinished\n# Heading title\n\nBody.\n"
+    state = _state(tmp_path, rel_path, source)
+    assert state.title == vault.display_title_from_bytes(source.encode(), rel_path)
+
+
 def _corpus(
     tmp_path: Path, *states: semantic_contract.SemanticPageState
 ) -> semantic_contract.SemanticCorpusContext:

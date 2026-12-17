@@ -436,9 +436,9 @@ In working-set mode the hook SHALL render a served `capture_policy` block's `say
 - **THEN** the injected context carries the policy header and `say`, and nothing else from the block
 
 ### Requirement: Native activation injects changed session context
-Unless paused after timeouts, the native MCP hook SHALL request session context or eligible involvement recovery from the first credentialed lane when available.
+Unless the session's fetch is paused after timeouts, the native MCP hook SHALL request session context or eligible involvement recovery from the first credentialed lane when available.
 It SHALL send one `recall_context` with an empty turn and the persisted token.
-Its shorter wall budget than working-set mode SHALL include discovery, attribution and transport.
+Its wall budget, smaller than working-set mode's and measured from the start of the fetch, SHALL include discovery, attribution and transport.
 Only HTTP 400 SHALL trigger one retry without `repository` and the folder key in that budget.
 
 #### Scenario: First prompt receives session context
@@ -559,3 +559,29 @@ It SHALL retain the existing request budget, compatibility retry, timeout pauses
 #### Scenario: An unreadable preference leaves a saved Off in force
 - **WHEN** the server cannot read the preference and resolves a machine level
 - **THEN** neither a full nor an involvement-only reply tells the hooks to clear their saved choice
+### Requirement: A timing-out session-context fetch backs off
+After two consecutive session-context fetches of one session time out, the hook SHALL pause the session's fetch, start with a short pause that each further timeout doubles up to a ceiling, and end the pause on any outcome inside the wall budget or on a lifecycle event. A skipped prompt SHALL log `session=skipped` as metadata only and otherwise behave as a timeout.
+
+#### Scenario: Two timeouts in a row pause the fetch
+- **WHEN** two session-context fetches in a row of one session time out and the session's next prompt runs the hook within one minute of the second
+- **THEN** the hook sends no request, logs `session=skipped` and injects the native activation text alone
+
+#### Scenario: One try follows the pause, and an answer ends it
+- **WHEN** one minute has passed since the second timeout and the session's next prompt runs the hook
+- **THEN** the hook sends one request, and an answer inside the budget means every later prompt sends its request again
+
+#### Scenario: Each further timeout doubles the pause up to ten minutes
+- **WHEN** the try after a pause times out
+- **THEN** the next pause is twice as long as the last one, and no pause is longer than ten minutes
+
+#### Scenario: An answer between two timeouts keeps the fetch going
+- **WHEN** one fetch times out, the next answers inside the budget, and the one after times out
+- **THEN** the following prompt sends its request, because the timeouts were not in a row
+
+#### Scenario: A compaction ends the pause
+- **WHEN** a paused session is compacted and its next prompt runs the hook
+- **THEN** the hook sends its request
+
+#### Scenario: A clock set back holds nothing
+- **WHEN** the last recorded timeout is dated in the future
+- **THEN** the session's next prompt sends its request

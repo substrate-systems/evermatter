@@ -7396,6 +7396,21 @@ def op_get_video_frames(
         video of unknown duration); IMAGE_MAX_SIDE_INVALID (bad max_side);
         FRAME_TOO_LARGE (one frame exceeds the call's byte limit).
     """
+    return _video_frames_result(vault_root, path, max_frames=max_frames, start_sec=start_sec, end_sec=end_sec,
+                                max_side=max_side)
+
+
+def _video_frames_result(
+    vault_root: Path,
+    path: str,
+    *,
+    max_frames: int | None,
+    start_sec: float | None,
+    end_sec: float | None,
+    max_side: int | Literal["original"] | None,
+    at_sec: float | None = None,
+) -> fastmcp_types.ToolResult:
+    """The video read's tool result: one metadata block, then one JPEG block per frame in time order."""
     # Local reads gate before extraction. Cloud's preparation handshake supplies
     # the exact retained source proof before the worker decodes anything.
     if not cloud_cell_module.cloud_mode_enabled() and not egress_module.release_allows_frames(vault_root, path):
@@ -7410,6 +7425,7 @@ def op_get_video_frames(
             start_sec=start_sec,
             end_sec=end_sec,
             max_side=max_side,
+            at_sec=at_sec,
         )
     except video_frames_module.VideoFramesError as e:
         raise ValueError(f"{e.code}: {e.reason}") from e
@@ -7427,9 +7443,26 @@ def op_get_video_frames(
         "max_frames_effective": result.max_frames_effective,
         "max_side_effective": result.max_side_effective or "original",
     }
+    if result.requested_sec is not None:
+        # `timestamp_sec` is the frame's own time; this is the time asked for.
+        meta["requested_sec"] = result.requested_sec
+        # Without this line, agents called the frame "the nearest one, slightly off" and hedged on what was on screen.
+        shown = result.frames[0].timestamp_sec
+        outcome = (f"Nothing is on screen at {result.requested_sec:g} s: the video's first frame appears at {shown:g} s, "
+                   "and this is that frame." if shown > result.requested_sec else
+                   f"This is the frame on screen at {result.requested_sec:g} s. It appeared at {shown:g} s "
+                   "and stays on screen until the next frame.")
+        meta = {"outcome": outcome, **meta}
     if result.not_shown:
         # Left out at the call's byte limit, in time order: a window that starts at the first one shows them.
         meta["not_shown"] = list(result.not_shown)
+    if result.not_shown_reason is not None:
+        cause = ("ran out of request time" if result.not_shown_reason == "time"
+                 else "reached the forward-decode cap")
+        meta["not_shown_reason"] = result.not_shown_reason
+        meta["read_until_sec"] = result.read_until_sec
+        meta["note"] = (f"The read {cause} at {result.read_until_sec}s, before the end of the window; "
+                        "read a window that starts there for the rest.")
     return fastmcp_types.ToolResult(
         content=[fastmcp_types.TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
         + [fastmcp_types.Image(data=f.jpeg, format="jpeg").to_image_content() for f in result.frames],
@@ -7894,6 +7927,8 @@ def op_activate_context(
     bounded = None
     # The maintained collector also feeds host-local observations. Payloads remain opt-in.
     observation_timings = find_types.FindTimings()
+    outer_spans: list[dict[str, Any]] = []
+    activation_span = partial(call_spans_module.span, observations=outer_spans)
     packet = None
     outcome = None
     error_code = None
@@ -7943,6 +7978,7 @@ def op_activate_context(
                         # Timed for its entry alone: opening the snapshot is the prelude's one wait on the store.
                         call_spans_module.entered(
                             "activation.request_snapshot", store_read_module.request_snapshot(Path(vault_root)),
+                            observations=outer_spans,
                         ),
                     ):
                         if readiness_module.runtime_managed() and request_budget_module.current() is None:
@@ -7967,9 +8003,7 @@ def op_activate_context(
                         # map cannot starve it. A caller who is not the owner gets no block and holds back nothing.
                         from . import agenda as agenda_module
 
-                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
-                            "activation.agenda"
-                        ):
+                        with principal_module.declared_purpose_scope(purpose), activation_span("activation.agenda"):
                             agenda_block = agenda_module.prepare(vault_root, requested_chars)
                         agenda_reserve = agenda_module.reserve(agenda_block)
                         carrier_room = requested_chars - read_next_action.MAX_CHARS - later_turns - agenda_reserve
@@ -7987,7 +8021,7 @@ def op_activate_context(
                         # as the block itself is.
                         from . import subject_records
 
-                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                        with principal_module.declared_purpose_scope(purpose), activation_span(
                             "activation.subject_records_reserve"
                         ):
                             ledger_reserve = subject_records.reserve(
@@ -8030,7 +8064,7 @@ def op_activate_context(
 
                         # The ledger and the rows read the store through one shared reader slot and wall-clock bound.
                         with records_digest.open_reads(vault_root) as store_reads:
-                            with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                            with principal_module.declared_purpose_scope(purpose), activation_span(
                                 "activation.subject_records"
                             ):
                                 listed = subject_records.for_packet(
@@ -8049,20 +8083,16 @@ def op_activate_context(
                             if carry_notices:
                                 upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
                             # Also outside the cache: each resolved anchor page's sensed status.
-                            with call_spans_module.span("activation.sensed_model"):
+                            with activation_span("activation.sensed_model"):
                                 sensed_model.for_packet(vault_root, packet)
                             # After the ledger entry, which serves a collection's sums, and the notices: the rows
                             # then take what room is left, before the leads' citations.
-                            with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
-                                records_digest.SPAN
-                            ):
+                            with principal_module.declared_purpose_scope(purpose), activation_span(records_digest.SPAN):
                                 records_digest.for_packet(vault_root, packet, store_reads)
                         # Outside the shared snapshot, which holds one of the two reader slots: the citation read opens
                         # its own, and the agent's own query keeps the other. Decided under the purpose the request
                         # declared, as its leads were.
-                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
-                            "activation.cite_leads"
-                        ):
+                        with principal_module.declared_purpose_scope(purpose), activation_span("activation.cite_leads"):
                             _cite_packet_leads(vault_root, packet, listed)
                         from . import due_state as due_state_module
 
@@ -8070,12 +8100,12 @@ def op_activate_context(
                         due_state_module.for_activation(vault_root, packet, purpose=purpose)
                         # The owner's own page, from stored rows, after the guard: a withheld or restricted caller gets none.
                         if _abstention_reason(packet) != activation_result_module.WITHHELD:
-                            with call_spans_module.span("activation.owner_page"):
+                            with activation_span("activation.owner_page"):
                                 _attach_owner_page(vault_root, packet)
                         # Vocabulary added since this conversation was last told, once per admitted
                         # digest change and counted inside the packet's own `limit_chars`.
                         if carry_notices:
-                            with call_spans_module.span("activation.vocabulary_delta"):
+                            with activation_span("activation.vocabulary_delta"):
                                 vocabulary_delta_module.for_packet(
                                     vault_root, packet, session=session, after_release=deliveries,
                                 )
@@ -8083,7 +8113,7 @@ def op_activate_context(
                         # or while the rows of recent saves are still being derived: the packet says
                         # so in the words of every store-mode reader, the diagnostics name the pass,
                         # and the lanes serve.
-                        with call_spans_module.span("activation.registry_notice"):
+                        with activation_span("activation.registry_notice"):
                             registry_lag = store_read_module.request_registry_notice(vault_root)
                         if registry_lag is not None:
                             packet.update(_store_registry_lag(vault_root) or {})
@@ -8139,8 +8169,7 @@ def op_activate_context(
                 query_log.log_activation_call, vault_root, client=client, session=session,
                 duration_ms=round((time.perf_counter() - started) * 1000, 3),
                 conversation=bounded.counts if bounded is not None else None,
-                spans=[{"name": name, "ms": stage["ms"]}
-                       for name, stage in observation_timings.stages.items() if "ms" in stage],
+                spans=outer_spans + observation_timings.activation_spans(),
                 trigger=trigger, task_context_guard=dict(guard_counts) or None,
             )
             leaf_budget = None
@@ -9376,6 +9405,31 @@ def _read_unit_page(vault_root: Path, resolved_path: str, unit_ref: str, *, reso
     return page, released, unit
 
 
+#: The budget stage a page read names when the request's deadline stopped the lookup of its page.
+_READ_PAGE_LOOKUP_STAGE = "read_memory.page_lookup"
+
+
+def _resolve_read_page(vault_root: Path, value: str) -> str:
+    """The path of the page a read names, looked up within the request's deadline.
+
+    A budgeted lookup stops its lock waits in time to deliver a retryable refusal. Without a
+    budget it resolves exactly as `page_names.resolve_page` does.
+    """
+    budget = request_budget_module.current()
+    if budget is None:
+        return page_names_module.resolve_page(vault_root, value, serve_stale=True)
+    try:
+        with (
+            request_budget_module.leaving(request_budget_module.DELIVERY_RESERVE_SECONDS),
+            request_budget_module.checking(request_budget_module.nearest_checkpoint()),
+        ):
+            return page_names_module.resolve_page(vault_root, value, serve_stale=True)
+    except request_budget_module.ReadBudgetExhausted:
+        # A BaseException: uncaught, the MCP middleware re-raises it for a call that bound no checkpoint.
+        budget.note_truncated(_READ_PAGE_LOOKUP_STAGE)
+        raise page_names_module.PageLookupDeadline() from None
+
+
 def read_memory_stored(
     vault_root: Path,
     path: str,
@@ -9502,7 +9556,7 @@ def read_memory_stored(
             if alias is not None:
                 def resolve(_document):
                     return unit_anchors.hidden(unit_ref)
-            path = page_names_module.resolve_page(vault_root, path, serve_stale=True)
+            path = _resolve_read_page(vault_root, path)
             resolved_path = _resolve_memory_identifier(vault_root, path, serve_stale=True)
             selected = _read_unit_page(vault_root, resolved_path, unit_ref, resolve=resolve)
         page, released, unit = selected
@@ -9544,7 +9598,7 @@ def read_memory_stored(
                 continuation=history_continuation,
             )
         return out
-    path = page_names_module.resolve_page(vault_root, path, serve_stale=True)
+    path = _resolve_read_page(vault_root, path)
     from .vault_store import read as store_read
 
     with store_read.request_snapshot(vault_root) if expand_embeds else nullcontext():
@@ -9720,7 +9774,7 @@ def _cited_by_continuation(vault_root: Path, page: str, token: str, *, conflicti
         raise context_views_module.invalid_continuation()
     ref = page if memory_refs_module.parse_memory_ref(page) is not None else next(iter(
         ref for ref in memory_refs_module.ReferenceIndex(vault_root).refs_for_paths(list(
-            get_page_module.spellings(page_names_module.resolve_page(vault_root, page, serve_stale=True)))).values()
+            get_page_module.spellings(_resolve_read_page(vault_root, page)))).values()
         if ref), None)
     try:
         answer = (_page_citations().without_page(vault_root, token) if ref is None
@@ -11531,8 +11585,12 @@ def op_transfer_artifact(
             except (ValueError, OpError) as error:
                 # One refused page leaves the others deliverable; the reply names which one failed.
                 handoffs.append({"page": named, "error": {"message": str(error)}})
+        from . import artifact_recovery
         from . import upload_handoff as _upload_handoff
 
+        for handoff in handoffs:
+            if "deliveries" in handoff:
+                artifact_recovery.set_remaining_lifetimes(handoff["deliveries"])
         return {
             "outcome": _download_outcome(handoffs),
             "if_transfer_fails": _upload_handoff.TRANSFER_FAILURE,
@@ -12357,9 +12415,9 @@ _TilePairs = Annotated[list[list[int]] | None, BeforeValidator(_tile_pairs)]
 def op_read_media(
     vault_root: Path,
     path: str | None = None,
-    media: Literal["video", "image", "preview"] = "video",
+    media: Literal["video", "image", "preview", "audio"] = "video",
     paths: list[str] | None = None,
-    max_frames: int = 8,
+    max_frames: int | None = None,
     start_sec: float | None = None,
     end_sec: float | None = None,
     max_side: int | Literal["original"] | None = None,
@@ -12367,14 +12425,17 @@ def op_read_media(
     rotate: Literal[90, 180, 270] | None = None,
     tile: _TilePairs = None,
     tile_side: int | None = None,
+    at_sec: float | None = None,
 ) -> fastmcp_types.ToolResult:
-    """Show images, sampled video frames or a stored preview inline (MCP only).
+    """Show images, sampled video frames or a stored preview inline, or measure audio (MCP only).
 
     Args:
-        path: Image or video path.
+        path: Image, video or audio path.
         paths: Images to show, in order.
+        max_frames: Video frames, default 8.
         start_sec: Start, seconds.
-        end_sec: End, seconds.
+        end_sec: End, seconds; audio reads at most 60 s.
+        at_sec: The one video frame on screen at this time.
         max_side: Long side px or "original".
         region: Crop [x, y, w, h] as fractions, for detail.
         rotate: Clockwise turn in degrees.
@@ -12407,15 +12468,82 @@ def op_read_media(
             vault_root, path=path, paths=paths, max_side=max_side, region=region, rotate=rotate, tile=tile,
             tile_side=tile_side,
         )
+    if media == "audio":
+        if path is None or paths is not None:
+            raise ValueError("MEDIA_PATH_REQUIRED: an audio read takes one `path`")
+        return _audio_result(vault_root, path, start_sec=start_sec, end_sec=end_sec)
     if path is None or paths is not None:
         raise ValueError("MEDIA_PATH_REQUIRED: a video read takes one `path`")
-    return op_get_video_frames(
-        vault_root,
-        path=path,
-        max_frames=max_frames,
-        start_sec=start_sec,
-        end_sec=end_sec,
-        max_side=max_side,
+    return _video_frames_result(vault_root, path, max_frames=max_frames, start_sec=start_sec, end_sec=end_sec,
+                                max_side=max_side, at_sec=at_sec)
+
+
+def _audio_result(vault_root: Path, path: str, *, start_sec: float | None,
+                  end_sec: float | None) -> fastmcp_types.ToolResult:
+    """The audio read's tool result: one metadata block, then the spectrogram as one PNG block.
+
+    The metadata carries the excerpt's download link (D6), or why this deployment cannot mint one.
+    """
+    from . import artifact_recovery, audio_read
+
+    if cloud_cell_module.cloud_mode_enabled():
+        # The surface already withholds this action on a Cloud cell; a direct call gets the same reason.
+        raise ValueError(f"AUDIO_UNAVAILABLE: {CLOUD_WITHHELD_ACTIONS[('read_media', 'audio')][0]}")
+    # The frame release gate: audio, like frames, is a direct representation of the original (D5).
+    if not egress_module.release_allows_frames(vault_root, path):
+        raise ValueError(f"NOT_FOUND: {vault.missing_path_reason(path)}")
+    try:
+        read = audio_read.read_audio(vault_root, path, start_sec=start_sec, end_sec=end_sec)
+    except audio_read.AudioReadError as error:
+        raise ValueError(f"{error.code}: {error.reason}") from error
+    decoded, track = read.decoded, read.decoded.track
+    start, end = round(decoded.start_sec, 3), round(decoded.end_sec, 3)
+    outcome = f"Measured {end - start:.1f} s of audio from {start:g} s to {end:g} s; the spectrogram is below."
+    if read.cut_by_cap:
+        outcome += f" The range was cut to its first {audio_read.cap_seconds()} s; read on from {end:g} s for more."
+    try:
+        if track.channels is not None and track.channels > audio_read.FLAC_MAX_CHANNELS:
+            raise ValueError(f"EXCERPT_UNAVAILABLE: the recording has {track.channels} channels and a lossless excerpt "
+                             f"holds at most {audio_read.FLAC_MAX_CHANNELS}")
+        # The grant covers the effective range only, never more than the cap, whatever the rounding above.
+        link = artifact_recovery.prepare_excerpt(vault_root, read.path,
+                                                 (start, min(end, start + audio_read.cap_seconds())))
+        excerpt = {"status": "available", **link,
+                   "note": "Give this link to the person: it downloads the range as a lossless file they can play. "
+                           "It expires; read again for a fresh one."}
+        outcome += " The excerpt link downloads this range as a file the person can play."
+    except ValueError as refused:  # Includes RecoveryUnavailable, with the reason download_files gives.
+        excerpt = {"status": "unavailable", "reason": str(refused)}
+        outcome += " No excerpt link can be made here; the reason is in `excerpt`."
+    meta = {
+        "outcome": outcome,
+        "path": read.path,
+        "duration_sec": None if track.duration_sec is None else round(track.duration_sec, 3),
+        "requested": {"start_sec": read.requested[0], "end_sec": read.requested[1]},
+        "effective": {"start_sec": start, "end_sec": end},
+        "codec": track.codec,
+        "codec_name": track.codec_long_name,
+        "sample_rate": track.sample_rate,
+        "channels": track.channels,
+        "lossy": "unknown" if track.lossy is None else track.lossy,
+        "lossy_note": audio_read.lossy_note(track.lossy),
+        "excerpt": excerpt,
+        "levels": {
+            "peak_dbfs": list(read.levels.peak_dbfs),
+            "rms_dbfs": list(read.levels.rms_dbfs),
+        },
+        "bands": [{"nominal_hz": band.nominal_hz, "dbfs": list(band.dbfs)} for band in read.bands],
+        "measurement_note": (
+            "Levels are in dBFS, where a full-scale sine reads 0; peaks are sample peaks. Each value lists one entry "
+            "per channel, and null means no energy. Bands are one-third-octave bands named by their nominal centre "
+            f"in Hz, measured with bins {read.band_bin_hz:.2g} Hz wide. The spectrogram's frequency axis is linear "
+            f"from 0 to {track.sample_rate / 2000:g} kHz, and its colour scale runs from -120 to 0 dBFS."
+        ),
+    }
+    return fastmcp_types.ToolResult(
+        content=[fastmcp_types.TextContent(type="text", text=json.dumps(meta, ensure_ascii=False)),
+                 fastmcp_types.Image(data=read.spectrogram.png, format="png").to_image_content()],
+        structured_content=meta,
     )
 
 
@@ -19797,6 +19925,11 @@ def _cloud_previews_selected() -> bool:
     return _cloud_engine_selected(media_engines.PREVIEWS)
 
 
+def _cloud_audio_selected() -> bool:
+    """Never: the audio read decodes in the serving process, and a Cloud cell has no audio engine to select."""
+    return False
+
+
 #: One operation of a served command withheld from a Cloud cell, keyed (command, action), with why.
 #: Each entry lifts when the cell selects the engine that serves the action; until then the
 #: surface cannot even spell it, so a search's media_view move is never offered for it.
@@ -19806,6 +19939,7 @@ CLOUD_WITHHELD_ACTIONS = MappingProxyType({
     ("read_media", "image"): ("the cell is not running the image-view engine", _cloud_images_selected),
     ("read_media", "video"): ("the cell is not running the video-frames engine", _cloud_frames_selected),
     ("read_media", "preview"): ("the cell is not running the previews engine", _cloud_previews_selected),
+    ("read_media", "audio"): ("audio is not read on a Cloud cell", _cloud_audio_selected),
 })
 
 

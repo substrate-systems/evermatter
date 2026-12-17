@@ -315,10 +315,13 @@ _FACTS_TTL_SECONDS = 300.0
 
 
 def _sweep_facts_locked(now: float) -> None:
+    from . import call_spans
+
+    # A call still running keeps its facts however long it has run, as its spans are kept.
     for token in [
         token
         for token, entry in _call_facts.items()
-        if now - float(entry["at"]) > _FACTS_TTL_SECONDS
+        if now - float(entry["at"]) > _FACTS_TTL_SECONDS and not call_spans.is_in_flight(token)
     ]:
         _call_facts.pop(token, None)
 

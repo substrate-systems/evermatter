@@ -113,6 +113,7 @@ def loopback_mcp(
     arm_env: Mapping[str, str] | None = None,
     fault: bool = False,
     rest_api_key: str | None = None,
+    https_origin: bool = False,
 ) -> Iterator[dict]:
     """Serve the arm's product on 127.0.0.1 and yield the session's ``--mcp-config`` entry.
 
@@ -124,10 +125,14 @@ def loopback_mcp(
     ``surface`` sets the ``EVERMATTER_SURFACE`` it serves. ``fault`` starts it with the hooks of ``save_fault.py``,
     which stay idle until the runner arms them. ``rest_api_key`` turns on this server's ``/api/*`` facade under
     that key, which the case hands to the unit's hooks (``hooks_reach_service``); it opens nothing beyond this
-    loopback port, and the runner mints a fresh one per unit.
+    loopback port, and the runner mints a fresh one per unit. ``https_origin`` gives the server an HTTPS public
+    origin on the same port, as the personal service behind its TLS tunnel has, so it mints download and excerpt
+    links; the session still connects over loopback HTTP, and nothing in the unit can fetch those links.
     """
     port = free_port()
     base_url = f"http://127.0.0.1:{port}"
+    # The product mints a download link only under an HTTPS origin; the sign-in's issuer and audience follow it.
+    origin = f"https://127.0.0.1:{port}" if https_origin else base_url
     signing_root = secrets.token_hex(16)
     home = root / "auth-home"
     # Placeholders: the loopback server never signs a person in through GitHub, and only the arm's own
@@ -137,7 +142,7 @@ def loopback_mcp(
         **child_env(root, arm, arm_env),
         **({"EVERMATTER_SURFACE": surface} if surface else {}),
         "FASTMCP_HOME": str(home),
-        "EVERMATTER_BASE_URL": base_url,
+        "EVERMATTER_BASE_URL": origin,
         "GITHUB_CLIENT_ID": "incident-loopback",
         "GITHUB_CLIENT_SECRET": secrets.token_hex(16),
         "EVERMATTER_GITHUB_USERNAME": login,
@@ -151,7 +156,7 @@ def loopback_mcp(
     }
     token = mint(
         {
-            "base_url": base_url,
+            "base_url": origin,
             "home": str(home),
             "signing_root": signing_root,
             "user_id": user_id,
