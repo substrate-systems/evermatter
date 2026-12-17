@@ -853,7 +853,8 @@ def _definition_from_entry(
             findings.append(f"domain {key!r} parent is ignored: {exc}")
     proactive_capture = existing.proactive_capture if existing else None
     if axis == "domain" and "proactive_capture" in entry:
-        from . import envelope  # lazy: envelope's own imports must not load this module at import time
+        # Imported here, not at the top: `envelope` must not load this module while it is itself importing.
+        from . import envelope
 
         declared = entry["proactive_capture"]
         if declared is None:

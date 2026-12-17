@@ -1682,7 +1682,8 @@ def _undeclared_referents_projection(leaf: Any) -> dict[str, Any] | None:
         projected = [_undeclared_referent(item) for item in names]
         if any(item is None for item in projected):
             continue
-        guidance = referents_guidance()
+        # A name found in a lowered domain keeps that value: the vault-wide one may be higher than the page's.
+        guidance = referents_guidance(value.get("disposition"))
         return None if guidance is None else {"names": projected, "guidance": guidance}
     return None
 

@@ -62,6 +62,11 @@ def rank(value: str) -> int:
     return envelope.RANGES["proactive_capture"].index(value)
 
 
+def lowest(*values: str) -> str:
+    """The lowest of values of the closed range."""
+    return min(values, key=rank)
+
+
 def vault_wide() -> str:
     """The vault-wide value this request is under."""
     return envelope.active()["proactive_capture"]
@@ -106,7 +111,7 @@ def _lowest(wide: str, taxonomy: Any, domains: Iterable[str]) -> str:
 
 def _unreadable(wide: str) -> str:
     # A registry that cannot be read must not hand back a value the owner may have lowered: ask first.
-    return min(wide, "advisory", key=rank)
+    return lowest(wide, "advisory")
 
 
 def value_for(vault_root: Path, domains: Iterable[str]) -> str:
@@ -152,6 +157,45 @@ def value_for_page(vault_root: Path, frontmatter: Mapping[str, Any]) -> str:
     except Exception:  # noqa: BLE001 - a read that fails lowers, never raises, a save's advice
         log.debug("capture scopes unreadable (non-fatal)", exc_info=True)
         return _unreadable(wide)
+
+
+def context_domains(vault_root: Path, context: Mapping[str, Any]) -> tuple[str, ...]:
+    """The domains a workflow context names: its domain, and its project's declared and carried domains.
+
+    `context` is a workflow contract's normalized context: each of `project`, `domain` and `activity` is a
+    `(state, value)` pair, and only a `known` value names anything.
+    """
+    def known(name: str) -> str | None:
+        state, value = context.get(name) or ("unknown", None)
+        return value if state == "known" else None
+
+    found: list[str] = []
+    if (domain := known("domain")) is not None:
+        found.append(domain)
+    if (project := known("project")) is not None:
+        declared, carried = _owner_project_topics(Path(vault_root))
+        found.extend((*declared.get(project, ()), *carried.get(project, ())))
+    return tuple(dict.fromkeys(found))
+
+
+def cap_effective_capture(vault_root: Path, context: Mapping[str, Any], effective: dict[str, Any]) -> dict[str, Any]:
+    """A workflow contract's effective capture, with proactive capture withheld where the context's domains lowered it.
+
+    The level's own gate already follows the vault-wide value, so a context whose domains leave that value
+    alone keeps the gate as the level gave it; only a domain value below the vault-wide one withholds.
+    """
+    try:
+        domains = context_domains(vault_root, context)
+        lowered = bool(domains) and value_for(vault_root, domains) != vault_wide()
+    except Exception:  # noqa: BLE001 - a value that cannot be read withholds, as the resolver does
+        log.debug("capture scopes unreadable (non-fatal)", exc_info=True)
+        lowered = True
+    if not lowered:
+        return effective
+    return {
+        kind: {**rule, "proactive_permitted": False, "proactive_requires": []}
+        for kind, rule in effective.items()
+    }
 
 
 def domain_values(vault_root: Path, *, with_unresolved: bool = False) -> tuple[DomainValue, ...]:

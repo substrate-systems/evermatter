@@ -75,6 +75,7 @@ from . import capabilities as capabilities_module
 from . import capture_attempts as capture_attempts_module
 from . import capture_carrier as capture_carrier_module
 from . import capture_inventory as capture_inventory_module
+from . import capture_scopes as capture_scopes_module
 from . import client_config as client_config_module
 from . import cloud_cell as cloud_cell_module
 from . import compile_proposal as compile_proposal_module
@@ -16500,9 +16501,14 @@ def _workflow_contract_schema_operation(
                 # only under the unreadable-record floor, and that is exactly
                 # the case where reporting the served level's gate here would
                 # grant proactive writes the request had already refused.
-                result["effective_capture"] = prominence_module.effective_capture(
-                    result["decision"]["capture"],
-                    prominence_module.effective_capture_level(),
+                # A domain the owner quieted withholds proactive capture whatever the level would permit.
+                result["effective_capture"] = capture_scopes_module.cap_effective_capture(
+                    vault_root,
+                    result["context"],
+                    prominence_module.effective_capture(
+                        result["decision"]["capture"],
+                        prominence_module.effective_capture_level(),
+                    ),
                 )
             return result
         if operation == "preview":
