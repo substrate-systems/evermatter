@@ -913,6 +913,10 @@ def op_memory_settings(
     touched = set(change or reset or ())
     replaced = {name: prior[name] for name in touched if name in prior and name not in scoped}
     replaced.update(scoped)
+    if scoped:
+        # A domain write is a vault write, so the compact save projection keeps only this sentence of the reply.
+        reply["operation"] = DOMAIN_SETTING
+        reply["outcome"] = _domain_outcome(scoped[DOMAIN_SETTING], change)
     if change and context is None and "involvement" in change:
         # The identity-wide write landed, but the detected context's own saved
         # override is still in force there — the reply says so.
@@ -925,6 +929,16 @@ def op_memory_settings(
     if replaced:
         reply["replaced"] = replaced
     return reply
+
+
+def _domain_outcome(prior: dict[str, Any], change: dict[str, Any] | None) -> str:
+    """What a domain change or reset did and what it replaced, in one sentence the agent can repeat."""
+    nested = (change or {}).get(DOMAIN_SETTING)
+    now = nested.get("value") if isinstance(nested, dict) else None
+    none = "no value of its own, so the vault-wide value applies"
+    before = SAVING_WITHOUT_ASKING_MEANING.get(prior["value"], none) if prior["value"] else none
+    after = SAVING_WITHOUT_ASKING_MEANING.get(now, none) if now else none
+    return f"Saving without asking in {prior['domain']} is now {now or 'unset'}: {after} It was {prior['value'] or 'unset'}: {before}"
 
 
 def _domain_prior(vault_root: Path, change: dict[str, Any] | None, domain: object) -> dict[str, Any]:

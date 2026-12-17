@@ -187,8 +187,8 @@ def test_a_page_in_a_domain_the_owner_quieted_asks_before_it_offers_a_save_and_s
 
     assert "offer the save in one line and stop" in quiet["undeclared_referents"]["guidance"]
     assert "offer the save in one line and stop" not in elsewhere["undeclared_referents"]["guidance"]
-    assert quiet["diagnostics"]["capture_scope"]["domains"] == ["health"]
-    assert "capture_scope" not in elsewhere.get("diagnostics", {})
+    assert quiet["diagnostics"]["creation"]["capture_scope"]["domains"] == ["health"]
+    assert "capture_scope" not in json.dumps(elsewhere)
 
 
 def test_an_edit_lists_only_the_name_it_adds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

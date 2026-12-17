@@ -557,22 +557,26 @@ def _domain_row(show, domain):
 
 
 def test_a_domain_change_is_kept_on_the_domain_entry_and_a_reset_removes_it(owner, vault):
-    """The owner's per-domain value must reach the registry and leave the vault-wide setting and the entry's meaning alone."""
+    """The owner's per-domain value must reach the registry, leave the vault-wide setting alone, and be told back to the agent."""
     from evermatter import source_taxonomy
     from evermatter.vocabulary import registry
 
     with request_scope(owner):
         wide = _setting(_invoke(vault), "saving_without_asking")["value"]
         reply = _invoke(vault, change={"saving_without_asking": {"value": "advisory", "domain": "health"}})
+        shown = _invoke(vault)
         entry = registry.load(source_taxonomy.DOMAIN_SPEC, vault).entries["health"]
         cleared = _invoke(vault, reset=["saving_without_asking"], domain="health")
+        shown_after = _invoke(vault)
         after = registry.load(source_taxonomy.DOMAIN_SPEC, vault).entries["health"]
 
-    assert _setting(reply, "saving_without_asking")["value"] == wide
-    assert _domain_row(reply, "health")["value"] == "advisory" and _domain_row(reply, "health")["in_force"] is True
-    assert reply["replaced"]["saving_without_asking"] == {"domain": "health", "value": None}
+    assert "Saving without asking in health is now advisory" in reply["user_summary"]
+    assert "It was unset" in reply["user_summary"], "the sentence names what the change replaced, so it can be undone"
+    assert _setting(shown, "saving_without_asking")["value"] == wide
+    assert _domain_row(shown, "health")["value"] == "advisory" and _domain_row(shown, "health")["in_force"] is True
     assert entry.attributes["proactive_capture"] == "advisory" and entry.label == "Health"
-    assert _domain_row(cleared, "health") is None
+    assert "is now unset" in cleared["user_summary"] and "It was advisory" in cleared["user_summary"]
+    assert _domain_row(shown_after, "health") is None
     assert not after.attributes.get("proactive_capture") and after.label == "Health"
 
 
