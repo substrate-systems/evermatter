@@ -1907,3 +1907,28 @@ def test_a_write_replaces_the_stale_record_that_the_anchor_writer_left(served, w
     assert slot.after_path == LIFECYCLE_PAGE
     assert slot.after_source_hash == vault_files.content_hash(stored_text)
     assert slot.after_fingerprint == semantic_contract.review_content_fingerprint(LIFECYCLE_PAGE_ID, stored_text)
+
+
+def test_an_embed_into_a_profile_follows_the_step_its_refusal_names(served, writer):  # noqa: F811
+    home = "Knowledge Base/Notes/Games log.md"
+    profile = "Knowledge Base/Notes/Profiles/Games.md"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the games pages.", puts=(
+        write.PagePut(home, b"---\ntitle: Games log\n---\n\n# Games log\n\n- [rule] Tactical cooperative play only. ^coop\n"),
+        write.PagePut(profile, b"---\ntitle: Games\ntype: profile\nstatus: draft\n---\n\n# Games\n\nShort sessions.\n"),
+    )))
+    with principal.library_scope():
+        [unit] = semantic_index.selected_parent_index_state(served, home).document.units
+        # An embed takes neither validate_only nor transition_token, so its refusal must name a call that does.
+        with pytest.raises(Exception) as refused:
+            commands.op_observe_memory(served, profile, operation="embed", unit_ref=unit.unit_ref, reason="Cite it.")
+        assert "edit_memory" in str(refused.value) and "validate_only=true" in str(refused.value)
+        change = {"kind": "replace_string", "old_string": "Short sessions.\n",
+                  "new_string": "Short sessions.\n\n![[Games log]]\n"}
+        preview = commands.op_edit_memory(
+            served, path=profile, why="cite the rule", operation={**change, "validate_only": True},
+        )
+        token = preview["semantic"]["transition_token"]
+        commands.op_edit_memory(
+            served, path=profile, why="cite the rule", operation={**change, "transition_token": token},
+        )
+    assert b"Games log]]" in stored_body(served, profile)

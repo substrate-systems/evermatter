@@ -36,8 +36,8 @@ what it exercises.
   `service.env`; one test per cause shows it in the CLI's `LOCAL_SERVICE_UNREACHABLE` error; the hook tests pass
   unchanged.
 - [x] 2.3 Take the clock at the entry module's first statement. Default the deadline to 18 seconds, let
-  `--deadline` lower it, and refuse a higher value. Before each socket read and send, set the socket's timeout
-  to the time that remains, in the CLI's own opener in `agenda_client.py`. Proof: a listener that never answers, and one that
+  `--deadline` lower it, and refuse a higher value. Send the request on a daemon thread joined with the time that
+  remains, in `agenda_client.py`. Proof: a listener that never answers, and one that
   sends its headers or its body a byte at a time past the deadline, each give exit 1 with
   `AGENDA_DEADLINE_PASSED` by the deadline; the trickle tests fail with one fixed timeout.
 - [x] 2.4 Map the outcomes to exit codes: 0 for a success envelope; 1 for `LOCAL_SERVICE_UNREACHABLE`,
@@ -64,7 +64,7 @@ what it exercises.
 - [x] 2.9 Give the family the session's expiry, write an expiring-session ledger entry before either record, and
   sweep up to three ended `agenda-read` sessions per call (`sweep_expiring`). Proof:
   `test_a_later_call_removes_what_a_killed_run_left`.
-- [x] 2.10 Keep the whole call within its deadline: run the setup on a daemon thread by the deadline less the
+- [x] 2.10 Keep the whole call within its deadline, while the session store answers (design, Debt): run the setup on a daemon thread by the deadline less the
   cleanup reserve, and bound the cleanup by the deadline. Answer any other request error with
   `AGENDA_READ_FAILED` after the cleanup. Proof: `test_a_stuck_setup_answers_by_the_deadline` and
   `test_an_unexpected_read_error_answers_one_envelope_after_the_cleanup`.
@@ -152,7 +152,7 @@ what it exercises.
 ## 7. Delivery
 
 - [x] 7.1 Add a user note, or put `User note: none` in the pull request when no person would notice it.
-- [ ] 7.2 Tell the census script's owner every departure from the contract first agreed with them:
+- [x] 7.2 Tell the census script's owner every departure from the contract first agreed with them:
   1. The subcommand is `evermatter agenda`, a lean command that reads no vault.
   2. The reply sits in the success envelope's `data`.
   3. A row's kind is `row_kind`, not `kind`.

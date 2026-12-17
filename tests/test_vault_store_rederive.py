@@ -942,6 +942,11 @@ def test_an_owner_upgrade_restarts_an_older_pass_and_resumes_its_own_generation(
             tx.execute("DROP TABLE unit_row_keys")
             tx.execute("DROP TABLE title_fts")
             tx.execute("DROP TABLE wikilink_keys")
+            # Version 2 had no trigger on this table; a later owner's trigger reads the column, which blocks the drop.
+            for (trigger,) in tx.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'graph_dependencies'"
+            ).fetchall():
+                tx.execute(f'DROP TRIGGER "{trigger}"')
             tx.execute("ALTER TABLE graph_dependencies DROP COLUMN body_link")
             tx.execute("DROP INDEX idx_graph_edges_raw_target")
             tx.execute("ALTER TABLE graph_edges DROP COLUMN raw_target")

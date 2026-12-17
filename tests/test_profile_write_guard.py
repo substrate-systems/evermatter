@@ -48,7 +48,8 @@ def _bytes(vault: Path, path: str) -> bytes:
 def test_an_unreviewed_profile_edit_is_refused_and_leaves_the_page(pages: Path) -> None:
     before = _bytes(pages, PROFILE)
 
-    with pytest.raises(ValueError, match="PROFILE_PREVIEW_REQUIRED.*preview"):
+    # Each tool's refusal names the arguments that tool sends, not another tool's.
+    with pytest.raises(ValueError, match="PROFILE_PREVIEW_REQUIRED.*validate_only=true.*transition_token"):
         _edit(pages, PROFILE, old_string="Tactical", new_string="Slow")
 
     assert _bytes(pages, PROFILE) == before
@@ -83,7 +84,7 @@ def test_an_ordinary_note_edits_without_a_preview(pages: Path) -> None:
 
 def test_an_added_line_needs_the_preview_of_that_line(pages: Path) -> None:
     line = {"operation": "add", "category": "rule", "content": "Prefer short sessions."}
-    with pytest.raises(ValueError, match="PROFILE_PREVIEW_REQUIRED"):
+    with pytest.raises(ValueError, match='PROFILE_PREVIEW_REQUIRED.*operation="validate".*transition_token'):
         commands.op_observe_memory(pages, PROFILE, **line)
     preview = commands.op_observe_memory(pages, PROFILE, **{**line, "operation": "validate"})
 
@@ -94,7 +95,7 @@ def test_an_added_line_needs_the_preview_of_that_line(pages: Path) -> None:
 
 def test_a_new_profile_needs_its_preview_hash(vault: Path, owner_scope: None) -> None:
     page = {"content": CHEAP, "title": "Games", "note_type": "profile", "status": "draft", "topics": ["games"]}
-    with pytest.raises(ValueError, match="PROFILE_PREVIEW_REQUIRED"):
+    with pytest.raises(ValueError, match="PROFILE_PREVIEW_REQUIRED.*validate_only=true.*draft_hash"):
         commands.op_remember(vault, **page)
     # The writer names a new page from its title, so the test finds it in the profile area.
     assert not list((vault / KB / "Notes" / "Profiles").glob("*.md"))
@@ -163,7 +164,9 @@ def test_a_connected_agent_edits_a_profile_with_the_review_its_preview_returned(
 
 def test_a_connected_agent_adds_a_profile_line_with_the_review_its_preview_returned(pages: Path, mcp) -> None:
     line = {"note": PROFILE, "category": "rule", "text": "Prefer short sessions."}
-    assert _public(mcp, "add_observation", **line)["error"]["code"] == "PROFILE_PREVIEW_REQUIRED"
+    refused = _public(mcp, "add_observation", **line)["error"]
+    assert refused["code"] == "PROFILE_PREVIEW_REQUIRED"
+    assert "preview=true" in refused["message"] and "`review`" in refused["message"]
     review = _public(mcp, "add_observation", **line, preview=True)["semantic"]["review_token"]
 
     _public(mcp, "add_observation", **line, review=review)
@@ -224,3 +227,40 @@ def test_a_connected_agent_cannot_promote_a_note_to_a_profile_by_superseding_it(
 
     assert refusal["code"] == "PROFILE_SUPERSESSION_REFUSED"
     assert _bytes(pages, NOTE) == before
+
+
+# The refusal's step is followed as written: each grouped operation previews and commits with its own arguments.
+
+
+def test_a_superseded_profile_line_follows_the_step_its_refusal_names(pages: Path) -> None:
+    claim = {"operation": "supersede", "unit": "coop", "content": "Prefer short sessions.", "reason": "owner changed it"}
+    with pytest.raises(ValueError, match="PROFILE_PREVIEW_REQUIRED.*validate_only=true.*transition_token"):
+        commands.op_observe_memory(pages, PROFILE, **claim)
+    preview = commands.op_observe_memory(pages, PROFILE, validate_only=True, **claim)
+
+    commands.op_observe_memory(pages, PROFILE, transition_token=preview["semantic"]["transition_token"], **claim)
+
+    assert b"Prefer short sessions." in _bytes(pages, PROFILE)
+
+
+def test_an_overwritten_profile_file_follows_the_step_its_refusal_names(pages: Path) -> None:
+    page = {"path": PROFILE, "content": f"# Games\n\n{CHEAP}- [rule] Slow play.\n", "overwrite": True,
+            "frontmatter": {"type": "profile", "status": "draft", "topics": ["games"]}}
+    with pytest.raises(ValueError, match="PROFILE_PREVIEW_REQUIRED.*validate_only=true.*draft_token"):
+        commands.op_create_file(pages, **page)
+    preview = commands.op_create_file(pages, **page, validate_only=True)
+
+    commands.op_create_file(pages, **page, draft_token=preview["draft_token"])
+
+    assert b"Slow play." in _bytes(pages, PROFILE)
+
+
+def test_an_appended_profile_file_follows_the_step_its_refusal_names(pages: Path) -> None:
+    line = {"path": PROFILE, "content": "\n## Notes\n\n- [rule] Short sessions.\n"}
+    with pytest.raises(ValueError, match="PROFILE_PREVIEW_REQUIRED.*validate_only=true.*semantic_transition_token"):
+        commands.op_append_to_file(pages, **line)
+    preview = commands.op_append_to_file(pages, **line, validate_only=True)
+
+    commands.op_append_to_file(pages, **line, semantic_transition_token=preview["transition_token"])
+
+    assert b"Short sessions." in _bytes(pages, PROFILE)

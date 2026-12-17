@@ -5,7 +5,7 @@
 {{- end }}
 {{- include "exomem.requirePrivateRangesDenied" (dict "root" . "feature" "cloudGateway.transferTools") }}
 {{- end }}
-{{- if .Values.cloudGateway.uploadCellIds }}
+{{- if include "exomem.uploadCells" . }}
 {{- if not .Values.cloudGateway.enabled }}
 {{- fail "cloudGateway.uploadCellIds requires cloudGateway.enabled" }}
 {{- end }}
@@ -95,13 +95,18 @@ spec:
                   name: {{ .Values.cloudGateway.artifactSigningKeySecretName }}
                   key: {{ .Values.cloudGateway.artifactSigningKeySecretKey }}
             {{- end }}
-            {{- if .Values.cloudGateway.uploadCellIds }}
+            {{- if include "exomem.uploadCells" . }}
             # The same list cellctl reads (CELLCTL_UPLOAD_CELL_IDS), as the JSON array
             # of cell IDs that the gateway parses.
             - name: {{ include "exomem.settingPrefix" $ }}CLOUD_UPLOAD_ENABLED
               value: "true"
             - name: {{ include "exomem.settingPrefix" $ }}CLOUD_UPLOAD_CELL_IDS
               value: {{ .Values.cloudGateway.uploadCellIds | toJson | quote }}
+            {{- if .Values.cloudGateway.uploadAllCells }}
+            # Every cell is selected for uploads; the gateway ignores the list above.
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_UPLOAD_ALL_CELLS
+              value: "true"
+            {{- end }}
             {{- if and .Values.cloudGateway.uploadSessions .Values.cloudGateway.uploadSessions.cellIds }}
             # add-cloud-upload-sessions: the gateway serves /upload/sessions
             # once any cell serves sessions; a cell outside the list answers them 404 itself.

@@ -97,6 +97,10 @@ class SpaceRefusal(OpError):
         super().__init__(media_capacity.UPLOAD_SPACE_BUSY, "", details={})
         self._say(None)
 
+    def renewed(self) -> SpaceRefusal:
+        """The same refusal built for the caller bound now, for an answer given later on another thread."""
+        return SpaceRefusal(self.vault, **self._figures)
+
     @property
     def shortfall(self) -> int:
         """The bytes that must come free for this allocation to meet its floor."""

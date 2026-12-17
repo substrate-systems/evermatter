@@ -392,3 +392,48 @@ def test_a_caller_whose_declared_purpose_withholds_the_history_is_not_served_row
     assert "vocabulary_delta" not in packet_for("marketing", "marketing-first")
     assert _keys(packet_for(None, "no-purpose").get("vocabulary_delta")) == ["vault.hosts"]
     assert "vocabulary_delta" not in packet_for("marketing", "marketing-after")
+
+
+def test_an_unchanged_vault_reads_no_registry_again_and_a_promotion_is_read_at_the_next_activation(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches the owner's admission pass loading every registry on every activation, and a kept pass hiding a save.
+
+    The pass is kept under every input it reads, so an activation over an unchanged vault loads no registry, and
+    a registry save moves the overlay's identity, so the next activation reads it and owes the new entry.
+    """
+    from test_recent_promotions import _save_relation
+
+    from evermatter.vocabulary import registry
+
+    loads: list[str] = []
+    real_load = registry.load
+
+    def counted_load(spec, *args, **kwargs):
+        loads.append(spec.name)
+        return real_load(spec, *args, **kwargs)
+
+    monkeypatch.setattr(registry, "load", counted_load)
+
+    def activate() -> list[str]:
+        packet = {"budget": {"limit_chars": 4000, "used_chars": 0}}
+        with library_scope():
+            vocabulary_delta.for_packet(vault, packet)
+        return _keys(packet.get("vocabulary_delta"))
+
+    _as(monkeypatch, "session-a")
+    _save_relation(vault, "vault.hosts", parent="relates_to")
+    _as(monkeypatch, "session-b")
+    assert activate() == ["vault.hosts"]
+
+    loads.clear()
+    assert activate() == []
+    assert activate() == []
+    assert loads == [], "an unchanged vault must not load its registries again"
+
+    _as(monkeypatch, "session-a")
+    _save_relation(vault, "vault.runs", parent="relates_to")
+    _as(monkeypatch, "session-b")
+    loads.clear()
+    assert activate() == ["vault.runs"]
+    assert "relations" in loads

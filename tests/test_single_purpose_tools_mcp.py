@@ -433,7 +433,7 @@ def test_a_refused_planning_call_names_the_values_the_parent_kind_and_the_readab
 
     async def scenario(client):
         await _create_planning_collection(client)
-        bad_status = await add(client, title="Bad status", status="bogus")
+        bad_status = await add(client, title="Bad status", status="bogus", priority="bogus")
         outcome = await add(client, title="Outcome", kind="outcome")
         ref = f"exomem://plan/2db90f18-70df-4e41-986e-2d7d7db1caca/{outcome['plan_id']}"
         wrong_kind = await add(client, title="Wrong kind", kind="work-item", parent=ref)
@@ -452,10 +452,18 @@ def test_a_refused_planning_call_names_the_values_the_parent_kind_and_the_readab
 
     bad_status, wrong_kind, missing, foreign, bad_column = _session(build(), scenario)
 
-    assert f"must be one of: {statuses}" in _refusal(bad_status)["message"]
-    assert "schema_memory" not in _refusal(bad_status)["message"]
-    # The rule names the parent kind the item's own kind requires, from the registry.
-    assert "kind work-item takes an active parent of kind: initiative" in _refusal(wrong_kind)["message"]
+    chain = (
+        "kind work-item takes an active parent of kind: initiative; "
+        "initiative takes an active parent of kind: outcome; outcome takes no parent"
+    )
+    # Failure caught: an agent that learns one constraint per refusal, so one item costs several
+    # refused calls. The refusal names every bad value and the parent chain the item will meet.
+    refused = _refusal(bad_status)["message"].lower()
+    assert f"status must be one of: {statuses}" in refused and "priority must be one of: " in refused
+    assert chain in refused
+    assert "schema_memory" not in refused
+    # The rule names the parent kind the item's own kind requires, and the rules above it, from the registry.
+    assert chain in _refusal(wrong_kind)["message"]
     # A parent that exists with the wrong kind, one that does not exist and one from another
     # collection read the same.
     assert without_kept_row(_refusal(wrong_kind)) == without_kept_row(_refusal(missing)) == without_kept_row(

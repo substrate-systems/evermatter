@@ -275,7 +275,7 @@ def test_the_settings_count_of_review_items_stops_at_the_request_deadline_while_
     _add_relation(vault, source, f"- supports [[{target.removesuffix('.md')}]]")
     _as(monkeypatch, "session-b")
     # Built once first, so the stall is the notice proofs the installed call spent its time in, not a first build.
-    memory_settings._state(vault)[0]
+    memory_settings._state(vault, None)
 
     held, release = threading.Event(), threading.Event()
 
@@ -291,7 +291,7 @@ def test_the_settings_count_of_review_items_stops_at_the_request_deadline_while_
     try:
         started = time.monotonic()
         with request_budget.bound_to(request_budget.DELIVERY_RESERVE_SECONDS + 1):
-            sentences = memory_settings._state(vault)[0]
+            sentences = memory_settings._state(vault, None)[0]
         elapsed = time.monotonic() - started
         with request_budget.bound_to(request_budget.DELIVERY_RESERVE_SECONDS + 1):
             reply = memory_settings._show(vault, None)

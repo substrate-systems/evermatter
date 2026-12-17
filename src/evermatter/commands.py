@@ -47,7 +47,15 @@ from typing import (
     get_args,
 )
 
-from pydantic import ConfigDict, Field, StrictInt, StringConstraints, WithJsonSchema
+from pydantic import (
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StringConstraints,
+    WithJsonSchema,
+)
+from pydantic_core import PydanticCustomError
 from typing_extensions import TypedDict
 
 from . import activation_conventions as activation_conventions_module
@@ -6891,9 +6899,19 @@ def op_move_file(
             fields=fields,
         )
     except move_file_module.MoveFileError as e:
-        # The outcome leads; a support code follows, marked as diagnostics.
-        raise ValueError(f"{e.code}: {e.reason}" + (f" (diagnostics: {e.diagnostics})" if e.diagnostics else "")) from e
+        raise _refusal_with_diagnostics(e.code, e.reason, e.diagnostics) from e
     return result.as_dict()
+
+
+def _refusal_with_diagnostics(code: str, reason: str, diagnostics: str) -> Exception:
+    """A move refusal as the error a client reads: the reason leads, and the support code behind it
+    (`diagnostics`) travels as a field of its own, never in the message. A refusal without one stays the
+    "CODE: reason" text."""
+    if diagnostics:
+        from .cli_ops import OpError
+
+        return OpError(code, reason, details={"diagnostics": diagnostics})
+    return ValueError(f"{code}: {reason}")
 
 
 _FOLDER_DELETE_REFUSAL = (
@@ -7378,6 +7396,21 @@ def op_get_video_frames(
         video of unknown duration); IMAGE_MAX_SIDE_INVALID (bad max_side);
         FRAME_TOO_LARGE (one frame exceeds the call's byte limit).
     """
+    return _video_frames_result(vault_root, path, max_frames=max_frames, start_sec=start_sec, end_sec=end_sec,
+                                max_side=max_side)
+
+
+def _video_frames_result(
+    vault_root: Path,
+    path: str,
+    *,
+    max_frames: int | None,
+    start_sec: float | None,
+    end_sec: float | None,
+    max_side: int | Literal["original"] | None,
+    at_sec: float | None = None,
+) -> fastmcp_types.ToolResult:
+    """The video read's tool result: one metadata block, then one JPEG block per frame in time order."""
     # Local reads gate before extraction. Cloud's preparation handshake supplies
     # the exact retained source proof before the worker decodes anything.
     if not cloud_cell_module.cloud_mode_enabled() and not egress_module.release_allows_frames(vault_root, path):
@@ -7392,6 +7425,7 @@ def op_get_video_frames(
             start_sec=start_sec,
             end_sec=end_sec,
             max_side=max_side,
+            at_sec=at_sec,
         )
     except video_frames_module.VideoFramesError as e:
         raise ValueError(f"{e.code}: {e.reason}") from e
@@ -7409,9 +7443,26 @@ def op_get_video_frames(
         "max_frames_effective": result.max_frames_effective,
         "max_side_effective": result.max_side_effective or "original",
     }
+    if result.requested_sec is not None:
+        # `timestamp_sec` is the frame's own time; this is the time asked for.
+        meta["requested_sec"] = result.requested_sec
+        # Without this line, agents called the frame "the nearest one, slightly off" and hedged on what was on screen.
+        shown = result.frames[0].timestamp_sec
+        outcome = (f"Nothing is on screen at {result.requested_sec:g} s: the video's first frame appears at {shown:g} s, "
+                   "and this is that frame." if shown > result.requested_sec else
+                   f"This is the frame on screen at {result.requested_sec:g} s. It appeared at {shown:g} s "
+                   "and stays on screen until the next frame.")
+        meta = {"outcome": outcome, **meta}
     if result.not_shown:
         # Left out at the call's byte limit, in time order: a window that starts at the first one shows them.
         meta["not_shown"] = list(result.not_shown)
+    if result.not_shown_reason is not None:
+        cause = ("ran out of request time" if result.not_shown_reason == "time"
+                 else "reached the forward-decode cap")
+        meta["not_shown_reason"] = result.not_shown_reason
+        meta["read_until_sec"] = result.read_until_sec
+        meta["note"] = (f"The read {cause} at {result.read_until_sec}s, before the end of the window; "
+                        "read a window that starts there for the rest.")
     return fastmcp_types.ToolResult(
         content=[fastmcp_types.TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
         + [fastmcp_types.Image(data=f.jpeg, format="jpeg").to_image_content() for f in result.frames],
@@ -7876,6 +7927,8 @@ def op_activate_context(
     bounded = None
     # The maintained collector also feeds host-local observations. Payloads remain opt-in.
     observation_timings = find_types.FindTimings()
+    outer_spans: list[dict[str, Any]] = []
+    activation_span = partial(call_spans_module.span, observations=outer_spans)
     packet = None
     outcome = None
     error_code = None
@@ -7925,6 +7978,7 @@ def op_activate_context(
                         # Timed for its entry alone: opening the snapshot is the prelude's one wait on the store.
                         call_spans_module.entered(
                             "activation.request_snapshot", store_read_module.request_snapshot(Path(vault_root)),
+                            observations=outer_spans,
                         ),
                     ):
                         if readiness_module.runtime_managed() and request_budget_module.current() is None:
@@ -7949,9 +8003,7 @@ def op_activate_context(
                         # map cannot starve it. A caller who is not the owner gets no block and holds back nothing.
                         from . import agenda as agenda_module
 
-                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
-                            "activation.agenda"
-                        ):
+                        with principal_module.declared_purpose_scope(purpose), activation_span("activation.agenda"):
                             agenda_block = agenda_module.prepare(vault_root, requested_chars)
                         agenda_reserve = agenda_module.reserve(agenda_block)
                         carrier_room = requested_chars - read_next_action.MAX_CHARS - later_turns - agenda_reserve
@@ -7969,7 +8021,7 @@ def op_activate_context(
                         # as the block itself is.
                         from . import subject_records
 
-                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                        with principal_module.declared_purpose_scope(purpose), activation_span(
                             "activation.subject_records_reserve"
                         ):
                             ledger_reserve = subject_records.reserve(
@@ -8012,7 +8064,7 @@ def op_activate_context(
 
                         # The ledger and the rows read the store through one shared reader slot and wall-clock bound.
                         with records_digest.open_reads(vault_root) as store_reads:
-                            with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                            with principal_module.declared_purpose_scope(purpose), activation_span(
                                 "activation.subject_records"
                             ):
                                 listed = subject_records.for_packet(
@@ -8031,20 +8083,16 @@ def op_activate_context(
                             if carry_notices:
                                 upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
                             # Also outside the cache: each resolved anchor page's sensed status.
-                            with call_spans_module.span("activation.sensed_model"):
+                            with activation_span("activation.sensed_model"):
                                 sensed_model.for_packet(vault_root, packet)
                             # After the ledger entry, which serves a collection's sums, and the notices: the rows
                             # then take what room is left, before the leads' citations.
-                            with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
-                                records_digest.SPAN
-                            ):
+                            with principal_module.declared_purpose_scope(purpose), activation_span(records_digest.SPAN):
                                 records_digest.for_packet(vault_root, packet, store_reads)
                         # Outside the shared snapshot, which holds one of the two reader slots: the citation read opens
                         # its own, and the agent's own query keeps the other. Decided under the purpose the request
                         # declared, as its leads were.
-                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
-                            "activation.cite_leads"
-                        ):
+                        with principal_module.declared_purpose_scope(purpose), activation_span("activation.cite_leads"):
                             _cite_packet_leads(vault_root, packet, listed)
                         from . import due_state as due_state_module
 
@@ -8052,12 +8100,12 @@ def op_activate_context(
                         due_state_module.for_activation(vault_root, packet, purpose=purpose)
                         # The owner's own page, from stored rows, after the guard: a withheld or restricted caller gets none.
                         if _abstention_reason(packet) != activation_result_module.WITHHELD:
-                            with call_spans_module.span("activation.owner_page"):
+                            with activation_span("activation.owner_page"):
                                 _attach_owner_page(vault_root, packet)
                         # Vocabulary added since this conversation was last told, once per admitted
                         # digest change and counted inside the packet's own `limit_chars`.
                         if carry_notices:
-                            with call_spans_module.span("activation.vocabulary_delta"):
+                            with activation_span("activation.vocabulary_delta"):
                                 vocabulary_delta_module.for_packet(
                                     vault_root, packet, session=session, after_release=deliveries,
                                 )
@@ -8065,7 +8113,7 @@ def op_activate_context(
                         # or while the rows of recent saves are still being derived: the packet says
                         # so in the words of every store-mode reader, the diagnostics name the pass,
                         # and the lanes serve.
-                        with call_spans_module.span("activation.registry_notice"):
+                        with activation_span("activation.registry_notice"):
                             registry_lag = store_read_module.request_registry_notice(vault_root)
                         if registry_lag is not None:
                             packet.update(_store_registry_lag(vault_root) or {})
@@ -8121,8 +8169,7 @@ def op_activate_context(
                 query_log.log_activation_call, vault_root, client=client, session=session,
                 duration_ms=round((time.perf_counter() - started) * 1000, 3),
                 conversation=bounded.counts if bounded is not None else None,
-                spans=[{"name": name, "ms": stage["ms"]}
-                       for name, stage in observation_timings.stages.items() if "ms" in stage],
+                spans=outer_spans + observation_timings.activation_spans(),
                 trigger=trigger, task_context_guard=dict(guard_counts) or None,
             )
             leaf_budget = None
@@ -9358,6 +9405,31 @@ def _read_unit_page(vault_root: Path, resolved_path: str, unit_ref: str, *, reso
     return page, released, unit
 
 
+#: The budget stage a page read names when the request's deadline stopped the lookup of its page.
+_READ_PAGE_LOOKUP_STAGE = "read_memory.page_lookup"
+
+
+def _resolve_read_page(vault_root: Path, value: str) -> str:
+    """The path of the page a read names, looked up within the request's deadline.
+
+    A budgeted lookup stops its lock waits in time to deliver a retryable refusal. Without a
+    budget it resolves exactly as `page_names.resolve_page` does.
+    """
+    budget = request_budget_module.current()
+    if budget is None:
+        return page_names_module.resolve_page(vault_root, value, serve_stale=True)
+    try:
+        with (
+            request_budget_module.leaving(request_budget_module.DELIVERY_RESERVE_SECONDS),
+            request_budget_module.checking(request_budget_module.nearest_checkpoint()),
+        ):
+            return page_names_module.resolve_page(vault_root, value, serve_stale=True)
+    except request_budget_module.ReadBudgetExhausted:
+        # A BaseException: uncaught, the MCP middleware re-raises it for a call that bound no checkpoint.
+        budget.note_truncated(_READ_PAGE_LOOKUP_STAGE)
+        raise page_names_module.PageLookupDeadline() from None
+
+
 def read_memory_stored(
     vault_root: Path,
     path: str,
@@ -9484,7 +9556,7 @@ def read_memory_stored(
             if alias is not None:
                 def resolve(_document):
                     return unit_anchors.hidden(unit_ref)
-            path = page_names_module.resolve_page(vault_root, path, serve_stale=True)
+            path = _resolve_read_page(vault_root, path)
             resolved_path = _resolve_memory_identifier(vault_root, path, serve_stale=True)
             selected = _read_unit_page(vault_root, resolved_path, unit_ref, resolve=resolve)
         page, released, unit = selected
@@ -9526,7 +9598,7 @@ def read_memory_stored(
                 continuation=history_continuation,
             )
         return out
-    path = page_names_module.resolve_page(vault_root, path, serve_stale=True)
+    path = _resolve_read_page(vault_root, path)
     from .vault_store import read as store_read
 
     with store_read.request_snapshot(vault_root) if expand_embeds else nullcontext():
@@ -9702,7 +9774,7 @@ def _cited_by_continuation(vault_root: Path, page: str, token: str, *, conflicti
         raise context_views_module.invalid_continuation()
     ref = page if memory_refs_module.parse_memory_ref(page) is not None else next(iter(
         ref for ref in memory_refs_module.ReferenceIndex(vault_root).refs_for_paths(list(
-            get_page_module.spellings(page_names_module.resolve_page(vault_root, page, serve_stale=True)))).values()
+            get_page_module.spellings(_resolve_read_page(vault_root, page)))).values()
         if ref), None)
     try:
         answer = (_page_citations().without_page(vault_root, token) if ref is None
@@ -11513,8 +11585,12 @@ def op_transfer_artifact(
             except (ValueError, OpError) as error:
                 # One refused page leaves the others deliverable; the reply names which one failed.
                 handoffs.append({"page": named, "error": {"message": str(error)}})
+        from . import artifact_recovery
         from . import upload_handoff as _upload_handoff
 
+        for handoff in handoffs:
+            if "deliveries" in handoff:
+                artifact_recovery.set_remaining_lifetimes(handoff["deliveries"])
         return {
             "outcome": _download_outcome(handoffs),
             "if_transfer_fails": _upload_handoff.TRANSFER_FAILURE,
@@ -11634,6 +11710,7 @@ def op_process_media(
     operation: ProcessMediaOperation = "process",
     language: str | None = None,
     multilingual: bool = False,
+    languages: list[str] | None = None,
     store: str | None = None,
     diarize: bool | None = None,
     binary_sha256: str | None = None,
@@ -11671,7 +11748,10 @@ def op_process_media(
         path: Governed KB media path; omit for bounded all-media work. Attach-speech and rename-speakers take one recording.
         paths: 1-32 unique governed paths, not for status.
         language: Speech language code; omit to detect.
-        multilingual: Detect language per window (slower).
+        multilingual: Detect language per window (slower), when the languages are unknown; for known languages use `languages`.
+        languages: Process or reprocess a recording that switches between two or more languages: the codes it holds.
+            Each long stretch is read in its own language; short phrases keep the language around them. Not with `language` or `multilingual`.
+            Only the faster-whisper engine reads a set; another engine refuses the call.
         store: Replicate only: the name of a store the vault declares.
         diarize: Request or skip speaker labels on selected audio or video. Omit to keep the item's preference.
         binary_sha256: Attach-speech and attach-readings: SHA-256 of the original, as its Source records it.
@@ -11705,7 +11785,7 @@ def op_process_media(
     if readings or retract or reader is not None:
         raise OpError("READINGS_ARGUMENTS", "readings, retract and reader belong to attach-readings")
     if operation in {"attach-speech", "rename-speakers"}:
-        if any(value is not None for value in (paths, language, store, diarize, tracks)) or multilingual:
+        if any(value is not None for value in (paths, language, languages, store, diarize, tracks)) or multilingual:
             raise OpError("MEDIA_SPEECH_ARGUMENTS", f"{operation} takes one path and its own fields only")
         return _speech_media(
             vault_root, operation, path=path, binary_sha256=binary_sha256, binary_size=binary_size,
@@ -11726,18 +11806,30 @@ def op_process_media(
         raise OpError("STORE_NOT_APPLICABLE", "store applies to replicate only")
     if operation == "reprocess" and path is None and paths is None:
         raise OpError("MEDIA_PATH_REQUIRED", "reprocess needs the path or paths of the media to extract again")
+    from .extract import LANGUAGE_SET_SEPARATOR
+
+    # One route per declaration: a set is `languages`, never a list in `language`.
+    if language is not None and LANGUAGE_SET_SEPARATOR in language:
+        raise OpError("INVALID_LANGUAGE", "language takes one code; give two or more codes as languages")
     try:
-        language, mode = media_processing.declared_language(language, multilingual)
+        language, mode = media_processing.declared_language(language, multilingual, languages)
     except media_processing.MediaProcessingError as error:
         raise OpError(error.code, error.reason) from error
-    multilingual = mode == LANGUAGE_MODE_MULTILINGUAL
+    # A set travels as its codes in `language`; only the bare mode carries no language.
+    multilingual = mode == LANGUAGE_MODE_MULTILINGUAL and language is None
+    # Refused here, before a job is queued: an engine that reads one language per file would fail every job.
+    if mode == LANGUAGE_MODE_MULTILINGUAL and language is not None:
+        from .extract import MultilingualUnsupported, configured_engine, reads_language_sets
+
+        if not reads_language_sets():
+            raise OpError("LANGUAGES_UNSUPPORTED", str(MultilingualUnsupported(configured_engine())))
     if mode is not None and operation not in {"process", "reprocess"}:
         raise OpError(
-            "LANGUAGE_NOT_APPLICABLE", "language and multilingual apply to process and reprocess only"
+            "LANGUAGE_NOT_APPLICABLE", "language, languages and multilingual apply to process and reprocess only"
         )
     if mode is not None and path is None and paths is None:
         raise OpError(
-            "MEDIA_PATH_REQUIRED", "a language or multilingual mode needs the path or paths of the media it applies to"
+            "MEDIA_PATH_REQUIRED", "a language, a set of languages or the multilingual mode needs the path or paths of the media it applies to"
         )
     if operation == "status":
         # Reads only, so there is no batch to scope.
@@ -12284,9 +12376,9 @@ def _media_remediation(code: str) -> str:
     if code == "UNSUPPORTED_MEDIA":
         return "Select a supported governed media artifact."
     if code == "INVALID_LANGUAGE":
-        return "Give the language as the short alphabetic code the speech model uses, or omit it."
+        return "Give each language as the short alphabetic code the speech model uses, or omit it."
     if code == "LANGUAGE_NOT_APPLICABLE":
-        return "Omit the language and the multilingual mode, or select audio or video media."
+        return "Omit the language, the languages and the multilingual mode, or select audio or video media."
     if code == "DIARIZE_NOT_APPLICABLE":
         return "Select audio or video with process or reprocess, or omit the speaker-label choice."
     if code == "TRANSCRIPT_COMPLETE":
@@ -12302,27 +12394,48 @@ def _media_remediation(code: str) -> str:
     return "Inspect the media artifact and retry processing."
 
 
+def _tile_pairs(value: Any) -> Any:
+    """The read's own refusal for a malformed `tile`, so the type check names the accepted form.
+
+    A bare type error ("Input should be a valid list") does not say what a tile pair is or where the grid
+    comes from; the image read's own rule does, and it is the one rule for both.
+    """
+    from . import image_view
+
+    try:
+        image_view.resolve_tiles(value)
+    except image_view.ImageViewError as error:
+        raise PydanticCustomError("tile_pairs", "{reason}", {"reason": error.reason}) from None
+    return value
+
+
+_TilePairs = Annotated[list[list[int]] | None, BeforeValidator(_tile_pairs)]
+
+
 def op_read_media(
     vault_root: Path,
     path: str | None = None,
-    media: Literal["video", "image", "preview"] = "video",
+    media: Literal["video", "image", "preview", "audio"] = "video",
     paths: list[str] | None = None,
-    max_frames: int = 8,
+    max_frames: int | None = None,
     start_sec: float | None = None,
     end_sec: float | None = None,
     max_side: int | Literal["original"] | None = None,
     region: list[float] | None = None,
     rotate: Literal[90, 180, 270] | None = None,
-    tile: list[list[int]] | None = None,
+    tile: _TilePairs = None,
     tile_side: int | None = None,
+    at_sec: float | None = None,
 ) -> fastmcp_types.ToolResult:
-    """Show images, sampled video frames or a stored preview inline (MCP only).
+    """Show images, sampled video frames or a stored preview inline, or measure audio (MCP only).
 
     Args:
-        path: Image or video path.
+        path: Image, video or audio path.
         paths: Images to show, in order.
+        max_frames: Video frames, default 8.
         start_sec: Start, seconds.
-        end_sec: End, seconds.
+        end_sec: End, seconds; audio reads at most 60 s.
+        at_sec: The one video frame on screen at this time.
         max_side: Long side px or "original".
         region: Crop [x, y, w, h] as fractions, for detail.
         rotate: Clockwise turn in degrees.
@@ -12355,15 +12468,82 @@ def op_read_media(
             vault_root, path=path, paths=paths, max_side=max_side, region=region, rotate=rotate, tile=tile,
             tile_side=tile_side,
         )
+    if media == "audio":
+        if path is None or paths is not None:
+            raise ValueError("MEDIA_PATH_REQUIRED: an audio read takes one `path`")
+        return _audio_result(vault_root, path, start_sec=start_sec, end_sec=end_sec)
     if path is None or paths is not None:
         raise ValueError("MEDIA_PATH_REQUIRED: a video read takes one `path`")
-    return op_get_video_frames(
-        vault_root,
-        path=path,
-        max_frames=max_frames,
-        start_sec=start_sec,
-        end_sec=end_sec,
-        max_side=max_side,
+    return _video_frames_result(vault_root, path, max_frames=max_frames, start_sec=start_sec, end_sec=end_sec,
+                                max_side=max_side, at_sec=at_sec)
+
+
+def _audio_result(vault_root: Path, path: str, *, start_sec: float | None,
+                  end_sec: float | None) -> fastmcp_types.ToolResult:
+    """The audio read's tool result: one metadata block, then the spectrogram as one PNG block.
+
+    The metadata carries the excerpt's download link (D6), or why this deployment cannot mint one.
+    """
+    from . import artifact_recovery, audio_read
+
+    if cloud_cell_module.cloud_mode_enabled():
+        # The surface already withholds this action on a Cloud cell; a direct call gets the same reason.
+        raise ValueError(f"AUDIO_UNAVAILABLE: {CLOUD_WITHHELD_ACTIONS[('read_media', 'audio')][0]}")
+    # The frame release gate: audio, like frames, is a direct representation of the original (D5).
+    if not egress_module.release_allows_frames(vault_root, path):
+        raise ValueError(f"NOT_FOUND: {vault.missing_path_reason(path)}")
+    try:
+        read = audio_read.read_audio(vault_root, path, start_sec=start_sec, end_sec=end_sec)
+    except audio_read.AudioReadError as error:
+        raise ValueError(f"{error.code}: {error.reason}") from error
+    decoded, track = read.decoded, read.decoded.track
+    start, end = round(decoded.start_sec, 3), round(decoded.end_sec, 3)
+    outcome = f"Measured {end - start:.1f} s of audio from {start:g} s to {end:g} s; the spectrogram is below."
+    if read.cut_by_cap:
+        outcome += f" The range was cut to its first {audio_read.cap_seconds()} s; read on from {end:g} s for more."
+    try:
+        if track.channels is not None and track.channels > audio_read.FLAC_MAX_CHANNELS:
+            raise ValueError(f"EXCERPT_UNAVAILABLE: the recording has {track.channels} channels and a lossless excerpt "
+                             f"holds at most {audio_read.FLAC_MAX_CHANNELS}")
+        # The grant covers the effective range only, never more than the cap, whatever the rounding above.
+        link = artifact_recovery.prepare_excerpt(vault_root, read.path,
+                                                 (start, min(end, start + audio_read.cap_seconds())))
+        excerpt = {"status": "available", **link,
+                   "note": "Give this link to the person: it downloads the range as a lossless file they can play. "
+                           "It expires; read again for a fresh one."}
+        outcome += " The excerpt link downloads this range as a file the person can play."
+    except ValueError as refused:  # Includes RecoveryUnavailable, with the reason download_files gives.
+        excerpt = {"status": "unavailable", "reason": str(refused)}
+        outcome += " No excerpt link can be made here; the reason is in `excerpt`."
+    meta = {
+        "outcome": outcome,
+        "path": read.path,
+        "duration_sec": None if track.duration_sec is None else round(track.duration_sec, 3),
+        "requested": {"start_sec": read.requested[0], "end_sec": read.requested[1]},
+        "effective": {"start_sec": start, "end_sec": end},
+        "codec": track.codec,
+        "codec_name": track.codec_long_name,
+        "sample_rate": track.sample_rate,
+        "channels": track.channels,
+        "lossy": "unknown" if track.lossy is None else track.lossy,
+        "lossy_note": audio_read.lossy_note(track.lossy),
+        "excerpt": excerpt,
+        "levels": {
+            "peak_dbfs": list(read.levels.peak_dbfs),
+            "rms_dbfs": list(read.levels.rms_dbfs),
+        },
+        "bands": [{"nominal_hz": band.nominal_hz, "dbfs": list(band.dbfs)} for band in read.bands],
+        "measurement_note": (
+            "Levels are in dBFS, where a full-scale sine reads 0; peaks are sample peaks. Each value lists one entry "
+            "per channel, and null means no energy. Bands are one-third-octave bands named by their nominal centre "
+            f"in Hz, measured with bins {read.band_bin_hz:.2g} Hz wide. The spectrogram's frequency axis is linear "
+            f"from 0 to {track.sample_rate / 2000:g} kHz, and its colour scale runs from -120 to 0 dBFS."
+        ),
+    }
+    return fastmcp_types.ToolResult(
+        content=[fastmcp_types.TextContent(type="text", text=json.dumps(meta, ensure_ascii=False)),
+                 fastmcp_types.Image(data=read.spectrogram.png, format="png").to_image_content()],
+        structured_content=meta,
     )
 
 
@@ -12406,9 +12586,11 @@ def _show_images(
     except artifact_recovery.RecoveryUnavailable as error:
         # The custody refusal stays content-free: missing, changed and withheld look the same.
         raise ValueError(f"ORIGINAL_UNAVAILABLE: {selected[0] if len(selected) == 1 else 'an image'} cannot be shown; check the path, or retry if the server was busy") from error
-    shown = result.images
     pages: dict[str, media_readings.PageReadings | None] = {}
-    images = [_shown_image_entry(vault_root, item, pages) for item in shown]
+    result, images = _fit_reply_text(
+        result, [_shown_image_entry(vault_root, item, pages) for item in result.images], image_view.limits().call_bytes,
+    )
+    shown = result.images
     cause = "ran out of request time" if result.not_shown_reason == "time" else "did not fit in this call"
     # A tile call names one image; the time can run out before its first tile, so name it from the request.
     shown_path = shown[0].path if shown else selected[0]
@@ -12422,9 +12604,7 @@ def _show_images(
     meta = {
         "outcome": outcome,
         "images": images,
-        "note": "Models may shrink a large image again; for exact detail, show tiles of its tile_grid, which are "
-        "the original's pixels at full scale. The stored original is unchanged; for the file itself, use "
-        "transfer_artifact operation=download.",
+        "note": image_view.delivery_note(image_view.limits(), shown_path if len(selected) == 1 else "<path>"),
     }
     if region is not None:
         meta["region"] = list(region)
@@ -12444,9 +12624,10 @@ def _show_images(
     if result.grid_bound is not None and result.call_bytes is not None and result.grid_bound > result.call_bytes:
         # Tiling a whole original this large takes several calls of the conversation's budget: the file is the
         # delivery for a whole original.
-        link = _original_link(vault_root, shown_path)
+        link = image_view.original_link(vault_root, shown_path)
         meta["whole_original"] = image_view.whole_original_warning(
-            shown_path, "the whole original", result.grid_bound, result.call_bytes, link=link is not None,
+            shown_path, "the whole original", result.grid_bound, result.call_bytes,
+            link=None if link is None else "original_link",
         )
         if link is not None:
             meta["original_link"] = link
@@ -12455,6 +12636,43 @@ def _show_images(
         + [fastmcp_types.Image(data=item.data, format=item.part.format).to_image_content() for item in shown],
         structured_content=meta,
     )
+
+
+def _fit_reply_text(result, images: list[dict], call_bytes: int):
+    """Leave out the last images until the readings the entries carry, sent twice, fit with the images in the call's bytes.
+
+    The call fills its bytes with images alone, and `call_bytes` already leaves the room that the reply's fixed text
+    needs. But each image entry also repeats the readings that overlap it, and the reply sends its text as content and
+    as structured content. A page with many readings would otherwise push a call that was full of images past the
+    client's ceiling and drop its connection. One image always stays.
+    """
+    from . import image_view
+
+    kept = len(images)
+    wire = [image_view.wire_bytes(item.data) for item in result.images]
+    # The structured copy is the readings' JSON; the text block holds that JSON as a string, which the wire escapes again.
+    text = [
+        len((once := json.dumps(entry.get("readings", []), ensure_ascii=False)).encode())
+        + len(json.dumps(once, ensure_ascii=False).encode())
+        for entry in images
+    ]
+    while kept > 1 and sum(wire[:kept]) + sum(text[:kept]) > call_bytes:
+        kept -= 1
+    if kept == len(images):
+        return result, images
+    left = result.images[kept:]
+    if left[0].part.tile is not None:
+        skipped = tuple(
+            image_view.SkippedTile(item.part.tile, item.part.box, image_view.wire_bytes(item.data), True) for item in left
+        )
+        return replace(
+            result, images=result.images[:kept], tiles_not_shown=skipped + result.tiles_not_shown,
+            not_shown_reason=result.not_shown_reason or "size",
+        ), images[:kept]
+    return replace(
+        result, images=result.images[:kept], not_shown=[item.path for item in left] + result.not_shown,
+        not_shown_reason=result.not_shown_reason or "size",
+    ), images[:kept]
 
 
 def _shown_image_entry(vault_root: Path, item, pages: dict[str, media_readings.PageReadings | None]) -> dict:
@@ -12490,7 +12708,7 @@ def _shown_image_entry(vault_root: Path, item, pages: dict[str, media_readings.P
     if part.shrunk:
         # The client's per-image limit cut the view below the size asked for: link the original.
         entry["shrunk_to_fit"] = True
-        link = _original_link(vault_root, item.path)
+        link = image_view.original_link(vault_root, item.path)
         if link is not None:
             entry["original_link"] = link
     entry.update(_shown_readings(vault_root, item, pages))
@@ -12532,17 +12750,6 @@ def _tile_left_out(item) -> dict:
     entry = {"tile": list(item.tile), "source_box": list(item.box)}
     entry["measured_wire_bytes" if item.measured else "bound_wire_bytes"] = item.wire_bytes
     return entry
-
-
-def _original_link(vault_root: Path, path: str) -> str | None:
-    """The original's short HTTPS download link, or None when none can be minted."""
-    from . import artifact_recovery
-
-    try:
-        https = artifact_recovery.prepare(vault_root, path).get("deliveries", {}).get("https")
-    except ValueError:  # Includes RecoveryUnavailable: a refused or unsigned original gets no link.
-        https = None
-    return https["url"] if https else None
 
 
 def _review_question_submission(path: Any, query: Any, family: Any) -> bool:
@@ -16607,7 +16814,7 @@ def op_reclassify_source(
             preview_digest=preview_digest,
         )
     except reclassify_module.ReclassifyError as error:
-        raise ValueError(f"{error.code}: {error.reason}") from error
+        raise _refusal_with_diagnostics(error.code, error.reason, error.diagnostics) from error
     return result.as_dict()
 
 
@@ -16643,7 +16850,7 @@ def op_propose_reclassification(
             preview_run_id=preview_run_id, cursor=cursor,
         )
     except reclassify_source.ReclassifyError as error:
-        raise ValueError(f"{error.code}: {error.reason}") from error
+        raise _refusal_with_diagnostics(error.code, error.reason, error.diagnostics) from error
 
 
 def op_revert_reclassification(
@@ -16665,7 +16872,7 @@ def op_revert_reclassification(
     try:
         result = reclassify_module.revert(vault_root, path=path, reason=reason)
     except reclassify_module.ReclassifyError as error:
-        raise ValueError(f"{error.code}: {error.reason}") from error
+        raise _refusal_with_diagnostics(error.code, error.reason, error.diagnostics) from error
     return result.as_dict()
 
 
@@ -17951,16 +18158,17 @@ def _unreviewed_profile_refusal(
     """A new profile note's commit refuses it without the hash of its preview (`note.note`)."""
     if not leaf["validate_only"]:
         semantic_writes_module.require_profile_preview(
-            vault_root, note_type, previewed=leaf["draft_hash"] is not None, basis=basis
+            vault_root, note_type, previewed=leaf["draft_hash"] is not None, basis=basis, step="create",
         )
 
 
 def _profile_successor_refusal(
     vault_root: Path, note_type: str, leaf: Mapping[str, Any], basis: note_types.Basis
 ) -> None:
-    """A replacement's commit refuses a profile successor, before its fields (`replace.replace`). The predecessor's
-    type needs the page, so only the successor's counts here."""
-    semantic_writes_module.refuse_profile_supersession(vault_root, note_type, basis=basis)
+    """A replacement's commit refuses a profile predecessor or successor, before its fields (`replace.replace`)."""
+    semantic_writes_module.refuse_profile_supersession(
+        vault_root, replace_module.predecessor_type(vault_root, leaf.get("old_path") or ""), note_type, basis=basis,
+    )
 
 
 #: A `remember` commit validates the fields first; a replacement refuses a profile first.
@@ -18291,6 +18499,38 @@ def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mappin
 _DECLARED_REFUSAL_SECONDS = 0.5
 
 
+def _unreviewed_profile_observation_refusal(
+    vault_root: Path, arguments: Mapping[str, Any], _budget: Any,
+) -> Exception | None:
+    """The `PROFILE_PREVIEW_REQUIRED` refusal that an observation's commit gives a profile page, or None.
+
+    A commit that changes a profile page needs the transition token of its preview (`require_profile_preview`,
+    which `semantic_writes.preflight_existing` runs). This reads only a page that the call names by the path
+    of a file; a title or a unit reference can name another page once an earlier save lands. The page's type and the
+    registry that selects the profile type are what `declared_refusal_before_queueing` guards.
+    """
+    leaf = _arguments_with_defaults(op_observe_memory, arguments)
+    path = str(leaf["path"] or "").strip()
+    if (
+        leaf["unit_ref"] or leaf["transition_token"] or leaf["validate_only"] or leaf["operation"] == "validate"
+        or not page_names_module.names_file(vault_root, path)
+    ):
+        return None
+    try:
+        rel = page_names_module.resolve_reference(vault_root, path)
+        source, _guard = vault.read_guarded_text(vault_root, vault_root / rel)
+        page_type = vault.parse_frontmatter(source)[0].get("type")
+        semantic_writes_module.require_profile_preview(
+            vault_root, page_type, previewed=False,
+            step=observe_memory_module.profile_preview_step(str(leaf["operation"]).strip().lower()),
+        )
+    except semantic_writes_module.SemanticWriteError as error:
+        return observe_memory_module.ObserveMemoryError(error.code, error.reason).leaf_error()
+    except Exception:  # noqa: BLE001 - a page that cannot be named or read is the commit's to judge
+        return None
+    return None
+
+
 #: The busy check of each command whose saves carry values that a collection declares: each reads the
 #: declaration within the budget it is given and answers the refusal its own commit would give, or None.
 _DECLARED_VALUE_REFUSALS = MappingProxyType({
@@ -18299,6 +18539,7 @@ _DECLARED_VALUE_REFUSALS = MappingProxyType({
     # The registry's own command names whose `note_type` argument the declared check resolves.
     "remember": _note_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
     "replace_memory": _replacement_value_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
+    "observe_memory": _unreviewed_profile_observation_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
 })
 
 
@@ -18377,13 +18618,108 @@ def _edit_memory_source_refusal(vault_root: Path, arguments: Mapping[str, Any], 
     return _edited_source_refusal(vault_root, arguments, lambda error: ValueError(_leaf_error_message(error)))
 
 
-def _observation_source_refusal(vault_root: Path, arguments: Mapping[str, Any], _budget: Any) -> Exception | None:
+def _unknown_target_page_refusal(
+    vault_root: Path,
+    raw: str,
+    budget: Any,
+    *,
+    field: str,
+    open_target: Callable[[Path, str], object],
+    refusal_for: Callable[[Exception, str], Exception],
+) -> Exception | None:
+    """The refusal that a commit gives a target page that the vault does not hold, or None.
+
+    The commit resolves the name as a title, then opens the page (`open_target`, the commit's own step, which
+    raises an error whose `code` is `NOT_FOUND` or `OLD_NOT_FOUND` for a missing page); this runs those same two
+    steps against the resident title index, which it never builds. A save that may make the page appear
+    (`Command.creates_no_page` unset), open now or accepted before this one queues, leaves the check to the
+    replay; a queue of observations does not. The refusal names the nearest titles (`page_names.near_titles`),
+    so the caller can send the right one: `refusal_for` builds the commit's own error from the missing page's
+    error and that remediation.
+    """
+    from . import save_answer, write_intake
+
+    if not raw or memory_refs_module.names_reference(raw) or page_names_module.names_file(vault_root, raw):
+        return None
+    marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining())
+    if marker is None or any(entry.creates_page for entry in save_answer.others_in_flight()):
+        return None
+    missing = None
+    near: list[tuple[str, str]] = []
+    scanned_all = True
+    try:
+        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+            resolver = find_module.writer_resolver_snapshot(vault_root, allow_disk=False)
+            if resolver is None:
+                return None
+            resolved = page_names_module.resolve_page(
+                vault_root, raw, prefer=page_names_module.prefer_editable, field=field, resolver_for=lambda: resolver,
+            )
+            try:
+                open_target(vault_root, resolved)
+            except Exception as error:  # noqa: BLE001 - only a missing page is refused here; the commit judges any other
+                if getattr(error, "code", None) in {"NOT_FOUND", "OLD_NOT_FOUND"}:
+                    missing = error
+            if missing is not None:
+                # Half of what the call has left, so the scan never spends the budget that the refusal itself needs.
+                near, scanned_all = page_names_module.near_titles(
+                    vault_root, resolver, raw,
+                    budget_s=min(page_names_module.RESEMBLANCE_BUDGET_S, budget.remaining() / 2),
+                )
+    except Exception:  # noqa: BLE001 - any other refusal, or a read past the budget, is the commit's to give
+        return None
+    if missing is None:
+        return None
+    if budget.remaining() <= 0 or any(entry.creates_page for entry in save_answer.others_in_flight()):
+        return None
+    if write_intake.page_created_since(vault_root, marker, seconds=budget.remaining()) is not False:
+        return None
+    if near:
+        # The public tool shape names a page by its title everywhere, so a storage path would be the one place it leaks.
+        by_title = capabilities_module.shows_links_by_title()
+        listed = "; ".join(f"\u201c{title}\u201d" if by_title else f"\u201c{title}\u201d ({path})" for title, path in near)
+        remediation = f"No note has that title or path. The closest are {listed}. Send the call again with one of them."
+    else:
+        remediation = (
+            "No note has that title or path, and no close title was found"
+            + ("" if scanned_all else " among the titles checked in time")
+            + ". Find the note with "
+            f"{capabilities_module.active_tools_text('find')}, or create it with "
+            f"{capabilities_module.active_tools_text('remember')}, then send the call again."
+        )
+    return refusal_for(missing, remediation)
+
+
+def _unknown_observed_page_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
+    """The `NOT_FOUND` refusal that an observation's commit gives a page that the vault does not hold, or None."""
+
+    def refusal_for(error: Exception, remediation: str) -> Exception:
+        refusal = observe_memory_module.page_refusal(error)
+        refusal.remediation = remediation
+        return refusal.leaf_error()
+
+    return _unknown_target_page_refusal(
+        vault_root, str(arguments.get("path") or "").strip(), budget, field="path",
+        open_target=edit_module.admitted_target, refusal_for=refusal_for,
+    )
+
+
+def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
+    """The `OLD_NOT_FOUND` refusal that a replacement's commit gives a predecessor that the vault does not hold, or None."""
+    return _unknown_target_page_refusal(
+        vault_root, str(arguments.get("old_path") or "").strip(), budget, field="old_path",
+        open_target=replace_module.require_predecessor_page,
+        refusal_for=lambda error, remediation: ValueError(f"{_leaf_error_message(error)} Remediation: {remediation}"),
+    )
+
+
+def _observation_source_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
     # A unit reference can move the observation to the page that holds the unit, which an earlier save can change.
     if arguments.get("unit_ref"):
         return None
     return _edited_source_refusal(
         vault_root, arguments, lambda error: observe_memory_module.page_refusal(error).leaf_error(),
-    )
+    ) or _unknown_observed_page_refusal(vault_root, arguments, budget)
 
 
 #: The busy check of each command whose commit refuses its target page or file for what the vault already
@@ -18392,6 +18728,7 @@ _TARGET_REFUSALS = MappingProxyType({
     "preserve_evidence": _taken_evidence_name_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
     "edit_memory": _edit_memory_source_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
     "observe_memory": _observation_source_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
+    "replace_memory": _unknown_predecessor_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
 })
 
 
@@ -18802,7 +19139,8 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         "path",
         _MCRC,
         ("observe_memory",),
-        {"public_title": "Check or edit a note entry", "surface": "primary", "actions": ("update", "save"), "first_run_safe": False},
+        {"public_title": "Check or edit a note entry", "surface": "primary", "actions": ("update", "save"), "first_run_safe": False,
+         "creates_no_page": True},
     ),
     (
         "replace_memory",
@@ -19478,6 +19816,7 @@ def _build_product_commands() -> tuple[Command, ...]:
                 busy_intake=name in _BUSY_INTAKE_COMMANDS,
                 receipted_intake=registered is not None and any(entry.receipted for entry in registered.entries),
                 sets_any_frontmatter_field=bool(meta.get("sets_any_frontmatter_field", False)),
+                creates_no_page=bool(meta.get("creates_no_page", False)),
                 takes_upload=bool(meta.get("takes_upload", False)),
                 prepare_arguments=meta.get("prepare_arguments"),
                 admit_before_replay=meta.get("admit_before_replay"),
@@ -19586,6 +19925,11 @@ def _cloud_previews_selected() -> bool:
     return _cloud_engine_selected(media_engines.PREVIEWS)
 
 
+def _cloud_audio_selected() -> bool:
+    """Never: the audio read decodes in the serving process, and a Cloud cell has no audio engine to select."""
+    return False
+
+
 #: One operation of a served command withheld from a Cloud cell, keyed (command, action), with why.
 #: Each entry lifts when the cell selects the engine that serves the action; until then the
 #: surface cannot even spell it, so a search's media_view move is never offered for it.
@@ -19595,6 +19939,7 @@ CLOUD_WITHHELD_ACTIONS = MappingProxyType({
     ("read_media", "image"): ("the cell is not running the image-view engine", _cloud_images_selected),
     ("read_media", "video"): ("the cell is not running the video-frames engine", _cloud_frames_selected),
     ("read_media", "preview"): ("the cell is not running the previews engine", _cloud_previews_selected),
+    ("read_media", "audio"): ("audio is not read on a Cloud cell", _cloud_audio_selected),
 })
 
 

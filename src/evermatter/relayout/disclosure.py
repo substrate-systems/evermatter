@@ -208,6 +208,8 @@ class Disclosure:
     authority: path_authority.Comparison
     basis: dict[str, str | None] = field(default_factory=dict)
     scope_membership: str | None = None
+    # Class scopes follow the classes each file holds, which a move keeps; the plan does not count them.
+    class_scopes: list[str] = field(default_factory=list)
 
     @property
     def scopes_changed(self) -> int | None:
@@ -308,6 +310,8 @@ def _translated_policy(
             exclude_refs=_translate(scope.exclude_refs, registry, target),
         )
         for scope_id, scope in policy.scopes.items()
+        # A move does not change which classes a file holds, so class scopes stay out of the path comparison.
+        if not scope.sensitivity
     }
     return dataclasses.replace(policy, scopes=scopes)
 
@@ -809,12 +813,14 @@ def build(plan: RelayoutPlan, vault_root: Path) -> Disclosure:
     scopes: list[ScopeDiff] = []
     evaluated = 0
     scope_membership = _scope_digest({})
+    class_scopes: list[str] = []
     untranslatable: list[Untranslatable] | None = None
     if policy is not None:
         untranslatable = _untranslatable(policy, plan)
     if policy_state == STATE_EVALUATED and policy is not None:
         reading = _Reading(plan, root, policy, edges_today, edges_after, requirement)
         evaluated, scopes, scope_membership = _count_members(reading, not_evaluated)
+        class_scopes = sorted(scope_id for scope_id, scope in policy.scopes.items() if scope.sensitivity)
     return Disclosure(
         policy_state,
         policy_detail,
@@ -828,6 +834,7 @@ def build(plan: RelayoutPlan, vault_root: Path) -> Disclosure:
         authority,
         _basis(policy, access_digest, requirement, tombstones),
         scope_membership,
+        class_scopes,
     )
 
 
@@ -929,7 +936,11 @@ def _count_members(reading: _Reading, not_evaluated: dict[str, int]) -> tuple[in
     )
     today = _World(original, facts, None, reading.edges_today, plan.current, assigned_before, public_before, proofs)
     after = _World(translated, facts, moved, reading.edges_after, plan.target, assigned_after, public_after, proofs)
-    diffs = {scope_id: ScopeDiff(scope_id, scope.name) for scope_id, scope in policy.scopes.items()}
+    diffs = {scope_id: ScopeDiff(scope_id, scope.name) for scope_id, scope in original.scopes.items()}
+
+    def diff(scope_id: str) -> ScopeDiff:
+        # A registry binding can place a file in a class scope by path; that part is measured, so it is counted.
+        return diffs.setdefault(scope_id, ScopeDiff(scope_id, policy.scopes[scope_id].name))
     evaluated = 0
     elsewhere = _scoped_elsewhere(moved, facts, reading.edges_today)
     members = {}
@@ -948,15 +959,15 @@ def _count_members(reading: _Reading, not_evaluated: dict[str, int]) -> tuple[in
                 members[moved[item]] = then
             who = _identity(facts.get(item), item)
             for scope_id in before:
-                diffs[scope_id].before += 1
+                diff(scope_id).before += 1
             for scope_id in then:
-                diffs[scope_id].after += 1
+                diff(scope_id).after += 1
             for scope_id in then - before:
-                diffs[scope_id].entering += 1
-                _note(diffs[scope_id].entering_sample, who)
+                diff(scope_id).entering += 1
+                _note(diff(scope_id).entering_sample, who)
             for scope_id in before - then:
-                diffs[scope_id].leaving += 1
-                _note(diffs[scope_id].leaving_sample, who)
+                diff(scope_id).leaving += 1
+                _note(diff(scope_id).leaving_sample, who)
     return evaluated, list(diffs.values()), _scope_digest(members)
 
 
@@ -1045,6 +1056,8 @@ def report(disclosure: Disclosure) -> dict[str, object]:
         scope_section |= {
             "changed": figures["scopes_changed"],
             "evaluated": len(disclosure.scopes),
+            # Named, not counted as 0: their members follow each file's classes, which the move keeps.
+            "not_evaluated_class_scopes": list(disclosure.class_scopes),
             "items": Sampled([_scope_report(scope) for scope in changed_first]),
         }
     tier_section: dict[str, object] = {"state": tiers.state, "detail": tiers.detail}

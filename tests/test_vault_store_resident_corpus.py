@@ -12,6 +12,8 @@ import hashlib
 import os
 import shutil
 import stat
+import threading
+import time
 import types
 from contextlib import closing
 from pathlib import Path
@@ -24,8 +26,13 @@ from test_collection_link_values import ALPHA as TARGET_ID
 from test_collection_link_values import _ready, append, log_text
 from test_collection_row_references import path as collection_path
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_vault_store_migration import ALPHA, build_indexes, migrate_apply, rollback_apply
-from test_vault_store_migration import vault  # noqa: F401  (the fixture that `stored` builds on)
+from test_vault_store_migration import (
+    ALPHA,
+    build_indexes,
+    migrate_apply,
+    rollback_apply,
+    vault,  # noqa: F401  (the fixture that `stored` builds on)
+)
 from test_vault_store_served import worker_writes
 from test_vault_store_write_cost import create, edit, grow
 
@@ -38,6 +45,7 @@ from evermatter import (
     page_citations,
     page_names,
     relation_registry,
+    request_budget,
     semantic_contract,
     semantic_language_registry,
     writer_lease,
@@ -48,6 +56,7 @@ from evermatter.collection_store import connection
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault_store import (
     derivation,
+    derive,
     held,
     importer,
     mode,
@@ -422,6 +431,120 @@ def test_a_reader_advances_by_the_audit_log_when_no_hook_ran(warm, writer, monke
     assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
 
 
+def test_a_save_does_not_wait_for_a_reader_that_holds_the_resolver_lock(served, writer):  # noqa: F811
+    """Defect that this guards: the commit hook waited for the resolver lock, which a whole-vault resolver
+    build holds for the whole build, so the save, and each save queued behind it on the store thread, waited
+    for the build. The hook leaves the resolver while another thread holds the lock, and the next reader
+    gets a resolver that holds the saved page."""
+    with read.request_snapshot(served):
+        find.recall_resolver_snapshot(served)  # a resident resolver for the save to move
+    holding, release, released = threading.Event(), threading.Event(), threading.Event()
+
+    def build():  # a reader's whole-vault build, which holds the lock until it ends
+        with find._RESOLVER_LOCK:
+            holding.set()
+            release.wait(10)
+        released.set()
+
+    reader = threading.Thread(target=build, daemon=True)
+    reader.start()
+    assert holding.wait(10)
+    page = f"{KB}/Notes/Saved during a build.md"
+    try:
+        write.commit(writer, read_write.put(page, b"---\ntitle: Saved during a build\n---\n# Saved during a build\n"))
+        assert not released.is_set(), "the save waited for the reader's resolver build"
+    finally:
+        release.set()
+        reader.join(10)
+
+    with read.request_snapshot(served):
+        resolver = find.recall_resolver_snapshot(served)
+    assert page.removesuffix(".md") in resolver.full_paths
+
+
+def test_a_save_beside_a_readers_short_hold_moves_the_resolver_instead_of_leaving_a_rebuild(
+    served, writer, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: the store thread's hook skipped the resolver whenever any reader held its lock,
+    even for a moment. The next reader then rebuilt the whole resolver on its own thread. A short hold ends
+    within the hook's wait, so the hook moves the resolver and no reader rebuilds it."""
+    from evermatter.vault import WikilinkResolver
+
+    with read.request_snapshot(served):
+        find.recall_resolver_snapshot(served)  # a resident resolver for the save to move
+    builds = []
+    from_entries = WikilinkResolver.from_entries.__func__
+
+    def counted(cls, *arguments, **keywords):
+        builds.append(arguments)
+        return from_entries(cls, *arguments, **keywords)
+
+    monkeypatch.setattr(WikilinkResolver, "from_entries", classmethod(counted))
+    readers = []
+
+    def short_hold(holding):  # a reader that forks the cached resolver: a hold well within the hook's wait
+        with find._RESOLVER_LOCK:
+            holding.set()
+            time.sleep(find._STORE_HOOK_RESOLVER_WAIT_SECONDS / 5)
+
+    advance = find._advance_recall_resolver
+
+    def advance_beside_a_short_hold(*arguments, **keywords):  # the hold starts just as the hook runs
+        holding = threading.Event()
+        reader = threading.Thread(target=short_hold, args=(holding,), daemon=True)
+        reader.start()
+        readers.append(reader)
+        assert holding.wait(10)
+        return advance(*arguments, **keywords)
+
+    monkeypatch.setattr(find, "_advance_recall_resolver", advance_beside_a_short_hold)
+    page = f"{KB}/Notes/Saved beside a short hold.md"
+    write.commit(writer, read_write.put(page, b"---\ntitle: Saved beside a short hold\n---\n# Saved beside a short hold\n"))
+    for reader in readers:
+        reader.join(10)
+    assert readers, "the store thread's hook never ran, so this proved nothing"
+    builds.clear()  # the save's own work may build resolvers of its own; only the read's build counts
+
+    with read.request_snapshot(served):
+        resolver = find.recall_resolver_snapshot(served)
+    assert page.removesuffix(".md") in resolver.full_paths
+    assert builds == [], "a reader rebuilt the whole resolver after a save that met a short hold"
+
+def test_a_batch_that_waits_on_a_readers_corpus_build_keeps_its_cost_per_page(
+    served, writer, corpus_cache_on, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: the hook after a derivation batch waits on the corpus lock while a reader
+    builds the corpus, and the drain counted that wait as the batch's own time. Each later batch of the slice
+    then took one page. The cost per page leaves the wait out."""
+    hold = 4.0
+    derivation.drain(served.resolve(), writer)  # so that the page below is the only batch, and the last one measured
+    with monkeypatch.context() as scoped:
+        scoped.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        write.commit(writer, read_write.put(f"{KB}/Notes/Derived during a build.md", b"# Derived during a build\n"))
+    holding = threading.Event()
+
+    def build():  # a reader's corpus build, which holds the lock until it ends
+        with semantic_contract._CORPUS_CONTEXT_UPDATE_LOCK:
+            holding.set()
+            time.sleep(hold)
+
+    derive_paths = derive.derive_paths
+
+    def derive_while_a_reader_builds(*arguments, **keywords):
+        if not holding.is_set():
+            threading.Thread(target=build, daemon=True).start()
+            assert holding.wait(10)
+        return derive_paths(*arguments, **keywords)
+
+    monkeypatch.setattr(derive, "derive_paths", derive_while_a_reader_builds)
+    began = time.monotonic()
+    derivation.drain(served.resolve(), writer, deadline=began + 60)
+
+    assert time.monotonic() - began >= hold, "the batch's hook did not wait on the corpus lock, so this proved nothing"
+    assert writer.handle.derivation_page_seconds is not None
+    assert writer.handle.derivation_page_seconds < hold / 4
+
+
 @pytest.mark.parametrize("switch", [True, False], ids=["worker-writes", "switch-off"])
 def test_a_commit_that_this_process_never_saw_is_not_served_stale(
     warm, writer, monkeypatch, switch  # noqa: F811
@@ -678,6 +801,26 @@ def test_a_save_that_names_its_page_by_title_reads_no_page_of_the_vault(
     assert builds == [], "the save read every page of the vault to find the page its title names"
 
 
+def test_a_read_under_a_request_budget_finds_its_page_by_title_in_the_resident_corpus(
+    warm, writer, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: a request may not build the title resolver, so a title read that skipped the
+    resident corpus would answer every title in a store vault with a retry, or build from every page again."""
+    worker_writes(monkeypatch)
+    path = create(warm, "Probe page")
+    builds = count_resolver_builds(monkeypatch)
+    token = request_budget.set_current(
+        request_budget.RequestBudget(seconds=request_budget.MCP_REQUEST_BUDGET_SECONDS)
+    )
+    try:
+        read = commands.op_read_memory(warm, path="Probe page")
+    finally:
+        request_budget.reset_current(token)
+
+    assert read["path"] == path
+    assert builds == [], "the read built the title resolver inside its request"
+
+
 def test_an_edit_after_a_new_file_the_store_does_not_own_reads_no_page_of_the_vault(
     warm, writer, monkeypatch  # noqa: F811
 ):
@@ -710,6 +853,28 @@ def test_an_edit_after_a_new_file_the_store_does_not_own_reads_no_page_of_the_va
     assert walks == 0, "the reader walked the vault, so the advance left the corpus behind"
     assert context.pages[atlas].title == "The tide atlas"
     assert context.as_dict() == full_build(warm, monkeypatch).as_dict()
+
+
+def test_the_writers_shared_resolver_after_a_commit_reads_no_page_of_the_vault(
+    warm, writer, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: the writer's shared resolver is keyed on the store revision that every commit
+    moves, so after every save its next caller (a writer, or the query-resolver warm-up beside requests) read
+    every page of the vault again. It now takes the resident corpus's maps, which equal a build from the store."""
+    worker_writes(monkeypatch)
+    first = create(warm, "Probe page")
+    find.shared_resolver(warm)
+    builds = count_resolver_builds(monkeypatch)
+
+    second = create(warm, "Second probe")
+    edit(warm, first)
+    move(warm, second)
+    shared = find.shared_resolver(warm)
+
+    assert builds == [], "a commit left the writer's resolver to a whole-vault rebuild"
+    built = vault_module.WikilinkResolver(warm)
+    assert maps(shared) == maps(built)
+    assert shared.link_index == built.link_index
 
 
 def twin_pages(writer):
@@ -1185,3 +1350,27 @@ def test_the_link_snapshot_follows_an_outside_change_to_a_file_the_store_does_no
     lent, declined = semantic_contract.borrow_link_snapshot(served)
     assert declined is None and lent is not None
     assert (stem in lent.resolver.full_paths) is (outside == "created")
+
+
+def test_a_hook_that_is_slow_without_a_lock_keeps_its_time_in_the_cost_per_page(
+    served, writer, corpus_cache_on, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: the drain counted all of the hook's time off this thread's CPU as a lock wait,
+    so time spent waiting for the interpreter lock or a busy core left the cost per page. The batches then grew
+    and the store thread held each unit longer. Only a lock acquire counts as a wait."""
+    slow = 1.0
+    derivation.drain(served.resolve(), writer)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        write.commit(writer, read_write.put(f"{KB}/Notes/Derived beside a busy core.md", b"# Derived beside a busy core\n"))
+    on_store_commit = find.on_store_commit
+
+    def slow_off_cpu(*arguments, **keywords):  # stands in for a wait on a busy core: off CPU, no lock held
+        time.sleep(slow)
+        return on_store_commit(*arguments, **keywords)
+
+    monkeypatch.setattr(find, "on_store_commit", slow_off_cpu)
+    derivation.drain(served.resolve(), writer, deadline=time.monotonic() + 60)
+
+    assert writer.handle.derivation_page_seconds is not None
+    assert writer.handle.derivation_page_seconds >= slow / 2

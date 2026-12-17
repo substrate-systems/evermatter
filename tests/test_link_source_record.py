@@ -173,7 +173,7 @@ def test_the_discussion_settings_come_from_the_owners_environment_and_a_bad_valu
     with caplog.at_level(logging.WARNING, logger="evermatter.sources_by_url"):
         settings = _lookup(lease, vault)["discussion"]
 
-    assert settings == {"max_comments": 500, "scope": "links", "category": "talk"}
+    assert settings == {"max_comments": 10_000, "scope": "links", "category": "talk"}
     assert "EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS" in caplog.text and "EVERMATTER_LINK_DISCUSSION_SCOPE" in caplog.text
 
 
@@ -186,7 +186,7 @@ def test_a_comment_limit_over_the_ceiling_keeps_the_default_and_the_ceiling_itse
 
     monkeypatch.setenv("EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS", "10001")
     with caplog.at_level(logging.WARNING, logger="evermatter.sources_by_url"):
-        assert _lookup(lease, vault)["discussion"]["max_comments"] == 500
+        assert _lookup(lease, vault)["discussion"]["max_comments"] == 10_000
     assert "EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS" in caplog.text
 
 

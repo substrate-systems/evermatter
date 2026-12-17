@@ -84,6 +84,12 @@ _FOLLOWS: dict[str, str] = {  # nosemgrep: ep-word-dict -- closed envelope prove
 #: The setting names `change` and `reset` accept.
 SETTING_NAMES: tuple[str, ...] = ("involvement", "notices", *_ENVELOPE_SETTINGS, time_zone_setting.SETTING)
 
+#: The change that sets the classes of the names that the owner's lineage view lists under the same key
+#: (`sensitivity_lineage.assess_retired`). It acts on store data and has no default, so `reset` does not take it.
+LINEAGE_CHANGE = "sensitivity_lineage"
+#: The refusal of a change that carries `LINEAGE_CHANGE` with another setting.
+LINEAGE_ALONE_CODE = "SENSITIVITY_LINEAGE_NOT_ALONE"
+
 _REVISION = re.compile(r"(?:missing|[0-9a-f]{64})\Z")
 
 #: What each MCP session was last shown — a fingerprint of all setting values
@@ -288,7 +294,7 @@ def _count(n: int, one: str, many: str | None = None) -> str:
     return f"{n} {one if n == 1 else (many or one + 's')}"
 
 
-def _state(vault_root: Path) -> tuple[list[str], int]:
+def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tuple[list[str], int]:
     """Plain sentences for what Evermatter is doing, each naming the call that acts, and how many parts went uncounted.
 
     A producer that cannot be read says so; nothing reports zero for something it
@@ -391,6 +397,15 @@ def _state(vault_root: Path) -> tuple[list[str], int]:
     except Exception:  # noqa: BLE001 - same unreadable-part rule
         not_counted("Uploads waiting to be saved could not be counted.")
 
+    if isinstance(lineage, Exception):
+        not_counted("Whether connectors can read pages with an inherited sensitivity class could not be checked.")
+    elif lineage is not None:
+        from .vault_store import sensitivity_lineage
+
+        sentence = sensitivity_lineage.owner_sentence(lineage)
+        if sentence:
+            sentences.append(sentence)
+
     lagged = None
     try:
         from .vault_store import read as store_read
@@ -417,11 +432,12 @@ def _state(vault_root: Path) -> tuple[list[str], int]:
     return sentences, len(uncounted)
 
 
-def _show(vault_root: Path, session_id: str | None) -> dict[str, Any]:
+def _show(vault_root: Path, session_id: str | None, *, more: str | None = None) -> dict[str, Any]:
     from . import prominence
 
     applied = prominence._applied_context(None)
-    state, uncounted = _state(vault_root)
+    lineage = _lineage_view(vault_root, more=more)
+    state, uncounted = _state(vault_root, lineage)
     if session_id:
         note_shown(session_id, _fingerprint(vault_root))
     level = prominence.levels()[applied]["level"]
@@ -445,6 +461,8 @@ def _show(vault_root: Path, session_id: str | None) -> dict[str, Any]:
     cadence = prominence._hook_cadence_for_context(applied)
     if cadence is not None:
         reply["hook_cadence"] = cadence
+    if isinstance(lineage, dict):
+        reply["sensitivity_lineage"] = lineage
     from . import client_tool_lists
 
     tool_list = client_tool_lists.status(vault_root)
@@ -452,6 +470,16 @@ def _show(vault_root: Path, session_id: str | None) -> dict[str, Any]:
         # The person can refresh the connector; an agent with the old list cannot see this release's tools.
         reply["tool_list"] = tool_list
     return reply
+
+
+def _lineage_view(vault_root: Path, *, more: str | None = None) -> dict[str, Any] | None | Exception:
+    """The owner's lineage diagnostics; None when no rule reads a class, and the error when the read failed."""
+    try:
+        from .vault_store import sensitivity_lineage
+
+        return sensitivity_lineage.owner_view(vault_root, more=more)
+    except Exception as error:  # noqa: BLE001 - an unreadable part says so in `state`, never a zero
+        return error
 
 
 def _why_text(why: object) -> str:
@@ -473,6 +501,34 @@ def _why_text(why: object) -> str:
     return f"intentional: {text}"
 
 
+def _assess_lineage(vault_root: Path, change: dict[str, Any]) -> None:
+    """Set the classes of retired names, as the owner assessed them, in a change of its own.
+
+    An assessment releases citers when it commits, so a later setting that failed would leave it applied: a change
+    that carries another setting is refused before anything is written.
+    """
+    from . import sensitivity_classes
+    from .vault_store import sensitivity_lineage
+
+    if len(change) > 1:
+        raise OpError(
+            LINEAGE_ALONE_CODE,
+            f"{LINEAGE_CHANGE} changes what the store withholds, so it goes in a change of its own; send "
+            f"{sorted(set(change) - {LINEAGE_CHANGE})} in a separate memory_settings call.",
+        )
+    value = change[LINEAGE_CHANGE]
+    if not isinstance(value, dict) or not value or not all(isinstance(key, str) for key in value):
+        raise OpError(
+            "INVALID_SETTINGS_ARGUMENTS",
+            f'Use a listed name_id in {LINEAGE_CHANGE}. Send class keys as a list, [] for none, '
+            'or {"unknown": true} to restore uncertainty.',
+        )
+    try:
+        sensitivity_lineage.assess_retired(vault_root, value)
+    except sensitivity_classes.SensitivityError as error:
+        raise OpError(error.code, error.reason) from error
+
+
 def _unreadable_config(error: Exception) -> OpError:
     """The settings file holds every machine setting, so a damaged one is refused, not replaced."""
     return OpError("SETTINGS_CONFIG_UNREADABLE", str(error), "The machine's owner repairs the config file, then "
@@ -489,6 +545,9 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
     """Validate every name, family and value first; only then write anything."""
     from . import envelope, prominence, prominence_preferences, review_state
 
+    if LINEAGE_CHANGE in change:
+        _assess_lineage(vault_root, change)
+        return
     registered = review_state.registered_families()
     for name, value in change.items():
         if name == "involvement":
@@ -526,7 +585,7 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
         else:
             raise OpError(
                 "INVALID_SETTINGS_ARGUMENTS",
-                f"unknown setting {name!r}. Settings are {list(SETTING_NAMES)}.",
+                f"unknown setting {name!r}. Settings are {[*SETTING_NAMES, LINEAGE_CHANGE]}.",
             )
     _require_readable_config(change)
 
@@ -626,13 +685,14 @@ def op_memory_settings(
     reset: list[str] | None = None,
     context: str | None = None,
     why: str | None = None,
+    more: str | None = None,
 ) -> dict:
     """See and change how Evermatter works for the person, and what it is doing now.
 
     No arguments: show the settings and the current state. `change` sets settings
     by name, `reset` returns settings to their defaults; together they are refused.
     `context` reaches the other context's involvement. A change replies with the
-    show reply after the change.
+    show reply after the change. Pass ``sensitivity_lineage.more`` alone to see further removals.
     """
     from . import prominence_preferences
     from .command_surface import mcp_session_id
@@ -651,13 +711,17 @@ def op_memory_settings(
             "INVALID_SETTINGS_ARGUMENTS",
             "why is kept only with a notice change; send reset without it.",
         )
+    if more is not None:
+        # The cursor holds a resolution bit and the removal's UUID in hexadecimal.
+        if change or reset or not isinstance(more, str) or not re.fullmatch(r"[01][0-9a-f]{32}", more):
+            raise OpError("INVALID_SETTINGS_ARGUMENTS", "Pass sensitivity_lineage.more alone to see more removals.")
     if not change and not reset:
         if context is not None or why is not None:
             raise OpError(
                 "INVALID_SETTINGS_ARGUMENTS",
                 "context and why go with a change or a reset, not a show.",
             )
-        return _show(vault_root, mcp_session_id())
+        return _show(vault_root, mcp_session_id(), more=more)
 
     session_id = mcp_session_id()
     recorded = shown(session_id)

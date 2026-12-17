@@ -25,7 +25,7 @@ The dedicated Ed25519 pair is held by the exact BWS entries in
 and the next unused destination version. The PEM values use file shape; the
 private half goes only to the gateway. The public half goes to the broker and, while
 the gateway signs (`cloudGateway.artifactTransportEnabled` is true or
-`cloudGateway.uploadCellIds` is set), to cellctl, which gives it to every cell.
+`cloudGateway.uploadCellIds` is set or `cloudGateway.uploadAllCells` is true), to cellctl, which gives it to every cell.
 Seal their separate SOPS artifacts, verify the pair in memory, and apply only
 those destinations through the existing static-secret deployment procedure.
 Refreshing this matrix also requires refreshing its signed active-secret

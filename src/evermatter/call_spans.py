@@ -51,7 +51,12 @@ log = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
 _SPANS: dict[str, dict[str, Any]] = {}
+#: How long a call that is not in flight keeps its spans after its last record: a call that
+#: no middleware pops, such as a direct test harness, is dropped once it has gone quiet.
 _TTL_SECONDS = 300.0
+#: Calls that `in_flight` has opened and not yet closed. The sweep keeps their spans however
+#: long they run: a request has no upper bound on its run, so no TTL can outlast every one.
+_IN_FLIGHT: set[str] = set()
 #: Leave room for command and egress timings after a restricted activation's
 #: lexical stages while bounding the names each call can generate.
 MAX_NAMES_PER_CALL = 96
@@ -141,7 +146,8 @@ def _evict_oldest_locked() -> None:
 
     if not _SPANS:
         return
-    token = min(_SPANS, key=lambda key: _SPANS[key]["at"])
+    # A call in flight goes last; among the rest, the one that recorded longest ago goes first.
+    token = min(_SPANS, key=lambda key: (key in _IN_FLIGHT, float(_SPANS[key]["seen"])))
     dropped = _SPANS.pop(token, None)
     if dropped is None:
         return
@@ -162,13 +168,49 @@ def _evict_oldest_locked() -> None:
 
 
 def _sweep_locked(now: float) -> None:
+    """Drop the calls that are not in flight and have recorded nothing for `_TTL_SECONDS`."""
     stale = [
         token
         for token, entry in _SPANS.items()
-        if now - float(entry["at"]) > _TTL_SECONDS
+        if token not in _IN_FLIGHT and now - float(entry["seen"]) > _TTL_SECONDS
     ]
     for token in stale:
         _SPANS.pop(token, None)
+
+
+def _entry_locked(token: str, now: float) -> dict[str, Any]:
+    """This call's entry, created when absent, marked as active at `now`. Called under `_LOCK`."""
+    _sweep_locked(now)
+    entry = _SPANS.get(token)
+    if entry is None:
+        if len(_SPANS) >= MAX_CALLS:
+            _evict_oldest_locked()
+        entry = {"at": now, "names": {}}
+        _SPANS[token] = entry
+    entry["seen"] = now
+    return entry
+
+
+@contextmanager
+def in_flight(token: str):
+    """Keep the spans of call `token` while it runs, however long it records nothing.
+
+    Once this closes, the sweep counts the TTL from the call's last record. Without it, a call that
+    waited minutes inside one stage lost every span it had recorded before the wait.
+    """
+    with _LOCK:
+        _IN_FLIGHT.add(token)
+    try:
+        yield
+    finally:
+        with _LOCK:
+            _IN_FLIGHT.discard(token)
+
+
+def is_in_flight(token: str) -> bool:
+    """Whether call `token` is still running, so a sweep of its other per-call state keeps it."""
+    with _LOCK:
+        return token in _IN_FLIGHT
 
 
 def record_span(
@@ -192,13 +234,7 @@ def record_span(
         now = time.monotonic()
         clean = str(name)[:NAME_MAX_CHARS]
         with _LOCK:
-            _sweep_locked(now)
-            entry = _SPANS.get(token)
-            if entry is None:
-                if len(_SPANS) >= MAX_CALLS:
-                    _evict_oldest_locked()
-                entry = {"at": now, "names": {}}
-                _SPANS[token] = entry
+            entry = _entry_locked(token, now)
             names: dict[str, list[float]] = entry["names"]
             slot = names.get(clean)
             if slot is None and clean not in RESERVED_SPANS:
@@ -300,7 +336,12 @@ def past_deadline_fields(began: float) -> dict[str, int]:
 
 @recall_timing.collect_span
 @contextmanager
-def span(name: str, fields: dict[str, Any] | None = None):
+def span(
+    name: str,
+    fields: dict[str, Any] | None = None,
+    *,
+    observations: list[dict[str, Any]] | None = None,
+):
     """Time one named phase of the current MCP call.
 
     Records on the way out whatever happened, the exception path included: a
@@ -319,18 +360,23 @@ def span(name: str, fields: dict[str, Any] | None = None):
         yield fields
     finally:
         measured = {**(fields or {}), **cpu_fields(cpu)} if cpu is not None else fields
-        record_span(name, (time.perf_counter() - started) * 1000.0, measured)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        record_span(name, elapsed_ms, measured)
+        # A REST activation has no MCP ledger token.
+        # Keep the same duration in its host log without caller fields.
+        if observations is not None:
+            observations.append({"name": name, "ms": round(elapsed_ms, 3)})
 
 
 @contextmanager
-def entered(name: str, manager: Any):
+def entered(name: str, manager: Any, *, observations: list[dict[str, Any]] | None = None):
     """Enter `manager` under it, recording only the time its entry took as `name`.
 
     For a guard whose acquisition is the question: the body's time stays with
     the enclosing span, so a slow acquisition and a slow body read apart.
     """
     with contextlib.ExitStack() as stack:
-        with span(name):
+        with span(name, observations=observations):
             value = stack.enter_context(manager)
         yield value
 
@@ -374,13 +420,7 @@ def mark(name: str) -> None:
         now = time.monotonic()
         clean = str(name)[:NAME_MAX_CHARS]
         with _LOCK:
-            _sweep_locked(now)
-            entry = _SPANS.get(token)
-            if entry is None:
-                if len(_SPANS) >= MAX_CALLS:
-                    _evict_oldest_locked()
-                entry = {"at": now, "names": {}}
-                _SPANS[token] = entry
+            entry = _entry_locked(token, now)
             marks: dict[str, float] = entry.setdefault("marks", {})
             if clean not in marks and len(marks) >= MAX_NAMES_PER_CALL:
                 return
@@ -452,6 +492,11 @@ UNIT_PARENTS_INTERPRETED = "unit_parents_interpreted"
 #: decisions without kept hits.
 VIEWS_DECIDED = "views_decided"
 VIEWS_KEPT = "views_kept"
+# One store read can answer many paths.
+# A later stage can replay those answers without deciding a view.
+STORE_READS = "store_reads"
+STORE_REPLAYS = "store_replays"
+SKILL_VIEW_FIELDS = (VIEWS_DECIDED, VIEWS_KEPT, STORE_READS, STORE_REPLAYS)
 
 #: The meter open on this thread of control, innermost first: the counts a
 #: span collects from code several calls below it. A ContextVar rather than a
@@ -606,5 +651,6 @@ def reset() -> None:
 
     with _LOCK:
         _SPANS.clear()
+        _IN_FLIGHT.clear()
         _evictions_since_log = 0
         _last_eviction_log = 0.0

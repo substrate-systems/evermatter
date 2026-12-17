@@ -698,8 +698,8 @@ class MediaJob:
     blocked_reason: str | None = None
     blocked_context: str | None = None
     # An explicit request to extract again over a completed transcript. `language` is the
-    # speech language the requester asked for and `language_mode` is `single` or `multilingual`;
-    # all three belong to the extraction stage.
+    # speech language the requester asked for, or its set of languages as codes separated by commas,
+    # and `language_mode` is `single` or `multilingual`; all three belong to the extraction stage.
     reprocess: bool = False
     language: str | None = None
     language_mode: str | None = None

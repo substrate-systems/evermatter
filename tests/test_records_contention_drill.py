@@ -9,8 +9,9 @@ a title lookup and an inspection of link counts. The page joins the outer snapsh
 check their contributors again before release.
 Two arms alternate, with readers and without, so that readers' cost to a save shows as a paired difference.
 An idle cell reads the same bars with no job and no saves. The test reports measurements; it asserts none,
-so a bar that a stage has not reached yet reads as its "before". Dispatched through
-`.github/workflows/store-load-drill.yml`.
+so a bar that a stage has not reached yet reads as its "before". Separate store-mode cells
+compare write and import costs with main and measure the class-dense Records query.
+Dispatched through `.github/workflows/store-load-drill.yml`.
 
 The create cells come last, after every size's other cells (OpenSpec publish-collection-creates-off-boundary,
 task 5.1). Before them the drill stops the service, moves the vault's pages into the store, seeds the pages of the
@@ -35,6 +36,7 @@ base with main, which already has the change.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import math
@@ -53,10 +55,11 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
+from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 from test_collection_store_importer import ndjson, write_source
-from test_collection_store_migration import OPERATOR
+from test_collection_store_migration import OPERATOR, stop_writer
 from test_collection_store_s1_gate import _until
 from test_collection_store_service import (
     CID,
@@ -70,28 +73,49 @@ from test_collection_store_service import (
     store_meta,
 )
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
+from test_collection_store_summary import sqlite_text
+from test_collection_store_writer import manifest_text
+from test_managed_collections_migration import coordinator_url  # noqa: F401  (the pytest fixture)
 from test_records_read_routes_agree import LINKED, a_collection_with_a_link
 from test_records_reads_last_commit import a_collection_with_title_lookup
 from test_served_write_load import prepare_seed, reply_code, script, warm_half
 from test_served_write_load import save as served_save
+from test_vault_store_migration import vault  # noqa: F401  (the pytest fixture)
+from test_vault_store_read_write import stored  # noqa: F401  (the pytest fixture)
+from test_vault_store_rederive import project
+from test_vault_store_served import store_thread
 
 from evermatter import __main__ as cli
-from evermatter import access, call_spans, cloud_import, mutation_lock, reserved_paths, writer_lease
+from evermatter import (
+    access,
+    call_spans,
+    cloud_import,
+    mutation_lock,
+    page_ids,
+    reserved_paths,
+    writer_lease,
+)
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import (
     admission,
     authority,
     capability,
     connection,
+    importer,
     replica,
     snapshot,
 )
 from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import policy
 from evermatter.governance.principal import ClientBinding, RequestPrincipal, request_scope
 from evermatter.request_latency_contract import load_contract
-from evermatter.vault_store import projector
+from evermatter.vault_store import derivation, mode, projector, write
 
-pytestmark = pytest.mark.skipif(not os.environ.get("EVERMATTER_RECORDS_DRILL_REPORT"), reason="Explicit load drill")
+STORE_REPORT = "EVERMATTER_STORE_RECORDS_DRILL_REPORT"
+CLASS_REPORT = "EVERMATTER_STORE_RECORDS_CLASS_REPORT"
+BASE_REPORT = "EVERMATTER_STORE_RECORDS_DRILL_BASE_REPORT"
+IMPORT_ROWS = 5_000
 
 RESTRICTED = RequestPrincipal(audience_id="drill-restricted-caller", surface="mcp")
 NOT_MEASURED = {"status": "not_measured"}
@@ -283,8 +307,8 @@ def vaults_copying_peak(copies, end):
     events = sorted(event for copy in copies for event in (
         (copy["started_at"], 1, copy["vault"]), (copy.get("finished_at", end), -1, copy["vault"])))
     running, peak = Counter(), 0
-    for _, step, vault in events:
-        running[vault] += step
+    for _, step, copied in events:  # not `vault`: that name is the imported pytest fixture
+        running[copied] += step
         peak = max(peak, sum(count > 0 for count in running.values()))
     return peak
 
@@ -1096,6 +1120,7 @@ def measure_sizes(service, sizes, options, repeats, report, report_path):
         report_path.write_text(json.dumps(report, indent=2, default=str))
 
 
+@pytest.mark.skipif(not os.environ.get("EVERMATTER_RECORDS_DRILL_REPORT"), reason="Explicit load drill")
 @pytest.mark.query_deadline
 def test_records_contention_drill(service, monkeypatch, tmp_path):  # noqa: F811
     serialised_coordinator(monkeypatch)
@@ -1157,3 +1182,287 @@ def test_records_contention_drill(service, monkeypatch, tmp_path):  # noqa: F811
         pending = authority.PENDING_CREATE in store_meta(live.root)
         report["stop"] = {**timed_stop(live, have, deadline_seconds=STOP_SECONDS), "create_pending": pending}
         report_path.write_text(json.dumps(report, indent=2, default=str))
+
+
+@contextmanager
+def store_records_writer(root, monkeypatch):
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
+    assert mode.store_mode_for_reads(root)
+    stop_writer()
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle, request_scope(OWNER):
+        yield CollectionWriter(root, handle)
+
+
+def drill_manifest(cid, title):
+    return sqlite_text(manifest_text()).replace(CID, cid).replace("title: Work", f"title: {title}")
+
+
+def create_store_records(writer, title):
+    cid = str(uuid5(NAMESPACE_URL, f"evermatter-store-records-drill:{title}"))
+    manifest = f"Knowledge Base/Records/{title}/_collection.md"
+    writer.create_collection(manifest, drill_manifest(cid, title), why="load drill", scaffold=False)
+    return cid
+
+
+def latency_series(samples, *, ceiling_ms, share, observations=None):
+    assert samples and min(samples) > 0
+    observed = percentile(samples if observations is None else observations, share)
+    return {"samples_ms": samples, "p50_ms": statistics.median(samples), "min_ms": min(samples),
+            "bar": True, "ceiling_ms": ceiling_ms, "percentile": share * 100, "observed_ms": observed,
+            "verdict": "observed-within-bar" if observed <= ceiling_ms else "failed"}
+
+
+def measured_store_import(root, cid, monkeypatch):
+    """Keep the importer's own single-boundary timings after the job clears its activity."""
+    timed = importer._timed
+    batch_holds, running_status = [], []
+    eof_timed = threading.Event()
+
+    def observe(writer, job_id, batch, before, after):
+        timed(writer, job_id, batch, before, after)
+        if batch.rows and after is not None and after is not before:
+            batch_holds.append(after["hold_ms"])
+        if batch.eof:
+            eof_timed.set()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(importer, "_timed", observe)
+        start = time.monotonic()
+        job = imported(root, collection=cid, mode="start", source_ref=SOURCE, format="ndjson", mapping=MAPPING)
+        assert job["state"] == "running"
+        while True:
+            status_start = time.monotonic()
+            status = imported(root, collection=cid, mode="status", continuation=job["continuation"])
+            now = time.monotonic()
+            if status["state"] != "running":
+                break
+            running_status.append((now - status_start) * 1000)
+            assert now - start < 600, "the Records import did not reach a terminal state"
+            time.sleep(0.02)
+        assert status["state"] == "complete" and status["rows"]["imported"] == IMPORT_ROWS, status
+        assert eof_timed.wait(10), "the terminal batch did not report its timing"
+    assert batch_holds and running_status
+    return {"import_ms": (now - start) * 1000, "batch_holds_ms": batch_holds,
+            "running_status_ms": running_status, "imported_rows": status["rows"]["imported"]}
+
+
+@pytest.mark.skipif(not os.environ.get(STORE_REPORT), reason="Explicit store-mode Records load drill")
+def test_store_records_without_class_scope(stored, monkeypatch):  # noqa: F811
+    serialised_coordinator(monkeypatch)
+    repeats = setting("REPEATS", 3)
+    assert repeats >= 3, "the Records comparison needs at least three samples"
+    root = stored
+    assert not policy.load(root).scopes
+    data = ndjson({"title": f"Imported row {index}", "count": index} for index in range(IMPORT_ROWS))
+    write_source(root, data, SOURCE)
+    with store_records_writer(root, monkeypatch) as writer:
+        collections = [create_store_records(writer, f"Load Drill {index}") for index in range(repeats)]
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "load drill",
+            binaries=(write.BinaryRecord(SOURCE, hashlib.sha256(data).hexdigest(), len(data)),),
+        ))
+        project(writer, root)
+        derivation.drain(root, writer)
+
+    samples = []
+    with store_thread(root, startup_seconds=120, shutdown_seconds=120):
+        for cid in collections:
+            sample = measured_store_import(root, cid, monkeypatch)
+            midpoint = IMPORT_ROWS // 2
+            query = {"action": "query", "collection": cid, "columns": ["count"], "limit": 1,
+                     "filters": [{"column": "title", "op": "eq", "value": f"Imported row {midpoint}"}]}
+            original, = call(root, "record_memory", **query)["rows"]
+            assert original["count"] == midpoint and page_ids.is_page_id(original["id"])
+            start = time.monotonic()
+            result = call(root, "record_memory", action="update", collection=cid, item_id=original["id"],
+                          changes={"count": -1}, why="load drill edit")
+            sample["edit_by_id_ms"] = (time.monotonic() - start) * 1000
+            assert result["outcome"] == "committed", result
+            edited, = call(root, "record_memory", **query)["rows"]
+            assert edited["count"] == -1 and edited["id"] != original["id"]
+            samples.append(sample)
+    # The archived Records design's load target defines these bounds. Compare independent runs and judge
+    # the hold and status bars from every individual observation, including the slowest requests.
+    cells = {
+        "edit by opaque ID": latency_series([sample["edit_by_id_ms"] for sample in samples],
+                                            ceiling_ms=300, share=0.95),
+        f"{IMPORT_ROWS}-row import": latency_series([sample["import_ms"] for sample in samples],
+                                                   ceiling_ms=30_000, share=1),
+        "longest single import batch hold": latency_series(
+            [max(sample["batch_holds_ms"]) for sample in samples], ceiling_ms=500, share=0.99,
+            observations=[hold for sample in samples for hold in sample["batch_holds_ms"]],
+        ),
+        "status during import": latency_series(
+            [statistics.median(sample["running_status_ms"]) for sample in samples], ceiling_ms=250, share=0.95,
+            observations=[poll for sample in samples for poll in sample["running_status_ms"]],
+        ),
+    }
+    Path(os.environ[STORE_REPORT]).write_text(json.dumps({
+        "mode": "store", "class_scope": False, "rows": IMPORT_ROWS, "repeats": repeats,
+        "runs": samples, "cells": cells,
+    }, indent=2))
+
+
+@pytest.mark.skipif(not os.environ.get(BASE_REPORT), reason="Explicit merge-base Records comparison")
+def test_store_records_merge_base_acceptance():
+    from test_vault_store_graph_readers import judge_against_base
+
+    path = Path(os.environ[STORE_REPORT])
+    report, base = (json.loads(candidate.read_text()) for candidate in (path, Path(os.environ[BASE_REPORT])))
+    for key in ("mode", "class_scope", "rows", "repeats"):
+        assert report[key] == base[key]
+    assert report["cells"] and report["cells"].keys() == base["cells"].keys()
+    report["cells"] = judged = judge_against_base(report, base)
+    path.write_text(json.dumps(report, indent=2))
+    regressed = {name: cell for name, cell in judged.items() if cell["acceptance"] == "regression"}
+    assert not regressed, f"store-mode Records cells slower than the merge base: {regressed}"
+
+
+def filtering_recovery(root, cid, title, size, paths):
+    """Time the first answered filtering read after a manifest change invalidates every row."""
+    from test_sensitivity_lineage import HEALTH, withheld_from_external
+
+    from evermatter.governance import store
+    from evermatter.vault_store import projector, sensitivity_lineage
+
+    def change(writer):
+        with request_scope(OWNER):
+            guards = writer.inspect_collection(cid)["lifecycle_guards"]
+            revised = drill_manifest(cid, title).replace(f"title: {title}", f"title: {title}\n{HEALTH}")
+            writer.revise_collection(cid, manifest_text=revised, why="classify the collection", **guards)
+            nonlocal start
+            start = time.monotonic()
+            assert len(sensitivity_lineage.collection_debt(writer.connection, cid, size + 1)) == size
+
+    assert size > sensitivity_lineage.OVERLAY_ITEMS
+    start = None
+    projector.store_thread_runner(root, operation="class_drill_change")(change)
+    assert start is not None
+    refused = Counter()
+    while True:
+        try:
+            hidden = withheld_from_external(root, paths.values())
+        except store.GovernanceStoreBusy as error:
+            refused[type(error).__name__] += 1
+            time.sleep(0.05)
+        else:
+            assert hidden == {paths["classified"]}
+            return {"rows_owed": size, "refusals": dict(refused),
+                    "first_answer_ms": (time.monotonic() - start) * 1000}
+
+
+def filtering_at_page_limit(root, monkeypatch, paths):
+    """Hold a full queue constant while timing the caller's ordinary filtering decision."""
+    from test_sensitivity_lineage import commit, note, withheld_from_external
+
+    from evermatter.request_latency_contract import load_contract
+
+    limit = derivation.UNDERIVED_CAP
+    pages = {
+        f"Knowledge Base/Notes/Walk {n}.md": note(
+            f'title: Walk {n}\ntype: note\nsources: ["[[Drill Source classified]]", "[[Walk {(n + 1) % limit}]]"]\n',
+        ) for n in range(limit)
+    }
+    with store_records_writer(root, monkeypatch) as writer:
+        with monkeypatch.context() as setup:
+            setup.setattr(derivation, "committed", lambda *_arguments: None)
+            commit(writer, pages)
+        count, = writer.connection.execute(
+            "SELECT count(*) FROM store_derivation_queue WHERE operation = ?", (derivation.DERIVE,),
+        ).fetchone()
+        assert count == limit
+        samples = []
+        targets = [*paths.values(), next(iter(pages))]
+        for _ in range(101):
+            start = time.monotonic()
+            hidden = withheld_from_external(root, targets)
+            samples.append((time.monotonic() - start) * 1000)
+            assert hidden == {paths["classified"], targets[-1]}
+    ceiling = load_contract().bar("store-load-caller-later-read").threshold_ms
+    return {"pending_pages": count, **latency_series(samples[1:], ceiling_ms=ceiling, share=0.99)}
+
+
+@pytest.mark.skipif(not os.environ.get(CLASS_REPORT), reason="Explicit store-mode Records class drill")
+@pytest.mark.parametrize("size", [5_000, 100_000])
+def test_store_records_class_dense(stored, monkeypatch, size):  # noqa: F811
+    from test_vault_store_read_write import put
+    from test_vault_store_readers import EXTERNAL, restrict_external
+
+    from evermatter import memory_refs
+    from evermatter.governance import egress
+    from evermatter.vault_store import rederive, sensitivity_lineage
+
+    root = stored
+    source_paths = {
+        "classified": "Knowledge Base/Sources/Classified Drill Source.md",
+        "released": "Knowledge Base/Sources/Released Drill Source.md",
+    }
+    repeats = setting("REPEATS", 3)
+    assert repeats >= 3, "the Records class drill needs at least three samples"
+    with store_records_writer(root, monkeypatch) as writer:
+        title = "Class Dense Drill"
+        cid = create_store_records(writer, title)
+        for kind, path in source_paths.items():
+            label = "sensitivity: [health]\n" if kind == "classified" else ""
+            body = (
+                f"---\ntitle: Drill Source {kind}\ntype: source\nexomem_id: {memory_refs.new_id()}\n"
+                f"{label}---\n\nDrill data.\n"
+            )
+            write.commit(writer, put(path, body.encode()))
+        # A preserved Source binds its stored bytes and still needs its filing at the vault path.
+        project(writer, root)
+        derivation.drain(root, writer)
+
+        after = writer.inspect_collection(cid)["lifecycle_guards"]["expected_container_hash"]
+        for kind, path in source_paths.items():
+            indices = (index for index in range(size) if (index % 4 == 0) == (kind == "classified"))
+            while batch := list(itertools.islice(indices, 500)):
+                result = writer.bulk_upsert_records(
+                    cid, rows=[{"item": {"title": f"Drill row {index}", "count": index}} for index in batch],
+                    why="load drill", source=path, expected_container_hash=after,
+                )
+                assert result["committed"] and result["counts"]["inserted"] == len(batch), result["counts"]
+                after = result["after_container_hash"]
+
+        while sensitivity_lineage.settle(root, writer) == rederive.ADVANCED:
+            pass
+        assert sensitivity_lineage.pending(writer.connection, root) == rederive.IDLE
+        total, current, classified = writer.connection.execute(
+            "SELECT count(*), count(l.item_id), count(s.item_id) FROM item_rows r "
+            "JOIN collections c ON c.collection_id = r.collection_id "
+            "LEFT JOIN sensitivity_items l ON l.key = ? || r.row_id "
+            "AND l.content = r.row_version || ':' || c.manifest_version "
+            "LEFT JOIN sensitivity_support s ON s.item_id = l.item_id AND s.class = ? AND s.basis = ? "
+            "WHERE r.collection_id = ?",
+            (sensitivity_lineage.row_key(""), "health", sensitivity_lineage.CITED, cid),
+        ).fetchone()
+        assert (total, current, classified) == (size, size, size // 4)
+
+    restrict_external(root, 'sensitivity: ["health"]')
+    assert len(policy.load(root).class_scope_ids) == 1 and egress.caller_restricted(root, principal=EXTERNAL)
+    query = {"action": "query", "collection": cid, "columns": ["title", "count"], "sort_by": "count", "limit": 20,
+             "filters": [{"column": "count", "op": "gte", "value": 0}]}
+    released = list(itertools.islice((index for index in range(size) if index % 4 != 0), query["limit"]))
+    samples = []
+    with store_thread(root, startup_seconds=120, shutdown_seconds=120):
+        owner = call_as(root, OWNER, query)
+        assert [row["count"] for row in owner["rows"]] == list(range(query["limit"]))
+        for _ in range(repeats):
+            start = time.monotonic()
+            answer = call_as(root, EXTERNAL, query)
+            samples.append((time.monotonic() - start) * 1000)
+            assert [(row["count"], row["title"]) for row in answer["rows"]] == [
+                (index, f"Drill row {index}") for index in released
+            ]
+        recovery = filtering_recovery(root, cid, title, size, source_paths)
+    pending = filtering_at_page_limit(root, monkeypatch, source_paths)
+    # The Records load target is p95 for a filtered query with a limit of 100 or less.
+    query_latency = latency_series(samples, ceiling_ms=300 if size == 5_000 else 1_000, share=0.95)
+    path = Path(os.environ[CLASS_REPORT])
+    path.with_name(f"{path.stem}-{size}{path.suffix}").write_text(json.dumps({
+        "mode": "store", "layout": "class dense", "rows": total, "current_lineage_rows": current,
+        "class_bound_rows": classified, "released_rows": total - classified, "query": query_latency,
+        "filtering_recovery": recovery, "filtering_at_page_limit": pending,
+    }, indent=2))
+    assert query_latency["verdict"] == "observed-within-bar", query_latency
+    assert pending["verdict"] == "observed-within-bar", pending

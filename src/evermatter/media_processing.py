@@ -14,7 +14,7 @@ import re
 import stat
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -834,14 +834,34 @@ def reconcile_all_media(
     if isinstance(limit, bool) or limit <= 0:
         raise ValueError("media reconciliation limit must be a positive integer")
     vault = Path(vault_root).resolve()
+
+    def deferring_busy(step: str, run: Callable[[], object]) -> None:
+        # Contention defers a whole-vault step to the next pass, as it defers one file below;
+        # raising here would fail every caller's pass, such as the watcher's store sweep.
+        try:
+            run()
+        except BoundaryBusy as busy:
+            if propagate_transient_errors:
+                raise OpError(
+                    "MUTATION_BUSY",
+                    f"another write holds the vault, so the {step} did not run",
+                    "Run this command again once the current write finishes.",
+                    details={"committed": False},
+                ) from busy
+            log.info("%s deferred: the vault is busy", step)
+        except OpError as error:
+            if propagate_transient_errors or error.code not in _TRANSIENT_COORDINATION_CODES:
+                raise
+            log.info("%s deferred (%s)", step, error.code)
+
     try:
-        media_previews.reconcile(vault)
+        deferring_busy("preview reconciliation", lambda: media_previews.reconcile(vault))
     except (OSError, ValueError) as error:
         log.warning("preview reconciliation deferred (%s)", type(error).__name__)
     if originals.binding_for(vault) is not None:
         from . import media_store
 
-        media_store.enqueue_offloads(vault, limit=limit)
+        deferring_busy("media offload scan", lambda: media_store.enqueue_offloads(vault, limit=limit))
     reconcile_one = reconcile_one or (
         lambda binary: reconcile_media(vault, binary, explicit=False, enqueue_preview=False)
     )
@@ -1519,27 +1539,34 @@ def _enqueue(
 _LANGUAGE_CODE_RE = re.compile(r"[a-z]{2,16}")
 
 
-def declared_language(language: str | None, multilingual: bool) -> tuple[str | None, str | None]:
-    """The speech language or mode a request declares, as the job stores it: `(code, mode)`.
+def declared_language(
+    language: str | None, multilingual: bool, languages: Sequence[str] | None = None
+) -> tuple[str | None, str | None]:
+    """The speech language, set of languages or mode a request declares, as the job stores it: `(language, mode)`.
 
-    A request gives one language code or the multilingual mode, never both. It declares
-    nothing when both are empty, and the mode is then None.
+    A request gives one language code, a set of codes (`languages`) or the multilingual mode, never two of
+    them. A queued job's stored set returns here as `language` with its codes separated by commas. A set of one code is a language. A set of two or
+    more is stored as its codes separated by commas, with the multilingual mode, and this function returns
+    the same pair when given it again. It declares nothing when everything is empty, and the mode is then None.
     """
     from . import extract
 
-    hint = extract.language_code(language)
-    if hint is not None and multilingual:
+    codes = extract.language_codes(language)
+    if (codes and (multilingual or languages)) or (languages and multilingual):
         raise MediaProcessingError(
             "LANGUAGE_MODE_CONFLICT",
-            "give either one language code or the multilingual mode, not both",
+            "give one language code, a set of language codes or the multilingual mode, not more than one of them",
         )
-    if hint is not None and _LANGUAGE_CODE_RE.fullmatch(hint) is None:
+    codes = codes or extract.language_codes(languages)
+    if any(_LANGUAGE_CODE_RE.fullmatch(code) is None for code in codes):
         raise MediaProcessingError(
-            "INVALID_LANGUAGE", "language must be a short alphabetic code, as the speech model names it"
+            "INVALID_LANGUAGE", "each language must be a short alphabetic code, as the speech model names it"
         )
+    if len(codes) >= 2:
+        return extract.LANGUAGE_SET_SEPARATOR.join(codes), LANGUAGE_MODE_MULTILINGUAL
     if multilingual:
         return None, LANGUAGE_MODE_MULTILINGUAL
-    return (hint, LANGUAGE_MODE_SINGLE) if hint is not None else (None, None)
+    return (codes[0], LANGUAGE_MODE_SINGLE) if codes else (None, None)
 
 
 def reprocess_media(

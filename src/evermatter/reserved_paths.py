@@ -2161,6 +2161,32 @@ def _read_stored_generic(
     return GenericFileSnapshot(page.body, None, page.meta.mtime)
 
 
+def iter_stored_generic_prefixes(
+    vault_root: Path, refs: Iterable[str], *, max_bytes: int,
+) -> Iterator[tuple[str, bytes | None]]:
+    """Yield bounded prefixes for generic files the store serves, with None for missing pages."""
+    from .vault_store import read
+
+    by_path: dict[str, list[str]] = {}
+    for ref in refs:
+        request_budget.checkpoint()
+        try:
+            path = _generic_page_key(ref)
+        except ReservedPathLeafError:
+            continue  # The individual read reports a refused spelling against the affected skill.
+        by_path.setdefault(path, []).append(ref)
+    by_path = {path: by_path[path] for path, serves in read.serves_many(vault_root, by_path).items() if serves}
+    if not by_path:
+        return
+    with read.snapshot(vault_root) as view:
+        for path, prefix in view.body_prefixes(tuple(by_path), max_bytes):
+            for ref in by_path.pop(path):
+                yield ref, prefix
+    for names in by_path.values():
+        for ref in names:
+            yield ref, None
+
+
 def _generic_page_key(value: object, *, physical: bool = False) -> str:
     parent, leaf = _leaf_spelling(value, physical=physical)
     return leaf if parent == "." else f"{parent}/{leaf}"

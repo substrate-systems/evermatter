@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from evermatter import append_to_file as append_module
-from evermatter import commands, relation_review
+from evermatter import cli_ops, commands, relation_review
 from evermatter import create_directory as mkdir_module
 from evermatter import create_file as create_file_module
 from evermatter import delete_directory as rmdir_module
@@ -501,8 +501,9 @@ def test_a_refused_capture_half_keeps_the_vault_code_out_of_the_reason(vault: Pa
         move_module.move_file(vault, old_path=note, new_path=destination, today=TODAY)
     assert refused.value.code == "MOVE_FAILED" and original in refused.value.reason
     assert "NOT_A_FILE" not in refused.value.reason and refused.value.diagnostics == "NOT_A_FILE"
-    with pytest.raises(ValueError, match=r"make it one, then move the capture \(diagnostics: NOT_A_FILE\)$"):
+    with pytest.raises(cli_ops.OpError) as served:
         commands.op_move_file(vault, old_path=note, new_path=destination)
+    assert served.value.details == {"diagnostics": "NOT_A_FILE"} and "NOT_A_FILE" not in served.value.message
 
 
 def test_an_unreadable_markdown_original_keeps_the_vault_code_out_of_the_reason(vault: Path) -> None:
@@ -516,6 +517,7 @@ def test_an_unreadable_markdown_original_keeps_the_vault_code_out_of_the_reason(
         move_module.move_file(vault, old_path=note, new_path=note.replace("garden/", "orchard/"), today=TODAY)
     assert refused.value.code == "MOVE_FAILED" and original in refused.value.reason
     assert refused.value.diagnostics and refused.value.diagnostics not in refused.value.reason
+    assert f"{original}, could not be read" in refused.value.reason and ",." not in refused.value.reason
 
 
 def test_a_markdown_original_that_is_no_text_stops_the_move_naming_it(vault: Path) -> None:

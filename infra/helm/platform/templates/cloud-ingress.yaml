@@ -3,7 +3,7 @@
 {{- fail "cloudIngress.hostname must equal cloudGateway.hostname" }}
 {{- end }}
 {{- $edge := required "traefik.namespaceOverride names the edge namespace" .Values.traefik.namespaceOverride }}
-{{- if .Values.cloudGateway.uploadCellIds }}
+{{- if include "exomem.uploadCells" . }}
 {{- include "exomem.requireUploadReadTimeout" . }}
 {{- end }}
 {{- $certManager := index .Values "cert-manager" }}
@@ -239,7 +239,7 @@ spec:
         - name: exomem-cloud-gateway
           port: 8080
           serversTransport: exomem-cloud-gateway
-{{- if .Values.cloudGateway.uploadCellIds }}
+{{- if include "exomem.uploadCells" . }}
     # The gateway's fixed upload route (CLOUD_UPLOAD_PATH). It checks the signed handoff
     # before it reads a body byte, so the route adds no buffering or body-size middleware:
     # buffering would write unauthenticated bytes to the edge pod before that check.

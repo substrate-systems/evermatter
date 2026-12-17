@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from evermatter import recall_summary
@@ -710,3 +712,21 @@ def test_expand_restores_the_next_action_say_a_methods_reset_prepended():
     assert full["diagnostics"]["blocks"]["next_action"]["fields"]["say"] == "Open Depot ledger."
     expanded = recall_summary.expand(full)
     assert expanded["next_action"]["say"] == "Open Depot ledger."
+
+
+def test_a_lead_keeps_its_trimmed_links_and_expand_restores_them_whole():
+    """The compact reply trims each link to what an agent reads; tooling that expands a full reply gets the rest back."""
+    link = {
+        "relation": "links_to", "direction": "inbound", "origin": "wikilink", "tier": 3,
+        "target_ref": "exomem://memory/y", "title": "Stable", "why": "links_to (inbound): The dog lives at the stable.",
+    }
+    packet = _packet()
+    packet["task_context"]["candidates"][0].update(links=[link], links_omitted=2)
+    recall_summary.attach(packet)
+
+    lead = recall_summary.project(packet)["task_context"]["candidates"][0]
+    assert lead["links"] == [{key: link[key] for key in ("target_ref", "title", "why")}]
+    assert lead["links_omitted"] == 2
+    full = recall_summary.project(packet, "full")
+    assert "The dog lives at the stable." not in json.dumps(full["diagnostics"])
+    assert recall_summary.expand(full)["task_context"]["candidates"][0]["links"] == [link]

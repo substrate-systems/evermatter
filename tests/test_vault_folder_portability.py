@@ -230,6 +230,51 @@ def test_one_apply_moves_files_that_share_a_linking_page(vault: Path) -> None:
     assert "Evidence/Garden/d" in text and "Evidence/Garden/e" in text
 
 
+def test_a_merge_whose_next_preview_finds_the_vault_busy_ends_with_what_it_moved(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure caught: in a file-mode vault a preview that found the vault busy skipped only its own unit, so
+    each unit left waited out the busy wait in turn. The merge ends partial after what moved, names every unit
+    left as not attempted, and says that the folder clean-up was not attempted."""
+    from contextlib import ExitStack
+
+    from test_vault_store_write_path import held_elsewhere
+
+    from evermatter import maintenance_jobs, path_variants
+
+    # A manager reads its wait for the boundary when it is built, so this is set before the first one.
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "0.1")
+    monkeypatch.setattr(maintenance_jobs, "BUSY_BUDGET_SECONDS", 0.0)
+    evidence = vault / "Knowledge Base" / "Evidence"
+    for name in ("a", "b", "c", "d"):
+        _page(evidence / "Garden" / f"{name}.md")
+    for name in ("e", "f", "g"):
+        _page(evidence / "garden" / f"{name}.md")
+    preview = path_variants.preview(vault)
+    first, *left = (unit["from"] for unit in preview["moves"])
+    assert len(left) == 2
+    moving, holders = path_variants._move, []
+
+    with ExitStack() as stack:
+
+        def move_then_hold_the_boundary(root, unit):
+            outcome = moving(root, unit)
+            if not holders:
+                # Taken after the first move committed: the next unit's preview takes the boundary and finds it held.
+                holders.append(stack.enter_context(held_elsewhere(root)))
+            return outcome
+
+        monkeypatch.setattr(path_variants, "_move", move_then_hold_the_boundary)
+        result = path_variants.apply(vault, plan_id=preview["plan_id"], why="merge the garden split")
+
+    assert (result["outcome"], result["moved_count"], result["skipped_count"]) == ("partial", 1, 2)
+    assert [(row["path"], row["code"]) for row in result["skipped"]] == [(path, "MUTATION_BUSY") for path in left]
+    assert all("not attempted" in row["reason"] for row in result["skipped"])
+    assert result["stopped"]["code"] == "MUTATION_BUSY"
+    assert "folder clean-up was not attempted" in result["stopped"]["reason"]
+    assert (vault / first.replace("garden", "Garden")).is_file() and all((vault / path).is_file() for path in left)
+
+
 def test_a_merge_receipt_names_where_each_file_landed(vault: Path) -> None:
     """Defect: the receipt names the planned path, though a nested split sent the file elsewhere."""
     from evermatter import path_variants
@@ -422,6 +467,34 @@ def test_a_folder_at_a_protected_originals_path_is_not_told_to_restore_it(vault:
     assert original.relative_to(vault).as_posix() in blocked["reason"] and "restore" not in blocked["reason"]
 
 
+def test_a_link_to_a_folder_at_a_protected_originals_path_is_not_told_to_restore_it(vault: Path) -> None:
+    """Defect: the merge advised "restore" for a symbolic link to a folder at the original's path, a step
+    that cannot clear it; the move wants one ordinary file there."""
+    import hashlib
+
+    from evermatter import memory_refs, path_variants
+    from evermatter.governance import raw_protection
+
+    evidence = vault / "Knowledge Base" / "Evidence"
+    for name in ("a", "b", "c"):
+        _page(evidence / "Garden" / f"{name}.md")
+    elsewhere = evidence / "elsewhere"
+    elsewhere.mkdir()
+    original = evidence / "garden" / f"{raw_protection.PREFIX}rain.md"
+    original.parent.mkdir(parents=True, exist_ok=True)
+    original.symlink_to(elsewhere, target_is_directory=True)
+    companion = original.with_name(original.name + ".md")
+    companion.write_text(raw_protection.protect(
+        f"---\n{memory_refs.ID_FIELD}: {memory_refs.new_id()}\n---\n# Log\n",
+        artifact_path=original.relative_to(vault).as_posix(), digest=hashlib.sha256(b"# Field log\n").hexdigest(),
+    ))
+
+    (blocked,) = path_variants.preview(vault)["blocked"]
+
+    assert blocked["path"] == companion.relative_to(vault).as_posix() and blocked["code"] == "MOVE_FAILED"
+    assert original.relative_to(vault).as_posix() in blocked["reason"] and "restore" not in blocked["reason"]
+
+
 def test_deleting_one_side_of_a_split_keeps_the_other_page_reference(vault: Path) -> None:
     """Defect: a delete of `food/a.md` read as `Food/a.md` drops the surviving page's row."""
     notes = vault / "Knowledge Base" / "Notes"
@@ -504,3 +577,27 @@ def test_project_key_registration_reuses_an_existing_folder_spelling(vault: Path
         project_keys.plan_project_keys(
             vault, ["orchard-two"], folders={"orchard-two": "orchard notes"}
         )
+
+
+def test_a_note_moved_from_an_md_md_path_does_not_reserve_its_originals_name(tmp_path: Path) -> None:
+    """Defect: a capture note named `X.md.md` that moved reserved `X.md` too, the name of its own Markdown
+    original, so a folder merge refused to put the original back beside its note."""
+    from evermatter.prior_claims import PriorClaims
+
+    note = "Knowledge Base/Evidence/Q/Reviews/review.md.md"
+    claims = PriorClaims(tmp_path, False, [("Knowledge Base/Evidence/q/reviews/review.md.md", note, "review.md")])
+
+    assert claims.reserving("Knowledge Base/Evidence/Q/Reviews/review.md") == ()
+    assert claims.reserving("Knowledge Base/Evidence/q/reviews/review.md.md") == (note,)
+    assert claims.reserving("Knowledge Base/Evidence/Q/Reviews/review.md.md") == (note,)
+
+
+def test_a_page_that_left_an_uppercase_md_path_still_reserves_it(tmp_path: Path) -> None:
+    """The vault treats `Note.MD` as a page, so the path it left stays reserved in every spelling."""
+    from evermatter.prior_claims import PriorClaims
+
+    page = "Knowledge Base/Notes/Archive/ledger.md"
+    claims = PriorClaims(tmp_path, False, [("Knowledge Base/Notes/ledger.MD", page, "ledger.MD")])
+
+    assert claims.reserving("Knowledge Base/Notes/ledger.md") == (page,)
+    assert claims.reserving("Knowledge Base/Notes/ledger.MD") == (page,)

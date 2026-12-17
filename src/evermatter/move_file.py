@@ -356,13 +356,13 @@ def _named_half(half: str, vault_root: Path, rel: str) -> str:
 def _unreadable_half(
     error: reserved_paths.ReservedPathLeafError, half: str, vault_root: Path, rel: str
 ) -> MoveFileError:
-    """The refusal for a capture half that exists but cannot be read through the vault's file guard."""
+    """The refusal for a capture half that exists but that the vault cannot read as one ordinary file."""
     if error.code in reserved_paths.CHANGE_CODES:
         return MoveFileError("SOURCE_CHANGED", f"the {half} changed while the move read it; retry the move")
     return MoveFileError(
         "MOVE_FAILED",
-        f"the vault refused to read the {_named_half(half, vault_root, rel)}. Make it one ordinary file, "
-        "not a link, then retry the move",
+        f"the {_named_half(half, vault_root, rel)} could not be read safely. "
+        "Make it one ordinary file, not a link, then retry the move",
         diagnostics=error.code,
     )
 
@@ -775,13 +775,14 @@ def iter_inbound_rewrites(
         if pages and path.lower().endswith(".md") and pointer_write.identity_at(vault_root, path) is not None
     }
     # The moved page's readers are decided by the frontmatter it will have, not the one it has.
-    withholds = {old_rel: _name_withholder(vault_root, old_rel, new_rel, moved_text)} if pages else {}
+    # `pages` only batches each withholder's class reads of the linking pages.
+    withholds = {old_rel: _name_withholder(vault_root, old_rel, new_rel, moved_text, pages)} if pages else {}
     if pages and paired and paired[0] in targets:
         from .vault import served_page_bytes
 
         original = served_page_bytes(vault_root, paired[0])
         withholds[paired[0]] = _name_withholder(
-            vault_root, *paired, original.decode("utf-8", errors="replace") if original is not None else None
+            vault_root, *paired, original.decode("utf-8", errors="replace") if original is not None else None, pages
         )
     for rel in pages:
         if check is not None:
@@ -895,10 +896,10 @@ def iter_inbound_rewrites(
 
 
 def _name_withholder(
-    vault_root: Path, old_rel: str, new_rel: str, moved_text: str | None
+    vault_root: Path, old_rel: str, new_rel: str, moved_text: str | None, linking: Sequence[str] = (),
 ) -> Callable[[str, str], bool] | None:
     """Which linking pages keep their old link, so the moved page's new name reaches no reader that may not
-    read the moved page at its new path (`name_disclosure.withholder`)."""
+    read the moved page at its new path (`name_disclosure.withholder`). `linking` only batches their class reads."""
     from .governance import name_disclosure
 
     frontmatter: dict[str, Any] | None = {}
@@ -909,7 +910,8 @@ def _name_withholder(
             # Unreadable frontmatter may hide the selectors that withhold the page; judge it unknown.
             with suppress(FrontmatterError):
                 frontmatter = parse_frontmatter(moved_text, strict=True)[0]
-    return name_disclosure.withholder(vault_root, new_rel, frontmatter)
+    # The moved item keeps its stored classes, which the store holds under its old path until the move derives.
+    return name_disclosure.withholder(vault_root, new_rel, frontmatter, classes_at=old_rel, linking=linking)
 
 
 def move_file(
@@ -967,7 +969,11 @@ def move_file(
     boundary = manager.consistency_guard if validate_only else manager.mutation_guard
     # Protect semantic creation and rollback, then release before standalone index fan-out.
     with ExitStack() as mutation_context, ExitStack() as originals_context:
-        mutation_context.enter_context(boundary(vault_root, operation="move_file"))
+        # A store-mode validation takes no boundary: its request snapshot pins the pages, and the commit reruns
+        # the whole move under `mutation_guard`. A check that held the boundary made every save wait for it.
+        # File mode keeps the guard: it reads the disk.
+        if not (validate_only and store_targets.owns_any(vault_root, files=(old_path, new_path))):
+            mutation_context.enter_context(boundary(vault_root, operation="move_file"))
         try:
             return _move_file_local(vault_root, old_path=old_path, new_path=new_path, update_wikilinks=update_wikilinks, allow_curated=allow_curated, today=today, promotion_reason=promotion_reason, content_transform=content_transform, extra_writes=extra_writes, validate_only=validate_only, _validate_prepared_bindings=_validate_prepared_bindings, _referrer_proof=_referrer_proof, originals_context=originals_context, mutation_context=mutation_context, lineage_entry=lineage_entry, undo_lineage=undo_lineage, preview=preview, preview_digest=preview_digest, record_repoints=record_repoints, _preview_call=_preview_call, _stage=_stage, _exact_content=_exact_content, _caller_judges_contract=_caller_judges_contract, fields=fields)
         except originals.RetirementUnconfirmed as error:

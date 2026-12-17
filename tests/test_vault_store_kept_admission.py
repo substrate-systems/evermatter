@@ -341,6 +341,29 @@ def test_a_save_after_a_save_decides_no_collection_view_again(served, writer, mo
     assert edit_2n - edit_n <= 2, report
 
 
+@pytest.mark.timeout(300)
+def test_an_owners_corpus_admission_decides_no_collection_view_when_the_store_kept_no_decision(
+    served, writer, monkeypatch  # noqa: F811
+):
+    """Defect: a bound store hands the owner a release filter too, so the corpus that an owner's store-thread
+    save builds decided every collection view of the vault again whenever a commit had dropped the kept
+    decisions, which took minutes on a large vault while the saves queued behind it were refused as busy.
+    The owner is withheld nothing from its corpus, so building it decides no view, however the kept
+    decisions stand. (The views that a save itself changes are decided elsewhere, a constant few.)"""
+    write_cost.grow(writer, 1, 8, on_disk=served)
+    runtime._SERVING.pop(served, None)
+    grow_rows(writer, 100, 16)
+    views = len(collection_views(served))
+    writer.handle.release_cache.clear()  # nothing kept: each view that the build decides is decided afresh
+    made = projection_decisions(monkeypatch)
+
+    with request_scope(owner_principal(surface="mcp")):
+        semantic_contract.build_corpus_context_with_census(served)
+
+    assert views >= 16
+    assert not made, f"the owner's corpus build decided {len(made)} of {views} views"
+
+
 def settle_views(store):
     """Run the views tick as the serving store thread does: one path per transaction until none is pending."""
     after = ""
@@ -901,6 +924,48 @@ def test_a_read_that_begins_while_a_commit_is_in_flight_shares_only_what_the_com
     assert during == [(0, [path])], "a read beside the discard decides the hold's view again"
 
 
+@contextmanager
+def store_without_background_commits(root, monkeypatch):
+    # Scope and date-index batches invalidate kept decisions. These comparisons require two reads at one commit.
+    monkeypatch.setattr(runtime.StoreServer, "_scopes_tick", lambda server: runtime.SCOPES_IDLE_SECONDS)
+    monkeypatch.setattr(runtime.StoreServer, "_backfill_tick", lambda server: runtime.IMPORT_IDLE_SECONDS)
+    with store_thread(root):
+        yield
+
+
+@pytest.mark.timeout(300)
+def test_activation_log_distinguishes_kept_views_from_answers_replayed_within_one_call(
+        stored, monkeypatch, tmp_path):  # noqa: F811
+    """A session fetch can decide views where a turn replays them. Both used to look unmeasured off MCP."""
+    import json
+
+    from test_context_catalogue import _built
+    from test_vault_store_served import call
+
+    from evermatter import query_log
+
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(query_log, "_disabled", lambda: False)
+    with store_without_background_commits(stored, monkeypatch):
+        _built(stored).close()
+        for turn in ("", "", "How did the lights change?"):
+            packet = call(stored, "activate_context", turn=turn)
+            assert packet["skills"]["state"] == "ready"
+            assert "timings" not in packet
+    rows = (tmp_path / "logs" / "activations.jsonl").read_text().splitlines()
+    first, second, subject = [
+        span["fields"] for row in rows for span in json.loads(row)["spans"] if span["name"] == "working_set.skills"
+    ]
+    # The listing compiles before every stage that reads the turn, so each call's skills span is its first reader
+    # whether or not the turn names a subject: one store trip decides or serves the views, and its other pages replay.
+    assert first["views_decided"] > 0 and first["store_reads"] > 0 and first["store_replays"] > 0
+    assert first["views_kept"] == 0
+    for later in (second, subject):
+        assert later["views_kept"] > 0 and later["views_decided"] == 0
+        assert later["store_reads"] > 0 and later["store_replays"] > 0
+
+
 @pytest.mark.timeout(300)
 def test_the_service_read_beside_its_store_thread_serves_the_view_decisions_an_earlier_read_kept(
         stored, monkeypatch):  # noqa: F811
@@ -914,12 +979,7 @@ def test_the_service_read_beside_its_store_thread_serves_the_view_decisions_an_e
     paths = collection_views(stored)
     owner = owner_principal(surface="mcp")
     counts = (call_spans.VIEWS_DECIDED, call_spans.VIEWS_KEPT)
-    # A newly opened store derives its scope rows in batches whose transactions name no collection, so each batch
-    # drops every kept decision until the pass is done. The pass stays idle here.
-    monkeypatch.setattr(runtime.StoreServer, "_scopes_tick", lambda server: runtime.SCOPES_IDLE_SECONDS)
-    # An adopted collection with rows builds its date index the same way, one committed batch at a time; it stays idle too.
-    monkeypatch.setattr(runtime.StoreServer, "_backfill_tick", lambda server: runtime.IMPORT_IDLE_SECONDS)
-    with store_thread(stored):
+    with store_without_background_commits(stored, monkeypatch):
         server = runtime._server(stored)
         reads = []
         with request_scope(owner):
@@ -967,9 +1027,10 @@ def test_a_request_that_fails_its_ownership_proof_keeps_no_view_decision(served,
 
 @pytest.mark.timeout(300)
 def test_a_restricted_client_never_reads_what_the_owners_save_admitted(vault, configured_boundary, monkeypatch):  # noqa: F811
-    """Drill: the owner's save keeps a verdict for every page; a connector client denied a scope then builds
-    its corpus under the same bound writer, and the host changes the client's ceiling between its builds.
-    The client's corpus admits only what a fresh decision admits for it, after each change."""
+    """Drill: the owner's save builds the corpus of every page and decides none; a connector client denied a
+    scope then builds its corpus under the same bound writer, and the host changes the client's ceiling
+    between its builds. The client's corpus admits only what a fresh decision admits for it, after each
+    change."""
     config, authenticate = configured_boundary
     build_indexes(vault)
     assert migrate_apply(vault) == 0
@@ -1001,8 +1062,10 @@ def test_a_restricted_client_never_reads_what_the_owners_save_admitted(vault, co
         config.write_text(json.dumps(data))
 
     with bound(vault):
-        pages, owners = corpus(owner_principal(surface="mcp"))
-        assert {PUBLIC, PRIVATE} <= pages and {PUBLIC, PRIVATE} <= owners
+        admitted.clear()
+        with request_scope(owner_principal(surface="mcp")):
+            owners = semantic_contract.build_corpus_context_with_census(vault)[0]
+        assert {PUBLIC, PRIVATE} <= owners.pages.keys() and not admitted, "the owner is withheld nothing"
         _, first = corpus(limited)
         assert PUBLIC in first and PRIVATE not in first
         calls = decided_paths(monkeypatch)

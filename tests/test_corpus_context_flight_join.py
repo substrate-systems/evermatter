@@ -636,6 +636,11 @@ _DECLARED_UNBOUNDED_JOINS = {
         "process.wait",
     ): "offer Job reaping the restic dump it has just killed, outside request serving",
     (
+        "managed_stop.py",
+        "main",
+        "StopDrain(args.directory, worker, args.seconds, unit_descriptor=args.descriptor).wait",
+    ): "the upgrade's drain-unit command; StopDrain.poll raises BackgroundWorkBusy once --seconds pass, outside request serving",
+    (
         "cloud_export_client.py",
         "_run_age",
         "process.wait",

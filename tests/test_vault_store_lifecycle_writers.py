@@ -1247,10 +1247,13 @@ def test_a_folder_recoverys_whole_corpus_rebuilds_do_not_grow_with_its_pages(ser
 def test_the_owner_judges_links_over_the_whole_corpus_in_a_bound_store_and_a_restricted_writer_does_not(served):
     """A bound store hands every caller a release filter, the owner's too, so link resolution took the
     restricted branch for the owner (a resolver built over the filtered corpus for each page it judged)
-    where file mode takes the owner's: `writer_link_visibility` is `None` for the owner."""
-    assert vault_module.writer_link_visibility(served) is None
-    with request_scope(most_restrictive_principal(surface="rest")):
-        assert vault_module.writer_link_visibility(served) is not None
+    where file mode takes the owner's: `writer_link_visibility` is `None` for the owner. A caller that no
+    surface bound is the fail-closed floor, not the owner, so its links resolve over visible pages only."""
+    assert vault_module.writer_link_visibility(served) is None  # the fixture binds the owner for the test
+    # `None` lifts that owner, as a call that no surface bound.
+    for restricted in (None, most_restrictive_principal(surface="rest")):
+        with request_scope(restricted):
+            assert vault_module.writer_link_visibility(served) is not None
 
 
 def test_an_owner_rename_of_a_withheld_page_writes_its_new_name_into_no_page_a_restricted_reader_reads(served):

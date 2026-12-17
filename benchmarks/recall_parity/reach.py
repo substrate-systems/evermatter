@@ -55,7 +55,7 @@ from . import private
 
 RUN_SCHEMA = "recall-parity/reach/1"
 SNAPSHOT_DIGEST_VERSION = 2
-#: The capture asks for the full reply: the compact one drops each lead's links and every block's `missing`
+#: The capture asks for the full reply: the compact one trims each lead's links and drops every block's `missing`
 #: entries, and the scorer reads the packet that recall assembled (`recall_packet`), not its compact projection.
 RECALL_ARGUMENTS: dict[str, Any] = {"max_chars": 8000, "response_detail": "full"}
 #: How long a capture waits for the index to warm, and how often it asks again. Both are options.
@@ -991,7 +991,7 @@ def found(reference: Reference, search_refs: Sequence[str], resolver: Resolver) 
 def recall_packet(call_row: Mapping[str, Any]) -> Any:
     """The packet a captured recall call assembled, or None when the call failed.
 
-    A full reply carries what its compact projection leaves out (a lead's links, a block's `missing`) under
+    A full reply carries what its compact projection leaves out (a lead's link fields, a block's `missing`) under
     `diagnostics`; the product's own `expand` puts it back.
     """
     if not call_row["ok"]:

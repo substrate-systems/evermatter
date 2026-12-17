@@ -80,6 +80,18 @@ def write_scope(
     )
 
 
+def write_neutral_class_scope(vault: Path) -> None:
+    scope_id = "01ARZ3NDEKTSV4RRFFQ69G5FB2"
+    target = _gov_dir(vault) / "scopes" / "classification.yaml"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        f"governance_version: 1\nid: {scope_id}\nname: Classification\n"
+        "sensitivity: [health]\ndefault_deny: false\n",
+        encoding="utf-8",
+    )
+    assert scope_id in policy.load(vault).class_scope_ids
+
+
 def write_rule(
     vault: Path,
     *,
@@ -6034,8 +6046,9 @@ def test_owner_explain_labels_purpose_branches_before_conservative_meet(
     assert result["scope_contributions"][1]["option_values"] == {}
 
 
+@pytest.mark.parametrize("surface", ["listing", "units"])
 def test_each_pass_reads_the_tombstone_set_once_and_sees_a_new_deletion(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
+    vault: Path, monkeypatch: pytest.MonkeyPatch, surface: str
 ) -> None:
     """A long listing rescanned the tombstone tree for every path; a pass now reads it once."""
     from evermatter.governance import lifecycle
@@ -6054,18 +6067,26 @@ def test_each_pass_reads_the_tombstone_set_once_and_sees_a_new_deletion(
         return real(vault_root)
 
     monkeypatch.setattr(lifecycle, "tombstoned_paths", counted)
-    payload = {"items": [{"path": page}, {"path": OPEN_PATH}]}
+    paths = [page, OPEN_PATH]
+
+    def visible():
+        if surface == "listing":
+            payload = {"items": [{"path": path} for path in paths]}
+            return [item["path"] for item in egress.filter_withheld_entries(vault, payload)["items"]]
+        units = [{"ref": path, "provenance": {"path": path}} for path in paths]
+        verdicts = egress.classify_units(vault, units)
+        return [path for path, verdict in zip(paths, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
 
     with request_scope(_external()):
-        before = egress.filter_withheld_entries(vault, payload)
+        before = visible()
     first_pass_sweeps = len(sweeps)
     lifecycle.begin_deletion(vault, source_rel=page, trash_rel="Knowledge Base/_trash/deleted.md")
     sweeps.clear()
     with request_scope(_external()):
-        after = egress.filter_withheld_entries(vault, payload)
+        after = visible()
 
-    assert before["items"] == [{"path": page}, {"path": OPEN_PATH}]
-    assert after["items"] == [{"path": OPEN_PATH}]
+    assert before == paths
+    assert after == [OPEN_PATH]
     # One sweep per pass, however many paths it decides.
     assert (first_pass_sweeps, len(sweeps)) == (1, 1)
 
