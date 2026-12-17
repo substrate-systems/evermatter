@@ -19,7 +19,7 @@ Four delivery rules bound a derivative fetch, and each one closes a defect that 
 3. Before a fetch restores an evicted original, it checks the caller's current download permission. The restore and its low-space refusal are scoped to that caller and run off the event loop.
 4. Minting and serving use one bound. A region link is a rectangle that fits the decode-memory and PNG-size limits. The square tile grid of D2 bounds inline tiles only, so it never refuses a region that was minted.
 
-A derivative link lives as long as `box_links.DEFAULT_TTL`, and it fails closed after that. Cloud mints no derivative link; a view there returns the recipe, and a save from an inline image is recorded as `declared`.
+A derivative link lives as long as `upload_tokens.DEFAULT_TTL`, and it fails closed after that. Cloud mints no derivative link. A save of the exact inline PNG still verifies in the process that rendered it, as D4 says; any other save there is recorded as `declared`.
 
 ## D2. Lossless bounded tiles, within the conversation's budget
 
@@ -88,7 +88,7 @@ Options: a page block, a Records collection, a companion file, private state. Ta
 
 Reverting PR 2 stops new links and claims. Outstanding derivative links fail closed. Keep the receipt reader for existing claims. Source pages keep their links.
 
-A downgrade to a release before PR 2 cannot read a receipt that carries `derivative`, because the receipt refuses unknown fields. An exact retry of such a save then fails with `IMPORT_RECEIPT_UNAVAILABLE`, and the saved Source and its page stay as they are.
+A release before PR 2 does not know the `derivative` option. An exact retry of such a save then fails with `INVALID_ARGUMENT`, because the older `save_source` has no `options.derivative` field. The saved Source and its page stay as they are.
 
 The first OCR write with word boxes or the first attached reading registers `media-readings-v1`. Older releases refuse that store. The supported rollback keeps the identifier and readings-aware search, plain reads and reprocessing. Never restore an export into an older release. It would expose withdrawn readings as searchable text.
 
