@@ -16,10 +16,15 @@ INVALID, and the verdict neither meets nor misses the bar, when that recording c
 activation or find, or when an oracle arm answered under 90% of those operations from the tape: the arms would then
 run the same code. A stage serves a request when its reply is neither refused nor degraded (D13), read from the
 reply's own fields; the report names each unserved reason and each arm's tape counts by stage.
-The embedding and CLIP lanes stay off on hosted runners (no model), so the index stages measured here are the
+The embedding and CLIP lanes stay off on hosted runners (no model), so the index stages measured there are the
 lexical ones that activation and the carry run: the vector and CLIP seams are covered by the seam tests. The
 activations enter through the MCP door, under the live MCP path's request budget, and the report's `conditions`
 names that choice, the vault's size and the background load, each with its reason.
+
+    EVERMATTER_READ_ENGINE_DRILL_MODELS=1 loads the models on a host that has them: the arms run with the embedding
+    and CLIP lanes on, the generated pages carry semantic units, the seed holds generated pictures, and a seed
+    process builds every chunk, unit and CLIP vector before any arm copies it. A run whose recording then captured no
+    vector-family operation of activation or find is INVALID.
 """
 
 from __future__ import annotations
@@ -86,10 +91,29 @@ INDEX_OPERATIONS = (
     "admitted_frequencies", "admitted_rank", "carry_statistics", "select_chunks", "search", "best_chunks",
     "search_semantic_units", "clip_search_above_chance", "dense_reading", "related_band",
 )
+#: The tape's names for the operations that read vectors: the read engine's own closed set, beside its lexical
+#: `admitted_*` and `carry_statistics`. A dense reading's taped lookups are named `dense.<lookup>`.
+VECTOR_OPERATIONS = (
+    "select_chunks", "search", "best_chunks", "search_semantic_units", "clip_search_above_chance", "related_band",
+)
 #: Every tenth generated page carries the tag that the restricted caller's policy withholds.
 WITHHELD_EVERY = 10
 TOMBSTONED = (10, 20, 30)
 UPLOAD_THREADS = 2
+MODELS = os.environ.get("EVERMATTER_READ_ENGINE_DRILL_MODELS") == "1"
+#: A performance-profile service's model settings, which every arm and the seed process run under when MODELS is
+#: on. The recall encoder is the default one, so no setting names it; each arm reports what it resolved.
+MODEL_ENV = {
+    "EVERMATTER_DEVICE": "gpu",
+    "EVERMATTER_SEMANTIC_SEGMENTS": "1",
+    "EVERMATTER_PRELOAD_MODELS": "1",
+    "EVERMATTER_ACTIVATION_TURN_SLICE": "on",
+}
+#: Typed observations per generated page when MODELS is on: `EVERMATTER_SEMANTIC_SEGMENTS` only times recordings,
+#: so the pages' own observation lines are what give the unit index rows.
+UNITS_PER_PAGE = 2
+PICTURES = 200
+PICTURE_FOLDER = "Knowledge Base/Pictures/Drill"
 LOG = logging.getLogger("read_engine_drill")
 
 
@@ -126,18 +150,32 @@ def tape_totals(arm, stages=INDEXED_STAGES):
     return totals
 
 
-def tape_problems(arms, record, *, repeats):
+def vector_recorded(arm, stages=INDEXED_STAGES):
+    """Answers that one arm's tape recorded for vector-family operations over the given stages."""
+    return sum(
+        outcomes.get("recorded", 0)
+        for stage, operations in ((arm or {}).get("tape", {}).get("by_stage", {})).items() if stage in stages
+        for op, outcomes in operations.items() if op in VECTOR_OPERATIONS or op.startswith("dense.")
+    )
+
+
+def tape_problems(arms, record, *, repeats, models=False):
     """Why a run cannot be judged: its tape never carried the load it is meant to bound. Empty for a valid run.
 
     The oracle's gain bound is the python run against a run that replays python's own answers. If the recording
     captured nothing, or an oracle arm answered under 90% of its index operations from the tape, the arms ran the
-    same code and their ratio says nothing, so the verdict is neither MET nor MISSED.
+    same code and their ratio says nothing, so the verdict is neither MET nor MISSED. With the models loaded, a
+    recording without one vector-family operation bounds the lexical stages alone, which is not what that run is for.
     """
     problems, figures = [], {"record_captured": None, "oracle": {}}
     captured = tape_totals(record)["recorded"] if record else 0
     figures["record_captured"] = captured
     if captured == 0:
         problems.append("the record arm captured no index operation of activation or find")
+    if models:
+        figures["record_vector_captured"] = vector_recorded(record)
+        if figures["record_vector_captured"] == 0:
+            problems.append("with the models loaded, the record arm captured no vector-family operation of activation or find")
     for repeat in range(repeats):
         arm = arms.get((repeat, "oracle"))
         if arm is None:
@@ -153,7 +191,7 @@ def tape_problems(arms, record, *, repeats):
     return problems, figures
 
 
-def verdict(arms, first, second, *, repeats, record=None):
+def verdict(arms, first, second, *, repeats, record=None, models=False):
     """The bar of D13 for two engines: the median of the pairs, each figure computed from the arms alone.
 
     `arms` maps `(repeat, engine)` to the arm's report; `record` is the recording arm's report when `oracle` runs.
@@ -161,7 +199,9 @@ def verdict(arms, first, second, *, repeats, record=None):
     whose tape did not carry the load is INVALID, which the bar does not judge.
     """
     figures = {"engines": [first, second], "repeats": repeats, "pairs": []}
-    problems, figures["tape"] = tape_problems(arms, record, repeats=repeats) if "oracle" in (first, second) else ([], {})
+    problems, figures["tape"] = (
+        tape_problems(arms, record, repeats=repeats, models=models) if "oracle" in (first, second) else ([], {})
+    )
     figures["invalid"] = problems
     ratios, memory = [], []
     for repeat in range(repeats):
@@ -219,7 +259,9 @@ def verdict(arms, first, second, *, repeats, record=None):
     owner = figures["median_p95_ratio"]["activation/owner"]
     tape = figures["tape"]
     tape_line = "" if not tape else (
-        f"; tape: record captured {tape['record_captured']}, oracle hit/miss "
+        f"; tape: record captured {tape['record_captured']}"
+        + (f" ({tape['record_vector_captured']} vector-family)" if "record_vector_captured" in tape else "")
+        + ", oracle hit/miss "
         + (", ".join(f"{repeat}={n['hit']}/{n['miss']}" for repeat, n in tape["oracle"].items()) or "none")
     )
     if problems:
@@ -310,6 +352,11 @@ def test_a_run_whose_tape_did_not_carry_the_load_is_invalid_and_never_judged():
     # The counts are in the verdict line, and an engine pair without the oracle needs no tape.
     assert "oracle hit/miss 0=20/0, 1=0/0, 2=20/0" in figures["line"] and "record captured 20" in figures["line"]
     assert verdict(paired([100] * 20, [60] * 20), "python", "python", repeats=3)["state"] != "INVALID"
+    # With the models loaded, a recording of the lexical carry alone bounds no vector stage; one dense lookup does.
+    lexical = verdict(fast, "python", "oracle", repeats=3, record=RECORD, models=True)
+    assert lexical["state"] == "INVALID" and "no vector-family operation" in lexical["line"]
+    dense = {"tape": {"by_stage": {"find": {"dense.ranked": {"recorded": 1}}, **RECORD["tape"]["by_stage"]}}}
+    assert verdict(fast, "python", "oracle", repeats=3, record=dense, models=True)["state"] == "MET"
 
 
 # --------------------------------------------------------------------------------------------------------------- #
@@ -426,12 +473,15 @@ def activation(root, restricted):
     return activation_outcome(packet), packet
 
 
-def keyword_find(root):
+def owner_find(root):
+    """The owner's find: keyword ranking without models, and with them the default hybrid mode that `search_memory`
+    runs, its automatic rerank decided by the policy that `search_memory` asks."""
     from evermatter import find
 
     degraded, failed, partial = [], [], []
     hits = find.find(
-        root, query="lantern lighthouse", mode="keyword", scope="kb-only", limit=15,
+        root, query="lantern lighthouse", mode="hybrid" if MODELS else "keyword", scope="kb-only", limit=15,
+        auto_rerank=MODELS and find.auto_rerank_allowed_by_policy(),
         degraded_out=degraded, failed_out=failed, partial_coverage_out=partial,
     )
     return find_outcome(hits, degraded, failed, partial), hits
@@ -529,12 +579,121 @@ def rss_mb():
     return None
 
 
+def vector_counts(root):
+    """What the vault's vector sidecars hold, read from the sidecars themselves."""
+    from evermatter import embeddings
+
+    index = embeddings.get_embedding_index(root)
+    units = index.semantic_unit_parent_states()
+    return {
+        "pages_with_vectors": len(index.row_paths()), "chunk_rows": index.chunk_count(),
+        "unit_rows": sum(len(keys) for _generations, keys in units.values()), "unit_pages": len(units),
+        "clip_pictures": embeddings.get_clip_index(root).picture_count(),
+    }
+
+
+def model_conditions(root):
+    """The model conditions this arm ran under, as the process resolved them rather than as the drill set them."""
+    from evermatter import accel, embedding_backend, embeddings, find, mode, semantic_segments
+
+    resident = embeddings.activation_fingerprint() is not None
+    profile = getattr(embeddings.get_model(), "profile", None) if resident else None
+    try:
+        device = accel.select_device(override_env="EVERMATTER_EMBED_DEVICE")
+    except Exception as error:  # noqa: BLE001 - an unresolvable device is a condition to report, not a failed arm
+        device = "unresolved:" + type(error).__name__
+    return {
+        "encoder": embeddings.MODEL_NAME, "encoder_resident": resident, "backend": embedding_backend.resolve_backend(),
+        "quantization": getattr(profile, "quantization", None),
+        # A served encoder runs its ONNX artefact on the CPU whatever the device; the device moves the CLIP image
+        # tower and the reranker, and only where torch is installed.
+        "device_requested": os.environ.get("EVERMATTER_DEVICE"), "device_resolved": device,
+        "preload_models": mode.preload_models(), "semantic_segments": semantic_segments.semantic_segments_enabled(),
+        "activation_turn_slice": os.environ.get("EVERMATTER_ACTIVATION_TURN_SLICE"),
+        "clip_enabled": embeddings.clip_enabled(), "find_auto_rerank": find.auto_rerank_allowed_by_policy(),
+        **vector_counts(root),
+    }
+
+
+def write_pictures(root):
+    """`PICTURES` small PNGs in the managed root, each its own block pattern, as an outside copy adds pictures."""
+    import numpy as np
+    from PIL import Image
+
+    rels = []
+    for number in range(PICTURES):
+        rel = f"{PICTURE_FOLDER}/picture-{number:04d}.png"
+        blocks = np.random.default_rng(number).integers(0, 256, size=(8, 8, 3), dtype=np.uint8)
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(blocks.repeat(8, axis=0).repeat(8, axis=1)).save(root / rel)
+        rels.append(rel)
+    return rels
+
+
+def build_seed_models(root, output):
+    """Give the seed its pictures and every chunk, unit and CLIP vector, by the paths a store-mode service takes.
+
+    The importer records each outside picture and commits its page from the store thread, the media backfill embeds
+    each picture with the CLIP image tower, and the store-mode vector drain embeds every page until the store vouches
+    for all of them. It runs in a process of its own, so the drill's process never loads a model, and it fails
+    unless the result is complete: an arm that copied a half-built seed would time a drain, not a read.
+    """
+    from evermatter import backfill, embeddings, readiness, writer_lease
+    from evermatter.vault_store import importer, projector, read, vectors
+
+    began = time.perf_counter()
+    readiness.reset()
+    readiness.manage_runtime()
+    turns, embedded = 0, 0
+    with store_thread(root, startup_seconds=1800, shutdown_seconds=120):
+        projections = projector.Projector(root)
+        projections.start()
+        try:
+            _until(lambda: writer_lease.get_manager().status().get("collection_store", {}).get("status") == "admitted",
+                   seconds=1800)
+            _until(lambda: views_settled(root), seconds=1800)
+            pictures = write_pictures(root)
+            imported = importer.Importer(root).import_paths(pictures)
+            assert not imported.media_failed, imported.media_failed
+            # The backfill embeds a picture only once its page is on disk.
+            _until(lambda: views_settled(root) and all((root / f"{rel}.md").is_file() for rel in pictures), seconds=1800)
+            clip = backfill.backfill_media(root, do_ocr=False, do_clip=True, log_fn=LOG.info)
+            while True:
+                drained = vectors.drain(root)
+                turns, embedded = turns + 1, embedded + drained.embedded
+                assert drained.blocked is None, drained.blocked
+                if not drained.more and not drained.progressed:
+                    break
+        finally:
+            projections.stop()
+    withheld = vectors.withheld(root, embeddings.get_embedding_index(root))
+    with read.snapshot(root) as view:
+        store_pages = sum(1 for _page in view.pages())
+    seed = {
+        "seconds": time.perf_counter() - began, "pictures": len(pictures), "pictures_derived": len(imported.media_derived),
+        "pictures_failed": dict(imported.media_failed), "clip_indexed": clip.clip_indexed, "drain_turns": turns,
+        "pages_embedded": embedded, "store_pages": store_pages,
+        "withheld": "everything" if withheld.everything else len(withheld.paths), **vector_counts(root),
+    }
+    Path(output).write_text(json.dumps(seed, indent=2) + "\n", encoding="utf-8")
+
+
 def run_arm(root, output, kind, seconds, pages):
     """Warm as a service warms, then run the mix for `seconds` under the background load, and write the report."""
-    from evermatter import index_sync, lexstore, read_engine, readiness, runtime_resources, warmup, writer_lease
+    from evermatter import (
+        index_sync,
+        lexstore,
+        read_engine,
+        readiness,
+        runtime_resources,
+        semantic_drain,
+        warmup,
+        writer_lease,
+    )
     from evermatter.vault_store import projector
 
     timings = Timings()
+    vector_drain, models = None, None
     real_engine_for = read_engine.engine_for
     withheld = withheld_paths(pages)
     tombstoned = {linked_page(number, pages=pages)[0] for number in TOMBSTONED}
@@ -643,6 +802,9 @@ def run_arm(root, output, kind, seconds, pages):
     with store_thread(root, startup_seconds=1800, shutdown_seconds=120):
         projections = projector.Projector(root)
         projections.start()
+        # A service starts the store-mode vector drain beside the projector, and with the models loaded it embeds the
+        # window's saves and uploads; without it every dense read would withhold more pages as the window goes on.
+        vector_drain = semantic_drain.start(root) if MODELS else None
         try:
             # The store-mode start of the Records and served save drills: the store is admitted, the projector runs,
             # the vault's history pages are published, and a save has committed, so the writer lease is held and no
@@ -657,7 +819,7 @@ def run_arm(root, output, kind, seconds, pages):
             # seen each query. The warm-up's own requests are not in the figures. The window opens only once both
             # activations serve; an arm that never gets there reports it, and the verdict refuses the run.
             readiness_report = await_served_activations(root)
-            keyword_find(root)
+            owner_find(root)
             resolved = read_engine.resolve(root).as_dict()
             admitted_build = ("_admitted_corpus_statistics", "_request_admitted_paths")
             originals = {name: getattr(lexstore.LexicalStore, name) for name in admitted_build}
@@ -670,7 +832,7 @@ def run_arm(root, output, kind, seconds, pages):
                 for stage, function in (
                     ("activation/owner", lambda: activation(root, False)),
                     ("activation/restricted", lambda: activation(root, True)),
-                    ("find", lambda: keyword_find(root)),
+                    ("find", lambda: owner_find(root)),
                     ("save", save_once),
                 )
             ] + [threading.Thread(target=upload, args=(n,), daemon=True) for n in range(UPLOAD_THREADS)] + [
@@ -684,10 +846,13 @@ def run_arm(root, output, kind, seconds, pages):
                 thread.join(timeout=300)
             wall = time.perf_counter() - began
             cpu = time.process_time() - cpu_before
+            models = model_conditions(root) if MODELS else None
         finally:
             read_engine.engine_for = real_engine_for
             for name, original in originals.items():
                 setattr(lexstore.LexicalStore, name, original)
+            if vector_drain is not None:
+                vector_drain.stop(timeout=120)
             projections.stop()
     requests = sum(row["requests"] for row in stages.values())
     tape_by_stage = {stage: {op: dict(outcomes) for op, outcomes in ops.items()} for stage, ops in timings.tape.items()}
@@ -717,6 +882,7 @@ def run_arm(root, output, kind, seconds, pages):
         "background": background,
         "switch_interval_s": sys.getswitchinterval(),
         "embeddings": "off" if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS") else "on",
+        "models": models,
     }
     Path(output).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
@@ -743,13 +909,26 @@ def conditions(pages, links):
         },
         "background": {
             "upload_threads": UPLOAD_THREADS, "derived_drain": True, "warm_up_passes": 1, "busy_threads": 1,
-            "why": "D13's background load, at the service's switch interval (each arm reports it)",
+            "vector_drain": MODELS,
+            "why": "D13's background load, at the service's switch interval (each arm reports it); with the models "
+                   "loaded, the store-mode vector drain a service starts embeds the window's writes",
         },
         "find": {
+            "caller": "owner", "mode": "hybrid", "result_level": "auto", "scope": "kb-only",
+            "note": "the default hybrid mode that search_memory runs, so the find reaches the vector and CLIP lanes; "
+                    "its automatic rerank follows search_memory's policy (each arm reports it). A query without unit "
+                    "predicates ranks pages, so the find reaches no unit search",
+        } if MODELS else {
             "caller": "owner",
             "note": "an owner's keyword find ranks on the catalogue, which stays in Python (D4), so it reaches no "
                     "engine operation and its ratio bounds no core",
         },
+        "models": {
+            "settings": MODEL_ENV, "units_per_page": int(os.environ["EVERMATTER_ADMISSION_DRILL_UNITS"]),
+            "pictures": PICTURES,
+            "why": "the settings of a performance-profile service; each arm reports what its process resolved, and "
+                   "the seed reports what its sidecars hold",
+        } if MODELS else None,
     }
 
 
@@ -778,6 +957,16 @@ def run_subprocess_arm(root, state, arm_dir, vault_id, kind, env, seconds, pages
     return (json.loads(output.read_text(encoding="utf-8")) if output.exists() else None), returncode
 
 
+def run_seed_models(root, output, pages):
+    """Run `build_seed_models` on the seed in place, under the drill's own lease, and return what it reports."""
+    process = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), str(root), str(output), "seed", "0", str(pages)],
+        env=drill_subprocess_env() | {"EVERMATTER_WRITER_LEASE_TTL": "30"}, timeout=7200, check=False,
+    )
+    assert process.returncode == 0 and output.exists(), ("seed models", process.returncode)
+    return json.loads(output.read_text(encoding="utf-8"))
+
+
 @pytest.mark.skipif(not REPORT, reason="Explicit load drill")
 @pytest.mark.timeout(int(os.environ.get("EVERMATTER_READ_ENGINE_DRILL_TIMEOUT_SECONDS", "19800")))
 def test_read_engine_contention_drill(stored, tmp_path, monkeypatch, coordinator_url):  # noqa: F811
@@ -787,6 +976,13 @@ def test_read_engine_contention_drill(stored, tmp_path, monkeypatch, coordinator
     # As the served save and Records drills run: the suite's corpus cache is off, and each save would then build the
     # whole corpus on the store thread and outlast its wait. The arms inherit this environment.
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    if MODELS:
+        for name in ("EVERMATTER_DISABLE_EMBEDDINGS", "EVERMATTER_DISABLE_CLIP"):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in MODEL_ENV.items():
+            monkeypatch.setenv(name, value)
+        # `linked_page` reads it as it writes each page.
+        monkeypatch.setenv("EVERMATTER_ADMISSION_DRILL_UNITS", os.environ.get("EVERMATTER_ADMISSION_DRILL_UNITS", str(UNITS_PER_PAGE)))
     assert len(ENGINES) == 2 and set(ENGINES) <= {"python", "oracle"}, ENGINES
     first, second = ENGINES
     pages = GENERATED
@@ -804,6 +1000,12 @@ def test_read_engine_contention_drill(stored, tmp_path, monkeypatch, coordinator
     report_path = Path(REPORT)
     report["tombstoned"] = sorted(prepare_seed(stored, pages, links).values())
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if MODELS:
+        report["seed"] = run_seed_models(stored, tmp_path / "seed-models.json", pages)
+        report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        seed_models = report["seed"]
+        assert seed_models["withheld"] == 0 and seed_models["clip_pictures"] == PICTURES, seed_models
+        assert seed_models["chunk_rows"] and seed_models["unit_rows"], seed_models
 
     state = state_paths.state_store_root()
     seed_config = LeaseConfig.from_env()
@@ -852,7 +1054,7 @@ def test_read_engine_contention_drill(stored, tmp_path, monkeypatch, coordinator
     finally:
         (seed / "vault").rename(stored)
         (seed / "state").rename(state)
-    report["verdict"] = verdict(arms, first, second, repeats=REPEATS, record=recording)
+    report["verdict"] = verdict(arms, first, second, repeats=REPEATS, record=recording, models=MODELS)
     report["state"] = "measured"
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(report["verdict"]["line"])  # noqa: T201 - the drill's verdict line, read in the job's log
@@ -860,4 +1062,7 @@ def test_read_engine_contention_drill(stored, tmp_path, monkeypatch, coordinator
 
 if __name__ == "__main__":
     root_arg, output_arg, kind_arg, seconds_arg, pages_arg = sys.argv[1:]
-    run_arm(Path(root_arg), Path(output_arg), kind_arg, float(seconds_arg), int(pages_arg))
+    if kind_arg == "seed":
+        build_seed_models(Path(root_arg), Path(output_arg))
+    else:
+        run_arm(Path(root_arg), Path(output_arg), kind_arg, float(seconds_arg), int(pages_arg))
