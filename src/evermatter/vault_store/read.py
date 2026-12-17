@@ -819,9 +819,15 @@ def require_caught_up(vault_root: Path) -> None:
     """Refuse a direct read that found no page while the rows of the writes acknowledged before this
     request still lag (``request_snapshot``): its old path or its title may name a page that those
     rows do not hold yet."""
-    scope = _REQUEST.get()
-    if scope is not None and scope.held_back and scope.root == _as_path(vault_root):
+    if request_held_back(vault_root):
         raise rows_behind()
+
+
+def request_held_back(vault_root: Path) -> bool:
+    """Whether this request stopped waiting for the rows of the writes acknowledged before it began
+    (``request_snapshot``), so what it reads from them may not show those writes yet."""
+    scope = _REQUEST.get()
+    return scope is not None and scope.held_back and scope.root == _as_path(vault_root)
 
 
 def require_link_rows(conn: Connection) -> None:

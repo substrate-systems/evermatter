@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import get_page, memory_refs, procedure_approval, vault_skills
+from . import get_page, memory_refs, procedure_approval, skill_block, vault_skills
 from .cli_ops import OpError
 from .governance import egress
 from .governance.principal import RequestPrincipal, effective_principal
@@ -37,9 +37,14 @@ _MAX_LISTING_LIMIT = 100
 
 
 SKILL_NOT_SWITCHED_BY_APPROVAL = "approval does not switch a skill off, and ref is not a stable memory ref."
-SKILL_SWITCH_FIX = (
-    "To switch a skill off, set a status whose class is not live on its page with edit_memory, "
-    "or call pack.disable when a pack installed the skill."
+#: The keys and registered status labels come from `skill_block.MODE_CHANGE`, so the refusal never names a label that
+#: reads as live.
+SKILL_SWITCH_FIX = f"{skill_block.MODE_CHANGE} Call pack.disable when a pack installed the skill."
+#: What a revoke or a quarantine of a skill page adds to its outcome: an agent asked to switch a skill off reached for
+#: them, read "Nothing changed" and stopped without finding the switch.
+_SKILL_UNCHANGED = (
+    "This page is a skill, and approval does not switch a skill on or off: its mode is still {mode}. "
+    "skill.mode_change says how to change it."
 )
 
 
@@ -118,6 +123,7 @@ class _Page:
     path: str | None = None
     facts: procedure_approval.PageFacts | None = None
     text: str | None = None
+    frontmatter: dict[str, Any] | None = None
     #: False when two pages hold the ref, so no single page version stands for it.
     unique: bool = False
 
@@ -146,7 +152,7 @@ def _resolve(vault_root: Path, holders: tuple[str, ...], who: RequestPrincipal) 
     facts = procedure_approval.page_facts(
         vault_root, path, page.content.encode("utf-8"), holders=holders
     )
-    return _Page(path, facts, page.content, len(holders) == 1)
+    return _Page(path, facts, page.content, page.frontmatter, len(holders) == 1)
 
 
 def _client_label(who: RequestPrincipal) -> str:
@@ -249,7 +255,10 @@ def run(
     try:
         if action == QUARANTINE:
             moved = procedure_approval.quarantine(root, canonical)
-            return _quarantine_result(canonical, moved)
+            result = _quarantine_result(canonical, moved)
+            if canonical is None:
+                return result
+            return _with_skill_settings(root, result, _resolve(root, _holders(root, (canonical,))[canonical], who))
         assert canonical is not None
         page = _resolve(root, _holders(root, (canonical,))[canonical], who)
         principal, client = who.principal_kind, _client_label(who)
@@ -280,7 +289,22 @@ def run(
         **_entry_diagnostics(outcome),
         "moved_aside": _moved_rows(outcome.quarantined),
     }
-    return result
+    return result if action == procedure_approval.APPROVE else _with_skill_settings(root, result, page)
+
+
+def _with_skill_settings(root: Path, result: dict[str, Any], page: _Page) -> dict[str, Any]:
+    """`result` of a revoke or a quarantine, told that approval leaves a skill's mode as it is when the page is a skill.
+
+    The `skill` part carries the mode and the keys that change it (`skill_block.settings_for_page`). `_resolve` read
+    the page only at full release, so a page withheld from the caller adds nothing.
+    """
+    if page.path is None or page.frontmatter is None or not vault_skills.names_skill_file(page.path):
+        return result
+    settings = skill_block.settings_for_page(root, page.path, page.frontmatter)
+    if settings is None:
+        return result
+    outcome = f"{result['outcome']} {_SKILL_UNCHANGED.format(mode=settings['mode'])}"
+    return {**result, "outcome": outcome, "skill": settings}
 
 
 def _quarantine_result(

@@ -22,7 +22,7 @@ from typing import Annotated, Any, Literal, get_args
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 from pydantic_core import PydanticCustomError
 
-from . import prominence
+from . import prominence, vault_skills
 from .context_refs import parse_ref
 from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS
 from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX, UPLOAD_EXCLUDED_FIELDS
@@ -176,9 +176,11 @@ def _bag(
     allowed = ctx.params(command) - handled
     unknown = sorted(set(bag) - allowed)
     if unknown:
+        # The Agent Skills format's own keys mean the caller meant a skill, so the refusal names how to save one.
+        route = vault_skills.create_route("public") if vault_skills.skill_attempt(unknown) else ""
         raise Refusal(
             "INVALID_ARGUMENT",
-            f"{tool} `{name}` has no field {', '.join(unknown)}.",
+            f"{tool} `{name}` has no field {', '.join(unknown)}.{' ' + route if route else ''}",
             tuple(dict.fromkeys(
                 match for key in unknown for match in get_close_matches(key, sorted(allowed), n=3)
             )) or tuple(sorted(allowed))[:5],
@@ -567,6 +569,7 @@ _EDIT_ACTION_FIELDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {  # no
     "supersede_observation": (frozenset({"unit", "span", "text", "category", "kind", "as_of", "tags", "context", "links"}), ("text",)),
     "assess_observation": (frozenset({"unit", "span", "verdict", "check_by", "links", "kind"}), ()),
     "link_observation": (frozenset({"unit", "span", "links", "kind"}), ("links",)),
+    "revert": (frozenset({"revision"}), ("revision",)),
 }
 _EDIT_SHARED = frozenset({"note", "why", "action", "unlinked_reason", "review", "preview", "detail"})
 
@@ -591,6 +594,7 @@ class EditNote(Wire):
     observation: str | None = Field(default=None, description="The observation id from read_page part units.")
     expected_revision: int | None = Field(default=None, description="For a unit edit: the store revision it expects.")
     retire_units: list[str] | None = Field(default=None, description="For a body edit: unit references it may remove.")
+    revision: str | None = Field(default=None, description="For revert: a version from read_page part history.")
     unit: str | None = Field(default=None, description="The claim's unit id or anchor.")
     span: str | None = Field(default=None, description="The claim's stored text, when its id is unknown.")
     verdict: str | None = Field(default=None, description="In words, such as refuted.")
@@ -716,6 +720,8 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
             raise Refusal("INVALID_ARGUMENT", _one_field_per_call(wire))
         ((name, value),) = wire["fields"].items()
         operation = {"kind": "patch_frontmatter", "field": name, "value": value}
+    elif action == "revert":
+        operation = {"kind": "revert", "revision": wire["revision"]}
     else:
         operation = {"kind": "fill_row", "row_key": wire["row"], "take": wire["take"],
                      **_given({"overwrite": wire.get("overwrite")})}
@@ -732,7 +738,7 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
 _EDIT_ACTIONS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed operation kinds of edit_memory mapped to edit_note's own actions.
     "replace_string": "replace_text", "batch_replace": "replace_text", "edit_section": "replace_section",
     "replace_body": "replace_body", "replace_tags": "set_tags", "patch_frontmatter": "set_fields",
-    "fill_row": "fill_row",
+    "fill_row": "fill_row", "revert": "revert",
 }
 
 
@@ -767,6 +773,8 @@ def _spell_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         wire["tags"] = operation.get("tags")
     elif kind == "patch_frontmatter":
         wire["fields"] = {operation.get("field"): operation.get("value")}
+    elif kind == "revert":
+        wire["revision"] = operation.get("revision")
     else:
         wire.update(_given({"row": operation.get("row_key"), "take": operation.get("take"),
                             "overwrite": operation.get("overwrite")}))
@@ -1487,7 +1495,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           ReadInstructions, "read", _read_instructions, [Route("bootstrap")], idempotent=True,
           claims=(("bootstrap", "instructions"),)),
     _tool("create_note", "Create note",
-          "Save a conclusion as a note. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits.",
+          "Save a conclusion as a note, or a method assistants should follow as type skill. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits.",
           CreateNote, "write", _create_note,
           [Route("remember", inverse={"note_type": "type", "suggestions": "suggest_links", **_NOTE_INVERSE},
                  bag="fields", derived=frozenset({"draft_id", "draft_hash", "draft_token"}))],

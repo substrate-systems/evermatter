@@ -2798,7 +2798,8 @@ def _is_adoption_leaf(leaf: Any) -> bool:
 #: Leaf operations whose reply is one sentence for the owner. `project_binding` lists or removes a repository
 #: or a working folder on a project, which names no page for the generic "Saved" lead to cite. `manage_packs`
 #: installs, upgrades or switches parts whose pages the reply lists itself, so its own sentence leads.
-_STATED_OUTCOME_OPERATIONS = frozenset({"approve_procedure", "project_binding", "manage_packs"})  # nosemgrep: ep-word-set -- leaf operation names that this module and commands define.
+#: `create_skill` (`skill_notes.OPERATION`) says that the page is a skill and how to add its reference files.
+_STATED_OUTCOME_OPERATIONS = frozenset({"approve_procedure", "project_binding", "manage_packs", "create_skill"})  # nosemgrep: ep-word-set -- leaf operation names that this module and commands define.
 
 
 def _stated_outcome(leaf: Any) -> str | None:

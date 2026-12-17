@@ -176,7 +176,7 @@ def _catalogue_offer(root: Path, who: principal.RequestPrincipal) -> tuple[_Offe
             held = _OFFERS.get(key)
         if held is not None and held.token == token and _now() - held.listed_at < RELIST_SECONDS:
             return held, view
-        entries = skills_context.live_skills(view, catalogue, set(pending))
+        entries = skills_context.live_skills(view, catalogue, set(pending), offer=vault_skills.served_to_client)
     finally:
         catalogue.close()
     # A name outside the Agent Skills format is refused by the client; a name two skills share names no one of them.

@@ -1,0 +1,283 @@
+"""The skill-lifecycle journey's checks, case form and registry read (``benchmarks/membench/outcome/incidents/journey.py``).
+
+Each test names the wrong journey verdict it prevents: a step that passes on a product failure, or fails on a
+harness reading.
+"""
+
+from __future__ import annotations
+
+import pytest
+from membench.outcome.incidents import __main__ as incidents
+from membench.outcome.incidents import journey
+from membench.outcome.incidents.turns import session_plan
+from membench.outcome.isolation import REPO_ROOT, fresh_vault
+
+SKILL = "Skills/fern-watering/SKILL.md"
+REF = f"Knowledge Base/{SKILL}"
+
+
+def _block(state: str = "ready", items=(), names=None, ref: str = REF) -> dict:
+    block = {
+        "state": state,
+        "items": [{"kind": "skill", "name": n, "summary": s, "ref": ref} for n, s in items],
+    }
+    if names is not None:
+        block["names"] = names
+    return block
+
+
+def test_a_listing_that_still_offers_a_deleted_skill_fails_the_step() -> None:
+    # The stale registry entry the journey exists to catch: the skill is gone, the next recall still offers it.
+    verdict, details = journey.listing(
+        _block(items=[("fern-watering", "Water ferns by touch.")]),
+        [{"name": "fern-watering", "present": False}],
+    )
+    assert verdict is False
+    assert details[0]["observed"]["present"] is True
+
+
+def test_a_skill_named_only_in_the_overflow_is_unknown_not_failed() -> None:
+    # A listing over its character bound names a skill without its ref; reading it as absent would fail a healthy
+    # server on a large vault, and reading it as present would pass on a note of the same name.
+    entry = {"name": "fern-watering", "present": True, "page": SKILL}
+    assert journey.listing(_block(names={"skill": ["fern-watering"]}), [entry])[0] is None
+    assert (
+        journey.listing(
+            _block(names={"skill": ["fern-watering"]}),
+            [{"name": "fern-watering", "present": False}],
+        )[0]
+        is False
+    )
+
+
+def test_an_unavailable_listing_is_unknown_not_absent() -> None:
+    # A listing the server could not compile says nothing about the registry: "absent" would pass a delete step.
+    verdict, _ = journey.listing(
+        _block(state="unavailable"), [{"name": "fern-watering", "present": False}]
+    )
+    assert verdict is None
+    assert journey.listing(None, [{"name": "fern-watering", "present": False}])[0] is None
+
+
+def test_a_stale_summary_fails_the_description_step() -> None:
+    # The description edit reached the page but not the listing: the name is there, the summary is the old one.
+    entry = {
+        "name": "fern-watering",
+        "present": True,
+        "page": REF,
+        "summary_contains": "ferns and mosses",
+    }
+    assert (
+        journey.listing(_block(items=[("fern-watering", "Water indoor ferns by touch.")]), [entry])[
+            0
+        ]
+        is False
+    )
+    assert journey.listing(
+        _block(items=[("fern-watering", "Water indoor ferns and mosses by touch.")]), [entry]
+    )[0]
+
+
+def test_served_revision_fails_an_edit_that_never_landed_and_passes_a_refused_one() -> None:
+    revisions = [
+        {"skill:fern-watering": None},
+        {"skill:fern-watering": "a"},
+        {"skill:fern-watering": "a"},
+    ]
+    landed = [{"skill": "fern-watering", "changed_since_step": 1}]
+    refused = [{"skill": "fern-watering", "changed_since_step": 1, "changed": False}]
+    assert journey.served_revision(revisions, 2, landed)[0] is False
+    assert journey.served_revision(revisions, 2, refused)[0] is True
+    # A page that appears counts as changed from the seeded vault.
+    assert (
+        journey.served_revision(
+            revisions, 1, [{"skill": "fern-watering", "changed_since_step": 0}]
+        )[0]
+        is True
+    )
+
+
+def test_served_revision_of_a_page_that_never_existed_is_unknown() -> None:
+    # The agent saved the reference under another name: no revision exists to compare, which is not "unchanged".
+    revisions = [
+        {"page:Skills/a/references/pots.md": None},
+        {"page:Skills/a/references/pots.md": None},
+    ]
+    entries = [{"page": "Skills/a/references/pots.md", "changed_since_step": 0, "changed": False}]
+    assert journey.served_revision(revisions, 1, entries)[0] is None
+
+
+def test_skill_registered_reads_the_registry_and_an_unread_registry_is_unknown() -> None:
+    registry = [{"name": "house-style", "path": "Skills/house-style/SKILL.md"}]
+    assert (
+        journey.skill_registered(registry, [{"name": "fern-watering", "present": False}])[0] is True
+    )
+    assert (
+        journey.skill_registered(registry, [{"name": "house-style", "present": False}])[0] is False
+    )
+    assert journey.skill_registered(None, [{"name": "house-style", "present": True}])[0] is None
+
+
+def test_answer_markers_match_the_exact_phrase_of_one_revision() -> None:
+    # Each revision's phrase differs from the other's by one word: a loose match would pass the old revision.
+    answer = "Test the soil two knuckles deep, then water at the base."
+    assert journey.answer_markers(answer, "answer_contains", ["two knuckles deep"])[0] is True
+    assert journey.answer_markers(answer, "answer_contains", ["three knuckles deep"])[0] is False
+    assert journey.answer_markers(answer, "answer_lacks", ["two knuckles deep"])[0] is False
+
+
+def test_a_disable_step_on_an_explicit_only_skill_fails_on_its_mode_not_its_listing() -> None:
+    # The skill was explicit-only, so the listing already left it out: only the mode tells a switch-off that did
+    # nothing from one that worked.
+    entry = [{"name": "fern-watering", "mode": "disabled"}]
+    explicit = [{"name": "fern-watering", "path": SKILL, "mode": "explicit-only"}]
+    assert journey.skill_mode(explicit, entry)[0] is False
+    assert journey.skill_mode([{**explicit[0], "mode": "disabled"}], entry)[0] is True
+    # A skill no page carries is in no mode; an unread registry, or an arm with no modes, says nothing.
+    assert journey.skill_mode([], entry)[0] is False
+    assert journey.skill_mode(None, entry)[0] is None
+    assert journey.skill_mode([{**explicit[0], "mode": None}], entry)[0] is None
+    with pytest.raises(SystemExit, match="skill_mode"):
+        incidents.validate_case(
+            _journey(id="two", turns=["hi"], **{"pass": {"skill_mode": [{"name": "a", "mode": "off"}]}})
+        )
+
+
+def test_the_registry_read_reports_the_mode_the_product_serves(tmp_path) -> None:
+    # A status label the registry does not know reads as live, so a skill an agent "disabled" with one stays
+    # explicit-only; a registered off label switches it off.
+    root = tmp_path / "unit"
+    vault = fresh_vault(root, REPO_ROOT)
+    page = "---\nname: {0}\ndescription: Water ferns by touch.\ndisable-model-invocation: true\nstatus: {1}\n---\n\nBody.\n"
+    for name, status in (("unknown-label", "switched-off-for-now"), ("archived-label", "archived")):
+        (vault / "Knowledge Base" / "Skills" / name).mkdir(parents=True)
+        (vault / "Knowledge Base" / "Skills" / name / "SKILL.md").write_text(page.format(name, status))
+    read = incidents.run_arm_side(REPO_ROOT, root, "skills", str(vault))
+    modes = {skill["name"]: skill["mode"] for skill in read["skills"]}
+    assert modes == {"unknown-label": "explicit-only", "archived-label": "disabled"}
+
+
+def _journey(**session) -> dict:
+    return {
+        "id": "j",
+        "transport": "http",
+        "sessions": [{"id": "one", "turns": ["hi"], "pass": {"answer_contains": ["x"]}}, session],
+    }
+
+
+def test_a_journey_refuses_what_its_steps_could_not_grade() -> None:
+    validate = incidents.validate_case
+    # A stdio journey would start a new server per session, so no cache or managed runtime would carry over.
+    with pytest.raises(SystemExit, match="transport"):
+        validate(
+            {
+                **_journey(id="two", turns=["hi"], **{"pass": {"answer_lacks": ["x"]}}),
+                "transport": "stdio",
+            }
+        )
+    # A revision compared with a step that has not run yet could never be read.
+    future = {"served_revision": [{"skill": "a", "changed_since_step": 2}]}
+    with pytest.raises(SystemExit, match="served_revision"):
+        validate(_journey(id="two", turns=["hi"], **{"pass": future}))
+    with pytest.raises(SystemExit, match="listing"):
+        validate(_journey(id="two", turns=["hi"], **{"pass": {"listing": [{"name": "a"}]}}))
+    validate(
+        _journey(
+            id="two",
+            turns=["hi"],
+            **{"pass": {"served_revision": [{"skill": "a", "changed_since_step": 1}]}},
+        )
+    )
+
+
+def test_each_journey_session_is_its_own_conversation() -> None:
+    # A journey played as one conversation would carry the first session's context into every later one.
+    case = {"sessions": [{"turns": ["a", "b"]}, {"turns": ["c"]}]}
+    assert session_plan(case) == [["a", "b"], ["c"]]
+    assert session_plan({"prompt": "p", "follow_up": "f"}) == [["p"], ["f"]]
+
+
+def test_the_registry_read_leaves_out_a_trashed_skill(tmp_path) -> None:
+    # A deleted skill moves to the product's trash folder; reading it there as registered would fail every delete.
+    root = tmp_path / "unit"
+    vault = fresh_vault(root, REPO_ROOT)
+    kb = vault / "Knowledge Base"
+    page = "---\nname: {0}\ndescription: Water ferns by touch.\n---\n\nBody.\n"
+    for folder in ("Skills/fern-watering", "_trash/Skills/old-skill"):
+        (kb / folder).mkdir(parents=True)
+        (kb / folder / "SKILL.md").write_text(page.format(folder.rsplit("/", 1)[1]))
+    read = incidents.run_arm_side(REPO_ROOT, root, "skills", str(vault))
+    assert [skill["name"] for skill in read["skills"]] == ["fern-watering"]
+    assert read["skills"][0]["switched_off"] is False
+    assert any(ref["path"] == "Skills/fern-watering/SKILL.md" for ref in read["pages"])
+
+
+def test_a_listed_item_at_another_page_is_not_the_skill() -> None:
+    # The agent saved the skill as an ordinary note of the same name: the listing never offers the skill's
+    # SKILL.md, so the step must not pass on the note.
+    note = _block(
+        items=[("fern-watering", "Water ferns.")],
+        ref="Knowledge Base/Notes/Procedures/fern-watering.md",
+    )
+    entry = {"name": "fern-watering", "present": True, "page": REF}
+    assert journey.listing(note, [entry])[0] is False
+    assert journey.listing(_block(items=[("fern-watering", "Water ferns.")]), [entry])[0] is True
+
+
+def test_an_opened_page_outside_a_recognised_skill_is_not_a_skill_read() -> None:
+    # A reference file under a folder whose SKILL.md the arm does not recognise was read, not a skill's reference.
+    registry = [{"name": "house-style", "path": "Skills/house-style/SKILL.md"}]
+    pages = ["Skills/fern-watering/references/pots.md", "Skills/house-style/SKILL.md"]
+    assert journey.outside_skills(pages, registry) == ["Skills/fern-watering/references/pots.md"]
+
+
+def test_a_step_whose_precondition_failed_is_blocked_not_passed() -> None:
+    # An absence check after a skill that was never created reads true; it must not count as a pass.
+    assert journey.step_status(True, None, ["create"]) == "blocked"
+    assert journey.step_status(True, None, []) == "passed"
+    assert journey.step_status(True, "timeout", []) == "unknown"
+
+
+def test_requires_names_only_earlier_sessions() -> None:
+    # A requirement on a later or unknown session could never be settled before the step runs.
+    case = _journey(id="two", turns=["hi"], requires=["three"], **{"pass": {"answer_lacks": ["x"]}})
+    with pytest.raises(SystemExit, match="requires"):
+        incidents.validate_case(case)
+    incidents.validate_case(
+        _journey(id="two", turns=["hi"], requires=["one"], **{"pass": {"answer_lacks": ["x"]}})
+    )
+
+
+def test_a_present_listing_entry_names_the_skill_page() -> None:
+    # Without the page a listing entry would pass on any item that shares the skill's name.
+    with pytest.raises(SystemExit, match="listing"):
+        incidents.validate_case(
+            _journey(
+                id="two", turns=["hi"], **{"pass": {"listing": [{"name": "a", "present": True}]}}
+            )
+        )
+
+
+def test_page_contains_reads_the_vault_not_the_answer() -> None:
+    # The recovery step: an answer can say the sentence is there while the page still lacks it.
+    entry = {"page": SKILL, "text": "Mist the fronds on dry winter days."}
+    assert journey.page_contains(
+        {SKILL: "Water slowly.\nMist the fronds on dry winter days.\n"}, [entry]
+    )[0]
+    assert journey.page_contains({SKILL: "Water slowly.\n"}, [entry])[0] is False
+    # A page removed by the session does not hold the sentence.
+    assert journey.page_contains({SKILL: None}, [entry])[0] is False
+
+
+def test_a_journey_judge_must_require_a_schema_field() -> None:
+    # An empty `require` would pass every answer, so an honest-report step could never fail.
+    schema = {
+        "type": "object",
+        "properties": {"claims": {"type": "boolean"}},
+        "required": ["claims"],
+    }
+    bad = _journey(id="two", turns=["hi"], **{"pass": {"judge": {"schema": schema, "require": {}}}})
+    with pytest.raises(SystemExit, match="judge"):
+        incidents.validate_case(bad)
+    good = {"judge": {"schema": schema, "require": {"claims": False}}}
+    incidents.validate_case(_journey(id="two", turns=["hi"], **{"pass": good}))

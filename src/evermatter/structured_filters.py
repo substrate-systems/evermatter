@@ -1603,6 +1603,12 @@ def page_view(page: Any, type_basis: Basis) -> dict[str, Any]:
     ):
         if source_key in frontmatter:
             out[target_key] = frontmatter[source_key]
+    from . import vault_skills
+
+    # The catalogue's type column derives from this view, so a type filter finds a skill page by its implied type
+    # in the index query too; a skill page that declares a type keeps it.
+    if implied := vault_skills.implied_type(rel_path, frontmatter):
+        out["type"] = implied
     projects: list[Any] = []
     project_declared = "project" in frontmatter or "projects" in frontmatter
     if "project" in frontmatter:

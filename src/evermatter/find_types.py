@@ -92,6 +92,13 @@ class ParsedPage:
         t = self.frontmatter.get("type")
         return str(t) if t else None
 
+    @property
+    def listed_type(self) -> str | None:
+        """The type a type filter matches: `page_type`, or the skill note type for a skill page that declares none."""
+        from . import vault_skills
+
+        return self.page_type or vault_skills.implied_type(self.rel_path, self.frontmatter)
+
     # A parsed page is shared across callers, and each admits the note-type overlay for itself, so
     # every role-based reading takes the caller's basis. A graph build or a search request builds it
     # once; the overlay loads once per basis, never once per page.

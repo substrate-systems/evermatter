@@ -314,7 +314,7 @@ def test_a_skill_page_path_is_refused_with_the_two_ways_to_switch_a_skill_off(re
 
     assert refused.value.code == "APPROVE_PROCEDURE_INVALID"
     assert "does not switch a skill off" in refused.value.message
-    assert "status whose class is not live" in refused.value.remediation and "pack.disable" in refused.value.remediation
+    assert "`disable-model-invocation: true`" in refused.value.remediation and "pack.disable" in refused.value.remediation
 
 
 def test_the_shared_check_refuses_an_action_that_is_not_an_approval_action() -> None:

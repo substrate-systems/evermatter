@@ -88,6 +88,7 @@ from . import (
     query_log,
     retrieval_models,
     semantic_census,
+    skill_notes,
     source_capture,
     source_corrections,
     upload_tokens,
@@ -5203,6 +5204,7 @@ def op_edit(
     relation_review_reason: str | None = None,
     identity_decision: dict | None = None,
     retire_units: list[str] | None = None,
+    revision: str | None = None,
 ) -> dict:
     """Lightweight in-place edit of a page (body, tags, a surgical snippet,
     a batch, an opinion row, or one frontmatter field).
@@ -5307,6 +5309,8 @@ def op_edit(
             validate-only semantic preflight.
         relation_review_reason: Audit reason for reviewed-none.
         retire_units: Exact unit references this body edit may remove.
+        revision: Revert mode: a revision's `version` from a history read. Restores the page,
+            body and frontmatter, as it stood before that change.
 
     Returns:
         Shape varies by mode (take-row -> {path, row, warnings};
@@ -5347,6 +5351,7 @@ def op_edit(
         ("edits", edits is not None),
         ("row_key", row_key is not None),
         ("field", field is not None),
+        ("revision", revision is not None),
         )
         if on
     ]
@@ -5359,8 +5364,23 @@ def op_edit(
     if retire_units and (row_key is not None or field is not None):
         raise ValueError("INVALID_EDIT: retire_units applies to body edits")
     retired = tuple(retire_units or ())
+    if revision is not None and (retired or new_body is not None or tags is not None or old_string is not None or heading is not None):
+        raise ValueError("INVALID_EDIT: a revert restores a whole revision; send it without other edits")
     try:
-        if edits is not None:
+        if revision is not None:
+            result = edit_module.revert(
+                vault_root,
+                path=path,
+                why=why,
+                revision=revision,
+                expected_hash=expected_hash,
+                validate_only=validate_only,
+                semantic_transition_token=transition_token,
+                relation_disposition=relation_disposition,
+                relation_review_hash=relation_review_hash,
+                relation_review_reason=relation_review_reason,
+            )
+        elif edits is not None:
             result = multi_edit_module.multi_edit(
                 vault_root,
                 path=path,
@@ -6226,7 +6246,8 @@ def op_note(
     suggested next actions. Treat it as write-shape feedback, not semantic truth.
 
     Args:
-        summary: Optional one-line page description, at most 1024 characters.
+        summary: Optional one-line page description, at most 1024 characters; a skill's
+            required description.
         topics: Domain key or list of keys; new keys register with this write.
         content: Markdown body written after frontmatter. The writer adds or
             normalizes the leading `# <title>` H1, followed by the section
@@ -6318,6 +6339,14 @@ def op_note(
         validation failure, raises a structured error with code=INVALID_NOTE,
         the missing fields, and the reason.
     """
+    skill_type = note_types.Basis(vault_root).resolve(note_type).note_type
+    if skill_type is not None and note_types.agent_skill(skill_type):
+        # A skill is an Agent Skills page, not a compiled note, so it takes the file writer's path.
+        arguments = {name: value for name, value in locals().items() if name not in {"vault_root", "skill_type"}}
+        try:
+            return skill_notes.create(vault_root, skill_type, arguments)
+        except create_file_module.CreateFileError as e:
+            raise ValueError(_leaf_error_message(e)) from e
     result = _invoke_note(
         vault_root,
         content=content,
@@ -8647,6 +8676,11 @@ def _op_activate_context_body(
             # Maps never inherit an anchors token through the wrapper's abstention carry.
             packet["generation"]["continuity_thread"] = "absent"
             packet["generation"]["conversation"] = working_set_conversation_module.ABSENT
+            from . import skills_context, vault_skills
+
+            if reason == working_set_runtime_module.WARMING and vault_skills.enabled():
+                # A warming recall lists no skill yet: say the listing may be missing some, never that there are none.
+                packet["skills"] = skills_context.behind_block()
         return packet
 
     packet_mode = working_set_runtime_module.activation_packet_mode()
@@ -9450,6 +9484,7 @@ def read_memory_stored(
     relationship_after: tuple[str, str] | None = None,
     expand_embeds: bool = False,
     pending_write_refs: list[str] | None = None,
+    for_edit: bool = False,
 ) -> dict:
     """Read a page, exact unit, evermatter://map view, or topic brief.
 
@@ -9477,6 +9512,8 @@ def read_memory_stored(
         expand_embeds: Include the contents of up to 64 units embedded by this page.
         pending_write_refs: Up to five refs from your earlier saves. The reply lists only those still
             waiting; a ref it leaves out may be saved or failed, so read that ref to check.
+        for_edit: Serve a switched-off skill's text, only to show, edit or revert it. The agent's read
+            (`op_read_memory`) applies it; an internal reader always gets the text.
     """
     relationships_requested = relationship_limit is not None or relationship_after is not None
     if relationships_requested and unit_ref is None:
@@ -9657,7 +9694,10 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     with principal_module.declared_purpose_scope(options.get("purpose")):
         result = _with_cited_by(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
         # Before the links are shown by title: the block reads the stored path-form links of a skill's steps.
-        result = _with_skill_block(vault_root, result, purpose=options.get("purpose"))
+        result = _with_skill_block(
+            vault_root, result, purpose=options.get("purpose"), for_edit=bool(options.get("for_edit")),
+            frontmatter_only=bool(options.get("frontmatter_only")), brief=bool(options.get("brief")),
+        )
         # Before the links are shown by title, as the block above: the links are read from the stored body.
         result = _with_picture_pointers(
             vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")), purpose=options.get("purpose"),
@@ -9678,24 +9718,61 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
 
 op_read_memory.__name__ = op_read_memory.__qualname__ = "op_read_memory"
 
-def _with_skill_block(vault_root: Path, result: dict, *, purpose: str | None) -> dict:
+def _with_skill_block(
+    vault_root: Path, result: dict, *, purpose: str | None, for_edit: bool = False, frontmatter_only: bool = False,
+    brief: bool = False,
+) -> dict:
     """`result` with the `skill` block when it is a page read released in full whose page is a vault skill.
 
-    The block says how to follow the skill and lists the skills its body links (`skill_block`). A reply of
-    another kind, a frontmatter-only read and a page below full release carry none.
+    The block says how to follow the skill and lists the skills its body links (`skill_block`). A frontmatter-only
+    read and a brief whose seed is a skill carry the mode fields alone (`skill_block.settings_for_page`): an agent
+    asked to switch a skill off read it these ways and, seeing no switch, never found one. A reply of another kind
+    and a page below full release carry none. A switched-off skill's read leaves its text out unless it was made
+    `for_edit` (`skill_block.without_text`).
     """
+    if brief:
+        return _with_brief_skill_settings(vault_root, result, purpose=purpose, for_edit=for_edit)
     body, frontmatter, path = result.get("body"), result.get("frontmatter"), result.get("path")
     if (
-        not isinstance(body, str)
+        not (isinstance(body, str) or frontmatter_only)
         or not isinstance(frontmatter, Mapping)
         or not isinstance(path, str)
         or result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL
     ):
         return result
     try:
-        block = skill_block_module.for_page(vault_root, path, frontmatter, body, purpose=purpose)
+        if frontmatter_only:
+            block = skill_block_module.settings_for_page(vault_root, path, frontmatter, for_edit=for_edit)
+        else:
+            block = skill_block_module.for_page(
+                vault_root, path, frontmatter, body, purpose=purpose, for_edit=for_edit,
+            )
     except Exception:  # noqa: BLE001 - a skill block never breaks a page read; the page is served without it
         log.debug("skill block: page read block unavailable", exc_info=True)
+        return result
+    if block is None:
+        return result
+    return {**skill_block_module.without_text(result, block, for_edit=for_edit), "skill": block}
+
+
+def _with_brief_skill_settings(vault_root: Path, result: dict, *, purpose: str | None, for_edit: bool) -> dict:
+    """A brief `result` with the seed's skill mode fields when its seed is a vault skill released in full.
+
+    The terminal guard still decides the seed (`topic_brief.guard_response`): a brief it withholds is served
+    unavailable, without these fields.
+    """
+    seed = result.get("seed")
+    path = seed.get("path") if isinstance(seed, Mapping) else None
+    # A skill page's file name is fixed by the Agent Skills format, so any other seed costs no read.
+    if not isinstance(path, str) or not vault_skills_module.names_skill_file(path):
+        return result
+    try:
+        if egress_module.release_level_for(vault_root, path, purpose=purpose, record=False) != egress_module.LEVEL_FULL:
+            return result
+        frontmatter = get_page_module.get_page(vault_root, path=path).frontmatter
+        block = skill_block_module.settings_for_page(vault_root, path, frontmatter, for_edit=for_edit)
+    except Exception:  # noqa: BLE001 - the mode fields never break a brief; the brief is served without them
+        log.debug("skill block: brief settings unavailable", exc_info=True)
         return result
     return result if block is None else {**result, "skill": block}
 
@@ -9925,7 +10002,8 @@ def op_remember(
     Details: references/writing.md.
 
     Args:
-        summary: Optional one-line page description, at most 1024 characters.
+        summary: Optional one-line page description, at most 1024 characters; a skill's
+            required description.
         topics: Domain key or list of keys; new keys register with this write.
         content: Markdown body after frontmatter.
         note_type: research-note, insight, failure, pattern, experiment, or production-log.

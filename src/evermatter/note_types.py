@@ -175,6 +175,9 @@ class NoteType:
     sink_exempt: bool = False
     #: Pages that record one bounded trial: a start, a window and an outcome.
     trial: bool = False
+    #: The managed folder in which the typed writer saves each page as an Agent Skills page,
+    #: `<skill_folder>/<name>/SKILL.md`; "" for a type the writer saves as a note.
+    skill_folder: str = ""
 
     def values_of(self, field_name: str) -> tuple[str, ...] | None:
         """The values the type accepts for a field, or None when it takes any."""
@@ -222,6 +225,7 @@ def _note_type(entry: registry.Entry) -> NoteType:
         projects_only=bool(attributes.get("projects_only", False)),
         sink_exempt=bool(attributes.get("sink_exempt", False)),
         trial=bool(attributes.get("trial", False)),
+        skill_folder=str(attributes.get("skill_folder") or ""),
     )
 
 
@@ -323,6 +327,14 @@ def titled_name(note_type: NoteType) -> bool:
     return note_type.role == "compiled" or note_type.role == "entity" or note_type.role == "source"
 
 
+def agent_skill(note_type: NoteType) -> bool:
+    """Set M: a type whose new pages are Agent Skills pages, saved as `<skill_folder>/<name>/SKILL.md`.
+
+    A deprecated one saves no new page, as `writable` holds for a compiled type.
+    """
+    return bool(note_type.skill_folder) and note_type.status != "deprecated"
+
+
 def collection_manifest(note_type: NoteType) -> bool:
     """Set L: a structured collection's manifest page, which no other role predicate selects."""
     return note_type.role == PACK_ONLY_ROLE
@@ -388,6 +400,17 @@ def _check_attributes(entry: registry.Entry, *, shipped: bool = False) -> None:
             "that the typed writer does not implement"
         )
     _check_writer_shape(entry)
+    skill_folder = attributes.get("skill_folder")
+    if skill_folder is not None and (
+        not isinstance(skill_folder, str)
+        or len(PurePosixPath(skill_folder).parts) != 1
+        or skill_folder in {".", ".."}  # nosemgrep: ep-word-set -- the relative-path tokens the filesystem fixes
+        or role is not None
+    ):
+        raise registry.RegistryError(
+            f"INVALID_NOTE_TYPE_ATTRIBUTE: {entry.key} skill_folder must be a single folder name, "
+            "on a type with no note-type role"
+        )
     index_row = attributes.get("index_row")
     if index_row is not None and (
         not isinstance(index_row, str) or registry.token(index_row) != index_row
@@ -960,7 +983,7 @@ def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> s
     """
     if definition is not None and writable(definition):
         return None
-    valid = list(basis.keys(writable))
+    valid = list(basis.keys(lambda note_type: writable(note_type) or agent_skill(note_type)))
     if definition is None or not compiled(definition):
         return f"note_type {value!r} is not supported. Valid: {valid}."
     # The replacement first, else the parent; a replacement may itself be deprecated, and the

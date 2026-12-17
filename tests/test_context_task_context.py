@@ -1477,7 +1477,7 @@ def test_a_manifest_cut_in_method_fit_carriers_keeps_the_skills_and_names_budget
     carriers already held still reach the judgment, the block names `budget`, and nothing warns."""
     caplog.set_level(logging.INFO)
     skill_path = "Knowledge Base/Skills/kiln-firing/SKILL.md"
-    entry = SimpleNamespace(path=skill_path, skill="kiln-firing", lifecycle_class="live")
+    entry = SimpleNamespace(path=skill_path, skill="kiln-firing", lifecycle_class="live", skill_mode=None)
     catalogue = SimpleNamespace(
         pending=lambda: (),
         skill_ids=lambda: ["skill"],

@@ -57,16 +57,20 @@ NEXT_STEP = (
     ("If it holds this save, settle it as landed with {call}.", True),
     ("If it does not, send the same call again, unchanged.", False),
 )
-#: Read-first replies require a new message after the person hears what the target holds.
+#: Read-first replies separate a save the agent sent in this conversation from one an earlier conversation left. Its
+#: own save waits for the person's next message, because the first write may still land late and a resend in the same
+#: reply could apply it twice. An earlier conversation's save is decided by the person's current request, which the
+#: agent can see; worded around what the person "has heard", an agent in a later conversation paused even when asked.
 READ_FIRST_PAUSE = (
-    "If the change is absent, tell the person only what the target says now and end your reply. "
-    "Leave any kept copy of this change for review. Wait for their next message."
+    "If the change is absent and you sent this save in this conversation, tell the person only what the target says "
+    "now and end your reply. Leave any kept copy of this change for review."
 )
 READ_FIRST_CONFIRMATION = (
     (READ_FIRST_PAUSE, False),
-    ("If that new message asks for the change again or says to drop it, first settle the earlier save as superseded "
-     "with {call}.", True),
-    ("Send the change once only if that new message asks for it again.", False),
+    ("If the person then asks for the change again or says to drop it, or this save came from an earlier "
+     "conversation and the person's current request asks for this change or says to drop it, first settle the "
+     "earlier save as superseded with {call}.", True),
+    ("Then send the change once, only if that request asks for it.", False),
 )
 #: The line of a read-first save, whose target may have changed after it (decision 3): the person decides.
 READ_FIRST_READ = "Read {title} and tell the person what it holds now."
@@ -433,8 +437,9 @@ def _settle_now(vault_root: Path, intake_id: str, outcome: str, why: str) -> dic
     if outcome == LANDED:
         summary = "Settled: the save landed, so its entry is closed."
     else:
-        summary = ("Settled as superseded: the earlier save leaves the open saves. Send the change once only if the "
-                   "person asked for it again after you told them what the target holds.")
+        summary = ("Settled as superseded: the earlier save leaves the open saves. Send the change once now, only "
+                   "if the person asked for it after hearing what the target holds, or if the save came from an "
+                   "earlier conversation and the person's current request asks for it.")
     return {"user_summary": summary, "settled": {"ref": ref, "outcome": outcome}}
 
 
