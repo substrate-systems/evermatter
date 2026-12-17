@@ -164,7 +164,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # save_source says when to keep a file unasked on 2026-12-15, because clients that see only the MCP tools get no
 # setup-written instruction (keep-shown-files-unasked), 200 B. The total and the save_source ceiling round the
 # merged wire, 39,917 bytes, up to 10.
-TOTAL_BUDGET = 39_920
+# `memory_settings.domain`, which resets one domain's saving value, and the `why` text that now covers a domain change
+# added 105 B on 2026-12-17 (scope-capture-to-the-subject); the merged wire measures 40,022 B, and the total and the
+# `memory_settings` ceiling round up to 10.
+TOTAL_BUDGET = 40_030
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -197,7 +200,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-domain-packs): 2,897 B.
     # `media.attach_readings` joined it (keep-originals-exact-to-the-agent): 2,921 B.
     "manage_memory": 2930,
-    "memory_settings": 1030,
+    "memory_settings": 1100,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).
