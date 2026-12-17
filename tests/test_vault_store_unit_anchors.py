@@ -762,7 +762,7 @@ def test_removing_a_linked_line_names_the_page_whose_link_now_points_nowhere(sto
                 write.PagePut(home, (
                     b"---\ntitle: Compass\ntype: insight\nstatus: active\n"
                     b"exomem_id: 00000000-0000-4000-8000-000000000072\n---\n\n# Compass\n\n"
-                    b"- [rule] Check the compass. ^compass\n- [rule] Carry a spare map.\n"
+                    b"- [rule] Check the compass. ^compass\n- [rule] Carry a spare map.\n- [rule] Tell someone the route.\n"
                 )),
                 write.PagePut(linker, b"# Night route\n\n- [rule] Follow [[Compass#^compass]] after dark.\n"),
             ),
@@ -771,11 +771,13 @@ def test_removing_a_linked_line_names_the_page_whose_link_now_points_nowhere(sto
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
     mcp = _build(monkeypatch)
     with principal.request_scope(principal.owner_principal(surface="mcp")):
-        linked, unlinked = _tool(mcp, "read_page", {"page": home, "part": "units"})["units"]
+        linked, *_others = _tool(mcp, "read_page", {"page": home, "part": "units"})["units"]
         removed = _tool(mcp, "edit_note", {
             "action": "remove_observation", "note": home, "observation": linked["unit_ref"],
             "why": "The rule moved to another page.", "unlinked_reason": "A checklist kept on its own.",
         })
+        # The remove changed the page, so the other line's reference is read again.
+        unlinked, _last = _tool(mcp, "read_page", {"page": home, "part": "units"})["units"]
         plain = _tool(mcp, "edit_note", {
             "action": "remove_observation", "note": home, "observation": unlinked["unit_ref"],
             "why": "No longer needed.", "unlinked_reason": "A checklist kept on its own.",
