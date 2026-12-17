@@ -165,10 +165,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # setup-written instruction (keep-shown-files-unasked), 200 B. The total and the save_source ceiling round it up to 10.
 # save_source names the silent level on 2026-12-15, so an owner who set capture to advisory is not told to keep
 # shown files unasked (capture-next-batch), 9 B.
+# `observations.move` and `observations.embed` joined the read door's enum on 2026-12-15, so an MCP client can preview a
+# move or an embed before it lands a line on a profile (relocation preview), 41 B. Round the inspect_memory ceiling
+# up to the next 10 bytes.
 # `memory_settings.domain`, which resets one domain's saving value, and the `why` text that now covers a domain change
-# added 105 B on 2026-12-17 (scope-capture-to-the-subject); the merged wire measures 40,031 B, and the total and the
+# added 105 B on 2026-12-17 (scope-capture-to-the-subject); the merged wire measures 40,072 B, and the total and the
 # `memory_settings` ceiling round up to 10.
-TOTAL_BUDGET = 40_040
+TOTAL_BUDGET = 40_080
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -190,7 +193,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
     # `pack.list` and `pack.preview` share the read door (add-domain-packs).
-    "inspect_memory": 2480,
+    "inspect_memory": 2520,
     "list_review_items": 800,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).

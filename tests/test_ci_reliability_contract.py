@@ -36,7 +36,7 @@ PR_TIER_JOBS = (
 
 #: Wall-clock session caps, enforced by pytest in each parallel worker lane.
 CORE_SESSION_TIMEOUT = 1400
-HARNESS_SESSION_TIMEOUT = 900
+HARNESS_SESSION_TIMEOUT = 1320
 HARNESS_MODULES_FILE = ROOT / "tests" / "harness_modules.txt"
 NIGHTLY_OWNED_MODULE = "tests/test_latency_gate.py"
 

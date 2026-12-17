@@ -329,6 +329,7 @@ class StoredUnitDimensions:
         self.view: Any = None
         self.snapshot: Any = None
         self.value = UnitDimensions.from_edges(lookups, ())
+        self.unsettled: frozenset[str] = frozenset()
 
     def prepare(self, paths: Collection[str], *, conn: Any = None, interpretations: Any = None) -> None:
         if not self.needs_edges:
@@ -354,6 +355,13 @@ class StoredUnitDimensions:
                 self.prepared.clear()
                 self.value = UnitDimensions.from_edges(self.lookups, ())
                 self.view = None
+                # The pass may add an incoming edge from any unreached author. Kinds and row keys still prove membership.
+                self.unsettled = (
+                    frozenset().union(*self.lookups.by_family.values())
+                    if store_read.parser_pass_serving(active) else frozenset()
+                )
+            if self.unsettled:
+                return
             missing = set(paths) - self.prepared
             if not missing:
                 return
