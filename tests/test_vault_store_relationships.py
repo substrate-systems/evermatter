@@ -1116,6 +1116,47 @@ def test_an_observation_relation_the_registry_does_not_know_is_refused_before_it
     ) is None
 
 
+def test_an_observation_the_registry_or_a_profile_page_refuses_is_refused_before_it_queues_on_a_served_store(
+    served, writer, corpus_cache_on,  # noqa: F811
+):
+    """Defect: an observation of a kind that the registry does not admit, or of a profile page named by its title and
+    sent without the page's reviewed preview, came back queued and failed only at its replay, with
+    UNSUPPORTED_SEMANTIC_KIND or PROFILE_PREVIEW_REQUIRED. The checks give the commit's own refusals from the pages
+    that the serving process holds."""
+    insight_path = "Knowledge Base/Notes/Observations/Tide.md"
+    profile_path = "Knowledge Base/Notes/Profiles/harbour.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the pages.",
+        puts=(
+            write.PagePut(insight_path, b"---\ntitle: Tide\ntype: insight\nstatus: active\n---\n\n# Tide\n"),
+            write.PagePut(profile_path, b"---\ntitle: Harbour\ntype: profile\nstatus: draft\n---\n\n# Harbour\n"),
+        ),
+    ))
+    unknown_kind = dict(path=insight_path, operation="add", category="finding", content="Two high tides.",
+                        kind="no_such_kind")
+    on_a_profile = dict(path="Harbour", operation="add", category="rule", content="Prefer short sessions.")
+    committed = {}
+    for name, call in (("kind", unknown_kind), ("profile", on_a_profile)):
+        with pytest.raises(ValueError) as error:
+            commands.op_observe_memory(served, **call)
+        committed[name] = error.value
+    assert "UNSUPPORTED_SEMANTIC_KIND" in str(committed["kind"])
+    assert "PROFILE_PREVIEW_REQUIRED" in str(committed["profile"])
+    # The serving process keeps the semantic corpus and the link resolver resident; the checks read only those.
+    commands.op_remember(
+        served, validate_only=True, content="# Warm\n\n## Observations\n\n- [rule] Keep it warm #cache\n",
+        title="Warm", slug="warm", suggestions=False,
+    )
+    find.shared_resolver(served)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "observe_memory")
+
+    for name, call in (("kind", unknown_kind), ("profile", on_a_profile)):
+        refusal = commands.declared_refusal_before_queueing(command, call, served)
+        assert refusal is not None and str(refusal) == str(committed[name])
+    unkinded = {name: value for name, value in unknown_kind.items() if name != "kind"}
+    assert commands.declared_refusal_before_queueing(command, unkinded, served) is None
+
+
 def test_relationships_can_read_endpoints_on_a_read_only_reference(served, writer):  # noqa: F811
     from evermatter import audit
 

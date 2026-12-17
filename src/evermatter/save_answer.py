@@ -87,6 +87,8 @@ class InFlight:
     #: The title that it gives the page it adds, where its command titles that page by its own `title` argument
     #: (`operation_entries.titles_the_page_it_creates`); None where it does not, or the save carries no title.
     named: str | None = None
+    #: The collection titles that it may bring into being (`write_intake.collection_titles_given`); None where any.
+    titles: frozenset[str] | None = None
 
 
 @dataclass(eq=False)
@@ -198,7 +200,10 @@ def entry_for(command: Any, leaf: Mapping[str, Any]) -> InFlight | None:
         declares = write_intake.may_change_declaration(command, leaf)
         title = leaf.get("title") if operation_entries.titles_the_page_it_creates(command.name) else None
         named = title.strip() if isinstance(title, str) and title.strip() else None
-        return InFlight(declares, custody.target_values(leaf), not command.creates_no_page, named)
+        return InFlight(
+            declares, custody.target_values(leaf), not command.creates_no_page, named,
+            write_intake.collection_titles_given(command, leaf) if declares else frozenset(),
+        )
     except Exception:  # noqa: BLE001 - unreadable arguments may change anything
         return InFlight(True, ())
 

@@ -5675,6 +5675,52 @@ def test_a_plan_item_edit_with_a_value_its_declaration_refuses_is_refused_behind
 
 
 @pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
+@pytest.mark.parametrize("tool", ["record_memory", "plan_memory"])
+def test_a_store_save_to_a_collection_title_the_catalogue_does_not_hold_is_refused_behind_an_open_save(
+        service, monkeypatch, tool):
+    """Defect: any open save kept a save to a mistyped collection title queued, so INVALID_COLLECTION_PATH came only at its
+    replay. The title names no collection of the store, and an open append cannot add one, so it is refused at once."""
+    from evermatter import write_intake
+
+    root = service.root
+    missing = "Incident Logs"
+    arguments = ({"action": "append", "item": {"title": "An incident"}, "item_key": LATER, "why": "record an incident"}
+                 if tool == "record_memory" else {"action": "add", "item": {"title": "Ship it"}, "why": "plan it"})
+    with pytest.raises(OpError) as direct:
+        call(root, tool, collection=missing, **arguments)
+    assert direct.value.code == "INVALID_COLLECTION_PATH"
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            first = _queue_an_unrelated_append(root)
+            with pytest.raises(OpError) as refused:
+                _busy_call(root, tool, "principal:session-b", collection=missing, **arguments)
+            assert (refused.value.code, refused.value.message) == (direct.value.code, direct.value.message)
+            assert refused.value.remediation == direct.value.remediation
+            assert [item["ref"] for item in _queue_listing(root)] == [first]
+    finally:
+        write_intake.stop(root)
+
+
+@pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
+@pytest.mark.parametrize("spelled", [INCIDENT_LOG, INCIDENT_LOG.upper()], ids=["title", "title-in-capitals"])
+def test_a_store_save_to_a_collection_the_catalogue_holds_still_queues_behind_an_open_save(
+        service, monkeypatch, spelled):
+    """The title check refuses only a title that no collection carries, in whatever case the title is typed."""
+    from evermatter import write_intake
+
+    root = service.root
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            first = _queue_an_unrelated_append(root)
+            queued = _busy_call(root, "record_memory", "principal:session-b", action="append", collection=spelled,
+                                item={"title": "One more entry"}, item_key="more", why="record another entry")
+            assert queued["state"] == "queued"
+            assert [item["ref"] for item in _queue_listing(root)] == [first, queued["queued_write"]["ref"]]
+    finally:
+        write_intake.stop(root)
+
+
+@pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
 def test_a_queued_store_save_refused_for_its_value_ends_failed_not_unknown(service, monkeypatch):
     """Defect: the store marks its commit gate before it validates, and its held-candidate refusal was not the
     definite type, so a queued save refused for an undeclared value ended `MUTATION_OUTCOME_UNKNOWN`."""

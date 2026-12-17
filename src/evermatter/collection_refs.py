@@ -55,6 +55,11 @@ def names_a_manifest(selector: str) -> bool:
     )
 
 
+def names_a_title(selector: object) -> bool:
+    """Whether `selector` is a collection title, which the catalogue resolves: a string that names no manifest."""
+    return isinstance(selector, str) and not names_a_manifest(selector.strip())
+
+
 def unspellable_path_refusal(selector: object) -> OpError | None:
     """The refusal for a collection path that no governed path can spell, as the leaves give it, or None.
 
@@ -63,11 +68,39 @@ def unspellable_path_refusal(selector: object) -> OpError | None:
     """
     if not isinstance(selector, str) or not names_a_manifest(selector.strip()):
         return None
+    return _spelling_refusal(selector)
+
+
+def _spelling_refusal(selector: str) -> OpError | None:
+    """The leaves' refusal of a collection selector from its spelling alone, as the error a caller reads, or None."""
     refusal = collections.reference_spelling_refusal(selector)
     if refusal is None:
         return None
     return OpError(refusal.code, refusal.reason, collections.collection_remediation(refusal),
                    details=refusal.details or None)
+
+
+def unknown_title_refusal(
+    vault_root: Path, selector: object, budget: request_budget.RequestBudget, *, profile: str,
+) -> OpError | None:
+    """The refusal of a collection title that names no collection of `profile` that the caller may see, or None where
+    that is not certain.
+
+    The commit resolves the title against the connected catalogue and refuses one that no collection carries, one
+    that the caller may not see included, with one error (`structured_collections._non_path_reference_error`). This
+    reads the catalogue as a request thread does (`decide_on_declaration`) and gives that error. It answers None for a
+    path, a reference or a UUID, which the vault decides, and wherever a collection that this thread does not serve
+    may carry the title, since that title is then unknown. It does not say whether a queued save can add the title:
+    the caller decides that (`commands._unknown_collection_title_refusal`).
+    """
+    if not names_a_title(selector) or (refusal := _spelling_refusal(selector)) is None:
+        return None
+
+    def absent() -> bool:
+        matches, unread = _titled(vault_root, selector, profile)
+        return not matches and not unread
+
+    return refusal if _read_on_declaration(vault_root, budget, absent, profile=profile) is True else None
 
 
 def selected_collection_id(vault_root: Path, selector: str | None) -> str | None:
@@ -113,15 +146,21 @@ def resolve_collection(
     """
     if selector is None or names_a_manifest(selector.strip()):
         return selector
-    key = vault.title_key(selector)
-    titles, unread = record_governance.visible_collection_titles(vault_root, semantic_profile=profile)
-    matches = sorted(path for title, path in titles if vault.title_key(title) == key)
+    matches, unread = _titled(vault_root, selector, profile)
     if len(matches) > 1:
         # The refusal names these manifests, so each is recorded as released, as the inventory records it.
         raise TitleAmbiguity(selector, record_governance.released_manifest_paths(vault_root, matches))
     if unread and unserved is not None and (certain or not matches):
         return unserved()
     return matches[0] if matches else selector
+
+
+def _titled(vault_root: Path, title: str, profile: str) -> tuple[list[str], int]:
+    """The manifest paths of the visible collections of `profile` that carry `title`, and how many more live in a store
+    this thread does not serve. Titles compare as the vault compares every title (`vault.title_key`)."""
+    key = vault.title_key(title)
+    titles, unread = record_governance.visible_collection_titles(vault_root, semantic_profile=profile)
+    return sorted(path for found, path in titles if vault.title_key(found) == key), unread
 
 
 def row_id(profile: str, row: Mapping[str, Any]) -> str | None:
@@ -370,18 +409,33 @@ def decide_on_declaration(
     collection records none either. Its decisions go to a collector that nothing emits, which a nested read with
     its own receipt boundary joins instead of opening one that it would emit.
     """
+
+    def read() -> _Decision:
+        path = resolve_collection(vault_root, collection, profile=profile)
+        return decide(path, record_governance.resolve_collection_without_receipt(vault_root, path))
+
+    return _read_on_declaration(vault_root, budget, read, profile=profile)
+
+
+def _read_on_declaration(
+    vault_root: Path, budget: request_budget.RequestBudget, read: Callable[[], _Decision], *, profile: str,
+) -> _Decision | None:
+    """`read`, as a request thread reads a collection's declaration now; None where that is unknown.
+
+    The caller's read runs beside the store thread (`read_served`) within `budget`, with no release recorded
+    (`decide_on_declaration` says why), and answers None for any refusal.
+    """
     from .collection_store import runtime as store_runtime
     from .governance import egress
 
-    def read() -> _Decision:
+    def within_the_boundary() -> _Decision:
         with egress.disclosure_boundary(vault_root, "record_value_check", sink=True):
-            path = resolve_collection(vault_root, collection, profile=profile)
-            return decide(path, record_governance.resolve_collection_without_receipt(vault_root, path))
+            return read()
 
     try:
         check = request_budget.ReadCheckpoint(budget, bound_store_reads=True, store_sql_steps=_DECLARATION_SQL_STEPS)
         with request_budget.checking(check):
-            result = store_runtime.read_served(vault_root, read)
+            result = store_runtime.read_served(vault_root, within_the_boundary)
             check()
             return result
     except request_budget.ReadBudgetExhausted:

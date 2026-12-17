@@ -1960,6 +1960,11 @@ def _names_compact_kind(kind: str | None) -> bool:
     )
 
 
+def names_a_rich_kind(kind: Any) -> bool:
+    """Whether a call's `kind` argument asks for a governed rich kind, which the registry may refuse."""
+    return isinstance(kind, str) and not _names_compact_kind(kind)
+
+
 def _select_kind(
     language: semantic_language_registry.SemanticLanguageRegistry,
     *,
@@ -1984,6 +1989,8 @@ def _select_kind(
     )
     refusal = _kind_refusal(registry, raw, resolution, keeps_its_kind=keeps_its_kind)
     if refusal is not None:
+        # A unit that is updated is read for its kind, which an observation queued ahead can change.
+        refusal.reads_target_unit = current_unit is not None
         raise refusal
     return str(resolution.resolved)
 

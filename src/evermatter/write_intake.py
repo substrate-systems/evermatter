@@ -442,6 +442,51 @@ def may_change_declaration(command: Any, arguments: Any) -> bool:
         arguments.get(name) is not None for name in operation_entries.DECLARATION_FIELDS)
 
 
+def collection_titles_given(command: Any, arguments: Any) -> frozenset[str] | None:
+    """The keys (`vault.title_key`) of the collection titles that a save of `command` with these JSON `arguments` may
+    bring into being, or None where it may give any title. It is decided from the arguments, which a replay drops, so
+    a caller that holds a save that has ended has no answer and takes it as None.
+
+    A save gives the title of the manifest it carries (`manifest_text`: a creation, or a revision that may retitle)
+    and, where it starts a collection from a row (`new_collection`), the title it names its collection by. Fields
+    that a row save adds (`new_fields`) give no title. A command that sets a frontmatter field may retitle a
+    manifest it names, so it may give any. A text whose title cannot be read may give any too.
+    """
+    from . import operation_entries, vault
+
+    if command.sets_any_frontmatter_field or not isinstance(arguments, Mapping):
+        return None
+    if command.name not in operation_entries.declaring_commands():
+        return frozenset()
+    keys: set[str] = set()
+    text = arguments.get(operation_entries.MANIFEST_TEXT_FIELD)
+    if text is not None:
+        try:
+            title = vault.parse_frontmatter(text)[0].get("title")
+        except Exception:  # noqa: BLE001 - a manifest that cannot be read has no title that this can name
+            return None
+        if not isinstance(title, str) or not title.strip():
+            return None
+        keys.add(vault.title_key(title))
+    if arguments.get("new_collection") is not None:
+        named = arguments.get("collection")
+        if not isinstance(named, str) or not named.strip():
+            return None
+        keys.add(vault.title_key(named))
+    return frozenset(keys)
+
+
+def _may_give_title(command: Any, stored: Any, title_key: str) -> bool:
+    """Whether a save of `command`, whose stored JSON arguments are `stored`, may bring a collection titled `title_key`
+    into being. A save that has ended keeps no arguments, so it may."""
+    try:
+        arguments = json.loads(stored) if isinstance(stored, str) else None
+    except ValueError:
+        return True
+    titles = collection_titles_given(command, arguments) if arguments is not None else None
+    return titles is None or title_key in titles
+
+
 def _names_an_ordinary_page(vault_root: Path, target: Any) -> bool:
     """Whether `target` names, as a path, only existing pages that hold no declaration.
 
@@ -481,7 +526,9 @@ def _names_an_ordinary_page(vault_root: Path, target: Any) -> bool:
 _DECLARATION_SCAN_ROWS = 64
 
 
-def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: float) -> bool | None:
+def declaration_pages_changed_since(
+    vault_root: Path, marker: int, *, seconds: float, title_key: str | None = None,
+) -> bool | None:
     """Whether a save at or after `marker` may have changed a page that holds a declaration; None where unknown.
 
     `declaration_changed_since` counts every save that may change a declaration, including an edit of any page,
@@ -491,6 +538,10 @@ def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: f
     those pages (`_names_an_ordinary_page`). A missing `seq` in that run is a save that was withdrawn, pruned
     or moved, which may have changed a declaration, so the answer is unknown. `seconds` bounds the query and the
     page checks together.
+
+    A caller that reads only what one collection title names passes that title's key. A save that carries a
+    manifest or starts a collection then counts only where it may give that title (`collection_titles_given`); a save
+    that has ended keeps no arguments, so it counts. An edit counts as before.
     """
     from .commands import PRODUCT_COMMANDS
 
@@ -501,10 +552,12 @@ def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: f
     })
     extracts = "".join(
         ", CASE WHEN i.declaration_change IS NOT 0 THEN json_extract(i.arguments, ?) END" for _ in page_arguments)
+    # Only a caller that narrows by title reads the stored arguments, which carry a manifest's whole text.
+    saved = "CASE WHEN i.declaration_change IS NOT 0 THEN i.arguments END" if title_key is not None else "NULL"
     deadline = time.monotonic() + seconds
     rows = _declaration_query(
         vault_root, seconds,
-        f"SELECT s.last_seq, i.seq, i.command, i.declaration_change{extracts} "
+        f"SELECT s.last_seq, i.seq, i.command, i.declaration_change, {saved}{extracts} "
         "FROM intake_declaration_state s JOIN intake i ON i.seq BETWEEN ? AND s.last_seq "
         "WHERE s.id = 1 ORDER BY i.seq LIMIT ?",
         (*(f'$."{name}"' for name in page_arguments), marker, _DECLARATION_SCAN_ROWS + 1),
@@ -514,7 +567,7 @@ def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: f
         return None
     if [row[1] for row in rows] != list(range(marker, rows[-1][1] + 1)):
         return None
-    for _last, _seq, name, declares, *targets in rows:
+    for _last, _seq, name, declares, stored, *targets in rows:
         if declares == 0:
             continue
         # The page checks read files, so `seconds` bounds them too; a check cut short answers unknown.
@@ -522,6 +575,8 @@ def declaration_pages_changed_since(vault_root: Path, marker: int, *, seconds: f
             return None
         command = command_named(name)
         if command is None or not command.sets_any_frontmatter_field:
+            if title_key is not None and command is not None and not _may_give_title(command, stored, title_key):
+                continue
             return True
         named = {role.argument for role in command.path_roles if role.value_kind == "path"}
         if not named or not all(
