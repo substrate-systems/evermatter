@@ -161,17 +161,6 @@ A reboot can start the restored launcher before the script records the exchange.
 Verify the serving generation, the exchange identities, installed files and package list without clearing live caches.
 Report the failed install and restored version even when the new boot supersedes the stop.
 
-#### D4b. Retire the copy only on a proven launcher
-
-Every path that deletes the private copy and its rollback set goes through one gate. The caller names its proof, and the gate checks it before it deletes anything:
-
-- `copy`: the installed files at the launcher path match the saved copy's recorded digest. The helper reads the files themselves; a receipt phase or an exchange identity is not proof.
-- `install`: this transition recorded a verified install of the launcher at the path, forward or rollback.
-
-Any other state keeps the copy, the rollback set and the receipt. The run reports a failed refresh with the explicit resume step. A reboot during the forward install can leave a partly installed launcher serving. The gate then refuses retirement, and the next fresh run refuses until the operator resumes. The same holds for a forward install that finished but was not recorded before the reboot. This adds no automatic restore of a serving unit: recovery from that state stays an operator step, because only a stop the operator starts can prove the launcher is idle.
-
-Why one gate: four review rounds each found another interleaving where a caller inferred the launcher's state from the receipt and deleted the copy while a changed launcher served. Checking contents at the single deletion point covers every caller, including ones added later.
-
 Update the failed-refresh requirement, task 4.4 and the managed upgrade runbook together. Direct the operator to explicit resume for a private copy. Reserve offline uv commands for older freeze-only transitions.
 
 Prove the restore with real packages from different sources. Include an extra package and a changed profile. Remove the shared cache and indexes, replace a wheel with another build of the same version and leave an extra file. Verify the original contents and absence of the extra file. Interrupt recovery after exchange and resume it. A damaged copy must prevent startup.
@@ -214,6 +203,20 @@ Exercise a stopped rollback with a failed state lookup and a stale startup cache
 Verify no launcher startup, no restart and an intact rollback receipt. Restore observation and resume successfully.
 Exercise the running replacement, held cleanup and previous-boot cases with the same status reader.
 Verify hosted placement with an unavailable launcher and a working validator in the independent interpreter.
+
+#### D4c. Retire the published copy only on a proven launcher
+
+The published copy and its rollback set in the runtime directory are retired by one check. The exit trap's scratch removal and the reclaim of abandoned, never-published copies stay outside it.
+
+The proof is one fact: the installed half of the launcher's digest equals a digest that the rollback set records. Only the installed half counts, because the serving interpreter writes bytecode and a stopped restore clears caches; both change only the generated half. The rollback set records the snapshot's digest when it is published. After a forward install starts and its readiness is verified, the script syncs the launcher and appends that launcher's installed digest to the same record. The proof therefore lives as long as the copy, survives the receipt clear, and lets the next fresh run retire a copy that no receipt owns. A file that vanishes during the walk counts as generated when it is a source cache, and otherwise makes the check retry once.
+
+Each caller runs the check before it marks or clears the receipt. On success it retires the copy and then clears the receipt; a crash between the two leaves a receipt without a copy, which resume already finishes. On failure nothing changes: the copy, the rollback set and the receipt stay, and the run reports a failed refresh whose next step is the explicit resume.
+
+The explicit resume, never the timer, finishes that state. When a verified replacement serves a launcher that matches no recorded digest, resume decides before it marks the receipt superseded. It runs the exact-worker protected stop of D13 on that replacement and continues down the stopped path: verify the copy, restore it, start and verify. The script already stops a proved replacement unattended after a failed refresh (D5), so the same stop serves here.
+
+A rollback set from an older release that holds only a freeze records no digest. Resume keeps the older freeze-only recovery for it. A fresh run retires such a set only when no receipt or stop record exists, because then no transition owns it.
+
+Why: since the last reset, the review findings were interrupted steps that left states no path owned, in both directions. One finding deleted the copy while a changed launcher served (7749003999). Three left copies behind until space ran out (7740064437, 7740857659, 7741893401). A proof kept with the copy, checked before the receipt changes, serves both: it never retires a copy that a changed launcher still needs, and every copy has a path that retires it.
 
 ### D5. The maintenance as code
 
