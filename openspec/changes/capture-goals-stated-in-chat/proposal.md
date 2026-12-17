@@ -4,8 +4,8 @@ A person states goals in chat that no profile line holds, and agents treat them 
 
 ## What Changes
 
-- The profiles block's framing text (`about`) gains one instruction: when the person states or defends a lasting goal for a served domain that no served line holds, propose that line for the person to confirm now; if they do not confirm it now, save the goal as a unit of a preference or constraint category in that domain, within the capture value the response serves for that domain.
-- A goal saved that way is evidence for the existing `upkeep_profile_curation` item, which already proposes exact lines, waits for the owner's confirmation and keeps a dismissal until the evidence changes. Nothing new is stored, queued or decided.
+- The profiles block's framing text (`about`) gains one instruction: when the person states or defends a lasting goal for a served domain that no served line holds, propose that line for the person to confirm now; if they neither confirm nor decline it now, save the goal as a unit on a compiled note whose `topics` hold that domain, in a category that a curation role maps, within the capture value the response serves for that domain. A line the person declines is not saved.
+- A goal saved that way, and only that way, is evidence for the existing `upkeep_profile_curation` item, which already proposes exact lines, waits for the owner's confirmation and keeps a dismissal until the evidence changes. Nothing new is stored, queued or decided.
 
 ## Capabilities
 

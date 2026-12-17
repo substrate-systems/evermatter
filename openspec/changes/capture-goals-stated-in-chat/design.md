@@ -6,13 +6,13 @@
 
 ### D1. One sentence in the one framing text
 
-`ABOUT` gains: when the person states or defends a lasting goal for one of these domains that no line here holds, propose that line and ask them to confirm its words now; if they do not, save it as a preference or constraint in that domain, as the capture value for that domain allows. Whether a statement is a lasting goal, and which category fits, is the agent's judgement; the category comes from the vault's registry through the agent's ordinary save, never from code.
+`ABOUT` gains: when the person states or defends a lasting goal for one of these domains that no line here holds, propose that line and ask them to confirm its words now; if they neither confirm nor decline it, save it on a compiled note whose `topics` hold that domain, in a category that a curation role maps, as the capture value for that domain allows; a declined line is not saved. Whether a statement is a lasting goal, and which category fits, is the agent's judgement; the category comes from the vault's registry through the agent's ordinary save, never from code.
 
 `ABOUT` stays one constant per block. Per-domain behaviour comes from the capture value the response already serves for each domain ("as the capture value for that domain allows"), so a domain whose capture is off gets no save; the two texts are read together rather than the framing text varying by domain.
 
 ### D2. The existing curation loop is the later check
 
-A goal saved as a unit in its domain is evidence for `upkeep_profile_curation`, which already names the evidence, proposes nothing on its own, waits for the owner's confirmation of exact lines and keeps a dismissal fingerprinted over its evidence. This gives a goal missed in the turn a second, visible path without a new item kind, store or decision route.
+A goal saved as a unit is evidence for `upkeep_profile_curation` only when the unit sits on a live compiled note (not an entity, project, plan, record, Source or recap page), the note's own `topics` declare the domain or one below it (or the profile links the note), and its category is one the context-role registry maps to a curation role (shipped: preference, constraint, requirement, assumption; a vault's own `goal` category counts only once the vault maps it). Tags do not make a note a member of a domain. Under those conditions curation already names the evidence, proposes nothing on its own, waits for the owner's confirmation of exact lines and keeps a dismissal fingerprinted over its evidence. This gives a goal missed in the turn a second, visible path without a new item kind, store or decision route.
 
 Alternatives rejected: a recap field that creates review items with stored profile previews (duplicates curation; a stored preview is bound to the page's hash and goes stale; no decision route confirms a preview); a server-side check matching chat to profile lines (needs a word list or a second model).
 
