@@ -198,6 +198,9 @@ class Definition:
     sensitivity: tuple[str, ...] = ()
     #: The domain this one sits under (domains only): its profile is served after this domain's own.
     parent: str | None = None
+    #: The most this domain lets the agent save without asking (domains only), one of
+    #: `envelope.RANGES["proactive_capture"]`. It only lowers the vault-wide value; `capture_scopes` reads it.
+    proactive_capture: str | None = None
 
     def as_dict(self) -> dict[str, object]:
         out: dict[str, object] = {
@@ -848,6 +851,20 @@ def _definition_from_entry(
             parent = normalize(entry["parent"], axis="domain")
         except TaxonomyError as exc:
             findings.append(f"domain {key!r} parent is ignored: {exc}")
+    proactive_capture = existing.proactive_capture if existing else None
+    if axis == "domain" and "proactive_capture" in entry:
+        from . import envelope  # lazy: envelope's own imports must not load this module at import time
+
+        declared = entry["proactive_capture"]
+        if declared is None:
+            proactive_capture = None
+        elif str(declared).strip() in envelope.RANGES["proactive_capture"]:
+            proactive_capture = str(declared).strip()
+        else:
+            findings.append(
+                f"domain {key!r} proactive_capture is ignored: {declared!r} is not one of "
+                f"{', '.join(envelope.RANGES['proactive_capture'])}"
+            )
     return Definition(
         key=key,
         label=label,
@@ -864,6 +881,7 @@ def _definition_from_entry(
         working_context=bool(existing.working_context) if existing else False,
         sensitivity=sensitivity,
         parent=parent,
+        proactive_capture=proactive_capture,
     )
 
 
@@ -1302,6 +1320,8 @@ class _Adapter:
                 attributes["working_context"] = True
             if definition.sensitivity:
                 attributes["sensitivity"] = list(definition.sensitivity)
+            if definition.proactive_capture:
+                attributes["proactive_capture"] = definition.proactive_capture
             out[key] = vocabulary_registry.Entry(
                 key=key,
                 label=definition.label,
@@ -1371,6 +1391,8 @@ class _Adapter:
             row["requires_url"] = True
         if entry.attributes.get("sensitivity"):
             row["sensitivity"] = list(entry.attributes["sensitivity"])
+        if entry.attributes.get("proactive_capture"):
+            row["proactive_capture"] = entry.attributes["proactive_capture"]
         document[self.section][key] = row
 
     def remove(self, document: dict[str, Any], key: str) -> None:
@@ -1454,7 +1476,9 @@ DOMAIN_SPEC = vocabulary_registry.RegistrySpec(
     adapter=_Adapter("domain", _DOMAIN_SECTION),
     # A domain may name its parent: profile serving reads the chain nearest first.
     fields=_LABEL_FIELDS | {"parent"},
-    attributes=frozenset({"path_label"}),
+    attributes=frozenset({"path_label", "proactive_capture"}),
+    # A value the owner did not set would change the owner's saving setting unasked; `memory_settings` writes it.
+    owner_attributes=frozenset({"proactive_capture"}),
     immutable=frozenset({"attributes.path_label"}),
     promotion="auto-register",
     cap=512,

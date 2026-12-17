@@ -510,7 +510,7 @@ def save_contract(spec: RegistrySpec) -> dict[str, Any]:
         # key out and deprecates a used one; one without deprecates every key it names.
         "verbs": list(registry.delta_schema()["properties"]),
         "fields": sorted(spec.fields),
-        "attributes": sorted(spec.attributes),
+        "attributes": sorted(spec.attributes - spec.owner_attributes),
         "fixed_once_saved": sorted(spec.immutable),
         "replacement_required": spec.replacement_required,
         "promotion": spec.promotion,
@@ -724,8 +724,30 @@ def _removal_report(
     return report
 
 
+def _refuse_owner_attributes(spec: RegistrySpec, delta: object) -> None:
+    """Refuse a delta that sets an attribute only the owner's settings tool may set.
+
+    One check in `_candidate`, which `propose` and `save` share, so a proposal never validates what the
+    save then refuses.
+    """
+    upserts = delta.get("upsert") if isinstance(delta, Mapping) else None
+    if not isinstance(upserts, Mapping):
+        return
+    for key, row in upserts.items():
+        attributes = row.get("attributes") if isinstance(row, Mapping) else None
+        if not isinstance(attributes, Mapping):
+            continue
+        named = sorted(set(attributes) & spec.owner_attributes)
+        if named:
+            raise RegistryError(
+                f"OWNER_SETTING_ONLY: upsert.{key}.attributes.{', '.join(named)} is the owner's setting; "
+                "remove it from this save and change it with memory_settings "
+                '(change {"saving_without_asking": {"value": "off|advisory|silent", "domain": "<domain>"}})'
+            )
+
+
 def _candidate(
-    vault_root: Path, spec: RegistrySpec, snapshot: Snapshot, delta: object
+    vault_root: Path, spec: RegistrySpec, snapshot: Snapshot, delta: object, *, owner_setting: bool = False
 ) -> tuple[
     dict[str, Any], dict[str, Entry], Any, list[dict[str, Any]], dict[str, dict[str, Any]],
     list[dict[str, Any]],
@@ -735,6 +757,8 @@ def _candidate(
     The adapter's optional `save_findings` reads the vault for the entries this delta touched: an
     error among them refuses the save, and any other is a notice that the save reports.
     """
+    if not owner_setting:
+        _refuse_owner_attributes(spec, delta)
     removing = isinstance(delta, Mapping) and bool(delta.get("remove"))
     usage = _usage(vault_root, spec, snapshot, for_removal=True) if removing else None
     document, touched, reverted = registry.apply_delta(spec, snapshot, delta, usage=usage)
@@ -774,7 +798,10 @@ def _candidate(
 
 
 def propose(vault_root: Path, spec: RegistrySpec, delta: object) -> dict[str, Any]:
-    """Read-only: what a save of `delta` would register, and what it resembles."""
+    """Read-only: what a save of `delta` would register, and what it resembles.
+
+    It never takes `owner_setting`: the owner's settings tool saves without proposing first.
+    """
     if spec.binding_revision is None:
         spec = instances.select(vault_root, spec, authoring=True)
     refusal = raw_registry_refusal(vault_root, spec) or admission_refusal(vault_root, spec)
@@ -1049,8 +1076,11 @@ def save(
     expected_hash: str | None,
     why: str | None,
     review: str | None = None,
+    owner_setting: bool = False,
 ) -> dict[str, Any]:
     """Apply one hash-guarded delta with its reason, keeping history.
+
+    `owner_setting` is passed only by the owner's settings tool, which may set `spec.owner_attributes`.
 
     An adapter that declares `takeover` has a save that adds heading spellings return a preview
     first; the save commits only when `review` is that preview's `review_token`.
@@ -1074,7 +1104,9 @@ def save(
             f"STALE_REGISTRY: {spec.name} changed since expected_hash was read; inspect again"
         )
     delta, proof_guards = _promotion_removal(root, spec, delta)
-    document, touched, candidate, blocking, removal, notices = _candidate(root, spec, snapshot, delta)
+    document, touched, candidate, blocking, removal, notices = _candidate(
+        root, spec, snapshot, delta, owner_setting=owner_setting
+    )
     if blocking:
         return {"subject": spec.name, "valid": False, "findings": [*blocking, *notices], "saved": None}
     if reason is not None:
