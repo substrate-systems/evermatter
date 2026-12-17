@@ -4630,6 +4630,13 @@ def _activate_main(argv: list[str]) -> int:
         help="key of your repository's origin remote, matched with the repositories that a project lists",
     )
     parser.add_argument(
+        "--repositories",
+        action="append",
+        default=None,
+        metavar="REMOTE",
+        help="a remote URL of a repository the task works in; repeat up to 4 times, most recent first",
+    )
+    parser.add_argument(
         "--focus",
         default=None,
         help="one line (at most 240 characters) naming the subjects now in play, "
@@ -4685,6 +4692,8 @@ def _activate_main(argv: list[str]) -> int:
         core += ["--workspace", args.workspace]
     if args.repository:
         core += ["--repository", args.repository]
+    for remote in args.repositories or ():
+        core += ["--repositories", remote]
     conversation: dict[str, object] = {}
     if args.focus:
         conversation["focus"] = args.focus

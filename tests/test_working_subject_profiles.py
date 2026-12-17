@@ -624,3 +624,119 @@ def test_a_vault_without_profile_pages_answers_a_turn_with_no_goals_not_a_failur
     assert packet["domain_profiles"]["state"] == "empty"
     assert not any("topic profiles" in limit for limit in packet.get("limits") or ())
 
+
+
+# Every repository the task touches serves its project
+# --------------------------------------------------------------------------- #
+
+HARBOR = "  harbor:\n    path: Projects/Harbor\n    domain: media\n    repositories:\n      - github.com/acme/harbor\n"
+HARBOR_SSH = "git@github.com:Acme/Harbor.git"
+
+
+def _two_projects(vault, tmp_path) -> tuple[str, str]:
+    """Registers Atlas (cooking) and Harbor (media); returns the keys of a clone of each."""
+    _registry(vault, ATLAS + HARBOR)
+    return _key(_clone(tmp_path / "atlas", ATLAS_SSH)), _key(_clone(tmp_path / "harbor", HARBOR_SSH))
+
+
+def test_every_repository_the_task_touches_serves_its_project_in_the_order_named(profiles_vault, tmp_path) -> None:
+    """Defect: a session that moved from one project's repository into another's was served only the first's goals."""
+    atlas, harbor = _two_projects(profiles_vault, tmp_path)
+
+    harbor_first = _activate(profiles_vault, UNRELATED_TURN, repositories=[HARBOR_SSH, atlas])
+    atlas_first = _activate(profiles_vault, UNRELATED_TURN, repositories=[atlas, harbor])
+    beside_one = _activate(profiles_vault, UNRELATED_TURN, repository=atlas, repositories=[harbor])
+
+    assert list(_served(harbor_first)) == ["media", "cooking"]
+    assert list(_served(atlas_first)) == ["cooking", "media"]
+    # `repository` is the working folder's own: it follows the repositories the task touched.
+    assert list(_served(beside_one)) == ["media", "cooking"]
+    assert _subjects_by_domain(harbor_first) == {
+        "media": [{"label": "Harbor", "how": "repository"}],
+        "cooking": [{"label": "Atlas", "how": "repository"}],
+    }
+    # Neither a key nor a remote comes back.
+    shown = json.dumps(harbor_first).lower()
+    assert atlas not in shown and harbor not in shown and "acme/" not in shown
+
+
+def test_the_subject_cap_lists_the_project_it_cut_and_a_single_repository_lists_it_too(profiles_vault, tmp_path) -> None:
+    """Defect: the cap dropped a working subject's goals silently, so the agent never learned they existed."""
+    atlas, harbor = _two_projects(profiles_vault, tmp_path)
+    _set_budgets(profiles_vault, profile_subject_domains_max=1)
+
+    touched = _activate(profiles_vault, UNRELATED_TURN, repositories=[harbor, atlas])
+    folder_and_workspace = _activate(profiles_vault, UNRELATED_TURN, repository=harbor, workspace="atlas")
+
+    for packet in (touched, folder_and_workspace):
+        block = packet["domain_profiles"]
+        assert list(_served(packet)) == ["media"]
+        assert block["omitted"] == [{
+            "domain": "cooking", "label": "Cooking", "ref": f"{PROFILES}/cooking.md",
+            "subjects": [{"label": "Atlas", "how": "repository" if packet is touched else "workspace"}],
+        }]
+    assert touched["domain_profiles"]["state"] == "ready"
+
+
+def test_a_subject_the_cap_cut_leaves_no_trace_for_a_caller_who_cannot_see_its_profile(profiles_vault, tmp_path) -> None:
+    atlas, harbor = _two_projects(profiles_vault, tmp_path)
+    _set_budgets(profiles_vault, profile_subject_domains_max=1)
+    _withhold(profiles_vault, f"{PROFILES}/cooking.md", ceiling=0)
+    _refresh(profiles_vault)
+
+    with_cut = _activate(profiles_vault, UNRELATED_TURN, repositories=[harbor, atlas], who=_external())
+    without = _activate(profiles_vault, UNRELATED_TURN, repositories=[harbor], who=_external())
+
+    assert with_cut["domain_profiles"] == without["domain_profiles"]
+    assert "cooking" not in json.dumps(with_cut["domain_profiles"])
+
+
+@pytest.mark.parametrize(
+    "repositories",
+    [["github.com/acme/r1", "github.com/acme/r2", "github.com/acme/r3", "github.com/acme/r4", "github.com/acme/r5"], ["x" * 513]],
+    ids=["five repositories", "one over-long entry"],
+)
+def test_repositories_beyond_the_limits_are_refused_by_name_before_any_read(
+    profiles_vault, monkeypatch, repositories,
+) -> None:
+    """Defect: an unbounded list made one request cost a registry read per entry, and a refusal that named no limit
+    left the caller guessing what to change."""
+
+    def read_registry(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("the registry was read before the list was refused")
+
+    monkeypatch.setattr(vocabulary_topics, "working_subjects", read_registry)
+
+    with pytest.raises(ValueError, match=r"^INVALID_REPOSITORIES: .*at most 4 strings of at most 512 characters"):
+        _activate(profiles_vault, UNRELATED_TURN, repositories=repositories)
+
+
+def test_the_cli_and_rest_doors_pass_the_list_and_refuse_a_fifth_repository_by_name(
+    profiles_vault, tmp_path, monkeypatch, capsys,
+) -> None:
+    """Defect: a door that dropped the list, or coerced a repeated flag or a JSON array into something else, served
+    the task's first repository alone without saying so."""
+    from starlette.testclient import TestClient
+
+    from evermatter import server
+
+    _two_projects(profiles_vault, tmp_path)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(profiles_vault))
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
+    monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
+    five = [f"github.com/acme/r{number}" for number in range(5)]
+
+    code = cli._dispatch_main(["activate", UNRELATED_TURN, "--repositories", HARBOR_SSH, "--repositories", ATLAS_SSH, "--json"])
+    served = json.loads(capsys.readouterr().out)["data"]
+    refused_code = cli._dispatch_main(["activate", UNRELATED_TURN, *(a for remote in five for a in ("--repositories", remote)), "--json"])
+    refused = json.loads(capsys.readouterr().out)
+
+    client = TestClient(server.build_server(require_auth=False).http_app())
+    headers = {"Authorization": "Bearer sekret"}
+    rest = client.post("/api/activate_context", json={"turn": UNRELATED_TURN, "repositories": [ATLAS_SSH, HARBOR_SSH]}, headers=headers)
+    rest_refused = client.post("/api/activate_context", json={"turn": UNRELATED_TURN, "repositories": five}, headers=headers)
+
+    assert code == 0 and list(_served(served)) == ["media", "cooking"]
+    assert list(_served(rest.json()["data"])) == ["cooking", "media"]
+    assert refused_code != 0 and refused["error"]["code"] == "INVALID_REPOSITORIES" and "at most 4" in refused["error"]["message"]
+    assert rest_refused.status_code == 400 and rest_refused.json()["error"]["code"] == "INVALID_REPOSITORIES"

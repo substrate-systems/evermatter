@@ -1371,6 +1371,14 @@
         "repository": {
           "type": "string",
           "description": "Your repository's git remote, or its key."
+        },
+        "repositories": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array",
+          "description": "Git remote URLs of the task's repositories, newest first; at most 4."
         }
       },
       "type": "object"

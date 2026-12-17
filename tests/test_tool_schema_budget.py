@@ -165,7 +165,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # setup-written instruction (keep-shown-files-unasked), 200 B. The total and the save_source ceiling round it up to 10.
 # save_source names the silent level on 2026-12-15, so an owner who set capture to advisory is not told to keep
 # shown files unasked (capture-next-batch), 9 B; the total rounds the merged wire, 39,926 bytes, up to 10.
-TOTAL_BUDGET = 39_930
+# `recall_context.repositories`, the repositories a task works in so that each one's project serves its goals, added
+# 156 B on 2026-12-17 (serve-the-profiles-of-the-work); the total rounds the wire, 40,082 bytes, up to 10.
+TOTAL_BUDGET = 40_090
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -205,7 +207,8 @@ TOOL_CEILINGS: dict[str, int] = {
     "query_records": 1380,
     "read_instructions": 780,
     "read_page": 800,
-    "recall_context": 3050,
+    # `repositories` took it to 3,206 B on 2026-12-17 (serve-the-profiles-of-the-work).
+    "recall_context": 3250,
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
     # it refuses took it to 1,627 B on 2026-12-09.
