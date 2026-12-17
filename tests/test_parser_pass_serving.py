@@ -213,7 +213,7 @@ def test_the_owner_searches_and_recalls_through_a_pass_and_the_notice_ends_with_
 
     page = commands.read_memory_stored(root, path=LATE, units=True)
     assert page["user_summary"].startswith("These results may be incomplete.")
-    assert page["units"] == {"status": "unavailable"}
+    assert page["units"]["status"] == "unavailable" and "re-reading stored pages" in page["units"]["reason"]
     assert read.PARSER_PASS_LANE in page["degraded"]
     missing = commands.read_memory_stored(root, path=ALPHA, unit_ref="Alpha#absent")
     assert missing["status"] == "unavailable" and read.PARSER_PASS_LANE in missing["degraded"]
@@ -267,12 +267,13 @@ def test_a_restricted_caller_is_served_through_a_pass_without_the_pages_its_poli
         asked = ask(root)
         recalled = commands.op_activate_context(root, turn="the harbour signal")
         page = commands.read_memory_stored(root, path=LATE)
+        graph = viewer_map.op_viewer_map(root)
 
     assert {hit["path"] for hit in found["hits"]} == {LATE}
     assert SECRET not in str(asked["hits"]) and SECRET not in str(recalled)
     assert found["degraded"] == [read.PARSER_PASS_LANE]
     assert "may be incomplete" in asked["user_summary"]
-    for answer in (found, asked, recalled, page):
+    for answer in (found, asked, recalled, page, graph):
         assert "re-reading stored pages" in answer["notice"]
         assert "lag" not in answer, "a restricted caller is shown no figure of the vault's writes or pages"
 

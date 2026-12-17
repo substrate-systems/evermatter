@@ -2871,9 +2871,7 @@ def _store_registry_lag(vault_root: Path, restricted: bool | None = None, *, par
         return None
     if restricted is None:
         restricted = egress_module.caller_restricted(vault_root)
-    if restricted:
-        found.pop("lag", None)
-    return found
+    return store_read.notice_for_caller(found, restricted=restricted)
 
 
 def _read_with_parser_notice(vault_root: Path, result: dict[str, Any]) -> dict[str, Any]:
@@ -9528,10 +9526,9 @@ def read_memory_stored(
                 "INVALID_VIEW_READ_OPTIONS: a brief read cannot be combined with "
                 "unit_ref, frontmatter_only, include_history, links, include_raw, units, or offset"
             )
-        with store_read.request_snapshot(vault_root), store_read.serving_answers():
-            return _with_registry_lag(vault_root, topic_brief_module.read(
-                vault_root, path, continuation=continuation, purpose=purpose
-            ))
+        return _with_registry_lag(vault_root, topic_brief_module.read(
+            vault_root, path, continuation=continuation, purpose=purpose
+        ))
     # A derived view is not a page: it is dispatched before any identifier resolves. It takes
     # `purpose` as an argument, the one the terminal guard decides it under (`egress.postfilter`).
     if context_views_module.in_view_namespace(path):
@@ -9540,10 +9537,9 @@ def read_memory_stored(
                 "INVALID_VIEW_READ_OPTIONS: a derived view cannot be combined with "
                 "unit_ref, frontmatter_only, include_history, links, include_raw, or offset"
             )
-        with store_read.request_snapshot(vault_root), store_read.serving_answers():
-            return _with_registry_lag(vault_root, _in_emitted_scheme(context_views_module.read_view(
-                vault_root, path, continuation=continuation, purpose=purpose
-            )))
+        return _with_registry_lag(vault_root, _in_emitted_scheme(context_views_module.read_view(
+            vault_root, path, continuation=continuation, purpose=purpose
+        )))
     # `purpose` is a per-call leaf parameter, not a surface property: layer it
     # onto the bound principal so the release decisions taken inside `op_get`
     # (which has no `purpose` parameter of its own) see the declared purpose.
