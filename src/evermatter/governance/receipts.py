@@ -1671,23 +1671,29 @@ class RecoveryEvidence:
             finally:
                 self._deadline = None
 
-    def _check_budget(self) -> None:
-        if self._deadline is None or time.monotonic() >= self._deadline:
+    def _check_budget(self, *, bounded: bool = True) -> None:
+        if self._deadline is None or (bounded and time.monotonic() >= self._deadline):
             raise ReceiptError("receipt check exhausted the store hold; a persistent delay needs reconciliation")
 
-    def verify_prefix(self) -> None:
+    def verify_prefix(self, *, bounded: bool = True) -> None:
+        """Compare every prepared part and directory with its stamp; refuse a change.
+
+        ``bounded=False`` still requires the hold but ignores its deadline. The check between a
+        recovery record and its terminal takes it: the pair settles one page, which may overrun the
+        hold, and a deadline there would strand the record that the drain then skips.
+        """
         if not self.ready or self.tip is None:
             raise ReceiptError("recovery requires a verified active instance")
         # A local edit between pages need not touch the tip or take the receipt lock.
         for path, stamp in self.parts.items():
-            self._check_budget()
+            self._check_budget(bounded=bounded)
             if self._stamp(path) != stamp:
                 raise RecoveryChanged("receipt evidence changed since verification")
         for path, stamp in self.directories.items():
-            self._check_budget()
+            self._check_budget(bounded=bounded)
             if _directory_stamp(path) != stamp:
                 raise RecoveryChanged("receipt namespace changed since verification")
-        self._check_budget()
+        self._check_budget(bounded=bounded)
 
     def read_tail(self, directory: Path) -> dict[str, Any] | None:
         if not self.ready or directory != self.directory or self.tip is None:

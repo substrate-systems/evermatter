@@ -1973,7 +1973,8 @@ def finish_recovery(
         _checkpoint("recovery_record")
         if evidence is not None:
             # The terminal removes both markers. A closed part changed after the first check must leave them for reconcile.
-            evidence.verify_prefix()
+            # The stamps include the record's own append. No deadline: the pair is one page settlement (D7a).
+            evidence.verify_prefix(bounded=False)
         receipts.terminal_event(
             operation.vault_root, str(operation.event_id), phase="committed", outcome="recovered", _recovery=evidence,
         )

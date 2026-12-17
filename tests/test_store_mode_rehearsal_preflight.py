@@ -8,6 +8,7 @@ isolation setting that stops that is proved here; nothing here starts a service.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import socket
 import stat
@@ -166,11 +167,15 @@ def test_a_child_neither_asks_pypi_for_a_release_nor_writes_bytecode(layout, set
 
 
 def test_an_isolated_layout_passes_with_the_real_interpreter(linux_only, layout, settings, live):
+    from importlib import metadata
+
     proved = rehearsal.preflight(layout, [live], settings)
     assert proved["never_paths"] == 1
     assert (
         Path(proved["interpreter"]["state_root"]).resolve().is_relative_to(layout.scratch.resolve())
     )
+    # The build row judges what the children's interpreter itself reported.
+    assert proved["interpreter"]["build"]["version"] == metadata.version("evermatter")
 
 
 def test_an_interpreter_that_sets_a_setting_after_the_run_passed_is_refused(
@@ -287,93 +292,267 @@ def test_a_fast_search_that_missed_the_page_cannot_pass_parity():
     assert rehearsal.search_finds({"hits": [page]}, page)
 
 
-def test_read_parity_and_recovery_cannot_spend_polling_uncertainty_as_slack():
-    from types import SimpleNamespace
+# --- Verdicts (design D19): one rule per criterion, one judge ------------------------------------
 
-    def cells(ms):
-        return {name: rehearsal.spread([ms, ms]) for name in rehearsal.READ_CELLS}
 
-    compared = rehearsal.compare_reads(cells(109), cells(100))
-    assert all(not cell["no_slower"] for cell in compared.values())
-    controls = [
-        {"vector_interval": rehearsal.elapsed_bounds((start, start + 0.1), start + 0.9, start + 1)}
-        for start in (0, 5, 80)
-    ]
-    store = {
-        "governed": True, "matched_fixture": True, "ordinary_saves": controls, "commit_interval": [0.0, 0.1],
-        "vector_interval": (0.1, 0.3), "unavailable_for": 5.9, "served_interval": (5.9, 6.9),
+def _cells(ms):
+    return {name: rehearsal.spread([ms, ms]) for name in rehearsal.READ_CELLS}
+
+
+def _window(**changes):
+    """A store-mode recovery window that meets D7b's bound: served before any ordinary save's vectors."""
+    window = {
+        "matched_fixture": True, "measured_from_commit": True,
+        "ordinary_saves": [{"vector_interval": (0.1, 1.0)} for _ in range(rehearsal.CONTROL_SAVES)],
+        "commit_interval": [0.0, 0.1], "unavailable_for": 0.0, "vector_interval": (0.0, 0.05),
+        "served_interval": (0.0, 0.05), "recover": {"code": None}, "governed": True,
     }
-    run = SimpleNamespace(steps=[], report={
-        "reads_store": {"unusable": 0}, "reads_file": {"unusable": 0},
-        "reads_compared": rehearsal.compare_reads(cells(100), cells(100)),
-        "recovery_store": store, "recovery_file": {"governed": True, "served_after_seconds": 2.0},
-    })
-    assert rehearsal.Acceptance.conclude(run)["verdict"]["7.6"] == "fail"
-    store.update(unavailable_for=0.5, served_interval=(0.5, 0.9))
-    assert rehearsal.Acceptance.conclude(run)["verdict"]["7.6"] == "incomplete"
-    store["served_interval"] = (0.5, 0.55)
-    assert rehearsal.Acceptance.conclude(run)["verdict"]["7.6"] == "pass"
-    for control in controls:
-        control["vector_interval"] = (0, 0.6)
-    assert rehearsal.Acceptance.conclude(run)["verdict"]["7.6"] == "incomplete"
+    window.update(changes)
+    return {key: value for key, value in window.items() if value is not ...}
 
 
-def test_a_recovery_hidden_past_the_controls_fails_even_if_its_vectors_never_arrive():
-    """Defect: a proven overrun read as incomplete because the restored page never got its own vectors."""
-    controls = [{"vector_interval": (0.1, 1.0)} for _ in range(rehearsal.CONTROL_SAVES)]
-    store = {"matched_fixture": True, "ordinary_saves": controls, "commit_interval": [0.0, 0.1], "unavailable_for": 4.0}
-    assert rehearsal.recovery_comparison(store) is False
-    # Absence seen without a valid commit bracket proves nothing either way.
-    del store["commit_interval"]
-    assert rehearsal.recovery_comparison(store) is None
-    store.update(commit_interval=[0.0, 0.1], observation_error="missing target commit or concurrent store changes")
-    assert rehearsal.recovery_comparison(store) is None
+_SIDE = {
+    "relationships": [["r1", "u1", "cites", None, "b.md", "ref-b"]],
+    "retired": ["r7", "r8"],
+    "units": [["u1", "a.md", "ref-a", "anchor"]],
+    "orphans": [["a.md", None, "ref-b"]],
+}
 
 
-def test_task_7_6_cannot_pass_when_file_mode_never_serves_the_recovered_page():
-    from types import SimpleNamespace
-
-    cells = {name: rehearsal.spread([100, 100]) for name in rehearsal.READ_CELLS}
-    controls = [{"vector_interval": (0.1, 1.0)} for _ in range(rehearsal.CONTROL_SAVES)]
-    files = {"governed": True, "served_after_seconds": None, "after_reconcile": {"read": False, "search": False}}
-    run = SimpleNamespace(steps=[], report={
-        "reads_store": {"unusable": 0}, "reads_file": {"unusable": 0},
-        "reads_compared": rehearsal.compare_reads(cells, cells),
-        "recovery_store": {
-            "governed": True, "matched_fixture": True, "ordinary_saves": controls, "commit_interval": [0.0, 0.1],
-            "vector_interval": (0.0, 0.05), "unavailable_for": 0.0, "served_interval": (0.0, 0.05),
+def _passing_report():
+    return {
+        "isolation": {"interpreter": {"build": {
+            "distribution": "evermatter", "version": "1.2.3", "listed": True, "editable": False,
+        }}},
+        "options": {"release_candidate": "1.2.3", "table_diff": True, "embeddings": True},
+        "reads_compared": rehearsal.compare_reads(_cells(100), _cells(100)),
+        "reads_store": {"unusable": 0},
+        "reads_file": {"unusable": 0},
+        "recovery_store": _window(),
+        "rollback": {"files_differing": [], "stored_pages": 3},
+        "after_migrate": {
+            "differences": [], "block_page_bodies_differ": [], "integrity": "ok",
+            "explained": {"block_pages": 4, "stored_relationship_edges": 2},
         },
-        "recovery_file": files,
-    })
-    assert rehearsal.Acceptance.conclude(run)["verdict"]["7.6"] == "fail"
-    files["after_reconcile"] = {"read": True, "search": True}
-    assert rehearsal.Acceptance.conclude(run)["verdict"]["7.6"] == "pass"
-
-
-def test_task_5_7_cannot_pass_after_losing_retired_relationships():
-    """Defect: the comparison read only live rows, so deleting every retired row still survived."""
-    side = {
-        "relationships": [[1, "u1", "cites", None, "b.md", "ref-b"]],
-        "retired": [7, 8],
-        "units": [["u1", "a.md", "ref-a", "anchor"]],
-        "orphans": [["a.md", None, "ref-b"]],
+        "relationships_before": _SIDE,
+        "relationships_after": _SIDE,
+        "relationship_retirements_exported": None,
+        "steps": [],
     }
-    assert rehearsal.compare_relationships(side, side)["survived"]
-    # Re-migration restores live rows only; the rollback's history export keeps the retired ones.
-    remigrated = {**side, "retired": []}
-    assert rehearsal.compare_relationships(side, remigrated, exported={7, 8})["survived"]
-    lost = rehearsal.compare_relationships(side, remigrated, exported={7})
-    assert not lost["survived"] and lost["retired_lost"] == [8]
-    assert not rehearsal.compare_relationships(side, remigrated)["survived"]
-    revived = rehearsal.compare_relationships(side, {**side, "retired": [7, 8, 9]})
-    assert not revived["survived"] and revived["retired_new"] == [9]
 
 
-def test_the_exported_relationship_history_names_its_relationship_ids(tmp_path):
-    history = tmp_path / "relationship-history.jsonl"
-    assert rehearsal.exported_relationship_ids(history) is None
-    history.write_text('{"relationship_id": 7, "action": "retire"}\n{"relationship_id": 8, "action": "add"}\n')
-    assert rehearsal.exported_relationship_ids(history) == {7, 8}
+def _site(root, version="1.2.3", *, editable=False):
+    """An installed distribution as a wheel leaves it; an editable one lists only its path hook."""
+    info = root / f"evermatter-{version}.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: evermatter\nVersion: {version}\n")
+    if editable:
+        listed = "__editable__.evermatter.pth"
+        (info / "direct_url.json").write_text(json.dumps({"url": "file:///src", "dir_info": {"editable": True}}))
+    else:
+        listed = "evermatter/__init__.py"
+        _checkout(root)
+    (info / "RECORD").write_text(f"{listed},,\n{info.name}/RECORD,,\n")
+    return root
+
+
+def _checkout(root):
+    (root / "evermatter").mkdir(parents=True)
+    (root / "evermatter" / "__init__.py").write_text("")
+    return root
+
+
+@pytest.mark.parametrize(
+    ("layout_of", "candidate", "verdict", "reason"),
+    [
+        ("installed", "1.2.3", "pass", "release candidate 1.2.3"),
+        ("installed", "1.2.4", "incomplete", "1.2.3 is not the release candidate 1.2.4"),
+        ("installed", None, "incomplete", "names no release candidate"),
+        ("editable", "1.2.3", "incomplete", "editable install"),
+        ("shadowed", "1.2.3", "incomplete", "shadowed install"),
+        ("checkout", "1.2.3", "incomplete", "source checkout"),
+    ],
+)
+def test_the_build_row_passes_only_the_installed_release_candidate(tmp_path, layout_of, candidate, verdict, reason):
+    """Defect: a run that imported the product from a checkout or another build judged that build.
+
+    The build probe runs in a bare interpreter (`-S`) over invented installs; the full interpreter
+    probe needs the real product, and `test_an_isolated_layout_passes_with_the_real_interpreter`
+    proves that it carries this record.
+    """
+    path = {
+        "installed": lambda: [_site(tmp_path / "site")],
+        "editable": lambda: [_checkout(tmp_path / "src"), _site(tmp_path / "site", editable=True)],
+        "shadowed": lambda: [_checkout(tmp_path / "src"), _site(tmp_path / "site")],
+        "checkout": lambda: [_checkout(tmp_path / "src")],
+    }[layout_of]()
+    done = subprocess.run(
+        [sys.executable, "-S", "-c", rehearsal._BUILD_PROBE + "\nprint(json.dumps(build_origin()))"],
+        env={"PYTHONPATH": os.pathsep.join(map(str, path))},
+        cwd=tmp_path, capture_output=True, text=True, check=True,
+    )
+    report = {
+        "isolation": {"interpreter": {"build": json.loads(done.stdout)}},
+        "options": {"release_candidate": candidate},
+    }
+    found = rehearsal.build_verdict(report)
+    assert found[0] == verdict and reason in found[1], found
+
+
+@pytest.mark.parametrize(
+    ("store_ms", "unusable", "verdict", "reason"),
+    [
+        (100, (0, 0), "pass", "no slower"),
+        (109, (0, 0), "fail", "slower in first_request"),  # polling noise is no slack
+        (109, (2, 0), "fail", "slower"),  # a slower measured cell fails even beside unusable reads
+        (None, (0, 0), "incomplete", "unmeasured read cells: later_read"),
+        (100, (0, 1), "incomplete", "1 in file mode"),
+        (100, (None, 0), "incomplete", "unknown number in store mode"),
+    ],
+)
+def test_the_reads_row(store_ms, unusable, verdict, reason):
+    store = _cells(100 if store_ms is None else store_ms)
+    if store_ms is None:
+        store["later_read"] = rehearsal.spread([])
+    report = {
+        "reads_compared": rehearsal.compare_reads(store, _cells(100)),
+        "reads_store": {"unusable": unusable[0]},
+        "reads_file": {"unusable": unusable[1]},
+    }
+    found = rehearsal.reads_verdict(report)
+    assert found[0] == verdict and reason in found[1], found
+
+
+@pytest.mark.parametrize(
+    ("window", "verdict", "reason"),
+    [
+        pytest.param(_window(), "pass", "within", id="served-before-the-saves-median-lower-bound"),
+        pytest.param(_window(recover={"code": "LIFECYCLE_TRANSITION_MISMATCH"}), "fail", "refused",
+                     id="refused-recovery"),
+        pytest.param(_window(recover={"code": rehearsal.RETRY_CHANGED_ARGUMENTS}), "incomplete", "changed arguments",
+                     id="refusal-of-the-runs-own-changed-retry"),
+        pytest.param(_window(governed=False), "fail", "ungoverned", id="receipt-proof-shows-ungoverned"),
+        pytest.param(_window(governed=...), "incomplete", "no receipt proof", id="bound-met-without-receipt-proof"),
+        pytest.param(_window(unavailable_for=4.0, vector_interval=..., served_interval=...), "fail", "stayed hidden",
+                     id="hidden-past-the-upper-bound-without-own-vectors"),
+        pytest.param(_window(unavailable_for=4.0, commit_interval=..., vector_interval=..., served_interval=...),
+                     "incomplete", "own vectors", id="absence-without-a-commit-bracket"),
+        pytest.param(_window(unavailable_for=4.0, observation_error="concurrent store changes",
+                             vector_interval=..., served_interval=...),
+                     "incomplete", "observation error", id="absence-beside-an-observation-error"),
+        pytest.param(_window(served_interval=(0.5, 0.9)), "incomplete", "overlap", id="bounds-overlap"),
+        pytest.param(_window(ordinary_saves=[{"vector_interval": (0.1, 1.0)}, {"code": "X"}]), "incomplete",
+                     "1 of 3 ordinary saves", id="a-save-without-its-vectors"),
+        pytest.param(_window(matched_fixture=False), "incomplete", "--plant-policy", id="unmatched-fixture"),
+        pytest.param({"not_opened": "the trash left no committed deletion marker"}, "incomplete",
+                     "no committed deletion marker", id="window-never-opened"),
+    ],
+)
+def test_the_store_recovery_row(window, verdict, reason):
+    found = rehearsal.store_recovery_verdict({"recovery_store": window})
+    assert found[0] == verdict and reason in found[1], found
+
+
+@pytest.mark.parametrize(
+    ("rollback", "verdict", "reason"),
+    [
+        ({"files_differing": [], "stored_pages": 3}, "pass", "all 3 files"),
+        ({"files_differing": ["a.md"], "stored_pages": 3}, "fail", "1 files differ"),
+        (None, "incomplete", "no rollback ran"),
+        ({"files_differing": [], "stored_pages": 0}, "incomplete", "no page to compare"),
+    ],
+)
+def test_the_rollback_row(rollback, verdict, reason):
+    found = rehearsal.rollback_verdict({"rollback": rollback})
+    assert found[0] == verdict and reason in found[1], found
+
+
+@pytest.mark.parametrize(
+    ("changes", "verdict", "reason"),
+    [
+        ({}, "pass", "6 rows excused"),
+        ({"differences": [{"table": "graph_edges", "keys": ["k1", "k2"]}]}, "fail", "2 unexplained rows in 1 tables"),
+        ({"block_page_bodies_differ": ["a.md"]}, "fail", "other than their file without the managed block"),
+        ({"integrity": "row 3 missing from index"}, "fail", "integrity check failed"),
+        (None, "incomplete", "skipped"),
+        ({"integrity": ...}, "incomplete", "lacks integrity"),
+    ],
+)
+def test_the_remigrated_store_row_shows_the_excused_rows_on_every_verdict(changes, verdict, reason):
+    report = _passing_report()
+    if changes is None:
+        del report["after_migrate"]
+        report["options"]["table_diff"] = False
+    else:
+        report["after_migrate"].update(changes)
+        report["after_migrate"] = {k: v for k, v in report["after_migrate"].items() if v is not ...}
+    found = rehearsal.remigrated_store_verdict(report)
+    assert found[0] == verdict and reason in found[1], found
+    if verdict == "fail":
+        assert "6 rows excused" in found[1]
+
+
+@pytest.mark.parametrize(
+    ("after", "history", "verdict", "reason"),
+    [
+        pytest.param({}, None, "pass", "1 live and 2 retired", id="unchanged"),
+        pytest.param({"retired": []}, [("r7", "retire"), ("r8", "supersede")], "pass", "survived",
+                     id="retired-kept-by-the-export"),
+        pytest.param({"retired": []}, [("r7", "retire"), ("r8", "add")], "fail", "1 retired lost",
+                     id="an-add-row-keeps-no-retired-id"),
+        pytest.param({"retired": []}, None, "fail", "2 retired lost", id="no-history-export"),
+        pytest.param({"relationships": [*_SIDE["relationships"], ["r7", "u1", "cites", None, "c.md", "ref-c"]],
+                      "retired": ["r8"]}, None, "fail", "relationships revived", id="revived"),
+        pytest.param({"relationships": [["r1", "u1", "cites", None, "c.md", "ref-c"]]}, None, "fail",
+                     "relationships changed", id="endpoint-changed"),
+        pytest.param({"units": [*_SIDE["units"], ["u2", "a.md", "ref-a", "second"]]}, None, "fail",
+                     "unit ids new", id="unit-id-added"),
+        pytest.param({"orphans": []}, None, "fail", "unresolved lost", id="unresolved-target-lost"),
+        pytest.param({"retired": ...}, None, "incomplete", "lacks retired", id="snapshot-lacks-a-field"),
+    ],
+)
+def test_the_relationships_row(tmp_path, after, history, verdict, reason):
+    exported = tmp_path / "relationship-history.jsonl"
+    if history is not None:
+        exported.write_text("".join(json.dumps({"relationship_id": i, "action": a}) + "\n" for i, a in history))
+    side = {key: value for key, value in {**_SIDE, **after}.items() if value is not ...}
+    report = {
+        "relationships_before": _SIDE,
+        "relationships_after": side,
+        "relationship_retirements_exported": rehearsal.exported_relationship_ids(exported),
+    }
+    found = rehearsal.relationships_verdict(report)
+    assert found[0] == verdict and reason in found[1], found
+
+
+def test_the_relationships_row_cannot_pass_without_an_unresolved_target():
+    side = {**_SIDE, "orphans": []}
+    found = rehearsal.relationships_verdict({"relationships_before": side, "relationships_after": side})
+    assert found == ("incomplete", "the copy holds no unresolved target")
+
+
+def test_conclude_ranks_fail_over_incomplete_and_shows_each_reason_that_is_not_a_pass():
+    """Defect: a judgement made in a step and another in conclude contradicted each other; file mode,
+    which D19 only reports, failed task 7.6 when its own recovery needed a reconcile."""
+    from types import SimpleNamespace
+
+    report = _passing_report()
+    report["recovery_file"] = {"governed": True, "served_after_seconds": None,
+                               "after_reconcile": {"read": False, "search": False}}
+    run = SimpleNamespace(steps=[{"step": "a step", "ok": False, "seconds": 1.0, "error": "E"}], report=report)
+    totals = rehearsal.Acceptance.conclude(run)
+    assert totals["verdict"] == {"7.6": "pass", "5.7": "pass"}
+    assert totals["file_recovery_served"] is False
+
+    report["reads_compared"] = rehearsal.compare_reads(_cells(109), _cells(100))
+    report["options"]["release_candidate"] = None
+    totals = rehearsal.Acceptance.conclude(run)
+    assert totals["verdict"] == {"7.6": "fail", "5.7": "incomplete"}
+    summary = rehearsal.accept_summary_markdown(report, totals)
+    assert "  - reads — fail: store mode is slower in first_request" in summary
+    assert "  - build — incomplete: the run names no release candidate" in summary
+    assert "  - rollback — pass\n" in summary
+    assert "Rows excused by the explained-difference rule — 6" in summary
 
 
 @pytest.mark.parametrize("where", ["scratch", "inside scratch", "out"])

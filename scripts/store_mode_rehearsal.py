@@ -32,6 +32,8 @@ the ones after ``store-mode migrate --apply``. ``--embeddings`` serves with vect
 model cache that the run never downloads into; the stage holds no vectors, so the drain embeds
 the whole vault first. Use ``--plant-policy`` with ``--embeddings`` to measure a matched recovery
 and three independent ordinary saves. A run without either leaves the lag comparison incomplete.
+One function per criterion of design D19 computes each verdict from the report, and the exit status
+follows the verdicts. ``--release-candidate`` names the version that the installed build must match.
 ``prepare`` puts a generated vault in store mode and stages its state as
 the product backup does, so the same ``accept`` command runs on it.
 
@@ -85,7 +87,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -337,14 +339,49 @@ def _guarded(environment: Mapping[str, str]) -> dict[str, str]:
     }
 
 
+#: Where the product that an interpreter imports comes from, read from the installed distribution's
+#: own records: whether its RECORD lists the imported module file, and whether its direct_url.json
+#: names an editable install. `build_verdict` judges it.
+_BUILD_PROBE = """
+import csv, json
+from importlib import metadata
+from pathlib import Path
+
+
+def build_origin():
+    import evermatter
+    module = Path(evermatter.__file__).resolve()
+    try:
+        dist = metadata.distribution("evermatter")
+    except metadata.PackageNotFoundError:
+        return {"distribution": None}
+    record = dist.read_text("RECORD")
+    direct = dist.read_text("direct_url.json")
+    try:
+        info = json.loads(direct) if direct else {}
+        editable = isinstance(info, dict) and (info.get("dir_info") or {}).get("editable") is True
+    except (AttributeError, ValueError):
+        editable = None  # an unreadable record of the install's origin
+    return {
+        "distribution": dist.metadata["Name"],
+        "version": dist.version,
+        "listed": record is not None and any(
+            row and Path(dist.locate_file(row[0])).resolve() == module
+            for row in csv.reader(record.splitlines())
+        ),
+        "editable": editable,
+    }
+"""
+
 #: Run by the children's interpreter, so that the answer comes from inside it, after every `.pth`
 #: file and `sitecustomize` has run. It prints what the product would resolve.
-_INTERPRETER_PROBE = """
+_INTERPRETER_PROBE = _BUILD_PROBE + """
 import json, os, sys, tempfile
 from pathlib import Path
 from evermatter import logging_config, mode, state_paths, writer_lease
 lease = writer_lease.LeaseConfig.from_env()
 print(json.dumps({
+    "build": build_origin(),
     "environment": {k: v for k, v in os.environ.items()},
     "state_root": str(state_paths.state_store_root()),
     "vault_state_dir": str(state_paths.vault_state_dir(Path(sys.argv[1]))),
@@ -922,9 +959,8 @@ print(json.dumps(rows))
 #: A store-mode projection appends a managed relationships block to a page's file, and every import
 #: strips it, so the store never holds it, and the store's graph holds the stored relationships as
 #: edges of their own. The derivation reads the files as they are, so a page with a block differs in
-#: every row derived from its bytes. Such a difference counts as explained only when the page's stored
-#: body equals its file with the block stripped; a stored-relationship edge only when the store holds
-#: it alone. Every other difference fails the check.
+#: every row derived from its bytes. The child excuses only the differences that the explained-difference
+#: rule of `remigrated_store_verdict` names, counts them in `explained`, and lists every other one.
 #: Limit: the excuse covers every derived row of a page with a block, so a derivation defect on such a
 #: page passes this check, and the run reports only how many rows it excused (`explained`). The sound
 #: check derives from the stripped bytes, which needs a second vault: a copy doubles the vault on disk,
@@ -2489,29 +2525,54 @@ def compare_reads(
     return compared
 
 
-def exported_relationship_ids(history: Path) -> set[Any] | None:
-    """The relationship ids that a rollback's history export holds, or None when it has no export."""
+#: The history actions that record what retired a relationship: the closed set that the
+#: `store_relationship_history.action` CHECK constraint fixes, less `add`.
+RETIRING_ACTIONS = frozenset({"retire", "supersede"})
+
+
+def exported_relationship_ids(history: Path) -> list[Any] | None:
+    """The ids that a rollback's history export records as retired or superseded, or None without an export."""
     if not history.is_file():
         return None
     with history.open(encoding="utf-8") as rows:
-        return {json.loads(line)["relationship_id"] for line in rows if line.strip()}
+        return sorted({
+            row["relationship_id"]
+            for row in map(json.loads, filter(str.strip, rows))
+            if row.get("action") in RETIRING_ACTIONS
+        })
+
+
+#: The lists of `compare_relationships` that name a lost, added, changed or revived id, endpoint,
+#: unit id or unresolved target. Any entry in one fails task 5.7 (D19).
+RELATIONSHIP_CHANGES = (
+    "relationships_lost",
+    "relationships_new",
+    "relationships_changed",
+    "relationships_revived",
+    "retired_lost",
+    "retired_new",
+    "unit_ids_lost",
+    "unit_ids_new",
+    "unit_ids_changed",
+    "unresolved_lost",
+    "unresolved_new",
+)
 
 
 def compare_relationships(
-    before: dict[str, Any], after: dict[str, Any], *, exported: set[Any] | None = None,
+    before: dict[str, Any], after: dict[str, Any], *, exported: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """What a rollback and re-migration changed in the stored relationships, by id.
 
-    Re-migration restores live relationships only. A retired one survives when the rollback's history export
-    holds it (canonical-vault-store: relationship history goes to the export), or when it is still stored retired.
+    Re-migration restores live relationships only. A retired one survives when it is still stored
+    retired, or when the rollback's history export (``exported``) holds its retire or supersede row.
     """
     rows = [{row[0]: row for row in side["relationships"]} for side in (before, after)]
     units = [{row[0]: row for row in side["units"]} for side in (before, after)]
     orphans = [{tuple(item) for item in side["orphans"]} for side in (before, after)]
-    # A retired relationship's history must survive the round trip in the store or in the rollback's export.
-    retired = [set(side.get("retired") or ()) for side in (before, after)]
-    kept = retired[1] | (exported or set())
-    found = {
+    retired = [set(side["retired"]) for side in (before, after)]
+    kept = retired[1] | set(exported or ())
+    return {
         "relationships": len(rows[0]),
         "retired_relationships": len(retired[0]),
         "retired_lost": sorted(retired[0] - kept),
@@ -2521,29 +2582,13 @@ def compare_relationships(
         "relationships_lost": sorted(rows[0].keys() - rows[1].keys()),
         "relationships_new": sorted(rows[1].keys() - rows[0].keys()),
         "relationships_changed": sorted(k for k in rows[0].keys() & rows[1].keys() if rows[0][k] != rows[1][k]),
+        "relationships_revived": sorted(retired[0] & rows[1].keys()),
         "unit_ids_lost": sorted(units[0].keys() - units[1].keys()),
+        "unit_ids_new": sorted(units[1].keys() - units[0].keys()),
         "unit_ids_changed": sorted(k for k in units[0].keys() & units[1].keys() if units[0][k] != units[1][k]),
         "unresolved_lost": sorted(orphans[0] - orphans[1], key=repr),
         "unresolved_new": sorted(orphans[1] - orphans[0], key=repr),
     }
-    unchanged = bool(rows[0]) and not any(
-        found[key]
-        for key in (
-            "relationships_lost",
-            "relationships_new",
-            "relationships_changed",
-            "retired_lost",
-            "retired_new",
-            "unit_ids_lost",
-            "unit_ids_changed",
-            "unresolved_lost",
-            "unresolved_new",
-        )
-    )
-    # Task 5.7 names unresolved targets: with none to carry, the survival is only partly shown.
-    found["survived"] = unchanged and bool(orphans[0])
-    found["survived_without_unresolved"] = unchanged and not orphans[0]
-    return found
 
 
 def find_key(answer: Any, key: str) -> Any:
@@ -2703,24 +2748,37 @@ def elapsed_bounds(commit: tuple[float, float], last_negative: float, first_posi
     return max(0.0, last_negative - commit[1]), first_positive - commit[0]
 
 
-def recovery_comparison(store: dict[str, Any]) -> bool | None:
-    """Compare with independent single-page writes. The restored page needs its own vectors first."""
-    controls = store.get("ordinary_saves", [])
-    if len(controls) != CONTROL_SAVES or not store.get("matched_fixture"):
-        return None
+def recovery_comparison(store: Mapping[str, Any]) -> tuple[str, str]:
+    """D7b's bound rule: the recovery against three independent ordinary saves, each from its commit.
+
+    Pass when the recovery's served upper bound is at most the median lower bound of the saves' vector
+    intervals, on a policy-planted fixture whose restored page has its own vectors. Fail when the page
+    is confirmed absent past the saves' median upper bound inside a known commit bracket. Otherwise
+    incomplete.
+    """
+    if not store.get("matched_fixture"):
+        return "incomplete", "the recovered page is not a policy-planted fixture: run with --plant-policy"
+    if not store.get("measured_from_commit"):
+        return "incomplete", "the run measured no recovery from its commit: run with --embeddings"
+    controls = store.get("ordinary_saves") or []
     samples = [row.get("vector_interval") for row in controls]
-    if not all(samples):
-        return None
-    lower, upper = (statistics.median(values) for values in zip(*samples))
+    if len(controls) != CONTROL_SAVES or not all(samples):
+        return "incomplete", f"{sum(map(bool, samples))} of {CONTROL_SAVES} ordinary saves gave a vector interval"
+    lower, upper = (statistics.median(values) for values in zip(*samples, strict=True))
     # Confirmed absence past the controls' bound is a miss even when the restored vectors never arrive.
     if (store.get("commit_interval") and "observation_error" not in store
             and store.get("unavailable_for", 0) > upper):
-        return False
+        return "fail", "the page stayed hidden past the ordinary saves' median upper bound"
+    if "observation_error" in store:
+        return "incomplete", "an observation error ended the measurement (recovery_store.observation_error)"
     if not store.get("vector_interval"):
-        return None
-    if (served := store.get("served_interval")) and served[1] <= lower:
-        return True
-    return None
+        return "incomplete", "the restored page's own vectors were not observed"
+    served = store.get("served_interval")
+    if not served:
+        return "incomplete", "the page was not served within --recovery-bound"
+    if served[1] > lower:
+        return "incomplete", "the recovery's bounds overlap the ordinary saves' median bounds"
+    return "pass", "the recovery's upper bound is within the ordinary saves' median lower bound"
 
 
 def file_recovery_served(window: dict[str, Any]) -> bool | None:
@@ -2819,6 +2877,176 @@ class DrainProbe:
         return True
 
 
+# --- Verdicts (design D19) --------------------------------------------------------------------
+#
+# One function per criterion of the acceptance run. Each reads the report and returns its verdict,
+# `pass`, `fail` or `incomplete`, with the reason. A missing, unusable or contradictory input is
+# `incomplete`, never `pass`. `Acceptance.conclude` is the only caller and the only judge.
+
+#: A task combines its criteria in this order: any `fail` fails it, then any `incomplete`.
+VERDICT_ORDER = ("fail", "incomplete", "pass")
+
+#: The door's code for a request key that the run reused with other arguments: the run's own
+#: defect, which proves nothing about the recovery.
+RETRY_CHANGED_ARGUMENTS = "IDEMPOTENCY_KEY_REUSED"
+
+
+def combine(verdicts: Iterable[str]) -> str:
+    found = set(verdicts)
+    return next((verdict for verdict in VERDICT_ORDER if verdict in found), "incomplete")
+
+
+def build_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
+    """The children import the installed release candidate, never a source checkout or another build."""
+    build = ((report.get("isolation") or {}).get("interpreter") or {}).get("build")
+    candidate = (report.get("options") or {}).get("release_candidate")
+    if not build:
+        return "incomplete", "the run recorded no build origin"
+    if build.get("distribution") is None:
+        return "incomplete", "no installed distribution owns the imported module: a source checkout"
+    if build.get("editable") is None:
+        return "incomplete", "the distribution's direct_url.json is unreadable: an unrecorded origin"
+    if build["editable"]:
+        return "incomplete", "the distribution is an editable install"
+    if not build.get("listed"):
+        return "incomplete", "the distribution's RECORD does not list the imported module: a shadowed install"
+    if not candidate:
+        return "incomplete", "the run names no release candidate: pass --release-candidate"
+    if build.get("version") != candidate:
+        return "incomplete", f"the installed version {build.get('version')} is not the release candidate {candidate}"
+    return "pass", f"the installed release candidate {candidate}"
+
+
+def reads_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
+    """Store mode is no slower than file mode in every read cell, and every read in both modes is usable."""
+    compared = report.get("reads_compared")
+    if not compared:
+        return "incomplete", "the read comparison did not run"
+    cells = {cell: (compared.get(cell) or {}).get("no_slower") for cell in READ_CELLS}
+    if slower := [cell for cell, no_slower in cells.items() if no_slower is False]:
+        return "fail", f"store mode is slower in {', '.join(slower)}"
+    if unmeasured := [cell for cell, no_slower in cells.items() if no_slower is None]:
+        return "incomplete", f"unmeasured read cells: {', '.join(unmeasured)}"
+    unusable = {mode: (report.get(f"reads_{mode}") or {}).get("unusable") for mode in ("store", "file")}
+    if any(count != 0 for count in unusable.values()):
+        counts = ", ".join(f"{'an unknown number' if n is None else n} in {mode} mode" for mode, n in unusable.items())
+        return "incomplete", f"unusable reads: {counts}"
+    return "pass", "every read cell is no slower in store mode"
+
+
+def store_recovery_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
+    """A governed recovery in store mode serves its page within D7b's bound (`recovery_comparison`).
+
+    A refused recovery fails: it commits nothing, so the window never closes. File mode never decides
+    this criterion: it is the mode being retired and has no store commit to bracket.
+    """
+    window = report.get("recovery_store")
+    if not window:
+        return "incomplete", "the store-mode recovery window did not run"
+    if "recover" not in window:
+        return "incomplete", window.get("not_opened") or "no recovery request ran"
+    code = window["recover"].get("code")
+    if code == RETRY_CHANGED_ARGUMENTS:
+        return "incomplete", f"the run's retry of the recovery request named changed arguments ({code})"
+    if code:
+        return "fail", f"the recovery request was refused ({code})"
+    if window.get("governed") is False:
+        return "fail", "the receipt proof shows an ungoverned recovery"
+    verdict, reason = recovery_comparison(window)
+    if verdict == "pass" and window.get("governed") is not True:
+        return "incomplete", "no receipt proof that the recovery was governed"
+    return verdict, reason
+
+
+def rollback_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
+    """After the rollback, every file equals the page that the store held."""
+    rollback = report.get("rollback")
+    if not rollback or rollback.get("files_differing") is None:
+        return "incomplete", "no rollback ran"
+    if differing := rollback["files_differing"]:
+        return "fail", f"{len(differing)} files differ from their stored pages"
+    if not rollback.get("stored_pages"):
+        return "incomplete", "the store held no page to compare"
+    return "pass", f"all {rollback['stored_pages']} files equal their stored pages"
+
+
+def remigrated_store_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
+    """Every store table equals a fresh derivation from the files, apart from explained differences.
+
+    The explained-difference rule: a store-mode projection appends a managed relationships block to a
+    page's file, and the store never holds that block, so every row derived from that file differs from
+    the store. Such a difference is explained only when the page's stored body equals its file without
+    the managed block. A graph edge of a stored relationship is explained only when the store alone
+    holds it. Every other difference fails, and so does a page with a block whose stored body is not
+    its file without the managed block. The rule excuses every derived row of such a page, so the reason
+    names how many rows it excused, on a pass too. The integrity check must also be ok.
+    """
+    checked = report.get("after_migrate")
+    if checked is None:
+        skipped = (report.get("options") or {}).get("table_diff") is False
+        return "incomplete", "the whole-table diff was skipped" if skipped else "the whole-table diff did not finish"
+    fields = ("differences", "block_page_bodies_differ", "integrity", "explained")
+    if missing := [field for field in fields if field not in checked]:
+        return "incomplete", f"the whole-table diff lacks {', '.join(missing)}"
+    excused = f"{sum(checked['explained'].values())} rows excused by the explained-difference rule"
+    found = []
+    if checked["differences"]:
+        rows = sum(len(difference["keys"]) for difference in checked["differences"])
+        found.append(f"{rows} unexplained rows in {len(checked['differences'])} tables")
+    if checked["block_page_bodies_differ"]:
+        found.append(
+            f"{len(checked['block_page_bodies_differ'])} pages store a body other than their file "
+            "without the managed block"
+        )
+    if checked["integrity"] != "ok":
+        found.append("the integrity check failed")
+    if found:
+        return "fail", "; ".join([*found, excused])
+    return "pass", excused
+
+
+#: The fields of a `_RELATIONSHIPS_CHILD` snapshot that the comparison reads.
+SNAPSHOT_FIELDS = ("relationships", "retired", "units", "orphans")
+
+
+def relationships_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
+    """Re-migration keeps every live relationship id, endpoint, unit id and unresolved target.
+
+    Each retired id stays stored retired or has its retire or supersede row in the rollback's
+    `relationship-history.jsonl`, as the canonical store's contract has a rollback export it.
+    """
+    for label in ("before", "after"):
+        side = report.get(f"relationships_{label}")
+        if not isinstance(side, Mapping):
+            return "incomplete", f"no snapshot of the stored relationships {label} the round trip"
+        if missing := [field for field in SNAPSHOT_FIELDS if field not in side]:
+            return "incomplete", f"the snapshot {label} the round trip lacks {', '.join(missing)}"
+    before, after = report["relationships_before"], report["relationships_after"]
+    if not before["relationships"]:
+        return "incomplete", "the copy holds no live stored relationship"
+    found = compare_relationships(before, after, exported=report.get("relationship_retirements_exported"))
+    if changed := [f"{len(found[key])} {key.replace('_', ' ')}" for key in RELATIONSHIP_CHANGES if found[key]]:
+        return "fail", ", ".join(changed)
+    if not found["unresolved_targets"]:
+        return "incomplete", "the copy holds no unresolved target"
+    return "pass", (
+        f"{found['relationships']} live and {found['retired_relationships']} retired relationships "
+        f"and {found['unresolved_targets']} unresolved targets survived"
+    )
+
+
+#: D19's table: each task's criteria, in the summary's order.
+ACCEPTANCE_CRITERIA: dict[str, tuple[tuple[str, Callable[[Mapping[str, Any]], tuple[str, str]]], ...]] = {
+    "7.6": (("build", build_verdict), ("reads", reads_verdict), ("store recovery", store_recovery_verdict)),
+    "5.7": (
+        ("build", build_verdict),
+        ("rollback", rollback_verdict),
+        ("re-migrated store", remigrated_store_verdict),
+        ("relationships", relationships_verdict),
+    ),
+}
+
+
 class Acceptance(Rehearsal):
     """The acceptance run of tasks 7.6 and 5.7 on a copy of a vault in store mode."""
 
@@ -2842,6 +3070,8 @@ class Acceptance(Rehearsal):
                 "embed_bound_seconds": args.embed_bound,
                 "plant_policy": args.plant_policy,
                 "plant_relationships": args.plant_relationships,
+                "table_diff": not args.no_table_diff,
+                "release_candidate": args.release_candidate,
                 "seed": args.seed,
                 "file_watcher": not args.no_file_watcher,
             },
@@ -3367,6 +3597,10 @@ class Acceptance(Rehearsal):
             found["trash"]["trash_path"] = trash_path
             if refusal_code(trash) or not trash_path:
                 found["trash"]["answer"] = slim_answer(trash)
+                found["not_opened"] = (
+                    f"the trash was refused ({refusal_code(trash)})" if refusal_code(trash)
+                    else "the trash named no trash path"
+                )
                 found["stop"] = await served.stop()
                 return found
             found["after_trash"] = await self.recovery_baseline(client, page, trashed=True)
@@ -3376,14 +3610,18 @@ class Acceptance(Rehearsal):
                 found["settle"] = await self.door_reconcile(client)
                 found["markers_after_settle"] = tombstone_states(vault, page["path"])
             marker = deletion_marker(vault, page["path"], trash_path)
-            found["governed"] = False
-            after = found["after_trash"]
-            if not marker or after["read"] or after["hit"]:
-                found["stop"] = await served.stop()
-                return found
-            if (not found["before"]["read"] or not found["before"]["search"]
-                    or after["read_code"] != "NOT_FOUND" or not after["search_ready"]):
-                found["governed"] = None
+            before, after = found["before"], found["after_trash"]
+            # No window opens without a settled governed deletion of a page that was served before it.
+            not_opened = (
+                "the trash left no committed deletion marker" if not marker
+                else "the page was still served after the trash" if after["read"] or after["hit"]
+                else "the page was not served before the trash" if not (before["read"] and before["search"])
+                else "the read after the trash did not answer NOT_FOUND" if after["read_code"] != "NOT_FOUND"
+                else "the search after the trash was incomplete" if not after["search_ready"]
+                else None
+            )
+            if not_opened:
+                found["not_opened"] = not_opened
                 found["stop"] = await served.stop()
                 return found
             measured = found["measured_from_commit"] = store_mode and self.args.embeddings
@@ -3428,12 +3666,11 @@ class Acceptance(Rehearsal):
             }
             found["served_after_seconds"] = served_after
             found["markers_at_bound"] = tombstone_states(vault, page["path"])
-            if measured and served_after is None and not refusal_code(recovered):
-                found["governed"] = None
             if served_after is None:
                 found["reconcile"] = await self.door_reconcile(client)
                 found["after_reconcile"] = await self.serves(client, page)
                 found["markers_after_reconcile"] = tombstone_states(vault, page["path"])
+            # Only the receipt proof sets `governed`; its absence means the run has no proof.
             if not refusal_code(recovered) and (served_after is not None or not store_mode):
                 found["governed"] = await asyncio.to_thread(
                     self.rig.child, _RECOVERY_PROOF_CHILD, marker, self.args.long_step_seconds
@@ -3517,17 +3754,14 @@ class Acceptance(Rehearsal):
         with self.step("store mode: read timings", fatal=True) as entry:
             store_reads = self.report["reads_store"] = await self.read_timings("store-reads")
             entry["detail"] = store_reads["cells"]
-            entry["ok"] = store_reads["unusable"] == 0
         with self.step("rollback --dry-run") as entry:
             entry["detail"] = rig.store_json("rollback", "--dry-run")
         with self.step("rollback --apply --export-to", fatal=True) as entry:
             rolled = self.report["rollback"] = self.rollback()
             entry["detail"] = {k: v for k, v in rolled.items() if k != "files_differing"}
-            entry["ok"] = not rolled["files_differing"]
         with self.step("file mode: read timings", fatal=True) as entry:
             file_reads = self.report["reads_file"] = await self.read_timings("file-reads")
             entry["detail"] = file_reads["cells"]
-            entry["ok"] = file_reads["unusable"] == 0
         self.report["reads_compared"] = compare_reads(
             store_reads["cells"], file_reads["cells"]
         )
@@ -3551,32 +3785,23 @@ class Acceptance(Rehearsal):
                 raise RuntimeError(f"the policy does not restrict the recovery page: {restricted}")
             entry["detail"] = self.report["restriction"]
         with self.step("file mode: governed recovery window") as entry:
-            window = self.report["recovery_file"] = await self.recovery_window("file-recovery", False)
-            entry["detail"] = window
-            # File mode is the reference: a page back only after the owner's reconcile is its
-            # window as it stands, recorded as such, and not a failed step.
-            entry["ok"] = window.get("governed") is True and file_recovery_served(window) is True
+            # Reported evidence only: file mode never decides task 7.6 (D19).
+            self.report["recovery_file"] = entry["detail"] = await self.recovery_window("file-recovery", False)
         with self.step("store-mode migrate after the rollback", fatal=True) as entry:
             self.report["migrate"] = entry["detail"] = self.migrate()
         with self.step("stored relationships after the re-migration") as entry:
             after = rig.child(_RELATIONSHIPS_CHILD, None, args.long_step_seconds)
             self.report["relationships_after"] = after
-            compared = self.report["relationships_compared"] = compare_relationships(
-                self.report["relationships_before"], after,
-                exported=exported_relationship_ids(layout.export / "relationship-history.jsonl"),
+            exported = self.report["relationship_retirements_exported"] = exported_relationship_ids(
+                self.layout.export / "relationship-history.jsonl"
             )
-            entry["detail"] = compared
-            entry["ok"] = compared["survived"]
+            self.report["relationships_compared"] = entry["detail"] = compare_relationships(
+                self.report["relationships_before"], after, exported=exported
+            )
         if not args.no_table_diff:
             with self.step("store mode: the whole-table diff after the re-migration") as entry:
-                checked = self.report["after_migrate"] = await asyncio.to_thread(
+                self.report["after_migrate"] = entry["detail"] = await asyncio.to_thread(
                     rig.child, _VERIFY_CHILD, None, args.long_step_seconds
-                )
-                entry["detail"] = checked
-                entry["ok"] = (
-                    not checked["differences"]
-                    and not checked["block_page_bodies_differ"]
-                    and checked["integrity"] == "ok"
                 )
         if args.embeddings:
             with self.step("store mode after the re-migration: the vector drain catches up") as entry:
@@ -3584,68 +3809,46 @@ class Acceptance(Rehearsal):
                     "store-vectors-again"
                 )
                 entry["detail"] = {k: v for k, v in caught.items() if k != "samples"}
-                entry["ok"] = caught["caught_up"]
         with self.step("store mode: governed recovery window") as entry:
-            window = self.report["recovery_store"] = await self.recovery_window("store-recovery", True)
-            entry["detail"] = window
-            entry["ok"] = window.get("governed") is True and window.get("served_after_seconds") is not None
+            self.report["recovery_store"] = entry["detail"] = await self.recovery_window("store-recovery", True)
 
     def conclude(self) -> dict[str, Any]:
-        """Each task's verdict, computed from the report and never typed in."""
+        """The only judge: each D19 criterion's verdict and reason, and each task's verdict from them.
+
+        A step's `ok` says only that it ran without error. The other totals are reported evidence.
+        """
+        report = self.report
+        criteria = {
+            task: {name: dict(zip(("verdict", "reason"), judge(report), strict=True)) for name, judge in judges}
+            for task, judges in ACCEPTANCE_CRITERIA.items()
+        }
         failed = [s["step"] for s in self.steps if s["ok"] is False]
-        compared = self.report.get("reads_compared") or {}
-        store, files = self.report.get("recovery_store") or {}, self.report.get("recovery_file") or {}
-        lag = store.get("vector_interval")
-        window = store.get("served_after_seconds")
-        relationships = self.report.get("relationships_compared") or {}
-        rollback = self.report.get("rollback") or {}
-        differences = rollback.get("files_differing")
-        slower = [cell for cell, c in compared.items() if c["no_slower"] is False]
-        measured = all(compared.get(cell, {}).get("no_slower") is not None for cell in READ_CELLS)
-        measured = measured and all(
-            self.report.get(key, {}).get("unusable") == 0 for key in ("reads_store", "reads_file")
-        )
-        totals = {
+        store, files = report.get("recovery_store") or {}, report.get("recovery_file") or {}
+        relationships = report.get("relationships_compared") or {}
+        differences = (report.get("rollback") or {}).get("files_differing")
+        explained = (report.get("after_migrate") or {}).get("explained")
+        return {
+            "verdict": {task: combine(c["verdict"] for c in found.values()) for task, found in criteria.items()},
+            "criteria": criteria,
             "steps": len(self.steps),
             "steps_failed": len(failed),
             "failed_steps": failed,
-            "reads_no_slower": not slower if measured else None,
-            "read_cells_slower": slower,
-            "restriction_planted": (self.report.get("restriction") or {}).get("planted"),
-            "store_window_seconds": window,
+            "restriction_planted": (report.get("restriction") or {}).get("planted"),
+            "store_window_seconds": store.get("served_after_seconds"),
             "store_window_origin": "commit (upper bound)" if store.get("measured_from_commit") else "request start",
-            "store_vector_interval": lag,
+            "store_vector_interval": store.get("vector_interval"),
             "ordinary_vector_intervals": [row.get("vector_interval") for row in store.get("ordinary_saves", [])],
             "store_served_interval": store.get("served_interval"),
             "store_window_needed_reconcile": "reconcile" in store if "served_after_seconds" in store else None,
             "file_window_seconds": files.get("served_after_seconds"),
             "file_window_origin": "request start",
             "file_window_needed_reconcile": "reconcile" in files if "served_after_seconds" in files else None,
+            "file_recovery_served": file_recovery_served(files),
             "relationships": relationships.get("relationships"),
             "unresolved_targets": relationships.get("unresolved_targets"),
-            "relationships_survived": relationships.get("survived"),
             "rollback_files_differing": len(differences) if differences is not None else None,
+            "rows_excused": sum(explained.values()) if explained is not None else None,
         }
-        within = recovery_comparison(store)
-        totals["window_within_vector_lag"] = within
-        # A governed file-mode recovery that never serves the page, even after reconcile, is no reference.
-        files_served = totals["file_recovery_served"] = file_recovery_served(files)
-        reads_and_recovery = (
-            totals["reads_no_slower"], within, store.get("governed"), files.get("governed"), files_served,
-        )
-        totals["verdict"] = {
-            "7.6": "fail" if False in reads_and_recovery else "incomplete" if None in reads_and_recovery else "pass",
-            "5.7": "incomplete"
-            if differences is None or not relationships
-            else "fail"
-            if differences
-            else "pass"
-            if totals["relationships_survived"]
-            else "incomplete (no unresolved target)"
-            if relationships.get("survived_without_unresolved")
-            else "fail",
-        }
-        return totals
 
 
 def slim_answer(answer: Any) -> str:
@@ -3660,17 +3863,18 @@ def accept_summary_markdown(report: dict[str, Any], totals: dict[str, Any]) -> s
     def shown(value: Any, suffix: str = "") -> str:
         return "unmeasured" if value is None else f"{value}{suffix}"
 
-    lines = [
-        "# Store-mode acceptance run",
-        "",
-        "## Verdicts and counts",
-        "",
-        f"- 7.6 reads and recovery — {verdict['7.6']}",
-        f"- 5.7 relationships after rollback and re-migration — {verdict['5.7']}",
-        f"- {totals['steps_failed']} failed steps out of {totals['steps']}",
+    lines = ["# Store-mode acceptance run", "", "## Verdicts and counts", ""]
+    for task, title in (("7.6", "reads and recovery"), ("5.7", "relationships after rollback and re-migration")):
+        lines.append(f"- {task} {title} — {verdict[task]}")
+        for name, found in totals["criteria"][task].items():
+            reason = "" if found["verdict"] == "pass" else f": {found['reason']}"
+            lines.append(f"  - {name} — {found['verdict']}{reason}")
+    lines += [
+        f"- {totals['steps_failed']} steps ended in an error out of {totals['steps']}",
         f"- Relationships compared — {shown(totals['relationships'])}",
         f"- Unresolved targets — {shown(totals['unresolved_targets'])}",
         f"- Files differing after rollback — {shown(totals['rollback_files_differing'])}",
+        f"- Rows excused by the explained-difference rule — {shown(totals['rows_excused'])}",
         f"- Restricted page added by the run — {shown(totals['restriction_planted'])}",
         f"- Vectors enabled — {report['options']['embeddings']}",
         "",
@@ -3685,8 +3889,6 @@ def accept_summary_markdown(report: dict[str, Any], totals: dict[str, Any]) -> s
             ],
         ),
         "",
-        f"- Reads no slower — {shown(totals['reads_no_slower'])}",
-        f"- Recovery within the vector drain's lag — {shown(totals['window_within_vector_lag'])}",
         f"- Ordinary save vector intervals from commit (s) — {shown(totals['ordinary_vector_intervals'])}",
         f"- Recovery vector interval from commit (s) — {shown(totals['store_vector_interval'])}",
         f"- Recovery served interval from commit (s) — {shown(totals['store_served_interval'])}",
@@ -3704,6 +3906,7 @@ def accept_summary_markdown(report: dict[str, Any], totals: dict[str, Any]) -> s
         after = (report.get(f"recovery_{mode}") or {}).get("after_reconcile")
         if after is not None:
             lines.append(f"- {mode.title()} mode after reconcile — {after}")
+    lines.append(f"- File mode served the recovered page (reported only) — {shown(totals['file_recovery_served'])}")
     for name in ("store_vectors", "store_vectors_again"):
         caught = report.get(name)
         if caught:
@@ -3721,7 +3924,7 @@ def accept_summary_markdown(report: dict[str, Any], totals: dict[str, Any]) -> s
     ]
     for entry in report["steps"]:
         if entry["ok"] is False and "error" in entry:
-            lines.append(f"- step failed, {entry['step']}: {entry['error']}")
+            lines.append(f"- step ended in an error, {entry['step']}: {entry['error']}")
     return "\n".join(lines) + "\n"
 
 
@@ -4001,7 +4204,7 @@ def run_command(args: argparse.Namespace) -> int:
 
 
 def accept_command(args: argparse.Namespace) -> int:
-    """The acceptance run of tasks 7.6 and 5.7; exit 0 only when both pass and no step failed."""
+    """The acceptance run of tasks 7.6 and 5.7; exit 0 only when both tasks pass (`Acceptance.conclude`)."""
     if args.embeddings and not args.model_cache:
         raise SystemExit("--embeddings serves the model from a cache: add --model-cache")
     layout = Layout(
@@ -4042,7 +4245,7 @@ def accept_command(args: argparse.Namespace) -> int:
         write_report(layout.out, run.report)
         write_output(layout.out / "summary.md", accept_summary_markdown(run.report, totals))
     print(json.dumps({"verdict": totals["verdict"], "failed_steps": totals["failed_steps"]}))
-    return 0 if not totals["failed_steps"] and set(totals["verdict"].values()) == {"pass"} else 1
+    return 0 if set(totals["verdict"].values()) == {"pass"} else 1
 
 
 def prepare_command(args: argparse.Namespace) -> int:
@@ -4216,6 +4419,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--embeddings",
         action="store_true",
         help="measure recovery with vectors enabled. Task 7.6 requires this and --plant-policy for matched saves",
+    )
+    accept.add_argument(
+        "--release-candidate",
+        metavar="VERSION",
+        help="the release candidate's version, which the installed build must match for any task to pass",
     )
     accept.add_argument("--model-cache", metavar="DIR", help="HF_HOME that holds the served model")
     accept.add_argument("--cpu-threads", type=at_least(1), default=None, help="the model's threads")

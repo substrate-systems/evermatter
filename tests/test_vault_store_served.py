@@ -3653,6 +3653,50 @@ def test_a_receipt_part_changed_after_the_recovery_record_keeps_the_page_staged(
     )
 
 
+def test_a_hold_that_lapses_between_the_recovery_record_and_its_terminal_still_serves_the_page(
+    stored, service, monkeypatch
+):
+    """Defect: the second stamp check enforced the hold deadline, so a record appended as the hold ran out
+    stopped before its terminal and kept both markers. The drain skips a marker that holds its record,
+    so the page stayed hidden until the owner ran reconcile."""
+    from test_vault_store_embeddings import catch_up, install_encoder
+
+    from evermatter.governance import receipts
+    from evermatter.vault_store import governed
+
+    install_encoder(monkeypatch)
+    govern(stored, BETA)
+    derived(stored)
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True, force_orphan=True)
+    [item] = tombstones(stored)[0]["manifest"]
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="recover", trash_path=item["trash_path"])
+    catch_up(stored)
+    holds_until = []
+    hold = receipts.RecoveryEvidence.hold
+
+    def remember(self, deadline):
+        holds_until.append(deadline)
+        return hold(self, deadline)
+
+    def lapse(point: str) -> None:
+        if point == "recovery_record":
+            time.sleep(max(0.0, holds_until[-1] - time.monotonic()) + 0.01)
+
+    monkeypatch.setattr(receipts.RecoveryEvidence, "hold", remember)
+    monkeypatch.setattr(lifecycle, "_checkpoint", lapse)
+    turns = governed.recovery_turns(stored, threading.Event(), limit=8)
+    deadline = time.monotonic() + 30
+    while lifecycle.is_tombstoned(stored, BETA):
+        assert time.monotonic() < deadline, "the recovered page stayed hidden"
+        next(turns)
+    records = receipts.event_records(stored)
+    assert len([row for row in records if row["event_type"] == "recovery"]) == 1
+    assert any(row.get("phase") == "committed" and row.get("outcome") == "recovered" for row in records)
+    assert call(stored, "read_memory", path=BETA)["path"] == BETA
+
+
 def test_a_drain_that_keeps_failing_is_retried_no_sooner_than_its_retry_delay(
     stored, monkeypatch, caplog
 ):
