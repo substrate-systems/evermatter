@@ -2280,6 +2280,8 @@ def test_public_embed_preview_releases_only_admitted_changes(stored, monkeypatch
     if primary:
         assert preview["pages"] == []
         assert not {"transition_token", "semantic", "unit_ref", "embed"}.intersection(preview)
+        # The profile refusal sends the agent to this step, so a preview without one is a dead end.
+        assert "can't be previewed here" in preview["next_action"]
     else:
         assert home in {page["path"] for page in preview["pages"]}
         assert "When `pages_complete` is false, say that some changes are missing" in preview["semantic"]["next_action"]
