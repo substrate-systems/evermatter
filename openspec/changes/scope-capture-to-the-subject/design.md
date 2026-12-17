@@ -40,7 +40,7 @@ A row or plan item has no domains, so its value is the vault-wide one.
 
 Callers:
 - `capture_sweep` takes `value_for_page` for the saved page instead of the vault-wide value.
-- Workflow-contract resolution takes `value_for` for its context domain, then applies it as a ceiling on the level's derived capture: `silent` keeps it; `advisory` and `off` make proactive capture not permitted, and under `advisory` the agent offers instead.
+- Workflow-contract resolution takes `value_for` for its context domain plus its context project's declared and carried domains, then applies it as a ceiling on the level's derived capture: `silent` keeps it; `advisory` and `off` make proactive capture not permitted, and under `advisory` the agent offers instead.
 - `records_disposition` takes `value_for_page` for the note and caps its choice: `off` holds; `advisory` caps at ask; `silent` keeps the level's choice.
 
 ### D4. A separate block lists the lowered domains
@@ -51,7 +51,7 @@ The inject hook renders `capture_scopes` right after the policy, within its boun
 
 ### D5. Save replies name a lowered domain in diagnostics
 
-A committed save whose page resolves below the vault-wide value carries one line in its reply's diagnostics part: the domain and its value. The line names the domain only when the caller's view admits the domain registry and, for a domain that came from a project's declared domains, the project registry; otherwise it says only that a lowered setting applies. The outcome the agent repeats to the person is unchanged. An agent that saved unasked can notice, tell the person and offer to undo; it costs nothing when the person asked.
+A committed save whose page resolves below the vault-wide value carries one line in its reply's diagnostics part: the domain and its value. The line names the domain only when the caller's view admits the domain registry and, for a domain that came from a project's declared domains, the project registry, and for one from a project's topic carrier, the carriers (`carriers_admitted`); otherwise it says only that a lowered setting applies. The outcome the agent repeats to the person is unchanged. An agent that saved unasked can notice, tell the person and offer to undo; it costs nothing when the person asked.
 
 ### D6. Settings
 

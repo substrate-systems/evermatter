@@ -17,7 +17,7 @@
 
 ## 4. Settings
 
-- [ ] 4.1 `memory_settings` view lists domain values, marks unresolved keys and values above the vault-wide one
+- [ ] 4.1 `memory_settings` view lists domain values, marks unresolved keys, values on deprecated entries (naming the replacement) and values above the vault-wide one
 - [ ] 4.2 `change` and `reset` with `domain`, validated, written through 1.1; tool schema budget
 
 ## 5. Proof
