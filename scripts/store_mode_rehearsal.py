@@ -146,7 +146,7 @@ def folds_case(path: Path) -> bool:
     return False
 
 
-def refuse_overlaps(paths: Mapping[str, Path], never: Sequence[Path]) -> None:
+def refuse_overlaps(paths: Mapping[str, Path], never: Sequence[Path], *, guarded_as: str = "--never path") -> None:
     """Refuse a path that equals, sits inside or contains a path the run must never touch."""
     guarded = [(_resolved(path), folds_case(_resolved(path))) for path in never]
     for label, path in paths.items():
@@ -159,7 +159,7 @@ def refuse_overlaps(paths: Mapping[str, Path], never: Sequence[Path]) -> None:
             )
             if same:
                 raise Refusal(
-                    f"{label} ({resolved}) equals, sits inside or contains the --never path "
+                    f"{label} ({resolved}) equals, sits inside or contains the {guarded_as} "
                     f"{protected}. Choose a {label} outside it."
                 )
 
@@ -2489,17 +2489,32 @@ def compare_reads(
     return compared
 
 
-def compare_relationships(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
-    """What a rollback and re-migration changed in the stored relationships, by id."""
+def exported_relationship_ids(history: Path) -> set[Any] | None:
+    """The relationship ids that a rollback's history export holds, or None when it has no export."""
+    if not history.is_file():
+        return None
+    with history.open(encoding="utf-8") as rows:
+        return {json.loads(line)["relationship_id"] for line in rows if line.strip()}
+
+
+def compare_relationships(
+    before: dict[str, Any], after: dict[str, Any], *, exported: set[Any] | None = None,
+) -> dict[str, Any]:
+    """What a rollback and re-migration changed in the stored relationships, by id.
+
+    Re-migration restores live relationships only. A retired one survives when the rollback's history export
+    holds it (canonical-vault-store: relationship history goes to the export), or when it is still stored retired.
+    """
     rows = [{row[0]: row for row in side["relationships"]} for side in (before, after)]
     units = [{row[0]: row for row in side["units"]} for side in (before, after)]
     orphans = [{tuple(item) for item in side["orphans"]} for side in (before, after)]
-    # A retired relationship keeps its id. Losing it, or reviving it, loses history the store promised to keep.
+    # A retired relationship's history must survive the round trip in the store or in the rollback's export.
     retired = [set(side.get("retired") or ()) for side in (before, after)]
+    kept = retired[1] | (exported or set())
     found = {
         "relationships": len(rows[0]),
         "retired_relationships": len(retired[0]),
-        "retired_lost": sorted(retired[0] - retired[1]),
+        "retired_lost": sorted(retired[0] - kept),
         "retired_new": sorted(retired[1] - retired[0]),
         "unresolved_targets": len(orphans[0]),
         "unit_ids": len(units[0]),
@@ -3540,7 +3555,8 @@ class Acceptance(Rehearsal):
             after = rig.child(_RELATIONSHIPS_CHILD, None, args.long_step_seconds)
             self.report["relationships_after"] = after
             compared = self.report["relationships_compared"] = compare_relationships(
-                self.report["relationships_before"], after
+                self.report["relationships_before"], after,
+                exported=exported_relationship_ids(layout.export / "relationship-history.jsonl"),
             )
             entry["detail"] = compared
             entry["ok"] = compared["survived"]
@@ -4040,12 +4056,7 @@ def prepare_command(args: argparse.Namespace) -> int:
     stage = _resolved(args.stage_to)
     refuse_overlaps({**layout.writes(), "state stage": stage}, never)
     # Staging replaces its destination before it reads the source the run writes.
-    for label, path in layout.writes().items():
-        if _overlap(stage, _resolved(path)):
-            raise Refusal(
-                f"--stage-to ({stage}) equals, sits inside or contains the {label} ({_resolved(path)}). "
-                "Choose a stage outside the run's own paths."
-            )
+    refuse_overlaps({"--stage-to": stage}, list(layout.writes().values()), guarded_as="run's own path")
     if stage.exists() and any(stage.iterdir()):
         raise Refusal("--stage-to is not empty.")
     settings = Settings(free_port(), secrets.token_hex(16), secrets.token_hex(16))

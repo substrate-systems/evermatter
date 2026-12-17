@@ -359,10 +359,21 @@ def test_task_5_7_cannot_pass_after_losing_retired_relationships():
         "orphans": [["a.md", None, "ref-b"]],
     }
     assert rehearsal.compare_relationships(side, side)["survived"]
-    lost = rehearsal.compare_relationships(side, {**side, "retired": [7]})
+    # Re-migration restores live rows only; the rollback's history export keeps the retired ones.
+    remigrated = {**side, "retired": []}
+    assert rehearsal.compare_relationships(side, remigrated, exported={7, 8})["survived"]
+    lost = rehearsal.compare_relationships(side, remigrated, exported={7})
     assert not lost["survived"] and lost["retired_lost"] == [8]
+    assert not rehearsal.compare_relationships(side, remigrated)["survived"]
     revived = rehearsal.compare_relationships(side, {**side, "retired": [7, 8, 9]})
     assert not revived["survived"] and revived["retired_new"] == [9]
+
+
+def test_the_exported_relationship_history_names_its_relationship_ids(tmp_path):
+    history = tmp_path / "relationship-history.jsonl"
+    assert rehearsal.exported_relationship_ids(history) is None
+    history.write_text('{"relationship_id": 7, "action": "retire"}\n{"relationship_id": 8, "action": "add"}\n')
+    assert rehearsal.exported_relationship_ids(history) == {7, 8}
 
 
 @pytest.mark.parametrize("where", ["scratch", "inside scratch", "out"])
