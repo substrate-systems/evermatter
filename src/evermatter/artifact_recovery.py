@@ -645,16 +645,20 @@ def _derivative_target(root: Path, selected: str):
     return root_key, base, who, _recorded_descriptor(path, metadata)
 
 
-def box_links(root: Path, selected: str, original_sha256: str, derivatives: Sequence[dict]) -> list[str]:
+def box_links(
+    root: Path, selected: str, original_sha256: str, derivatives: Sequence[dict],
+) -> list[tuple[str, int]]:
     """HTTPS links to exact PNG cuts of one readable original, one per `DERIVATIVE_KEYS` set, in order (design D1).
 
     A link needs what the whole original's HTTPS link needs: the private signing authority and an HTTPS base URL.
     The grants name the identity that the original's companion records, so this reads no byte of the original:
     the caller has just shown that original, and the fetch verifies the held bytes against that identity before
-    it decodes. ValueError when this deployment mints no link or the record no longer names `original_sha256`.
+    it decodes. Each link comes with its seconds left, as a download delivery states them.
+    ValueError when this deployment mints no link or the record no longer names `original_sha256`.
     """
     from . import cloud_cell
 
+    # Cloud cells issue no bearer links; derivative links there are a stated non-goal of this design, not an omission.
     if cloud_cell.cloud_mode_enabled():
         raise RecoveryUnavailable
     root_key, base, who, descriptor = _derivative_target(root, selected)
@@ -666,7 +670,7 @@ def box_links(root: Path, selected: str, original_sha256: str, derivatives: Sequ
             root_key, who, descriptor, deployment=deployment(root), delivery=upload_tokens.ARTIFACT_HTTPS,
             derivative=derivative,
         )
-        links.append(_link(base, token, expires))
+        links.append((_link(base, token, expires), max(0, int(expires - time.time()))))
     return links
 
 

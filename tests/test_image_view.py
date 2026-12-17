@@ -8,7 +8,6 @@ import hashlib
 import io
 import json
 import tempfile
-import time
 from fractions import Fraction
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -776,7 +775,7 @@ def test_a_view_over_the_clients_image_limit_is_shrunk_and_links_the_original(se
     assert shown["shrunk_to_fit"] is True and max(shown["shown_pixels"]) < 600
     assert len(result.content[1].data) <= limit
     assert shown["original_link"].startswith("https://archive.example/download?grant=")
-    assert shown["original_link_expires_at"] > time.time()
+    assert 0 < shown["original_link_valid_for_seconds"] <= 900
 
 
 def test_a_view_longer_than_the_clients_pixel_limit_is_shrunk_and_links_the_original(served, monkeypatch):
@@ -1340,9 +1339,9 @@ def test_an_original_scale_refusal_past_one_call_offers_the_link_a_tile_reply_of
 
     assert refused["code"] == "IMAGE_NEEDS_TILES"
     assert "https://archive.example/download?grant=" in refused["message"]
-    assert "expires" in refused["message"]
+    assert "valid for" in refused["message"]
     assert reply.structured_content["original_link"].startswith("https://archive.example/download?grant=")
-    assert reply.structured_content["original_link_expires_at"] > time.time()
+    assert 0 < reply.structured_content["original_link_valid_for_seconds"] <= 900
     # No row measures this client: the reply may not promise the model sees the PNG as sent.
     note = reply.structured_content["note"]
     assert "lossless PNG" in note and "may re-encode" in note and "download_files(pages=" in note

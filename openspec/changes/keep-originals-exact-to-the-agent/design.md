@@ -19,7 +19,7 @@ Four delivery rules bound a derivative fetch, and each one closes a defect that 
 3. Before a fetch restores an evicted original, it checks the caller's current download permission. The restore and its low-space refusal are scoped to that caller and run off the event loop.
 4. Minting and serving use one bound. A region link is a rectangle that fits the decode-memory and PNG-size limits. The square tile grid of D2 bounds inline tiles only, so it never refuses a region that was minted.
 
-A derivative link lives as long as `upload_tokens.DEFAULT_TTL`, and it fails closed after that. Cloud mints no derivative link. A save of the exact inline PNG still verifies in the process that rendered it, as D4 says; any other save there is recorded as `declared`.
+A derivative link lives at most `upload_tokens.DEFAULT_TTL`, and it fails closed after that; the in-process short-link table can drop it sooner. A view states each link's seconds left, as a download delivery does. Cloud mints no derivative link. A save of the exact inline PNG still verifies in the process that rendered it, as D4 says; any other save there is recorded as `declared`.
 
 ## D2. Lossless bounded tiles, within the conversation's budget
 

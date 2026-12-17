@@ -1100,7 +1100,10 @@ def tile_call(path: str, tiles: Sequence[tuple[int, int]], side: int, rotate: in
 
 
 def original_link(vault_root: Path, path: str) -> dict | None:
-    """Keep the original_link URL and its expiry together, including on a shrunk view."""
+    """Keep the original_link URL and its remaining lifetime together, including on a shrunk view.
+
+    The lifetime is seconds left, as every download delivery states it: an agent misreads a bare epoch.
+    """
     from . import artifact_recovery
 
     try:
@@ -1109,7 +1112,7 @@ def original_link(vault_root: Path, path: str) -> dict | None:
         https = None
     if not https:
         return None
-    return {"original_link": https["url"], "original_link_expires_at": https["expires_at"]}
+    return {"original_link": https["url"], "original_link_valid_for_seconds": https["valid_for_seconds"]}
 
 
 def whole_original_warning(path: str, subject: str, bound: int, call_bytes: int, *, link: str | None) -> str:
@@ -1156,7 +1159,7 @@ def _tiles_instead(
         subject = path if box == (0, 0, *grid.image) else "this view"
         delivery = None if vault_root is None else original_link(vault_root, path)
         link = None if delivery is None else (
-            f"{delivery['original_link']} (expires at Unix time {delivery['original_link_expires_at']})"
+            f"{delivery['original_link']} (valid for {delivery['original_link_valid_for_seconds']} seconds)"
         )
         rest = f" {whole_original_warning(path, subject, bound, request.call_bytes, link=link)} Or ask for a max_side in pixels"
     else:

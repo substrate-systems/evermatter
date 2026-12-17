@@ -12790,8 +12790,9 @@ def _link_boxes(vault_root: Path, shown, images: list[dict], region) -> None:
             links = artifact_recovery.box_links(vault_root, path, sha256, [derivative for _, derivative in views])
         except ValueError:  # Includes RecoveryUnavailable: a refused or unsigned original gets no link.
             continue
-        for (entry, _), link in zip(views, links, strict=True):
+        for (entry, _), (link, valid_for_seconds) in zip(views, links, strict=True):
             entry["box_link"] = link
+            entry["box_link_valid_for_seconds"] = valid_for_seconds
 
 
 def _review_question_submission(path: Any, query: Any, family: Any) -> bool:

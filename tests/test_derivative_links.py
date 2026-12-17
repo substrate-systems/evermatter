@@ -104,6 +104,7 @@ def test_a_box_link_returns_the_exact_pixels_of_its_box(served, view):
     mcp, client = served
     original, path, entry = view(mcp, client)
 
+    assert 0 < entry["box_link_valid_for_seconds"] <= 900
     response = _fetch(client, entry["box_link"])
 
     assert response.status_code == 200, response.text

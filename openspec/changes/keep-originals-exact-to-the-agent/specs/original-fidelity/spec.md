@@ -114,8 +114,13 @@ A derivative link SHALL serve the requested box as PNG at scale 1 with a `Repr-D
 
 #### Scenario: A view names its box's link
 
-- **WHEN** an image view shows a region or a tile on a server that makes download links
-- **THEN** the view names a derivative link to that box, and a view of the whole image names none
+- **WHEN** an image view shows a region or a tile on a personal server that makes download links
+- **THEN** the view names a derivative link to that box with its seconds left, and a view of the whole image names none
+
+#### Scenario: A Cloud view of a region
+
+- **WHEN** an image view on a Cloud cell shows a region or a tile
+- **THEN** the view names the box's recipe and no derivative link
 
 #### Scenario: Both download slots are busy
 

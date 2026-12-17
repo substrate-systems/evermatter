@@ -4258,7 +4258,7 @@ def hold_original(vault: Path, path: str, *, recorded_sha256: Callable[[held_fs.
                   deadline: float | None = None, strict_exit: bool = False, restore: str = RESTORE_INLINE):
     """Retain a logical original for checked whole-file and range delivery, including pooled bytes.
 
-    `restore` is `open_original`'s: only the excerpt fetch passes `RESTORE_BACKGROUND`.
+    `restore` is `open_original`'s: the excerpt fetch and the derivative fetch pass `RESTORE_BACKGROUND`.
     """
     original = open_original(vault, path, read=restore != RESTORE_LOCAL_ONLY, deadline=deadline, strict_custody=strict_exit,
                              restore=restore)
