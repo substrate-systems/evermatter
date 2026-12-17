@@ -25,14 +25,13 @@ _TAKEN = frozenset({  # nosemgrep: ep-word-set -- op_note's own parameter names 
 })
 
 
-def create(vault_root: Path, definition: note_types.NoteType, arguments: Mapping[str, Any]) -> dict[str, Any]:
-    """Save one skill from `op_note`'s arguments; a preview returns the file writer's creation draft.
+def refusal(arguments: Mapping[str, Any]) -> create_file.CreateFileError | None:
+    """The refusal this writer gives `op_note`'s arguments before it writes, or None.
 
-    Raises `create_file.CreateFileError` with the fix for a call this writer cannot save.
+    The busy check before a save is queued calls this too, so a skill the commit would refuse is refused at once.
     """
-    description = " ".join(str(arguments.get("summary") or "").split())
-    if not description:
-        raise create_file.CreateFileError(
+    if not " ".join(str(arguments.get("summary") or "").split()):
+        return create_file.CreateFileError(
             "INVALID_NOTE",
             "A skill needs its description, and none was sent: put what it does and when to use it, in one or two "
             "sentences, in `summary` (on create_note, `fields.summary`) and save again.",
@@ -44,20 +43,36 @@ def create(vault_root: Path, definition: note_types.NoteType, arguments: Mapping
         if name not in _TAKEN and value is not None and value is not False and value not in ([], "")
     )
     if stray:
-        raise create_file.CreateFileError(
+        return create_file.CreateFileError(
             "INVALID_NOTE",
             f"A skill takes a title, content and a summary (its description); {', '.join(stray)} "
             "does not apply to it. Remove them and save again.",
             stray,
         )
-    name = arguments.get("slug") or vault.slugify_title(str(arguments.get("title") or ""))
+    name = _name(arguments)
     if not vault_skills.name_fits_format(name):
-        raise create_file.CreateFileError(
+        return create_file.CreateFileError(
             "INVALID_NOTE",
             f"The skill name {name!r} is not lowercase letters and digits joined by single hyphens, "
             f"at most {vault_skills.NAME_MAX_CHARS} characters. Give a title in that form.",
             ["title"],
         )
+    return None
+
+
+def _name(arguments: Mapping[str, Any]) -> str:
+    return arguments.get("slug") or vault.slugify_title(str(arguments.get("title") or ""))
+
+
+def create(vault_root: Path, definition: note_types.NoteType, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Save one skill from `op_note`'s arguments; a preview returns the file writer's creation draft.
+
+    Raises `create_file.CreateFileError` with the fix for a call this writer cannot save.
+    """
+    if (refused := refusal(arguments)) is not None:
+        raise refused
+    description = " ".join(str(arguments.get("summary") or "").split())
+    name = _name(arguments)
     folder = managed_join(f"{definition.skill_folder}/{name}")
     result = create_file.create_file(
         vault_root,

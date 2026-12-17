@@ -18182,9 +18182,6 @@ def _note_type_value_refusal(
         definition = resolution.require()
     except note_types.NoteTypeUnavailable as error:
         return error
-    if definition is not None and note_types.agent_skill(definition):
-        # The commit writes a skill type through the skill writer (`remember`), never the note check below.
-        return None
     refusal = note_types.write_refusal(basis, note_type, definition)
     if refusal is None:
         return None
@@ -18197,12 +18194,20 @@ def _new_note_refusal(
     profile_refusal: Callable[[Path, str, Mapping[str, Any], note_types.Basis], None],
     *,
     profile_first: bool,
+    writes_skills: bool = False,
 ) -> Callable[[Path, Mapping[str, Any], Any], Exception | None]:
     """The check before queueing for a save that writes a new note: the note type itself, the fields that the
-    type requires (`note.type_field_refusal`), and the save's profile refusal, in the order its commit runs them."""
+    type requires (`note.type_field_refusal`), and the save's profile refusal, in the order its commit runs them.
+
+    With `writes_skills`, a skill type gets the skill writer's own refusal (`skill_notes.refusal`), as its commit
+    does; any other save of a skill type gets the note type check, which refuses it as the commit does.
+    """
 
     def refusal_of(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
         basis = note_types.Basis(vault_root)
+        if writes_skills and _skill_type(basis, arguments) is not None:
+            found = skill_notes.refusal(_arguments_with_defaults(operation, arguments))
+            return None if found is None else ValueError(_leaf_error_message(found))
         if (refusal := _note_type_value_refusal(vault_root, arguments, budget, basis=basis)) is not None:
             return refusal
         leaf = _arguments_with_defaults(operation, arguments)
@@ -18253,7 +18258,20 @@ def _profile_successor_refusal(
 
 
 #: A `remember` commit validates the fields first; a replacement refuses a profile first.
-_note_value_refusal = _new_note_refusal(op_remember, _unreviewed_profile_refusal, profile_first=False)
+def _skill_type(basis: note_types.Basis, arguments: Mapping[str, Any]) -> note_types.NoteType | None:
+    """The save's note type when it is one that saves skills (`note_types.agent_skill`), else None."""
+    if (note_type := arguments.get("note_type")) is None:
+        return None
+    try:
+        definition = basis.resolve(note_type).require()
+    except note_types.NoteTypeUnavailable:
+        return None
+    return definition if definition is not None and note_types.agent_skill(definition) else None
+
+
+_note_value_refusal = _new_note_refusal(
+    op_remember, _unreviewed_profile_refusal, profile_first=False, writes_skills=True
+)
 _replacement_value_refusal = _new_note_refusal(op_replace_memory, _profile_successor_refusal, profile_first=True)
 
 

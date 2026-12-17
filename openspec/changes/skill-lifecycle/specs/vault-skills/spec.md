@@ -199,7 +199,7 @@ A recall that starts after a skill write that Evermatter committed in this proce
 
 #### Scenario: A store-mode recall that stops waiting
 
-- **WHEN** a store-mode recall stops waiting while the derivation of an earlier `SKILL.md` write is still queued or has failed
+- **WHEN** a store-mode recall stops waiting while the derivation of an earlier `SKILL.md` write is still queued
 - **THEN** its skills block is in state `behind` with the note
 
 #### Scenario: A cold start
@@ -223,7 +223,7 @@ A recall SHALL serve its skills block in state `behind` on any of three signals:
 
 ### Requirement: A write refuses a skill status that the registry does not know
 
-A write that sets or changes a skill page's `status` to a label that the status registry does not know, or to a value that is not text, SHALL be refused, for `files.create` and for every governed edit. The refusal SHALL name the registered labels that switch the skill on and off and say to register a label of one's own first. A null status SHALL clear the field. A write that leaves the status untouched SHALL NOT be refused.
+A write that sets or changes a skill page's `status` to a label that the status registry does not know, or to a value that is not text, SHALL be refused, for `files.create` and for every governed edit. The refusal SHALL name the registered labels that switch the skill on and off and say to register a label of one's own first. A null status SHALL be allowed and SHALL leave the skill live. A write that leaves the status untouched SHALL NOT be refused.
 
 #### Scenario: An unknown label is refused
 
@@ -241,10 +241,10 @@ A write that sets or changes a skill page's `status` to a label that the status 
 - **WHEN** an agent sets a skill page's `status` to the registered off label
 - **THEN** the write lands, and a read of the skill says that it is switched off
 
-#### Scenario: A null status clears the field
+#### Scenario: A null status leaves the skill live
 
 - **WHEN** an agent sets a skill page's `status` to null
-- **THEN** the write lands, the field is cleared, and the skill reads as live
+- **THEN** the write lands and the skill reads as live
 
 #### Scenario: An existing unknown label still reads live
 

@@ -983,6 +983,12 @@ def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> s
     """
     if definition is not None and writable(definition):
         return None
+    if definition is not None and agent_skill(definition):
+        # Only the create route writes a skill; naming it among the valid types would invite this same call again.
+        return (
+            f"note_type {value!r} saves a skill, which only create_note writes. Save the skill with create_note, "
+            "or give this save a note type that is not a skill."
+        )
     valid = list(basis.keys(lambda note_type: writable(note_type) or agent_skill(note_type)))
     if definition is None or not compiled(definition):
         return f"note_type {value!r} is not supported. Valid: {valid}."

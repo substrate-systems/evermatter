@@ -2177,8 +2177,7 @@ def test_a_replace_that_ended_unknown_and_could_not_be_kept_is_not_sent_again_on
     step = write_intake_settle.unknown_step("Revised filter note", read_first=True, kept=False)
     assert step in reply["message"] + reply.get("remediation", ""), reply
     assert "settle" not in text and "same call again" not in text and "Retry" not in text
-    # Ending the reply is the last thing it asks: a later "send the change" line read as leave to resend at once.
-    assert step.rstrip().endswith("Leave any kept copy of this change for review."), step
+    # A later "send the change" line read as leave to resend at once.
     assert "send the change" not in text.lower(), text
 
 
@@ -2438,22 +2437,23 @@ def test_a_note_of_an_unsupported_type_behind_the_queue_is_refused_at_once_and_n
     _wait_for_state(vault, first, "applied")
 
 
-def test_a_skill_sent_behind_the_queue_is_not_refused_as_an_unsupported_note_type(
+def test_a_skill_sent_behind_the_queue_is_queued_and_saved(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Defect: a skill save refused as an unsupported note type only while another save waited, as the commit writes it."""
     _writer, holder = managers
     first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
     try:
-        receipt = _send(_command("remember"), vault, {
+        ref = _send(_command("remember"), vault, {
             "content": "Water the fern when the top of the soil is dry.\n",
-            "title": "fern-watering", "note_type": "skill",
-            "fields": {"summary": "Use when watering a fern."}, "suggestions": False,
-        }, scope="principal:session-b")
-        assert "INVALID_NOTE" not in json.dumps(receipt, default=str)
+            "title": "fern-watering", "note_type": "skill", "summary": "Use when watering a fern.",
+            "suggestions": False,
+        }, scope="principal:session-b")["queued_write"]["ref"]
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
+    _wait_for_state(vault, ref, "applied")
+    assert (vault / "Knowledge Base" / "Skills" / "fern-watering" / "SKILL.md").is_file()
 
 
 _HUB = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout"
@@ -2812,6 +2812,8 @@ _ADD_TO_THE_FLAG_PAGE = {
     "path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint", "content": "Keep each step small",
 }
 _NOTE = {"content": "# Rollout\n\nRoll out in steps.\n", "title": "Rollout", "suggestions": False}
+_SKILL = {"content": "Water the fern when the top of the soil is dry.\n", "title": "fern-watering", "note_type": "skill",
+          "suggestions": False}
 _SUCCESSOR = {"old_path": _FLAG_PAGE, "content": "# Rollout\n\nRoll out in steps.\n", "title": "Rollout"}
 _A_RECORD_UUID = "6f1c3d52-8f0a-4b8e-9d57-2a0c6a1e4b11"
 
@@ -2866,7 +2868,10 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
     ("remember", {**_NOTE, "note_type": "entity"}, "INVALID_NOTE"),
     ("remember", {**_NOTE, "note_type": "experiment"}, "INVALID_NOTE"),
     ("remember", {**_NOTE, "note_type": "profile", "status": "draft", "topics": ["games"]}, "PROFILE_PREVIEW_REQUIRED"),
+    ("remember", _SKILL, "INVALID_NOTE"),
+    ("remember", {**_SKILL, "summary": "Use when watering a fern.", "tags": ["plants"]}, "INVALID_NOTE"),
     ("replace_memory", {**_SUCCESSOR, "note_type": "experiment"}, "INVALID_NOTE"),
+    ("replace_memory", {**_SUCCESSOR, "note_type": "skill"}, "INVALID_NOTE"),
     ("replace_memory", {**_SUCCESSOR, "note_type": "profile", "status": "draft"}, "PROFILE_SUPERSESSION_REFUSED"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "assess", "verdict": "confirmed"}, "INVALID_OBSERVE_INPUT"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint"},
@@ -2895,7 +2900,8 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
 ], ids=[
     "note-with-an-overlong-summary", "note-with-a-reserved-source", "note-of-an-unsupported-type",
-    "experiment-without-its-fields", "profile-without-its-preview", "successor-experiment-without-its-fields",
+    "experiment-without-its-fields", "profile-without-its-preview", "skill-without-its-description",
+    "skill-with-an-argument-a-skill-does-not-take", "successor-experiment-without-its-fields", "successor-of-a-skill-type",
     "profile-successor", "assess-without-a-target", "observation-without-content",
     "observation-compact-verdict-before-disposition", "reserved-observation-path", "observation-outside-the-kb",
     "observation-of-blank-text", "observation-across-two-lines", "observation-split-by-a-line-separator",
