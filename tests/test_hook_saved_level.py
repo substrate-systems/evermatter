@@ -350,3 +350,39 @@ def test_the_first_prompt_after_a_saved_off_expired_injects_nothing_when_the_fet
 
     assert len(service.requests) == 1
     assert _both_levels(env) == ("off", "off")
+
+
+def test_a_saved_off_dated_in_the_future_stays_silent_when_the_service_cannot_answer(tmp_path):
+    """With the clock set back, refusing the future-dated record would fall back to the default and speak under off."""
+    stored = checkpoint.hook_cadence_path(tmp_path / "state")
+    ahead = int(time.time()) + 3600
+    checkpoint.write_nudge_file(stored, json.dumps({"level": "off", "source": SAVED, "received_at": ahead}).encode())
+    os.utime(stored, (ahead, ahead))
+    env = _env(tmp_path)  # port 1: nothing answers
+
+    assert _prompt(env) == ""
+    assert _both_levels(env) == ("off", "off")
+
+
+def test_a_saved_off_whose_file_time_is_in_the_future_still_asks_the_service(tmp_path):
+    """With the clock set back, a future file time would hold the off window shut until the clock catches up."""
+    with _Service([_carried("off"), _carried("light")]) as service:
+        env = _env(tmp_path, service.port)
+        _prompt(env)
+        stored = tmp_path / "state" / ".cache" / "exomem-nudge" / "hook_cadence"
+        ahead = time.time() + 3600
+        os.utime(stored, (ahead, ahead))
+        _prompt(env)
+
+    assert len(service.requests) == 2
+    assert _both_levels(env) == ("light", "light")
+
+
+def test_a_fetch_that_carries_off_marks_nothing_as_shown(tmp_path):
+    """The prompt prints nothing under the off it just learned, so its token must not tell the service the agent saw it."""
+    with _Service([_carried("off", continuity="TOKEN-AT-OFF")]) as service:
+        env = _env(tmp_path, service.port)
+        assert _prompt(env) == ""
+
+    assert len(service.requests) == 1
+    assert not checkpoint.activation_token_path(tmp_path / "state", "claude", SESSION).exists()

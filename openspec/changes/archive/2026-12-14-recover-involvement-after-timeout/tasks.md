@@ -8,7 +8,7 @@
 
 ## 2. Installed acceptance
 
-- [ ] 2.1 Start with an empty hook home and no override. Verify a full timeout, an in-budget marked reply and both installed hooks’ preference source.
+- [x] 2.1 Start with an empty hook home and no override. Verify a full timeout, an in-budget marked reply and both installed hooks’ preference source. Evidence: on 2026-12-14, the installed v0.242.0 Claude Code hooks in MCP activation mode, with an empty hook home, no override and a machine config of `light`, timed out on the first prompt, logged `session=cadence` on the second, and both hooks then resolved the saved `maximal` from `preference:context`.
 
 ## Workflow follow-up
 
