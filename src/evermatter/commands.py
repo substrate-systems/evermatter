@@ -174,8 +174,8 @@ from . import relation_queue as relation_queue_module
 from . import relation_registry as relation_registry_module
 from . import relation_vocabulary as relation_vocabulary_module
 from . import replace as replace_module
-from . import request_budget as request_budget_module
 from . import repository_identity as repository_identity_module
+from . import request_budget as request_budget_module
 from . import reserved_paths as reserved_paths_module
 from . import retrieval_explain as retrieval_explain_module
 from . import review_context as review_context_module
