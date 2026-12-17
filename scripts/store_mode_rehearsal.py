@@ -2723,6 +2723,18 @@ def recovery_comparison(store: dict[str, Any]) -> bool | None:
     return None
 
 
+def file_recovery_served(window: dict[str, Any]) -> bool | None:
+    """Whether file mode served the recovered page, within its window or after the owner's reconcile.
+
+    File mode is the reference: a page back only after reconcile is its window as it stands. None when the
+    window never ran to the recovery.
+    """
+    if "served_after_seconds" not in window:
+        return None
+    after = window.get("after_reconcile") or {}
+    return window["served_after_seconds"] is not None or bool(after.get("read") and after.get("search"))
+
+
 def guard_present(vault: Path, marker: dict[str, Any]) -> bool:
     """Read the deletion guard by id. Check the staging directory only once the guard leaves."""
     from evermatter.governance import lifecycle
@@ -3543,12 +3555,7 @@ class Acceptance(Rehearsal):
             entry["detail"] = window
             # File mode is the reference: a page back only after the owner's reconcile is its
             # window as it stands, recorded as such, and not a failed step.
-            entry["ok"] = window.get("governed") is True and (
-                window.get("served_after_seconds") is not None or bool(
-                    (window.get("after_reconcile") or {}).get("read")
-                    and (window.get("after_reconcile") or {}).get("search")
-                )
-            )
+            entry["ok"] = window.get("governed") is True and file_recovery_served(window) is True
         with self.step("store-mode migrate after the rollback", fatal=True) as entry:
             self.report["migrate"] = entry["detail"] = self.migrate()
         with self.step("stored relationships after the re-migration") as entry:
@@ -3622,12 +3629,7 @@ class Acceptance(Rehearsal):
         within = recovery_comparison(store)
         totals["window_within_vector_lag"] = within
         # A governed file-mode recovery that never serves the page, even after reconcile, is no reference.
-        after = files.get("after_reconcile") or {}
-        files_served = (
-            None if "served_after_seconds" not in files
-            else files["served_after_seconds"] is not None or bool(after.get("read") and after.get("search"))
-        )
-        totals["file_recovery_served"] = files_served
+        files_served = totals["file_recovery_served"] = file_recovery_served(files)
         reads_and_recovery = (
             totals["reads_no_slower"], within, store.get("governed"), files.get("governed"), files_served,
         )
