@@ -12,6 +12,15 @@ The checker in `upload_tokens.py` accepts its required keys plus any of `range`,
 
 A derivative fetch runs the existing whole-file checks, then decodes, cuts, turns and encodes PNG. It takes a download slot like a whole-file fetch but answers a busy slot with `503` and `Retry-After`, as the `range` design does, never `404`. Links are minted only for a region or a tile; a whole original keeps its existing link. Closest existing option: whole-file `/download`. Gap: a pixel-derivative response.
 
+Four delivery rules bound a derivative fetch, and each one closes a defect that review found:
+
+1. One deadline covers decode and encode. When it expires, the fetch stops and frees its slot.
+2. The fetch holds its slot until the last byte is delivered. It sends bounded chunks and waits on transport backpressure, so a slow reader cannot queue a whole PNG and free the slot early.
+3. Before a fetch restores an evicted original, it checks the caller's current download permission. The restore and its low-space refusal are scoped to that caller and run off the event loop.
+4. Minting and serving use one bound. A region link is a rectangle that fits the decode-memory and PNG-size limits. The square tile grid of D2 bounds inline tiles only, so it never refuses a region that was minted.
+
+A derivative link lives as long as `box_links.DEFAULT_TTL`, and it fails closed after that. Cloud mints no derivative link; a view there returns the recipe, and a save from an inline image is recorded as `declared`.
+
 ## D2. Lossless bounded tiles, within the conversation's budget
 
 A tile is a rectangle of the upright original's decoded pixels at scale 1, PNG in the decoded mode. The grid is `ceil(W/side)` by `ceil(H/side)`; edge tiles are smaller, never padded. The side is the smaller of the client class's no-resample side and the largest side whose worst-case PNG fits the per-image inline limit, so a tile never shrinks.
@@ -78,6 +87,8 @@ Options: a page block, a Records collection, a companion file, private state. Ta
 3. PR 3: readings, independent of both.
 
 Reverting PR 2 stops new links and claims. Outstanding derivative links fail closed. Keep the receipt reader for existing claims. Source pages keep their links.
+
+A downgrade to a release before PR 2 cannot read a receipt that carries `derivative`, because the receipt refuses unknown fields. An exact retry of such a save then fails with `IMPORT_RECEIPT_UNAVAILABLE`, and the saved Source and its page stay as they are.
 
 The first OCR write with word boxes or the first attached reading registers `media-readings-v1`. Older releases refuse that store. The supported rollback keeps the identifier and readings-aware search, plain reads and reprocessing. Never restore an export into an older release. It would expose withdrawn readings as searchable text.
 

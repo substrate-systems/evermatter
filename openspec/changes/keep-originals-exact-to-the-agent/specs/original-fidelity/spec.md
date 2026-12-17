@@ -105,7 +105,7 @@ A whole-file response SHALL send no bytes for a claim that holds a derivative ke
 
 ### Requirement: Derivative links are exact
 
-A derivative link SHALL serve the requested box as PNG at scale 1 with a `Repr-Digest` header, and SHALL answer a busy download slot with `503` and `Retry-After`.
+A derivative link SHALL serve the requested box as PNG at scale 1 with a `Repr-Digest` header, and SHALL answer a busy download slot with `503` and `Retry-After`. A derivative fetch SHALL free its slot when its decode deadline expires, SHALL hold its slot until delivery ends under transport backpressure, SHALL check the caller's current download permission before it restores an evicted original, and SHALL serve every region that the minter linked.
 
 #### Scenario: A person opens a derivative link
 
@@ -121,6 +121,26 @@ A derivative link SHALL serve the requested box as PNG at scale 1 with a `Repr-D
 
 - **WHEN** a derivative link is opened while every download slot is busy
 - **THEN** the response is `503` with `Retry-After` and no bytes
+
+#### Scenario: A fetch past its decode deadline
+
+- **WHEN** a derivative fetch is still decoding or encoding at its deadline
+- **THEN** the fetch stops, frees its download slot and sends no partial image
+
+#### Scenario: A slow reader
+
+- **WHEN** the reader of a derivative link takes the PNG slower than the server writes it
+- **THEN** the fetch holds its download slot until the last byte is delivered
+
+#### Scenario: An evicted original behind a link
+
+- **WHEN** a derivative link names an original whose local copy was evicted, and the caller can no longer download it
+- **THEN** the response is a refusal and nothing is restored
+
+#### Scenario: A wide region
+
+- **WHEN** a view mints a link to a long, narrow region that fits the decode and PNG limits
+- **THEN** opening the link returns that region's PNG
 
 ### Requirement: Originals carry their digest
 
