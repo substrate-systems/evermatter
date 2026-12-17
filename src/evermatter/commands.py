@@ -18182,6 +18182,9 @@ def _note_type_value_refusal(
         definition = resolution.require()
     except note_types.NoteTypeUnavailable as error:
         return error
+    if definition is not None and note_types.agent_skill(definition):
+        # The commit writes a skill type through the skill writer (`remember`), never the note check below.
+        return None
     refusal = note_types.write_refusal(basis, note_type, definition)
     if refusal is None:
         return None

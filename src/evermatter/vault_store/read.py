@@ -830,6 +830,17 @@ def request_held_back(vault_root: Path) -> bool:
     return scope is not None and scope.held_back and scope.root == _as_path(vault_root)
 
 
+def request_held_back_file(vault_root: Path, file_name: str) -> bool:
+    """Whether this request stopped waiting for derivation while a page named ``file_name`` was among the writes it
+    left behind (``request_held_back``), so that page's rows may not show it yet."""
+    from . import derivation
+
+    scope = _REQUEST.get()
+    if scope is None or not scope.held_back or scope.root != _as_path(vault_root):
+        return False
+    return derivation.holds_back_file(scope.view.connection, scope.view.revision, file_name)
+
+
 def require_link_rows(conn: Connection) -> None:
     """Refuse a read of the store's link rows while a store that an older build set up lacks some:
     between the batches of its pass the tables exist, but the pages after its cursor lack rows."""

@@ -1573,11 +1573,14 @@ def _skill_rows_behind(root: Path) -> bool:
     """Whether the catalogue's skill rows may not show a skill write that committed before this request.
 
     A skill page whose fold failed or waits marks the vault (`context_catalogue.skill_rows_unconfirmed`); in store mode,
-    the request may also have stopped waiting for the derivation of earlier writes (`read.request_held_back`).
+    the request may also have stopped waiting for the derivation of an earlier skill write (`read.request_held_back_file`).
+    Lag on other pages does not count: a `behind` block is never `unchanged`, so it would resend the whole listing.
     """
     from .vault_store import read as store_read
 
-    return context_catalogue.skill_rows_unconfirmed(root) or store_read.request_held_back(root)
+    return context_catalogue.skill_rows_unconfirmed(root) or store_read.request_held_back_file(
+        root, vault_skills.SKILL_FILE
+    )
 
 
 def _activation_packet(

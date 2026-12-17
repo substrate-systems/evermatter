@@ -2,9 +2,9 @@
 
 ### Requirement: The catalogue is session context with vault-owned bounds
 
-The catalogue SHALL count against its own bound, `skills_max_chars`, and SHALL NOT reduce the response's `max_chars` allowance.
+The catalogue SHALL count against its own bound, `skills_max_chars`, and SHALL NOT reduce the response's `max_chars`.
 `skills_max_chars` and `skill_summary_max_chars` SHALL be vault-owned `budgets`, defaults 8000 and 200, whole numbers in 0..8000 and 40..1000.
-State SHALL be `ready` for at least one item, `empty` for none, `unchanged` when the caller holds this generation, and `unavailable` when compilation fails, which SHALL leave the map, stance and turn context available.
+State SHALL be `ready` with items, `empty` without, `unchanged` when the caller holds the generation, `behind` when a propagation signal marks the rows, `unavailable` when compilation fails; map, stance and turn context stay available.
 
 #### Scenario: A vault sets its own catalogue bounds
 
@@ -13,8 +13,13 @@ State SHALL be `ready` for at least one item, `empty` for none, `unchanged` when
 
 #### Scenario: A vault's skills are all listed under the shipped bound
 
-- **WHEN** a vault with no override holds 25 visible, live skills, each with a 200-character summary, and two collections
+- **WHEN** a vault with no override holds 25 visible, live skills, each with a 200-character summary and none with a `when_to_use` line, and two collections
 - **THEN** the catalogue lists all 25 skills with their summaries before any collection
+
+#### Scenario: A when_to_use line counts in the same bound
+
+- **WHEN** a vault with no override holds live skills whose lines each carry a `when_to_use` of the summary's length
+- **THEN** the catalogue fits fewer skills with their summaries than it does without that line, and names the rest
 
 #### Scenario: An invalid bound keeps the shipped value
 
@@ -31,16 +36,21 @@ State SHALL be `ready` for at least one item, `empty` for none, `unchanged` when
 - **WHEN** the caller's continuity token records the current catalogue generation
 - **THEN** `skills.state` is `unchanged`, the block carries the generation and no items, and it spends no catalogue allowance
 
+#### Scenario: A listing that may miss a skill write is behind
+
+- **WHEN** the stored rows may not show a skill write that Evermatter committed before the request, because its fold failed or waits, a skill page is still owed to the catalogue, or a store-mode request stopped waiting for a queued `SKILL.md` derivation
+- **THEN** `skills.state` is `behind`, the block lists the stored rows with a `note`, and it is never `unchanged`
+
 #### Scenario: An edited skill reaches the next turn
 
-- **WHEN** a skill's description changes after the caller received the catalogue
+- **WHEN** a skill's description changes through Evermatter after the caller received the catalogue, and the change's fold has completed
 - **THEN** the next response carries a new generation and the full current catalogue
 
 ## ADDED Requirements
 
 ### Requirement: A skill write reaches the next recall in store mode
 
-In a store-mode vault, the step that derives a commit's rows SHALL fold the commit's `SKILL.md` paths into the context catalogue, both ends of a move and watcher imports included, before the commit counts as derived. A failed fold SHALL fail that step so that it is retried. The fold SHALL read under the catalogue's own unrestricted scope and fold only the named paths. A recall request SHALL NOT fold the catalogue. File mode keeps its current freshness until it retires.
+In a store-mode vault, the step that derives a commit's rows SHALL fold the commit's `SKILL.md` paths into the context catalogue, both ends of a move and watcher imports included, before the commit counts as derived. A failed fold SHALL fail that step so that it is retried. The fold SHALL read under the catalogue's own unrestricted scope and fold only the named paths. A recall request SHALL NOT fold the catalogue. A file-mode skill write folds before its reply.
 
 #### Scenario: A new skill is offered on the next recall
 

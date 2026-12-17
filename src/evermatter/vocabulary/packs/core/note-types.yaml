@@ -146,8 +146,8 @@ entries:
       To change how a skill is offered, edit its `SKILL.md` with set_fields, one
       field per call: `disable-model-invocation: true` runs it only when the
       person names it, `user-invocable: false` keeps it off the person's command
-      list, and both, or a `status` that is not live, switch it off. Never write
-      the mode into the description.
+      list, and both, or the off `status` that a read of the skill names, switch
+      it off. Never write the mode into the description.
   profile:
     label: Profile
     description: The owner's standing preferences, for one domain or for all of them.

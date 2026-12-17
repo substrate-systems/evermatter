@@ -938,7 +938,17 @@ def load_cases(selected: list[str] | None, cases_dir: Path | None = None) -> lis
             )
         # A case lists the files it uses by name; the file's `library` holds each spec once, for every case that shares it.
         library = document.get("library", {})
+        # A variant names the case in this file whose sessions it plays (`sessions_from`), so they are written once.
+        by_id = {case["id"]: case for case in document["cases"]}
         for case in document["cases"]:
+            source = case.get("sessions_from")
+            if source is not None:
+                if source not in by_id or "sessions" not in by_id[source] or "sessions" in case:
+                    raise SystemExit(
+                        f"case {case['id']}: sessions_from {source!r} must name a case in {path.name} that has"
+                        " sessions, and the case must not list its own"
+                    )
+                case = {**{k: v for k, v in case.items() if k != "sessions_from"}, "sessions": by_id[source]["sessions"]}
             absent = [name for name in case.get("files", ()) if name not in library]
             if absent:
                 raise SystemExit(

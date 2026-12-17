@@ -213,7 +213,7 @@ def policy_refusal(after: Mapping[str, Any] | None, before: Mapping[str, Any] | 
             continue
         given = "nothing" if value is None else f"{type(value).__name__} {json.dumps(value, default=str)}"
         expected = "true or false" if kind is bool else "non-empty text"
-        problems.append(f"`{key}` must be {expected}, not {given}: {fix}, or remove the key")
+        problems.append(f"`{key}` must be {expected}, not {given}: {fix}")
     if not problems:
         return None
     return "This skill's invocation keys are not valid. " + "; ".join(problems) + ". Fix the value and write again."
@@ -246,16 +246,18 @@ def with_frontmatter(markdown: str) -> str:
     return "---\n---\n" + markdown
 
 
-#: The Agent Skills format's two required keys. A refused write that carries either is a skill attempt.
+#: The Agent Skills format's two required keys. A refused write that carries both is a skill attempt.
 FORMAT_KEYS = frozenset({"name", "description"})
 
 
 def skill_attempt(fields: Sequence[str]) -> bool:
-    """Whether a refused write looks like an attempt to save a skill: it sends the format's own keys as fields.
+    """Whether a refused write looks like an attempt to save a skill: it sends both of the format's own keys as fields.
 
-    The keys are a structured fact of the call, never a reading of its text.
+    The keys are a structured fact of the call, never a reading of its text. One key alone is not enough:
+    `description` is a common slip for a note's summary, and the skill route would steer that note into a skill
+    that agents follow on their own.
     """
-    return bool(FORMAT_KEYS.intersection(fields))
+    return FORMAT_KEYS.issubset(fields)
 
 
 def create_route(tool_shape: str | None = None) -> str:
@@ -325,7 +327,10 @@ def status_refusal(
     before = before if isinstance(before, Mapping) else {}
     if STATUS not in after or (STATUS in before and before[STATUS] == value):
         return None
-    if not basis.classify(value, path=path, frontmatter=after).unregistered:
+    # A list, number or boolean is no status label: readers classify it live, so it would switch nothing off.
+    # A null status clears the field and leaves the skill on, as the person sees.
+    label = value is None or isinstance(value, str)
+    if label and not basis.classify(value, path=path, frontmatter=after).unregistered:
         return None
     on, off = status_labels()
     return (

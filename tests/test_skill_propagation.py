@@ -224,16 +224,44 @@ def test_a_store_mode_description_edit_is_listed_on_the_next_recall(served):  # 
     assert {item["name"]: item["summary"] for item in block["items"]}.get(store.NAME) == "Use when the harbour tide turns."
 
 
-def test_a_store_mode_recall_that_stops_waiting_for_derivation_says_behind(served, monkeypatch):  # noqa: F811
-    """A request that answers before the rows of earlier writes are derived may list a skill as it was before them."""
+def _queue_unsettled(root, writer, monkeypatch, **arguments) -> None:
+    """A write whose derivation is still queued: committed, with no drain after it."""
+    with monkeypatch.context() as patch:
+        patch.setattr(store.derivation, "drain", lambda *_args, **_kwargs: None)
+        with store._store_thread(root, writer), principal.request_scope(store.OWNER):
+            invoke_command(store._command("manage_memory_file"), root, **arguments)
+
+
+@pytest.mark.parametrize(("queued", "expected"), [
+    ({"operation": "move", "old_path": store.SKILL, "new_path": store.MOVED}, skills_context.BEHIND),
+    # A file beside the skill: in its folder, but not its SKILL.md.
+    ({"operation": "create", "path": store.SKILL.replace("SKILL.md", "references/tides.md"), "content": "Spring tides.\n"},
+     "ready"),
+])
+def test_a_store_mode_recall_that_stops_waiting_says_behind_only_for_a_skill_write(  # noqa: F811
+    served, monkeypatch, queued, expected,
+):
+    """A request that answers before a skill write is derived may list the skill as it was; lag on other pages must
+    not mark the listing behind, which is never `unchanged` and so resends the whole listing on every recall."""
     root, writer = served
     store._create_skill(root, writer)
     store._whole_fold(root)
     assert store._recall(root)["skills"]["state"] == "ready"
 
-    # Earlier writes still wait on derivation when the request's door looks, and no store thread here catches them up.
+    _queue_unsettled(root, writer, monkeypatch, **queued)
+    # The request's door stops waiting for those writes, and no store thread here catches them up.
     monkeypatch.setattr(store.derivation, "holds_back", lambda _conn, _revision: True)
 
     block = store._recall(root)["skills"]
-    assert block["state"] == skills_context.BEHIND, block
-    assert store.NAME in _listed(block) and block["note"], block
+    assert block["state"] == expected, block
+    assert store.NAME in _listed(block), block
+
+
+def test_a_skill_page_still_owed_to_the_catalogue_lists_as_behind(files_served):
+    """After an upgrade's migration marks every skill row pending, a listing without them must not say `ready`."""
+    root, call = files_served
+    _create(call, SKILL, DESCRIPTION)
+    with cc.ContextCatalogue(root)._connect() as conn:
+        conn.execute("INSERT OR IGNORE INTO pending (path, reason) VALUES (?, ?)", (SKILL, cc.PENDING_DEFERRED))
+
+    assert _recall(root, call)["state"] == skills_context.BEHIND

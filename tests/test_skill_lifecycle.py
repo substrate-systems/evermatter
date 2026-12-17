@@ -276,6 +276,15 @@ def test_create_note_given_a_skills_name_and_description_is_refused_naming_how_t
     assert not (vault / SKILL).exists()
 
 
+def test_a_note_sent_with_a_description_alone_is_not_steered_to_a_skill(vault, mcp):
+    """`description` is a common slip for a note's summary; the skill route would turn that note into a followed skill."""
+    refused = json.dumps(_tool(mcp, "create_note", {
+        "title": "Tasting notes", "content": "1. Taste.\n", "description": "Notes from the coffee tasting.",
+    }))
+
+    assert "Skills/<name>/SKILL.md" not in refused and "type='skill'" not in refused, refused
+
+
 def test_an_offered_skill_marks_its_explicit_only_link_and_leaves_out_its_disabled_one(keyed_vault):
     """An offered skill that links an explicit-only one would otherwise run it unasked, defeating the owner's key."""
     linking = f"{KB}/Skills/release/SKILL.md"
@@ -312,13 +321,14 @@ def test_a_skill_without_a_summary_is_refused_for_the_summary_alone(vault, mcp):
     assert not (vault / f"{KB}/Skills/meeting-recap/SKILL.md").exists()
 
 
-def test_an_unregistered_status_on_a_skill_is_refused_naming_the_labels_that_switch_it(vault, mcp):
-    """An unknown status reads as live, so an agent that writes one reports the skill off while it is still served."""
+@pytest.mark.parametrize("status", ["switched-off-for-now", False, ["archived"]])
+def test_an_unregistered_status_on_a_skill_is_refused_naming_the_labels_that_switch_it(vault, mcp, status):
+    """An unknown or non-text status reads as live, so an agent that writes one reports the skill off while it is served."""
     _create(mcp, SKILL, "1. Taste.\n", {"name": "tasting-notes", "description": "Use when the person tastes a coffee."})
     on, off = vault_skills.status_labels()
 
     refused = json.dumps(_tool(mcp, "edit_note", {
-        "note": SKILL, "action": "set_fields", "why": "Switch it off.", "fields": {"status": "switched-off-for-now"},
+        "note": SKILL, "action": "set_fields", "why": "Switch it off.", "fields": {"status": status},
     }))
 
     assert "status" not in _frontmatter(vault, SKILL), refused

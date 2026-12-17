@@ -449,7 +449,9 @@ root before you read it.
 A journey case gives `sessions` in place of `prompt`, `turns`, `follow_up` and `pass`. Each session is a new
 conversation: a new actor process with no carried context, on the same vault and the same loopback server.
 The server stays up for the whole journey, so its managed runtime and its caches carry across sessions, as
-a personal service's do. A journey is an `http` case. `journey.py` documents the session keys and checks:
+a personal service's do. A journey is an `http` case. A variant that plays another case's sessions, such as a
+store-mode run, names that case in `sessions_from` instead of copying them. `journey.py` documents the session keys
+and checks:
 
 - `pages`, `opened`, `turn_tools` and `no_write`: the incident checks, scoped to one session. An `opened`
   page counts only when it is a file of a recognised skill.

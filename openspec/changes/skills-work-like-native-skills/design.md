@@ -20,7 +20,7 @@ Goals:
 Non-goals:
 - A per-turn block that points at skills by search (D4).
 - Skill approval, and renaming the approval operations.
-- File-mode freshness. File mode keeps its current behaviour until `retire-file-mode-sync` retires it.
+- File-mode freshness beyond the skill fold. This change adds nothing for file mode. The `skill-lifecycle` change folds a file-mode skill write into the catalogue before the save's reply, and the rest of file mode keeps its current behaviour until `retire-file-mode-sync` retires it.
 - Pushing a list change to a connected client. A stateless server cannot push one; the client sees the change on its next list.
 
 ## Decisions
@@ -54,7 +54,7 @@ Rejected:
 
 ### D2. The shipped catalogue bound is the top of its range
 
-The default `skills_max_chars` rises from 3,500 to 8,000. A catalogue line is the name, the summary and the ref. With a full 200-character summary a line costs 267 to 281 characters, so 8,000 holds about 28 such skills. Shorter summaries fit more skills. Items that do not fit are still named, as today. Skills stay before collections, and whole items still fit or move to names.
+The default `skills_max_chars` rises from 3,500 to 8,000. A catalogue line is the name, the summary and the ref. With a full 200-character summary a line costs 267 to 281 characters, so 8,000 holds about 28 such skills. Shorter summaries fit more skills. A skill's `when_to_use` line counts in the same bound (`skill-lifecycle`), so a vault whose skills set a full-length one fits about half as many. Items that do not fit are still named, as today. Skills stay before collections, and whole items still fit or move to names.
 
 The catalogue is served on a conversation's first recall. On the MCP door a client that holds the generation gets `unchanged` after a compaction, so the catalogue is not served again. That is a parity gap with native skills, which a client lists again after a compaction. This change does not close it (deferred).
 

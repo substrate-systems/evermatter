@@ -281,3 +281,21 @@ def test_a_journey_judge_must_require_a_schema_field() -> None:
         incidents.validate_case(bad)
     good = {"judge": {"schema": schema, "require": {"claims": False}}}
     incidents.validate_case(_journey(id="two", turns=["hi"], **{"pass": good}))
+
+
+def test_a_variant_plays_the_sessions_it_names_and_refuses_a_missing_source(tmp_path) -> None:
+    """A store-mode variant that named the wrong case, or kept stale sessions of its own, would grade another journey."""
+    import json
+
+    journey_case = {"id": "base", "transport": "http", "sessions": [{"id": "ask", "turns": ["what's on my list?"], "pass": {"answer_lacks": ["error"]}}]}
+    variant = {"id": "base-store", "transport": "http", "store": True, "sessions_from": "base"}
+    document = {"incident": "2026-01-01: an example mechanism.", "cases": [journey_case, variant]}
+    (tmp_path / "journeys.json").write_text(json.dumps(document))
+
+    cases = {case["id"]: case for case in incidents.load_cases(None, tmp_path)}
+    assert cases["base-store"]["sessions"] == journey_case["sessions"] and "sessions_from" not in cases["base-store"]
+
+    document["cases"][1] = {**variant, "sessions_from": "absent"}
+    (tmp_path / "journeys.json").write_text(json.dumps(document))
+    with pytest.raises(SystemExit, match="sessions_from 'absent'"):
+        incidents.load_cases(None, tmp_path)

@@ -2177,6 +2177,9 @@ def test_a_replace_that_ended_unknown_and_could_not_be_kept_is_not_sent_again_on
     step = write_intake_settle.unknown_step("Revised filter note", read_first=True, kept=False)
     assert step in reply["message"] + reply.get("remediation", ""), reply
     assert "settle" not in text and "same call again" not in text and "Retry" not in text
+    # Ending the reply is the last thing it asks: a later "send the change" line read as leave to resend at once.
+    assert step.rstrip().endswith("Leave any kept copy of this change for review."), step
+    assert "send the change" not in text.lower(), text
 
 
 def test_a_resent_give_up_queues_behind_a_save_accepted_after_it(
@@ -2430,6 +2433,24 @@ def test_a_note_of_an_unsupported_type_behind_the_queue_is_refused_at_once_and_n
                 "title": "Rollout", "note_type": "entity", "suggestions": False,
             }, scope="principal:session-b")
         assert [item["ref"] for item in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_skill_sent_behind_the_queue_is_not_refused_as_an_unsupported_note_type(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a skill save refused as an unsupported note type only while another save waited, as the commit writes it."""
+    _writer, holder = managers
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(_command("remember"), vault, {
+            "content": "Water the fern when the top of the soil is dry.\n",
+            "title": "fern-watering", "note_type": "skill",
+            "fields": {"summary": "Use when watering a fern."}, "suggestions": False,
+        }, scope="principal:session-b")
+        assert "INVALID_NOTE" not in json.dumps(receipt, default=str)
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")

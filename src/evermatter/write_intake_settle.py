@@ -70,7 +70,9 @@ READ_FIRST_CONFIRMATION = (
     ("If the person then asks for the change again or says to drop it, or this save came from an earlier "
      "conversation and the person's current request asks for this change or says to drop it, first settle the "
      "earlier save as superseded with {call}.", True),
-    ("Then send the change once, only if that request asks for it.", False),
+    # Part of the settling sequence: a save that no row keeps has no earlier save to settle, and this line after
+    # "end your reply" would read as leave to resend in the same reply, where nothing holds the call.
+    ("Then send the change once, only if that request asks for it.", True),
 )
 #: The line of a read-first save, whose target may have changed after it (decision 3): the person decides.
 READ_FIRST_READ = "Read {title} and tell the person what it holds now."

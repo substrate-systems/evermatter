@@ -553,6 +553,21 @@ def holds_back(conn: Connection, revision: int) -> bool:
     return bool(rows)
 
 
+def holds_back_file(conn: Connection, revision: int, file_name: str) -> bool:
+    """Whether an intent at or below ``revision`` for a page named ``file_name`` is still pending, failed or not.
+
+    A failed one counts: its page's rows are as missing as a waiting one's. The queue is scanned, which a reader
+    pays only after it stopped waiting for derivation (``read.request_held_back_file``).
+    """
+    suffix = "/" + file_name
+    rows = _queue_rows(
+        conn,
+        "SELECT 1 FROM store_derivation_queue WHERE revision <= ? AND (path = ? OR substr(path, -?) = ?) LIMIT 1",
+        (revision, file_name, len(suffix), suffix),
+    )
+    return bool(rows)
+
+
 def caught_up(still_held_back: Callable[[], bool], seconds: float, *, may_progress: Callable[[], bool]) -> bool:
     """Wait while ``may_progress()`` allows and for at most ``seconds``. Return whether the rows caught up.
 

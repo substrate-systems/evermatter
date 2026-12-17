@@ -10,7 +10,7 @@
 
 ## 3. One word for an agent method
 
-- [x] 3.1 Change the `procedure` note type's `description` and `guidance` so that a method agents follow is kept as a skill; teach the ask rule for writing, changing, moving and deleting a skill in the skill scaffold; say "skill" for such methods in the scaffold and the docs, leaving approval text as it is; regenerate the plugin copies.
+- [x] 3.1 Change the `procedure` note type's `description` and `guidance` so that a method agents follow is kept as a skill; teach the ask rule for writing, changing, moving and deleting a skill in the skill scaffold (`src/evermatter/_scaffold/_Schema/SKILL.md`, the paragraph that begins "A skill is followed without an approval step"); say "skill" for such methods in the scaffold and the docs, leaving approval text as it is; regenerate the plugin copies.
 - [x] 3.2 Add one note under `user-notes/`.
 
 ## 4. Proof and closure
