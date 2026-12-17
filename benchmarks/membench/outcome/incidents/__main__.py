@@ -949,6 +949,34 @@ def load_cases(selected: list[str] | None, cases_dir: Path | None = None) -> lis
     return [case for case in cases if not selected or case["id"] in selected]
 
 
+def missing_dependencies(arm: Path) -> list[str]:
+    """The arm's declared runtime dependencies that this interpreter, which runs every arm, does not satisfy.
+
+    A missing one does not stop a session: the tool that imports it fails mid-run and the verdicts read as the
+    product's behaviour, so the run is refused before it starts. Extras are not resolved: `fsspec[http]` checks
+    fsspec, not aiohttp. Two arms whose exact pins differ cannot share one interpreter, so such a pair is refused.
+    """
+    import tomllib
+    from importlib import metadata
+
+    from packaging.requirements import Requirement
+
+    declared = tomllib.loads((arm / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+    missing = []
+    for line in declared:
+        requirement = Requirement(line)
+        if requirement.marker and not requirement.marker.evaluate():
+            continue
+        try:
+            installed = metadata.version(requirement.name)
+        except metadata.PackageNotFoundError:
+            missing.append(line)
+            continue
+        if requirement.specifier and not requirement.specifier.contains(installed, prereleases=True):
+            missing.append(f"{line} (installed {installed})")
+    return missing
+
+
 def run_arm_side(
     arm: Path,
     root: Path,
@@ -1953,7 +1981,12 @@ def seed_unit(
         record["capture_disposition"] = arm_side("capture_disposition", case["capture_disposition"])
     record["claude_md_written"] = instruction
     seeded = arm_side(
-        "seed", str(vault), str(work), *(() if instruction else ("--no-instruction",)), stdin=json.dumps(case.get("seed"))
+        "seed",
+        str(vault),
+        str(work),
+        *(() if instruction else ("--no-instruction",)),
+        *(("--level", case["prominence"]) if "prominence" in case else ()),
+        stdin=json.dumps(case.get("seed")),
     )
     if case.get("seed_dirs"):
         # The shared copier lays each folder's pages into the vault in listed order.
@@ -3148,6 +3181,13 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(str(error)) from error
     if run_root.exists() and any(run_root.iterdir()):
         raise SystemExit(f"{run_root} already holds a run; use a new --run-root")
+    for name, path in arms.items():
+        if missing := missing_dependencies(path):
+            raise SystemExit(
+                f"arm {name}: this interpreter ({sys.executable}) lacks {', '.join(missing)}; "
+                f"run `uv sync --frozen` in {path} and start the runner with that checkout's .venv/bin/python; "
+                "every arm runs with this one interpreter, so arms whose exact pins differ cannot run together"
+            )
     admit_disk(run_root)
     (run_root / "judge").mkdir(parents=True)
     envelope = discover_agent_envelope()
