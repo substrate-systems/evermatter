@@ -47,7 +47,9 @@ def _referrers(
         # The move holds the request's snapshot, which this joins: a restricted caller's referrers are read
         # from the pages it is released, so a withheld referrer spends none of the move limit.
         with governed_reads(root) as governed:
-            view = epistemic_graph.GraphView(root, conn, keep=scope, check=request_budget.checkpoint, governed=governed)
+            view = epistemic_graph.GraphView(
+                root, conn, keep=scope, check=request_budget.checkpoint, governed=governed,
+            )
             links = view.visible_unit_links(
                 home, incoming=True, bindings={epistemic_graph._unit_candidate_key(home, unit): None},
             )
@@ -207,6 +209,8 @@ def move(
     if not mode.store_mode_for_reads(root):
         raise OpError("UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault")
     with read.request_snapshot(root), read.snapshot(root) as snapshot:
+        # A move needs all incoming references, even if the old parser indexed none.
+        read.require_current_parser(snapshot.connection, exact=True)
         located = unit_references.locate(root, unit_ref, expected_fingerprint=expected_fingerprint)
         home, unit = located.state.path, located.unit
         if vault.in_append_only_tree(home) is not None:

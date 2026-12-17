@@ -147,9 +147,11 @@ def discover(
         # The shared SQL row cap bounds volume; the progress handler bounds work.
         conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         check_deadline()
+        # Decision read: the references decide whether a correction or an edit may drop a unit, so the view
+        # refuses during a parser pass.
         view = epistemic_graph.GraphView(
             root, conn, keep=current_reader if publication is not None else keep, resolver=resolver,
-            check=check_deadline if replacement_nodes is not None else None,
+            check=check_deadline if replacement_nodes is not None else None, exact=True,
         )
 
         def still_current() -> bool:

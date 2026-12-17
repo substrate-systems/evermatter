@@ -2196,8 +2196,9 @@ def find(
 
         # Qualify semantic inputs before even a cached miss: parser changes need no page commit.
         with store_read.snapshot(vault_root) as view:
-            registry = store_read.derived_registry(view.connection)
-            if registry.parser_behind:
+            # Answer read: a request that answers (`serving_answers`) searches the snapshot's rows through the
+            # pass and reports it (the `parser_pass` degraded lane); any other caller is refused as before.
+            if store_read.parser_withheld(view.connection):
                 _raise_catalog_outcome(lexstore.CatalogReadiness("stale", False, lexstore.backend()), "search")
     # A filter that names `unit.dimension` at its top level asks for that dimension's group. The
     # groups' display behaviours read edges from the same graph read as membership.

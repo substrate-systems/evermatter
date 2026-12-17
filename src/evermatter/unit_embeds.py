@@ -291,7 +291,9 @@ def expand(root: Path, path: str, body: str) -> dict:
         governed_reads(root) as governed, read.snapshot(root) as snapshot, egress.release_decision_context(root),
     ):
         try:
-            read.require_current_parser(snapshot.connection)
+            # Answer read that reads as exact (the embedded unit's text): during a pass the page reports lag,
+            # never an embed that a stale parent's unit identity could misplace.
+            read.require_current_parser(snapshot.connection, exact=True)
             return _expand(root, snapshot.connection, chain((first,), addresses), governed=governed)
         except epistemic_graph.GraphSnapshotUnavailable:
             return {"state": "lag", "items": []}

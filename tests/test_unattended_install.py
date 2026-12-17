@@ -160,7 +160,7 @@ def curl(args):
     if url.endswith("/health"):
         print(json.dumps({"version": CONFIG["active_version"]}))
         return 0
-    ready = CONFIG["ready"]
+    ready = CONFIG.get("post_switch_ready", CONFIG["ready"]) if state.get("handed_off") else CONFIG["ready"]
     if isinstance(ready, list):
         ready = ready[min(state["ready_calls"], len(ready) - 1)]
     state["ready_calls"] += 1
@@ -411,7 +411,8 @@ def launcher_or_active(which, args):
             moved = subprocess.run([sys.executable, CONFIG["move_during_switch"], "move", "--platform", "Linux"], stdout=sys.stderr, check=False)
             state = load()
             state["move_returncode"] = moved.returncode
-            save(state)
+        state["handed_off"] = True
+        save(state)
         print(json.dumps({"ok": True, "phase": "ready", "active": CONFIG["status"]["active"], "handoff": {"standby": "promoted"}}))
         return 0
     if args and args[0].endswith("supervisor-revision.py"):
@@ -2173,6 +2174,32 @@ def test_a_serving_release_without_the_matrix_warm_field_settles_and_records_unk
     assert result.returncode == 0, result.stderr + result.stdout
     assert "settling for 1s" in result.stdout
     assert world.report()["warm_state"] == "unknown"
+
+
+@pytest.mark.parametrize("figures", [{"pages_done": 3, "pages_total": 8}, {}], ids=["figures", "state-only"])
+def test_a_running_parser_pass_is_reported_and_the_run_finishes_without_waiting_for_it(
+    tmp_path: Path, figures: dict[str, int]
+) -> None:
+    """Recall answers while stored pages are re-read for a newer parser, so the upgrade has nothing to wait for.
+    Fails when the run waits for the pass, or finishes without telling the operator that pages are being re-read."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(
+        post_switch_ready={
+            "retrieval": {
+                "state": "ready",
+                "repair": {"phase": "idle"},
+                "parser_pass": {"state": "running", **figures},
+            },
+            "matrix_warm": {"state": "finished"},
+        }
+    )
+    result = world.run("--unattended")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    line = "Parser pass: stored pages are being re-read"
+    assert (line + (" (3 of 8)." if figures else ".")) in result.stdout.splitlines()
+    assert world.report()["outcome"] == "completed"
 
 
 def test_a_warm_that_outlasts_the_budget_reports_without_a_handoff(tmp_path: Path) -> None:

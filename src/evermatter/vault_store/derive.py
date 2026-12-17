@@ -325,16 +325,21 @@ def derive_paths(
 
 def rederive_pages(
     tx: Connection, root: Path, rels: list[str], *, include_relationships: bool = True,
-) -> None:
+    before: tuple | None = None,
+) -> ResolverDelta:
     """Derive the rows of the stored pages at ``rels`` again from their own bytes.
 
     The registry job calls it once the registries and the access policy that the builders read have
     changed. Every page counts as one that the store already held, so a page whose title is the same
     re-resolves only the links that name one of its units, as an edit of its bytes would.
+
+    ``before`` is the vault triple that the batch starts at. A caller that gives it derives from the
+    catalogue resolver that the last batch or commit left, instead of building one over every page,
+    and carries the new one out in the returned delta (``resident_catalogue.remember``).
     """
-    _Derivation(
+    return _Derivation(
         tx, Path(root), written=[], removed=[], refreshed=list(rels), existing=frozenset(rels),
-        include_relationships=include_relationships,
+        include_relationships=include_relationships, before=before,
     ).run()
 
 
@@ -552,15 +557,24 @@ class _Derivation:
         )
         if before_resolver is None:
             before_resolver = vault.WikilinkResolver.from_entries(self.root, before.items())
-        resolver = before_resolver.fork()
-        resolver.on_entries_changed(delta.entries, delta.deleted)
-        if self.before_triple is not None:
-            after_rows = {**before, **dict(delta.entries)}
-            for rel in delta.deleted:
-                after_rows.pop(rel, None)
-            # A fork, so that the claims bound below stay with this transaction's graph and not the resident.
-            delta = replace(delta, catalogue=(after_rows, resolver))
-            resolver = resolver.fork()
+        if (
+            self.before_triple is not None and not self.written and not self.removed
+            and all(rel in before and before[rel] == title for rel, title in delta.entries)
+            and not any(rel in before for rel in delta.deleted)
+        ):
+            # A refresh with unchanged names can share the maps. Only the transaction's bound claims differ.
+            delta = replace(delta, catalogue=(before, before_resolver))
+            resolver = copy(before_resolver)
+        else:
+            resolver = before_resolver.fork()
+            resolver.on_entries_changed(delta.entries, delta.deleted)
+            if self.before_triple is not None:
+                after_rows = {**before, **dict(delta.entries)}
+                for rel in delta.deleted:
+                    after_rows.pop(rel, None)
+                # The transaction's graph must not bind claims on the resident resolver.
+                delta = replace(delta, catalogue=(after_rows, resolver))
+                resolver = resolver.fork()
         if self.priors:
             from .. import prior_claims
 
