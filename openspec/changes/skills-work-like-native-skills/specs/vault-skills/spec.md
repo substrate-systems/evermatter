@@ -50,7 +50,7 @@ State SHALL be `ready` with items, `empty` without, `unchanged` when the caller 
 
 ### Requirement: A skill write reaches the next recall in store mode
 
-In a store-mode vault, the step that derives a commit's rows SHALL fold the commit's `SKILL.md` paths into the context catalogue, both ends of a move and watcher imports included, before the commit counts as derived. A failed fold SHALL fail that step so that it is retried. The fold SHALL read under the catalogue's own unrestricted scope and fold only the named paths. A recall request SHALL NOT fold the catalogue. A file-mode skill write folds before its reply.
+In a store-mode vault, the step that derives a commit's rows SHALL fold the commit's `SKILL.md` paths into the context catalogue, both ends of a move and watcher imports included, before the commit counts as derived. A failed fold SHALL fail that step so that it is retried. The fold SHALL read under the catalogue's own unrestricted scope and fold only the named paths. A managed recall request SHALL NOT fold the catalogue; it only schedules a fold. A file-mode skill write folds before its reply.
 
 #### Scenario: A new skill is offered on the next recall
 
