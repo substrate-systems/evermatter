@@ -582,15 +582,7 @@ class PageTieSelection:
         return project_topics(self._root, self._project_registry_path)
 
     def _domains(self, frontmatter: Mapping[str, Any]) -> tuple[str, ...]:
-        from . import context_catalogue, vocabulary_resolution
-
-        found = list(vocabulary_resolution.declared_topics(frontmatter.get("topics")))
-        projects = sorted(context_catalogue.page_projects(frontmatter))
-        if projects:
-            declared, carried = self._project_topics
-            found.extend(domain for key in projects for domain in declared.get(key, ()))
-            found.extend(domain for key in projects for domain in carried.get(key, ()))
-        return tuple(dict.fromkeys(found))
+        return page_domains(frontmatter, lambda: self._project_topics)
 
     def keys(self, path: str, frontmatter: Mapping[str, Any]) -> frozenset[str]:
         """The tied keys for the page's domains, reusing the request's admitted snapshots."""
@@ -620,6 +612,26 @@ class PageTieSelection:
             except registry.RegistryError:
                 self._views[scope] = None  # The base relation menu remains available without ties.
         return self._views[scope]
+
+
+def page_domains(
+    frontmatter: Mapping[str, Any],
+    project_topics: Callable[[], tuple[Mapping[str, tuple[str, ...]], Mapping[str, tuple[str, ...]]]],
+) -> tuple[str, ...]:
+    """A page's domains: its own topics, then each project's declared and carried domains.
+
+    `project_topics` supplies `(declared, carried)` and is called only when the page names a project, so the
+    caller reads that data as its own admission allows: a request's admitted view, or the resolver's owner read.
+    """
+    from . import context_catalogue, vocabulary_resolution
+
+    found = list(vocabulary_resolution.declared_topics(frontmatter.get("topics")))
+    projects = sorted(context_catalogue.page_projects(frontmatter))
+    if projects:
+        declared, carried = project_topics()
+        found.extend(domain for key in projects for domain in declared.get(key, ()))
+        found.extend(domain for key in projects for domain in carried.get(key, ()))
+    return tuple(dict.fromkeys(found))
 
 
 def project_registry_path(root: Path) -> str | None:
