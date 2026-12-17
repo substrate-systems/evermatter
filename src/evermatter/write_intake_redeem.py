@@ -458,7 +458,10 @@ def _take(
             if row["unresolved"]:
                 from .write_intake_settle import unknown_step
 
-                help_text = (unknown_step(row["title"], read_first=bool(row["read_first"]), redeemed=True)
+                # A redeem's own key marks a row that a redeem left unknown. A save that went unknown when first
+                # sent has none, and its own resend with the same identity still settles it.
+                help_text = (unknown_step(row["title"], read_first=bool(row["read_first"]),
+                                          redeemed=prior_claim is not None)
                              if row["state"] == write_intake.FAILED
                              else "It was settled as superseded. If the person still wants the change, send it again.")
                 raise OpError(
