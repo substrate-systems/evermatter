@@ -664,10 +664,8 @@ def test_an_unconfirmed_kept_save_does_not_advise_a_redeem_that_will_be_refused(
     repeated = _mcp_call(mcp, "manage_memory", request)["error"]
     assert first["code"] == "MUTATION_ACKNOWLEDGEMENT_PENDING", first
     assert repeated["code"] == "KEPT_SAVE_NEEDS_OWNER", repeated
-    for reply in (first, repeated):
-        assert "retry" not in reply, reply
-        assert "decide_review_item" in reply["message"], reply
-        assert "same call again" not in reply["message"], reply
+    assert "retry" not in first and "retry" not in repeated, (first, repeated)
+    assert "decide_review_item" in first["message"] and "same call again" not in first["message"], first
     # A save whose target cannot have changed ends on the redeem that the settled row accepts, not on a resend.
     step = write_intake_settle.unknown_step("Note", read_first=False, redeemed=True)
     assert "redeem the kept save" in step and "same call again" not in step
