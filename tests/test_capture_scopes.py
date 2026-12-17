@@ -229,39 +229,6 @@ def test_a_page_in_no_lowered_domain_has_no_save_line(served) -> None:
     assert capture_scopes.diagnostic(served, {"topics": ["travel"]}) is None
 
 
-def _health_and_travel_notes(call) -> tuple[dict, dict, dict]:
-    def save(title: str, topic: str, detail: str | None) -> dict:
-        arguments = {
-            "title": title, "note_type": "insight", "topics": [topic], "status": "draft",
-            "content": "## Claim\n\nA finding about the Kestrel survey.\n",
-            **({"detail": detail} if detail else {}),
-        }
-        reply = call("create_note", arguments)
-        assert "error" not in reply, reply
-        return reply
-
-    return save("Health finding", "health", "full"), save("Quiet health finding", "health", None), save(
-        "Travel finding", "travel", "full"
-    )
-
-
-def test_a_save_into_a_lowered_domain_says_so_in_its_diagnostics_and_a_save_elsewhere_does_not(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """End to end over the served tools: the owner's setting reaches the save reply, and only that reply's diagnostics."""
-    vault, call = served_over_mcp(tmp_path, monkeypatch)
-    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "machine.json"))
-    envelope.set_disposition("proactive_capture", "silent")
-    changed = call("memory_settings", {"change": {"saving_without_asking": {"value": "advisory", "domain": "health"}}})
-    assert "error" not in changed, changed
-
-    health, compact, travel = _health_and_travel_notes(call)
-
-    assert health["diagnostics"]["capture_scope"]["domains"] == ["health"]
-    assert "capture_scope" not in str(compact), "a compact reply carries no diagnostics part"
-    assert "capture_scope" not in str(travel)
-
-
 def test_an_agents_vocabulary_save_cannot_set_a_domains_saving_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

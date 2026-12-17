@@ -78,12 +78,14 @@ def _committed(call, tool: str, arguments: dict, review_hash: str) -> dict:
     return written
 
 
-def _note(call, title: str, *names: str, full: bool = False) -> dict:
+def _note(call, title: str, *names: str, full: bool = False, topics: tuple[str, ...] = ()) -> dict:
     """Commit one note that links these names, through the validate-then-commit door.
 
     `full` asks for the full-detail reply, the one that still names the page's vault path.
     """
     arguments = {"title": title, "note_type": "insight", "content": _body(title, *names)}
+    if topics:
+        arguments["topics"] = list(topics)
     draft = call("remember", {**arguments, "validate_only": True})
     return _committed(call, "remember", {
         **arguments, "draft_id": draft["draft_id"], "draft_hash": draft["draft_hash"],
@@ -167,6 +169,26 @@ def test_an_advisory_capture_setting_offers_the_save_in_the_compact_receipt(
     guidance = written["undeclared_referents"]["guidance"]
     assert "offer the save in one line and stop" in guidance
     assert "create" not in guidance
+
+
+def test_a_page_in_a_domain_the_owner_quieted_asks_before_it_offers_a_save_and_says_so_in_its_diagnostics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page about a quieted subject must not be offered a save as freely as a page elsewhere, and its save reply must say why."""
+    _vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    prominence.write_prominence("maximal")
+    envelope.set_disposition("proactive_capture", "silent")
+    changed = call("memory_settings", {"change": {"saving_without_asking": {"value": "advisory", "domain": "health"}}})
+    assert "error" not in changed, changed
+
+    quiet = _note(call, "Clinic review", "Kestrel", full=True, topics=("health",))
+    elsewhere = _note(call, "Pier review", "Salt Ledger", full=True, topics=("travel",))
+
+    assert "offer the save in one line and stop" in quiet["undeclared_referents"]["guidance"]
+    assert "offer the save in one line and stop" not in elsewhere["undeclared_referents"]["guidance"]
+    assert quiet["diagnostics"]["capture_scope"]["domains"] == ["health"]
+    assert "capture_scope" not in elsewhere.get("diagnostics", {})
 
 
 def test_an_edit_lists_only_the_name_it_adds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
