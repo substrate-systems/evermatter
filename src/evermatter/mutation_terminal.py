@@ -1688,6 +1688,42 @@ def _undeclared_referents_projection(leaf: Any) -> dict[str, Any] | None:
     return None
 
 
+#: Wire bounds on the `capture_scope` line of a save into a domain the owner lowered: at most five
+#: domain keys and one short sentence. This module's own numbers, for the reason the bounds above are.
+_MAX_CAPTURE_SCOPE_DOMAINS = 5
+_MAX_CAPTURE_SCOPE_SAY_CHARS = 400
+
+
+def _capture_scope_projection(leaf: Any) -> dict[str, Any] | None:
+    """Lift the `capture_scope` line out of a write leaf for the compact reply.
+
+    The leaf keeps it for `diagnostics`; the compact reply carries it too, so the agent hears at the
+    default detail that a lowered saving setting applies. A malformed line is dropped, not widened.
+    """
+    from . import envelope
+
+    if not isinstance(leaf, Mapping):
+        return None
+    for container_key in ("creation", "semantic", "source", None):
+        container = leaf if container_key is None else leaf.get(container_key)
+        if not isinstance(container, Mapping):
+            continue
+        value = container.get("capture_scope")
+        if not isinstance(value, Mapping):
+            continue
+        domains, say = value.get("domains"), value.get("say")
+        if (
+            value.get("value") in envelope.RANGES["proactive_capture"]
+            and isinstance(domains, (list, tuple))
+            and len(domains) <= _MAX_CAPTURE_SCOPE_DOMAINS
+            and all(isinstance(item, str) and 0 < len(item) <= 64 for item in domains)
+            and isinstance(say, str)
+            and 0 < len(say) <= _MAX_CAPTURE_SCOPE_SAY_CHARS
+        ):
+            return {"value": value["value"], "domains": list(domains), "say": say}
+    return None
+
+
 #: The scope a write-time due-state block names (`due_state` produces it, and no reply carries it).
 _MAX_DUE_STATE_REF_CHARS = 256
 # The advisory protocol fixes this scope; omitted scope means historical global counts.
@@ -2842,6 +2878,7 @@ def project_terminal(
     raw_leaf = write_advice.fill(result["leaf_result"], {})
     capture_sweep = _capture_sweep_projection(raw_leaf)
     undeclared_referents = _undeclared_referents_projection(raw_leaf)
+    capture_scope = _capture_scope_projection(raw_leaf)
     relation_advisory = (
         _relation_advisory_projection(raw_leaf)
         if result.get("state") == "committed"
@@ -3211,6 +3248,8 @@ def project_terminal(
         compact["entity_candidate"] = entity_candidate
     if undeclared_referents is not None:
         compact["undeclared_referents"] = undeclared_referents
+    if capture_scope is not None:
+        compact["capture_scope"] = capture_scope
     # The capture-sweep block carries no admission step here. Its governor is its own
     # quiet-interval ledger, which already ran at the seam where the write it measures happened
     # (see `capture_sweep`'s module docstring on why it records writes, not deliveries).

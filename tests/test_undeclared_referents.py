@@ -171,10 +171,10 @@ def test_an_advisory_capture_setting_offers_the_save_in_the_compact_receipt(
     assert "create" not in guidance
 
 
-def test_a_page_in_a_domain_the_owner_quieted_asks_before_it_offers_a_save_and_says_so_in_its_diagnostics(
+def test_a_page_in_a_domain_the_owner_quieted_asks_before_it_offers_a_save_and_says_so_in_its_reply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A page about a quieted subject must not be offered a save as freely as a page elsewhere, and its save reply must say why."""
+    """A page about a quieted subject must not be offered a save as freely as a page elsewhere, and its save reply must say why at the default detail."""
     _vault, call = _served(tmp_path, monkeypatch)
     _as(monkeypatch, "session-a")
     prominence.write_prominence("maximal")
@@ -182,13 +182,35 @@ def test_a_page_in_a_domain_the_owner_quieted_asks_before_it_offers_a_save_and_s
     changed = call("memory_settings", {"change": {"saving_without_asking": {"value": "advisory", "domain": "health"}}})
     assert "error" not in changed, changed
 
-    quiet = _note(call, "Clinic review", "Kestrel", full=True, topics=("health",))
+    compact = _note(call, "Clinic review", "Kestrel", topics=("health",))
+    full = _note(call, "Clinic follow-up", "Kestrel", full=True, topics=("health",))
     elsewhere = _note(call, "Pier review", "Salt Ledger", full=True, topics=("travel",))
 
-    assert "offer the save in one line and stop" in quiet["undeclared_referents"]["guidance"]
+    assert "offer the save in one line and stop" in compact["undeclared_referents"]["guidance"]
     assert "offer the save in one line and stop" not in elsewhere["undeclared_referents"]["guidance"]
-    assert quiet["diagnostics"]["creation"]["capture_scope"]["domains"] == ["health"]
+    assert compact["capture_scope"]["domains"] == ["health"] and compact["capture_scope"]["value"] == "advisory"
+    assert "diagnostics" not in compact, "the compact reply carries the line itself, not a diagnostics part"
+    assert full["capture_scope"] == compact["capture_scope"]
+    assert full["diagnostics"]["creation"]["capture_scope"] == compact["capture_scope"]
     assert "capture_scope" not in json.dumps(elsewhere)
+
+
+def test_an_edit_of_a_page_in_a_quieted_domain_says_so_in_its_compact_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An edit goes through its own commit path: the line must not exist for a new page only."""
+    _vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    changed = call("memory_settings", {"change": {"saving_without_asking": {"value": "off", "domain": "health"}}})
+    assert "error" not in changed, changed
+    elsewhere = _note(call, "Pier review", "Kestrel", full=True, topics=("travel",))
+    quiet = _note(call, "Clinic review", "Kestrel", full=True, topics=("health",))
+
+    edited = _edit(call, _page_path(quiet), "[[Kestrel]]", "[[Kestrel]] and [[Salt Ledger]]")
+    other = _edit(call, _page_path(elsewhere), "[[Kestrel]]", "[[Kestrel]] and [[Quiet Ferry]]")
+
+    assert edited["capture_scope"]["domains"] == ["health"] and edited["capture_scope"]["value"] == "off"
+    assert "capture_scope" not in other
 
 
 def test_an_edit_lists_only_the_name_it_adds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -32,6 +32,9 @@ log = logging.getLogger(__name__)
 #: The most characters the activation block spends on the lowered domains.
 BLOCK_MAX_CHARS = 600
 
+#: The most domains one save reply names as lowering a page's value.
+MAX_NAMED_DOMAINS = 5
+
 #: One short phrase per value below the top of the closed `envelope.RANGES["proactive_capture"]` range;
 #: `silent` is the top and never lowers anything. Keyed on that closed range, not on vocabulary.
 PHRASE = {"advisory": "ask first", "off": "save only when asked"}  # nosemgrep: ep-word-dict -- closed envelope disposition range.
@@ -229,9 +232,12 @@ def diagnostic(vault_root: Path, frontmatter: Mapping[str, Any]) -> dict[str, An
         vocabulary_topics.FROM_DECLARED: caller.domains_admitted and caller.projects_admitted,
         vocabulary_topics.FROM_CARRIER: caller.domains_admitted and caller.carriers_admitted,
     }
-    named = [domain for domain, (_value, origin) in lowering.items() if admitted_by_origin[origin]]
+    admitted = [domain for domain, (_value, origin) in lowering.items() if admitted_by_origin[origin]]
+    # The save reply carries this line at every detail level, so the names it lists stay few.
+    named = admitted[:MAX_NAMED_DOMAINS]
+    more = f" and {len(admitted) - len(named)} more" if len(admitted) > len(named) else ""
     say = (
-        f"The owner's setting for {', '.join(named)} lowers saving here: {PHRASE[value]}."
+        f"The owner's setting for {', '.join(named)}{more} lowers saving here: {PHRASE[value]}."
         if named
         else f"A lowered saving setting applies to this page: {PHRASE[value]}."
     )

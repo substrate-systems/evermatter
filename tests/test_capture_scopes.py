@@ -14,6 +14,7 @@ import pytest
 import yaml
 from test_governance_egress import write_rule, write_scope
 from test_vocabulary_registries import _served as served_over_mcp
+from test_workflow_contracts import _proposal, _write_contract
 
 from evermatter import (
     capture_scopes,
@@ -246,3 +247,35 @@ def test_an_agents_vocabulary_save_cannot_set_a_domains_saving_value(
     for refused in (proposed, saved):
         assert "OWNER_SETTING_ONLY" in str(refused) and "memory_settings" in str(refused)
     assert capture_scopes.domain_values(vault) == ()
+
+
+def test_a_workflow_contract_resolved_in_a_lowered_domain_withholds_proactive_capture(served) -> None:
+    """A contract that says 'capture proactively' must not tell the agent so in a subject the owner asked it to ask first about."""
+    from evermatter import commands
+
+    _write_contract(served, _proposal(), "software-delivery.md")
+    context = {"project": "example-project", "domain": "software", "activity": "implementation"}
+
+    def resolved() -> dict:
+        reply = commands.op_schema_memory(served, subject="workflow-contracts", operation="resolve", context=context)
+        assert reply["resolved"], reply
+        return reply["effective_capture"]
+
+    before = resolved()
+    write_domains(served, software={"label": "Software", "proactive_capture": "advisory"})
+    after = resolved()
+
+    assert any(rule["proactive_permitted"] for rule in before.values()), "the contract grants proactive capture first"
+    assert all(not rule["proactive_permitted"] and rule["proactive_requires"] == [] for rule in after.values())
+    assert all(after[kind]["explicit_user_request_permitted"] == rule["explicit_user_request_permitted"] for kind, rule in before.items())
+
+
+def test_a_page_in_many_lowered_domains_names_a_few_and_counts_the_rest(served) -> None:
+    """The line rides every save reply, so a page tagged with many quieted subjects must not grow it without bound."""
+    keys = [f"subject-{n}" for n in range(7)]
+    write_domains(served, **{key: {"label": key, "proactive_capture": "advisory"} for key in keys})
+
+    line = capture_scopes.diagnostic(served, {"topics": keys})
+
+    assert len(line["domains"]) == capture_scopes.MAX_NAMED_DOMAINS
+    assert "and 2 more" in line["say"] and len(line["say"]) < 400
