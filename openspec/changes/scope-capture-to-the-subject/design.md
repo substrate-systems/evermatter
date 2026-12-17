@@ -19,7 +19,7 @@
 - Domain: `attributes.proactive_capture` on a domain entry. `DOMAIN_SPEC.attributes` (`source_taxonomy.py` ~1450) gains the name; writes go through `vocabulary.contract.save` (hash guard, reason, history); a shipped domain gets it through the vault overlay, whose reader ignores unknown keys.
 - Collection: `capture.proactive_capture` in a Records or Planning manifest. `_CAPTURE_KEYS` gains it and `method` becomes optional. Writes go through `revise_collection` (Records) and `plan_revise` (Planning).
 
-A manifest that carries the new key is unreadable to a release older than this one, because the manifest parser refuses unknown capture keys. The release note says: reset a collection's value before downgrading. A vault is served by one release at a time, so a mixed-version reader only appears on a downgrade.
+A manifest that carries the new key is unreadable to a release older than this one, because that release's parser refuses unknown capture keys. A synced file vault (Syncthing, Dropbox, Obsidian) can be read by two machines on different releases during a rollout, so this is a real window, not only a downgrade. This change also makes `parse_capture` ignore capture keys it does not know, so the next such key needs no window. The release note says: set a collection's value only after every machine that shares the vault has upgraded, and reset it before downgrading.
 
 Rejected: a list of scopes in the owner's preference record. It is machine-local state like the config file, and it keys a subject by name, so a rename or a deprecation leaves it dangling.
 
@@ -35,15 +35,15 @@ The value in force for a subject is the lowest of the vault-wide value and the s
 2. The collection's value, found by collection id.
 3. The lowest of those and the vault-wide value. At involvement `off` no subject value applies.
 
-A page's subject is its `topics` (resolved to domains) plus its `project`'s declared domains. A row's or plan item's subject is its collection. Reads use the registry and manifest caches the save path already holds; no query per save.
+A page's domains are the ones the existing page-domain rule gives (`vocabulary_topics` `_domains`: its topics, plus each of its projects' declared domains and topic-carrier topics), the same rule turn-time subjects use; the resolver calls it, never a copy. A row or plan item has no domains: its subject is its collection alone. Reads use the registry and manifest caches the save path already holds; no query per save.
 
-All seven paths above call the resolver with the target they hold; a path with no target gets the vault-wide value.
+All seven paths above call the resolver with the target they hold; a path with no target gets the vault-wide value. Workflow contracts read the value as their two-valued capture gate does today: `silent` permits proactive capture; `advisory` and `off` do not, and under `advisory` the agent offers instead.
 
 ### D4. A separate block lists the lowered subjects
 
 `capture_policy` stays as its requirement fixes it. Beside it, activation attaches `capture_scopes`: one sentence per subject whose value is below the vault-wide one ("Health: ask first. Collection Purchases: off."). The list never depends on the turn, and it is filtered by the caller's release decision: a collection the caller cannot read is left out. It has its own digest under the same once-per-change delivery, and its own bound of 600 characters; past it, a count and the `memory_settings` call.
 
-The list is built from the domain registry snapshot and an index of lowered collections. The index is rebuilt when a manifest write or a catalogue generation change touches a collection's capture block, and cached by registry and catalogue generation, so a recall never walks the tree.
+The list is built from the domain registry snapshot and the context catalogue, which gains a capture-value column beside `collection_profile` (`context_catalogue.py`), so one query over its entries gives the lowered collections and its generation token keys the cache; a recall never walks the tree. A `memory_settings` write folds the changed manifest into the catalogue before it replies, so the next activation serves the change. While the catalogue is disabled or unavailable, the block says that collection values could not be read; it never presents the domain lines alone as the whole list. Domain lines are filtered by the caller's admitted domains, collection lines by read access.
 
 The inject hook renders `capture_scopes` right after the policy, within its bound, and counts it inside the hook's total context cap (`HOOK_CONTEXT_MAX_CHARS`) as it counts the policy. A hook older than this release drops the block; the server paths in D3 still apply the values.
 
@@ -53,7 +53,7 @@ A committed save whose target resolves below the vault-wide value carries one li
 
 ### D6. Settings
 
-`memory_settings` lists the vault-wide value and each domain or collection with a value, marking a key that no longer resolves and a value above the vault-wide one. `change` takes `{"saving_without_asking": {"value": ..., "subject": {"domain"|"collection": ...}}}`, validates the key against its registry or catalogue (naming the closest keys on a miss), and writes through D1's save. `reset` with a subject removes its value. The vault-wide value keeps its current store and writers.
+`memory_settings` lists the vault-wide value and each domain or collection with a value, marking a key that no longer resolves and a value above the vault-wide one. `change` takes `{"saving_without_asking": {"value": ..., "subject": {"domain"|"collection": ...}}}`, validates the key against its registry or catalogue (naming the closest keys on a miss), and writes through D1's save. `reset` with a subject removes its value. The vault-wide value keeps its current store and writers. Only this settings path writes a subject's value: an agent's own vocabulary save (the domain registry is `auto-register`) is refused when it sets `attributes.proactive_capture`, because a value the owner did not set would change the owner's setting unasked.
 
 ## Risks / Trade-offs
 

@@ -15,6 +15,10 @@ When a domain or collection carries a `proactive_capture` value below the vault-
 - **WHEN** the sentences exceed the bound
 - **THEN** the block ends with the count left out and the settings call that lists them
 
+#### Scenario: Unreadable collection values are named
+- **WHEN** the collection catalogue is unavailable
+- **THEN** `capture_scopes` says collection values could not be read
+
 #### Scenario: A changed value is served once
 - **WHEN** a subject's value changes after the caller received the block
 - **THEN** the next activation serves the block again, and the one after does not

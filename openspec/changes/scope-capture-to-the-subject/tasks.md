@@ -1,16 +1,17 @@
 ## 1. Values on the subject
 
 - [ ] 1.1 `DOMAIN_SPEC.attributes` gains `proactive_capture` (closed range from `envelope.RANGES`); written through `vocabulary.contract.save`; vault overlay for shipped domains
-- [ ] 1.2 `_CAPTURE_KEYS` gains `proactive_capture`; `method` optional; written through `revise_collection` and `plan_revise`; release note on downgrade
+- [ ] 1.2 `_CAPTURE_KEYS` gains `proactive_capture`; `method` optional; `parse_capture` ignores unknown keys; written through `revise_collection` and `plan_revise`; release note on synced vaults and downgrade
+- [ ] 1.3 Refuse an agent vocabulary save that sets `attributes.proactive_capture`
 
 ## 2. Resolver and callers
 
-- [ ] 2.1 `capture_scopes.value_for(subject)`: deprecated domains resolved, nearest ancestor, project's domains join, collection by id, lowest wins, involvement off stops it; cached reads only
+- [ ] 2.1 `capture_scopes.value_for(subject)`: page domains via `vocabulary_topics` `_domains`, deprecated keys resolved, nearest ancestor, rows by collection id, lowest wins, involvement off stops it; cached reads only
 - [ ] 2.2 Callers: `automatic_collection.require_bounds` and `require_field_bounds`, `capture_sweep`, `table_calls.keep_rule`, `import_draft`, `semantic_writes.records_disposition`, workflow-contract `effective_capture`
 
 ## 3. Serve
 
-- [ ] 3.1 Lowered-collection index, rebuilt on manifest writes and catalogue generation changes, cached with the registry generation
+- [ ] 3.1 Context catalogue capture-value column; settings write folds before replying; unavailable catalogue named in the block
 - [ ] 3.2 `capture_scopes` block beside `capture_policy`, filtered per caller, own 600-character bound and digest
 - [ ] 3.3 Inject hook renders `capture_scopes` after the policy, within its bound and inside `HOOK_CONTEXT_MAX_CHARS`
 - [ ] 3.4 Save replies: diagnostics line for a target below the vault-wide value
