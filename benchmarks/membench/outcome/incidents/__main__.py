@@ -88,7 +88,8 @@ reachable; the shipped default applies when absent) and ``"transport": "http"``,
 loopback HTTP (``server.py``): a long-lived server that the Claude actor's first turn waits to be warm, and
 the only transport over which an agent can send a file's bytes (a case with ``files`` also gets the handoff
 tools). Stdio is the default. ``"remote_owner": true`` makes the loopback sign-in act as the vault's owner,
-which the arm needs to serve a routed collection's declared method to it. ``"store": true`` (an http case) gives the unit
+which the arm needs to serve a routed collection's declared method to it. ``"https_origin": true`` (an http case) gives that
+server an HTTPS public origin, so it mints download and excerpt links that nothing in the unit fetches. ``"store": true`` (an http case) gives the unit
 a vault whose collection store is enrolled and served, as the personal service has it (``store.py``): a lease
 coordinator of the unit's own, and one more collection that the unit's seed never counts as the session's. ``"git": true`` makes the work
 directory a repository with every fixture committed, so a case can ask the agent to work on a repository file
@@ -356,6 +357,7 @@ CASE_KEYS = {
     "approve_shell",
     "follow_up",
     "remote_owner",
+    "https_origin",
     "seed",
     "seed_dir",
     "seed_collections",
@@ -428,6 +430,8 @@ def validate_case(case: dict) -> None:
         type(case["remote_owner"]) is not bool or case.get("transport") != "http"
     ):
         raise SystemExit(f"case {case['id']}: `remote_owner` is a boolean of an http case")
+    if "https_origin" in case and (case["https_origin"] is not True or case.get("transport") != "http"):
+        raise SystemExit(f"case {case['id']}: `https_origin` is true, of an http case")
     # A client with no shell, such as a chat app whose sandbox has no network, gets its files only as handles.
     # A case with files has a shell unless it says false; a case with none has one only when it says true (a
     # user who names a file that is not there).
@@ -2177,6 +2181,7 @@ def play_claude(
             remote_owner=case.get("remote_owner", False),
             arm_env=arm_env,
             fault="save_fault" in case,
+            https_origin=case.get("https_origin", False),
         )
         if http
         else nullcontext(mcp_server(root, arm, arm_env))
@@ -2363,6 +2368,7 @@ def play_skills_client(
             instructionless=True,
             surface=skills_client.SURFACE,
             arm_env=arm_env,
+            https_origin=case.get("https_origin", False),
         )
         if http
         else nullcontext(

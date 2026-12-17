@@ -924,6 +924,48 @@ def test_a_read_that_begins_while_a_commit_is_in_flight_shares_only_what_the_com
     assert during == [(0, [path])], "a read beside the discard decides the hold's view again"
 
 
+@contextmanager
+def store_without_background_commits(root, monkeypatch):
+    # Scope and date-index batches invalidate kept decisions. These comparisons require two reads at one commit.
+    monkeypatch.setattr(runtime.StoreServer, "_scopes_tick", lambda server: runtime.SCOPES_IDLE_SECONDS)
+    monkeypatch.setattr(runtime.StoreServer, "_backfill_tick", lambda server: runtime.IMPORT_IDLE_SECONDS)
+    with store_thread(root):
+        yield
+
+
+@pytest.mark.timeout(300)
+def test_activation_log_distinguishes_kept_views_from_answers_replayed_within_one_call(
+        stored, monkeypatch, tmp_path):  # noqa: F811
+    """A session fetch can decide views where a turn replays them. Both used to look unmeasured off MCP."""
+    import json
+
+    from test_context_catalogue import _built
+    from test_vault_store_served import call
+
+    from evermatter import query_log
+
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(query_log, "_disabled", lambda: False)
+    with store_without_background_commits(stored, monkeypatch):
+        _built(stored).close()
+        for turn in ("", "", "How did the lights change?"):
+            packet = call(stored, "activate_context", turn=turn)
+            assert packet["skills"]["state"] == "ready"
+            assert "timings" not in packet
+    rows = (tmp_path / "logs" / "activations.jsonl").read_text().splitlines()
+    first, second, subject = [
+        span["fields"] for row in rows for span in json.loads(row)["spans"] if span["name"] == "working_set.skills"
+    ]
+    # The listing compiles before every stage that reads the turn, so each call's skills span is its first reader
+    # whether or not the turn names a subject: one store trip decides or serves the views, and its other pages replay.
+    assert first["views_decided"] > 0 and first["store_reads"] > 0 and first["store_replays"] > 0
+    assert first["views_kept"] == 0
+    for later in (second, subject):
+        assert later["views_kept"] > 0 and later["views_decided"] == 0
+        assert later["store_reads"] > 0 and later["store_replays"] > 0
+
+
 @pytest.mark.timeout(300)
 def test_the_service_read_beside_its_store_thread_serves_the_view_decisions_an_earlier_read_kept(
         stored, monkeypatch):  # noqa: F811
@@ -937,12 +979,7 @@ def test_the_service_read_beside_its_store_thread_serves_the_view_decisions_an_e
     paths = collection_views(stored)
     owner = owner_principal(surface="mcp")
     counts = (call_spans.VIEWS_DECIDED, call_spans.VIEWS_KEPT)
-    # A newly opened store derives its scope rows in batches whose transactions name no collection, so each batch
-    # drops every kept decision until the pass is done. The pass stays idle here.
-    monkeypatch.setattr(runtime.StoreServer, "_scopes_tick", lambda server: runtime.SCOPES_IDLE_SECONDS)
-    # An adopted collection with rows builds its date index the same way, one committed batch at a time; it stays idle too.
-    monkeypatch.setattr(runtime.StoreServer, "_backfill_tick", lambda server: runtime.IMPORT_IDLE_SECONDS)
-    with store_thread(stored):
+    with store_without_background_commits(stored, monkeypatch):
         server = runtime._server(stored)
         reads = []
         with request_scope(owner):

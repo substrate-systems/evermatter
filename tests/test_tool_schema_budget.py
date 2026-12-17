@@ -159,12 +159,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The `change` text dropped its repeat of the tool's "only when the person asks", and `context` says its limit in
 # fewer words, so memory_settings grew 23 B and the total and its ceiling hold.
 # Domain packs share the read and write tools; `media.attach_readings` joined the write door's enum on 2026-12-13
-# (keep-originals-exact-to-the-agent), 18 B. The total rounds the merged wire, 39,703 bytes, up to 10.
+# (keep-originals-exact-to-the-agent), 18 B. The read door's `media.audio` operation, a recording's sound measured
+# over a range with an excerpt link (serve-media-moments), adds 14 B.
 # save_source says when to keep a file unasked on 2026-12-15, because clients that see only the MCP tools get no
 # setup-written instruction (keep-shown-files-unasked), 200 B. The total and the save_source ceiling round it up to 10.
 # save_source names the silent level on 2026-12-15, so an owner who set capture to advisory is not told to keep
-# shown files unasked (capture-next-batch), 9 B; the total rounds 39,912 bytes up to 10.
-TOTAL_BUDGET = 39_920
+# shown files unasked (capture-next-batch), 9 B; the total rounds the merged wire, 39,926 bytes, up to 10.
+TOTAL_BUDGET = 39_930
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -186,7 +187,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
     # `pack.list` and `pack.preview` share the read door (add-domain-packs).
-    "inspect_memory": 2460,
+    "inspect_memory": 2480,
     "list_review_items": 800,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).

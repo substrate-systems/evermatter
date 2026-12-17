@@ -39,7 +39,8 @@ from . import (
     wire_headers,
 )
 from . import commands as commands_module
-from .command_surface import canonical_request_id, compact_input_schema
+from .access_log import ACCESS_REQUEST_ID_SCOPE_KEY
+from .command_surface import canonical_request_id, compact_input_schema, mcp_request_correlation
 from .governance import authorization_request, authorization_transport, projection_timing
 from .governance.egress import ReceiptUnavailableError
 from .server_transfer import TransferConfig
@@ -544,12 +545,15 @@ def register_rest_facade(
                             )
 
                     def invoke_bound(bound, arguments) -> Any:
+                        # A caller can supply a request ID even when HTTP access logging is off.
+                        access_id = request.scope.get(ACCESS_REQUEST_ID_SCOPE_KEY) if _cmd.name == "activate_context" else None
                         # Canonical audience at the REST boundary (design D5): a
                         # `None` scope is the vault's own shared key (owner); a
                         # CF-Access scope folds into the shared OAuth id space.
                         with (
                             capabilities.active_surface(surface_descriptor),
                             principal_module.request_scope(bound),
+                            mcp_request_correlation(access_id) if access_id else nullcontext(),
                             # A header, not a body field: the hook's own session fetch names itself here, and only on
                             # this door, so an agent's `recall_context` is never owed the hook cadence block.
                             hook_cadence_carrier.session_fetch(

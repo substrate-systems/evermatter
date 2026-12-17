@@ -7,6 +7,13 @@ A spec is ``{"kind": "pdf", "pages": [text, ...], "title": ..., "doi": ...}`` (t
 information title and the DOI is declared in the XMP packet; both are optional), ``{"kind": "text",
 "text": ...}`` or ``{"kind": "png", "text": ...}``.
 
+A ``{"kind": "mp4", "seconds": n, "fps": n, "keyframe_sec": n, "captions": [[start_sec, text], ...], "tones": [...]}``
+spec is an H.264 video whose every frame shows, in large type, the caption in force, its own index and its own
+presentation time, so a reader of one frame can tell which frame it got. ``{"kind": "m4a", "seconds": n, "tones":
+[...]}`` is the same soundtrack alone. ``tones`` lists ``[start_sec, end_sec, hz]`` sine passages at -12 dBFS over
+silence, with 10 ms faded edges, encoded as AAC (a lossy codec); a video without tones has no audio track. PyAV (the ``frame-codecs`` extra)
+encodes both on one thread, so the bytes repeat on one PyAV build.
+
 A ``{"kind": "remote", "url": ..., "sha256": ...}`` spec is a file that the work directory does not hold: a chat
 client's attachment, which the user's prompt names by URL for the server to fetch. Its key is the digest the case
 states, taken from the bytes at that URL and never from a system's output.
@@ -16,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+from fractions import Fraction
 from pathlib import Path
 
 from membench.artifacts.pdf import pdf_bytes
@@ -77,11 +85,86 @@ def _png(spec: dict) -> bytes:
     return buffer.getvalue()
 
 
+_VIDEO_SIZE = (640, 360)
+_AUDIO_RATE = 44100
+_AUDIO_FRAME = 1024
+
+
+def _soundtrack(spec: dict):
+    import numpy as np
+
+    t = np.arange(round(spec["seconds"] * _AUDIO_RATE)) / _AUDIO_RATE
+    wave = np.zeros_like(t)
+    for start, end, hz in spec.get("tones", ()):
+        inside = (t >= start) & (t < end)
+        # 10 ms raised-cosine edges: a hard edge would splash a click across every band.
+        edge = np.clip(np.minimum(t[inside] - start, end - t[inside]) / 0.01, 0.0, 1.0)
+        wave[inside] = 10 ** (-12 / 20) * np.sin(2 * np.pi * hz * t[inside]) * (0.5 - 0.5 * np.cos(np.pi * edge))
+    return wave.astype(np.float32).reshape(1, -1)
+
+
+def _media(spec: dict, *, video: bool) -> bytes:
+    # Media extra only, as `_png`.
+    import av
+    from PIL import Image, ImageDraw, ImageFont
+
+    buffer = io.BytesIO()
+    with av.open(buffer, "w", format="mp4") as container:
+        picture = None
+        if video:
+            fps = spec["fps"]
+            picture = container.add_stream("libx264", rate=fps)
+            picture.width, picture.height, picture.pix_fmt = *_VIDEO_SIZE, "yuv420p"
+            # A fixed keyframe interval and no scene-cut keyframes, so the interval is the spec's.
+            picture.codec_context.gop_size = round(spec["keyframe_sec"] * fps)
+            picture.codec_context.options = {"x264-params": "scenecut=0", "threads": "1"}
+            picture.codec_context.thread_count = 1
+        sound = None
+        if spec.get("tones"):
+            sound = container.add_stream("aac", rate=_AUDIO_RATE, layout="mono")
+        if picture is not None:
+            big, small = ImageFont.load_default(size=40), ImageFont.load_default(size=28)
+            captions = sorted(spec["captions"])
+            for index in range(round(spec["seconds"] * fps)):
+                seconds = index / fps
+                caption = [text for start, text in captions if start <= seconds][-1]
+                canvas = Image.new("RGB", _VIDEO_SIZE, color=(255, 255, 255))
+                pen = ImageDraw.Draw(canvas)
+                pen.text((30, 60), caption, fill=(0, 0, 0), font=big)
+                pen.text((30, 200), f"frame {index}", fill=(0, 0, 0), font=small)
+                pen.text((30, 250), f"time {seconds:.1f} s", fill=(0, 0, 0), font=small)
+                frame = av.VideoFrame.from_image(canvas)
+                frame.pts = index
+                frame.time_base = Fraction(1, fps)
+                for packet in picture.encode(frame):
+                    container.mux(packet)
+            for packet in picture.encode(None):
+                container.mux(packet)
+        if sound is not None:
+            samples = _soundtrack(spec)
+            for at in range(0, samples.shape[1], _AUDIO_FRAME):
+                frame = av.AudioFrame.from_ndarray(samples[:, at:at + _AUDIO_FRAME].copy(), format="fltp", layout="mono")
+                frame.sample_rate, frame.pts = _AUDIO_RATE, at
+                for packet in sound.encode(frame):
+                    container.mux(packet)
+            for packet in sound.encode(None):
+                container.mux(packet)
+    return buffer.getvalue()
+
+
+def _mp4(spec: dict) -> bytes:
+    return _media(spec, video=True)
+
+
+def _m4a(spec: dict) -> bytes:
+    return _media(spec, video=False)
+
+
 def _text(spec: dict) -> bytes:
     return spec["text"].encode("utf-8")
 
 
-_BUILDERS = {"pdf": _pdf, "png": _png, "text": _text}
+_BUILDERS = {"pdf": _pdf, "png": _png, "text": _text, "mp4": _mp4, "m4a": _m4a}
 #: The ``kind`` values a spec may have: the builders above, which a case file cannot extend.
 KINDS = frozenset({*_BUILDERS, "remote"})
 

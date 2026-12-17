@@ -39,6 +39,7 @@ class LatencyBar(BaseModel):
     establishment: Literal["established", "provisional", "diagnostic", "pending"]
     observe: bool = False
     deep: bool = False
+    reason: str | None = None
 
     @model_validator(mode="after")
     def pending_threshold(self) -> LatencyBar:
@@ -56,11 +57,23 @@ class LatencyBar(BaseModel):
         return self.deep == deep and (tool in self.operations or "*" in self.operations)
 
 
+class SpanCpuBudget(BaseModel):
+    """The most CPU that all ledger spans of this name may spend on their own thread within one call, judged at its bar's percentile."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+    span: str
+    bar: str
+    cpu_ms: float = Field(gt=0)
+    requirement: str
+    reason: str = Field(min_length=1)
+
+
 class LatencyContract(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     revision: str
     references: dict[str, dict[str, Any]]
     bars: tuple[LatencyBar, ...]
+    span_cpu_budgets: tuple[SpanCpuBudget, ...] = ()
 
     @model_validator(mode="after")
     def unique_ids(self) -> LatencyContract:
@@ -68,6 +81,13 @@ class LatencyContract(BaseModel):
             raise ValueError("Latency bar identities must be unique")
         if any(bar.reference not in self.references for bar in self.bars):
             raise ValueError("Every bar must resolve its reference")
+        if len({budget.span for budget in self.span_cpu_budgets}) != len(self.span_cpu_budgets):
+            raise ValueError("A span has at most one CPU budget")
+        thresholds = {bar.id: bar.threshold_ms for bar in self.bars}
+        for budget in self.span_cpu_budgets:
+            # A budget is judged against its bar, so a pending bar or one below the budget cannot judge it.
+            if thresholds.get(budget.bar) is None or budget.cpu_ms >= thresholds[budget.bar]:
+                raise ValueError(f"The CPU budget of {budget.span} needs a bar whose threshold is above it")
         return self
 
     def bar(self, bar_id: str) -> LatencyBar:
