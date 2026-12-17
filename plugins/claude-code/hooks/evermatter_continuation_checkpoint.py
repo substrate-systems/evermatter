@@ -1931,6 +1931,8 @@ def stored_hook_cadence(hook_home: Path, *, max_age: int = HOOK_CADENCE_MAX_AGE_
     if not isinstance(data, dict):
         return None
     received = data.get("received_at")
+    # A record dated in the future (a clock set back) stays in force: refusing it would drop a saved Off whenever
+    # the next fetch fails. The next answer replaces it, and the Off refresh asks despite a future file time.
     if type(received) is not int or time.time() - received > max_age:
         return None
     if data.get("source") == HOOK_CADENCE_NONE:
