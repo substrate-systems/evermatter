@@ -1549,7 +1549,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
     _tool("save_source", "Save source",
           # The when: chat clients get no setup-written instructions, so the tool they read at the moment of
           # choice has to say that a shown file is kept without being asked.
-          "Under proactive capture, keep unasked each file the user shows you (screenshot, attachment, document); "
+          "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); "
           "never a repository file you work on, nor one holding a secret such as a key, token or card code. "
           "Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. "
           "To fetch a web page, document or audio file, send only title and its https url.",

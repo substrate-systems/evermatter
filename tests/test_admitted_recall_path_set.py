@@ -55,8 +55,8 @@ def _count_selects(monkeypatch: pytest.MonkeyPatch, *, hold: float = 0.0) -> lis
     real = lexstore.call_spans.span
 
     @contextlib.contextmanager
-    def counting(name, fields=None):
-        with real(name, fields) as measured:
+    def counting(name, *args, **kwargs):
+        with real(name, *args, **kwargs) as measured:
             if name == SELECT_SPAN:
                 selects.append(threading.get_ident())
                 time.sleep(hold)

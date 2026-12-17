@@ -13,4 +13,4 @@
 
 ## 3. Delivery
 
-- [ ] 3.1 After the release that ships this change, sync the delta into `vault-file-naming` and archive the change.
+- [x] 3.1 After the release that ships this change, sync the delta into `vault-file-naming` and archive the change.

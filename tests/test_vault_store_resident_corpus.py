@@ -45,6 +45,7 @@ from evermatter import (
     page_citations,
     page_names,
     relation_registry,
+    request_budget,
     semantic_contract,
     semantic_language_registry,
     writer_lease,
@@ -798,6 +799,26 @@ def test_a_save_that_names_its_page_by_title_reads_no_page_of_the_vault(
 
     assert result["path"] == path
     assert builds == [], "the save read every page of the vault to find the page its title names"
+
+
+def test_a_read_under_a_request_budget_finds_its_page_by_title_in_the_resident_corpus(
+    warm, writer, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: a request may not build the title resolver, so a title read that skipped the
+    resident corpus would answer every title in a store vault with a retry, or build from every page again."""
+    worker_writes(monkeypatch)
+    path = create(warm, "Probe page")
+    builds = count_resolver_builds(monkeypatch)
+    token = request_budget.set_current(
+        request_budget.RequestBudget(seconds=request_budget.MCP_REQUEST_BUDGET_SECONDS)
+    )
+    try:
+        read = commands.op_read_memory(warm, path="Probe page")
+    finally:
+        request_budget.reset_current(token)
+
+    assert read["path"] == path
+    assert builds == [], "the read built the title resolver inside its request"
 
 
 def test_an_edit_after_a_new_file_the_store_does_not_own_reads_no_page_of_the_vault(

@@ -7927,6 +7927,8 @@ def op_activate_context(
     bounded = None
     # The maintained collector also feeds host-local observations. Payloads remain opt-in.
     observation_timings = find_types.FindTimings()
+    outer_spans: list[dict[str, Any]] = []
+    activation_span = partial(call_spans_module.span, observations=outer_spans)
     packet = None
     outcome = None
     error_code = None
@@ -7976,6 +7978,7 @@ def op_activate_context(
                         # Timed for its entry alone: opening the snapshot is the prelude's one wait on the store.
                         call_spans_module.entered(
                             "activation.request_snapshot", store_read_module.request_snapshot(Path(vault_root)),
+                            observations=outer_spans,
                         ),
                     ):
                         if readiness_module.runtime_managed() and request_budget_module.current() is None:
@@ -8000,9 +8003,7 @@ def op_activate_context(
                         # map cannot starve it. A caller who is not the owner gets no block and holds back nothing.
                         from . import agenda as agenda_module
 
-                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
-                            "activation.agenda"
-                        ):
+                        with principal_module.declared_purpose_scope(purpose), activation_span("activation.agenda"):
                             agenda_block = agenda_module.prepare(vault_root, requested_chars)
                         agenda_reserve = agenda_module.reserve(agenda_block)
                         carrier_room = requested_chars - read_next_action.MAX_CHARS - later_turns - agenda_reserve
@@ -8020,7 +8021,7 @@ def op_activate_context(
                         # as the block itself is.
                         from . import subject_records
 
-                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                        with principal_module.declared_purpose_scope(purpose), activation_span(
                             "activation.subject_records_reserve"
                         ):
                             ledger_reserve = subject_records.reserve(
@@ -8063,7 +8064,7 @@ def op_activate_context(
 
                         # The ledger and the rows read the store through one shared reader slot and wall-clock bound.
                         with records_digest.open_reads(vault_root) as store_reads:
-                            with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                            with principal_module.declared_purpose_scope(purpose), activation_span(
                                 "activation.subject_records"
                             ):
                                 listed = subject_records.for_packet(
@@ -8082,20 +8083,16 @@ def op_activate_context(
                             if carry_notices:
                                 upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
                             # Also outside the cache: each resolved anchor page's sensed status.
-                            with call_spans_module.span("activation.sensed_model"):
+                            with activation_span("activation.sensed_model"):
                                 sensed_model.for_packet(vault_root, packet)
                             # After the ledger entry, which serves a collection's sums, and the notices: the rows
                             # then take what room is left, before the leads' citations.
-                            with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
-                                records_digest.SPAN
-                            ):
+                            with principal_module.declared_purpose_scope(purpose), activation_span(records_digest.SPAN):
                                 records_digest.for_packet(vault_root, packet, store_reads)
                         # Outside the shared snapshot, which holds one of the two reader slots: the citation read opens
                         # its own, and the agent's own query keeps the other. Decided under the purpose the request
                         # declared, as its leads were.
-                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
-                            "activation.cite_leads"
-                        ):
+                        with principal_module.declared_purpose_scope(purpose), activation_span("activation.cite_leads"):
                             _cite_packet_leads(vault_root, packet, listed)
                         from . import due_state as due_state_module
 
@@ -8103,12 +8100,12 @@ def op_activate_context(
                         due_state_module.for_activation(vault_root, packet, purpose=purpose)
                         # The owner's own page, from stored rows, after the guard: a withheld or restricted caller gets none.
                         if _abstention_reason(packet) != activation_result_module.WITHHELD:
-                            with call_spans_module.span("activation.owner_page"):
+                            with activation_span("activation.owner_page"):
                                 _attach_owner_page(vault_root, packet)
                         # Vocabulary added since this conversation was last told, once per admitted
                         # digest change and counted inside the packet's own `limit_chars`.
                         if carry_notices:
-                            with call_spans_module.span("activation.vocabulary_delta"):
+                            with activation_span("activation.vocabulary_delta"):
                                 vocabulary_delta_module.for_packet(
                                     vault_root, packet, session=session, after_release=deliveries,
                                 )
@@ -8116,7 +8113,7 @@ def op_activate_context(
                         # or while the rows of recent saves are still being derived: the packet says
                         # so in the words of every store-mode reader, the diagnostics name the pass,
                         # and the lanes serve.
-                        with call_spans_module.span("activation.registry_notice"):
+                        with activation_span("activation.registry_notice"):
                             registry_lag = store_read_module.request_registry_notice(vault_root)
                         if registry_lag is not None:
                             packet.update(_store_registry_lag(vault_root) or {})
@@ -8172,8 +8169,7 @@ def op_activate_context(
                 query_log.log_activation_call, vault_root, client=client, session=session,
                 duration_ms=round((time.perf_counter() - started) * 1000, 3),
                 conversation=bounded.counts if bounded is not None else None,
-                spans=[{"name": name, "ms": stage["ms"]}
-                       for name, stage in observation_timings.stages.items() if "ms" in stage],
+                spans=outer_spans + observation_timings.activation_spans(),
                 trigger=trigger, task_context_guard=dict(guard_counts) or None,
             )
             leaf_budget = None
@@ -9409,6 +9405,31 @@ def _read_unit_page(vault_root: Path, resolved_path: str, unit_ref: str, *, reso
     return page, released, unit
 
 
+#: The budget stage a page read names when the request's deadline stopped the lookup of its page.
+_READ_PAGE_LOOKUP_STAGE = "read_memory.page_lookup"
+
+
+def _resolve_read_page(vault_root: Path, value: str) -> str:
+    """The path of the page a read names, looked up within the request's deadline.
+
+    A budgeted lookup stops its lock waits in time to deliver a retryable refusal. Without a
+    budget it resolves exactly as `page_names.resolve_page` does.
+    """
+    budget = request_budget_module.current()
+    if budget is None:
+        return page_names_module.resolve_page(vault_root, value, serve_stale=True)
+    try:
+        with (
+            request_budget_module.leaving(request_budget_module.DELIVERY_RESERVE_SECONDS),
+            request_budget_module.checking(request_budget_module.nearest_checkpoint()),
+        ):
+            return page_names_module.resolve_page(vault_root, value, serve_stale=True)
+    except request_budget_module.ReadBudgetExhausted:
+        # A BaseException: uncaught, the MCP middleware re-raises it for a call that bound no checkpoint.
+        budget.note_truncated(_READ_PAGE_LOOKUP_STAGE)
+        raise page_names_module.PageLookupDeadline() from None
+
+
 def read_memory_stored(
     vault_root: Path,
     path: str,
@@ -9535,7 +9556,7 @@ def read_memory_stored(
             if alias is not None:
                 def resolve(_document):
                     return unit_anchors.hidden(unit_ref)
-            path = page_names_module.resolve_page(vault_root, path, serve_stale=True)
+            path = _resolve_read_page(vault_root, path)
             resolved_path = _resolve_memory_identifier(vault_root, path, serve_stale=True)
             selected = _read_unit_page(vault_root, resolved_path, unit_ref, resolve=resolve)
         page, released, unit = selected
@@ -9577,7 +9598,7 @@ def read_memory_stored(
                 continuation=history_continuation,
             )
         return out
-    path = page_names_module.resolve_page(vault_root, path, serve_stale=True)
+    path = _resolve_read_page(vault_root, path)
     from .vault_store import read as store_read
 
     with store_read.request_snapshot(vault_root) if expand_embeds else nullcontext():
@@ -9753,7 +9774,7 @@ def _cited_by_continuation(vault_root: Path, page: str, token: str, *, conflicti
         raise context_views_module.invalid_continuation()
     ref = page if memory_refs_module.parse_memory_ref(page) is not None else next(iter(
         ref for ref in memory_refs_module.ReferenceIndex(vault_root).refs_for_paths(list(
-            get_page_module.spellings(page_names_module.resolve_page(vault_root, page, serve_stale=True)))).values()
+            get_page_module.spellings(_resolve_read_page(vault_root, page)))).values()
         if ref), None)
     try:
         answer = (_page_citations().without_page(vault_root, token) if ref is None
@@ -11575,8 +11596,12 @@ def op_transfer_artifact(
             except (ValueError, OpError) as error:
                 # One refused page leaves the others deliverable; the reply names which one failed.
                 handoffs.append({"page": named, "error": {"message": str(error)}})
+        from . import artifact_recovery
         from . import upload_handoff as _upload_handoff
 
+        for handoff in handoffs:
+            if "deliveries" in handoff:
+                artifact_recovery.set_remaining_lifetimes(handoff["deliveries"])
         return {
             "outcome": _download_outcome(handoffs),
             "if_transfer_fails": _upload_handoff.TRANSFER_FAILURE,

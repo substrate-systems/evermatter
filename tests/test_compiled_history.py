@@ -31,6 +31,7 @@ from evermatter import (
     append_to_file,
     commands,
     compiled_history,
+    page_names,
     readiness,
     registry_history,
     request_budget,
@@ -410,13 +411,23 @@ def test_stored_history_pages_use_bounded_body_reads(migration_vault) -> None:  
         assert all("body" in sql and "LIMIT" in sql and "ORDER BY" in sql for sql in reads), reads
         cursor = page["continuation"]
 
-    with request_scope(EXTERNAL):
+    # A restricted path lookup can run out of time before it ever needs the title index.
+    with request_scope(EXTERNAL), request_budget.bound_to(0), pytest.raises(page_names.PageLookupDeadline):
+        commands.op_read_memory(root, path=PAGE, include_history=True, history_limit=1)
+
+    with request_scope(EXTERNAL), store_read.request_snapshot(root), store_read.snapshot(root) as view:
         absent = compiled_history.read(root, path=PAGE, limit=1, continuation=files[0].stem)
-        token = request_budget.set_current(request_budget.RequestBudget(seconds=0))
-        try:
-            expired = compiled_history.read(root, path=PAGE, limit=1)
-        finally:
-            request_budget.reset_current(token)
+        # An already expired call stops at the current page, before the history scan can start.
+        with request_budget.bound_to(None) as budget:
+            def expire_during_scan(sql):
+                if prefix in sql:
+                    budget.deadline = 0.0
+
+            view.connection.set_trace_callback(expire_during_scan)
+            try:
+                expired = compiled_history.read(root, path=PAGE, limit=1)
+            finally:
+                view.connection.set_trace_callback(None)
     assert expired == absent
 
 

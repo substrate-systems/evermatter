@@ -5,11 +5,22 @@ from __future__ import annotations
 import dataclasses
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-from evermatter import call_spans, find, freshness, request_budget, semantic_contract, vault
+from evermatter import (
+    call_spans,
+    find,
+    foreground_priority,
+    freshness,
+    page_names,
+    request_budget,
+    semantic_contract,
+    vault,
+)
 from evermatter.vault import WikilinkResolver
 
 
@@ -53,6 +64,73 @@ def warm_corpus(tmp_path: Path) -> Path:
     )
     semantic_contract.build_corpus_context(tmp_path)
     return tmp_path
+
+
+@pytest.mark.parametrize("watched", [True, False])
+def test_title_reads_leave_file_membership_checks_to_the_worker(
+    warm_corpus: Path, monkeypatch: pytest.MonkeyPatch, watched: bool,
+) -> None:
+    """A warm corpus used to make each title read walk every path and rebuild the maps."""
+    if not watched:
+        freshness.clear()
+    walks = []
+    walk = vault.walk_vault_md
+
+    def observe(*args, **kwargs):
+        walks.append(threading.current_thread())
+        return walk(*args, **kwargs)
+
+    monkeypatch.setattr(vault, "walk_vault_md", observe)
+    path = "Knowledge Base/Notes/Insights/alpha.md"
+    with request_budget.bound_to(None):
+        assert page_names.resolve_page(warm_corpus, "Alpha") == path
+    if not watched:
+        # A previous build alone cannot certify a later request when no watcher sees the edit.
+        (warm_corpus / path).write_text(_page("Revised"), encoding="utf-8")
+    with request_budget.bound_to(None):
+        assert page_names.resolve_page(warm_corpus, "Alpha" if watched else "Revised") == path
+    assert threading.current_thread() not in walks
+
+
+def test_title_reads_recover_when_the_watcher_starts_after_a_disk_build(warm_corpus: Path) -> None:
+    """The same digest without a watcher checkpoint used to leave every retry warming."""
+    freshness.clear()
+    find.shared_resolver(warm_corpus)
+    freshness.seed(
+        warm_corpus, "vault",
+        ((str(path), freshness.stat_signature(path)) for path in vault.walk_vault_md(warm_corpus)),
+    )
+    with request_budget.bound_to(None):
+        assert page_names.resolve_page(warm_corpus, "Alpha") == "Knowledge Base/Notes/Insights/alpha.md"
+
+
+def test_unwatched_readers_waiting_on_the_same_title_build_both_get_the_page(
+    warm_corpus: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker used to give the result only to the request that started it."""
+    freshness.clear()
+    waiting = threading.Barrier(3)
+    bulk = foreground_priority.bulk
+    awaiting = foreground_priority.awaiting_bulk
+
+    @contextmanager
+    def together(scope, **kwargs):
+        with scope(**kwargs):
+            waiting.wait(timeout=5)
+            yield
+
+    # Both reads have joined by the time the worker starts checking the vault.
+    monkeypatch.setattr(foreground_priority, "bulk", lambda **kw: together(bulk, **kw))
+    monkeypatch.setattr(foreground_priority, "awaiting_bulk", lambda: together(awaiting))
+
+    def read(title):
+        with request_budget.bound_to(None):
+            return page_names.resolve_page(warm_corpus, title)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(read, ["Alpha", "Beta"])) == [
+            "Knowledge Base/Notes/Insights/alpha.md", "Knowledge Base/Notes/Insights/beta.md",
+        ]
 
 
 def test_warm_corpus_supplies_cold_writer_snapshot_without_body_rebuild(

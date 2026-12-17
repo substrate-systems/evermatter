@@ -162,9 +162,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # (keep-originals-exact-to-the-agent), 18 B. The read door's `media.audio` operation, a recording's sound measured
 # over a range with an excerpt link (serve-media-moments), adds 14 B.
 # save_source says when to keep a file unasked on 2026-12-15, because clients that see only the MCP tools get no
-# setup-written instruction (keep-shown-files-unasked), 200 B. The total and the save_source ceiling round the
-# merged wire, 39,917 bytes, up to 10.
-TOTAL_BUDGET = 39_920
+# setup-written instruction (keep-shown-files-unasked), 200 B. The total and the save_source ceiling round it up to 10.
+# save_source names the silent level on 2026-12-15, so an owner who set capture to advisory is not told to keep
+# shown files unasked (capture-next-batch), 9 B; the total rounds the merged wire, 39,926 bytes, up to 10.
+TOTAL_BUDGET = 39_930
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {

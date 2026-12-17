@@ -35,6 +35,7 @@ from queue import Empty, Queue
 from typing import TYPE_CHECKING, BinaryIO, Protocol, TypeVar, cast
 
 from . import (
+    foreground_priority,
     held_fs,
     media_allowance,
     media_capacity,
@@ -1357,7 +1358,7 @@ def enqueue_offloads(vault: Path, *, limit: int | None = None) -> int:
     With a `limit`, a pass checks at most that many projected bindings and the next pass resumes behind them
     (`_offload_candidates`); with none, it checks every one.
     """
-    from . import foreground_priority, media_bindings, original_pool
+    from . import media_bindings, original_pool
     from .vault_store import mode
     from .writer_lease import get_manager
 
@@ -1448,8 +1449,8 @@ def _offload_candidates(vault: Path, *, limit: int | None = None) -> Iterator[Or
         if snapshot is not None:
             yield snapshot
     # A flagged page holds no binding row, yet its original may still resolve as the walk resolves it (a companion
-    # with a malformed recovery reference does). The pass that ends a rotation reads every flagged page, so a
-    # limited pass stays within its limit and each rotation still reaches them.
+    # with a malformed recovery reference does). The limit covers binding rows only. Read all flagged pages
+    # once at the end of each rotation so a full page of bindings cannot starve them.
     rotation_ended = limit is None or examined < limit
     for companion_rel in media_bindings.flagged_companions(root) if rotation_ended else ():
         sidecar = root / companion_rel
@@ -1512,7 +1513,7 @@ def _publishing(vault: Path, operation: str, unit: Callable[[], None], *,
     so the request waits for a new choice. A plaintext finding that lands after the check reaches the new version
     through its row write (`media_replicas.record`).
     """
-    from . import foreground_priority, media_replicas
+    from . import media_replicas
     from .vault_store import media as store_media
     from .vault_store import projector
 
@@ -5128,7 +5129,11 @@ def _personal_eviction_pass(
             waiting = BELOW_TARGET
             return 0
         page = _personal_candidate_page(ledger, parameters, progress.after)
+        # The scheduler's initial grace alone can consume the whole turn. Reserve time to advance the cursor.
+        budget = foreground_priority.PassBudget(max_waited=_PERSONAL_EVICTION_SECONDS * foreground_priority.wait_share())
         for index, row in enumerate(page[:_EVICTION_BATCH]):
+            with foreground_priority.bulk(budget=budget):
+                foreground_priority.yield_to_foreground(max_wait=deadline - time.monotonic())
             if index and time.monotonic() >= deadline:
                 return count
             if row["logical_rel"] is not None:
@@ -5464,8 +5469,11 @@ def _eviction_pass(
         if not _room_covers(vault, ledger, parameters, demanded(used)):
             return 0  # A demand that the evictable originals cannot cover yet evicts nothing.
     count = kept = 0
+    budget = foreground_priority.PassBudget()
     while any(needed(shutil.disk_usage(vault).used)) and (page := _candidates(ledger, parameters, kept)):
         for relative, _size in page:
+            # Wait outside the eviction guard, then check whether the request already freed enough room.
+            foreground_priority.give_way(budget)
             if not any(needed(shutil.disk_usage(vault).used)):
                 break
             outcome = _evict_one(vault, vault / relative)

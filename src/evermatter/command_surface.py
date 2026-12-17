@@ -2004,7 +2004,8 @@ def mcp_request_context(
             activation_result.Observation() if tool == "activate_context" else None
         )
         try:
-            yield call_token
+            with call_spans.in_flight(call_token):
+                yield call_token
         finally:
             _MCP_ACTIVATION_RESULT.reset(activation_reset)
             request_budget.reset_current(budget_reset)

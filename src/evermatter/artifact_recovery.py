@@ -136,6 +136,13 @@ def native_max_bytes() -> int:
     return max(0, int(os.environ.get("EVERMATTER_RECOVERY_NATIVE_MAX_BYTES", str(4 * 1024 * 1024))))
 
 
+def set_remaining_lifetimes(deliveries: dict) -> None:
+    """Report the time left after validation and any later downloads in the batch."""
+    now = time.time()
+    for delivery in deliveries.values():
+        delivery["valid_for_seconds"] = max(0, int(delivery["expires_at"] - now))
+
+
 def _companion(root: Path, path: str) -> tuple[str, dict]:
     try:
         found = originals.bound_companion(root, path)
@@ -724,12 +731,13 @@ def prepare(root: Path, selected: str, *, expected_sha256: str | None = None) ->
         if not deliveries:
             raise ValueError(NO_HTTPS_REASON)
         require_current(root, copied, who, byte_proofs=proofs)
-        return {
-            "handoff_status": "handoff_prepared",
-            "committed": False,
-            "artifact": descriptor,
-            "deliveries": deliveries,
-            # Few clients read MCP resources, while any client can hand a person an HTTPS link.
-            "preferred_delivery": "https" if "https" in deliveries else "native_resource",
-            "ttl_seconds": upload_tokens.DEFAULT_TTL,
-        }
+    set_remaining_lifetimes(deliveries)
+    return {
+        "handoff_status": "handoff_prepared",
+        "committed": False,
+        "artifact": descriptor,
+        "deliveries": deliveries,
+        # Few clients read MCP resources, while any client can hand a person an HTTPS link.
+        "preferred_delivery": "https" if "https" in deliveries else "native_resource",
+        "ttl_seconds": upload_tokens.DEFAULT_TTL,
+    }

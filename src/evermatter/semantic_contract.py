@@ -1922,8 +1922,7 @@ def _parse_page_state(
     normalized_id = read_identity(frontmatter).id
     registry = relation_registry or globals()["relation_registry"].core_registry()
     language = language_registry or semantic_language_registry.core_registry()
-    # The title reads the page's own body, as every read surface and the resolver's full build do; the
-    # blanked body below is for the semantic parse only, and a title taken from it differed per route.
+    # Both the resident resolver and a full build need the original body. Blanking prose first can change the title.
     title = vault.resolve_display_title(frontmatter, body, rel_path)
     body, prose_carriers = authored_body(body, rel_path)
     candidates = semantic_units.scan_semantic_units(body, path=rel_path)
