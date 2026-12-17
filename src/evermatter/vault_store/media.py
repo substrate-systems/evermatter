@@ -189,8 +189,9 @@ def recover(root: Path) -> int:
     It is ``media_processing.reconcile_all_media`` with the limit of the file-mode watcher's pass.
     The number it returns is the binaries it attempted: it logs each failure and goes on.
     A busy vault boundary is ordinary contention (``BOUNDARY_BUSY``), not a failure of the sweep
-    that calls this: the pass leaves its offloads and the rest of its work for the next sweep, which
-    runs it again, and returns 0.
+    that calls this. The pass itself defers a busy file, preview step or offload scan to the next
+    sweep and goes on; a boundary held anywhere else leaves the whole pass for the next sweep, and
+    this returns 0.
     """
     try:
         return media_processing.reconcile_all_media(

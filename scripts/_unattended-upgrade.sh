@@ -634,6 +634,21 @@ unattended_preconditions() {
     unattended_quiet
 }
 
+# A running parser pass re-reads the stored pages while recall answers, so the run reports it and never waits for it.
+unattended_report_parser_pass() {
+    local body summary state pages_done pages_total
+    body="$(unattended_readiness || true)"
+    [[ -n "$body" ]] || return 0
+    summary="$(json_get "$body" 'p=(s.get("retrieval") or {}).get("parser_pass") or {}; print(p.get("state", "unknown"), p.get("pages_done"), p.get("pages_total"))' 2>/dev/null)" || return 0
+    read -r state pages_done pages_total <<<"$summary"
+    [[ "$state" == running ]] || return 0
+    if [[ "$pages_done" =~ ^[0-9]+$ && "$pages_total" =~ ^[0-9]+$ ]]; then
+        echo "Parser pass: stored pages are being re-read ($pages_done of $pages_total)."
+    else
+        echo "Parser pass: stored pages are being re-read."
+    fi
+}
+
 # D6: wait until the catalogue repair and the embedding matrix warm have settled.
 unattended_wait_full_warm() {
     local deadline=$((SECONDS + WARM_BUDGET)) body summary retrieval repair matrix left pause

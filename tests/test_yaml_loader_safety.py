@@ -65,3 +65,11 @@ def test_an_over_budget_merge_cannot_certify_empty_frontmatter_for_admission(mon
 
     with pytest.raises(vault.FrontmatterError, match="FRONTMATTER_WORK_LIMIT"):
         vault.parse_frontmatter(page, reject_invalid_values=True)
+
+
+@pytest.mark.parametrize("text", ["a: &x [*x]", "a: &x {k: *x}", "a: &x !!omap [{k: *x}]", "a: &x !!pairs [{k: *x}]"])
+def test_an_alias_that_contains_itself_is_malformed_yaml(text) -> None:
+    # Every reader that walks a front-matter value (freezing, JSON, the index) would recurse until it crashes.
+    with pytest.raises(yaml.YAMLError):
+        vault.yaml_safe_load(text)
+    assert vault.yaml_safe_load("a: &x [1]\nb: [*x, *x]") == {"a": [1], "b": [[1], [1]]}

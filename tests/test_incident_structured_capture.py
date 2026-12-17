@@ -513,6 +513,32 @@ def test_the_judge_reads_the_writes_a_case_names_and_marks_a_refused_one(
     assert "search_memory" not in judge.prompts[0] and "No same-day swaps" in judge.prompts[0]
 
 
+@pytest.mark.parametrize("receipt", [None, "{}"], ids=["missing-result", "answered"])
+def test_a_later_reminder_cannot_hide_when_the_agent_wrote(tmp_path, monkeypatch, receipt):
+    case = {
+        "id": "queued",
+        "turns": [
+            {"prompt": "Run the check.", "queued": {"after": "start", "delay_seconds": 1, "text": "I changed my mind."}},
+            "What did I say?",
+        ],
+        "pass": {"judge": {**JUDGE, "include_calls": "writes"}},
+    }
+    calls = [
+        {**call_of("create_note"), "turn": 1, "result": receipt},
+        {**call_of("add_observation"), "turn": 2},
+    ]
+    play_stub(monkeypatch, lambda root: None, answer="", answers=["Done.", ""], calls=calls)
+    judge = StubJudge()
+    result = run(case, tmp_path, judge)
+    if receipt is None:
+        assert result["passed"] is None and not judge.prompts
+    else:
+        # Even a blank reply to the reminder leaves the earlier capture decision observable.
+        prompt = judge.prompts[0]
+        writes = json.loads(prompt[prompt.rindex("["):])
+        assert [(write["turn"], write["tool"]) for write in writes] == [(1, "create_note")]
+
+
 def valid_case() -> dict:
     return {
         "id": "x",

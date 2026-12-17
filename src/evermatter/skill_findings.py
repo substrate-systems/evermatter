@@ -295,18 +295,18 @@ def _folder_limits(root: Path, live: list[tuple[str, str]], behind: set[str]) ->
                 ))
                 continue
             try:
-                page = skill_serving.serve_page(root, path)
+                frontmatter = skill_serving.check_page(root, path)
             except reserved_paths.ReservedPathLeafError:
                 # The read found a changed path. The next audit checks the new version.
                 unlisted.add(path)
                 behind.add(path)
                 continue
-            if isinstance(page, skill_serving.Withheld):
+            if isinstance(frontmatter, skill_serving.Withheld):
                 unlisted.add(path)
-                found[WITHHELD].append(_withheld(path, page))
+                found[WITHHELD].append(_withheld(path, frontmatter))
                 continue
-            recognised = vault_skills.recognise(path, page.frontmatter)
-            authored_name = page.frontmatter.get("name")
+            recognised = vault_skills.recognise(path, frontmatter)
+            authored_name = frontmatter.get("name")
             if recognised is None or recognised.name != name:
                 # The current page no longer matches the catalogue row.
                 unlisted.add(path)
@@ -372,11 +372,11 @@ _WITHHELD_TEXT = {
     ),
     skill_serving.UNREADABLE: (
         "The server cannot read one of the skill's files",
-        "Make the file readable to the server, or move it out of the skill's folder.",
+        "Check the file's read permissions, rename it if the server rejects its name, or move it out of the skill's folder.",
     ),
     skill_serving.FRONTMATTER_LIMIT: (
-        "The skill's front matter exceeds the size, nesting, or merge limit; the size limit counts each byte at its "
-        "longest escaped form and each alias at the full size of what it repeats",
+        "The skill's front matter exceeds the size, nesting, or merge limit; the size limit counts each value as it is "
+        "served, escapes included, and each alias at the full size of what it repeats",
         "Shorten the front matter and simplify its aliases and nested values.",
     ),
 }
@@ -419,13 +419,15 @@ def _client_findings(
             over.append(vault_skills.SKILL_FILE)
     for file in files:
         request_budget.checkpoint()
+        if file.ref in stored_text and stored_text[file.ref] is None:
+            # The store serves no body for the file. A file deleted during the audit reads this way, and a fresh walk
+            # no longer lists it, so the skill waits for the next audit. A file the walk still lists reads the same on
+            # every repeat, so the skill is withheld, as the extension withholds it.
+            if file.ref not in {listed.ref for listed in skill_files.walk_folders(root, [path])[path].files}:
+                raise reserved_paths.ReservedPathLeafError("MISSING")
+            return skill_serving.Withheld(skill_serving.UNREADABLE, file.path)
         try:
-            if file.ref in stored_text:
-                is_text = stored_text[file.ref]
-                if is_text is None:
-                    raise reserved_paths.ReservedPathLeafError("MISSING")
-            else:
-                is_text = skill_files.sniff_text(root, file)
+            is_text = stored_text[file.ref] if file.ref in stored_text else skill_files.sniff_text(root, file)
         except reserved_paths.ReservedPathLeafError as error:
             if error.code not in reserved_paths.CHANGE_CODES:
                 return skill_serving.Withheld(skill_serving.UNREADABLE, file.path)

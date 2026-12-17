@@ -268,6 +268,7 @@ STORE_FIGURES = (
     "owner_schema",
     "parser_version",
     "required_parser_version",
+    "parser_pass",
     "unowned_rows_as_of",
     "derived",
     "derived_pending",
@@ -306,7 +307,9 @@ def status(vault_root: Path) -> dict:
     ``owner_schema`` is ``behind`` while the store lacks derived objects that this build adds, which
     the registry pass creates and fills (``registry`` is then ``unknown``), else ``current``.
     ``parser_version`` names the completed full-pass parser input; ``required_parser_version``
-    names this build's parser input. A mismatch keeps semantic answers unavailable during repair.
+    names this build's parser input. ``parser_pass`` reports ``running`` during a compatible upgrade,
+    ``current`` when the versions match, and ``unknown`` otherwise. A running pass reports
+    ``pages_done`` and ``pages_total`` when the last batch covers this revision.
     ``unowned_rows_as_of`` is when the importer's last complete sweep began to read the files that
     the store does not own, whose rows are as fresh as that sweep (None when no sweep is recorded).
     ``derived`` says whether the search, identity and graph rows follow every committed page
@@ -415,6 +418,12 @@ def _store_figures(vault_root: Path) -> dict:
         # Counted at this call, from the stored case keys, as of their last refresh (``case_twin_figure``).
         twins = case_twin_figure(reader) if "store_path_keys" in present else UNKNOWN
         lineage = sensitivity_lineage.figures(reader)
+        # Status already reports the two parser versions at the top level.
+        parser_pass = {
+            key: value
+            for key, value in read.ParserPass.of(registry, reader, revision).figures().items()
+            if key in ("state", "pages_done", "pages_total")
+        }
     return {
         "revision": revision,
         "release": release,
@@ -437,6 +446,7 @@ def _store_figures(vault_root: Path) -> dict:
         "owner_schema": "behind" if registry.owner_schema_behind else "current",
         "parser_version": registry.parser_version if registry.parser_version is not None else UNKNOWN,
         "required_parser_version": semantic_index.PARSER_VERSION,
+        "parser_pass": parser_pass,
         "unowned_rows_as_of": unowned.get("at"),
         "unit_anchors": anchors,
         "case_twins": twins,

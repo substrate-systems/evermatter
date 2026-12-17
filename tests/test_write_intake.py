@@ -8556,14 +8556,14 @@ def test_the_closest_titles_come_nearest_first_and_a_large_vault_keeps_its_resem
     scan over every title took seconds on a large vault, past the call's budget; and a title-count cap then dropped
     every misspelling's suggestion on a vault above the cap."""
     held = ["a rollout plan for the flag review board", "rollout plan", "rollout plans", "rollout plam", "unrelated page"]
-    assert page_names._titles_nearest("rollout plan", held) == [  # noqa: SLF001
+    assert page_names._titles_nearest("rollout plan", held) == ([  # noqa: SLF001
         "rollout plan", "rollout plans", "a rollout plan for the flag review board", "rollout plam",
-    ]
+    ], True)
     large = [f"filler title {number}" for number in range(6_000)]
-    assert page_names._titles_nearest("filler titel 1", large)[0] == "filler title 1"  # noqa: SLF001
-    # A spent budget still names the titles that contain the value, and no resemblance.
-    assert page_names._titles_nearest("filler titel 1", large, budget_s=0) == []  # noqa: SLF001
-    assert page_names._titles_nearest("filler title 1", large, budget_s=0)[0] == "filler title 1"  # noqa: SLF001
+    assert page_names._titles_nearest("filler titel 1", large)[0][0] == "filler title 1"  # noqa: SLF001
+    # A spent budget still names the titles that contain the value, no resemblance, and says the scan stopped.
+    assert page_names._titles_nearest("filler titel 1", large, budget_s=0) == ([], False)  # noqa: SLF001
+    assert page_names._titles_nearest("filler title 1", large, budget_s=0)[0][0] == "filler title 1"  # noqa: SLF001
 
 
 def test_a_public_tool_names_the_closest_titles_without_their_paths(

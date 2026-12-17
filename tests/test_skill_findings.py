@@ -380,7 +380,7 @@ def test_a_stable_skill_name_with_spaces_is_reported_as_invalid(skills_vault):
 
 
 def test_a_skill_with_frontmatter_past_its_expansion_budget_is_reported_and_withheld(skills_vault, monkeypatch):
-    monkeypatch.setattr(vault, "_SKILL_FRONTMATTER_BYTES", 1200)
+    monkeypatch.setattr(vault, "_SKILL_FRONTMATTER_BYTES", 350)
     _write(skills_vault, BAD, (
         "---\nname: bad\ndescription: Use for an expansion check.\n"
         "common: &label Repeat this shared caption across the sample categories.\n"
@@ -494,6 +494,46 @@ def test_a_file_name_the_server_cannot_open_does_not_stop_the_skills_audit(skill
     )
     listed = _listed(skills_vault)
     assert "zeta" not in listed and "alpha" in listed
+
+
+def test_a_stored_file_without_its_body_is_withheld_instead_of_asking_for_a_repeat(skills_vault, monkeypatch):
+    """A body the store keeps missing reads the same on every repeat, so "run again" would never end."""
+    steps = f"{KB}/Skills/zeta/references/steps.md"
+    _put_file(skills_vault, steps, b"# Steps\n")
+    _refresh(skills_vault)
+    prefixes = reserved_paths.iter_stored_generic_prefixes
+
+    def body_missing(root, refs, **kwargs):
+        refs = list(refs)
+        yield from ((ref, None) for ref in refs if ref == steps)
+        yield from prefixes(root, [ref for ref in refs if ref != steps], **kwargs)
+
+    monkeypatch.setattr(reserved_paths, "iter_stored_generic_prefixes", body_missing)
+    findings, coverage, _ = skill_findings.check(skills_vault)
+
+    (found,) = [finding for finding in findings if finding.meta["class"] == skill_findings.WITHHELD]
+    assert (found.meta["reason"], found.paths, coverage) == (skill_serving.UNREADABLE, ["references/steps.md"], "complete")
+
+
+def test_a_file_deleted_before_its_stored_body_is_read_leaves_partial_coverage(skills_vault, monkeypatch):
+    """The store reads a deleted file the way it reads a missing body; only the deleted one must not warn."""
+    steps = f"{KB}/Skills/zeta/references/steps.md"
+    _put_file(skills_vault, steps, b"# Steps\n")
+    _refresh(skills_vault)
+    prefixes = reserved_paths.iter_stored_generic_prefixes
+
+    def deleted_first(root, refs, **kwargs):
+        refs = list(refs)
+        if steps in refs:
+            (root / steps).unlink()
+            yield steps, None
+        yield from prefixes(root, [ref for ref in refs if ref != steps], **kwargs)
+
+    monkeypatch.setattr(reserved_paths, "iter_stored_generic_prefixes", deleted_first)
+    findings, coverage, _ = skill_findings.check(skills_vault)
+
+    assert coverage == "partial"
+    assert not [finding for finding in findings if finding.meta["class"] == skill_findings.WITHHELD]
 
 
 def test_a_file_removed_while_inspection_opens_it_leaves_partial_coverage(skills_vault, monkeypatch):
