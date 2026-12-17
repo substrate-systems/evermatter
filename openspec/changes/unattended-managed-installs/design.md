@@ -161,6 +161,17 @@ A reboot can start the restored launcher before the script records the exchange.
 Verify the serving generation, the exchange identities, installed files and package list without clearing live caches.
 Report the failed install and restored version even when the new boot supersedes the stop.
 
+#### D4b. Retire the copy only on a proven launcher
+
+Every path that deletes the private copy and its rollback set goes through one gate. The caller names its proof, and the gate checks it before it deletes anything:
+
+- `copy`: the installed files at the launcher path match the saved copy's recorded digest. The helper reads the files themselves; a receipt phase or an exchange identity is not proof.
+- `install`: this transition recorded a verified install of the launcher at the path, forward or rollback.
+
+Any other state keeps the copy, the rollback set and the receipt. The run reports a failed refresh with the explicit resume step. A reboot during the forward install can leave a partly installed launcher serving. The gate then refuses retirement, and the next fresh run refuses until the operator resumes. The same holds for a forward install that finished but was not recorded before the reboot. This adds no automatic restore of a serving unit: recovery from that state stays an operator step, because only a stop the operator starts can prove the launcher is idle.
+
+Why one gate: four review rounds each found another interleaving where a caller inferred the launcher's state from the receipt and deleted the copy while a changed launcher served. Checking contents at the single deletion point covers every caller, including ones added later.
+
 Update the failed-refresh requirement, task 4.4 and the managed upgrade runbook together. Direct the operator to explicit resume for a private copy. Reserve offline uv commands for older freeze-only transitions.
 
 Prove the restore with real packages from different sources. Include an extra package and a changed profile. Remove the shared cache and indexes, replace a wheel with another build of the same version and leave an extra file. Verify the original contents and absence of the extra file. Interrupt recovery after exchange and resume it. A damaged copy must prevent startup.
