@@ -31,7 +31,14 @@ import math
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from . import capabilities, mutation_journal, mutation_lock, relation_options, serving_vault
+from . import (
+    capabilities,
+    mutation_journal,
+    mutation_lock,
+    relation_options,
+    serving_vault,
+    write_intake_kept,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -53,6 +60,8 @@ _SAVE_UNKNOWN = "Whether it was saved is not known."
 _NOTHING_READ = "Nothing was read or changed."
 
 _PENDING_CODE = "MUTATION_ACKNOWLEDGEMENT_PENDING"
+#: The codes whose refusal cannot say whether the write was saved; a caller that counts saves keeps them apart.
+UNKNOWN_FATE_CODES = frozenset({write_intake_kept.OUTCOME_UNKNOWN, _PENDING_CODE})
 
 #: The refusals the seam renders by code: many producers raise them, so the agent-facing message
 #: lives here and the producer's own text moves to diagnostics and the log. The second item is the
@@ -388,7 +397,7 @@ def reply(
             fate = _NOTHING_READ
         if default_after is not None:
             wait_seconds = _after_seconds(refusal) or default_after
-    if code == "MUTATION_OUTCOME_UNKNOWN":
+    if code == write_intake_kept.OUTCOME_UNKNOWN:
         # One next step on every cell (OpenSpec settle-unknown-save-outcomes, decision 7): the seam's fate carries it
         # for a save that the intake keeps, and a call that it cannot keep leads with the producer's read. A reply
         # that runs nothing builds no retry.
