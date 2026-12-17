@@ -11,6 +11,7 @@ import asyncio
 
 import pytest
 from _public_call import public_call
+from test_capture_scopes import HEALTH_ADVISORY, _withhold, write_domains
 from test_connector_boundary import configured_boundary as configured_boundary
 
 from evermatter import (
@@ -18,6 +19,7 @@ from evermatter import (
     commands,
     envelope,
     prominence,
+    source_taxonomy,
     working_set_runtime,
     writer_lease,
 )
@@ -383,3 +385,38 @@ def test_a_proactive_meaning_is_one_sentence_so_the_hooks_fallback_keeps_all_of_
     """An over-cap block is cut at its first ". "; a longer meaning would be cut with it."""
     for meaning in envelope.PROACTIVE_CAPTURE_MEANING.values():
         assert ". " not in meaning
+
+
+def test_the_lowered_domains_ride_activation_once_per_change_under_their_own_digest(served) -> None:
+    """A holder must hear about a new quiet subject, but a policy change must not resend a list it already holds."""
+    write_domains(served, **HEALTH_ADVISORY, finance={"label": "Finance", "proactive_capture": "off"})
+
+    with request_scope(CALLER):
+        first = _activate(served)
+        held = _activate(served, continuity=first["continuity"])
+        envelope.set_disposition("link_acceptance", "confirm-shortcut")
+        policy_only = _activate(served, continuity=first["continuity"])
+        write_domains(served, health={"label": "Health", "proactive_capture": "off"})
+        changed = _activate(served, continuity=first["continuity"])
+        write_domains(served)
+        cleared = _activate(served, continuity=changed["continuity"])
+
+    assert first["capture_scopes"] == {"say": "Finance: save only when asked. Health: ask first."}
+    assert "capture_scopes" not in held
+    assert "capture_policy" in policy_only and "capture_scopes" not in policy_only
+    assert changed["capture_scopes"] == {"say": "Health: save only when asked."}
+    assert cleared["capture_scopes"] == capture_carrier.SCOPES_CLEARED
+
+
+def test_a_caller_who_may_not_read_the_domain_registry_is_not_told_which_domains_are_lowered(served) -> None:
+    """The list names the owner's quiet subjects, so it goes only to a caller whose view admits the domain registry."""
+    write_domains(served, **HEALTH_ADVISORY)
+    reader = _withhold(served, source_taxonomy.registry_path(served).relative_to(served))
+
+    with request_scope(reader):
+        withheld = _activate(served)
+    with request_scope(CALLER):
+        open_ = _activate(served)
+
+    assert "capture_scopes" not in withheld
+    assert open_["capture_scopes"] == {"say": "Health: ask first."}
