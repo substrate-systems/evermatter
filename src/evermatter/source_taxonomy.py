@@ -448,6 +448,8 @@ class SourceTaxonomy:
     kind_aliases: Mapping[str, str] = field(default_factory=dict)
     domain_aliases: Mapping[str, str] = field(default_factory=dict)
     findings: tuple[str, ...] = ()
+    #: False when the overlay could not be parsed, so this is the built-ins alone and an owner's row may be missing.
+    readable: bool = True
     selected_spec: vocabulary_registry.RegistrySpec | None = field(
         default=None, compare=False, repr=False
     )
@@ -666,6 +668,7 @@ def _unreadable(exc: Exception) -> SourceTaxonomy:
         kind_aliases=dict(_builtin_kind_aliases()),
         domain_aliases=dict(_builtin_domain_aliases()),
         findings=(f"{_REGISTRY_FILENAME} is unreadable: {exc}",),
+        readable=False,
     )
 
 
@@ -695,6 +698,7 @@ def taxonomy_from_data(data: object, *, governed: bool = False) -> SourceTaxonom
             kind_aliases=dict(_builtin_kind_aliases()),
             domain_aliases=dict(_builtin_domain_aliases()),
             findings=(f"{_REGISTRY_FILENAME} is not a mapping",),
+            readable=False,
         )
     kinds = _merge_section(
         "source_kind", builtin_kinds(), data.get(_KIND_SECTION), findings
@@ -1396,6 +1400,17 @@ class _Adapter:
 
     def remove(self, document: dict[str, Any], key: str) -> None:
         document[self.section].pop(key, None)
+
+    def owner_note(
+        self, previous: vocabulary_registry.Entry, entry: vocabulary_registry.Entry | None
+    ) -> str | None:
+        """Where the owner's value on a key went when the key was deprecated or removed, or None when it held none."""
+        value = previous.attributes.get("proactive_capture")
+        if self.axis != "domain" or not value:
+            return None
+        from . import capture_scopes
+
+        return capture_scopes.carried_note(value, entry.replaced_by if entry else None, removed=entry is None)
 
     def render(self, document: Mapping[str, Any]) -> str:
         header = "".join(

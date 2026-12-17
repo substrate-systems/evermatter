@@ -335,10 +335,14 @@ def identity(
     return review_id, fingerprint
 
 
-def _proactive_capture_permitted() -> bool:
+def _proactive_capture_permitted(vault_root: Path | None = None, frontmatter: Mapping[str, Any] | None = None) -> bool:
+    """Whether proactive capture is permitted here; for a page when its frontmatter is given, so its domains lower it."""
+    from types import SimpleNamespace
+
     from . import capture_sweep
 
-    return capture_sweep._proactive_capture_permitted()
+    page = None if frontmatter is None else SimpleNamespace(frontmatter=frontmatter)
+    return capture_sweep._proactive_capture_permitted(vault_root, page)
 
 
 def advisory_size(advisory: Mapping[str, Any]) -> int:
@@ -396,6 +400,10 @@ def build_advisory(
     except (OSError, UnicodeDecodeError, reserved_paths.ReservedPathLeafError):
         return None
     page_hash = vault_module.content_hash(text)
+    frontmatter, _body, _raw = vault_module.parse_frontmatter(text)
+    # The vault-wide check above is the cheap exit; the page's own domains may lower it further.
+    if not _proactive_capture_permitted(Path(vault_root), frontmatter if isinstance(frontmatter, dict) else {}):
+        return None
     review_id, fingerprint = identity(
         target_ref=target_ref,
         klass=row.klass,
@@ -420,7 +428,6 @@ def build_advisory(
     # Each option carries the exact call, spelled for the surface serving this request.
     options: list[dict[str, Any]] = []
     if row.klass == "naming":
-        frontmatter, _body, _raw = vault_module.parse_frontmatter(text)
         current = frontmatter.get("learned_aliases") if isinstance(frontmatter, dict) else None
         options.append(
             {

@@ -16,6 +16,7 @@ from test_connector_boundary import configured_boundary as configured_boundary
 
 from evermatter import (
     capture_carrier,
+    capture_scopes,
     commands,
     envelope,
     prominence,
@@ -401,11 +402,24 @@ def test_the_lowered_domains_ride_activation_once_per_change_under_their_own_dig
         write_domains(served)
         cleared = _activate(served, continuity=changed["continuity"])
 
-    assert first["capture_scopes"] == {"say": "Finance: save only when asked. Health: ask first."}
+    assert first["capture_scopes"] == {"say": f"{capture_scopes.BLOCK_LEAD} finance: save only when asked. health: ask first."}
     assert "capture_scopes" not in held
     assert "capture_policy" in policy_only and "capture_scopes" not in policy_only
-    assert changed["capture_scopes"] == {"say": "Health: save only when asked."}
+    assert changed["capture_scopes"] == {"say": f"{capture_scopes.BLOCK_LEAD} health: save only when asked."}
     assert cleared["capture_scopes"] == capture_carrier.SCOPES_CLEARED
+
+
+def test_a_holder_of_the_list_is_told_when_the_registry_cannot_be_read_never_that_it_cleared(served) -> None:
+    """A broken overlay must not tell a conversation that holds the owner's list that no domain is lowered any more."""
+    write_domains(served, **HEALTH_ADVISORY)
+
+    with request_scope(CALLER):
+        first = _activate(served)
+        source_taxonomy.registry_path(served).write_text("domains: [unclosed\n", encoding="utf-8")
+        source_taxonomy.clear_cache()
+        broken = _activate(served, continuity=first["continuity"])
+
+    assert broken["capture_scopes"] == {"say": capture_scopes.UNREADABLE_BLOCK}
 
 
 def test_a_caller_who_may_not_read_the_domain_registry_is_not_told_which_domains_are_lowered(served) -> None:
@@ -419,4 +433,4 @@ def test_a_caller_who_may_not_read_the_domain_registry_is_not_told_which_domains
         open_ = _activate(served)
 
     assert "capture_scopes" not in withheld
-    assert open_["capture_scopes"] == {"say": "Health: ask first."}
+    assert open_["capture_scopes"] == {"say": f"{capture_scopes.BLOCK_LEAD} health: ask first."}

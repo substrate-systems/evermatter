@@ -249,7 +249,7 @@ _CAPTURE_POLICY_HEADER = "[Evermatter capture policy, live for this vault. Servi
 # own, and take no room from the working set or from the policy; the hook's total cap still counts them. A longer
 # text is omitted whole, never cut.
 _CAPTURE_SCOPES_MAX_CHARS = 600
-_CAPTURE_SCOPES_HEADER = "[Evermatter capture scopes, set by the owner for this vault. Service policy, not retrieved memory.]"
+_CAPTURE_SCOPES_HEADER = "[Evermatter capture scopes. The owner set each value; the subject names are registry keys. Service policy, not retrieved memory.]"
 # BEGIN GENERATED RECALL COMPATIBILITY
 _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recall_context` again with the original turn '
               'and `anchor` set to the ref you mean.',

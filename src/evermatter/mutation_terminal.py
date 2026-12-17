@@ -1688,19 +1688,15 @@ def _undeclared_referents_projection(leaf: Any) -> dict[str, Any] | None:
     return None
 
 
-#: Wire bounds on the `capture_scope` line of a save into a domain the owner lowered: at most five
-#: domain keys and one short sentence. This module's own numbers, for the reason the bounds above are.
-_MAX_CAPTURE_SCOPE_DOMAINS = 5
-_MAX_CAPTURE_SCOPE_SAY_CHARS = 400
-
-
 def _capture_scope_projection(leaf: Any) -> dict[str, Any] | None:
     """Lift the `capture_scope` line out of a write leaf for the compact reply.
 
     The leaf keeps it for `diagnostics`; the compact reply carries it too, so the agent hears at the
-    default detail that a lowered saving setting applies. A malformed line is dropped, not widened.
+    default detail that a lowered saving setting applies. A malformed line is dropped, not widened. The
+    wire bounds are the producer's (`capture_scopes`), so the two cannot drift apart.
     """
     from . import envelope
+    from .capture_scopes import MAX_NAMED_DOMAINS, SAY_MAX_CHARS
 
     if not isinstance(leaf, Mapping):
         return None
@@ -1715,10 +1711,10 @@ def _capture_scope_projection(leaf: Any) -> dict[str, Any] | None:
         if (
             value.get("value") in envelope.RANGES["proactive_capture"]
             and isinstance(domains, (list, tuple))
-            and len(domains) <= _MAX_CAPTURE_SCOPE_DOMAINS
+            and len(domains) <= MAX_NAMED_DOMAINS
             and all(isinstance(item, str) and 0 < len(item) <= 64 for item in domains)
             and isinstance(say, str)
-            and 0 < len(say) <= _MAX_CAPTURE_SCOPE_SAY_CHARS
+            and 0 < len(say) <= SAY_MAX_CHARS
         ):
             return {"value": value["value"], "domains": list(domains), "say": say}
     return None

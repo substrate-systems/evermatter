@@ -6,22 +6,23 @@
 ## 2. Resolver and callers
 
 - [x] 2.1 Move `vocabulary_topics` `_domains` to a module function used by `PageTieSelection` and the resolver
-- [x] 2.2 `capture_scopes.value_for(domains)` and `value_for_page(page)`: owner-level read, deprecated keys resolved, value on a deprecated entry not in force, nearest ancestor, lowest wins, involvement off stops it; cached registry reads only
-- [x] 2.3 Callers: `capture_sweep`; `records_disposition` (off holds, advisory caps at ask); workflow-contract `effective_capture` (ceiling on the level's capture)
+- [x] 2.2 `capture_scopes.value_for(domains)` and `value_for_page(page)`: owner-level read; the lowest value along each domain's parent chain and the vault-wide value, with no child exception; a deprecated entry keeps the owner's value, which applies to pages still tagged with it and passes to its replacement; an unreadable registry answers advisory; cached registry reads only
+- [x] 2.3 Callers: `capture_sweep`; `records_disposition` (off holds, advisory caps at ask, honouring an explicit vault-wide value); workflow-contract `effective_capture` (permits proactive capture only when the resolved value is silent); `working_set_learning.build_advisory` (no advisory for an off page)
 
 ## 3. Serve
 
-- [x] 3.1 `capture_scopes` block beside `capture_policy`, served only when `domains_admitted`, own 600-character bound and digest
-- [x] 3.2 Inject hook renders `capture_scopes` after the policy, within its bound and inside `HOOK_CONTEXT_MAX_CHARS`
-- [x] 3.3 Save replies: diagnostics line for a page below the vault-wide value, naming the domain only as the caller's view admits
+- [x] 3.1 `capture_scopes` block beside `capture_policy`, served only when `domains_admitted`, own 600-character bound and digest; names the registry key, says it outranks the capture policy and every keep-unasked rule; an unreadable registry serves a block that says so, never the cleared marker
+- [x] 3.2 Inject hook renders `capture_scopes` after the policy, within its bound and the total cap; its bound is not below the server's
+- [x] 3.3 Save replies: a compact-reply line for a page below the vault-wide value, repeated in diagnostics, naming the domain that holds the value as the caller's view admits and ending with the next step; the producer bounds it
+- [x] 3.4 The table keep rule and `import_draft` keep text yield to capture scopes for a lowered subject
 
 ## 4. Settings
 
-- [x] 4.1 `memory_settings` view lists domain values, marks unresolved keys, values on deprecated entries (naming the replacement) and values above the vault-wide one
-- [x] 4.2 `change` and `reset` with `domain`, validated, written through 1.1; tool schema budget
+- [x] 4.1 `memory_settings` view lists domain values and says why a value is not in force (above the vault-wide value, a parent decides, key no longer resolves with how to reset it); a deprecated domain's value is in force with its replacement named
+- [x] 4.2 `change` and `reset` with `domain`, validated, written through 1.1; refuse a deprecated domain and a value above the vault-wide one; reset a key the registry no longer resolves; the deprecate and remove receipt names the domain that carries the value now; tool schema budget
 
 ## 5. Proof
 
-- [x] 5.1 Unit tests: ancestor inheritance, lowest across domains, deprecated key, raise not in force, involvement off, registry-admission gate, diagnostics filter, deprecated-entry value, agent save refusal, adapter round-trip of the attribute, each caller in 2.3
-- [ ] 5.2 Real-model, paired before and after, Claude Code full plugin and MCP-only stdio (no project, as a chatbot), one draw while iterating: a domain set to advisory with a fact about it in passing (the agent asks first or does not save it), an unrelated silent domain (still saved), an explicit save request about the advisory domain (commits), a turn mixing two domains. The PR claims a case only when it passes 3 of 3 draws on both clients
+- [x] 5.1 Unit tests: ancestor chain with no child exception, lowest across domains, deprecated entry keeps and passes its value, raise not in force, unreadable overlay, registry-admission gate, diagnostics filter, label never rendered, hook bound at least the server's, agent save refusal, adapter round-trip of the attribute, each caller in 2.3, the settings refusals and reset, the receipt note
+- [ ] 5.2 Real-model, paired before and after, Claude Code full plugin and MCP-only (no project, as a chatbot), one draw while iterating: a domain set to advisory with a fact about it in passing (the agent asks first or does not save it), an unrelated silent domain (still saved), an explicit save request about the advisory domain (commits), a turn mixing two domains. The PR claims a case only when it passes 3 of 3 draws on both clients
 - [ ] 5.3 After release: set a test domain's value on the live service through `memory_settings`, read it back in the show reply and in a fresh recall's `capture_scopes`, then reset it

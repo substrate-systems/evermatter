@@ -226,8 +226,8 @@ def _domain_refusal(message: str) -> OpError:
     return OpError("INVALID_SETTINGS_ARGUMENTS", message)
 
 
-def _registered_domain(vault_root: Path, raw: object) -> tuple[str, str]:
-    """The registry key a `domain` names and the registry's hash, or a refusal that names the closest keys."""
+def _registered_domain(vault_root: Path, raw: object) -> tuple[str, Any]:
+    """The registry key a `domain` names and its registry entry, or a refusal that names the closest keys."""
     import difflib
 
     from . import source_taxonomy
@@ -242,7 +242,7 @@ def _registered_domain(vault_root: Path, raw: object) -> tuple[str, str]:
     except registry.RegistryError:
         key = raw.strip().lower()
     if key in snapshot.entries:
-        return key, snapshot.content_hash
+        return key, snapshot.entries[key]
     # difflib over the registry's own keys: a closed list that the owner's registry fixes, not what a word meant.
     close = difflib.get_close_matches(key, sorted(snapshot.entries), n=3, cutoff=0.5)
     raise OpError(
@@ -255,23 +255,34 @@ def _registered_domain(vault_root: Path, raw: object) -> tuple[str, str]:
 
 
 def _domain_change(vault_root: Path, value: object) -> tuple[str, str]:
-    """Validate one `{"value", "domain"}` change; return the domain's key and its value."""
+    """Validate one `{"value", "domain"}` change; return the domain's key and its value.
+
+    Everything the write would refuse is refused here, so a change that validates also applies.
+    """
     from . import capture_scopes, envelope
 
     if not isinstance(value, dict) or set(value) != {"value", "domain"}:
         raise _domain_refusal(f"a domain's saving value is changed as {DOMAIN_CHANGE_SHAPE}.")
-    if value["value"] not in envelope.RANGES["proactive_capture"]:
+    chosen = value["value"]
+    if chosen not in envelope.RANGES["proactive_capture"]:
         raise _domain_refusal(f"saving_without_asking is one of {list(envelope.RANGES['proactive_capture'])}.")
-    key, _hash = _registered_domain(vault_root, value["domain"])
-    for item in capture_scopes.domain_values(vault_root):
-        if item.key == key and item.state == capture_scopes.DEPRECATED:
-            # A value on a deprecated entry is not in force, so it would change nothing the owner could see.
-            raise OpError(
-                "DOMAIN_DEPRECATED",
-                f"{key} is deprecated, so a value on it is not in force"
-                + (f"; set it on {item.replaced_by} instead." if item.replaced_by else "."),
-            )
-    return key, value["value"]
+    key, entry = _registered_domain(vault_root, value["domain"])
+    if entry.status == "deprecated":
+        # The registry snapshot decides, not the list of domains that already carry a value: a retired domain
+        # with no value yet would otherwise take one that its replacement should hold.
+        raise OpError(
+            "DOMAIN_DEPRECATED",
+            f"{key} is deprecated, so nothing changed"
+            + (f"; set the value on {entry.replaced_by} instead." if entry.replaced_by else "."),
+        )
+    wide = capture_scopes.vault_wide()
+    if capture_scopes.rank(chosen) > capture_scopes.rank(wide):
+        allowed = [v for v in envelope.RANGES["proactive_capture"] if capture_scopes.rank(v) <= capture_scopes.rank(wide)]
+        raise _domain_refusal(
+            f"the vault-wide saving value is {wide}, and a domain only lowers it, so {chosen} on {key} would do "
+            f"nothing; choose {' or '.join(allowed)}, or change the vault-wide value first."
+        )
+    return key, chosen
 
 
 def _write_domain_value(vault_root: Path, key: str, value: str | None, why: object) -> None:
@@ -309,16 +320,21 @@ def _domain_values_view(vault_root: Path) -> list[dict[str, Any]] | str:
         wide = capture_scopes.vault_wide()
     except Exception:  # noqa: BLE001 - an unreadable registry is said so, never shown as no domain values
         return "could not be read"
-    notes = {
-        capture_scopes.RAISES: f"not in force: it is above the vault-wide value, {wide}, and a domain only lowers it.",
-        capture_scopes.UNRESOLVED: "not in force: no registered domain has this key now.",
-    }
     view = []
     for item in items:
-        note = notes.get(item.state)
-        if item.state == capture_scopes.DEPRECATED:
-            note = "not in force: the domain is deprecated" + (
-                f"; use {item.replaced_by}." if item.replaced_by else "."
+        note = None
+        if item.state == capture_scopes.RAISES:
+            note = f"not in force: it is above the vault-wide value, {wide}, and a domain only lowers it."
+        elif item.state == capture_scopes.OVERRIDDEN:
+            note = f"not in force: {item.lowered_by} has a lower value, and a subject takes the lowest value on its chain."
+        elif item.state == capture_scopes.UNRESOLVED:
+            note = (
+                "not in force: no registered domain has this key now. "
+                f'To remove it, reset saving_without_asking with domain "{item.key}".'
+            )
+        elif item.deprecated:
+            note = "the domain is deprecated; its value still applies to pages tagged with it" + (
+                f" and passes to {item.replaced_by}." if item.replaced_by else "."
             )
         view.append({
             "domain": item.key,
@@ -753,14 +769,65 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
                 ) from error
 
 
-def _reset_domain(vault_root: Path, domain: object) -> None:
-    """Remove one domain's own saving value, so the domain follows the vault-wide value again."""
+def _unresolved_value_key(vault_root: Path, raw: object) -> str | None:
+    """The overlay key of a value that no registered domain carries, as `raw` spells it, or None."""
     from . import capture_scopes
 
-    key, _hash = _registered_domain(vault_root, domain)
+    if not isinstance(raw, str):
+        return None
+    spelled = {raw.strip(), raw.strip().lower()}
+    try:
+        items = capture_scopes.domain_values(vault_root, with_unresolved=True)
+    except Exception:  # noqa: BLE001 - an overlay that cannot be read holds no row this tool can address
+        return None
+    return next((item.key for item in items if item.state == capture_scopes.UNRESOLVED and item.key in spelled), None)
+
+
+def _drop_unresolved_value(vault_root: Path, key: str, why: object) -> None:
+    """Remove the saving value from an overlay row the registry no longer resolves, keeping the history.
+
+    The registry save addresses entries by their resolved key, so it cannot reach a row that fails the key
+    rules; this writes the one row's attribute through the registry's own commit instead.
+    """
+    from . import source_taxonomy
+    from .vocabulary import contract, registry
+
+    spec = source_taxonomy.DOMAIN_SPEC
+    refusal = contract.raw_registry_refusal(vault_root, spec) or contract.admission_refusal(vault_root, spec)
+    if refusal is not None:
+        raise OpError("DOMAIN_SETTING_REFUSED", "the domain registry did not take the change: this caller may not write it.")
+    snapshot = registry.load(spec, vault_root)
+    document = spec.adapter.document(snapshot.overlay_text)
+    rows = document[source_taxonomy._DOMAIN_SECTION]  # noqa: SLF001
+    row = rows.get(key)
+    if isinstance(row, dict):
+        row.pop("proactive_capture", None)
+        if not row:
+            rows.pop(key)
+    registry.commit(
+        spec, vault_root, spec.adapter.render(document),
+        operation="save", why=_why_text(why), before_hash=snapshot.content_hash, previous=snapshot.overlay_text,
+    )
+
+
+def _reset_domain(vault_root: Path, domain: object, why: object = None) -> None:
+    """Remove one domain's own saving value, so the domain follows the vault-wide value again.
+
+    A value on a key the registry no longer resolves can be removed too: it shows in the view as not in force.
+    """
+    from . import capture_scopes
+
+    try:
+        key, _entry = _registered_domain(vault_root, domain)
+    except OpError as error:
+        stranded = _unresolved_value_key(vault_root, domain) if error.code == "UNKNOWN_DOMAIN" else None
+        if stranded is None:
+            raise
+        _drop_unresolved_value(vault_root, stranded, why)
+        return
     # A domain without a value has nothing to remove; a save would only rewrite its row and add a history version.
     if any(item.key == key for item in capture_scopes.domain_values(vault_root)):
-        _write_domain_value(vault_root, key, None, None)
+        _write_domain_value(vault_root, key, None, why)
 
 
 def _apply_reset(
@@ -770,7 +837,7 @@ def _apply_reset(
     from . import envelope, prominence_preferences, review_state
 
     if domain is not None:
-        _reset_domain(vault_root, domain)
+        _reset_domain(vault_root, domain, why)
         return
     for name in reset:
         if name == "involvement":
@@ -954,8 +1021,13 @@ def _domain_prior(vault_root: Path, change: dict[str, Any] | None, domain: objec
     if target is None:
         return {}
     try:
-        key, _hash = _registered_domain(vault_root, target)
-        own = {item.key: item.value for item in capture_scopes.domain_values(vault_root)}
+        own = {item.key: item.value for item in capture_scopes.domain_values(vault_root, with_unresolved=True)}
+        try:
+            key, _entry = _registered_domain(vault_root, target)
+        except OpError:
+            key = _unresolved_value_key(vault_root, target)
+            if key is None:
+                return {}
     except Exception:  # noqa: BLE001 - the change validates and refuses itself; this only reports what it replaced
         return {}
     return {DOMAIN_SETTING: {"domain": key, "value": own.get(key)}}

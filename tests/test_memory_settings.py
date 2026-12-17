@@ -601,7 +601,7 @@ def test_a_domain_change_that_cannot_apply_is_refused_with_what_to_change(owner,
     assert _domain_row(shown, "health") is None
 
 
-def test_the_show_marks_a_value_that_is_not_in_force_and_a_change_to_one_is_refused(owner, vault):
+def test_the_show_says_which_values_are_not_in_force_and_why(owner, vault):
     """A value the owner can see but that does nothing must say why, or they think the subject is protected."""
     from test_capture_scopes import write_domains
 
@@ -611,19 +611,87 @@ def test_the_show_marks_a_value_that_is_not_in_force_and_a_change_to_one_is_refu
     write_domains(
         vault,
         travel={"label": "Travel", "proactive_capture": "silent"},
+        finance={"label": "Finance", "proactive_capture": "off"},
+        budgeting={"label": "Budgeting", "parent": "finance", "proactive_capture": "advisory"},
         legacy={"label": "Legacy", "status": "deprecated", "replaced_by": "finance", "proactive_capture": "off"},
         **{"z" * 45: {"label": "Hand edited", "proactive_capture": "off"}},
     )
 
     with request_scope(owner):
         shown = _invoke(vault)
-        with pytest.raises(OpError) as error:
-            _invoke(vault, change={"saving_without_asking": {"value": "off", "domain": "legacy"}})
 
     assert _domain_row(shown, "travel")["in_force"] is False and "above the vault-wide value" in _domain_row(shown, "travel")["note"]
-    assert "use finance" in _domain_row(shown, "legacy")["note"]
-    assert _domain_row(shown, "z" * 45)["in_force"] is False and "no registered domain" in _domain_row(shown, "z" * 45)["note"]
-    assert error.value.code == "DOMAIN_DEPRECATED" and "finance" in error.value.message
+    assert _domain_row(shown, "budgeting")["in_force"] is False and "finance has a lower value" in _domain_row(shown, "budgeting")["note"]
+    assert _domain_row(shown, "legacy")["in_force"] is True and "passes to finance" in _domain_row(shown, "legacy")["note"]
+    stranded = _domain_row(shown, "z" * 45)
+    assert stranded["in_force"] is False and "no registered domain" in stranded["note"] and "reset saving_without_asking" in stranded["note"]
+
+
+@pytest.mark.parametrize(
+    ("domain", "value", "code", "names"),
+    [
+        ("legacy", "off", "DOMAIN_DEPRECATED", "finance"),
+        ("old-spelling", "off", "DOMAIN_DEPRECATED", "finance"),
+        ("travel", "silent", "INVALID_SETTINGS_ARGUMENTS", "vault-wide saving value is advisory"),
+    ],
+    ids=["deprecated-with-a-value", "deprecated-without-one", "above-the-vault-wide-value"],
+)
+def test_a_value_that_would_do_nothing_or_sit_on_a_retired_domain_is_refused_at_validation(owner, vault, domain, value, code, names):
+    """A change that the show would then mark as not in force must be refused up front, naming where the value belongs."""
+    from test_capture_scopes import write_domains
+
+    from evermatter import envelope
+
+    envelope.set_disposition("proactive_capture", "advisory")
+    write_domains(
+        vault,
+        legacy={"label": "Legacy", "status": "deprecated", "replaced_by": "finance", "proactive_capture": "off"},
+        **{"old-spelling": {"label": "Old spelling", "status": "deprecated", "replaced_by": "finance"}},
+        travel={"label": "Travel"},
+    )
+
+    with request_scope(owner):
+        with pytest.raises(OpError) as error:
+            _invoke(vault, change={"saving_without_asking": {"value": value, "domain": domain}})
+
+    assert error.value.code == code and names in error.value.message
+
+
+def test_a_value_on_a_deprecated_domain_can_be_reset(owner, vault):
+    """A deprecated domain keeps its value in force, so the owner must be able to clear it, not only see it."""
+    from test_capture_scopes import write_domains
+
+    from evermatter import capture_scopes
+
+    write_domains(
+        vault,
+        legacy={"label": "Legacy", "status": "deprecated", "replaced_by": "finance", "proactive_capture": "off"},
+        finance={"label": "Finance"},
+    )
+
+    with request_scope(owner):
+        reply = _invoke(vault, reset=["saving_without_asking"], domain="legacy")
+
+    assert "is now unset" in reply["user_summary"]
+    assert capture_scopes.domain_values(vault, with_unresolved=True) == ()
+
+
+def test_a_value_on_a_key_the_registry_no_longer_resolves_can_be_reset(owner, vault):
+    """A stranded value that the view lists but that no tool call can remove leaves the owner with a setting they cannot clear."""
+    from test_capture_scopes import write_domains
+
+    from evermatter import capture_scopes
+
+    stranded = "z" * 45
+    write_domains(vault, **{stranded: {"label": "Hand edited", "proactive_capture": "off"}}, travel={"label": "Travel"})
+
+    with request_scope(owner):
+        reply = _invoke(vault, reset=["saving_without_asking"], domain=stranded)
+        shown = _invoke(vault)
+
+    assert "is now unset" in reply["user_summary"] and "It was off" in reply["user_summary"]
+    assert _domain_row(shown, stranded) is None
+    assert capture_scopes.domain_values(vault, with_unresolved=True) == ()
 
 
 def test_a_domain_value_changed_elsewhere_makes_a_later_change_stale(owner, vault, monkeypatch):

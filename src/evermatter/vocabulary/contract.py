@@ -874,25 +874,32 @@ def _restore_route(spec: RegistrySpec, version: str) -> str:
     })
 
 
-def _removal_line(spec: RegistrySpec, key: str, outcome: Mapping[str, Any], route: str) -> str:
-    """The receipt line for a removed or deprecated key; a pages list that is too long drops."""
+def _removal_line(
+    spec: RegistrySpec, key: str, outcome: Mapping[str, Any], route: str, carried: str | None = None
+) -> str:
+    """The receipt line for a removed or deprecated key; a pages list that is too long drops.
+
+    `carried` says where an owner's value on the key went; it comes before the revert route and stays
+    when the pages list drops.
+    """
+    tail = f"{carried} Revert: {route}" if carried else f"Revert: {route}"
     if outcome["action"] == "removed":
-        return f"{spec.name}: removed {key}, which nothing used. Revert: {route}"
+        return f"{spec.name}: removed {key}, which nothing used. {tail}"
     successor = f" in favour of {outcome['replaced_by']}" if outcome["replaced_by"] else ""
     dependants = outcome.get("dependants")
     if dependants is None:
-        return f"{spec.name}: deprecated {key}{successor}. Revert: {route}"
+        return f"{spec.name}: deprecated {key}{successor}. {tail}"
     pages = dependants["pages"] or []
     shown = ", ".join(pages[:_RECEIPT_PAGES])
     more = f" and {len(pages) - _RECEIPT_PAGES} more" if len(pages) > _RECEIPT_PAGES else ""
     uses = f"; {dependants['count']} {dependants['source']} still use it"
     line = f"{spec.name}: deprecated {key}{successor}{uses}"
-    full = f"{line}: {shown}{more}. Revert: {route}" if shown else f"{line}. Revert: {route}"
+    full = f"{line}: {shown}{more}. {tail}" if shown else f"{line}. {tail}"
     from .. import mutation_terminal
 
     # A receipt line past the terminal's bound would drop the whole receipt.
     bound = mutation_terminal._VOCABULARY_RECEIPT_CHARS
-    return full if len(full) <= bound else f"{line}. Revert: {route}"
+    return full if len(full) <= bound else f"{line}. {tail}"
 
 
 def receipt_lines(
@@ -905,14 +912,18 @@ def receipt_lines(
 ) -> list[str]:
     """One line per key a write registered or changed, with its revert route."""
     lines: list[str] = []
+    owner_note = getattr(spec.adapter, "owner_note", None)
     for key in touched:
-        if removal and key in removal:
-            lines.append(_removal_line(spec, key, removal[key], _restore_route(spec, version)))
-            continue
         entry = after_entries.get(key)
+        previous = before.entries.get(key)
+        # A key that left service while it carried an owner's value says where the value went.
+        left_service = entry is None or (entry.status == "deprecated" and (previous is None or previous.status != "deprecated"))
+        carried = owner_note(previous, entry) if owner_note is not None and previous is not None and left_service else None
+        if removal and key in removal:
+            lines.append(_removal_line(spec, key, removal[key], _restore_route(spec, version), carried))
+            continue
         if entry is None:
             continue
-        previous = before.entries.get(key)
         if previous is None:
             verb = "registered"
         elif entry.status == "deprecated" and previous.status != "deprecated":
@@ -926,7 +937,7 @@ def receipt_lines(
         parent = f"parent {entry.parent}" if entry.parent else "no parent"
         lines.append(
             f"{spec.name}: {verb} {key} ({parent}); in effect now for every agent. "
-            f"Revert: {_restore_route(spec, version)}"
+            f"{carried + ' ' if carried else ''}Revert: {_restore_route(spec, version)}"
         )
     return lines
 
