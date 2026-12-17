@@ -1,6 +1,6 @@
 ## 1. Text
 
-- [ ] 1.1 Add the goal sentence to `domain_profiles.ABOUT` (the hook renders the served `about`; it holds no copy).
+- [ ] 1.1 Add the goal sentence to `domain_profiles.ABOUT` (the hook renders the served `about`; it holds no copy). The agent cannot see which categories a curation role maps, so the sentence points to the existing call that lists them rather than naming categories (naming them in code would fix vocabulary in code).
 - [ ] 1.2 Update the scaffold's profile and authoring guidance (`references/profiles.md` goals section, `semantic-authoring.md`) to state the curation conditions: a compiled note with the domain in `topics` (tags do not count) and a category a curation role maps; keep it generic.
 - [ ] 1.3 Add a user note.
 
