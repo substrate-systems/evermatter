@@ -34,7 +34,7 @@ BLOCK_MAX_CHARS = 600
 
 #: One short phrase per value below the top of the closed `envelope.RANGES["proactive_capture"]` range;
 #: `silent` is the top and never lowers anything. Keyed on that closed range, not on vocabulary.
-PHRASE = {"advisory": "ask first", "off": "save only when asked"}
+PHRASE = {"advisory": "ask first", "off": "save only when asked"}  # nosemgrep: ep-word-dict -- closed envelope disposition range.
 
 #: How the owner's value on a domain stands.
 IN_FORCE = "in_force"
