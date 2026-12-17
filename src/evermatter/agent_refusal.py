@@ -5,7 +5,8 @@ remediation prose, and whatever operational details the refusing layer attached.
 keep that block. An MCP agent needs less: what happened to its data, and the exact call that can
 succeed. This module turns the public block into that, once, for every tool.
 
-Compact result: `{"error": {"code", "message", "retry"?, "candidates"?}}`.
+Compact result: `{"error": {"code", "message", "user_summary"?, "retry"?, "candidates"?}}`.
+`user_summary`, when the producer states one, is the outcome in words the agent can repeat to the person.
 `message` says what was refused. When there is no `retry`, it carries the whole remediation next,
 because that text is the only fix the agent gets. A refused write ends it with what happened to the
 data.
@@ -446,6 +447,9 @@ def reply(
     rule = serving_vault.FAILED_WRITE_RULE if failed_write else None
     sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate, rule)
     body: dict[str, Any] = {"code": code, "message": " ".join(filter(None, sentences))}
+    if isinstance(summary := refusal.get("user_summary"), str) and summary:
+        # The producer's sentence for the person, which `message` cannot be when it carries rules for the agent.
+        body["user_summary"] = summary
     diagnostics = dict(kept_diagnostics)
     # A producer's own diagnostics are what its caller needs to act, such as a vocabulary preparation.
     diagnostics.update(_mapping(refusal.get("diagnostics")) or {})

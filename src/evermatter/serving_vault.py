@@ -560,8 +560,9 @@ def refusal(vault_root: Path | str | None, *, held_here: str | None = None):
 
     name = display_name(vault_root)
     found = None if held_here else primary(vault_root)
-    details: dict[str, Any] = {"committed": False}
     lead = f"Nothing was saved: {name} is read-only."
+    # The message carries rule 1 for an agent; a command that reports to the person prints this sentence instead.
+    details: dict[str, Any] = {"committed": False, "user_summary": f"{name} is read-only, so nothing was saved."}
     if held_here:
         message = f"{lead} {held_here} stays held on this vault. Tell the person, and write nothing elsewhere."
     elif found is not None:

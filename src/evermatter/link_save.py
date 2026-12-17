@@ -503,7 +503,9 @@ class _Refused(LinkSaveError):
         self.service_code = detail.get("code")
         # The service ends a refused write with the fate of that write, then the agents' rule for a failed write;
         # the caller says what became of the whole save, to the person, so both go.
-        reason = str(detail.get("message") or "").strip().removesuffix(serving_vault.FAILED_WRITE_RULE).strip()
+        # A producer's `user_summary` is written for the person; its `message` may carry rules for an agent.
+        reason = str(detail.get("user_summary") or detail.get("message") or "").strip()
+        reason = reason.removesuffix(serving_vault.FAILED_WRITE_RULE).strip()
         reason = reason.removesuffix(agent_refusal.NOTHING_SAVED).strip()
         self.reason = reason[:400].rstrip(".") or "it gave no reason"
         # `retry` names a wait only when the same call can succeed later, as for a busy store.
