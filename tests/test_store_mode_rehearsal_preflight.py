@@ -500,7 +500,7 @@ def test_the_remigrated_store_row_shows_the_excused_rows_on_every_verdict(change
                      id="retired-kept-by-the-export"),
         pytest.param({"retired": []}, [("r7", "retire"), ("r8", "add")], "fail", "1 retired lost",
                      id="an-add-row-keeps-no-retired-id"),
-        pytest.param({"retired": []}, None, "fail", "2 retired lost", id="no-history-export"),
+        pytest.param({"retired": []}, None, "incomplete", "no readable relationship-history.jsonl", id="no-history-export"),
         pytest.param({"relationships": [*_SIDE["relationships"], ["r7", "u1", "cites", None, "c.md", "ref-c"]],
                       "retired": ["r8"]}, None, "fail", "relationships revived", id="revived"),
         pytest.param({"relationships": [["r1", "u1", "cites", None, "c.md", "ref-c"]]}, None, "fail",

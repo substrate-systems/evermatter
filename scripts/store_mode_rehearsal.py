@@ -3024,9 +3024,20 @@ def relationships_verdict(report: Mapping[str, Any]) -> tuple[str, str]:
     before, after = report["relationships_before"], report["relationships_after"]
     if not before["relationships"]:
         return "incomplete", "the copy holds no live stored relationship"
-    found = compare_relationships(before, after, exported=report.get("relationship_retirements_exported"))
-    if changed := [f"{len(found[key])} {key.replace('_', ' ')}" for key in RELATIONSHIP_CHANGES if found[key]]:
+    exported = report.get("relationship_retirements_exported")
+    found = compare_relationships(before, after, exported=exported)
+    # Without a readable export a retired id that is no longer stored is unjudged, not lost (D19: missing input).
+    unjudged = found["retired_lost"] if exported is None else []
+    if changed := [
+        f"{len(found[key])} {key.replace('_', ' ')}" for key in RELATIONSHIP_CHANGES
+        if found[key] and not (key == "retired_lost" and unjudged)
+    ]:
         return "fail", ", ".join(changed)
+    if unjudged:
+        return "incomplete", (
+            f"{len(unjudged)} retired relationships are no longer stored and the rollback left no readable "
+            "relationship-history.jsonl to show their retire or supersede rows"
+        )
     if not found["unresolved_targets"]:
         return "incomplete", "the copy holds no unresolved target"
     return "pass", (
@@ -3792,9 +3803,12 @@ class Acceptance(Rehearsal):
         with self.step("stored relationships after the re-migration") as entry:
             after = rig.child(_RELATIONSHIPS_CHILD, None, args.long_step_seconds)
             self.report["relationships_after"] = after
-            exported = self.report["relationship_retirements_exported"] = exported_relationship_ids(
-                self.layout.export / "relationship-history.jsonl"
-            )
+            try:
+                exported = exported_relationship_ids(self.layout.export / "relationship-history.jsonl")
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                exported = None  # the verdict reads None as an unusable export
+                self.report["relationship_history_error"] = f"{type(error).__name__}: {error}"
+            self.report["relationship_retirements_exported"] = exported
             self.report["relationships_compared"] = entry["detail"] = compare_relationships(
                 self.report["relationships_before"], after, exported=exported
             )

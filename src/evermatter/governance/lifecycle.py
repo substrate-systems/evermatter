@@ -2527,6 +2527,32 @@ def recovery_candidates(vault_root: Path) -> Iterator[tuple[Path, dict[str, Any]
                     yield path, _read_json(vault_root, path) or {}
 
 
+def _recovery_guard_path(tombstones: Path, event_id: str, guard_id: str) -> Path:
+    """A staged recovery's guard: its own recovery guard, or the deletion marker it recovers from."""
+    return tombstones / (f"recovery-{event_id}.json" if guard_id == event_id else f"{guard_id}.json")
+
+
+def recovery_signature(vault_root: Path, path: Path, marker: Mapping[str, Any]) -> tuple[Any, Any]:
+    """What must change before a staged recovery that its proof left to reconcile is worth proving again.
+
+    The identity of its marker file and of its guard file. A drain compares this instead of re-reading the
+    whole receipt history for a page only reconcile can settle.
+    """
+    def identity(file: Path) -> tuple[int, int, int] | None:
+        try:
+            stat = file.stat()
+        except OSError:
+            return None
+        return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    event_id, guard_id = marker.get("event_id"), marker.get("guard_id")
+    guard = (
+        identity(_recovery_guard_path(_tombstone_root(vault_root), event_id, guard_id))
+        if receipts._hex(event_id) and receipts._hex(guard_id) else None
+    )
+    return identity(path), guard
+
+
 @dataclass(frozen=True)
 class PendingRecovery:
     operation: LifecycleOperation
@@ -2559,7 +2585,7 @@ def pending_recoveries(
         guard_id = marker.get("guard_id")
         if not receipts._hex(guard_id):
             continue  # Older markers still use the full reconciliation path.
-        guard_path = root / (f"recovery-{event_id}.json" if guard_id == event_id else f"{guard_id}.json")
+        guard_path = _recovery_guard_path(root, event_id, guard_id)
         guard = _read_json(vault_root, guard_path)
         if not guard or guard.get("event_id") != guard_id:
             continue

@@ -3653,6 +3653,59 @@ def test_a_receipt_part_changed_after_the_recovery_record_keeps_the_page_staged(
     )
 
 
+def test_a_recovery_only_reconcile_can_settle_is_not_proven_again_at_every_sweep(stored, service, monkeypatch):
+    """Defect: an interrupted recovery pair passed the cheap ready filter at every sweep, and each sweep
+    re-read and re-verified the whole receipt history before skipping the page it can never settle."""
+    from test_vault_store_embeddings import catch_up, install_encoder
+
+    from evermatter.governance import receipts
+    from evermatter.vault_store import governed
+
+    install_encoder(monkeypatch)
+    receipts.append_event(stored, event_type="disclosure", payload={"outcomes": []}, timestamp="2000-01-01T00:00:00Z")
+    govern(stored, BETA)
+    derived(stored)
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="delete", path=BETA, confirm=True, force_orphan=True)
+    [item] = tombstones(stored)[0]["manifest"]
+    catch_up(stored)
+    call(stored, "manage_memory_file", operation="recover", trash_path=item["trash_path"])
+    catch_up(stored)
+    [closed] = receipts._events_root(stored).glob("*/2000-01.jsonl")
+    original = closed.read_bytes()
+    parked: dict = {}
+
+    def damage(point: str) -> None:
+        if point == "recovery_record":
+            closed.write_bytes(original.replace(b'"durable":false', b'"durable":true ', 1))
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(lifecycle, "_checkpoint", damage)
+        with pytest.raises(receipts.RecoveryChanged):
+            for _ in governed.recovery_turns(stored, threading.Event(), 8, parked):
+                pass
+    closed.write_bytes(original)
+    proofs = []
+    prove = receipts.RecoveryEvidence.__init__
+
+    def counted(self, *args, **kwargs):
+        proofs.append(1)
+        prove(self, *args, **kwargs)
+
+    monkeypatch.setattr(receipts.RecoveryEvidence, "__init__", counted)
+    turns = governed.recovery_turns(stored, threading.Event(), 8, parked)
+    for _ in range(5):
+        while next(turns):
+            pass
+    assert len(proofs) == 1, "the record without its terminal is reconcile's: one proof parks it"
+    assert lifecycle.is_tombstoned(stored, BETA)
+    [marker] = parked
+    marker.write_text(marker.read_text() + " ")  # any change to the marker earns a new proof
+    while next(turns):
+        pass
+    assert len(proofs) == 2
+
+
 def test_a_hold_that_lapses_between_the_recovery_record_and_its_terminal_still_serves_the_page(
     stored, service, monkeypatch
 ):

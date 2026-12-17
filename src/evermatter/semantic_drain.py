@@ -20,6 +20,8 @@ from . import deferred_index, foreground_priority, mode, process_memory, runtime
 log = logging.getLogger(__name__)
 SCAN_LIMIT = 64
 TURN_LIMIT = 8
+#: Quick retries after a concurrent receipt moved a recovery's proof, before the idle poll takes over.
+RECOVERY_CHANGED_RETRIES = 3
 TURN_OVERHEAD_SECONDS = 1.0
 IDLE_POLL_SECONDS = 30.0
 RETRY_POLL_SECONDS = 1.0
@@ -212,13 +214,23 @@ def _recovery_turns(root: Path, stop: threading.Event) -> Iterator[bool]:
     from .governance import receipts
     from .vault_store import governed
 
+    parked: dict[Path, tuple[Any, float, float]] = {}
+    changed = 0
+    failure: str | None = None
     while not stop.is_set():
         try:
-            yield from governed.recovery_turns(root, stop, TURN_LIMIT)
+            for more in governed.recovery_turns(root, stop, TURN_LIMIT, parked):
+                if not more:
+                    changed, failure = 0, None  # a whole sweep finished
+                yield more
         except receipts.RecoveryChanged:
-            yield True  # A concurrent receipt is ordinary traffic. Retry on the next turn.
-        except Exception:  # noqa: BLE001 - marker damage must not stall unrelated vector work
-            log.warning("a recovery stays staged for the next turn or owner reconcile", exc_info=True)
+            # A concurrent receipt is ordinary traffic. Retry soon, then at the idle poll while receipts keep moving.
+            changed += 1
+            yield changed <= RECOVERY_CHANGED_RETRIES
+        except Exception as error:  # noqa: BLE001 - marker damage must not stall unrelated vector work
+            if repr(error) != failure:
+                failure = repr(error)
+                log.warning("a recovery stays staged for the next turn or owner reconcile", exc_info=True)
             yield False
 
 
