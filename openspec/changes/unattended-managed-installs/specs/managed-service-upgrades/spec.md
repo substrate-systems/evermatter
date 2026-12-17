@@ -195,20 +195,28 @@ The script SHALL keep the runtime receipt across reboots until verification or e
 
 #### Scenario: A changed launcher serves after an interrupted refresh
 
-- **WHEN** a reboot or crash leaves a launcher serving whose installed files match no digest that the rollback set records
+- **WHEN** a reboot or crash leaves a launcher serving whose installed files match no digest that the rollback set records, and the receipt records no `forward_install`
 - **THEN** no run retires the private copy, the rollback set or the receipt
 - **AND** the run reports a failed refresh that names the explicit resume
 - **AND** explicit resume stops the verified replacement through protected stop, restores the saved copy and starts and verifies it
 
+#### Scenario: A reboot before a recorded forward install is accepted
+
+- **WHEN** the receipt records `forward_install` and a reboot or crash lands before the script appends the started launcher's digest
+- **THEN** explicit resume verifies the serving launcher's readiness and installed package set, appends its digest, retires the copy and set and clears the receipt
+- **AND** it keeps the new launcher serving and reports the refresh as completed
+
 #### Scenario: A copy that no transition owns
 
 - **WHEN** a fresh refresh finds a published copy and rollback set but no receipt or stop record
-- **THEN** it retires them when the launcher's installed files match a digest the rollback set records, and otherwise refuses and names the explicit resume
+- **THEN** it retires them, because no transition can restore from a set without a receipt
+- **AND** when the launcher's installed files match no digest that the set records, the report names that mismatch
 
 #### Scenario: A crash after the copy is retired
 
 - **WHEN** a run retires the copy and rollback set and stops before it clears the receipt
-- **THEN** explicit resume treats the missing copy and set as already retired, for a forward install and for a rollback, and finishes clearing the receipt
+- **THEN** explicit resume, finding the receipt marked `copy_retired`, treats the missing copy and set as already retired, for a forward install and for a rollback, and finishes clearing the receipt
+- **AND** a missing set under a receipt without that mark stays a refused, reported state
 
 #### Scenario: Another operator meets an unfinished launcher refresh
 
