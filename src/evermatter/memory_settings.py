@@ -914,9 +914,10 @@ def op_memory_settings(
     replaced = {name: prior[name] for name in touched if name in prior and name not in scoped}
     replaced.update(scoped)
     if scoped:
-        # A domain write is a vault write, so the compact save projection keeps only this sentence of the reply.
+        # A domain write is a vault write, so the save projection leads with the leaf's stated `outcome` (named by its
+        # `operation`) and spreads the rest of the leaf; the show's own `user_summary` would otherwise replace the sentence.
         reply["operation"] = DOMAIN_SETTING
-        reply["outcome"] = _domain_outcome(scoped[DOMAIN_SETTING], change)
+        reply["outcome"] = reply["user_summary"] = _domain_outcome(scoped[DOMAIN_SETTING], change)
     if change and context is None and "involvement" in change:
         # The identity-wide write landed, but the detected context's own saved
         # override is still in force there — the reply says so.
