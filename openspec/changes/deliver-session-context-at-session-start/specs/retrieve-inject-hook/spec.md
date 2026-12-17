@@ -64,7 +64,10 @@ The retrieve hook SHALL render session context with the goals first and the skil
 ## MODIFIED Requirements
 
 ### Requirement: Native activation injects changed session context
-When the retrieve hook runs in native MCP activation mode and a credentialed REST lane exists, it SHALL fetch session context with one `recall_context` request to the first credentialed lane, sending an empty turn and the persisted continuity token, within a wall budget of its own that is smaller than the working-set packet's and covers credential discovery, attribution and the request, measured from the start of the fetch. After HTTP 400 it SHALL retry once without `repository` and the folder key, within the same budget, and send no other second request.
+Unless the session's fetch is paused after timeouts, the native MCP hook SHALL request session context or eligible involvement recovery from the first credentialed lane when available.
+It SHALL send one `recall_context` with an empty turn and the persisted token.
+Its wall budget, smaller than working-set mode's and measured from the start of the fetch, SHALL include discovery, attribution and transport.
+Only HTTP 400 SHALL trigger one retry without `repository` and the folder key in that budget.
 
 #### Scenario: First prompt receives session context
 - **WHEN** a new session's first prompt runs the hook in native activation mode with a reachable lane, and no session-start fetch delivered session context
