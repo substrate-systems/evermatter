@@ -238,8 +238,8 @@ def _queue_unsettled(root, writer, monkeypatch, **arguments) -> None:
     ({"operation": "create", "path": store.SKILL.replace("SKILL.md", "references/tides.md"), "content": "Spring tides.\n"},
      "ready"),
 ])
-def test_a_store_mode_recall_that_stops_waiting_says_behind_only_for_a_skill_write(  # noqa: F811
-    served, monkeypatch, queued, expected,
+def test_a_store_mode_recall_that_stops_waiting_says_behind_only_for_a_skill_write(
+    served, monkeypatch, queued, expected,  # noqa: F811 - the store-mode fixture
 ):
     """A request that answers before a skill write is derived may list the skill as it was; lag on other pages must
     not mark the listing behind, which is never `unchanged` and so resends the whole listing on every recall."""
