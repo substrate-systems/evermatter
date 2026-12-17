@@ -38,6 +38,7 @@ from . import (
     semantic_writes,
     temporal,
     unit_edges,
+    unit_references,
     vault,
     working_set_currency,
 )
@@ -1177,6 +1178,15 @@ def observe_memory(
                 },
             )
 
+        # Read before the commit, while the store still resolves links to the line. A deliberate remove stays
+        # allowed (deleting a wrong line is common); refusing it would cost every such delete a second call.
+        broken_links = (
+            unit_references.visible_referrers(
+                vault_root, editable.rel_path, removed_unit, limit=_MAX_BROKEN_LINK_PAGES,
+            )
+            if op == "remove" and removed_unit is not None
+            else ([], 0)
+        )
         try:
             relation_intent = f"\0{relationship_plan.digest}" if relationship_plan else ""
             log_plan = vault.plan_log_writes(
@@ -1247,6 +1257,7 @@ def observe_memory(
             placement_outcome=placement_outcome,
             suffix_read=suffix_read,
             suffix_outcome=suffix_outcome,
+            broken_links=broken_links,
             timings=(
                 timings.as_dict() if timings is not None and write_timings_enabled() else None
             ),
@@ -3497,6 +3508,38 @@ def _dropped_relations_outcome(dropped: tuple[tuple[str, str], ...], *, compact:
     )
 
 
+#: How many pages a remove's reply names when the removed line was linked; its count covers the rest.
+_MAX_BROKEN_LINK_PAGES = 8
+
+#: The agent's step after a remove left links pointing nowhere: the owner hears of it, and a move keeps links.
+BROKEN_LINKS_NEXT_ACTION = (
+    "Tell the owner which pages now link to nothing. To move a line to another page and keep its links, "
+    "use manage_memory with operation observations.move instead of removing and re-adding it."
+)
+
+
+def _broken_links_report(broken: tuple[list[dict[str, str]], int] | None) -> dict[str, Any] | None:
+    """What a remove's reply says about links to the removed line; None when no link pointed at it."""
+    if broken is None:
+        return {"links_unchecked": True, "outcome": "Evermatter could not check which pages link to this line."}
+    pages, total = broken
+    if not total:
+        return None
+    titles = [page["title"] for page in pages]
+    named = ", ".join(titles) + (f" and {total - len(titles)} more" if total > len(titles) else "")
+    outcome = (
+        f"{named} linked to this line, so that link now points nowhere." if total == 1
+        else f"{total} pages linked to this line, so their links now point nowhere: {named}."
+    )
+    return {
+        "links_broken": titles,
+        "links_broken_paths": [page["path"] for page in pages],
+        "links_broken_count": total,
+        "outcome": outcome,
+        "next_action": BROKEN_LINKS_NEXT_ACTION,
+    }
+
+
 def _result(
     *,
     operation: str,
@@ -3516,6 +3559,7 @@ def _result(
     placement_outcome: str | None = None,
     suffix_read: Mapping[str, Any] | None = None,
     suffix_outcome: str | None = None,
+    broken_links: tuple[list[dict[str, str]], int] | None = ([], 0),
     timings: dict[str, Any] | None = None,
     warnings: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -3546,6 +3590,11 @@ def _result(
         value["suffix_read"] = dict(suffix_read)
         outcome = value.get("outcome")
         value["outcome"] = f"{outcome} {suffix_outcome}" if outcome else suffix_outcome
+    if (broken := _broken_links_report(broken_links)) is not None:
+        sentence = broken.pop("outcome")
+        value.update(broken)
+        outcome = value.get("outcome")
+        value["outcome"] = f"{outcome} {sentence}" if outcome else sentence
     if timings is not None:
         value["timings"] = timings
     if warnings:

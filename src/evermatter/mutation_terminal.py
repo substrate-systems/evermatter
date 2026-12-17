@@ -279,6 +279,8 @@ _OPERATIONAL_KEYS = frozenset(
         "vocabulary_sync",
         # The paths of the append-only pages a move repointed; the reply names them by title.
         "pointer_repointed_paths",
+        # The paths of the pages whose links a remove left pointing nowhere; the reply names them by title.
+        "links_broken_paths",
         # Whether the page files have caught up with the store: sync state, read at render.
         "projection",
     }
@@ -2925,10 +2927,18 @@ def project_terminal(
                 or leaf.get("kind_defaulted")
                 or leaf.get("observation_at_end")
                 or leaf.get("suffix_read")
+                or leaf.get("links_broken")
+                or leaf.get("links_unchecked")
             )
             and isinstance(leaf.get("outcome"), str)
         ):
             compact["user_summary"] += f". {leaf['outcome']}"
+        if isinstance(leaf, Mapping) and isinstance(broken := leaf.get("links_broken"), list):
+            # A remove left these readable pages linking to nothing; the agent names them to the person.
+            compact["links_broken"] = [title for title in broken if isinstance(title, str)]
+            compact["links_broken_paths"] = [
+                path for path in leaf.get("links_broken_paths") or () if isinstance(path, str)
+            ]
         if added := _plan_fields_added(leaf):
             # The person hears of the schema change that the write made to their plan, not only the agent.
             # Plain words, since the agent repeats this to the person; Planning fixes the two window fields.
