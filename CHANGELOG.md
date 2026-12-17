@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.247.0](https://github.com/substrate-systems/evermatter/compare/v0.246.0...v0.247.0) (2026-12-17)
+
+
+### Features
+
+* **hooks:** deliver session context at session start, goals first within the client's cap ([#4186](https://github.com/substrate-systems/evermatter/issues/4186)) ([760263d](https://github.com/substrate-systems/evermatter/commit/760263d06ae4962a3ff721ebb8dd7a7e89f437b3))
+* **media:** read the exact frame and a recording's sound, and play a range through a link ([#4106](https://github.com/substrate-systems/evermatter/issues/4106)) ([bd4d7cc](https://github.com/substrate-systems/evermatter/commit/bd4d7cc417ee72ba88a78c2232fd5e23882fe1d6))
+* **tools:** keep files the person shows, unasked, on every client ([#4188](https://github.com/substrate-systems/evermatter/issues/4188)) ([86f6cfd](https://github.com/substrate-systems/evermatter/commit/86f6cfd03663d39e79206a6e3b823f13e1be451e))
+
+
+### Bug Fixes
+
+* **curation:** record the time each relocation step takes ([#4205](https://github.com/substrate-systems/evermatter/issues/4205)) ([75a6b60](https://github.com/substrate-systems/evermatter/commit/75a6b60eb8fec31f43ffd83a4a1055cc74d0909e))
+* **deps:** keep tokenizers below 1.0 for the ONNX and CLIP encoders ([#4218](https://github.com/substrate-systems/evermatter/issues/4218)) ([da67903](https://github.com/substrate-systems/evermatter/commit/da6790339abe58d25d2dae47f68e03a508a22e03))
+* **media:** keep Claude Code connected and its image tiles exact ([#4174](https://github.com/substrate-systems/evermatter/issues/4174)) ([0a4ede4](https://github.com/substrate-systems/evermatter/commit/0a4ede4213765c7943a4a55fcbd7d2ab3a509aa9))
+* **media:** keep the offload scan on its projection when a page's binding does not resolve ([#4193](https://github.com/substrate-systems/evermatter/issues/4193)) ([cd0b411](https://github.com/substrate-systems/evermatter/commit/cd0b4113f432f87dd1a6e6f54601181cf2657ca1))
+* **media:** name the tile side a call may use and how long a download link lasts ([#4202](https://github.com/substrate-systems/evermatter/issues/4202)) ([4b5049d](https://github.com/substrate-systems/evermatter/commit/4b5049d8d813ab79775f158cef8eeebe83cc2597))
+* **read:** answer a title lookup within the request budget instead of building the title index ([#4158](https://github.com/substrate-systems/evermatter/issues/4158)) ([a18cab2](https://github.com/substrate-systems/evermatter/commit/a18cab27c4e9b591741898d72b4e3f592a4f2f53))
+* **recall:** answer when a client sends the conversation as text ([#4204](https://github.com/substrate-systems/evermatter/issues/4204)) ([ed7d7df](https://github.com/substrate-systems/evermatter/commit/ed7d7df9778cb6f5c1f93257d1c82b7da7fc77b0))
+* **skills:** bound skill headers, share list snapshots and join REST activation timings ([#4214](https://github.com/substrate-systems/evermatter/issues/4214)) ([c8a9760](https://github.com/substrate-systems/evermatter/commit/c8a97600ccf876374f2fe23a4daa344c4c661ac4))
+* **skills:** keep malformed skills from hiding the list ([#3983](https://github.com/substrate-systems/evermatter/issues/3983)) ([8eb0cb2](https://github.com/substrate-systems/evermatter/commit/8eb0cb2fc3c30cee755e615fdb773eab895541be))
+* **store:** finish the review follow-ups of the background upkeep fixes ([#4199](https://github.com/substrate-systems/evermatter/issues/4199)) ([01023ed](https://github.com/substrate-systems/evermatter/commit/01023ed64582438a6cc858a3938dbb93b98422cc))
+* **store:** keep background repairs and media scans from crowding out saves ([#4215](https://github.com/substrate-systems/evermatter/issues/4215)) ([dbab58f](https://github.com/substrate-systems/evermatter/commit/dbab58fc5ac8856f80aef6047ecd7bed3286a4e5))
+* **store:** let cache cleanup yield and finish pending recall ([#4211](https://github.com/substrate-systems/evermatter/issues/4211)) ([b58582b](https://github.com/substrate-systems/evermatter/commit/b58582be0d83db4b793bb0c73d837547098e1c7a))
+
+
+### Performance
+
+* **lexstore:** read page signatures in bounded batches ([#4189](https://github.com/substrate-systems/evermatter/issues/4189)) ([6db0e70](https://github.com/substrate-systems/evermatter/commit/6db0e701c9caf29b0615ecba1f794bd59b88676a))
+* **search:** skip unused passage scans for cited audio ([#4206](https://github.com/substrate-systems/evermatter/issues/4206)) ([a4159a2](https://github.com/substrate-systems/evermatter/commit/a4159a27ee2e3eb26d286a7f121adbd51288f6bf))
+* **store:** limit resolver waits and update the catalogue in the background ([#4164](https://github.com/substrate-systems/evermatter/issues/4164)) ([e4d8df5](https://github.com/substrate-systems/evermatter/commit/e4d8df5554f1404f0e684af2e05e45d8a0627e89))
+
 ## [0.246.0](https://github.com/substrate-systems/evermatter/compare/v0.245.0...v0.246.0) (2026-12-15)
 
 
