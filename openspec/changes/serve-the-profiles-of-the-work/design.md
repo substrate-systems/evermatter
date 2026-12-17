@@ -1,0 +1,41 @@
+## Context
+
+`ProjectBindings.working_subjects` (src/evermatter/project_keys.py) resolves one `repository` and one `workspace` to projects, the key match before the folder listing. `domain_profiles.read` adds those projects' domains after the turn's own, within `profile_subject_domains_max` (default 2, 0..8), and today drops domains past that cap without listing them (domain_profiles.py ~196). The hook's `attribution()` sends the in-process key of the working folder's `origin` remote. The plugin registers the hook on prompt and session events; in MCP activation mode `install_hook` also registers it on PreToolUse and PostToolUse for both clients. The hook already reads a bounded conversation tail (`CONVERSATION_TAIL_BYTES`, 64 KiB, 50 ms budget) with Claude and Codex parsers.
+
+Coding agents mostly work through shell commands, which change directory with `cd` or address another repository with `git -C`; tool inputs that carry a path key are a small share of their calls. A Claude transcript record carries the session's current working directory, which follows `cd`. Lane edits live in the session's `subagents/` transcripts. Codex `exec` inputs are code, not JSON.
+
+Goals held in memory have to reach the work before any check can hold the work to them.
+
+## Goals / Non-Goals
+
+Goals: one recall serves the profiles of each repository the work touches; the hook finds them from where the session actually worked; a newly touched repository's goals arrive within the same turn on hosts where the hook runs after tool calls.
+
+Non-goals: capturing goals stated in chat (change `capture-goals-stated-in-chat`); requiring goal lines at merge (merge and review tooling, which can already pass a pull request's repository to `recall_context`); seeing `git -C` targets, which only command text shows.
+
+## Decisions
+
+### D1. A separate `repositories` field
+
+`repositories` accepts a list of at most 4 strings of at most 512 characters, each a remote URL or a key; `repository` stays as it is. Any other value is rejected with an error that names the limit. An older service rejects the unknown field with its unknown-parameter error. No existing fallback rung drops it (the REST ladder drops `repository`, `native_skills` and `workspace`; the native session fetch drops `repository` and `workspace` together), so this change adds one rung first on every path that sends it: on an unknown-parameter answer (the REST reply body's `UNKNOWN_PARAM` code; an older CLI's exit status 2), retry once without `repositories` and keep everything else. The working folder's profile then keeps arriving during version skew. A list-typed `repository` was rejected: older services turn it into text and silently match nothing.
+
+### D2. Order and visible cuts
+
+Working subjects are, each once: the projects of `repositories` in list order (most recently touched first), then the projects of `repository`, then the `workspace` key match, then the `workspace` folder listing, as today. Their domains fit after the turn's domains within the unchanged cap. A subject domain that the cap or the budget cuts is listed in `omitted` with its label and ref, never dropped silently; this changes single-repository responses too, and `state` may read `ready` with only omissions. Working-folder-first ordering was rejected: a working-folder project with two profiled domains would take both default slots from the repository the work is in.
+
+### D3. Touched repositories come from working directories
+
+The existing conversation-tail reader also collects working directories, most recent first: the `cwd` of each Claude transcript record (it follows the session's `cd`), the `cwd` of Codex `turn_context` records, and the `cwd` of the hook payload. Within the same 50 ms budget it reads the tails of the session's lane transcripts in its `subagents/` folder, newest first; a lane's record `cwd` is where the lane started, so a lane adds a repository only when it started there. The native session-only fetch path does not call the tail reader today and gains that call. Each directory resolves to a key with the existing in-process `repository_key_for`, cached per directory within one hook run; at most 4 distinct keys are kept. These are fields of each client's own transcript record format, read by the parser for that client; no command text is parsed, so `git -C` targets stay invisible (a stated limit). On Codex, a session's `turn_context` `cwd` rarely changes, so Codex gains little until its records carry the working directory of each command (a stated limit, measured in task 4.2). A directory without an `origin` remote resolves to nothing; a tail that cannot be read leaves the working folder's key alone.
+
+### D4. Mid-turn delivery in MCP mode
+
+In MCP activation mode the hook already runs after each tool call. When that call's working directory resolves to a different repository key than the previous transcript record's, the hook makes one fetch through the existing session path, with `repositories` set to that key and the session's continuity token, and adds everything that path renders to the tool result's context: a changed map, stance or skills block that arrives in the same reply is shown too, and the returned token is saved only as that path already saves it, once what it marks held has been shown. The continuity token already records which profile generations the session holds, and the service marks a held profile `unchanged` at no cost, so a return to a repository adds nothing and the hook keeps no record of its own. After compaction the token follows its existing rule, so goals reach the compacted session again. A switch is detected from the transcript alone, so a run of calls in one repository makes no fetch. Plugin installs without tool-call hooks get the touched repositories at the next prompt (a stated limit). No key, remote or path is shown to the model.
+
+### D5. Tool-only clients
+
+The server instructions and the `recall_context` description say to pass the repositories the task touches, as remote URLs. This is text; its reach on tool-only clients is measured (task 4.3), not assumed.
+
+## Risks / Trade-offs
+
+- More profiles cost characters; the cap and `profiles_max_chars` bound them, and cuts are visible. Measure served bytes before and after (task 4.1).
+- The mid-turn fetch is a full empty-turn session fetch on a synchronous hook, once per repository switch, not per repository; measure its wall time per switch and the number of switches per session (task 4.1).
+- Listing cut subject domains changes existing responses; scenarios pin the new shape.

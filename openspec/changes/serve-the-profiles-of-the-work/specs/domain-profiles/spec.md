@@ -1,0 +1,100 @@
+## MODIFIED Requirements
+
+### Requirement: Recall touches the working subject's domains
+
+A maps request's working subjects SHALL be, each once and in order, the projects listing its `repositories`, its `repository`, the project keyed by its `workspace` (case-insensitive), and those listing its `workspace`.
+Their domains, resolved as the vocabulary resolves them, SHALL be touched after the turn's, within `budgets.profile_subject_domains_max`.
+An empty turn SHALL touch its subject domains only.
+
+#### Scenario: A bound repository's unrelated turn gets the project's profile
+- **WHEN** a recall's repository key matches project `atlas`, whose entry names domain `atlas`, the turn is "fix the flaky test", and the caller can see an `atlas` profile page
+- **THEN** `domain_profiles` serves the `atlas` profile
+
+#### Scenario: The empty session-start turn gets the project's profile
+- **WHEN** the same repository's hook sends an empty-turn recall
+- **THEN** `domain_profiles` is `ready` with the `atlas` profile, not `unavailable` for want of a turn reading
+
+#### Scenario: A remote URL serves the project as its key does
+- **WHEN** a recall sends `repository` `git@github.com:Acme/Atlas.git` and `github.com/acme/atlas` is listed on `atlas`
+- **THEN** the `atlas` profile is served, and neither the URL nor the key appears in the packet
+
+#### Scenario: A bound folder's key touches its project
+- **WHEN** a recall sends `workspace` equal to a folder key that `atlas` lists under `workspaces:`
+- **THEN** the `atlas` profile is served
+
+#### Scenario: A named workspace touches its project
+- **WHEN** a recall without a repository key sends `workspace` "Atlas" and `atlas` is a registered project key with a profiled domain
+- **THEN** the `atlas` profile is served
+
+#### Scenario: Subject domains keep their own slot
+- **WHEN** `profile_domains_max` is 2, the bound project names one domain, and the turn selects two other domains
+- **THEN** all three domains are touched
+
+#### Scenario: A subject domain never displaces a domain the turn selected
+- **WHEN** `profiles_max_chars` holds one profile, the bound project names domain `cooking`, and the turn selects domain `astronomy`
+- **THEN** the `astronomy` profile is served and the `cooking` profile is listed in `omitted`
+
+#### Scenario: A subject domain without a visible profile touches nothing
+- **WHEN** the bound project's domain has no profile page the caller can see
+- **THEN** no profile is served for it, and no count, generation or omission reveals a hidden page
+
+#### Scenario: Every touched repository serves its project
+- **WHEN** a recall sends `repositories` [`harbor` remote] and `repository` the `atlas` key, both projects name one profiled domain, and the turn selects none
+- **THEN** `domain_profiles` serves the `harbor` profile and the `atlas` profile, `harbor` first
+
+## ADDED Requirements
+
+### Requirement: A subject domain past the cap is listed
+
+A subject domain that `profile_subject_domains_max` or the profile budget cuts SHALL be listed in `omitted` with its label and ref, as long as the caller can see its profile.
+
+#### Scenario: The cap lists the cut repository's profile
+- **WHEN** `profile_subject_domains_max` is 1 and a recall sends `repositories` [`harbor` remote, `atlas` remote]
+- **THEN** the `harbor` profile is served and the `atlas` profile is listed in `omitted`
+
+### Requirement: A recall names at most four touched repositories
+
+`repositories` SHALL accept a list of at most 4 strings of at most 512 characters each, and `repository` SHALL keep its current shape.
+Any other `repositories` value SHALL be rejected with an error that names the limit, before any read.
+
+#### Scenario: A fifth repository is refused
+- **WHEN** a recall sends five `repositories`
+- **THEN** the call fails with an error that says at most 4 are accepted, and nothing is served
+
+#### Scenario: An older service keeps today's profile
+- **WHEN** the hook sends `repositories` to a service that does not know the field
+- **THEN** the hook retries once without `repositories` only, and the working folder's profile is served
+
+### Requirement: The hook finds touched repositories where the session worked
+
+The Claude Code and Codex hooks SHALL take touched repositories from working directories only: each transcript record's own working directory, the hook payload's, and those of the session's lane transcripts, within the existing conversation-tail bound.
+They SHALL send at most 4 distinct keys, most recent first, and SHALL NOT parse command text.
+No remote, path or key SHALL appear in the response or in text the hook adds.
+
+#### Scenario: A shell that changed directory serves the other repository's goals
+- **WHEN** a session whose working folder is bound to `atlas` runs a shell command after changing directory into a worktree whose `origin` is listed on `harbor`, and the user sends the next prompt
+- **THEN** the recall for that prompt serves the `harbor` and `atlas` profiles
+
+#### Scenario: A lane's working directory counts
+- **WHEN** a subagent lane of the session started in the `harbor` worktree
+- **THEN** the hook's next recall names the `harbor` key
+
+#### Scenario: A path inside command text touches nothing
+- **WHEN** the only reference to a `harbor` path is inside a shell command's text
+- **THEN** the hook does not send the `harbor` key
+
+#### Scenario: An unreadable transcript keeps today's behaviour
+- **WHEN** the transcript cannot be read
+- **THEN** the hook sends the working folder's key alone
+
+### Requirement: MCP mode delivers a newly touched repository's goals mid-turn
+
+In MCP activation mode the hook SHALL, after a tool call whose working directory resolves to a different repository than the previous transcript record's, fetch through the existing session path with that repository and the session's continuity token, and add what that path renders to the tool result's context.
+
+#### Scenario: The first command in another repository brings its goals
+- **WHEN** in MCP mode a tool call runs in the `harbor` worktree for the first time this session
+- **THEN** the context after that call carries the `harbor` profile lines, and a later call there makes no fetch
+
+#### Scenario: A held profile is not sent twice
+- **WHEN** the session returns to the `harbor` worktree after working elsewhere and still holds the `harbor` profile's generation
+- **THEN** the fetch serves the profile as `unchanged` and the hook adds no lines
