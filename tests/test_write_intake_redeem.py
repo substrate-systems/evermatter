@@ -691,6 +691,29 @@ def test_a_redeem_that_committed_part_of_its_save_keeps_its_own_next_step(vault:
     assert "redeem the kept save" not in error["message"], error
 
 
+def test_a_redeem_whose_head_report_is_owed_does_not_advise_the_refused_retry(vault: Path, monkeypatch) -> None:
+    """A head report still owed asks for a same-identity retry, which a second redeem refuses."""
+    mcp = _mcp(monkeypatch)
+    ref = _kept_remember(vault, 87)
+    invoke = writer_lease.invoke_command
+    owed = writer_lease.head_unreported(
+        message="The save committed, and its head is not recorded yet.",
+        remediation="Send the same call again shortly with the same request identity.",
+        fate="Its save is held until the head is recorded.",
+        binding={"store_id": "s", "commit_seq": 1, "head_hash": "0" * 64},
+    )
+
+    def unreported(command, *args, **kwargs):
+        if command.name == "remember":
+            raise owed
+        return invoke(command, *args, **kwargs)
+
+    monkeypatch.setattr(writer_lease, "invoke_command", unreported)
+    error = _mcp_call(mcp, "manage_memory", _redeem(ref, {"note_type": None}))["error"]
+    assert "same request identity" not in error["message"], error
+    assert "decide_review_item" in error["message"], error
+
+
 def test_a_refused_note_type_is_not_kept_in_the_validation_message(vault: Path, monkeypatch) -> None:
     mcp = _mcp(monkeypatch)
     ref = _kept_remember(vault, 89)

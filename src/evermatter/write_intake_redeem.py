@@ -619,17 +619,20 @@ def _unknown_reply(error: Exception, taken: _Taken) -> Exception:
     """The refusal of a redeem whose outcome is now unknown. It advises no retry: a second redeem is refused."""
     from .write_intake_settle import unknown_step
 
-    from .writer_lease import _HeadUnreported, _PartialResultLost
+    from .writer_lease import _HeadUnreported
 
-    # A commit that left parts unapplied is known to have committed: its own reply says what to send next. Only a
-    # head report still owed is unknown here, because its own advice is the same-identity retry a redeem refuses.
-    if not isinstance(error, OpError) or (
-        isinstance(error, _PartialResultLost) and not isinstance(error, _HeadUnreported)
-    ):
+    if not isinstance(error, OpError):
         return error
-    details = {key: value for key, value in (error.details or {}).items() if key != "retry_after_ms"}
+    details = error.details or {}
+    # A fault that states its commit is known: its own reply says what to send next. A head report still owed is the
+    # exception, because its own advice is the same-identity retry that a second redeem refuses.
+    committed = details.get("committed") is True or (details.get("outcome") or {}).get("committed") is True
+    if committed and not isinstance(error, _HeadUnreported):
+        return error
+    details = {key: value for key, value in details.items() if key != "retry_after_ms"}
     step = unknown_step(taken.title, read_first=taken.read_first, redeemed=True)
-    return OpError(error.code, error.message, error.remediation,
+    # The fault's own remediation, or its code's default, may advise that same retry; the settlement step replaces it.
+    return OpError(error.code, error.message, step,
                    details={**details, "committed": None, "fate": f"Whether it was saved is not known. {step}"})
 
 
