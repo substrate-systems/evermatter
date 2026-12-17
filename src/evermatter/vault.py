@@ -9030,6 +9030,10 @@ class FrontmatterWorkLimit(yaml.YAMLError):
 
 # One extension list sends up to 50 headers. Bound each header's input and expansion before constructing it.
 _SKILL_FRONTMATTER_BYTES = 64 * 1024
+#: The characters a served skill header writes as a six-character `\uXXXX` escape so every YAML reader reads them back.
+SKILL_HEADER_UNSAFE = "\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff"
+# JSON also escapes a quote, a backslash and each control character; six characters is the longest of those escapes.
+_SKILL_HEADER_ESCAPED = re.compile(f'["\\\\\x00-\x1f{SKILL_HEADER_UNSAFE}]')
 _SKILL_FRONTMATTER_DEPTH = 64
 # PyYAML builds a list of pairs before it resolves overrides. Bound the total pairs copied by merges in one load.
 _YAML_MERGE_PAIRS = 64 * 1024
@@ -9085,8 +9089,10 @@ def _check_skill_yaml_tree(root: yaml.Node) -> None:
         active.add(node)
         size, depth = 8, 1
         if isinstance(node, yaml.ScalarNode):
-            # Charge for a possible Unicode escape for each input byte, plus the structure of each occurrence.
-            size += 6 * len(node.value.encode("utf-8"))
+            # Charge each character about as the served header writes it, plus the structure of each occurrence. An
+            # integer written in hex serves in decimal, slightly longer, so the budget is close, not exact.
+            escaped = len(_SKILL_HEADER_ESCAPED.findall(node.value))
+            size += len(node.value.encode("utf-8", "surrogatepass")) + 5 * escaped
             children = ()
         elif isinstance(node, yaml.MappingNode):
             children = (child for pair in node.value for child in pair)
@@ -9207,9 +9213,36 @@ def yaml_safe_load(text: str):
     schema; `!!python/*` tags raise ConstructorError instead of constructing.
     Pinned by tests/test_yaml_loader_safety.py — do not widen the loader.
     """
-    # YAML spells an implicit merge as << and starts each explicit tag with !.
+    # YAML spells an implicit merge as << and starts each explicit tag with !, so this test is exact, and pages
+    # without either skip the merge check on this hot path.
     loader = _BoundedMergeSafeLoader if "<<" in text or "!" in text else _YAML_SAFE_LOADER
-    return yaml.load(text, Loader=loader)  # noqa: S506 — safe schema, see above
+    return _acyclic(yaml.load(text, Loader=loader), text)  # noqa: S506 — safe schema, see above
+
+
+def _acyclic(value: Any, text: str) -> Any:
+    """Refuse a value that holds an alias to a collection containing it: every reader that walks it would never end."""
+    # YAML spells every alias with * and the anchor it names with &, so text without both cannot hold a cycle.
+    if "*" not in text or "&" not in text:
+        return value
+    on_path: set[int] = set()
+    done: set[int] = set()
+    stack: list[tuple[Any, bool]] = [(value, False)]
+    while stack:
+        node, leaving = stack.pop()
+        if leaving:
+            on_path.discard(id(node))
+            done.add(id(node))
+            continue
+        # SafeLoader builds !!omap and !!pairs as lists of tuples, so a cycle can pass through a tuple.
+        if not isinstance(node, (dict, list, tuple)) or id(node) in done:
+            continue
+        if id(node) in on_path:
+            raise yaml.constructor.ConstructorError(None, None, "found a YAML alias that contains itself")
+        on_path.add(id(node))
+        stack.append((node, True))
+        # Mapping keys are hashable scalars, so only values can close a cycle.
+        stack.extend((child, False) for child in (node.values() if isinstance(node, dict) else node))
+    return value
 
 
 def yaml_safe_dump_for_parse(value: Any) -> str:
@@ -9284,7 +9317,7 @@ def parse_frontmatter(
     *,
     strict: bool = False,
     custody: bool = False,
-    allow_merge_overrides: bool = False,
+    skill_header: bool = False,
     reject_invalid_values: bool = False,
 ) -> tuple[dict[str, Any], str, str | None]:
     """Split a markdown file into (frontmatter_dict, body, frontmatter_text).
@@ -9297,8 +9330,10 @@ def parse_frontmatter(
     Ordinary strict readers treat such a document as a
     plain note, so one stray note never blocks a vault-wide write.
 
-    `allow_merge_overrides` selects the bounded skill reader in strict mode. It checks authored keys before merging.
-    `reject_invalid_values` keeps a constructor failure distinct from an empty mapping for admission readers.
+    `skill_header` selects the bounded skill reader in strict mode: it caps size and nesting and checks authored
+    keys before YAML merges apply. `reject_invalid_values` makes text that YAML cannot parse or construct, or that
+    nests too deep, a FrontmatterError instead of an empty mapping, for admission readers. A root that is not a
+    mapping still reads as empty, as in a lenient read.
     """
     strict = strict or custody
     m = _FM_PATTERN.match(text)
@@ -9317,10 +9352,8 @@ def parse_frontmatter(
         body = body[1:]
     try:
         if strict:
-            loader = _UniqueAuthoredKeySafeLoader if allow_merge_overrides and not custody else _UniqueKeySafeLoader
-            fm = yaml.load(  # noqa: S506 - custom loader retains SafeLoader schema
-                fm_text, Loader=loader
-            )
+            loader = _UniqueAuthoredKeySafeLoader if skill_header and not custody else _UniqueKeySafeLoader
+            fm = _acyclic(yaml.load(fm_text, Loader=loader), fm_text)  # noqa: S506 - custom loader retains SafeLoader schema
         else:
             fm = yaml_safe_load(fm_text)
     except FrontmatterWorkLimit as error:
@@ -9341,15 +9374,22 @@ def parse_frontmatter(
                 f"frontmatter is not valid safe YAML{_frontmatter_line(getattr(error, 'problem_mark', None))}",
             ) from error
         fm = {}
-    except RecursionError:
+    except RecursionError as error:
         # Depth depends on the caller's stack as well as the text, so a custody or strict caller must not read it
         # as malformed text: a custody caller would drop a retirement witness instead of failing.
-        if strict or custody:
+        if strict:
             raise
+        if reject_invalid_values:
+            raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter nests deeper than the reader follows") from error
         fm = {}
-    except FRONTMATTER_PARSE_ERRORS as error:
+    except FRONTMATTER_PARSE_ERRORS:
         if strict or reject_invalid_values:
-            raise FrontmatterError("INVALID_FRONTMATTER", f"frontmatter is not valid safe YAML: {error}") from error
+            # A constructor error quotes the value it refused, which can be a credential, so the reason names only the
+            # kind, and the refusal drops the error as its cause so no traceback prints the value either.
+            raise FrontmatterError(
+                "INVALID_FRONTMATTER",
+                "frontmatter holds a value its YAML type cannot hold, such as an impossible date",
+            ) from None
         fm = {}
     fm = fm or {}
     if not isinstance(fm, dict):

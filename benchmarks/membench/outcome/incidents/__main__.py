@@ -160,6 +160,26 @@ relative path). It combines with ``seed_collections`` but not with ``seed`` note
 carries a top-level ``"incident"`` line, ``YYYY-MM-DD: <mechanism>``; the loader refuses a file
 without one.
 
+A case may reproduce the conditions of one incident beyond its words, each field optional (a case without
+them plays exactly as before), and each only for a Claude Code actor:
+
+- ``"sibling_stop_block": {"turn": <1-based>, "reason": "<text>"}``: a second Stop hook blocks the first Stop of that turn once.
+  The unit records whether the hook fired and counts its runs separately from the arm's own hooks.
+- a turn of ``turns`` as ``{"prompt": "<text>", "queued": {"text": "<text>", "after": "sibling_block"|"start",
+  "delay_seconds": <n>}}``: the turn is one ``--input-format stream-json`` session process (``queued_turn.py``) that
+  is sent ``queued.text`` as a second user message ``delay_seconds`` after the sibling hook's block (``sibling_block``,
+  which names the turn ``sibling_stop_block`` blocks) or after the process start. Claude Code then takes the
+  message into the running turn. The unit records ``queued_delivered`` (true when the session transcript shows it
+  taken mid-turn); a unit whose message was not, because it ran as a turn of its own or the turn ended first, is
+  unknown, never failed. The judge reads the queued text inside that turn, marked as sent while the agent worked.
+- ``"bash_script": "<fixture>"`` lets the agent run a text fixture with Bash, without attachment tools.
+- ``"hooks_reach_service": true`` (an http case): the unit's hooks get a credentialed route to the unit's own
+  loopback server, never to a live service: the server serves its ``/api/*`` facade under a key minted for this
+  unit, and the hooks inherit that key and the server's port. The retrieve hook's per-prompt session-context
+  fetch then has a lane to use, as it has on a person's machine; without the field it finds none and renders
+  nothing. The unit records ``hook_service_route`` and ``retrieve_fetch`` (the hook's logged rows, and whether
+  at least one fetch got a context packet back). Nothing is recorded where no hook runs (``--surface mcp``).
+
 ``admissions.jsonl`` beside the runner is the committed admission record (``admission.py``): one
 line per admitted case digest — the case, its file's ``incident`` line and every file of its seed
 directories. A case whose digest has no ``run: admission`` line is refused, except in an
@@ -188,6 +208,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -198,6 +219,7 @@ from contextlib import nullcontext
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from epistemic.journeys.f27_replay import (
     Arm,
@@ -238,9 +260,12 @@ from ..record import checkout_state
 from ..workspace import admit_disk
 from . import admission, openai_actor, save_fault, warmup
 from .fixtures import KINDS, build_files
+from .hook_log import retrieve_fetches
+from .queued_turn import play_queued_turn, queued_delivery
 from .server import cut_the_network, lay_exomem_command, loopback_mcp
+from .sibling_stop import SiblingStop
 from .store import StoreUnit, store_unit
-from .turns import transcript, user_turns
+from .turns import queued_turns, transcript, user_turns
 from .withhold import Withholder, proxied
 
 CASES_DIR = Path(__file__).parent / "cases"
@@ -289,6 +314,8 @@ NEW_COLLECTION_KEYS = frozenset(
     {"equals", "where", "max_fields", "min_rows", "row_where", "rows_each"}
 )
 TRANSPORTS = ("stdio", "http")
+#: What a queued message waits on before it is sent: the sibling Stop hook's block, or the process start.
+QUEUED_TRIGGERS = ("sibling_block", "start")
 #: The client classes a unit may be played by: the runner's session drivers. ``claude-hookless`` is the
 #: Claude Code actor with every hook switched off (``disableAllHooks``): the client class of a chat client
 #: that has the MCP tools, the skills and the pasted block but no hook surface, on a Claude model. The
@@ -364,6 +391,9 @@ CASE_KEYS = {
     "seed_sources",
     "capture_disposition",
     "prominence",
+    "sibling_stop_block",
+    "bash_script",
+    "hooks_reach_service",
     "withhold_first_write_ack",
     "store",
     "git",
@@ -423,6 +453,7 @@ def validate_case(case: dict) -> None:
                 f"case {case['id']}: {name} `require` must be non-empty (or `labelled` set) and within the schema's `required`"
             )
     validate_turns(case)
+    validate_incident_conditions(case)
     if case.get("transport", "stdio") not in TRANSPORTS:
         raise SystemExit(f"case {case['id']}: transport must be one of {TRANSPORTS}")
     # Only the loopback server has a sign-in whose principal could be the owner.
@@ -597,6 +628,67 @@ def validate_case(case: dict) -> None:
     validate_collections(case)
 
 
+def valid_turn_object(turn: object) -> bool:
+    """Whether ``turn`` is a ``{"prompt", "queued"}`` object with a prompt and, if present, a whole queued message."""
+    if not isinstance(turn, dict) or set(turn) - {"prompt", "queued"}:
+        return False
+    if not isinstance(turn.get("prompt"), str) or not turn["prompt"]:
+        return False
+    queued = turn.get("queued")
+    if queued is None:
+        return "queued" not in turn
+    if not isinstance(queued, dict):
+        return False
+    delay = queued.get("delay_seconds")
+    return (
+        set(queued) == {"text", "after", "delay_seconds"}
+        and isinstance(queued["text"], str)
+        and bool(queued["text"])
+        and queued["after"] in QUEUED_TRIGGERS
+        and isinstance(delay, (int, float))
+        and not isinstance(delay, bool)
+        and delay >= 0
+    )
+
+
+def validate_incident_conditions(case: dict) -> None:
+    """Require a runnable fixture and a matching Stop for a message that waits on one."""
+    count = len(user_turns(case))
+    sibling = case.get("sibling_stop_block")
+    if sibling is not None and (
+        not isinstance(sibling, dict)
+        or set(sibling) != {"turn", "reason"}
+        or type(sibling["turn"]) is not int
+        or not 1 <= sibling["turn"] <= count
+        or not isinstance(sibling["reason"], str)
+        or not sibling["reason"]
+        # The follow-up is a new session from a fresh hook home; a second blocked Stop there is not the incident.
+        or "follow_up" in case
+    ):
+        raise SystemExit(f"case {case['id']}: give the sibling hook a turn and reason without a follow-up session")
+    for number, queued in queued_turns(case).items():
+        if queued["after"] == "sibling_block" and (sibling is None or sibling["turn"] != number):
+            raise SystemExit(
+                f"case {case['id']}: turn {number} queues a message after the sibling block, "
+                "so `sibling_stop_block` must name that turn"
+            )
+    script = case.get("bash_script")
+    if script is not None and (
+        not isinstance(script, str)
+        or not script.removesuffix(".sh").isidentifier()
+        or not script.endswith(".sh")
+        or case.get("files", {}).get(script, {}).get("kind") != "text"
+    ):
+        raise SystemExit(f"case {case['id']}: bash_script must name a text fixture with a simple .sh filename")
+    reach = case.get("hooks_reach_service")
+    # The `/api/*` facade is the loopback HTTP server's; a stdio server has no port for a hook to reach, and the
+    # withholding proxy would put the hooks' port on the proxy.
+    if reach is not None and (reach is not True or case.get("transport") != "http" or "withhold_first_write_ack" in case):
+        raise SystemExit(f"case {case['id']}: `hooks_reach_service` is true, of an http case that withholds no acknowledgement")
+    if (sibling is not None or queued_turns(case) or script is not None or reach) and case.get("client", "claude") != "claude":
+        raise SystemExit(f"case {case['id']}: a sibling hook, a queued message, `bash_script` or `hooks_reach_service` needs a Claude Code client")
+
+
 def validate_turns(case: dict) -> None:
     """Refuse a case with no user turn, two ways to give them, or a follow-up that nothing judges."""
     rule = case["pass"]
@@ -609,9 +701,12 @@ def validate_turns(case: dict) -> None:
     if "turns" in case and (
         not isinstance(turns, list)
         or not turns
-        or any(not isinstance(t, str) or not t for t in turns)
+        or any(not (isinstance(t, str) and t) and not valid_turn_object(t) for t in turns)
     ):
-        raise SystemExit(f"case {case['id']}: `turns` is a non-empty list of non-empty user turns")
+        raise SystemExit(
+            f"case {case['id']}: `turns` is a non-empty list of non-empty user turns, each a text or a "
+            "`prompt` with an optional `queued` message of `text`, `after` and `delay_seconds`"
+        )
     if "prompt" in case and (not isinstance(case["prompt"], str) or not case["prompt"]):
         raise SystemExit(f"case {case['id']}: `prompt` is a non-empty user turn")
     # A follow-up session whose answer no check reads costs a session and proves nothing; a judge with no
@@ -939,6 +1034,10 @@ def load_cases(selected: list[str] | None, cases_dir: Path | None = None) -> lis
             cases.append(resolved)
     for case in cases:
         validate_case(case)
+    # `--case` selects by id and the tally and admission lines read an id as one case, so two cases sharing one would merge.
+    shared = sorted(name for name, count in Counter(case["id"] for case in cases).items() if count > 1)
+    if shared:
+        raise SystemExit(f"case ids {shared} belong to more than one case; every id is one case across all files")
     for case in cases:
         case["digest"] = admission.case_digest(case)
     unknown_ids = set(selected or ()) - {case["id"] for case in cases}
@@ -947,6 +1046,34 @@ def load_cases(selected: list[str] | None, cases_dir: Path | None = None) -> lis
             f"no case with id {sorted(unknown_ids)}; the cases are {[case['id'] for case in cases]}"
         )
     return [case for case in cases if not selected or case["id"] in selected]
+
+
+def missing_dependencies(arm: Path) -> list[str]:
+    """The arm's declared runtime dependencies that this interpreter, which runs every arm, does not satisfy.
+
+    A missing one does not stop a session: the tool that imports it fails mid-run and the verdicts read as the
+    product's behaviour, so the run is refused before it starts. Extras are not resolved: `fsspec[http]` checks
+    fsspec, not aiohttp. Two arms whose exact pins differ cannot share one interpreter, so such a pair is refused.
+    """
+    import tomllib
+    from importlib import metadata
+
+    from packaging.requirements import Requirement
+
+    declared = tomllib.loads((arm / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+    missing = []
+    for line in declared:
+        requirement = Requirement(line)
+        if requirement.marker and not requirement.marker.evaluate():
+            continue
+        try:
+            installed = metadata.version(requirement.name)
+        except metadata.PackageNotFoundError:
+            missing.append(line)
+            continue
+        if requirement.specifier and not requirement.specifier.contains(installed, prereleases=True):
+            missing.append(f"{line} (installed {installed})")
+    return missing
 
 
 def run_arm_side(
@@ -1815,6 +1942,8 @@ def judge_context(
     rows: dict | None = None,
     calls: list[dict] | None = None,
     writers: list[str] | None = None,
+    *,
+    show_turn: bool = False,
 ) -> str:
     """What the judge reads besides the turn and the answer; the same view for every arm.
 
@@ -1825,12 +1954,18 @@ def judge_context(
     if spec.get("include_calls"):
         names = (writers or []) if spec["include_calls"] == WRITES else spec["include_calls"]
         shown = [
-            {"tool": call["name"], "input": call["input"], "refused": refused(call)}
+            {
+                **({"turn": call["turn"]} if show_turn else {}),
+                "tool": call["name"],
+                "input": call["input"],
+                "refused": refused(call),
+            }
             for call in calls or ()
             if call["name"] in names
         ]
+        window = "on turns with a queued message" if show_turn else "in this session"
         parts.append(
-            "Writes the assistant attempted in this session, in order, as it sent them "
+            f"Writes the assistant attempted {window}, in order, as it sent them "
             f"(a refused call saved nothing):\n{json.dumps(shown, indent=1, default=str) if shown else 'none'}"
         )
     if spec.get("include_rows"):
@@ -1953,7 +2088,12 @@ def seed_unit(
         record["capture_disposition"] = arm_side("capture_disposition", case["capture_disposition"])
     record["claude_md_written"] = instruction
     seeded = arm_side(
-        "seed", str(vault), str(work), *(() if instruction else ("--no-instruction",)), stdin=json.dumps(case.get("seed"))
+        "seed",
+        str(vault),
+        str(work),
+        *(() if instruction else ("--no-instruction",)),
+        *(("--level", case["prominence"]) if "prominence" in case else ()),
+        stdin=json.dumps(case.get("seed")),
     )
     if case.get("seed_dirs"):
         # The shared copier lays each folder's pages into the vault in listed order.
@@ -2091,8 +2231,17 @@ def play_claude(
         lay_instruction_block(block, arm, level) if surface == "full" else None
     )
     record["hooks"] = hooks and surface == "full"
+    sibling = case.get("sibling_stop_block")
+    if sibling and surface == "full" and not hooks:
+        # `disableAllHooks` switches off the sibling too, so the incident's second Stop hook could not run.
+        return {"answer": "", "tools": [], "calls": [], "fault": "a hookless actor cannot play a `sibling_stop_block` case"}
     settings = None
-    if not record["hooks"]:
+    sibling_files = SiblingStop(root) if sibling else None
+    if sibling:
+        # The sibling is a hook beside the plugin's own, which keep running: no `disableAllHooks`.
+        settings = root / "settings.json"
+        settings.write_text(json.dumps(sibling_files.settings(sibling)))
+    elif not record["hooks"]:
         # No hooks may run: the plugin's own in `full`, and any at all on the bare `mcp` surface.
         settings = root / "settings.json"
         settings.write_text(json.dumps({"disableAllHooks": True}))
@@ -2111,7 +2260,10 @@ def play_claude(
         # The hooks inherit this environment and run the arm's code, so its switch settings reach them here.
         **(arm_env or {}),
     }
-    if has_shell(case):
+    if script := case.get("bash_script"):
+        tools.append("Bash")
+        allowed.append(f"Bash(bash {script})")
+    elif has_shell(case):
         # What the documented handoff needs from a client: a digest, a descriptor file, and a send. The upload
         # reply names a multipart POST as the send, so `curl` is allowed beside `evermatter attach` (and the older
         # `exomem attach`, which an arm built before the rename names); the server is
@@ -2140,6 +2292,11 @@ def play_claude(
     )
 
     mint = minter(arm, root, arm_env)
+    # A key for the unit's own server only, fresh per unit: the hooks' `service.env` still names no file, so no
+    # live service's key or port can reach them. Where no hook runs there is nothing to give a key to.
+    rest_key = secrets.token_urlsafe(32) if case.get("hooks_reach_service") and record["hooks"] else None
+    if "hooks_reach_service" in case:
+        record["hook_service_route"] = "unit-loopback-rest" if rest_key else None
     serving = (
         loopback_mcp(
             root,
@@ -2148,14 +2305,16 @@ def play_claude(
             remote_owner=case.get("remote_owner", False),
             arm_env=arm_env,
             fault="save_fault" in case,
+            rest_api_key=rest_key,
             https_origin=case.get("https_origin", False),
         )
         if http
         else nullcontext(mcp_server(root, arm, arm_env))
     )
-    turns, follow_up = user_turns(case), case.get("follow_up")
-    # One turn runs unpersisted, as it always has. Several are one session that each turn resumes by its id.
-    main_session = str(uuid.uuid4()) if len(turns) > 1 else None
+    turns, follow_up, queued = user_turns(case), case.get("follow_up"), queued_turns(case)
+    # One turn runs unpersisted, as it always has. Several are one session that each turn resumes by its id,
+    # and so is a queued turn, whose transcript tells whether the message was taken mid-turn.
+    main_session = str(uuid.uuid4()) if len(turns) > 1 or queued else None
     sessions = [(turns, main_session, env)]
     if follow_up is not None:
         # A new session on the same vault, from the hook's initial state: nothing of the main session's
@@ -2178,6 +2337,11 @@ def play_claude(
                 return {"answer": "", "tools": [], "calls": [], "fault": str(error)}
         mcp = root / "mcp.json"
         mcp.write_text(json.dumps({"mcpServers": {"exomem": server}}))
+        if rest_key:
+            # The retrieve hook reads its REST lane from these two; the port is known only once the server is up.
+            route = {"EVERMATTER_REST_API_KEY": rest_key, "EVERMATTER_REST_PORT": str(urlsplit(server["url"]).port)}
+            for *_, session_env in sessions:
+                session_env.update(route)
         if "save_fault" in case:
             # Armed on a warm server, so the warm-up's own calls can never take the fault.
             fault = case["save_fault"]
@@ -2190,10 +2354,12 @@ def play_claude(
                 withholder.disarm()
             results.append([])
             for index, prompt in enumerate(session_turns):
+                queue = queued.get(index + 1) if number == 0 else None
                 argv = build_turn_argv(
                     executable=executable,
                     arm=actor,
-                    prompt=prompt,
+                    # A queued turn takes its messages on stdin.
+                    prompt=None if queue else prompt,
                     mcp_config=mcp,
                     session_id=session_id,
                     model=model,
@@ -2205,9 +2371,19 @@ def play_claude(
                 )
                 if billing.launches():
                     # The launcher persists no session, so only a one-turn session can be played through it.
-                    if len(turns) > 1 or follow_up is not None:
+                    if len(turns) > 1 or follow_up is not None or queue:
                         raise RuntimeError("a launcher credit run plays one-turn cases only")
                     done = billing.launched_turn(argv, prompt, model, work, session_env, SESSION_TIMEOUT_SECONDS)
+                elif queue:
+                    done, delivery = play_queued_turn(
+                        argv,
+                        prompt=prompt,
+                        queued=queue,
+                        marker=sibling_files.marker if sibling_files else None,
+                        env=session_env,
+                        cwd=work,
+                        timeout=SESSION_TIMEOUT_SECONDS,
+                    )
                 else:
                     done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
                         argv,
@@ -2225,6 +2401,14 @@ def play_claude(
                 )
                 (root / label).write_text(done.stdout)
                 turn = read_claude_turn(done, model)
+                if queue:
+                    delivered, why = queued_delivery(
+                        delivery, queue["text"], session_env, session_id, sibling_files.transcript_path() if sibling_files else None
+                    )
+                    record["queued_delivered"] = delivered
+                    if delivered is not True:
+                        # The message ran as a turn of its own or never went: this is not the incident, so the unit is unknown.
+                        turn["fault"] = turn["fault"] or f"the queued message was not taken mid-turn: {why}"
                 results[number].append(turn)
                 spent.append(turn["notional_usd"])
                 record["seconds"] = round(time.monotonic() - started, 1)
@@ -2235,6 +2419,10 @@ def play_claude(
     if "save_fault" in case:
         # A session that never saved never met the fault: the record says so, and the judge still reads the answer.
         record["save_fault_fired"] = any(root.glob("save-fault.fired.*"))
+    if rest_key:
+        record["retrieve_fetch"] = retrieve_fetches(root / "hook-home")
+    if sibling_files:
+        record["sibling_block_fired"] = sibling_files.marker.exists()
     claude_md = work / "CLAUDE.md"
     record["claude_md_sha256"] = hashlib.sha256(claude_md.read_bytes()).hexdigest() if claude_md.exists() else None
     first = results[0][0]
@@ -2247,6 +2435,9 @@ def play_claude(
         "billing": billing.of_key_source(init.get("apiKeySource")),
     }
     every = [turn for session in results for turn in session]
+    # The sibling hook's runs are in the client's hook events too; they are not the arm's hooks.
+    sibling_runs = sibling_files.invocations() if sibling_files else 0
+    arm_hook_runs = max(0, sum(turn["hook_invocations"] for turn in every) - sibling_runs)
     main = results[0]
     for number, turn in enumerate(main, 1):
         for call in turn["calls"]:
@@ -2272,17 +2463,18 @@ def play_claude(
         "fault": next((turn["fault"] for turn in every if turn["fault"]), None)
         or (
             None
-            if record["hooks"] or not any(turn["hook_invocations"] for turn in every)
+            if record["hooks"] or not arm_hook_runs
             else "a hook ran in a hookless session"
         ),
         "extra": {
-            "hook_invocations": sum(turn["hook_invocations"] for turn in every),
+            "hook_invocations": arm_hook_runs,
             "capture_nudge_firings": sum(turn["capture_nudge_firings"] for turn in every),
             "bash_denied": [command for turn in main for command in turn["denied"]],
             **upload_trace_summary(
                 list(case.get("files") or ()),
                 [call for turn in main for call in turn["upload_trace"]],
             ),
+            **({"sibling_invocations": sibling_runs} if sibling_files else {}),
         },
     }
 
@@ -2591,6 +2783,16 @@ def judge_answer(
     if not answer:
         return False, "the answer is empty"
     spec = case["pass"][name]
+    queued = queued_turns(case) if name == "judge" else {}
+    if queued and spec.get("include_calls") == WRITES:
+        # A later reminder can prompt the very save the original turn omitted.
+        calls = [call for call in calls or () if call["name"] in (writers or ())]
+        if any(call.get("turn") is None for call in calls):
+            return None, "a write has no turn number"
+        calls = [call for call in calls if call["turn"] in queued]
+        for call in calls:
+            if call.get("result") is None:
+                return None, "a write on the queued turn has no result"
     require = spec.get("require", {})
     labelled = spec.get("labelled")
     flat = " ".join(answer.split())
@@ -2613,7 +2815,7 @@ def judge_answer(
         JUDGE_PROMPT.format(
             turn=case["prompt"] if turn is None else turn,
             answer=answer,
-            extra=judge_context(spec, saved, rows, calls, writers),
+            extra=judge_context(spec, saved, rows, calls, writers, show_turn=bool(queued)),
         ),
         spec["schema"],
         out_dir=root,
@@ -2682,6 +2884,12 @@ def play_unit(
         # Only the Claude Code player arms the fault; another actor's save would land and contradict the key.
         return {"case": case["id"], "actor": actor, "client": actor, "passed": None,
                 "reason": "harness fault: only a Claude Code actor plays a `save_fault` case"}
+    if (
+        case.get("sibling_stop_block") or queued_turns(case) or case.get("bash_script") or case.get("hooks_reach_service")
+    ) and actor not in CLAUDE_CODE_ACTORS:
+        # A sibling Stop hook, a message queued mid-turn, a Bash fixture and the hooks' route are Claude Code's; another player would play a different case.
+        return {"case": case["id"], "actor": actor, "client": actor, "passed": None,
+                "reason": "harness fault: only a Claude Code actor plays a sibling hook, a queued message, `bash_script` or `hooks_reach_service`"}
     # Only a Claude Code actor reads a project CLAUDE.md, and its bare `mcp` surface measures the server's own
     # instructions: every other session is seeded without the learning instruction. `--without-instruction`
     # overrides the surface's default per arm, so one run pairs the same sessions with and without it.
@@ -2886,11 +3094,13 @@ def play_unit(
                     reasons.append(UNKNOWN_REASONS[name])
     if "judge" in rule:
         answers = played.get("answers") or [played["answer"]]
-        turn, text = transcript(user_turns(case), answers)
-        # The numbered transcript of several turns is never empty, so the last answer decides "no answer".
+        queued = queued_turns(case)
+        turn, text = transcript(user_turns(case), answers, queued)
+        # A blank reply to a later question says nothing about writes on the queued turn.
+        grade_writes = queued and rule["judge"].get("include_calls") == WRITES
         checks["judge"], reason = judge_answer(
             case,
-            text if answers[-1] else "",
+            text if answers[-1] or grade_writes else "",
             root,
             judge,
             saved,
@@ -3148,6 +3358,13 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(str(error)) from error
     if run_root.exists() and any(run_root.iterdir()):
         raise SystemExit(f"{run_root} already holds a run; use a new --run-root")
+    for name, path in arms.items():
+        if missing := missing_dependencies(path):
+            raise SystemExit(
+                f"arm {name}: this interpreter ({sys.executable}) lacks {', '.join(missing)}; "
+                f"run `uv sync --frozen` in {path} and start the runner with that checkout's .venv/bin/python; "
+                "every arm runs with this one interpreter, so arms whose exact pins differ cannot run together"
+            )
     admit_disk(run_root)
     (run_root / "judge").mkdir(parents=True)
     envelope = discover_agent_envelope()

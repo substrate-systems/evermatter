@@ -77,6 +77,20 @@ def serve(root: Path, skill_path: str, files: Iterable[skill_files.FolderFile]) 
 
 def serve_page(root: Path, skill_path: str) -> Page | Withheld:
     """Read the skill page and check whether its front matter can be served."""
+    checked = _checked(root, skill_path)
+    if isinstance(checked, Withheld):
+        return checked
+    head, frontmatter, body = checked
+    return Page(head, frontmatter, scrubber.scrub_text(body)[0])
+
+
+def check_page(root: Path, skill_path: str) -> dict[str, Any] | Withheld:
+    """The front matter that `serve_page` would serve, or why it is withheld, without scrubbing the body it never reads."""
+    checked = _checked(root, skill_path)
+    return checked if isinstance(checked, Withheld) else checked[1]
+
+
+def _checked(root: Path, skill_path: str) -> tuple[str, dict[str, Any], str] | Withheld:
     raw = read(root, skill_path)
     page = None if raw is None else text(raw)
     if page is None:
@@ -84,11 +98,11 @@ def serve_page(root: Path, skill_path: str) -> Page | Withheld:
     return _page(page)
 
 
-def _page(page: str) -> Page | Withheld:
-    """The page as served, or why it is withheld: the front matter's checks, before any file is read."""
+def _page(page: str) -> tuple[str, dict[str, Any], str] | Withheld:
+    """The served head and front matter with the unscrubbed body, or why it is withheld, before any file is read."""
     try:
         # A permissive YAML mapping can discard a duplicate key before JSON conversion sees it.
-        parsed, body, original_head = vault.parse_frontmatter(page, strict=True, allow_merge_overrides=True)
+        parsed, body, original_head = vault.parse_frontmatter(page, strict=True, skill_header=True)
         if original_head is not None and scrubber.scrub_text(original_head)[1]:
             return Withheld(CREDENTIAL)
         frontmatter = _json_safe(parsed)
@@ -113,7 +127,7 @@ def _page(page: str) -> Page | Withheld:
         return Withheld(CREDENTIAL)
     if long_key:
         return Withheld(LONG_KEY)
-    return Page(head, frontmatter, scrubber.scrub_text(body)[0])
+    return head, frontmatter, body
 
 
 def _long_key(value: Any) -> bool:
@@ -127,7 +141,7 @@ def _long_key(value: Any) -> bool:
 
 #: The characters YAML does not take raw or reads as a line break (YAML 1.2.2, sections 5.1 and 5.4; YAML 1.1 adds
 #: U+0085): a closed set the specification fixes. JSON leaves them raw, so they are escaped inside its strings.
-_YAML_UNSAFE = re.compile("[\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]")
+_YAML_UNSAFE = re.compile(f"[{vault.SKILL_HEADER_UNSAFE}]")
 
 
 def _yaml_json(value: Any) -> str:

@@ -635,6 +635,10 @@ def test_skill_inspection_reads_canonical_references_even_when_their_projections
     assert content.content == fixture[reference].decode()
 
     (stored / page).write_bytes(b"Stale page\n" * 10_000)
+    write.commit(writer, put(page, fixture[page].replace(b"Check the example.", b"Check the revised example.")))
+    (updated,) = skills_extension.list_skills(stored, owner, None)["skills"]
+    assert updated["frontmatter"]["description"] == "Check the revised example."
+
     findings, coverage, _ = skill_findings.check(stored)
     assert (findings, coverage) == ([], "complete")
 

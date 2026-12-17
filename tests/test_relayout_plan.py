@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import shutil
+import traceback
 import unicodedata
 from pathlib import Path
 
@@ -502,6 +503,17 @@ def test_a_page_with_an_impossible_date_refuses_the_plan_by_name():
     with pytest.raises(OpError) as refused:
         facts.read_fact("Notes/scan.md", page)
     assert refused.value.code == "RELAYOUT_FRONTMATTER" and "Notes/scan.md" in str(refused.value)
+
+
+def test_a_refused_value_is_not_quoted_in_the_plan_error():
+    """A constructor error quotes the value it refused, and a tagged value can be a credential."""
+    from evermatter.relayout import facts
+
+    page = b"---\ntitle: Scan\napi_key: !!int sk-example-not-a-number\n---\n\nBody.\n"
+    with pytest.raises(OpError) as refused:
+        facts.read_fact("Notes/scan.md", page)
+    # A logged traceback prints every chained cause, so the refusal must not carry the quoting error either.
+    assert "sk-example" not in "".join(traceback.format_exception(refused.value))
 
 
 def test_a_quoted_link_is_resolved_by_what_it_reads_as(vault):

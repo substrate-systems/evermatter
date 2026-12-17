@@ -61,7 +61,8 @@ def size(block: dict[str, str]) -> int:
 def block() -> dict[str, str]:
     """The dispositions this request is under, and what they mean, as bootstrap would serve them.
 
-    Under `off` the block is the proactive disposition alone: nothing to route, so no second class.
+    Under `off` the block is the proactive disposition and its precedence sentence alone: nothing to
+    route, so no second class.
     """
     from . import envelope, prominence
 

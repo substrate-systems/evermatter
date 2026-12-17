@@ -43,12 +43,15 @@ from . import (
     skill_files,
     skill_serving,
     skills_context,
+    state_paths,
     vault_skills,
 )
 from .collection_store import ownership
 from .governance import connector_boundary, egress, lifecycle, principal
 from .governance import policy as policy_module
-from .working_set_runtime import READY
+from .vault_store import mode as store_mode
+from .vault_store import read as store_read
+from .working_set_runtime import READY, name_lookup_stamp
 
 IDENTIFIER = "io.modelcontextprotocol/skills"
 #: The base protocol revision the extension is defined for; an older connection never lists skills.
@@ -151,8 +154,15 @@ def _offered(root: Path, who: principal.RequestPrincipal) -> tuple[_Offer, conte
         return None
     if egress.caller_restricted(root, principal=who):
         return None
+    with store_read.request_snapshot(root, holder="skills/offer"):
+        return _catalogue_offer(root, who)
+
+
+def _catalogue_offer(root: Path, who: principal.RequestPrincipal) -> tuple[_Offer, context_views.CallerView] | None:
     view = context_views.CallerView.current(root)
-    state, catalogue, _stale = context_catalogue.ensure(root)
+    # Without the current store stamp, even a held offer walks the whole catalogue on each unmanaged read.
+    stamp = name_lookup_stamp(store_read.recall_checkpoint(root, "kb")) if store_mode.store_mode_for_reads(root) else ""
+    state, catalogue, _stale = context_catalogue.ensure(root, freshness_stamp=stamp)
     if state != READY or catalogue is None:
         return None
     key = (str(root), who.audience_id, view.purpose)
@@ -241,7 +251,9 @@ def _serve(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Served
         known = {skill.name: offer.served[skill.name] for skill in skills if skill.name in offer.served}
     missing = [skill for skill in skills if skill.name not in known]
     if missing:
-        built = _manifests(root, offer, missing)
+        # Pin after choosing the offer so a newer catalogue cannot label older bytes. Downloads check release afresh.
+        with store_read.request_snapshot(root, holder="skills/manifest"):
+            built = _manifests(root, offer, missing)
         with _LOCK:
             offer.served.update(built)
         known.update(built)
@@ -334,7 +346,7 @@ _RESULT = {"resultType": "complete", "ttlMs": 0, "cacheScope": "private"}
 def list_skills(root: Path, who: principal.RequestPrincipal, cursor: str | None) -> dict[str, Any]:
     """One page of the caller's skills, by name; empty for a caller the extension does not serve."""
     after = _after(cursor)
-    with principal.request_scope(who):
+    with principal.request_scope(who), state_paths.resolution_scope():
         offered = _offered(root, who)
         offer = None if offered is None else offered[0]
         names = [name for name in sorted(offer.skills) if name > after] if offer is not None else []
@@ -359,7 +371,7 @@ def get_skill(root: Path, who: principal.RequestPrincipal, target: str) -> dict[
     name, _, path = target.removeprefix(SCHEME).partition("/")
     if not target.startswith(SCHEME) or path != vault_skills.SKILL_FILE:
         raise _not_found(target)
-    with principal.request_scope(who):
+    with principal.request_scope(who), state_paths.resolution_scope():
         try:
             _offer, skill, served = _located(root, who, name)
         except NotFoundError:
@@ -378,7 +390,7 @@ def read_skill_file(root: Path, who: principal.RequestPrincipal, name: str, path
     modification time moved ends the caller's offer, and the read is answered from a new offer whose manifest digests the
     current bytes; a second move during that read is a not-found, so no read serves bytes its listed digest does not cover.
     """
-    with principal.request_scope(who):
+    with principal.request_scope(who), state_paths.resolution_scope():
         offer, skill, served = _located(root, who, name)
         if path == vault_skills.SKILL_FILE:
             ref, data, mime = skill.path, served.skill_md, "text/markdown"
