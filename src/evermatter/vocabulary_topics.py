@@ -614,24 +614,39 @@ class PageTieSelection:
         return self._views[scope]
 
 
+#: Where a page's domain came from: its own topics, a project's declared domains, or a project's topic carrier.
+FROM_TOPIC, FROM_DECLARED, FROM_CARRIER = "topic", "declared", "carried"
+
+
+def page_domain_origins(
+    frontmatter: Mapping[str, Any],
+    project_topics: Callable[[], tuple[Mapping[str, tuple[str, ...]], Mapping[str, tuple[str, ...]]]],
+) -> dict[str, str]:
+    """A page's domains, each with where it came from: its own topics, then each project's declared and carried domains.
+
+    `project_topics` supplies `(declared, carried)` and is called only when the page names a project, so the
+    caller reads that data as its own admission allows: a request's admitted view, or the resolver's owner read.
+    A domain reached two ways keeps the first.
+    """
+    from . import context_catalogue, vocabulary_resolution
+
+    found = dict.fromkeys(vocabulary_resolution.declared_topics(frontmatter.get("topics")), FROM_TOPIC)
+    projects = sorted(context_catalogue.page_projects(frontmatter))
+    if projects:
+        declared, carried = project_topics()
+        for origin, by_project in ((FROM_DECLARED, declared), (FROM_CARRIER, carried)):
+            for key in projects:
+                for domain in by_project.get(key, ()):
+                    found.setdefault(domain, origin)
+    return found
+
+
 def page_domains(
     frontmatter: Mapping[str, Any],
     project_topics: Callable[[], tuple[Mapping[str, tuple[str, ...]], Mapping[str, tuple[str, ...]]]],
 ) -> tuple[str, ...]:
-    """A page's domains: its own topics, then each project's declared and carried domains.
-
-    `project_topics` supplies `(declared, carried)` and is called only when the page names a project, so the
-    caller reads that data as its own admission allows: a request's admitted view, or the resolver's owner read.
-    """
-    from . import context_catalogue, vocabulary_resolution
-
-    found = list(vocabulary_resolution.declared_topics(frontmatter.get("topics")))
-    projects = sorted(context_catalogue.page_projects(frontmatter))
-    if projects:
-        declared, carried = project_topics()
-        found.extend(domain for key in projects for domain in declared.get(key, ()))
-        found.extend(domain for key in projects for domain in carried.get(key, ()))
-    return tuple(dict.fromkeys(found))
+    """A page's domains by the one page-domain rule (`page_domain_origins`), without their origins."""
+    return tuple(page_domain_origins(frontmatter, project_topics))
 
 
 def project_registry_path(root: Path) -> str | None:

@@ -37,6 +37,7 @@ from typing import Any
 import yaml
 from slugify import slugify as _slugify
 
+from . import envelope
 from .kbdir import Layout, managed_root
 from .project_keys import _closest_existing_key, _title_case_slug
 from .vault import (
@@ -853,9 +854,6 @@ def _definition_from_entry(
             findings.append(f"domain {key!r} parent is ignored: {exc}")
     proactive_capture = existing.proactive_capture if existing else None
     if axis == "domain" and "proactive_capture" in entry:
-        # Imported here, not at the top: `envelope` must not load this module while it is itself importing.
-        from . import envelope
-
         declared = entry["proactive_capture"]
         if declared is None:
             proactive_capture = None

@@ -198,6 +198,46 @@ def cap_effective_capture(vault_root: Path, context: Mapping[str, Any], effectiv
     }
 
 
+def diagnostic(vault_root: Path, frontmatter: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The one diagnostics line for a committed page whose value is below the vault-wide one, or None.
+
+    It names each lowering domain only as far as the caller's view admits it: the domain registry for a
+    page's own topic, plus the project registry for a project's declared domain, or the topic carriers
+    for a carried one. Without that, it says only that a lowered setting applies. It never changes the save.
+    """
+    wide = vault_wide()
+    if _involvement_off():
+        return None
+    taxonomy = _taxonomy(Path(vault_root))
+    if not _carries_a_value(taxonomy):
+        return None
+    from . import context_views, vocabulary_resolution, vocabulary_topics
+
+    origins = vocabulary_topics.page_domain_origins(frontmatter, lambda: _owner_project_topics(Path(vault_root)))
+    lowering: dict[str, tuple[str, str]] = {}  # the domain's own key -> (value, where the page got it)
+    for domain, origin in origins.items():
+        for key in vocabulary_resolution.resolve_topics(taxonomy, [domain]).resolved:
+            value = _own_value(taxonomy, key)
+            if value is not None and rank(value) < rank(wide):
+                lowering.setdefault(domain, (value, origin))
+    if not lowering:
+        return None
+    value = lowest(*(item[0] for item in lowering.values()))
+    caller = context_views.CallerView.current(Path(vault_root))
+    admitted_by_origin = {
+        vocabulary_topics.FROM_TOPIC: caller.domains_admitted,
+        vocabulary_topics.FROM_DECLARED: caller.domains_admitted and caller.projects_admitted,
+        vocabulary_topics.FROM_CARRIER: caller.domains_admitted and caller.carriers_admitted,
+    }
+    named = [domain for domain, (_value, origin) in lowering.items() if admitted_by_origin[origin]]
+    say = (
+        f"The owner's setting for {', '.join(named)} lowers saving here: {PHRASE[value]}."
+        if named
+        else f"A lowered saving setting applies to this page: {PHRASE[value]}."
+    )
+    return {"value": value, "domains": named, "say": say}
+
+
 def domain_values(vault_root: Path, *, with_unresolved: bool = False) -> tuple[DomainValue, ...]:
     """Every domain that carries its own value, in key order, with whether the value is in force.
 
