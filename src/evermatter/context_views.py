@@ -34,7 +34,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -1765,27 +1765,36 @@ def _activation_packet(
             # reads the vector either one held. Its own bound neither reduces `max_chars` nor counts in `used_chars`,
             # so the profiles never cut the map or the leads.
             with find_types.timing_span(timings, "working_set.profiles"):
-                if working_set.budget_exhausted("working_set.profiles"):
-                    # The request cannot afford the selection's two reads: the profiles are unknown, not absent.
-                    packet["domain_profiles"] = domain_profiles._empty("unavailable")  # noqa: SLF001
-                else:
-                    try:
-                        from . import vocabulary_topics
+                try:
+                    from . import vocabulary_topics
 
-                        subjects = vocabulary_topics.working_subjects(
-                            root, repository=repository, workspace=workspace, repositories=repositories,
-                        )
-                        with _profile_keyword_basis(root, caller, purpose, snapshot) as lexical:
+                    subjects = vocabulary_topics.working_subjects(
+                        root, repository=repository, workspace=workspace, repositories=repositories,
+                    )
+                    # A spent budget skips only the turn's selection, which reads the turn vector and a keyword
+                    # query. The named repositories' subject profiles are page reads, so a caller that names its
+                    # repository (a merge check calling REST with no turn) still gets them; `selection` stays `none`.
+                    selecting = not working_set.budget_exhausted("working_set.profiles")
+                    if not selecting and not subjects:
+                        # Nothing named and no room to select: the profiles are unknown, not absent.
+                        packet["domain_profiles"] = domain_profiles._empty("unavailable")  # noqa: SLF001
+                    else:
+                        with (
+                            _profile_keyword_basis(root, caller, purpose, snapshot) if selecting
+                            else nullcontext()
+                        ) as lexical:
                             # One reading serves the profiles and, below, the skills catalogue's overflow order.
                             reading = domain_profiles.read(
-                                root, caller, turn=turn, turn_vector=working_set_runtime.remembered_turn_vector(turn),
+                                root, caller, turn=turn if selecting else "",
+                                turn_vector=working_set_runtime.remembered_turn_vector(turn) if selecting else None,
                                 catalogue=catalogue, lexical=lexical,
                                 subject_domains=tuple(dict.fromkeys(
                                     topic for subject in subjects for topic in subject.topics
                                 )),
                             )
                             packet["domain_profiles"] = domain_profiles.compile_block(
-                                root, caller, turn=turn, catalogue=catalogue, known_generations=known_profiles, reading=reading,
+                                root, caller, turn=turn if selecting else "", catalogue=catalogue,
+                                known_generations=known_profiles, reading=reading,
                                 subjects=[
                                     domain_profiles.Subject(subject.label, subject.how, frozenset(
                                         vocabulary_resolution.resolve_topics(reading.taxonomy, subject.topics).resolved
@@ -1793,9 +1802,9 @@ def _activation_packet(
                                     for subject in subjects
                                 ],
                             )
-                    except Exception:  # noqa: BLE001 - optional profiles must leave the map, stance, skills and turn context available
-                        log.warning("domain profiles unavailable", exc_info=True)
-                        packet["domain_profiles"] = domain_profiles._empty("unavailable")  # noqa: SLF001
+                except Exception:  # noqa: BLE001 - optional profiles must leave the map, stance, skills and turn context available
+                    log.warning("domain profiles unavailable", exc_info=True)
+                    packet["domain_profiles"] = domain_profiles._empty("unavailable")  # noqa: SLF001
         if skills_listing is not None:
             # Only an overflowing listing reads the turn: its `turn_items` name the unlisted skills of the domains
             # the profiles selected and the pages the task context reached. A request with no time left for that

@@ -4,6 +4,7 @@
 - [x] 1.2 Resolve working subjects over `repositories` in order, then `repository`, then the workspace key, then the workspace folder, each project once.
 - [x] 1.3 List subject domains cut by the cap or the budget in `omitted` (domain_profiles.py ~196).
 - [x] 1.4 Tests: two repositories serve two profiles in order; the cap lists the cut one; five are refused before any read; an older-service unknown-parameter answer leaves the single-repository profile.
+- [x] 1.5 Serve the named subjects' profiles when the request budget cannot afford the turn's selection (merge checks over REST on a slow host got `unavailable`).
 
 ## 2. Hooks
 

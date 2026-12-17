@@ -44,6 +44,14 @@ An empty turn SHALL touch its subject domains only.
 
 ## ADDED Requirements
 
+### Requirement: A spent budget still serves the named subjects' profiles
+
+A request whose budget cannot afford the turn's selection SHALL still serve its subject domains' profiles, with `selection` `none`; only with no subject is the block `unavailable`.
+
+#### Scenario: A spent budget still serves the named repository's profile
+- **WHEN** a request names a repository bound to project `atlas` and its budget cannot afford the turn's selection
+- **THEN** `domain_profiles` serves the `atlas` profile with `selection` `none`
+
 ### Requirement: A subject domain past the cap is listed
 
 A subject domain that `profile_subject_domains_max` or the profile budget cuts SHALL be listed in `omitted` with its label and ref, as long as the caller can see its profile.

@@ -740,3 +740,22 @@ def test_the_cli_and_rest_doors_pass_the_list_and_refuse_a_fifth_repository_by_n
     assert list(_served(rest.json()["data"])) == ["cooking", "media"]
     assert refused_code != 0 and refused["error"]["code"] == "INVALID_REPOSITORIES" and "at most 4" in refused["error"]["message"]
     assert rest_refused.status_code == 400 and rest_refused.json()["error"]["code"] == "INVALID_REPOSITORIES"
+
+
+def test_a_spent_request_budget_still_serves_the_named_repositorys_goals(profiles_vault, tmp_path, monkeypatch) -> None:
+    """Defect: a merge check that names its repository on a slow host got `unavailable` and no goal line, because a
+    spent budget skipped the whole profiles stage, though the named subject's profiles need no turn selection."""
+    from evermatter import working_set
+
+    atlas, _harbor = _two_projects(profiles_vault, tmp_path)
+    monkeypatch.setattr(
+        working_set, "budget_exhausted", lambda stage, **_kwargs: stage == "working_set.profiles",
+    )
+
+    named = _activate(profiles_vault, "", repository=atlas)
+    unnamed = _activate(profiles_vault, GAMES_TURN)
+
+    assert list(_served(named)) == ["cooking"]
+    assert named["domain_profiles"]["selection"] == "none"
+    # With nothing named and no room to select, the profiles stay unknown rather than reading as absent.
+    assert unnamed["domain_profiles"]["state"] == "unavailable"
