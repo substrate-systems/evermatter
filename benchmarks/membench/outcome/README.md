@@ -213,6 +213,10 @@ writes:
   actor has no shell in any case.
 - `prominence` sets the capture prominence through the product's own preference file. A case that
   needs the declared route to file without asking uses `maximal`. The default is the shipped one.
+- `domain_capture` maps domains to a saving value (`off`, `advisory` or `silent`), validated against the envelope's
+  range like `capture_disposition`. The unit sets each one through the arm's own `memory_settings`, as the owner
+  would, after the vault exists, and records what the arm then resolves per domain. An arm whose `memory_settings`
+  takes no domain sets nothing; its unit records `domain_capture.supported: false` and plays on the vault-wide value.
 - `collection_row` passes when the named `collection` has `equals` new rows (default 1) that hold every
   `where` condition, and no `absent_in` collection has a new row. The conditions use the `contains`,
   `not_contains`, `eq` and `ne` comparisons of `current_source`. A row is new when the seed did not

@@ -113,6 +113,11 @@ client's permission rules refuse that line, which is the denial a case asserts b
 Every seeded unit then has the arm build its indexes, the typed graph included (the unit records
 ``index_build_seconds``), as a long-lived vault has them built.
 
+``domain_capture`` maps domains to a saving value (``off``, ``advisory`` or ``silent``). The unit sets each one on
+the seeded vault through the arm's own ``memory_settings``, as the owner would, and the value lowers the case's
+``capture_disposition`` for that domain. An arm whose ``memory_settings`` takes no domain sets nothing: the unit
+plays on the vault-wide value and records ``domain_capture.supported: false`` beside what the case asked for.
+
 An arm is a checkout: its ``src`` runs the MCP server, its ``plugins/claude-code`` supplies the skill
 and hooks, and its own docs and code supply the guidance text, in native MCP activation mode. Two arms may
 be the same checkout: ``--arm-env NAME=KEY=VALUE`` sets one Exomem setting for arm NAME only, in the arm-side
@@ -390,6 +395,7 @@ CASE_KEYS = {
     "seed_collections",
     "seed_sources",
     "capture_disposition",
+    "domain_capture",
     "prominence",
     "sibling_stop_block",
     "bash_script",
@@ -840,6 +846,14 @@ def validate_collections(case: dict) -> None:
     # The envelope's own range: a value outside it would fail every unit in the arm's setter.
     if "capture_disposition" in case and case["capture_disposition"] not in product_envelope.RANGES["proactive_capture"]:
         raise SystemExit(f"case {case['id']}: capture_disposition must be one of {product_envelope.RANGES['proactive_capture']}")
+    # Each domain's value comes from the same closed range; a typo would fail every unit alike in the arm's setter.
+    if "domain_capture" in case:
+        domains = case["domain_capture"]
+        allowed = product_envelope.RANGES["proactive_capture"]
+        if not isinstance(domains, dict) or not domains or any(
+            not isinstance(key, str) or value not in allowed for key, value in domains.items()
+        ):
+            raise SystemExit(f"case {case['id']}: domain_capture maps each domain to one of {allowed}")
     for collection in seeded:
         page = collection.get("method_page")
         if not {"manifest_path", "manifest"} <= set(collection) or (
@@ -2095,6 +2109,12 @@ def seed_unit(
         *(("--level", case["prominence"]) if "prominence" in case else ()),
         stdin=json.dumps(case.get("seed")),
     )
+    if "domain_capture" in case:
+        # After the vault exists, because a domain's value lives on its registry entry. An arm that cannot hold one
+        # reports `supported: false` and the unit plays on the vault-wide value; one that can must resolve what was set.
+        record["domain_capture"] = arm_side("domain_capture", str(vault), stdin=json.dumps(case["domain_capture"]))
+        if record["domain_capture"]["supported"] and record["domain_capture"]["in_force"] != case["domain_capture"]:
+            raise RuntimeError(f"domain_capture did not take: {record['domain_capture']}")
     if case.get("seed_dirs"):
         # The shared copier lays each folder's pages into the vault in listed order.
         arm_side("seed_dir", str(vault), *(str(directory) for directory in case["seed_dirs"]))

@@ -1143,3 +1143,25 @@ def test_every_collection_a_structured_capture_case_seeds_is_accepted_by_the_pro
     assert [item["path"] for item in written] == [
         f"Knowledge Base/{seed['manifest_path']}" for seed in seeds
     ]
+
+
+def test_a_case_that_lowers_a_domain_plays_on_a_vault_that_resolves_the_lowered_value(
+    tmp_path, monkeypatch
+) -> None:
+    """A seed that took no effect would score every unit as the unlowered product, and a per-arm pass would mean nothing."""
+    play_stub(monkeypatch, lambda root: None, answer="Noted.")
+    case = {
+        "id": "lowered-domain",
+        "prompt": "I started a new medication.",
+        "capture_disposition": "silent",
+        "domain_capture": {"health": "advisory"},
+        "pass": {"no_new_collection": True},
+    }
+
+    result = run(case, tmp_path, StubJudge())
+
+    assert result["domain_capture"] == {
+        "supported": True,
+        "requested": {"health": "advisory"},
+        "in_force": {"health": "advisory"},
+    }
