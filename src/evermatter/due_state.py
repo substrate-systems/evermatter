@@ -95,7 +95,14 @@ from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import call_spans, collection_profiles, context_refs, owner_relation_review, page_ids, published_admission
+from . import (
+    call_spans,
+    collection_profiles,
+    context_refs,
+    owner_relation_review,
+    page_ids,
+    published_admission,
+)
 from . import promotions as promotions_module
 from . import review_state as review_state_module
 from .collection_store.preview import (
