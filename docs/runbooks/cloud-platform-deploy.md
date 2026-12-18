@@ -1161,6 +1161,7 @@ These alerts exist only on a cluster with the Prometheus operator's `monitoring.
 |---|---|---|
 | `ExomemExecutorRouteErrors` | More than `alerts.executor_route_error_ratio` of the executor's restore, registration or export answers over `alerts.executor_alert_window_seconds` were `unavailable` or `failed` | Read the executor log (`kubectl -n exomem-protected-executor logs deployment/exomem-protected-executor`). Check the control database, the Kubernetes API and Substrate first; for export-only errors check the staging Secret and bucket as "Enable the protected executor" says. Correct the dependency, then roll the executor |
 | `ExomemExecutorRouteLatency` | The executor's p95 route latency over `alerts.executor_alert_window_seconds` is above `alerts.executor_route_latency_p95_seconds` | Check the same dependencies and the executor's CPU use. A relay under export load is capacity, not an attack: raise `protectedExecutor.resources` or reduce concurrent exports after measuring the relay |
+| `ExomemExecutorMetricsAbsent` | For `alerts.executor_alert_window_seconds`, Prometheus has held no `evermatter_executor_*` series, so the two alerts above cannot fire | Check that the executor Deployment runs and that `protectedExecutor.metricsScrapeNamespace` names the scraping Prometheus. Then check that the executor image is from v0.235.0 or later: an older image exports the old `exomem_executor_*` names. Roll the executor to the release's own image |
 
 ### Find the cells pinned off the fleet image
 
