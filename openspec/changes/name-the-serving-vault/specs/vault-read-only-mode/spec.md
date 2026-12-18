@@ -36,7 +36,7 @@ A personal, hosted or Cloud vault SHALL serve read-only while its operator confi
 
 ### Requirement: Every writer of a managed install reads the same settings
 
-On a managed install, a process whose environment lacks a serving-vault setting SHALL read that setting from the install's `service.env`, through the loader that the hooks use. It SHALL do so only when its vault is the install's default vault, which the install manifest names without reading the file. A process on another vault SHALL log one warning and use its own environment. In-process CLI writers SHALL therefore refuse new writes as the service does.
+On a managed install, a process whose environment lacks a serving-vault setting SHALL read it from the install's `service.env` through the hooks' loader, when the install manifest names its vault as the default vault. A process on another named vault SHALL log one warning and use its own environment. When the manifest names no vault, the file's mode SHALL still hold and no other setting SHALL be read. In-process CLI writers SHALL therefore refuse new writes as the service does.
 
 #### Scenario: A CLI writer honours the service's mode
 
@@ -45,13 +45,13 @@ On a managed install, a process whose environment lacks a serving-vault setting 
 
 #### Scenario: A CLI writer on another vault is not affected
 
-- **WHEN** a CLI command writes to a vault other than the install's default vault
+- **WHEN** the install manifest names another vault as the default, and a CLI command writes to this vault
 - **THEN** the command ignores the settings in `service.env`, logs one warning and reads its own environment
 
 #### Scenario: A manifest that cannot name the vault keeps the mode
 
-- **WHEN** the install manifest is missing or cannot be read, and `service.env` turns the mode on or cannot give it
-- **THEN** a CLI writer serves read-only and logs one warning that names the file
+- **WHEN** the install manifest is missing, cannot be read or names no default vault, and `service.env` turns the mode on or cannot give it
+- **THEN** a CLI writer whose environment lacks the mode serves read-only, and logs one warning that names the file and how to clear the hold
 - **AND** it reads no other setting from the file
 
 #### Scenario: Each mode setting falls back on its own
@@ -193,7 +193,7 @@ Work that the vault admitted before the mode began SHALL complete and land: queu
 #### Scenario: An unverified upload learns only the store's kind
 
 - **WHEN** a read-only vault receives an upload whose credential it has not verified, such as a ticket-shaped bearer that no claim has checked
-- **THEN** it answers `503` with `VAULT_READ_ONLY` and a reason that names the store's kind
+- **THEN** it answers `503` with `VAULT_READ_ONLY` and a reason that names only the store's default name, such as "personal Evermatter"
 - **AND** the answer names neither the operator's label nor the primary
 
 ### Requirement: A finished upload answers its own state

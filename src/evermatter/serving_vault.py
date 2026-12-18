@@ -94,7 +94,7 @@ def valid_label(raw: str | None) -> str | None:
 def valid_address(raw: str | None) -> str | None:
     """An absolute http or https URL of at most 200 printable ASCII bytes with no space, quote or backslash.
 
-    It carries no user information, query or fragment: every refused caller sees the address, so it holds no secret.
+    It carries no user information, query or fragment, because every refused caller sees the address.
     """
     if raw is None:
         return None
@@ -107,7 +107,7 @@ def valid_address(raw: str | None) -> str | None:
         parts = urlsplit(address)
     except ValueError:
         return None
-    if parts.scheme not in _ADDRESS_SCHEMES or not parts.hostname or "@" in parts.netloc or parts.query or parts.fragment:
+    if parts.scheme not in _ADDRESS_SCHEMES or not parts.hostname or "@" in parts.netloc or "?" in address or "#" in address:
         return None
     return address
 
@@ -140,18 +140,20 @@ def _mode_value(name: str, raw: str) -> bool:
 class _Fallback:
     """What a managed install's `service.env` says, read once per process for one vault."""
 
-    __slots__ = ("values", "fail_closed")
+    __slots__ = ("values", "fail_closed", "unnamed")
 
-    def __init__(self, values: Mapping[str, str], fail_closed: frozenset[str]) -> None:
+    def __init__(self, values: Mapping[str, str], fail_closed: Mapping[str, str], *, unnamed: str | None = None) -> None:
         self.values = dict(values)
-        # The mode settings whose value the file cannot give, or whose vault it cannot name; each turns the mode on.
-        self.fail_closed = fail_closed
+        # Each mode setting whose value the file cannot give, with the warning that says so; each turns the mode on.
+        self.fail_closed = dict(fail_closed)
+        # When the manifest names no vault: the warning a mode that holds gives. Only the mode settings were read.
+        self.unnamed = unnamed
 
 
 #: Keyed by the vault as the caller spelled it, so a call reads the cache without resolving a path.
 _FALLBACKS: dict[str, _Fallback] = {}
 _FALLBACK_LOCK = threading.Lock()
-_NO_FALLBACK = _Fallback({}, frozenset())
+_NO_FALLBACK = _Fallback({}, {})
 
 
 def _resolved(path: Path | str) -> Path | None:
@@ -187,32 +189,34 @@ def _read_fallback(vault: Path) -> _Fallback:
         return _NO_FALLBACK
     managed = managed_vault_root()
     if managed is None:
-        # The manifest cannot name the vault the file describes, so it may be this one. A mode that the file turns
+        # The manifest names no vault, so the file may describe this one. Only its mode is read, and a mode it turns
         # on, or cannot give, holds: refusing a write on another vault costs less than taking one on a moving vault.
-        held = frozenset(
-            name for name in READ_ONLY_ENVS
-            if (found := service_env_lookup(name, path))[0] in ("unreadable", "conflict")
-            or (found[0] == "set" and _mode_value(name, found[1]))
-        )
-        if held:
-            _warn_once("manifest", str(path), f"the install manifest cannot say which vault {path} describes; its read-only mode holds here")
-        return _Fallback({}, held)
+        hold = (f"the install manifest names no vault, so {path} may describe this one and its read-only mode holds; "
+                "restore the manifest's vault_root, or set the mode to 0 in this process's environment")
+        modes: dict[str, str] = {}
+        unknown: dict[str, str] = {}
+        for name in READ_ONLY_ENVS:
+            status, value = service_env_lookup(name, path)
+            if status == "set":
+                modes[name] = value
+            elif status in ("unreadable", "conflict"):
+                unknown[name] = f"{path} cannot say {name} ({status}); {hold}"
+        return _Fallback(modes, unknown, unnamed=hold)
     if _resolved(managed) != vault:
         # The file describes the managed install's default vault, which the manifest names without reading it.
         if not any(os.environ.get(name, "").strip() for name in READ_ONLY_ENVS):
             _warn_once("service.env", str(path), f"{path} belongs to another vault; this process reads only its own environment")
         return _NO_FALLBACK
     values: dict[str, str] = {}
-    fail_closed: set[str] = set()
+    fail_closed: dict[str, str] = {}
     for name in SETTINGS:
         status, value = service_env_lookup(name, path)
         if status == "set":
             values[name] = value
         elif status in ("unreadable", "conflict") and name in READ_ONLY_ENVS:
             # A writable vault that refuses one CLI write costs less than a read-only vault that takes one.
-            fail_closed.add(name)
-            _warn_once(name, status, f"{path} cannot say {name} ({status}); the vault serves read-only")
-    return _Fallback(values, frozenset(fail_closed))
+            fail_closed[name] = f"{path} cannot say {name} ({status}); the vault serves read-only"
+    return _Fallback(values, fail_closed)
 
 
 def _setting(name: str, vault_root: Path | str | None) -> str | None:
@@ -267,10 +271,15 @@ def read_only(vault_root: Path | str | None = None) -> bool:
             on.append(_mode_value(name, raw))
             continue
         fallback = _fallback(vault_root)
+        # Each warning comes only from a setting this process takes from the file, so none blames an overridden one.
         if name in fallback.fail_closed:
+            _warn_once(name, "fail_closed", fallback.fail_closed[name])
             on.append(True)
         elif name in fallback.values:
-            on.append(_mode_value(name, fallback.values[name]))
+            held = _mode_value(name, fallback.values[name])
+            if held and fallback.unnamed is not None:
+                _warn_once(name, "unnamed", f"{name}: {fallback.unnamed}")
+            on.append(held)
     return any(on)
 
 

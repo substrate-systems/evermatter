@@ -330,7 +330,7 @@ def test_a_cli_writer_on_another_vault_ignores_the_service_file(vault: Path, tmp
     assert "belongs to another vault" in caplog.text
 
 
-@pytest.mark.parametrize("manifest_text", [None, "{not json"])
+@pytest.mark.parametrize("manifest_text", [None, "{not json", '{"schema_version": 1}'])
 def test_a_cli_writer_keeps_the_services_mode_when_the_manifest_cannot_name_the_vault(
     vault: Path, tmp_path: Path, monkeypatch, caplog, manifest_text: str | None,
 ) -> None:
@@ -347,8 +347,20 @@ def test_a_cli_writer_keeps_the_services_mode_when_the_manifest_cannot_name_the_
         _invoke(vault, "remember", {"title": "Field notes", "content": "# Field notes\n\nA note."})
 
     assert refused.value.code == "VAULT_READ_ONLY"
-    assert str(service_env) in caplog.text
+    assert str(service_env) in caplog.text and "vault_root" in caplog.text  # the warning says how to clear the hold
     assert serving_vault.label(vault) is None  # only the mode holds; the file's other settings stay unread
+
+
+def test_a_mode_the_environment_turns_off_is_not_reported_as_held(vault: Path, tmp_path: Path, monkeypatch, caplog) -> None:
+    """Defect this prevents: a warning said the file's mode held while this process's own setting kept it writable."""
+    _managed_install(tmp_path, monkeypatch, vault).write_text("EVERMATTER_VAULT_READ_ONLY=1\n", encoding="utf-8")
+    (tmp_path / "managed-install.json").unlink()
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "0")
+
+    with caplog.at_level(logging.WARNING, logger="evermatter.serving_vault"):
+        assert serving_vault.read_only(vault) is False
+
+    assert "holds" not in caplog.text
 
 
 def test_a_mode_setting_in_the_environment_never_hides_the_service_files_other_one(
@@ -366,7 +378,7 @@ def test_a_mode_setting_in_the_environment_never_hides_the_service_files_other_o
 
 @pytest.mark.parametrize("address", [
     "https://user:secret@memory.example.org/mcp", "https://memory.example.org/mcp?key=secret",
-    "https://memory.example.org/mcp#secret",
+    "https://memory.example.org/mcp#secret", "https://memory.example.org/mcp?", "https://memory.example.org/mcp#",
 ])
 def test_a_primary_address_that_could_carry_a_secret_is_refused(address: str) -> None:
     """Every refused caller sees the primary's address, so a key written into it would reach them all."""

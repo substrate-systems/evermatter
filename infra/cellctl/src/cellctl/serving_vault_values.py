@@ -43,7 +43,7 @@ def address_ok(value: object) -> bool:
         return False
     # No user information, query or fragment: every refused caller sees the address.
     return (parts.scheme in ("http", "https") and bool(parts.hostname) and "@" not in parts.netloc
-            and not parts.query and not parts.fragment)
+            and "?" not in address and "#" not in address)
 
 
 def vault_id_ok(value: object) -> bool:
