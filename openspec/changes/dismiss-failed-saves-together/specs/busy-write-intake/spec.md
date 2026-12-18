@@ -1,8 +1,8 @@
 ## ADDED Requirements
 
-### Requirement: An agent prepares one dismissal for several saves
+### Requirement: An agent prepares one link for several saves
 
-Through `decide_review_item` with the decision `dismiss`, an agent SHALL be able to name up to 20 distinct kept or failed saves as a list in `review_item`, with one reason. The call SHALL return one confirmation link for all of them, single-use and valid for 24 hours. The person's sentence SHALL say that the link replaces any earlier link for the same saves. Preparing SHALL change no save. The service SHALL check every named save before it writes anything: each SHALL be a kept-save reference that the caller reaches, in state `kept` or `failed`, SHALL carry no `MUTATION_OUTCOME_UNKNOWN` in any state, and SHALL have no reached commit unless its cleanup was confirmed. A save whose follow-up failed after a confirmed commit MAY share the link. A missing reference and a reference that the caller does not reach SHALL get the same answer. If any save fails a check, or the list holds more than 20 distinct references, the call SHALL prepare nothing and SHALL name each save that cannot go in the link and what to change. The service, not the tool schema, SHALL enforce the limit. A reference that appears twice SHALL count once. A list SHALL be refused for any decision other than `dismiss`, before it reaches any other command. A single reference, and a list of one, SHALL behave as a single dismissal. A Cloud cell SHALL refuse the call while its switch for the person's decisions is off.
+Through `decide_review_item` with the decision `dismiss`, an agent SHALL be able to name several kept or failed saves as a list in `review_item`, with one reason. The call SHALL return one confirmation link for all of them, single-use and valid for 24 hours, and SHALL change no save. The person's sentence SHALL say that the link replaces any earlier link for the same saves. A single reference, and a list of one, SHALL behave as a single dismissal.
 
 #### Scenario: Five failed saves get one link
 
@@ -10,6 +10,40 @@ Through `decide_review_item` with the decision `dismiss`, an agent SHALL be able
 - **THEN** the reply leads with "Prepared: one link for 5 failed saves. Nothing is removed until the person confirms it."
 - **AND** the reply gives the person one confirmation link and says that it replaces any earlier link for these saves
 - **AND** every one of the five saves keeps its state, its arguments, its version and its pinned files
+
+#### Scenario: A list of one is a single dismissal
+
+- **WHEN** the agent sends a list that holds one reference
+- **THEN** the reply and the link are the same as for that reference sent as a string
+
+### Requirement: A shared dismissal covers at most 20 distinct saves
+
+One shared link SHALL cover at most 20 distinct saves. The service, not the tool schema, SHALL enforce the limit. A reference that appears twice SHALL count once. A list with more than 20 distinct references SHALL prepare nothing and SHALL say to send the rest in a second call.
+
+#### Scenario: A list longer than the limit is refused
+
+- **WHEN** the list holds 21 distinct references
+- **THEN** the call prepares nothing and says that one link covers at most 20 saves and to send the rest in a second call
+
+#### Scenario: A repeated reference counts once
+
+- **WHEN** the list holds 21 entries that name 20 distinct saves
+- **THEN** the link covers those 20 saves
+
+### Requirement: Every save of a shared dismissal is checked before anything is prepared
+
+The service SHALL check every named save before it writes anything. Each SHALL be a kept-save reference that the caller reaches, in state `kept` or `failed`. A missing reference and a reference that the caller does not reach SHALL get the same answer. If any save fails a check, the call SHALL prepare nothing and SHALL name each save that cannot go in the link and what to change.
+
+#### Scenario: A list with a save the caller cannot use prepares nothing
+
+- **WHEN** the list holds a reference that the caller does not reach, a reference that names no save, or a reference that is not a kept save
+- **THEN** the call prepares nothing
+- **AND** the reply names each such reference and says to send the call again without it
+- **AND** the unreachable reference and the reference that names no save get the same words
+
+### Requirement: A save that may have landed unseen cannot share a link
+
+A save that carries `MUTATION_OUTCOME_UNKNOWN`, in any state, SHALL NOT go in a shared link. A save whose commit was reached SHALL NOT go in one unless its cleanup was confirmed. A save whose follow-up failed after a confirmed commit MAY share the link. The refusal SHALL give each excluded save its own next step.
 
 #### Scenario: A save that may have reached its commit keeps its own step
 
@@ -23,33 +57,15 @@ Through `decide_review_item` with the decision `dismiss`, an agent SHALL be able
 - **THEN** the call returns one link for the three saves
 - **AND** the person's sentence says that one of them saved but a follow-up step failed
 
-#### Scenario: A list with a save the caller cannot use prepares nothing
+### Requirement: A list of saves takes dismiss only, where the person can confirm
 
-- **WHEN** the list holds a reference that the caller does not reach, a reference that names no save, or a reference that is not a kept save
-- **THEN** the call prepares nothing
-- **AND** the reply names each such reference and says to send the call again without it
-- **AND** the unreachable reference and the reference that names no save get the same words
-
-#### Scenario: A list longer than the limit is refused
-
-- **WHEN** the list holds 21 distinct references
-- **THEN** the call prepares nothing and says that one link covers at most 20 saves and to send the rest in a second call
-
-#### Scenario: A repeated reference counts once
-
-- **WHEN** the list holds 21 entries that name 20 distinct saves
-- **THEN** the link covers those 20 saves
+A list SHALL be refused for any decision other than `dismiss`, before it reaches any other command. A Cloud cell SHALL refuse a list while its switch for the person's decisions is off.
 
 #### Scenario: A list takes dismiss only
 
 - **WHEN** the agent sends a list with the decision `settle` or `accept`
 - **THEN** the call is refused and says that a list of saves takes `dismiss` only
 - **AND** no review item and no save changes
-
-#### Scenario: A list of one is a single dismissal
-
-- **WHEN** the agent sends a list that holds one reference
-- **THEN** the reply and the link are the same as for that reference sent as a string
 
 #### Scenario: A Cloud cell waits for its switch
 
@@ -58,7 +74,7 @@ Through `decide_review_item` with the decision `dismiss`, an agent SHALL be able
 
 ### Requirement: The person sees every save that a shared link covers
 
-After a fresh owner sign-in, the confirmation page for a shared link SHALL show the agent's reason and one entry for each save in the link. Each entry SHALL show the save's title, its command, the refusal that the save records, whether a later save of the same target landed, and its kept input or "Input not kept". The page SHALL cut each kept input at 4 KiB and say when it did, and SHALL cut every other shown value to a fixed bound. An entry for a save that will not be removed SHALL say why: changed after the link was made, no longer covered by this link, no longer open, or already removed. The shared page SHALL NOT read each target's current state. The page SHALL show every stored and agent-written value as escaped text. The confirmation route SHALL refuse an MCP token, a REST key and a request without the owner's browser sign-in.
+After a fresh owner sign-in, the confirmation page for a shared link SHALL show the agent's reason and one entry for each save in the link. Each entry SHALL show the save's title, its command, the refusal that the save records, whether a later save of the same target landed, and its kept input or "Input not kept". The shared page SHALL NOT read each target's current state.
 
 #### Scenario: The page lists each save with its later-save line
 
@@ -67,16 +83,20 @@ After a fresh owner sign-in, the confirmation page for a shared link SHALL show 
 - **THEN** the page lists five entries
 - **AND** three entries say that a later save of the same target landed
 
+#### Scenario: An older store without the later-save column
+
+- **WHEN** the intake store has no later-save column
+- **THEN** the page lists every save and reads its later-save line from its superseded time alone
+
+### Requirement: The shared page stays bounded and safe
+
+The page SHALL cut each kept input at 4 KiB and say when it did, and SHALL cut every other shown value to a fixed bound. It SHALL show every stored and agent-written value as escaped text. The confirmation route SHALL refuse an MCP token, a REST key and a request without the owner's browser sign-in.
+
 #### Scenario: A large input is shortened
 
 - **WHEN** a save in the link holds a 1 MiB input
 - **THEN** its entry shows the first 4 KiB of it
 - **AND** says that the input is shortened and that the save can be prepared alone to show all of it
-
-#### Scenario: An older store without the later-save column
-
-- **WHEN** the intake store has no later-save column
-- **THEN** the page lists every save and reads its later-save line from its superseded time alone
 
 #### Scenario: Markup in a title shows as text
 
@@ -88,17 +108,9 @@ After a fresh owner sign-in, the confirmation page for a shared link SHALL show 
 - **WHEN** a caller posts to the confirmation route with an MCP token or a REST key and no browser sign-in
 - **THEN** the route refuses the call and no save in the link changes
 
-### Requirement: Confirming a shared link dismisses only unchanged saves
+### Requirement: A shared link resolves through its first save
 
-A shared link SHALL resolve through its first save's mark only, read by the row's id whatever the row's state: that mark SHALL hold the link's digest, the member list and an unexpired expiry. The first save's version and state SHALL NOT decide whether the link resolves. A member's own id with the link's secret SHALL NOT resolve. Confirming SHALL run in one intake write transaction. It SHALL dismiss each member whose mark holds this link, that is still `kept` or `failed`, and whose version is unchanged since the link was made. It SHALL leave every other member as it is. It SHALL report a member as already removed only when no row with its id exists, and as no longer open when the row exists but is no longer `kept` or `failed`. It SHALL then clear this link's mark from every member that it did not remove, so the link works once. The result SHALL lead with the number of saves removed and SHALL name each save that was not removed and why. No save SHALL be dismissed unless the person confirms a link that names it, or the owner runs the local command for it.
-
-#### Scenario: One changed save is left alone
-
-- **WHEN** the person confirms a shared link for five saves
-- **AND** one of them changed after the link was made
-- **THEN** the other four are removed and their pinned files are released
-- **AND** the changed save still holds its arguments
-- **AND** the result says "Removed 4 saves." and names the save that was left alone
+A shared link SHALL resolve through its first save's mark only, read by the row's id whatever the row's state. That mark SHALL hold the link's digest, the member list and an unexpired expiry. The first save's version and state SHALL NOT decide whether the link resolves. A member's own id with the link's secret SHALL NOT resolve.
 
 #### Scenario: A changed first save does not stop the link
 
@@ -120,12 +132,50 @@ A shared link SHALL resolve through its first save's mark only, read by the row'
 - **WHEN** a request names a member's own id with the shared link's secret
 - **THEN** the page refuses it and no save changes
 
+#### Scenario: A stale first save stops the whole link
+
+- **WHEN** the first save of a shared link was dismissed by another link or by the local command
+- **AND** the person opens the shared link
+- **THEN** the page says that the link is unavailable
+- **AND** no other save of the link is removed
+
+#### Scenario: An expired shared link does nothing
+
+- **WHEN** the person opens a shared link 24 hours after it was made
+- **THEN** the page refuses it and no save changes
+
+### Requirement: Confirming a shared link dismisses only unchanged open saves
+
+Confirming SHALL run in one intake write transaction. It SHALL dismiss each member whose mark holds this link, that is still `kept` or `failed`, and whose version is unchanged since the link was made. It SHALL leave every other member as it is, then clear this link's mark from every member it did not remove, so the link works once. No save SHALL be dismissed unless the person confirms a link that names it, or the owner runs the local command for it.
+
+#### Scenario: One changed save is left alone
+
+- **WHEN** the person confirms a shared link for five saves
+- **AND** one of them changed after the link was made
+- **THEN** the other four are removed and their pinned files are released
+- **AND** the changed save still holds its arguments
+- **AND** the result says "Removed 4 saves." and names the save that was left alone
+
 #### Scenario: A newer link takes a save out of the shared link
 
 - **WHEN** the agent prepares a single dismissal for one save of a shared link
 - **AND** the person confirms the shared link
 - **THEN** that save is left alone and named as no longer covered by this link
 - **AND** the single link still removes it
+
+#### Scenario: A shared link works once
+
+- **WHEN** the person confirms a shared link and opens it again
+- **THEN** the page refuses it and no save changes
+
+#### Scenario: The notice no longer counts the removed saves
+
+- **WHEN** the person confirms a shared link that removed every save it named
+- **THEN** the agent's next reply counts none of them in its save notice
+
+### Requirement: Each save that a shared link leaves is named with its reason
+
+The page and the result SHALL say why each save that is not removed stays: changed after the link was made, no longer covered by this link, no longer open, or already removed. A save SHALL be called already removed only when no row with its id exists, and no longer open when its row exists but is no longer `kept` or `failed`. The result SHALL lead with the number of saves removed.
 
 #### Scenario: A save that left the open set is not called removed
 
@@ -134,31 +184,9 @@ A shared link SHALL resolve through its first save's mark only, read by the row'
 - **THEN** that save is named as no longer open
 - **AND** its row still exists
 
-#### Scenario: A stale first save stops the whole link
+### Requirement: A prepare without a page prints commands that run as printed
 
-- **WHEN** the first save of a shared link was dismissed by another link or by the local command
-- **AND** the person opens the shared link
-- **THEN** the page says that the link is unavailable
-- **AND** no other save of the link is removed
-
-#### Scenario: A shared link works once
-
-- **WHEN** the person confirms a shared link and opens it again
-- **THEN** the page refuses it and no save changes
-
-#### Scenario: An expired shared link does nothing
-
-- **WHEN** the person opens a shared link 24 hours after it was made
-- **THEN** the page refuses it and no save changes
-
-#### Scenario: The notice no longer counts the removed saves
-
-- **WHEN** the person confirms a shared link that removed every save it named
-- **THEN** the agent's next reply counts none of them in its save notice
-
-### Requirement: The local command dismisses several saves
-
-Where no confirmation page serves a link, a prepare for several saves SHALL reply with one `evermatter intake dismiss` command for the saves without a confirmed cleanup, and a second one with `--effect-checked` for the saves whose follow-up failed after a confirmed commit. Each printed command SHALL run as printed. The command SHALL take one or more references, handle each as a single dismissal, report each result, and exit with a failure status when any reference was not removed. `--effect-checked` SHALL keep its meaning for every reference.
+Where no confirmation page serves a link, a prepare for several saves SHALL reply with one `evermatter intake dismiss` command for the saves without a confirmed cleanup, and a second one with `--effect-checked` for the saves whose follow-up failed after a confirmed commit. Each printed command SHALL run as printed.
 
 #### Scenario: One command removes several saves
 
@@ -172,21 +200,29 @@ Where no confirmation page serves a link, a prepare for several saves SHALL repl
 - **THEN** the reply gives one command for the two failed saves and a second command with `--effect-checked` for the third
 - **AND** running both as printed removes the three saves
 
+### Requirement: The local command dismisses several saves
+
+`evermatter intake dismiss` SHALL take one or more references, handle each as a single dismissal, report each result, and exit with a failure status when any reference was not removed. `--effect-checked` SHALL keep its meaning for every reference.
+
 #### Scenario: One reference that cannot go does not block the others
 
 - **WHEN** the owner runs the command with three references and one of them is applied already
 - **THEN** the other two are removed
 - **AND** the command reports the applied one as not removed and exits with a failure status
 
-### Requirement: The agent gathers handled failed saves before it prepares a dismissal
+### Requirement: The notice offers one gathered dismissal, once
 
-A notice or unsettled block that names a save that can take a dismissal SHALL say once, not on each line, that the agent prepares no dismissal after each correction. It SHALL say that, when the person asks or at the end of the task, the agent prepares one dismissal naming every listed save that a landed save replaced, that the person no longer wants, or that saved but whose follow-up failed and that the agent has told the person about. It SHALL say to leave out a failed save that still needs its correction. A save notice that names a failed save SHALL thereby still say that the agent can prepare its dismissal for the person to confirm.
+A notice or unsettled block that names a save that can take a dismissal SHALL say once, not on each line, that the agent prepares no dismissal after each correction. A save notice that names a failed save SHALL thereby still say that the agent can prepare its dismissal for the person to confirm.
 
 #### Scenario: Three named failed saves carry the guidance once
 
 - **WHEN** a reply's notice names three failed saves
 - **THEN** the guidance on gathering dismissals appears once in the notice
 - **AND** no named line asks for a dismissal
+
+### Requirement: The agent gathers handled saves at one moment
+
+The gathering sentence SHALL say that, when the person asks or at the end of the task, the agent prepares one dismissal naming every listed save that a landed save replaced, that the person no longer wants, or that saved but whose follow-up failed and that the agent has told the person about. It SHALL say to leave out a failed save that still needs its correction.
 
 #### Scenario: A failure that still needs its correction stays listed
 
