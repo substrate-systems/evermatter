@@ -116,6 +116,9 @@ A new module, for example `src/evermatter/serving_vault.py`, owns the settings, 
 - The public tools declare no output schema, except `recall_context`, whose object schema accepts another key. Their leaves return the dispatcher's objects, so these gaps cover only internal tools.
 - Bootstrap builds the same block inside its leaf, so CLI bootstrap carries it too. Over MCP the seam replaces it with an identical copy.
 
+- The block is not one of a command's reply fields. A rule that a reply holds exactly its closed fields, such as the guarded note writes' rule, governs the leaf's reply, and the seam adds the block after it.
+- A leaf's `budget.serialized_chars` measures the leaf's reply. The block and the notices come after that measurement, so the field does not count them.
+
 The block is scoped to MCP results. REST and CLI results other than bootstrap stay unchanged, because the confusion comes from several MCP connectors in one client.
 
 ### D8. The vault name in `user_summary`
