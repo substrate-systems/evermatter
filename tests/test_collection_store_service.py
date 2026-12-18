@@ -6594,6 +6594,10 @@ def test_a_keyed_write_waits_out_a_held_boundary_on_the_store_thread_and_commits
         refusals.append(wait_start)
         return refused(coordinator, wait_start)
 
+    # A publication turn that meets the hold keeps the store thread while it waits, so the write would answer busy
+    # before the thread takes it. The call after the patch lets a turn that already runs end first.
+    monkeypatch.setattr(runtime.StoreServer, "_views_work", lambda self: runtime.IMPORT_IDLE_SECONDS)
+    runtime._SERVERS[service.root].call(lambda: None)
     monkeypatch.setattr(mutation_lock.VaultMutationCoordinator, "_refused", noted)
 
     def hold():

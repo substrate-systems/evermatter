@@ -251,7 +251,7 @@ Before the intake accepts a save, the server SHALL apply its argument-only check
 
 ### Requirement: A Records value its declared fields refuse is refused before queueing
 
-Before queueing a `record_memory` append or update, the service SHALL check its values against declared types, formats, enums and nested rules. It SHALL refuse at once only if the route is open and the writer would refuse that value first. An unrelated open save SHALL NOT hide a refusal the declaration alone decides. Any open or newly accepted save SHALL queue an edit whose refusal depends on its row. Undeclared names and required fields SHALL be checked only where the snapshot checks run.
+Before queueing a `record_memory` append or update, the service SHALL check values against declared types, formats, enums and nested rules. It SHALL refuse only if the route is open and the writer would refuse that value first. In a store collection, an unrelated open save SHALL NOT hide a refusal the declaration decides. Any open or newly accepted save SHALL queue an edit whose refusal depends on its row. Undeclared names and required fields SHALL be checked only where the snapshot checks run.
 
 #### Scenario: An undeclared Records value behind the queue is refused at once
 
@@ -532,7 +532,7 @@ An unresolved target, a cold index, a spent budget, or an open save that may set
 
 ### Requirement: A save whose target or source does not exist is refused before queueing
 
-Before a save queues, the intake SHALL refuse an `observe_memory` or `replace_memory` save whose page, a `record_memory` or `plan_memory` save whose collection title, or a save whose cited source does not exist, with its commit's code. The refusal SHALL stand only while no save that is open, accepted since the check began or in flight may supply what is missing. A spent budget, a cold index or an unreadable queue SHALL queue the save.
+Before a save queues, the intake SHALL refuse an `observe_memory` or `replace_memory` save whose page, a `record_memory` or `plan_memory` save whose collection title, or a `remember` or `edit_memory` save whose cited source does not exist, with its commit's code. The refusal SHALL stand only while no save that is open, accepted since the check began or in flight may supply what is missing. A spent budget, a cold index or an unreadable queue SHALL queue the save.
 
 #### Scenario: A mistyped page behind an unrelated queued note is refused
 

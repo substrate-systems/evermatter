@@ -395,14 +395,20 @@ def may_answer_to(given: Iterable[str], name: str) -> bool:
     `given` holds the title and the `slug`, if any, that the save gives the page. A file name is that slug, or the
     title's slug or cleaned text, cut to a cap, after an optional date and before an optional number or tag
     (`vault.resolve_filename_slug`). Which of them a save writes is known only when it lands, so this asks whether
-    `name` holds the start of any of them, and says True when unsure.
+    `name` holds the start of any of them, and says True when unsure. It cannot tell for a title that has no slug
+    of its own, or one past the cap, whose cut may drop any long word.
     """
     whole = vault.slugify_title(name, max_length=0).replace("-", "")
-    return any(
-        vault.title_key(text) == vault.title_key(name)
-        or vault.slugify_title(text, max_length=0).replace("-", "")[:_NAME_START] in whole
-        for text in given
-    )
+
+    def may(text: str) -> bool:
+        slug = vault.slugify_title(text, max_length=0)
+        return (
+            vault.title_key(text) == vault.title_key(name)
+            or slug == vault.slugify_title("") or len(slug) > vault.SLUG_MAX_LENGTH
+            or slug.replace("-", "")[:_NAME_START] in whole
+        )
+
+    return any(map(may, given))
 
 
 def prefer_editable(rel_path: str) -> bool:

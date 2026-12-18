@@ -874,7 +874,8 @@ def test_an_observation_of_a_page_that_does_not_exist_says_to_create_it_first(va
 
 @pytest.mark.parametrize("style", ["title", "slug"])
 @pytest.mark.parametrize("title", [
-    "Retry budget", "Q3: revenue / margin", "Ärilogi ja kulud", "検索の再試行", "???",
+    "Retry budget", "Q3: revenue / margin", "Ärilogi ja kulud", "検索の再試行", "???", "🚀",
+    "sha256 " + "ab12" * 28 + " mismatch",
     "A long working title that goes on well past the cap that every derived file name is cut to, so its end is lost",
 ])
 def test_a_queued_save_counts_for_every_file_name_its_title_can_get(
@@ -887,4 +888,4 @@ def test_a_queued_save_counts_for_every_file_name_its_title_can_get(
     for name in (title, stem, f"{stem}.md", f"2026-01-02-{stem}", f"{stem}-2", f"{stem} (2)"):
         assert page_names.may_answer_to((title,), name), name
     assert page_names.may_answer_to((title, "chosen-name"), "chosen-name")
-    assert not page_names.may_answer_to((title,), "Zebra migration ledger")
+    assert not page_names.may_answer_to(("Retry budget",), "Zebra migration ledger")

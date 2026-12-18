@@ -1416,7 +1416,7 @@ Before accepting a save, the serving process SHALL apply its argument checks: co
 
 ### Requirement: A Records value its declared fields refuse is refused before queueing
 
-Before a `record_memory` append or update runs, the service SHALL check values against declared types, formats, enums and nested rules. It SHALL refuse at once only if the route is open and the writer would refuse that value first. An unrelated open save SHALL NOT hide a refusal the declaration alone decides. An edit whose refusal depends on its row SHALL go to the writer behind any open or new save. Unknown and required fields SHALL follow the snapshot checks. A refusal SHALL keep the save.
+Before a `record_memory` append or update runs, the service SHALL check values against declared types, formats, enums and nested rules. It SHALL refuse only if the route is open and the writer would refuse that value first. In a store collection, an unrelated open save SHALL NOT hide a refusal the declaration decides. An edit refused for its row SHALL go to the writer behind any open or new save. Unknown and required fields SHALL follow the snapshot checks. A refusal SHALL keep the save.
 
 #### Scenario: An undeclared Records value behind the queue is refused at once
 
