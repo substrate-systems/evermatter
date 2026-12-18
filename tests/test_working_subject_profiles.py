@@ -742,38 +742,33 @@ def test_the_cli_and_rest_doors_pass_the_list_and_refuse_a_fifth_repository_by_n
     assert rest_refused.status_code == 400 and rest_refused.json()["error"]["code"] == "INVALID_REPOSITORIES"
 
 
-def test_a_spent_request_budget_still_serves_the_named_repositorys_goals(profiles_vault, tmp_path, monkeypatch) -> None:
-    """Defect: a merge check that names its repository on a slow host got `unavailable` and no goal line, because a
-    spent budget skipped the whole profiles stage, though the named subject's profiles need no turn selection."""
-    from evermatter import working_set
-
-    atlas, _harbor = _two_projects(profiles_vault, tmp_path)
-    monkeypatch.setattr(
-        working_set, "budget_exhausted", lambda stage, **_kwargs: stage == "working_set.profiles",
-    )
-
-    named = _activate(profiles_vault, "", repository=atlas)
-    unnamed = _activate(profiles_vault, GAMES_TURN)
-
-    assert list(_served(named)) == ["cooking"]
-    assert named["domain_profiles"]["selection"] == "none"
-    # With nothing named and no room to select, the profiles stay unknown rather than reading as absent.
-    assert unnamed["domain_profiles"]["state"] == "unavailable"
-
-
-def test_a_spent_budget_keeps_an_unread_turn_unknown_when_the_named_project_has_no_profile(
-    profiles_vault, tmp_path, monkeypatch,
+@pytest.mark.parametrize(
+    ("turn", "repository", "subject_cap", "served", "state"),
+    [
+        ("", ATLAS_SSH, 2, ["cooking"], "ready"),
+        (GAMES_TURN, ATLAS_SSH, 2, ["cooking"], "ready"),
+        ("", ATLAS_SSH, 0, [], "empty"),
+        (GAMES_TURN, ATLAS_SSH, 0, [], "unavailable"),
+        ("", "git@github.com:Acme/Unlisted.git", 2, [], "empty"),
+        (GAMES_TURN, "git@github.com:Acme/Unlisted.git", 2, [], "unavailable"),
+    ],
+)
+def test_a_spent_budget_serves_the_named_repositorys_goals_and_says_what_went_unread(
+    profiles_vault, tmp_path, monkeypatch, turn, repository, subject_cap, served, state,
 ) -> None:
-    """Defect: skipping the selection also blanked the turn, so a turn whose profiles went unread read as `empty`,
-    which claims it touched none."""
+    """Defect: a merge check that names its repository on a slow host got `unavailable` and no goal line, because a
+    spent budget skipped the whole stage. The first fix then read an unread turn as `empty`, which claims it touched
+    no profile. A block is `unavailable` only when the turn's own profiles went unread and nothing else is served."""
     from evermatter import working_set
 
-    atlas, _harbor = _two_projects(profiles_vault, tmp_path)
-    _set_budgets(profiles_vault, profile_subject_domains_max=0)
+    _two_projects(profiles_vault, tmp_path)
+    _set_budgets(profiles_vault, profile_subject_domains_max=subject_cap)
     monkeypatch.setattr(
         working_set, "budget_exhausted", lambda stage, **_kwargs: stage == "working_set.profiles",
     )
 
-    packet = _activate(profiles_vault, GAMES_TURN, repository=atlas)
+    block = _activate(profiles_vault, turn, repository=repository)
 
-    assert packet["domain_profiles"]["state"] == "unavailable"
+    assert list(_served(block)) == served
+    assert block["domain_profiles"]["state"] == state
+    assert block["domain_profiles"]["selection"] == "none"

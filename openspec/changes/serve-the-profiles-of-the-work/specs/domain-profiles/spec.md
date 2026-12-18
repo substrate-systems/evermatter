@@ -46,11 +46,16 @@ An empty turn SHALL touch its subject domains only.
 
 ### Requirement: A spent budget still serves the named subjects' profiles
 
-A request whose budget cannot afford the turn's selection SHALL still serve its subject domains' profiles, with `selection` `none`; only with no subject is the block `unavailable`.
+A request whose budget cannot afford the turn's selection SHALL still serve its subject domains' profiles, with `selection` `none`.
+The block SHALL be `unavailable` only when the turn's own profiles went unread and no subject's profile is served. An empty turn leaves nothing unread.
 
 #### Scenario: A spent budget still serves the named repository's profile
 - **WHEN** a request names a repository bound to project `atlas` and its budget cannot afford the turn's selection
 - **THEN** `domain_profiles` serves the `atlas` profile with `selection` `none`
+
+#### Scenario: A repository with no goals is not an unknown one
+- **WHEN** a request with an empty turn names a repository that no project lists, and its budget cannot afford the turn's selection
+- **THEN** `domain_profiles` is `empty`, not `unavailable`
 
 ### Requirement: A subject domain past the cap is listed
 
@@ -97,7 +102,7 @@ No remote, path or key SHALL appear in the response or in text the hook adds.
 
 ### Requirement: MCP mode delivers a newly touched repository's goals mid-turn
 
-In MCP activation mode the hook SHALL, after a tool call whose working directory resolves to a different repository than the previous transcript record's, fetch through the existing session path with that repository and the session's continuity token, and add what that path renders to the tool result's context.
+In MCP activation mode the hook SHALL, after a tool call that ends in a different repository than it began in, fetch through the existing session path with the session's touched repositories, the new one first, and its continuity token, and add what that path renders to the tool result's context.
 
 #### Scenario: The first command in another repository brings its goals
 - **WHEN** in MCP mode a tool call runs in the `harbor` worktree for the first time this session

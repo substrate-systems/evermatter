@@ -5062,7 +5062,7 @@ def _refresh_process(
 
 
 def _entered_another_repository(data: dict) -> bool:
-    """Did this tool call run in a different repository than the transcript's previous record?
+    """Did this tool call end in a different repository than it began in?
 
     The call's directory is the payload's `cwd`. The previous one is where the same call began, from the
     assistant record that names `tool_use_id`: the tool result's own record may already carry the directory the

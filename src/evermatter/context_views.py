@@ -1778,8 +1778,9 @@ def _activation_packet(
                     # query. The named repositories' subject profiles are page reads, so a caller that names its
                     # repository (a merge check calling REST with no turn) still gets them; `selection` stays `none`.
                     selecting = not working_set.budget_exhausted("working_set.profiles")
-                    if not selecting and not subjects:
-                        # Nothing named and no room to select: the profiles are unknown, not absent.
+                    if not selecting and not subjects and turn.strip():
+                        # No room to read what the turn touches and no subject to serve: unknown, not absent. An
+                        # empty turn touches nothing, so it falls through and reads as `empty`.
                         packet["domain_profiles"] = domain_profiles._empty("unavailable")  # noqa: SLF001
                     else:
                         with (
