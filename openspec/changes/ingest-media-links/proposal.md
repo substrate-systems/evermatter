@@ -38,6 +38,6 @@ The custom part is the child process, the second job and the state of each part.
 
 ## Impact
 
-- Code: `link_providers.py`, `link_acquisition.py`, `link_save.py`, `link_discussion.py`, `sources_by_url.py`, `service_upgrade.py`, and the new modules `link_resolver.py`, `link_resolver_child.py`, `media_text.py`, `link_comments.py` and `document_forms.py`.
+- Code: `link_providers.py`, `link_acquisition.py`, `link_save.py`, `link_discussion.py`, `sources_by_url.py`, `service_upgrade.py`, and the new modules `link_resolver.py`, `link_resolver_child.py`, `media_text.py` and `link_comments.py`.
 - Data: the YouTube row in `link-providers.yaml`. No stored-data migration.
 - Dependency: `acquire-sources-from-links` archives before this change does, because this change modifies its requirements.
