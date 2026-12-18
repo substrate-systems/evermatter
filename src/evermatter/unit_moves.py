@@ -297,11 +297,13 @@ def relocation_preview(
     # A relocation commits with `transition_token`, never with `review`, and a public caller previews on the read
     # door, so "the same call" would only preview again: the step names the call that commits.
     public = capabilities.current_tool_shape() == "public"
-    semantic = preflight.as_dict(profile_step=semantic_writes.profile_preview_next_action(
+    commit = (
         "`transition_token` set to this preview's top-level `transition_token`",
         "the same operation and arguments to manage_memory" if public else "the same call without validate_only",
-        relocation=True,
-    ))
+    )
+    semantic = preflight.as_dict(
+        profile_step=semantic_writes.profile_preview_next_action(*commit, relocation=True), commit=commit,
+    )
     # The unsigned inner token is only for semantic preflight. The caller must echo the signed proof below.
     semantic.pop("transition_token", None)
     semantic.pop("review_token", None)

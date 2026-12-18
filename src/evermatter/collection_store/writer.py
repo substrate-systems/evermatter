@@ -31,6 +31,7 @@ from .. import (
     planning,
     record_formats,
     records,
+    request_budget,
     sensitivity_classes,
     state_paths,
     sync_providers,
@@ -572,32 +573,72 @@ class CollectionWriter:
         one case where the sweep still needs to know it exists.
         """
         with self.read_snapshot():
-            manifests = []
-            for cid, path in self._admitted_entries(semantic_profile):
-                with call_spans.span("records.inventory_store_visibility"):
-                    shown = self._shown(cid, path, authorize_path)
-                if not shown:
-                    continue
-                if len(manifests) >= min(max_candidates, max_raw_candidates):
-                    raise collections.CollectionError(
-                        "COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect"
-                    )
-                # Read discovery already admitted the manifest; row admission belongs to the census.
-                with call_spans.span("records.inventory_store_manifest"):
-                    manifest = (self._collection(cid)[1] if self._operation.mutation
-                                else self._collection_manifest(self._collection_row(cid))[0])
-                with call_spans.span("records.inventory_store_fields"):
-                    manifests.append(self._operation.field_plan(manifest).manifest)
-            return tuple(manifests), ()
+            entries = self._admitted_entries(semantic_profile, self._ownership_proof())
+            return self._released_manifests(entries, authorize_path, min(max_candidates, max_raw_candidates)), ()
+
+    def discover_titled(self, title, *, authorize_path=None, max_candidates=512, max_raw_candidates=512,
+                        semantic_profile=None):
+        """`discover_collections` narrowed to the collections that the store's title index files under ``title``.
+
+        It returns those releasable manifests and the number of admitted collections that the full sweep
+        would read, which bounds how many it could release. It decides visibility and loads a manifest only
+        for a collection that carries the title. It returns None where the index cannot answer, so the
+        caller reads every collection: the index lists Records collections only, and an index whose stamp
+        no longer matches this reader's declarations is stale.
+        """
+        if semantic_profile != collection_profiles.RECORDS_PROFILE.name:
+            return None
+        with self.read_snapshot():
+            proof = self._ownership_proof()
+            if proof.titles_at(self.connection, check=request_budget.checkpoint) is None:
+                return None
+            entries = self._admitted_entries(semantic_profile, proof)
+            titled = {cid for cid, _path, _title in proof.titled_records(title)}
+            manifests = self._released_manifests([entry for entry in entries if entry[0] in titled], authorize_path,
+                                                 min(max_candidates, max_raw_candidates))
+            return manifests, len(entries)
+
+    def released_manifest(self, selector):
+        """The manifest that `discover_collections` releases for the one admitted collection ``selector`` names, or None.
+
+        It decides only that collection's visibility, so a caller that needs one collection does not pay for
+        every collection in the store.
+        """
+        with self.read_snapshot():
+            proof = self._ownership_proof()
+            entry = proof.selected(self.root, selector)
+            if entry is None or entry["collection_id"] not in proof.admitted:
+                return None
+            manifests = self._released_manifests([(entry["collection_id"], entry["manifest_path"])], None, 1)
+            return manifests[0] if manifests else None
+
+    def _released_manifests(self, entries, authorize_path, limit) -> tuple:
+        """The field-planned manifests of those of ``entries`` that the caller may see, at most ``limit`` of them."""
+        manifests = []
+        for cid, path in entries:
+            with call_spans.span("records.inventory_store_visibility"):
+                shown = self._shown(cid, path, authorize_path)
+            if not shown:
+                continue
+            if len(manifests) >= limit:
+                raise collections.CollectionError(
+                    "COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect"
+                )
+            # Read discovery already admitted the manifest; row admission belongs to the census.
+            with call_spans.span("records.inventory_store_manifest"):
+                manifest = (self._collection(cid)[1] if self._operation.mutation
+                            else self._collection_manifest(self._collection_row(cid))[0])
+            with call_spans.span("records.inventory_store_fields"):
+                manifests.append(self._operation.field_plan(manifest).manifest)
+        return tuple(manifests)
 
     def collection_proof(self):
         """The store's ownership proof and title index, before it decides what one caller may read."""
         with self.read_snapshot():
             return self._ownership_proof()
 
-    def _admitted_entries(self, semantic_profile) -> list[tuple[str, str]]:
+    def _admitted_entries(self, semantic_profile, proof) -> list[tuple[str, str]]:
         """The admitted collections of the store's ownership proof, by manifest path, of one profile when named."""
-        proof = self._ownership_proof()
         return sorted(((entry["collection_id"], entry["manifest_path"]) for entry in proof.entries
                        if entry["collection_id"] in proof.admitted
                        # A marker entry without a recorded profile may still be of the asked one.
@@ -625,17 +666,18 @@ class CollectionWriter:
             return tuple(cid for cid in identities
                          if cid in paths and self._shown(cid, paths[cid], authorize_path))
 
-    def released_item_keys(self, collection_id, item_keys):
-        """The item keys of ``item_keys`` that name a Planning row of ``collection_id`` that this caller may read.
+    def released_item_keys(self, collection_id, item_keys, *, facade_profile="planning"):
+        """The item keys of ``item_keys`` that name a row of ``collection_id`` that this caller may read.
 
-        The collection is admitted as a Planning query admits it, so a collection the caller may not read, an
-        unknown one and one of another profile release nothing. The rows are then decided together
-        (`OperationAuthorization.released_rows`): one decision for each set of rows that the policy treats alike.
+        The collection is admitted as a query of ``facade_profile`` admits it, so a collection the caller may not
+        read and an unknown one release nothing; a Planning caller also gets nothing from another profile. The
+        rows are then decided together (`OperationAuthorization.released_rows`): one decision for each set of
+        rows that the policy treats alike, where `_allowed_item_keys` decides each row.
         """
         wanted = json.dumps(sorted(set(item_keys)))
         with self.read_snapshot():
             try:
-                self._collection(collection_id, facade_profile="planning")
+                self._collection(collection_id, facade_profile=facade_profile)
             except collections.CollectionError:
                 return frozenset()
             rows = dict(self.connection.execute(

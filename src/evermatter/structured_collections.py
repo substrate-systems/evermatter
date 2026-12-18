@@ -1813,6 +1813,7 @@ def discover_collections_with_errors(
     ownership_proof=None,
     semantic_profile: str | None = None,
     listing: VaultListing | None = None,
+    title: str | None = None,
 ) -> tuple[tuple[CollectionManifest, ...], tuple[UnreadableManifest, ...]]:
     """Discover releasable manifests AND the ones this sweep could not read.
 
@@ -1831,6 +1832,11 @@ def discover_collections_with_errors(
     ``semantic_profile`` limits the store's own collections to that profile, for a caller that
     discards the others. Files are still swept whole, and a duplicate identity still refuses
     when it involves a releasable store collection of any profile.
+
+    ``title`` limits the store's own collections to those that carry that title, for a caller
+    that discards the others and checks no duplicates: the store's title index names them, so
+    no other collection's visibility is decided or its manifest read. Where the index cannot
+    answer, the store is read whole. Files are still swept whole, and the unserved rows are the same.
     """
     if (
         type(max_candidates) is not int
@@ -1850,19 +1856,47 @@ def discover_collections_with_errors(
         )
     root = Path(vault_root)
     from .collection_store import ownership
-    from .collection_store.preview import UNSERVED, bound_writer, production_bound, store_notice
+    from .collection_store.preview import bound_writer, production_bound
 
     writer = bound_writer(root)
     proof = ownership_proof
     if proof is None:
         proof = ownership.current(root, conn=None if writer is None else writer.connection,
                                   private=writer is not None and not production_bound(root))
-    stored, store_errors = (), ()
+    stored, store_errors, titled = (), (), None
     if writer is not None:
         with call_spans.span("records.inventory_store_discovery"):
-            stored, store_errors = writer.discover_collections(
-                authorize_path=authorize_path, max_candidates=max_candidates, max_raw_candidates=max_raw_candidates,
-                semantic_profile=semantic_profile)
+            if title is not None and not reject_duplicates:
+                titled = writer.discover_titled(
+                    title, authorize_path=authorize_path, max_candidates=max_candidates,
+                    max_raw_candidates=max_raw_candidates, semantic_profile=semantic_profile)
+            if titled is None:
+                stored, store_errors = writer.discover_collections(
+                    authorize_path=authorize_path, max_candidates=max_candidates,
+                    max_raw_candidates=max_raw_candidates, semantic_profile=semantic_profile)
+            else:
+                stored = titled[0]
+    try:
+        return _with_file_manifests(root, writer, proof, stored, store_errors, authorize_path, listing,
+                                    max_candidates=max_candidates, max_raw_candidates=max_raw_candidates,
+                                    reject_duplicates=reject_duplicates, semantic_profile=semantic_profile,
+                                    store_count=len(stored) if titled is None else titled[1])
+    except CollectionError as error:
+        if titled is None or error.code != "COLLECTION_DISCOVERY_LIMIT":
+            raise
+        # The title pass bounds the sweep by every admitted collection, a count that only the whole store
+        # pass can confirm, so that pass decides whether the sweep is over its bound.
+        return discover_collections_with_errors(
+            root, authorize_path=authorize_path, max_candidates=max_candidates,
+            max_raw_candidates=max_raw_candidates, reject_duplicates=reject_duplicates,
+            ownership_proof=ownership_proof, semantic_profile=semantic_profile, listing=listing)
+
+
+def _with_file_manifests(root, writer, proof, stored, store_errors, authorize_path, listing, *, max_candidates,
+                         max_raw_candidates, reject_duplicates, semantic_profile, store_count):
+    """Discovery's file half and its unserved rows, after the store pass found ``stored`` of ``store_count``."""
+    from .collection_store.preview import UNSERVED, store_notice
+
     kb = vault.kb_root(root)
     if not kb.is_dir():
         return stored, store_errors
@@ -1880,11 +1914,11 @@ def discover_collections_with_errors(
         if notice(entry["manifest_path"]):
             unreadable.append(UnreadableManifest(entry["manifest_path"], STORE_UNAVAILABLE,
                                                  UNSERVED, entry["semantic_profile"]))
-    if len(stored) + len(unreadable) > max_raw_candidates:
+    if store_count + len(unreadable) > max_raw_candidates:
         raise CollectionError("COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect")
     manifests.extend(discover_file_manifests(
         root, proof, authorize, unreadable, listing=listing,
-        max_raw_candidates=max_raw_candidates - len(stored), max_candidates=max_candidates - len(stored)))
+        max_raw_candidates=max_raw_candidates - store_count, max_candidates=max_candidates - store_count))
     if reject_duplicates:
         identities = [manifest.collection_id for manifest in manifests]
         if writer is not None and semantic_profile is not None:

@@ -3089,7 +3089,8 @@ def register_transfer_routes(
                         return lane
         return "evidence"
 
-    def _authorized(request: Request, *, scope: str = "upload") -> bool:
+    def _authorized(request: Request, *, scope: str = "upload", recheck: bool = False) -> bool:
+        # A `recheck` repeats a check this request already passed, so it notes the owner's credential only once.
         if scope == "upload" and local_ingress.current_grant() is not None:
             # Local ingress: the gate in front of this route verified this
             # request's local client token, the only credential it accepts.
@@ -3099,7 +3100,8 @@ def register_transfer_routes(
             if header.startswith("Bearer "):
                 presented = header[len("Bearer ") :].strip()
                 if secrets.compare_digest(presented.encode(), config.upload_token.encode()):
-                    local_ingress.note_owner_credential("upload_token", request.headers)
+                    if not recheck:
+                        local_ingress.note_owner_credential("upload_token", request.headers)
                     return True
                 if scope == "download":
                     # Only a capability naming its minting principal opens
@@ -3565,7 +3567,7 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
                     notice = await run_in_threadpool(
                         artifact_recovery.restore_notice, vault_root, held, who, expected=error.snapshot,
                     ) if active and held is not None else None
-                    if not active or not _authorized(request, scope="download"):
+                    if not active or not _authorized(request, scope="download", recheck=True):
                         return JSONResponse({"code": "UNAUTHORIZED", "reason": "missing or invalid download credential"},
                                             status_code=401)
                     if notice is None:
@@ -3576,7 +3578,9 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
                     status_code=503,
                 )
             # The credential is checked again after the awaits, as the restore branch does: it can expire mid-request.
-            if not await auth_sessions.origin_session_active(who) or not _authorized(request, scope="download"):
+            if not await auth_sessions.origin_session_active(who) or not _authorized(
+                request, scope="download", recheck=True,
+            ):
                 return JSONResponse(
                     {"code": "UNAUTHORIZED", "reason": "missing or invalid download credential"},
                     status_code=401,

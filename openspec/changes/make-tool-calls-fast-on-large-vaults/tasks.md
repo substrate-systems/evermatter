@@ -12,6 +12,7 @@
       Verify: `test_each_hot_read_span_has_a_cpu_budget_that_its_read_bar_can_judge` passes.
 - [ ] 2.2 Profile lexical scoring, the semantic masks and session-start context on the released build. Record each span's own CPU.
 - [ ] 2.3 Bring lexical scoring within budget with array scoring over integer ids and statistics that survive writes (D1).
+      Verify: `test_kept_postings_rank_exactly_as_the_full_ranking` and `test_an_unadmitted_edit_keeps_the_warm_ranking` pass. Compare the same synthetic admitted corpus before and after for exact ranking and per-span thread CPU.
 - [ ] 2.4 Bring the hybrid find (`recall.semantic.search`) within budget: build the semantic masks with array operations, keep the memo across an append-only catch-up, and move its keyword lanes onto the scoring of 2.3 (D1).
 - [ ] 2.5 Bring session-start context within budget (D1).
 - [ ] 2.6 The latency watch scores each hot span's per-call CPU against its budget, and the REST door records each call's CPU, so that every door is judged (D1).
