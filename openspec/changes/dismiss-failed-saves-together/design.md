@@ -8,7 +8,7 @@ Line references are to `src/evermatter/` on `main` when this change was written.
 
 **Why the person confirms.** Decision 12 of `keep-every-write-attempt`: a dismissal deletes kept content, so only the person completes it, on a surface that the agent's credential does not reach. The same decision says the page shows the target's current state, read when the page renders.
 
-**Which rows a prepare reads.** `_row` returns a row only when it has kept custody, or is a `failed` queued row (`write_intake_settle.py:462-481`). A queued failure that a same-call resend superseded is `kept` without custody, and a redeemed row is `applied`, so `_row` returns nothing for either although the row exists. `_check_open` accepts a `kept` or `failed` row for `dismiss` (`write_intake_settle.py:493-508`), including a row whose outcome is not known. A row's outcome is not known when it is `failed` with `MUTATION_OUTCOME_UNKNOWN`, or reached its commit without `BATCH_CLEANUP_COMMIT_CONFIRMED` (`write_intake_access.py:42`, `write_intake_access.py:598-602`). The caller must reach the row: its own, or one that the notice names to it (`write_intake_redeem.py:398-407`).
+**Which rows a prepare reads.** `_row` returns a row only when it has kept custody, or is a `failed` queued row (`write_intake_settle.py:462-481`). A queued failure that a same-call resend superseded is `kept` without custody, and a redeemed row is `applied`, so `_row` returns nothing for either although the row exists. `_check_open` accepts a `kept` or `failed` row for `dismiss` (`write_intake_settle.py:493-508`), including a row whose outcome is not known. `unresolved_effect_sql` marks a row whose outcome is not known only while the row is `failed`: `MUTATION_OUTCOME_UNKNOWN`, or a reached commit without `BATCH_CLEANUP_COMMIT_CONFIRMED` (`write_intake_access.py:42`, `write_intake_access.py:598-602`). A read-first save that the agent settled as superseded becomes `kept` and keeps its unknown code (`write_intake_settle.py:428-433`), and redeem reads that code in any state (`write_intake_redeem.py:430-437`). A `failed` row with `BATCH_CLEANUP_COMMIT_CONFIRMED` saved, but a follow-up step failed; the notice names it "Saved, but its follow-up failed" (`write_intake_notice.py:210-211`, `write_intake_notice.py:811-815`). The caller must reach the row: its own, or one that the notice names to it (`write_intake_redeem.py:398-407`). A row that does not exist and a row that the caller does not reach get the same answer, `reference_unavailable` (`write_intake_settle.py:173-179`).
 
 **The local command.** Without `EVERMATTER_BASE_URL`, `prepare` returns the command `evermatter intake dismiss <ref>` instead of a link (`write_intake_settle.py:181-182`, `write_intake_settle.py:641-662`). The command takes one reference (`__main__.py:3274-3279`, `__main__.py:3315`). It refuses any row with `commit_reached` set, or with `MUTATION_OUTCOME_UNKNOWN`, unless the owner passes `--effect-checked` (`write_intake.py:5858-5863`). `_command_reply` adds the flag only for a row whose outcome is not known (`write_intake_settle.py:648-649`). So a row whose commit was reached and whose cleanup was confirmed gets a command that the command itself refuses. This is existing debt on the single path.
 
@@ -59,7 +59,7 @@ Reason: the reported cost is the number of links. One call with one link is the 
 
 The per-save sentence no longer asks for a dismissal. `DISMISSAL_OFFER` becomes "It stays listed until the person dismisses it." A new sentence, `DISMISSAL_GATHER`, appears once per notice, after the named lines, and once in the unsettled block, only when a named failed save can take a dismissal:
 
-"Do not prepare a dismissal after each correction. When the person asks, or at the end of the task, prepare one dismissal that names every failed save listed here that a landed save replaced or that the person no longer wants. Leave out a failed save that still needs its correction."
+"Do not prepare a dismissal after each correction. When the person asks, or at the end of the task, prepare one dismissal that names every save listed here that a landed save replaced, that the person no longer wants, or that saved but whose follow-up failed and that you have told the person about. Leave out a failed save that still needs its correction."
 
 The prepare reply tells the person that the new link replaces any earlier link for the same saves.
 
@@ -67,8 +67,15 @@ Reasons:
 
 - Failures and corrections arrive at separate moments. A sentence on each failed line, read after each correction, produces one link per correction. The new sentence names the moment to act and the set to name.
 - A failure that is not yet corrected, and that the person has not given up, must stay listed. Its own line still says to correct it.
+- A save whose follow-up failed has landed, so nothing is left to correct. Once the person has heard of it, it is handled, and the sentence names it.
 - Saying it once per notice keeps the reply short. Five named lines no longer repeat it five times.
 - A later prepare that names a save of an earlier link takes that save out of the earlier link, and a later prepare that names the earlier anchor makes the earlier link stale. The person must know to use the newest link.
+
+This edits a rule of two active changes. `name-every-failed-save` adds, and `settle-unknown-save-outcomes` modifies, the requirement "A named line says only what the agent can do with that save". Its scenario "A failed save says to correct it and how it is dismissed" asks each failed line to say that the agent can prepare the dismissal once the corrected save has landed. This change carries a MODIFIED block of that requirement, with the text of `settle-unknown-save-outcomes` and every scenario that change holds. Only that one scenario changes: the line says the save stays listed until the person dismisses it, and the notice carries the gathering sentence once.
+
+The scenario "A corrected save leaves the failed one named", in "A named failure clears only by its own call, a redeem, a settlement or the person", stays true unchanged. It asks that the notice names the failed update and says that the agent can prepare its dismissal. The notice still names the update, and `DISMISSAL_GATHER` in the same notice says that the agent can prepare its dismissal. So this change does not modify that requirement.
+
+**Archive order.** The MODIFIED block names a requirement that exists only in active changes. `settle-unknown-save-outcomes` already does the same against `name-every-failed-save`, and both are on `main` under the strict gate, so the gate accepts the form (to be confirmed by this change's own gate run). At archive, OpenSpec applies a MODIFIED block only to a requirement that the canonical spec holds, so this change archives after `name-every-failed-save` and `settle-unknown-save-outcomes` (task 8.3). Task 8.2 runs the strict gate before and after the archive; an archive in the wrong order fails there.
 
 ### 3. One link covers at most 20 distinct saves
 
@@ -84,7 +91,7 @@ Reasons:
 
 Prepare writes a `prepared_decision` mark on every named row, in one write transaction. All marks share one secret digest and one expiry. Each mark holds its own row's version. Each mark names the link's anchor, which is the first row in the list. The anchor's mark also holds the ordered list of member ids. The link keeps today's form, `<anchor id>.<secret>`.
 
-The link resolves through its anchor's mark only: the anchor must hold a mark with this digest, a member list and an unexpired expiry. The anchor's version is not part of resolving the link. The version check runs for each member, the anchor included, when the page renders and when the person confirms. A member's own id with the shared secret does not resolve, because its mark names another anchor and holds no member list.
+The link resolves through its anchor's mark only. The anchor row is read by id, without the `_row` filter, as decision 8 reads every member. It must hold a mark with this digest, a member list and an unexpired expiry. Its state does not decide whether the link resolves: a redeemed anchor, or one that a same-call resend superseded, still holds its mark, and decision 8 reports it as no longer open. The anchor's version is not part of resolving the link. The version check runs for each member, the anchor included, when the page renders and when the person confirms. A member's own id with the shared secret does not resolve, because its mark names another row as its anchor.
 
 Reasons:
 
@@ -104,10 +111,12 @@ Cost: when the anchor's mark is replaced, by a newer prepare or by the link drop
 Prepare checks each reference in the list:
 
 1. It is a kept-save reference.
-2. The row exists and the caller reaches it.
+2. The row exists and the caller reaches it. Both failures get the one answer that a single prepare gives, so a list refusal never tells "not found" from "not yours".
 3. The row is `kept` or `failed`, as `_row` and `_check_open` read it.
-4. The row's outcome is known.
-5. The row has no `commit_reached`.
+4. The row carries no `MUTATION_OUTCOME_UNKNOWN`, in any state.
+5. The row has no `commit_reached`, unless its error code is `BATCH_CLEANUP_COMMIT_CONFIRMED`.
+
+Checks 4 and 5 are the local command's own predicate (`write_intake.py:5858`), less the confirmed-cleanup case that decision 6 admits.
 
 If any check fails, prepare writes nothing. Its reply leads with a short outcome, such as "Not prepared: 2 of the 7 saves cannot go in one link.", and names each such save with what to change. A reference that appears twice counts once.
 
@@ -116,20 +125,26 @@ Reasons:
 - AGENTS.md asks that validation reject every input that the later step rejects. A partial prepare would overwrite the marks of the valid rows, and so void their earlier links, while the agent may read the call as failed.
 - All or nothing gives the agent one predictable result and one obvious next call.
 - A repeated reference is a trivial mistake that repairs itself.
+- Telling a missing row from a row of another sign-in would disclose that the other row exists.
 
 A list in any decision other than `dismiss` is refused with "A list of saves takes dismiss only." A list with `accept` is refused before it reaches `connect_memory`.
 
-### 6. A save that may have reached its commit cannot share a link
+### 6. Which saves may share a link
 
-A row whose outcome is not known, or that has `commit_reached` set, is refused in a list. For a row whose outcome is not known, the refusal gives the row's own `unknown_step`. For a row whose commit was reached and whose cleanup was confirmed, the refusal says to prepare that save alone.
+A save whose outcome may still be unknown cannot share a link: one with `MUTATION_OUTCOME_UNKNOWN` in any state, a read-first save settled as superseded included, or one with `commit_reached` and no confirmed cleanup. The refusal gives such a save its own `unknown_step`, or says to prepare it alone.
+
+A save whose follow-up failed after a confirmed commit (`BATCH_CLEANUP_COMMIT_CONFIRMED`) may share a link. Its commit is confirmed, so nothing about its effect is left to check.
 
 Reasons:
 
 - A save whose outcome is not known may have landed. Its own step asks the agent to check the target first. A shared link would skip that check.
-- The local command refuses every `commit_reached` row without `--effect-checked`. The one command that a list prepare prints must run as printed, so it must hold no row that needs the flag. The shared link must not be the easier path past that check either.
+- A read-first save keeps its unknown code after its superseded settlement, so a state test alone would let it in. The code test holds in every state.
+- A confirmed-cleanup save is handled once the person knows its follow-up failed. Refusing it would leave the person one link per such save, the cost this change removes.
 - The idempotency claim rules of `settle-unknown-save-outcomes` stay untouched, because no shared link dismisses an unknown row.
 
-A single dismissal of such a row stays as it is today. Its command for a confirmed-cleanup row lacks `--effect-checked`; that is existing debt, reported, not fixed here.
+The local command refuses every `commit_reached` row without `--effect-checked`. So on the command path (decision 9), a prepare prints the confirmed-cleanup saves in a second command with `--effect-checked`, and every other save in a first command without it. Each printed command runs as printed.
+
+A single dismissal of any of these rows stays as it is today. Its command for a confirmed-cleanup row lacks `--effect-checked`; that is existing debt, reported, not fixed here.
 
 ### 7. The page lists every save, shortened
 
@@ -179,12 +194,12 @@ A known effect: a later save that marks a member with `later_save_at` between th
 A successful prepare replies:
 
 - `user_summary`: "Prepared: one link for N failed saves. Nothing is removed until the person confirms it." The agent can repeat this as is.
-- `for_the_person`: "Your assistant asks you to remove N saves that did not save. A later save of the same target landed for M of them. Open this link, check each one and confirm: <link> It works once, for 24 hours, and replaces any earlier link for these saves." The second sentence is left out when M is 0.
+- `for_the_person`: "Your assistant asks you to remove N failed saves. A later save of the same target landed for M of them. K of them saved, but a follow-up step failed. Open this link, check each one and confirm: <link> It works once, for 24 hours, and replaces any earlier link for these saves." The second sentence is left out when M is 0, and the third when K is 0.
 - `prepared`: the decision, the link, the expiry, and for each save its reference, title and whether a later save landed.
 
 M and each save's later-save flag read `superseded_at`, and `later_save_at` only on a store that has the table `intake_later_counts`, as the notice does.
 
-Without a confirmation page, `user_summary` is "Not changed: only the person can decide this, with the command below." and `for_the_person` gives one command, `evermatter intake dismiss <ref> <ref> ...`. By decision 6, no row in it needs `--effect-checked`.
+Without a confirmation page, `user_summary` is "Not changed: only the person can decide this, with the commands below." `for_the_person` gives `evermatter intake dismiss <ref> <ref> ...` for the saves without a confirmed cleanup, and `evermatter intake dismiss <ref> ... --effect-checked` for the confirmed-cleanup saves, each line left out when it names no save (decision 6).
 
 Reasons:
 
@@ -228,8 +243,8 @@ The change adds no column, table or index. No code path writes a mark except a p
 5. The anchor is dismissed by the command: the shared link is stale as a whole, and no member is removed.
 6. A member is redeemed, or superseded by a same-call resend, after prepare: confirm names it as no longer open, not as removed, and the row still exists.
 7. A member's own id with the shared secret does not resolve, on the page or at confirm.
-8. A list that holds an outcome-unknown save, or a row with `commit_reached`: nothing is prepared, and the refusal names that save and its own next step.
-9. A list with an unreachable reference, a reference that is not a kept save, or 21 distinct references: nothing is prepared, and the refusal names what to change.
+8. A list that holds a save with `MUTATION_OUTCOME_UNKNOWN` in any state (a read-first save settled as superseded included), or a `commit_reached` row without a confirmed cleanup: nothing is prepared, and the refusal names that save and its own next step.
+9. A list with an unreachable reference, a missing reference, a reference that is not a kept save, or 21 distinct references: nothing is prepared, and the refusal names what to change. The unreachable and the missing reference get the same words.
 10. A list of 21 entries that holds 20 distinct references is accepted, and the repeated reference counts once.
 11. A list with `settle` or `accept`: refused, and nothing reaches `triage_memory` or `connect_memory`.
 12. A single string and a list of one give today's single reply and link.
@@ -240,11 +255,14 @@ The change adds no column, table or index. No code path writes a mark except a p
 17. A member with a 1 MiB input: its entry shows 4 KiB and says the input is shortened.
 18. A store without the `later_save_at` column: prepare and page work, and the later-save lines read `superseded_at` alone.
 19. A Cloud cell with its switch off refuses the prepare.
-20. Without a page, the reply gives one command, and that command removes every named save and reports each one.
+20. Without a page, the reply gives one command for the saves without a confirmed cleanup and a second, with `--effect-checked`, for the confirmed-cleanup saves. Each runs as printed and removes every save it names.
 21. A notice that names three failed saves carries `DISMISSAL_GATHER` once and the short per-save sentence on each line.
 22. Prepare changes no save: after a prepare, every named row has the same state, arguments, version and pinned files.
+23. A confirmed-cleanup save goes in a shared link with two failed saves, and one confirmation removes all three.
+24. The anchor is redeemed after prepare: the link still opens, the anchor is named as no longer open, and the other members are removed.
+25. A failed save keeps its correct-and-send-again line without a dismissal request, and the notice that names it carries `DISMISSAL_GATHER` once.
 
-The real-model case (task 7) proves the gathering on a real model: failures and corrections over several turns end in one link, and a failure still waiting for its correction stays out of it.
+The real-model case (task 7) proves the gathering on a real model: failures and corrections over several turns end in one link, a save whose follow-up failed and that the person was told of goes in it, and a failure still waiting for its correction stays out of it.
 
 ## Scale
 
