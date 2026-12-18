@@ -232,8 +232,8 @@ def test_the_manifest_records_the_vault_the_service_serves(tmp_path: Path) -> No
     assert json.loads(_manifest(env).read_text(encoding="utf-8"))["vault_root"] == "/vaults/one"
 
 
-def _sync(env: dict[str, str], unit: Path, vault: str, target: str) -> subprocess.CompletedProcess[str]:
-    return _bash(f'evermatter_sync_managed_manifest_vault "{unit}" python3 "{vault}" "{target}"', env)
+def _sync(env: dict[str, str], vault: str, target: str) -> subprocess.CompletedProcess[str]:
+    return _bash(f'evermatter_sync_managed_manifest_vault python3 "{vault}" "{target}"', env)
 
 
 def _manifest_naming(env: dict[str, str], target: str, vault: str) -> Path:
@@ -246,10 +246,9 @@ def _manifest_naming(env: dict[str, str], target: str, vault: str) -> Path:
 def test_a_verified_install_moves_the_manifest_to_the_vault_it_serves(tmp_path: Path) -> None:
     # `evermatter intake` and the CLI writers' read-only fallback open the manifest's vault.
     env = _home(tmp_path)
-    default = _unit(tmp_path, "exomem", env_file=None)
     manifest = _manifest_naming(env, "http://127.0.0.1:8765", "/vaults/old")
 
-    result = _sync(env, default, "/vaults/new", "http://127.0.0.1:8765")
+    result = _sync(env, "/vaults/new", "http://127.0.0.1:8765")
 
     assert result.returncode == 0, result.stderr
     assert json.loads(manifest.read_text(encoding="utf-8")) == {
@@ -258,27 +257,26 @@ def test_a_verified_install_moves_the_manifest_to_the_vault_it_serves(tmp_path: 
     }
 
 
-def test_a_second_service_leaves_the_default_services_manifest_vault(tmp_path: Path) -> None:
+def test_a_manifest_of_another_service_keeps_its_vault(tmp_path: Path) -> None:
+    # Moving only the vault would leave one service's address beside another service's vault.
     env = _home(tmp_path)
-    second = _unit(tmp_path, "exomem-second", env_file=None)
-    manifest = _manifest_naming(env, "http://127.0.0.1:8765", "/vaults/default")
+    manifest = _manifest_naming(env, "http://127.0.0.1:8766", "/vaults/client")
     original = manifest.read_text(encoding="utf-8")
 
-    result = _sync(env, second, "/vaults/second", "http://127.0.0.1:8766")
+    result = _sync(env, "/vaults/default", "http://127.0.0.1:8765")
 
     assert result.returncode == 0, result.stderr
-    assert "names another service" in result.stdout
+    assert "another service address" in result.stdout
     assert manifest.read_text(encoding="utf-8") == original
 
 
 def test_a_relative_vault_never_replaces_the_manifests_vault(tmp_path: Path) -> None:
     # A relative vault_root names no vault, which would hold every CLI writer on the machine.
     env = _home(tmp_path)
-    default = _unit(tmp_path, "exomem", env_file=None)
     manifest = _manifest_naming(env, "http://127.0.0.1:8765", "/vaults/old")
     original = manifest.read_text(encoding="utf-8")
 
-    result = _sync(env, default, "vaults/new", "http://127.0.0.1:8765")
+    result = _sync(env, "vaults/new", "http://127.0.0.1:8765")
 
     assert result.returncode == 0, result.stderr
     assert "is relative" in result.stderr

@@ -2229,6 +2229,21 @@ def _manifest_naming(env: dict[str, str], vault: Path) -> Path:
     return manifest
 
 
+def test_an_install_leaves_the_manifest_of_another_service(tmp_path: Path) -> None:
+    """Defect this prevents: the manifest named a second service's address beside the default service's vault."""
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    manifest = Path(env["XDG_CONFIG_HOME"]) / "evermatter" / "managed-install.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    original = json.dumps({"schema_version": 1, "service_target": "http://127.0.0.1:8766", "vault_root": "/vaults/client"})
+    manifest.write_text(original, encoding="utf-8")
+
+    installed = _invoke(env, service_root, env_file, "--profile", "lean")
+
+    assert installed.returncode == 0, installed.stderr
+    assert manifest.read_text(encoding="utf-8") == original
+
+
 def test_a_resumed_rebind_moves_the_manifest(tmp_path: Path) -> None:
     """Defect this prevents: a rebind that failed once rewrote service.env, so its resume never moved the manifest."""
     require_posix_executable_scripts()
