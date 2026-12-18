@@ -1582,6 +1582,8 @@ def begin_recovery(
     assert_not_protected(vault_root, source_rel)
     tombstone_path = None
     tombstone_marker = None
+    #: A pending deletion of this item that the recovery overtakes, withdrawn once the recovery holds the item.
+    overtaken: LifecycleOperation | None = None
     for path, marker in _iter_tombstones(vault_root):
         if any(
             str(item.get("trash_path")) == trash_rel
@@ -1606,11 +1608,16 @@ def begin_recovery(
                 "GOVERNED_DELETION_PENDING",
                 "The deletion has not settled. Run reconcile and retry recovery. The item stays in the trash.",
             )
-        # A deletion whose derived rows still wait in the batch cannot be committed yet. Refusing would fail an
-        # owner's prompt undo, so the recovery goes ahead over the pending marker, as before settling existed.
         if classify_deletion(deleted) == deleted.target_digest:
             _commit_pending_deletion(deleted, records)
             tombstone_marker = _marker_payload(deleted, state="committed")
+        else:
+            # The deletion's derived rows still wait in the batch, so it cannot commit. The recovery overtakes it:
+            # the recovery takes its own guard, and the deletion is withdrawn only after the recovery is staged.
+            # Staging under the pending marker instead left a recovery that neither the drain nor reconcile settles.
+            overtaken = deleted
+            tombstone_marker = None
+            tombstone_path = None
     current_manifest = _capture_manifest(vault_root, trash_rel, source_rel)
     # Capture used the current trash path as source; invert into the deletion
     # manifest's canonical source/trash orientation.
@@ -1637,6 +1644,8 @@ def begin_recovery(
     ) if governed else None
     nonce = reused[1] if reused is not None else uuid.uuid4().hex
     if not governed:
+        if overtaken is not None:
+            _withdraw_overtaken(overtaken)
         return LifecycleOperation(
             Path(vault_root),
             "recovery",
@@ -1705,8 +1714,22 @@ def begin_recovery(
     # The vector drain needs a direct lookup. This hint never substitutes for the guard's own intent.
     staged["guard_id"] = tombstone_marker.get("event_id") if tombstone_marker is not None else event_id
     _write_durable_json(vault_root, marker_path, staged)
+    if overtaken is not None:
+        _withdraw_overtaken(overtaken)
     _checkpoint("recovery_marker")
     return operation
+
+
+def _withdraw_overtaken(deleted: LifecycleOperation) -> None:
+    """Withdraw a pending deletion that a recovery overtook, as reconcile does once the item is back.
+
+    The marker goes first: a deletion intent whose marker is absent resolves to its prior, so a crash in
+    between leaves nothing that hides the item.
+    """
+    assert deleted.tombstone_path is not None
+    _unlink_durable(deleted.vault_root, deleted.tombstone_path)
+    if not _has_terminal(_records(deleted.vault_root), str(deleted.event_id)):
+        receipts.abort_event(deleted.vault_root, str(deleted.event_id), outcome="not_deleted")
 
 
 def _is_governed_for_restore(vault_root: Path, manifest: tuple[ManifestItem, ...]) -> bool:
