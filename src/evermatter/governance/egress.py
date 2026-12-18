@@ -2407,12 +2407,110 @@ def _pack_state_permitted(vault_root: Path, path: str, who: RequestPrincipal) ->
     return not pack_record.is_pack_state_path(path) or unrestricted_content_access(vault_root, who)
 
 
+@dataclass(slots=True)
+class _GuardPass:
+    """The pages whose content floors one terminal guard call has passed, for the callers it passed them for."""
+
+    vault_root: Path
+    pins: tuple[object, ...]
+    passed: set[tuple[str, RequestPrincipal]]
+    unrestricted: dict[RequestPrincipal, bool]
+
+
+_GUARD_PASS: ContextVar[_GuardPass | None] = ContextVar("exomem_guard_pass", default=None)
+
+
+def _request_pins(vault_root: Path) -> tuple[object, ...] | None:
+    """The two scopes that pin the state a content floor reads (the store snapshot, the host state), or None unless both are open."""
+    from ..vault_store import read as store_read
+
+    pins = (store_read.request_memo(vault_root), state_paths.request_memo_scope())
+    return None if any(pin is None for pin in pins) else pins
+
+
+@contextmanager
+def one_guard_pass(vault_root: Path) -> Iterator[None]:
+    """Within one terminal guard call, a content floor that a page passed for a caller is not asked again for that page.
+
+    `content_permits` is asked twice per page there (the floor check, then the page's own decision), and the repeat
+    costs as much as the first answer. The pass belongs to this call alone: it ends with the call, and nothing else
+    reads it (not the listing, not another request). The guard still decides every page itself.
+
+    A kept answer rests on exactly these inputs: the page's path, the whole principal (the key), the stored page and its
+    claim metadata (the request's store snapshot), and the connector ceiling (the host-state scope). Both scopes pin
+    their state for the request, so a repeat reads what the first answer read; the pass applies only while both are the
+    scopes it opened under. Everything else a floor can read changes during a call, so `_passable_once` keeps an
+    answer only where none of it is read, and only a `True` that came up with no unavailable read (a refusal is asked
+    again, so a retry can lift it).
+    """
+    root = Path(vault_root)
+    pins = _request_pins(root)
+    token = _GUARD_PASS.set(None if pins is None else _GuardPass(root, pins, set(), {}))
+    try:
+        yield
+    finally:
+        _GUARD_PASS.reset(token)
+
+
+def _guard_pass_for(vault_root: Path) -> _GuardPass | None:
+    """This guard call's pass, while the request scopes it opened under are still the ones in force."""
+    current = _GUARD_PASS.get()
+    if current is None or current.vault_root != Path(vault_root):
+        return None
+    pins = _request_pins(current.vault_root)
+    if pins is None or any(now is not then for now, then in zip(pins, current.pins, strict=True)):
+        return None
+    return current
+
+
+def _passable_once(current: _GuardPass, path: str, who: RequestPrincipal) -> bool:
+    """Whether a `True` floor answer for `path` rests only on state that the request pins.
+
+    The page is a stored Markdown page, not RAW-marked, that makes no container claim: a parent's original and a RAW
+    page's authority live on disk, which no scope pins. The caller is bound by no connector ceiling and no read view:
+    a restricted caller's membership check reads the live policy, which a governance edit changes mid-call.
+    """
+    from .. import document_containers
+
+    if who not in current.unrestricted:
+        current.unrestricted[who] = who.read_view is None and connector_boundary.unrestricted(current.vault_root, who)
+    return (current.unrestricted[who] and _is_markdown_path(path) and not raw_protection.marked(path)
+            and document_containers.proven_unclaimed(current.vault_root, path))
+
+
 def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     snapshot: bytes | None = None, derived: bool = False,
                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
                     on_unavailable: Callable[[], None] | None = None,
                     _registry_projection: bool = False) -> bool:
     """Apply current container dependencies and independent content floors to a real path."""
+    current = None if snapshot is not None or derived or artifact_copy is not None or _registry_projection else _guard_pass_for(vault_root)
+    if current is None:
+        return _content_permits(vault_root, path, who, snapshot=snapshot, derived=derived, artifact_copy=artifact_copy,
+                                on_unavailable=on_unavailable, _registry_projection=_registry_projection)
+    # Inputs of a floor answer: page path, whole principal (this key), stored page + claim (store snapshot), connector ceiling (host scope).
+    key = (path, who)
+    if key in current.passed:
+        return True
+    unavailable = False
+
+    def note_unavailable() -> None:
+        nonlocal unavailable
+        unavailable = True
+        if on_unavailable is not None:
+            on_unavailable()
+
+    permitted = _content_permits(vault_root, path, who, on_unavailable=note_unavailable)
+    if permitted and not unavailable and _passable_once(current, path, who):
+        current.passed.add(key)
+    return permitted
+
+
+def _content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
+                     snapshot: bytes | None = None, derived: bool = False,
+                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
+                     on_unavailable: Callable[[], None] | None = None,
+                     _registry_projection: bool = False) -> bool:
     if not _registry_projection and not _registry_bytes_permitted(vault_root, path, who):
         return False
     if not _pack_state_permitted(vault_root, path, who):

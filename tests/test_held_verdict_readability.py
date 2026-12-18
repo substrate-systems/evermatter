@@ -44,8 +44,7 @@ from evermatter.vault_store import read, write
 MID_TEXT = "---\nname: mid\ndescription: Use when planning a long passage.\n---\n\n# mid\n\nOther steps, a different size.\n"
 
 
-@pytest.fixture
-def store_skills_vault(vault, monkeypatch):  # noqa: F811
+def build_store_skills_vault(vault, monkeypatch, before_migration=lambda: None):  # noqa: F811
     """The skills fixture's vault, governed as `governed_skills_vault` is, and moved into store mode."""
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _seed(vault)
@@ -53,12 +52,18 @@ def store_skills_vault(vault, monkeypatch):  # noqa: F811
     _skill(vault, ALPHA, "alpha", "Use when [[mooring-lines]] are rated. Ask first.")
     _skill(vault, MID, "mid", "Use when planning a passage.")
     _withhold(vault, OTHER, MID, ceiling=0)
+    before_migration()
     build_indexes(vault)
     assert migrate_apply(vault) == 0
     _refresh(vault)
     _reset_caches()
     skills_context._HELD.clear()
     return vault
+
+
+@pytest.fixture
+def store_skills_vault(vault, monkeypatch):  # noqa: F811
+    return build_store_skills_vault(vault, monkeypatch)
 
 
 @pytest.fixture(params=["file", "store"])
