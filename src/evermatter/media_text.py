@@ -41,6 +41,10 @@ _MAX_CHAPTER_CHARS = 200
 _MAX_SECONDS = 10**7
 _MAX_CHAPTERS = 500
 _MAX_COMMENTS_READ = 100_000
+#: A description over this is a site's hostile or broken value, not a video's: it is left out like any value that fails its check.
+_MAX_DESCRIPTION_CHARS = 20_000
+#: What a reply gives of a description; the Source holds the rest.
+REPLY_DESCRIPTION_CHARS = 2_000
 
 
 class ReadFailed(Exception):
@@ -249,7 +253,8 @@ def _details(raw: object) -> Details:
     description = raw.get("description")
     return Details(
         title=_line(raw.get("title")), uploader=_line(raw.get("uploader")), published=_date(raw.get("published")),
-        description=description if isinstance(description, str) and description.strip() else None,
+        description=description if isinstance(description, str) and description.strip()
+        and len(description) <= _MAX_DESCRIPTION_CHARS else None,
         duration=_whole(raw.get("duration")), availability=_line(raw.get("availability"), 32),
         chapters=tuple(chapters[:_MAX_CHAPTERS]), comment_count=_whole(raw.get("comment_count"), 2**40),
     )
@@ -273,6 +278,26 @@ def _captions(raw: object) -> Captions:
 
 
 # --- what the service files -----------------------------------------------------------------------------------------
+
+
+# The reason that a reply gives for each cause, by the closed causes of `ReadFailed`. None says what the site did: a
+# cause the service cannot tell apart from a bot check, a removed video or a private one is never named as one.
+# nosemgrep: ep-word-dict -- the closed causes of a read, not a vocabulary.
+_REASONS = {
+    "rate_limited": "the video site is limiting requests now",
+    "server_error": "the video site answered with a server error",
+    "no_network": "this service could not reach the video site",
+    "timeout": "the read did not finish in its time limit",
+    "extractor": "this service could not get the video now",
+    "not_installed": "the video reader is not installed on this service",
+    "malformed": "the video reader gave an answer that the service could not use",
+    "stopped": "the service was stopping",
+}
+
+
+def reason_for(failure: ReadFailed) -> str:
+    """The sentence a reply gives for a failed read. The reader's own message goes to diagnostics only."""
+    return _REASONS[failure.cause]
 
 
 def clock(seconds: int) -> str:
@@ -303,6 +328,33 @@ def captions_document(address: str, captions: Captions, details: Details, read_o
         lines.append("Chapters:")
         lines += [f"{clock(start)} {title}" for start, title in details.chapters]
     return "\n".join(lines) + "\n\n" + captions.text.rstrip("\n") + "\n"
+
+
+def details_document(address: str, details: Details, read_on: dt.date) -> str:
+    """The body of a video without captions: what the site states, so a later reader still has the facts."""
+    lines = [address, f"Read on {read_on.isoformat()}.", "No captions could be read for this video."]
+    for label, value in (("Uploader", details.uploader), ("Published", details.published),
+                         ("Duration", None if details.duration is None else clock(details.duration))):
+        if value:
+            lines.append(f"{label}: {value}.")
+    if details.chapters:
+        lines.append("Chapters:")
+        lines += [f"{clock(start)} {title}" for start, title in details.chapters]
+    if details.description:
+        lines += ["", details.description.rstrip("\n")]
+    return "\n".join(lines) + "\n"
+
+
+def reply_details(details: Details) -> dict[str, Any]:
+    """What a reply tells the agent of a video whose Source may keep only the address."""
+    shown = {"title": details.title, "uploader": details.uploader, "published": details.published,
+             "duration": None if details.duration is None else clock(details.duration)}
+    reply: dict[str, Any] = {key: value for key, value in shown.items() if value}
+    if details.description:
+        reply["description"] = details.description[:REPLY_DESCRIPTION_CHARS]
+        if len(details.description) > REPLY_DESCRIPTION_CHARS:
+            reply["description_cut"] = True
+    return reply
 
 
 def link_record(

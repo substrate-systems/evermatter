@@ -6,6 +6,7 @@ process limits are real and nothing reaches a network.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import os
 import threading
@@ -156,11 +157,18 @@ def test_a_value_the_link_record_refuses_is_left_out_alone(row) -> None:
     notes: list[str] = []
     long_description = "x" * 1_200_000
 
-    record = media_text.link_record(row, "abcdefghijk", ADDRESS, media_text._details(details(description=long_description)), notes)
+    # `_details` already drops a description far under the record's limit, so this value reaches the record directly.
+    record = media_text.link_record(row, "abcdefghijk", ADDRESS, dataclasses.replace(
+        media_text._details(details()), description=long_description), notes)
 
     assert record["title"] == "A talk on tides" and "description" not in record
     assert record["provider"] == "Youtube" and record["provider_id"] == "abcdefghijk"
     assert any("description" in note for note in notes)
+
+
+def test_a_description_past_the_service_limit_is_left_out_before_it_is_filed_or_shown() -> None:
+    assert media_text._details(details(description="x" * 20_001)).description is None
+    assert media_text._details(details(description="x" * 20_000)).description == "x" * 20_000
 
 
 def _alive(pid: int) -> bool:

@@ -1,0 +1,593 @@
+"""The comments job of one video, and the state of each part of a saved video (design D5, D7, D8).
+
+A save of a `media-text` link files the video's details and captions and then asks for its comments here, as a job of
+its own. One record per canonical address holds the job, whichever app saved the video, in the store that
+`link_acquisition` keeps its records in; `kind: comments` tells the two apart. The job writes each phase to its record
+before it starts the next, so a restart continues from the last finished step:
+
+1. Source: wait until the video's Source exists, following a queued write to its end.
+2. Read: take the comments lane, read the comments once, reduce them once and keep the bytes in a private folder.
+3. Page: hold the bytes and file them as a discussion page, under one identity for as long as the hold lives.
+4. Pointer: set `discussion` on each Source of the address that has none.
+
+Every value the site gives is hostile text. The discussion file holds it as data, and no step here reads it as an
+instruction. The service files the page and the pointer as the owner who asked, as the save itself runs.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import logging
+import os
+import secrets
+import tempfile
+import time
+import uuid
+from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from . import acquisition_policy as policy
+from . import (
+    duplicates,
+    link_discussion,
+    link_providers,
+    media_text,
+    private_state,
+    query_data,
+    sources_by_url,
+    transcript_links,
+)
+from . import (
+    link_acquisition as base,
+)
+
+log = logging.getLogger(__name__)
+
+#: The folder, beside the records, that holds the reduced comments from their read until their page exists.
+BYTES = "link-comments"
+#: Comments jobs one vault holds open at a time; a save above it still succeeds and says why it asked for none.
+MAX_OPEN = 20
+#: How long one job waits for its Source, a queued write or the duplicate check before it ends as `failed`.
+WAIT_SECONDS = 3600.0
+#: How often a waiting job asks again.
+POLL_SECONDS = 2.0
+#: The Sources of one address that a lookup lists; more than this is a vault with a duplicated video.
+_MAX_SOURCES = 50
+#: The states of a part, as the spec names them.
+PRESENT, PENDING, FAILED, UNAVAILABLE, NOT_FETCHED = "present", "pending", "failed", "unavailable", "not_fetched"  # nosemgrep: ep-word-set -- the closed part states the spec fixes.
+_AGAIN = "save the link again to ask for it again"
+_WHY = "The comments of this video, filed as their own page"
+#: What a video that has no captions leaves in its address record, and the reason of its link-only reply.
+NO_CAPTIONS = {"state": FAILED, "reason": "no captions could be read for this video",
+               "next_step": "save the link again later: a video can gain captions"}
+
+
+# --------------------------------------------------------------------------- the record
+
+
+def record_id(canonical: str) -> str:
+    """The id of the address record: derived from the address alone, so every app's save meets in one record."""
+    return hashlib.sha256(f"comments:{canonical}".encode()).hexdigest()[:32]
+
+
+def fresh(
+    principal_record: Mapping[str, Any], scopes: list[str], surface: Any, *, title: str, canonical: str,
+    row: link_providers.ProviderRow, item_id: str, source: Mapping[str, Any] | None,
+    queued_write: Mapping[str, Any] | None, stated: int | None, captions: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """A new open record for the address, as the save that asks for the job knows it."""
+    now = base._now()
+    return {
+        "version": base.RECORD_VERSION, "id": record_id(canonical), "kind": base.COMMENTS, "state": base._OPEN,
+        "phase": "source", "created_at": now, "updated_at": now, "expires_at": base._expiry(), "opened_at": time.time(),
+        "principal": dict(principal_record), "scopes": scopes, "surface": surface,
+        "request": {"title": title, "canonical": canonical, "given": canonical, "raw": canonical, "fetch": canonical,
+                    "row": row.key, "item_id": item_id},
+        "grant": None, "result": None, "source": dict(source) if source else None,
+        "queued_write": dict(queued_write) if queued_write else None, "stated": stated,
+        "captions": dict(captions) if captions else None,
+    }
+
+
+def facts(record: Mapping[str, Any]) -> dict[str, Any]:
+    """What a new save adds to a job that is already open: where the Source is, and what the site stated."""
+    wanted = ("source", "queued_write", "stated", "captions")
+    return {key: record[key] for key in wanted if record.get(key) is not None}
+
+
+# What a closed record's job leaves behind that a later job reuses instead of reading or filing again.
+_KEPT = ("page", "sha256", "size", "kept", "held", "hold", "page_asked")
+
+
+def reopened(existing: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
+    """The record a save leaves for the address: the open one, updated, or a new open one that keeps the earlier work.
+
+    A closed record opens again whatever it holds: a repeat save of a video whose comments are present finds its page
+    in the Source phase and writes only the pointers that are missing, so it reads the site no second time.
+    """
+    if existing is None:
+        return new
+    if existing["state"] == base._OPEN:
+        return existing | facts(new) | {"updated_at": base._now()}
+    carried = {key: existing[key] for key in _KEPT if key in existing}
+    stated = new["stated"] if new["stated"] is not None else existing.get("stated")
+    return new | carried | {"stated": stated}
+
+
+def over_the_limit() -> dict[str, Any]:
+    return {"comments": {"state": NOT_FETCHED, "reason": f"{MAX_OPEN} comments jobs are already open in this vault",
+                         "next_step": "save the link again later to ask for them"}}
+
+
+def internal_failure() -> dict[str, Any]:
+    return _failed("the comments job failed for a reason the service cannot name")
+
+
+def _failed(reason: str, **diagnostics: Any) -> dict[str, Any]:
+    result: dict[str, Any] = {"comments": {"state": FAILED, "reason": reason, "next_step": _AGAIN}}
+    if diagnostics:
+        result["diagnostics"] = diagnostics
+    return result
+
+
+def _bytes_path(vault_root: Path, job_id: str) -> Path:
+    return private_state.store(vault_root, BYTES) / f"{job_id}.bytes"
+
+
+def sweep(vault_root: Path) -> None:
+    """Delete the kept bytes of a record that is gone or closed past its retention."""
+    for path in private_state.store(vault_root, BYTES).glob("*.bytes"):
+        record = base._read(vault_root, path.stem)
+        if record is None or (record["state"] == base._CLOSED and record["expires_at"] < base._now()):
+            private_state.remove(path)
+
+
+# --------------------------------------------------------------------------- the job
+
+
+class _Stopping(Exception):
+    """The service is stopping: the record stays open and the next start continues it."""
+
+
+class _End(Exception):
+    """The job's final result, found at a point deep inside a phase."""
+
+    def __init__(self, result: dict[str, Any]) -> None:
+        super().__init__(next(iter(result["comments"].values())))
+        self.result = result
+
+
+def run(acquirer: base.Acquirer, record: dict[str, Any]) -> dict[str, Any] | None:
+    """The job's result, or None when the service is stopping and the record stays open for the next start."""
+    return _Job(acquirer, record).run()
+
+
+class _Job:
+    def __init__(self, acquirer: base.Acquirer, record: dict[str, Any]) -> None:
+        self.acquirer = acquirer
+        self.vault_root = acquirer.vault_root
+        self.record = record
+        self.canonical = record["request"]["canonical"]
+        self.row = policy.host_row((urlsplit(self.canonical).hostname or "").lower())
+        self.principal: Any = None
+
+    def _note(self, **changes: Any) -> None:
+        latest = base._write_while_open(
+            self.vault_root, self.record["id"], changes, owner=self.acquirer.token(self.record["id"]))
+        if latest is None:
+            raise base._RecordClosed
+        self.record = latest
+
+    def _wait(self, deadline: float) -> None:
+        """Sleep one poll. The service stopping ends the job's run; the bound passing ends the job as `failed`."""
+        if self.acquirer.stop_event.wait(POLL_SECONDS):
+            raise _Stopping
+        if time.time() >= deadline:
+            raise _End(_failed("the comments job waited an hour for the service and gave up", waited="1 hour"))
+
+    def _deadline(self) -> float:
+        return float(self.record.get("opened_at") or time.time()) + WAIT_SECONDS
+
+    def run(self) -> dict[str, Any] | None:
+        from . import held_uploads, write_intake
+
+        if self.row is None or self.row.route != "media-text":
+            return {"comments": {"state": NOT_FETCHED, "reason": "this service no longer reads comments for this address",
+                                 "next_step": "ask the operator of this service to turn the video reader on"}}
+        with (
+            write_intake.replay_scope(self.record["principal"]) as principal,
+            held_uploads.job_binding(f"link-comments:{self.record['id']}"),
+        ):
+            self.principal = principal
+            try:
+                paths = self._source()
+                self._read(paths)
+                page = self._page(paths)
+                self._pointer(paths, page)
+            except _End as end:
+                return end.result
+            except (_Stopping, base._RecordClosed):
+                return None
+            return {"comments": {"state": PRESENT, "page": page, "kept": self.record.get("kept"),
+                                 "stated": self.record.get("stated")}}
+
+    # ----- 1. Source
+
+    def _owner(self) -> Any:
+        from .governance import principal as principal_module
+
+        return principal_module.request_scope(principal_module.owner_principal(surface="library"))
+
+    def _lookup(self) -> list[str] | None:
+        """The vault paths of the address's Sources, read as the owner, or None while the index cannot answer."""
+        with self._owner():
+            found, available = duplicates.sources_by_url(
+                self.vault_root, self.canonical, limit=_MAX_SOURCES, include_protected=True)
+        if not available:
+            return None
+        return [hit.path for hit in found.sources] if found else []
+
+    def _source(self) -> list[str]:
+        from . import write_intake, write_intake_kept
+
+        self._note(phase="source")
+        deadline = self._deadline()
+        while True:
+            queued = self.record.get("queued_write") or {}
+            if queued.get("ref") and not self.record.get("source"):
+                # The save of the Source waits behind another write; the job follows it to its end and holds no lane.
+                try:
+                    view = write_intake.read(self.vault_root, ref=queued["ref"], principal=self.principal)["queued_write"]
+                except base.OpError:
+                    view = {"state": write_intake.FAILED}
+                state = view.get("state")
+                if state == write_intake.APPLIED:
+                    filed = base._filed(self.vault_root, view.get("outcome") or {}).get("source")
+                    if filed:
+                        self._note(source=filed)
+                elif state in (write_intake.FAILED, write_intake_kept.KEPT):
+                    raise _End(_failed("the save of the video did not land, so there is no Source to attach comments to"))
+            known = (self.record.get("source") or {}).get("path")
+            if known or not queued.get("ref"):
+                found = self._lookup()
+                if found is not None:
+                    paths = sorted({*found, *([known] if known else [])})
+                    if paths:
+                        return paths
+            self._wait(deadline)
+
+    # ----- 2. Read
+
+    def _read(self, paths: Sequence[str]) -> None:
+        self._note(phase="read")
+        if self.record.get("page") or self.record.get("sha256"):
+            return  # the page, or the bytes that become it, are kept: a restart reads nothing again
+        for path in paths:
+            link = _read_link(self.vault_root, path)
+            if link is not None and (rel := page_of(link)) is not None:
+                self._note(page=rel)  # another save, or an earlier job, filed it
+                return
+        if not self._lane():
+            raise _Stopping
+        try:
+            self._read_in_lane()
+        finally:
+            self.acquirer.comments_gate.release()
+
+    def _lane(self) -> bool:
+        gate = self.acquirer.comments_gate
+        while not gate.acquire(timeout=0.2):
+            if self.acquirer.stopped:
+                return False
+        return True
+
+    def _scratch(self) -> tempfile.TemporaryDirectory:
+        return tempfile.TemporaryDirectory(dir=base._staging(self.vault_root))
+
+    def _read_in_lane(self) -> None:
+        assert self.row is not None
+        stated = self.record.get("stated")
+        if stated is None:
+            # A repeat save after the record expired carries no count, and the site's count is only in the text step.
+            try:
+                with self._scratch() as scratch:
+                    text = media_text.read_text(self.row, self.canonical, scratch=Path(scratch), stop=self.acquirer.stop_event)
+            except media_text.ReadFailed as failure:
+                raise self._read_failure(failure) from failure
+            stated = text.details.comment_count
+            self._note(stated=stated)
+        if stated == 0:
+            raise _End({"comments": {"state": UNAVAILABLE, "reason": "the site states that the video has no comments"}})
+        settings = sources_by_url.discussion_settings()
+        try:
+            with self._scratch() as scratch:
+                read = media_text.read_comments(
+                    self.row, self.canonical, scratch=Path(scratch), stop=self.acquirer.stop_event,
+                    max_comments=settings["max_comments"])
+        except media_text.ReadFailed as failure:
+            raise self._read_failure(failure) from failure
+        reduced = link_discussion.reduce(
+            {"comments": read.comments, "comment_count": stated, "epoch": time.time()},
+            provider=self.row.resolver, provider_id=self.record["request"]["item_id"], page_url=self.canonical,
+            max_comments=settings["max_comments"], now=dt.datetime.now(dt.UTC),
+            max_bytes=min(self.row.max_bytes, query_data.MAX_FILE_BYTES), max_replies=media_text.MAX_REPLIES_PER_THREAD)
+        if not reduced.held:
+            suffix = f" although the site states {stated}" if stated else ""
+            raise _End(_failed(f"the read brought no comments{suffix}"))
+        if not reduced.kept:
+            raise _End(_failed("not one comment fits in a file that the service keeps"))
+        data = reduced.to_bytes()
+        path = _bytes_path(self.vault_root, self.record["id"])
+        staged = path.with_suffix(".bytes.tmp")
+        staged.write_bytes(data)
+        os.replace(staged, path)  # the bytes are whole or absent; the record names them only after this
+        self._note(sha256=hashlib.sha256(data).hexdigest(), size=len(data), kept=reduced.kept, held=reduced.held,
+                   stated=reduced.stated)
+
+    @staticmethod
+    def _read_failure(failure: media_text.ReadFailed) -> BaseException:
+        if failure.cause == "stopped":
+            return _Stopping()
+        return _End(_failed(media_text.reason_for(failure), cause=failure.cause, message=failure.message[:300]))
+
+    # ----- 3. Page
+
+    def _protected(self, paths: Iterable[str]) -> bool:
+        """Whether a Source of the address is raw-protected: its discussion page then is too."""
+        from .governance import raw_protection
+
+        return any(raw_protection.marked(path) for path in paths)
+
+    def _name(self) -> str:
+        assert self.row is not None
+        stem = "-".join(
+            "".join(c if c.isalnum() or c in "-_" else "-" for c in part.lower())[:80]
+            for part in (self.row.resolver or self.row.key, self.record["request"]["item_id"]) if part)
+        return f"{stem or 'video'}-discussion.json"
+
+    def _page(self, paths: Sequence[str]) -> str:
+        self._note(phase="page")
+        deadline = self._deadline()
+        protected = self._protected(paths)
+        while not self.record.get("page"):
+            hold = self.record.get("hold")
+            if hold is None or not base._still_held(hold):
+                if self.record.get("page_asked"):
+                    # A call went out under the hold that expired: the page may exist, and only the duplicate check says.
+                    found = self._existing_page(protected)
+                    if found is None:
+                        self._wait(deadline)  # the check cannot answer yet; the job asks again and holds no lane
+                        continue
+                    if found:
+                        self._note(page=found)
+                        break
+                    self._note(hold=None, page_asked=False)  # no call landed
+                hold = self._hold()
+                self._note(hold=hold, page_asked=False)
+            self._note(page_asked=True)  # from here the page can exist, whatever becomes of this process
+            page = self._file(hold, protected)
+            if page:
+                self._note(page=page)
+                break
+            self._wait(deadline)
+        private_state.remove(_bytes_path(self.vault_root, self.record["id"]))
+        return str(self.record["page"])
+
+    def _existing_page(self, protected: bool) -> str | None:
+        """The page of these bytes: its path, "" when the check found none, or None while the check cannot answer."""
+        with self._owner():
+            lookup = duplicates.find_duplicate(
+                self.vault_root, sha256=self.record["sha256"], lane=duplicates.EVIDENCE, protected=protected,
+                keeps_original=True, rehash=False)
+        if not lookup.available:
+            return None
+        return lookup.hit.path if lookup.hit is not None else ""
+
+    def _hold(self) -> dict[str, Any]:
+        from . import held_uploads
+        from .governance import principal as principal_module
+
+        assert self.row is not None
+        path = _bytes_path(self.vault_root, self.record["id"])
+        with principal_module.request_scope(self.principal):
+            return held_uploads.hold_verified_file(
+                self.vault_root, path, sha256=self.record["sha256"], lane="evidence", filename=self._name(),
+                content_type="application/json", max_bytes=min(self.row.max_bytes, query_data.MAX_FILE_BYTES),
+                secret=secrets.token_urlsafe(32))
+
+    def _file(self, hold: Mapping[str, Any], protected: bool) -> str | None:
+        """File the held bytes as an Evidence page; the page's path, or None when the answer names none yet."""
+        from . import serving_vault, write_intake, write_intake_kept, writer_lease
+
+        command = write_intake.command_named("preserve_artifacts")
+        descriptor = write_intake.restore_surface(self.record.get("surface"), command.name)
+        settings = sources_by_url.discussion_settings()
+        # The hold's file id names this identity, so a restart under the same hold repeats the same call and asking
+        # again never files twice.
+        identity = f"link-comments:{self.record['id']}:{hold['file']['file_id']}"
+        try:
+            with serving_vault.admitted_work(), writer_lease.as_background_work():
+                reply = write_intake.invoke_in_background(
+                    self.principal, descriptor, command, self.vault_root, scope=settings["scope"],
+                    category=settings["category"], files=[hold["file"]], description=f"The reduced comments of {self.canonical}",
+                    raw_protection=protected, idempotency_key=identity,
+                    idempotency_principal_scope=self.principal.audience_id, mutation_request_id=str(uuid.uuid4()))
+        except base.OpError as error:
+            if write_intake_kept.commit_answer(error) is False:
+                raise _End(_failed(f"the save of the comments was refused: {error.message}", code=error.code)) from error
+            return None
+        except Exception as error:  # noqa: BLE001 - a lost or unknown answer is asked again under the same identity
+            log.warning("the comments page of %s was not confirmed", self.canonical, exc_info=True)
+            if write_intake_kept.commit_answer(error) is False:
+                raise _End(_failed("the save of the comments was refused")) from error
+            return None
+        return self._page_of_reply(reply)
+
+    @staticmethod
+    def _page_of_reply(reply: Any) -> str | None:
+        files = reply.get("files") if isinstance(reply, Mapping) else None
+        stored = files[0] if isinstance(files, list) and files and isinstance(files[0], Mapping) else {}
+        if stored.get("state") == "failed":
+            raise _End(_failed("the save of the comments was refused", file=str(stored.get("error") or stored)[:300]))
+        page = stored.get("page") or (stored.get("caption") or {}).get("page")
+        return page if isinstance(page, str) and page.endswith(".md") else None
+
+    # ----- 4. Pointer
+
+    def _pointer(self, paths: Sequence[str], page: str) -> None:
+        self._note(phase="pointer")
+        # Every Source of the address, as the owner sees it now: a Source that landed after the Source phase listed
+        # its paths gets the pointer too.
+        found = self._lookup()
+        for path in sorted({*paths, *(found or [])}):
+            if _read_link(self.vault_root, path) is None:
+                self._set(path, page)
+        missing = [p for p in sorted({*paths, *(found or [])}) if _read_link(self.vault_root, p) is None]
+        if missing:
+            raise _End(_failed("the discussion page was filed but a Source does not point to it yet", sources=len(missing)))
+
+    def _set(self, path: str, page: str) -> None:
+        from . import serving_vault, write_intake, writer_lease
+        from .command_surface import Command
+        from .set_frontmatter_field import SetFrontmatterError
+
+        command = Command(name="link_discussion_pointer", leaf=_write_pointer, params=(), surfaces=frozenset(),
+                          cli_writes=True, response_detail="legacy")
+        descriptor = write_intake.restore_surface(self.record.get("surface"), command.name)
+        try:
+            with serving_vault.admitted_work(), writer_lease.as_background_work():
+                write_intake.invoke_in_background(
+                    self.principal, descriptor, command, self.vault_root, path=path, value=page,
+                    idempotency_key=f"link-comments-pointer:{path}:{page}",
+                    idempotency_principal_scope=self.principal.audience_id, mutation_request_id=str(uuid.uuid4()))
+        except SetFrontmatterError as error:
+            raise _End(_failed(f"the pointer to the comments was refused: {error.reason}", code=error.code)) from error
+        except base.OpError as error:
+            raise _End(_failed(f"the pointer to the comments was refused: {error.message}", code=error.code)) from error
+
+
+def _write_pointer(vault_root: Path, *, path: str, value: str) -> dict[str, Any]:
+    """The leaf of the pointer command: set `discussion` on a Source that has none, through the governed pointer write."""
+    from . import link_record, set_frontmatter_field
+
+    # The same link that a save of a page with `discussion` writes, refused unless the caller may read the page in full.
+    set_frontmatter_field.set_pointer_field(
+        vault_root, path=path, field=link_record.DISCUSSION_FIELD, value=link_record.discussion_link(vault_root, value),
+        why=_WHY, expected_hash=None)
+    return {"written": True}
+
+
+def page_of(link: str) -> str | None:
+    """The vault path of the page that a `[[...]]` link names, or None for a link of another form."""
+    target = link.strip()
+    if not (target.startswith("[[") and target.endswith("]]")):
+        return None
+    name = target[2:-2].split("|", 1)[0].split("#", 1)[0].strip()
+    return f"{name}.md" if name else None
+
+
+# --------------------------------------------------------------------------- the parts of a saved video
+
+
+def _extraction_pending(vault_root: Path, path: str) -> bool:
+    """Whether the stored file of the Source at `path` still waits for its text to be extracted."""
+    from .vault import parse_frontmatter, read_guarded_text
+
+    try:
+        text, _guard = read_guarded_text(vault_root, vault_root / path)
+    except (OSError, ValueError):
+        return False
+    return str(parse_frontmatter(text)[0].get("extracted_by", "")).strip().lower() == "pending"
+
+
+def _record(vault_root: Path, canonical: str) -> dict[str, Any] | None:
+    record = base._read(vault_root, record_id(canonical))
+    if record is None or (record["state"] == base._CLOSED and record["expires_at"] < base._now()):
+        return None  # a part's record outlives its job, not its retention: what a Source holds stays `present`
+    return record
+
+
+def _comments_part(vault_root: Path, record: Mapping[str, Any] | None, paths: Sequence[str]) -> dict[str, Any]:
+    for path in paths:
+        link = _read_link(vault_root, path)
+        if link is None or (page := page_of(link)) is None:
+            continue
+        if duplicates.withheld(vault_root, page):
+            return {"state": NOT_FETCHED, "reason": "this sign-in may not read the discussion of the video"}
+        part: dict[str, Any] = {"state": PRESENT, "page": page}
+        counts = (record or {}).get("result") or {}
+        counts = counts.get("comments") or {}
+        if counts.get("state") == PRESENT and counts.get("page") == page:
+            part |= {"kept": counts.get("kept"), "stated": counts.get("stated")}
+        else:
+            part["note"] = "the counts are in the discussion file"
+        return part
+    if record is None:
+        return {"state": NOT_FETCHED, "reason": "nothing asked for the comments of this video",
+                "next_step": "save the link again to ask for them"}
+    if record["state"] == base._OPEN:
+        return {"state": PENDING}
+    held = (record.get("result") or {}).get("comments") or {}
+    if held.get("state") in (FAILED, UNAVAILABLE, NOT_FETCHED):
+        return {key: held[key] for key in ("state", "reason", "next_step") if held.get(key) is not None}
+    return {"state": NOT_FETCHED, "reason": "the comments are not attached to a Source of this video",
+            "next_step": "save the link again to ask for them"}
+
+
+def _read_link(vault_root: Path, path: str) -> str | None:
+    from .vault import parse_frontmatter, read_guarded_text
+
+    try:
+        text, _guard = read_guarded_text(vault_root, vault_root / path)
+    except (OSError, ValueError):
+        return None
+    links = transcript_links.links_in(parse_frontmatter(text)[0].get("discussion"))
+    return links[0] if links else None
+
+
+def reads_video(row: link_providers.ProviderRow) -> bool:
+    """Whether this service reads the videos of the row: a row that is not on keeps only the link, and states no parts."""
+    try:
+        return policy.any_route_on(policy.load_setting(), row.hosts[0])
+    except policy.SettingError:
+        return False
+
+
+def parts_for(vault_root: Path, canonical: str, sources: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """The state of the captions and the comments of the video at `canonical`, given its Sources as the caller sees them.
+
+    None for an address that no `media-text` row reads. `sources` lists dicts with a vault `path` and `holds_content`.
+    """
+    row = policy.host_row((urlsplit(canonical).hostname or "").lower())
+    if row is None or row.route != "media-text" or not reads_video(row):
+        return None
+    record = _record(vault_root, canonical)
+    holding = [s["path"] for s in sources if s.get("holds_content")]
+    if holding:
+        pending = any(_extraction_pending(vault_root, path) for path in holding)
+        captions: dict[str, Any] = {"state": PENDING if pending else PRESENT}
+    elif record is not None and record.get("captions"):
+        captions = dict(record["captions"])
+    else:
+        captions = {"state": NOT_FETCHED, "reason": "nothing read the captions of this video",
+                    "next_step": "save the link again to read them"}
+    return {"captions": captions, "comments": _comments_part(vault_root, record, [s["path"] for s in sources])}
+
+
+def parts(vault_root: Path, canonical: str, extra: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any] | None:
+    """`parts_for` the Sources that the caller may see at `canonical`, and `extra` that the caller already holds."""
+    listed = sources_by_url.lookup(vault_root, canonical)
+    if listed["state"] == "unknown" and not extra:
+        return None  # the index cannot say which Sources hold the video, so no part is stated
+    known = {s["path"]: s for s in listed["sources"]}
+    for source in extra:
+        known.setdefault(source["path"], source)
+    return parts_for(vault_root, canonical, list(known.values()))
+
+
+def wants_comments(found: Mapping[str, Any]) -> bool:
+    """Whether a save of a video that is already stored asks for its comments: they failed or were never fetched."""
+    return found["comments"]["state"] in (FAILED, NOT_FETCHED)

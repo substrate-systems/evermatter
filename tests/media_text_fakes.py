@@ -20,6 +20,9 @@ seen = {"argv": sys.argv[1:], "request": request, "environ": dict(os.environ), "
 calls = os.path.join(os.getcwd(), "seen.jsonl")
 with open(calls, "a") as handle:
     handle.write(json.dumps(seen) + "\\n")
+# The scratch folder goes when a step ends, so a test that checks the starts after a save reads this log instead.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "starts.jsonl"), "a") as handle:
+    handle.write(json.dumps(seen) + "\\n")
 if scenario.get("sleep"):
     if scenario.get("grandchild"):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
@@ -48,6 +51,11 @@ class FakeChild:
 
     def behave(self, **scenario) -> None:
         (self.directory / "scenario.json").write_text(json.dumps(scenario))
+
+    def all_starts(self) -> list[dict]:
+        """Every start since the fake was made, oldest first, for a check made after the scratch folders are gone."""
+        seen = self.directory / "starts.jsonl"
+        return [json.loads(line) for line in seen.read_text().splitlines()] if seen.is_file() else []
 
     @staticmethod
     def starts(scratch: Path) -> list[dict]:

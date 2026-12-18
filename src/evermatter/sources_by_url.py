@@ -125,6 +125,12 @@ def lookup(vault_root: Path, url: str, sha256: str | None = None) -> dict[str, A
     }
     if sha256 is not None:
         reply["same_bytes"] = _same_bytes(vault_root, sha256)
+    if state != "unknown":
+        from . import link_comments  # imported here: `link_comments` reads this module's settings
+
+        found = link_comments.parts_for(vault_root, canonical, sources)
+        if found is not None:
+            reply["parts"] = found
     return reply
 
 
