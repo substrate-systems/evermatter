@@ -2,7 +2,7 @@
 
 ### Requirement: Warm and maintenance threads give way to requests
 
-Each serving-process thread that runs a whole-vault pass, warm-up, maintenance or deferred replay, except the store thread, SHALL yield to requests or start after a quiet gap, unless a request needs its product at once. Its yields SHALL run in its bulk scope and never under a mutation boundary. Passes beside one request SHALL share one progress floor, and background native pools SHALL be bounded.
+Each serving-process thread that runs a whole-vault pass, warm-up, maintenance or deferred replay, except the store thread, SHALL yield to requests or start after a quiet gap. It MAY stay only when a request needs its product at once, stating why where it starts. Its whole-vault steps SHALL run in its bulk scope, and it SHALL NOT wait while holding a mutation boundary. Passes beside one request SHALL share one progress floor.
 
 #### Scenario: A yielding thread parks while a request runs
 
@@ -28,6 +28,11 @@ Each serving-process thread that runs a whole-vault pass, warm-up, maintenance o
 
 - **WHEN** requests arrive without a quiet gap for longer than a waiting thread's maximum wait
 - **THEN** the thread starts when its maximum wait passes
+
+#### Scenario: A background native pool has a bounded thread count
+
+- **WHEN** a native thread pool serves background work
+- **THEN** its thread count is bounded, so it leaves cores to requests
 
 ### Requirement: Requests keep their time beside background work
 

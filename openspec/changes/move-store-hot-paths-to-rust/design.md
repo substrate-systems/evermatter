@@ -130,7 +130,7 @@ Alternatives considered:
 - whether it has yield points, and how long one unit of its work runs;
 - whether it drives a native thread pool.
 
-**Treatments.** Each thread then takes one or more of three treatments, and the inventory records the choice:
+**Treatments.** Each thread that runs a whole-vault pass, a warm-up, maintenance or a replay of deferred work then takes one or more of three treatments, and the inventory records the choice. The inventory lists the other threads, such as servers, timers, lease renewal and log writers, with no treatment:
 - **Yield.** A thread runs in `foreground_priority`'s bulk mode, with a yield point between units of work. A unit that runs too long splits. Every whole-vault step of the thread runs inside its bulk scope, because `yield_in_bulk` outside one returns at once. A thread that holds a mutation boundary never waits, so no writer queues behind a parked pass. Two stretches inside the store sweep's bulk scope still run without a yield: its read of known hashes and the loop after its walk. Task 3.2 splits them.
 - **Wait.** A thread whose work can start later starts after requests have been quiet for a gap (`bulk_free_since()`). It starts anyway when its maximum wait passes, and the maximum wait is its progress floor. A native pool for background work gets a bounded thread count, and each background batch waits at a yield point first.
 - **Stay.** A thread stays as it is only when a request needs its product at once, such as the semantic step of a store-mode warm-up, which refuses writes until it ends. A comment where the thread starts gives the reason.
