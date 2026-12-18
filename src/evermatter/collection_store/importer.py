@@ -2338,7 +2338,8 @@ def _basis(index: int, raw: Any, fmt: str, rows: _Rows | None) -> tuple[_Basis, 
                     expected=None,
                 )
     if "unix" in raw:
-        if raw["unix"] not in _UNIX_UNITS:
+        # A list or mapping cannot be looked up in the unit set, so check the type first and refuse it at the key.
+        if not isinstance(raw["unix"], str) or raw["unix"] not in _UNIX_UNITS:
             _mapping_invalid(f"{at}.unix", "unix names the unit of the number", allowed=sorted(_UNIX_UNITS))
         if bases != ["instant"] or places or increments or floating or "every" in raw:
             _mapping_invalid(

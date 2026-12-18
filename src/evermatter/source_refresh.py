@@ -127,11 +127,12 @@ def _lookup(vault_root: Path, row: connected_sources.Provider) -> tuple[_Connect
     return None, titled
 
 
-def _saved(vault_root: Path, collection: str) -> tuple[Mapping[str, Any], str]:
+def _saved(vault_root: Path, collection: str) -> tuple[Mapping[str, Any], str, str]:
+    """The manifest's front matter, its text and the hash of that same text, read once."""
     from .record_memory import collection_manifest
 
-    _manifest, text = _served(vault_root, lambda: collection_manifest(vault_root, collection))
-    return vault.parse_frontmatter(text, strict=True)[0], text
+    manifest, text = _served(vault_root, lambda: collection_manifest(vault_root, collection))
+    return vault.parse_frontmatter(text, strict=True)[0], text, manifest.manifest_version.hash
 
 
 def _candidate(row: connected_sources.Provider, titled: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
@@ -174,14 +175,29 @@ def _seconds(value: Any) -> int | None:
 
 
 def _newest(vault_root: Path, collection_id: str, row: connected_sources.Provider) -> int | None:
-    reply = _query(vault_root, collection_id, {"aggregates": {"newest": {"op": "max", "field": row.cursor.field}}})
-    groups = reply.get("groups") or [{}]
-    return _seconds(groups[0].get("newest"))
+    """The newest stored cursor value: one row read through the cursor field's index, newest first.
+
+    A collection not yet connected may have no index on the field; its first refresh reads the maximum once, and the
+    adoption's revise adds the index for every later refresh.
+    """
+    field = row.cursor.field
+    try:
+        reply = _query(vault_root, collection_id, {"select": [field], "order_by": [{"field": field, "direction": "desc"}],
+                                                   "page": {"limit": 1}})
+    except OpError as refusal:
+        if refusal.code != "QUERY_UNSUPPORTED":
+            raise
+        reply = _query(vault_root, collection_id, {"aggregates": {"newest": {"op": "max", "field": field}}})
+        return _seconds((reply.get("groups") or [{}])[0].get("newest"))
+    rows = reply.get("rows") or [{}]
+    return _seconds(rows[0].get(field))
 
 
 def _count(vault_root: Path, collection_id: str) -> int:
-    reply = _query(vault_root, collection_id, {"aggregates": {"rows": {"op": "count"}}})
-    return int((reply.get("groups") or [{}])[0].get("rows") or 0)
+    """The stored rows, counted by the store up to its items ceiling rather than by a query over every row."""
+    from .collection_store import inventory, writer
+
+    return _served(vault_root, lambda: inventory.item_count(vault_root, collection_id, writer.ITEMS_MODE_MAX_ROWS))
 
 
 def _identity(row: connected_sources.Provider) -> list[tuple[str, str]] | None:
@@ -209,11 +225,15 @@ def _at(item: Any, path: str) -> Any:
 
 
 def _key(row: connected_sources.Provider, item: Mapping[str, Any], paths: list[tuple[str, str]]) -> tuple | None:
+    """The item's natural key, or None when a key value is missing or not a scalar the importer could accept."""
     values = []
     for name, path in paths:
         value = _at(item, path)
         if name == row.cursor.field:
-            value = int(value // row.cursor.per_second) if isinstance(value, (int, float)) else None
+            number = _cursor_value(value)
+            value = int(number // row.cursor.per_second) if number is not None else None
+        elif not isinstance(value, (str, int, float)) or isinstance(value, bool):
+            value = None
         if value is None:
             return None
         values.append(value)
@@ -301,17 +321,25 @@ def _fetch(row: connected_sources.Provider, account: str, lower: int | None) -> 
         raise _refuse("INVALID_ARGUMENT", f"That {row.account} cannot be used.",
                       f"Send the {row.account} exactly as the person spells it on {row.label}.") from error
     fetched = _Fetched([], [], "end")
-    started = time.monotonic()
-    allowed = _budget_seconds()
+    # One absolute deadline on the fetcher's clock bounds every request and the pauses between them, so a slow answer
+    # cannot spend the time held back for the writes.
+    deadline = artifacts._monotonic() + _budget_seconds()  # noqa: SLF001 - the clock provider_request reads
     bound = lower
     while True:
         query = f"{row.page_param}={row.page_size}" + ("" if bound is None else f"&{row.cursor.param}={bound}")
-        if fetched.requests:
-            time.sleep(row.interval_ms / 1000)
+        pause = row.interval_ms / 1000 if fetched.requests else 0.0
+        if artifacts._monotonic() + pause >= deadline:  # noqa: SLF001
+            fetched.stopped = "time"
+            return fetched
+        if pause:
+            time.sleep(pause)
         try:
             answer = provider_request.send(f"{base}?{query}", host=row.host, port=row.port, max_bytes=row.max_bytes,
-                                           wait_header=row.wait_header)
+                                           wait_header=row.wait_header, deadline=deadline)
         except artifacts.SafeFetchError as error:
+            if error.cause == "timeout":
+                fetched.stopped = "time"
+                return fetched
             if fetched.pages:
                 fetched.stopped = "unreadable"
                 return fetched
@@ -341,7 +369,7 @@ def _fetch(row: connected_sources.Provider, account: str, lower: int | None) -> 
             # The first page of an empty collection is the newest one; a full history comes from the provider's export.
             fetched.stopped = "history"
             return fetched
-        values = [item.get(row.cursor.item) for item in items if isinstance(item.get(row.cursor.item), (int, float))]
+        values = [number for item in items if (number := _cursor_value(item.get(row.cursor.item))) is not None]
         newest = max(values) if values else None
         if newest is None or newest - 1 <= bound:
             fetched.stopped, fetched.stuck_at = "stuck", newest
@@ -349,9 +377,6 @@ def _fetch(row: connected_sources.Provider, account: str, lower: int | None) -> 
         bound = int(newest) - 1
         if len(fetched.pages) >= row.max_pages:
             fetched.stopped = "cap"
-            return fetched
-        if time.monotonic() - started + row.interval_ms / 1000 > allowed:
-            fetched.stopped = "time"
             return fetched
 
 
@@ -386,6 +411,8 @@ def _create(vault_root: Path, row: connected_sources.Provider, account: str, key
     schema = json.loads(json.dumps(row.item_schema))
     natural_key = schema["natural_key"]
     fields = {name: {k: v for k, v in spec.items() if k != "required"} for name, spec in schema["fields"].items()}
+    # Every refresh reads the newest cursor value, so the cursor field is indexed from the start (`sortable`).
+    fields[row.cursor.field]["sortable"] = True
     front = automatic_collection._minimal_front(  # noqa: SLF001 - the one shape an automatic create may declare
         row.collection_title, str(uuid.uuid5(uuid.NAMESPACE_URL, key)),
         automatic_collection.create_storage(vault_root), natural_key, fields,
@@ -417,7 +444,7 @@ def _adopt(vault_root: Path, row: connected_sources.Provider, account: str, entr
            key: str) -> _Connected:
     from .record_memory import record_memory
 
-    front, text = _saved(vault_root, entry["collection_id"])
+    front, text, drafted_from = _saved(vault_root, entry["collection_id"])
     declared = ((front.get("item_schema") or {}).get("fields") or {})
     mapping = row.import_spec["mapping"]
     targets = {*(mapping.get("fields") or {}), *(value for name, value in (mapping.get("time") or {}).items()
@@ -441,8 +468,14 @@ def _adopt(vault_root: Path, row: connected_sources.Provider, account: str, entr
                       types={name: template["fields"][name].get("type") for name in wrong},
                       collection=entry["collection_id"])
     revised = automatic_collection.with_saved_import(text, row.key, _saved_import(row, account))
-    guards = _served(vault_root, lambda: record_memory(vault_root, "inspect", collection=entry["collection_id"]))[
-        "lifecycle_guards"]
+    if not declared.get(row.cursor.field, {}).get("sortable"):
+        # The same revise indexes the cursor field, which every refresh reads newest first.
+        revised = automatic_collection.with_field_flag(revised, row.cursor.field, "sortable")
+    guards = dict(_served(vault_root, lambda: record_memory(vault_root, "inspect", collection=entry["collection_id"]))[
+        "lifecycle_guards"])
+    # The manifest guard names the text the revision was drafted from, not a later read: if another call changed the
+    # manifest in between, the revise is refused as stale instead of writing the older text over the newer one.
+    guards["expected_manifest_hash"] = drafted_from
     why = f"Connect {row.label} so new items can be refreshed into this collection"
     try:
         # The guards are arguments, so the key covers them: a revise after the manifest changed is a new step.
@@ -457,6 +490,17 @@ def _adopt(vault_root: Path, row: connected_sources.Provider, account: str, entr
     return _Connected(entry["collection_id"], entry["manifest_path"], account)
 
 
+def _cursor_value(value: Any) -> int | float | None:
+    """A cursor value that can order and bound items: a number, never a bool or anything else."""
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _order(value: Any) -> tuple[int, int | float]:
+    # Items without a usable cursor go last, after every valid item in time order; the importer skips and counts them.
+    number = _cursor_value(value)
+    return (0, number) if number is not None else (1, 0)
+
+
 def _document(row: connected_sources.Provider, items: Sequence[Mapping[str, Any]]) -> bytes:
     """The fetched items, oldest first, each once: the file that a refresh keeps and imports.
 
@@ -464,7 +508,7 @@ def _document(row: connected_sources.Provider, items: Sequence[Mapping[str, Any]
     newest stored one stored, so the next refresh's cursor passes no item it missed. Pages arrive newest first.
     """
     seen, ordered = set(), []
-    for item in sorted(items, key=lambda item: _at(item, row.cursor.item) or 0):
+    for item in sorted(items, key=lambda item: _order(_at(item, row.cursor.item))):
         text = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         if text not in seen:  # a refetched tie across a page boundary
             seen.add(text)
@@ -596,16 +640,20 @@ def _refresh(vault_root: Path, row: connected_sources.Provider, connection: Mapp
     paths = _identity(row)
     keys = {_key(row, item, paths) for item in fetched.items} if paths is not None else {None}
     new = keys
-    if target is not None and lower is not None and paths is not None and None not in keys:
-        new = _unstored(vault_root, target["collection_id"], row, paths, keys)
+    if target is not None and lower is not None and paths is not None:
+        # An item without a valid key stays new: the importer applies the collection's skip policy and counts it.
+        valid = {key for key in keys if key is not None}
+        new = _unstored(vault_root, target["collection_id"], row, paths, valid) | (keys - valid)
     diagnostics: dict[str, Any] = {"provider": row.key, "requests": fetched.requests, "pages": len(fetched.pages),
                                    "items": len(fetched.items), "stopped": fetched.stopped}
-    if not fetched.items and fetched.stopped == "rate_limited":
+    if not fetched.pages and fetched.stopped in {"rate_limited", "time"}:
         # Nothing was fetched, so nothing is known about what is new.
+        waited = (f"{row.label} asked to wait {fetched.wait_seconds} seconds" if fetched.stopped == "rate_limited"
+                  else f"This call ran out of time before {row.label} answered")
         return {"outcome": RETRY_LATER, "saved_to_vault": False,
-                "message": f"{row.label} asked to wait {fetched.wait_seconds} seconds; "
-                "nothing was fetched or saved.", "account": account, "more_available": True,
-                "retry_after_seconds": fetched.wait_seconds, "diagnostics": diagnostics}
+                "message": f"{waited}; nothing was fetched or saved.", "account": account, "more_available": True,
+                **({"retry_after_seconds": fetched.wait_seconds} if fetched.wait_seconds else {}),
+                "diagnostics": diagnostics}
     document = _document(row, fetched.items)
     key = f"source-refresh:{row.key}:{hashlib.sha256(document + account.encode()).hexdigest()[:32]}"
     if connected is None:
@@ -624,7 +672,7 @@ def _refresh(vault_root: Path, row: connected_sources.Provider, connection: Mapp
         raise _refuse("COLLECTION_ITEM_LIMIT", "The collection has no room for the new items, so nothing was saved.",
                       "Keep older items in another collection, or ask for help to summarise them, then refresh again.",
                       room=room, new=len(new), collection=connected.collection_id)
-    newest = max((value for item in fetched.items if isinstance(value := _at(item, row.cursor.item), (int, float))),
+    newest = max((value for item in fetched.items if (value := _cursor_value(_at(item, row.cursor.item))) is not None),
                  default=None)
     source_ref = _preserve(vault_root, row, account, document, newest, key)
     job = _start(vault_root, connected, row, source_ref, key)

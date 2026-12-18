@@ -14,6 +14,7 @@ import ipaddress
 import json
 import ssl
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -60,6 +61,7 @@ class Origin:
         #: The status and headers to answer for the next requests, in turn, before the normal answer resumes.
         self.next: list[tuple[int, dict[str, str], bytes]] = []
         self.port = 0
+        self.expires_at = int(time.time()) + 86_400
 
     def page(self, query: dict[str, list[str]]) -> bytes:
         count = int(query.get("count", ["25"])[0])
@@ -122,8 +124,10 @@ def origin(tmp_path, monkeypatch):
                 status, headers, payload = served.next.pop(0)
                 self._answer(status, payload, headers)
                 return
+            # The link lasts a day from now, as the provider's does, so the delivered link is still usable.
             self._answer(200, json.dumps({"status": "success", "nbTracks": len(body["tracklist"]),
-                                          "shareUrl": "https://lists.example/import/abc", "expiresAt": T0}).encode())
+                                          "shareUrl": "https://lists.example/import/abc",
+                                          "expiresAt": served.expires_at}).encode())
 
         def log_message(self, *_args):
             pass
@@ -240,6 +244,43 @@ def test_a_late_listen_inside_the_overlap_is_imported(service, origin, silent):
     assert "offline" in {msid for _at, msid, _artist, _mbid in plays(service.root, created["collection"])}
 
 
+def test_malformed_listens_on_a_page_do_not_stop_the_valid_ones(service, origin, silent):
+    origin.listens = [listen(T0, "seed")]
+    created = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+    odd_id = listen(T0 + 10, "odd")
+    odd_id["recording_msid"] = ["not", "an", "id"]
+    odd_time = listen(T0 + 15, "late-string")
+    odd_time["listened_at"] = "yesterday"
+    origin.listens += [listen(T0 + 20, "good"), odd_id]
+
+    reply = refresh(service.root, provider="listenbrainz")
+
+    assert reply["outcome"] == "refreshed", reply
+    assert {msid for _at, msid, _artist, _mbid in plays(service.root, created["collection"])} == {"seed", "good"}
+
+    # A page that mixes a text time with numeric ones still sorts, and its valid listen is imported.
+    page = {"payload": {"count": 2, "user_id": ACCOUNT, "listens": [listen(T0 + 30, "after"), odd_time]}}
+    origin.next = [(200, {}, json.dumps(page).encode())]
+    reply = refresh(service.root, provider="listenbrainz")
+
+    assert reply["outcome"] == "refreshed", reply
+    assert "after" in {msid for _at, msid, _artist, _mbid in plays(service.root, created["collection"])}
+
+
+def test_a_refresh_with_no_fetch_time_left_sends_no_request(service, origin, silent, monkeypatch):
+    from evermatter import source_refresh
+
+    origin.listens = [listen(T0, "seed")]
+    refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+    sent = len(origin.requests)
+    monkeypatch.setattr(source_refresh, "_budget_seconds", lambda: 0.0)
+
+    reply = refresh(service.root, provider="listenbrainz")
+
+    assert (reply["outcome"], reply["saved_to_vault"], reply["more_available"]) == ("retry_later", False, True)
+    assert len(origin.requests) == sent
+
+
 def existing_plays(root, path, front):
     from evermatter import automatic_collection
 
@@ -264,6 +305,42 @@ def test_an_existing_collection_with_the_template_title_is_adopted(service, orig
 
     assert reply["collection"] == path  # the person's own collection, not a second one
     assert len(plays(service.root, path)) == 1
+    # The adoption's one revise also indexes the cursor field, so a newest-first read is served, not refused.
+    newest = call(service.root, "record_memory", action="query", collection=path,
+                  query={"version": 1, "select": ["listened_at"],
+                         "order_by": [{"field": "listened_at", "direction": "desc"}], "page": {"limit": 1}})
+    assert [row["listened_at"] for row in newest["rows"]] == ["2025-12-06T05:46:40Z"]
+
+
+def test_an_adoption_drafted_before_another_change_is_refused_as_stale(service, origin, silent, monkeypatch):
+    from evermatter import automatic_collection, source_refresh
+
+    row = connected_sources.provider("listenbrainz", "source")
+    front = automatic_collection._minimal_front(
+        row.collection_title, automatic_collection.memory_refs.new_id(), "sqlite",
+        row.item_schema["natural_key"], dict(row.item_schema["fields"]))
+    path = automatic_collection.manifest_path("Music Plays")
+    existing_plays(service.root, path, front)
+    origin.listens = [listen(T0, "m0")]
+    read = source_refresh._saved
+
+    def read_then_change(vault_root, collection):
+        drafted = read(vault_root, collection)
+        # Another call adds a field after this refresh read the manifest, before its revise.
+        current = read(vault_root, collection)[1]
+        inspected = call(vault_root, "record_memory", action="inspect", collection=collection)["lifecycle_guards"]
+        call(vault_root, "record_memory", action="revise", collection=collection,
+             manifest_text=automatic_collection.with_added_fields(current, {"mood": "string"}),
+             why="the person adds a field", **inspected)
+        return drafted
+
+    monkeypatch.setattr(source_refresh, "_saved", read_then_change)
+
+    refused(refresh, service.root, provider="listenbrainz", account=ACCOUNT)
+
+    kept = read(service.root, path)[0]
+    assert "mood" in kept["item_schema"]["fields"]  # the newer change survives
+    assert "listenbrainz" not in (kept.get("imports") or {})
 
 
 def test_a_collection_that_lacks_a_mapped_field_is_not_adopted(service, origin, silent):
@@ -499,6 +576,25 @@ def test_a_unix_time_basis_takes_no_zone(tmp_path):
     assert error.value.code == "IMPORT_MAPPING_INVALID" and "unix" in error.value.details["at"]
 
 
+def test_a_unix_unit_that_is_not_text_is_refused_at_its_key(tmp_path):
+    from evermatter import structured_collections as collections
+
+    manifest = collections.parse_manifest_bytes(
+        tmp_path, tmp_path / "Knowledge Base/Records/T/_collection.md",
+        b"---\ntype: collection\nexomem_id: 0b6f2f8e-55b1-4f8e-9a3c-6f1d2e3a4b5c\ntitle: T\nsemantic_profile: records\n"
+        b"collection_version: 1\nschema_version: 1\nlifecycle: active\n"
+        b"storage: {strategy: markdown-items, source: Items, format_version: 1}\n"
+        b"item_schema:\n  natural_key: [at]\n  fields:\n    at: {type: datetime, required: true}\n"
+        b"    n: {type: string}\n---\n")
+    for unit in ([], {}):
+        mapping = {"rows": "a[]", "fields": {"n": "n"},
+                   "time": {"from": [{"instant": "t", "unix": unit}], "instant": "at"}}
+        with pytest.raises(CollectionError) as error:
+            importer.compile_mapping(mapping, manifest, "json-document")
+
+        assert error.value.code == "IMPORT_MAPPING_INVALID" and error.value.details["at"].endswith("unix")
+
+
 # --- Delivering -----------------------------------------------------------------------------------------------------
 
 
@@ -516,7 +612,8 @@ def test_a_list_is_delivered_and_the_vault_is_unchanged(service, origin):
     reply = deliver(service.root, destination="qobuz")
 
     assert (reply["outcome"], reply["link"], reply["expires_at"]) == (
-        "delivered", "https://lists.example/import/abc", "2025-12-06T05:46:40Z")
+        "delivered", "https://lists.example/import/abc",
+        datetime.datetime.fromtimestamp(origin.expires_at, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
     assert origin.posts == [{"title": "Sea songs", "tracklist": TRACKS, "destination": "qobuz"}]
     assert sorted(path.relative_to(service.root) for path in service.root.rglob("*.md")) == before
 
@@ -541,3 +638,16 @@ def test_an_unknown_destination_name_is_refused_with_its_fix(service, origin):
     error = refused(deliver, service.root, destination="nowhere")
 
     assert error.code == "CONNECTED_SOURCE_REFUSED" and "destination" in error.remediation
+
+
+@pytest.mark.parametrize("answer", [
+    {"shareUrl": "https://lists.example/import/abc", "expiresAt": 1},  # lapsed long ago
+    {"shareUrl": "https:///import/abc", "expiresAt": None},  # no host; expiry filled in below
+])
+def test_a_link_that_cannot_be_opened_is_not_reported_as_delivered(service, origin, answer):
+    answer = {**answer, "expiresAt": answer["expiresAt"] or origin.expires_at, "status": "success"}
+    origin.next = [(200, {}, json.dumps(answer).encode())]
+
+    reply = deliver(service.root)
+
+    assert reply["outcome"] == "failed" and "link" not in reply

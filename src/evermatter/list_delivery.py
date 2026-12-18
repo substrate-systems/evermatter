@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import urllib.parse
 from collections.abc import Mapping
 from typing import Any
 
@@ -98,12 +99,19 @@ def deliver(connection: Any, title: Any, rows: Any) -> dict[str, Any]:
         document = json.loads(answer.body)
         link = document[row.answer["link"]]
         expires = document[row.answer["expires_at"]]
-        if not isinstance(link, str) or not link.startswith("https://") or not isinstance(expires, (int, float)):
+        if not isinstance(link, str) or not isinstance(expires, (int, float)) or isinstance(expires, bool):
+            raise ValueError
+        parsed = urllib.parse.urlsplit(link)
+        if parsed.scheme != "https" or not parsed.hostname:
             raise ValueError
         expires_at = dt.datetime.fromtimestamp(expires / row.answer_per_second, dt.UTC)
     except (ValueError, KeyError, TypeError, OverflowError, OSError):
         return {"outcome": FAILED, "message": f"{row.label} answered in a form Evermatter cannot read.",
                 "diagnostics": diagnostics}
+    if expires_at <= dt.datetime.now(dt.UTC):
+        # A link that has already lapsed cannot import anything, so nothing usable was delivered.
+        return {"outcome": FAILED, "message": f"{row.label} returned a link that has already expired; nothing was "
+                "delivered. Try again in a minute.", "diagnostics": {**diagnostics, "expired": True}}
     expires_text = expires_at.strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "outcome": DELIVERED,

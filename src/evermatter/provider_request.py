@@ -13,6 +13,7 @@ import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from . import acquisition_policy
@@ -53,19 +54,31 @@ def send(
     json_body: Any = None,
     wait_header: str = "",
     timeout: float = TIMEOUT_SECONDS,
+    deadline: float | None = None,
 ) -> Answer:
     """Send one GET, or one POST of `json_body`, to `url` on exactly `host`:`port`, and read at most `max_bytes`.
 
+    `deadline` is an absolute time on the fetcher's clock (`client_artifacts._monotonic`) that bounds the whole
+    request: address lookup, connection, response headers and body. A deadline already passed sends nothing.
+
     Raises `client_artifacts.SafeFetchError` with a closed `cause` for a URL off the row's host, a redirect
-    (`redirects`), an answer over the cap (`too_large`) and a network fault; any other status is the caller's to read.
+    (`redirects`), an answer over the cap (`too_large`), time running out (`timeout`) and a network fault; any other
+    status is the caller's to read.
     """
     parsed = artifacts.validate_download_url(url)
     if parsed.hostname != host or (parsed.port or 443) != port:
         raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "the address is not the provider's", cause="not_expected")
-    deadline = artifacts._monotonic() + timeout  # noqa: SLF001 - the fetcher's own clock, so tests that move it move both
+    now = artifacts._monotonic()  # noqa: SLF001 - the fetcher's own clock, so tests that move it move both
+    deadline = min(now + timeout, deadline if deadline is not None else math.inf)
+    remaining = artifacts.remaining_retrieval_timeout(deadline)
     address = artifacts.resolve_public_addresses(host, port, deadline=deadline)[0]
     connection = artifacts._PinnedHTTPSConnection(  # noqa: SLF001 - the shared pinned connection, not a second copy
-        address, port, server_hostname=host, timeout=timeout)
+        address, port, server_hostname=host, timeout=remaining)
+    cancel = partial(artifacts._cancel_connection, connection)  # noqa: SLF001 - the fetcher's own interrupt
+
+    def bounded(operation: Any) -> Any:
+        # A socket timeout bounds each read, not the whole body; the bounded call holds one deadline across all of it.
+        return artifacts._bounded_retrieval_call(operation, deadline=deadline, cancel=cancel)  # noqa: SLF001
     target = parsed.path or "/"
     if parsed.query:
         target += "?" + parsed.query
@@ -80,13 +93,14 @@ def send(
         body = json.dumps(json_body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         headers["Content-Type"] = "application/json"
     try:
-        connection.request("POST" if body is not None else "GET", target, body=body, headers=headers)
-        response = connection.getresponse()
+        bounded(lambda: connection.request("POST" if body is not None else "GET", target, body=body,
+                                           headers=headers))
+        response = bounded(connection.getresponse)
         names = {name.lower(): value for name, value in response.getheaders()}
         if 300 <= response.status < 400:
             raise artifacts.SafeFetchError(
                 "SAFE_FETCH_FAILED", "the provider answered with a redirect", cause="redirects", status=response.status)
-        data = response.read(max_bytes + 1)
+        data = bounded(lambda: response.read(max_bytes + 1))
         if len(data) > max_bytes:
             raise artifacts.SafeFetchError(
                 "SAFE_FETCH_FAILED", "the provider's answer is larger than allowed", cause="too_large")

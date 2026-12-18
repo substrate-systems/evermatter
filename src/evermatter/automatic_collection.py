@@ -563,3 +563,43 @@ def with_saved_import(manifest_text: str, name: str, spec: Mapping[str, Any]) ->
     if not intact:
         _refuse_fields("layout", "a saved import cannot be added in place to this collection's manifest")
     return manifest_text.replace(front_text, revised, 1)
+
+
+def with_field_flag(manifest_text: str, field: str, flag: str) -> str:
+    """`manifest_text` with `item_schema.fields.<field>.<flag>: true`, every byte outside that field's value kept.
+
+    The field's declaration is written again as one JSON flow mapping, which YAML reads as it reads the block form.
+    The edit is checked against the document it edits, as `with_saved_import`'s is.
+    """
+    _front, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
+    document = yaml.compose(front_text or "")
+    current = yaml.safe_load(front_text) or {}
+
+    def child(node: Any, key: str) -> Any:
+        if not isinstance(node, yaml.MappingNode):
+            return None
+        return next((value for name, value in node.value if getattr(name, "value", None) == key), None)
+
+    node = child(child(child(document, "item_schema"), "fields"), field)
+    spec = ((current.get("item_schema") or {}).get("fields") or {}).get(field)
+    if node is None or not isinstance(spec, Mapping):
+        _refuse_fields("layout", f"the field {field} has no declaration to mark in place")
+    merged = {**spec, flag: True}
+    if isinstance(node, yaml.MappingNode) and not node.flow_style and node.value:
+        # A block declaration gains one line after its last entry, so comments and later lines keep their bytes.
+        newline = "\r\n" if "\r\n" in front_text else "\n"
+        at = node.value[-1][1].end_mark.index
+        indent = " " * node.value[0][0].start_mark.column
+        revised = front_text[:at] + f"{newline}{indent}{flag}: true" + front_text[at:]
+    else:
+        start, end = node.start_mark.index, node.end_mark.index
+        revised = front_text[:start] + json.dumps(merged, ensure_ascii=False) + front_text[end:]
+    expected = json.loads(json.dumps(current, default=str))
+    expected["item_schema"]["fields"][field] = merged
+    try:
+        intact = json.loads(json.dumps(yaml.safe_load(revised), default=str)) == expected
+    except yaml.YAMLError:
+        intact = False
+    if not intact:
+        _refuse_fields("layout", f"the field {field} cannot be marked in place in this collection's manifest")
+    return manifest_text.replace(front_text, revised, 1)

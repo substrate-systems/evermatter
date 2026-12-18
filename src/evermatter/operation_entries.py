@@ -270,6 +270,8 @@ class OperationEntry:
     outcome_verb: OutcomeVerb | None = None
     #: A provider-only write needs neither the store writer nor a capture acknowledgement.
     outward: bool = False
+    #: The operation reaches a service outside the vault (a provider's API), so its door is not closed-world.
+    open_world: bool = False
     #: A repeat of this write changes nothing more than its first run did. Reads are idempotent already.
     idempotent: bool = False
     #: The service may queue this write when the boundary is busy and apply it later (`write_intake`).
@@ -587,6 +589,7 @@ def _entry(
     public_kind: str | None = None,
     outcome_verb: OutcomeVerb | None = None,
     outward: bool = False,
+    open_world: bool = False,
     idempotent: bool = False,
     queues_when_busy: bool = True,
     receipted: bool = False,
@@ -607,6 +610,7 @@ def _entry(
         public_kind=public_kind,
         outcome_verb=outcome_verb,
         outward=outward,
+        open_world=open_world,
         idempotent=idempotent,
         queues_when_busy=queues_when_busy,
         receipted=receipted,
@@ -783,12 +787,12 @@ RECORDS = CommandOperations(
         # holds no writer boundary and never queues (`commands.invocation_dispatches_write`).
         _entry(
             "refresh_source", CHANGE_RECORDS, ("connection",), ("connection",),
-            effect="write", destructive=True, outcome_verb="saved", queues_when_busy=False,
+            effect="write", destructive=True, outcome_verb="saved", queues_when_busy=False, open_world=True,
         ),
         # A delivery hands a list to a destination and writes nothing in the vault.
         _entry(
             "deliver_list", CHANGE_RECORDS, ("connection", "title", "rows"), ("connection", "title", "rows"),
-            effect="write", outcome_verb="delivered", outward=True, queues_when_busy=False,
+            effect="write", outcome_verb="delivered", outward=True, queues_when_busy=False, open_world=True,
         ),
     ),
 )
@@ -1727,3 +1731,9 @@ def write_selectors() -> tuple[str, ...]:
             if entry.action not in reads:
                 selectors.add(f"{command}:{entry.action}")
     return tuple(sorted(selectors))
+
+
+def reaches_outside(command: str, kind: str) -> bool:
+    """Whether the operation `kind` of `command` reaches a service outside the vault (`OperationEntry.open_world`)."""
+    operations = OPERATIONS.get(command)
+    return operations is not None and any(entry.open_world and entry.kind == kind for entry in operations.entries)

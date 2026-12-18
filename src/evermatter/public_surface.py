@@ -917,9 +917,11 @@ def build_tools(commands: Sequence[Any]) -> dict[str, Any]:
         destructive = any(
             v.destructive for op in operations for r in surface._renderings[op.command] if r.name == op.rendering
             for v in r.variants if v.kind == op.kind)
+        # A door is open-world when any operation it serves reaches a service outside the vault.
+        open_world = any(operation_entries.reaches_outside(op.command, op.kind) for op in operations)
         publish(door, title, description, door_schema(door, operations),
                 ToolAnnotations(readOnlyHint=effect == "read",
-                                destructiveHint=destructive, idempotentHint=effect == "read", openWorldHint=False))
+                                destructiveHint=destructive, idempotentHint=effect == "read", openWorldHint=open_world))
     return tools
 
 
