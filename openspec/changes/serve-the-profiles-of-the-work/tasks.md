@@ -14,10 +14,10 @@
 
 ## 3. Instructions
 
-- [x] 3.1 Server instructions and the `recall_context` description: pass the repositories the task touches, as remote URLs.
+- [x] 3.1 The `recall_context` description: pass the repositories the task touches, as remote URLs.
 
 ## 4. Proof
 
 - [ ] 4.1 Measure prompt-time hook wall time, the added entry's wall time per `cd` call (the switch check reads the transcript tail) and per repository switch, switches per session and served profile bytes, before and after, on the same transcript fixtures.
 - [ ] 4.2 Replay the cross-repository shape on real clients: a Claude Code session in one bound repository enters another bound repository's worktree inside its working directories with `cd`, and works there through shell commands; record whether the other profile arrives mid-turn (MCP mode) and at the next prompt. Repeat on Codex.
-- [ ] 4.3 Record whether a tool-only client passes `repositories` from the instruction text alone, as measured.
+- [ ] 4.3 Record whether a tool-only client passes `repositories` from the `recall_context` description alone, as measured.

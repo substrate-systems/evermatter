@@ -1,4 +1,4 @@
 ---
 title: Goals follow the work to every project
 ---
-When your assistant works in several code projects in one session, it now gets the goals of each project it works in, not only the one it started in.
+When your assistant moves from one code project to another in the same session, it can now get the goals of each project, not only the one it is in at that moment.

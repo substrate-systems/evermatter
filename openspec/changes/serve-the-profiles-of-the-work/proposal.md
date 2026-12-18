@@ -7,8 +7,8 @@ A session that works in one repository while its working folder is another gets 
 - A recall can name the repositories its work touches in a new `repositories` list, beside the existing `repository`. The service serves the profiles of each named repository's project, most recently touched first, within the existing subject-domain cap.
 - A subject domain that the cap or the budget cuts is listed in `omitted` instead of being dropped silently. This also changes single-repository responses.
 - The Claude Code and Codex hooks find touched repositories from the directories the session worked in: each transcript record's working directory and the hook payload's. Command text is never parsed. A directory change that the client undoes, a `cd` inside a lane and most Codex work are not seen; the design states those limits.
-- In MCP activation mode on Claude Code, a new hook entry that runs only after a `cd` delivers the entered repository's profile lines mid-turn; the continuity token keeps a held profile from being sent twice.
-- The server instructions and the `recall_context` description tell a tool-only client to pass the repositories its task touches.
+- In MCP activation mode on Claude Code, a new hook entry with a filter for `cd` delivers the entered repository's profile lines mid-turn; the continuity token keeps a held profile from being sent twice.
+- The `recall_context` description tells a tool-only client to pass the repositories its task touches. The server instructions do not change.
 
 ## Capabilities
 

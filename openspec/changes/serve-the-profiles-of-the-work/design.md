@@ -47,7 +47,7 @@ Rejected: Claude Code's `CwdChanged` event, which fires on exactly this change b
 
 ### D5. Tool-only clients
 
-The server instructions and the `recall_context` description say to pass the repositories the task touches, as remote URLs. This is text; its reach on tool-only clients is measured (task 4.3), not assumed.
+The `recall_context` description says to pass the repositories the task touches, as remote URLs. The server instructions do not change: they are at their 900-character bound, so a new sentence would displace a rule that they must carry. The description is text; its reach on tool-only clients is measured (task 4.3), not assumed.
 
 ## Risks / Trade-offs
 

@@ -36,7 +36,7 @@ WORKSPACE_KEY_HEX = 24
 #: A git config larger than this is not read: it only ever holds a handful of short lines.
 _GIT_CONFIG_MAX_BYTES = 262144
 #: A recall names at most this many touched repositories in `repositories`, each a remote URL or a key of at most this
-#: many characters. The hook embeds both numbers, so it sends no more than the service accepts.
+#: many characters. The hook embeds the first, so it names no more than the service accepts, and it sends keys, which are short.
 MAX_TOUCHED_REPOSITORIES = 4
 MAX_REPOSITORY_CHARS = 512
 

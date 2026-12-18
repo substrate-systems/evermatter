@@ -53,7 +53,7 @@ def _about(root: Path, caller: Any) -> str:
         categories = context_roles.projection_categories(context_roles.load_roles(root), "curation")
         if categories:
             save = (
-                "If they neither confirm nor decline, save it, as their capture setting allows, on a compiled note "
+                "If they go on without answering, save it then, as their capture setting allows, on a compiled note "
                 f"whose topics hold that subject's domain, in one of these categories: {', '.join(sorted(categories))}. "
             )
     return (

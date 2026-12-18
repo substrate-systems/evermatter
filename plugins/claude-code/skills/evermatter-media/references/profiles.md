@@ -41,8 +41,8 @@ A goal is a profile line. Put what the subject must do under `requirement` and a
 goal line needs the owner's confirmation like any other.
 
 When the owner states a lasting goal for a served subject that no line holds, offer it as a line and ask
-them to confirm its exact words. A line they decline is not saved. If they neither confirm nor decline,
-save the goal where curation will find it, as their capture setting allows:
+them to confirm its exact words. A line they decline is not saved. If they go on without answering,
+save the goal then, where curation will find it, as their capture setting allows:
 
 - on a compiled note, not an entity, project, plan, record, source or recap page;
 - with the subject's domain in the note's `topics`; tags do not make a note part of a domain;

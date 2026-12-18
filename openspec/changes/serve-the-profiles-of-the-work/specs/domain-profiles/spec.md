@@ -110,4 +110,4 @@ In MCP activation mode the Claude Code installation SHALL register the hook afte
 
 #### Scenario: A lane does not use up the main agent's goals
 - **WHEN** a lane's tool call reaches the hook with a `harbor` directory and the main agent does not hold the `harbor` profile
-- **THEN** the hook makes no fetch after that call, so the main agent's own next fetch still carries the `harbor` profile lines
+- **THEN** the hook makes no fetch after that call, so the main agent's next fetch that names `harbor` still carries its profile lines
