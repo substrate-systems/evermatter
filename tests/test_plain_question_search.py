@@ -68,7 +68,8 @@ PAGES = {
     SITE_RULES: ("updated: 2025-01-24", "The landlord checks the fence, the gate and the lamps, and sees each permit."),
     # Two pages replaced it, and `external` may see only the second.
     OLD_BADGE: (
-        f'updated: 2025-01-26\nstatus: superseded\nsuperseded_by:\n  - "{PRIVATE_BADGE_LINK}"\n  - "{SITE_RULES_LINK}"',
+        f'updated: 2025-01-26\nstatus: superseded\nsuperseded_by:\n  - "{PRIVATE_BADGE_LINK}"\n  - "{SITE_RULES_LINK}"'
+        f'\nsources:\n  - "{PRIVATE_BADGE_LINK}"\n  - "{SITE_RULES_LINK}"',
         "- [site access] Visitors wear a yellow badge. ^badge",
     ),
     PRIVATE_BADGE: ("updated: 2025-01-27\nstatus: active", "Guests sign the book at the desk."),
@@ -114,8 +115,8 @@ def _matches(root, query: str, who: RequestPrincipal = OWNER, **find_args) -> li
     return [(hit["path"], hit.get("match")) for hit in _answer(root, query, who, **find_args)]
 
 
-def _over_mcp(monkeypatch, who: RequestPrincipal, query: str, **arguments) -> list[dict]:
-    """The hits that an MCP client bound to `who` receives from `search_memory`."""
+def _answer_over_mcp(monkeypatch, who: RequestPrincipal, query: str, **arguments) -> dict | list[dict]:
+    """What an MCP client bound to `who` receives from `search_memory`."""
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     # A caller without an issuer gets no authorization session from the MCP stack.
     caller = replace(who, issuer_family="example-issuer")
@@ -129,7 +130,12 @@ def _over_mcp(monkeypatch, who: RequestPrincipal, query: str, **arguments) -> li
             )
 
     payload = asyncio.run(call()).structured_content
-    answer = payload.get("result", payload)
+    return payload.get("result", payload)
+
+
+def _over_mcp(monkeypatch, who: RequestPrincipal, query: str, **arguments) -> list[dict]:
+    """The hits of that answer."""
+    answer = _answer_over_mcp(monkeypatch, who, query, **arguments)
     return answer["hits"] if isinstance(answer, dict) else answer
 
 
@@ -235,3 +241,19 @@ def test_a_search_of_the_whole_vault_runs_its_full_text_match_once(post, monkeyp
 
     assert found.value == [COURIER]
     assert outer_loops and all(step.startswith("SCAN tri ") for step in outer_loops), outer_loops
+
+
+@pytest.mark.parametrize("level", ["page", "unit"])
+def test_a_deep_search_names_only_the_provenance_that_the_caller_may_see(post, monkeypatch, level) -> None:
+    """The pack copies each page's links from its frontmatter, past the check that the hits went through."""
+
+    def parent(who):
+        answer = _answer_over_mcp(monkeypatch, who, "yellow badge", result_level=level, deep=True)
+        return answer["pack"]["semantic_units"][OLD_BADGE]["parent"]
+
+    owner, external = parent(OWNER), parent(EXTERNAL)
+    assert owner["superseded_by"] == [PRIVATE_BADGE_LINK, SITE_RULES_LINK]
+    assert owner["sources"] == [PRIVATE_BADGE_LINK, SITE_RULES_LINK]
+    assert external["superseded_by"] == [SITE_RULES_LINK]
+    assert external["sources"] == [SITE_RULES_LINK]
+    assert external["title"] == owner["title"]
