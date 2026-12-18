@@ -2208,14 +2208,16 @@ def test_existing_service_rebinds_the_vault_when_opted_in(tmp_path: Path) -> Non
     )
 
     manifest = _manifest_naming(env, tmp_path / "vault")
+    before = json.loads(manifest.read_text(encoding="utf-8"))
 
     moved = _invoke(env, service_root, env_file, "--profile", "lean", "--rebind-vault")
 
     assert moved.returncode == 0, moved.stderr
     service_env = Path(env["XDG_CONFIG_HOME"]) / "evermatter" / "service.env"
     assert f'EVERMATTER_VAULT_PATH="{other_vault}"' in service_env.read_text(encoding="utf-8")
-    # `evermatter intake` and the CLI writers' read-only fallback follow the manifest's vault.
-    assert json.loads(manifest.read_text(encoding="utf-8"))["vault_root"] == str(other_vault)
+    # `evermatter intake` and the CLI writers' read-only fallback follow the manifest's vault; the CLI's
+    # route and version are upgrade.sh's to write, so the installer leaves every other field as it was.
+    assert json.loads(manifest.read_text(encoding="utf-8")) == {**before, "vault_root": str(other_vault)}
 
 
 def _manifest_naming(env: dict[str, str], vault: Path) -> Path:

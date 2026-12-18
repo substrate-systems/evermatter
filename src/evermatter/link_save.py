@@ -17,6 +17,7 @@ import datetime as dt
 import hashlib
 import io
 import json
+import math
 import os
 import shutil
 import threading
@@ -520,8 +521,9 @@ class _Refused(LinkSaveError):
         # `retry` names a wait only when the same call can succeed later, as for a busy store.
         wait = detail["retry"].get("after_s") if isinstance(detail.get("retry"), dict) else None
         # Only a number is a wait; the same rule keeps the line free of whatever else a reply puts there.
-        known = isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait > 0
-        again = f"; run the command again in {wait:g} seconds" if known else ""
+        seconds = float(wait) if isinstance(wait, (int, float)) and not isinstance(wait, bool) and abs(wait) < 1e300 else None
+        # A finite positive wait only: an integer past the float range or an infinite one is no wait a person can keep.
+        again = f"; run the command again in {seconds:g} seconds" if seconds and math.isfinite(seconds) and seconds > 0 else ""
         super().__init__("SAVE_REFUSED", f"the service refused {what}: {self.reason}{again}")
 
 
