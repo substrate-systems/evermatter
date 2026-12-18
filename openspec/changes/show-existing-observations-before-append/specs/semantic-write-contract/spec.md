@@ -77,6 +77,18 @@ The system SHALL expose `observe_memory` with `add`, `update`, `remove`, and `va
 - **WHEN** `observe_memory` targets Sources, Evidence, a read-only/excluded subtree, or a path outside the governed KB
 - **THEN** it refuses with the existing write-boundary error contract
 
+#### Scenario: A selected vault label remains addressable through an update
+- **WHEN** retrieval finds an anchored unit under a vault kind or translated label
+- **THEN** direct read and page short IDs identify the same selected unit
+- **AND** validate and update preserve its address, metadata and selected kind while returning the new content
+- **AND** a conflicting public label does not change the private page's selected kind or verdict
+
+#### Scenario: Unavailable definitions do not become a proved unit miss
+- **WHEN** a caller loses admission to a warmed page's selected definitions while retaining access to the page
+- **THEN** the raw page remains readable and core-safe unit reads retain their existing availability
+- **AND** the complete unit list and dependent unit reads report unavailable
+- **AND** dependent updates by reference or short ID fail with `REGISTRY_UNAVAILABLE` without changing the page
+
 ### Requirement: Entity Pages Accept Unit Writes
 
 `observe_memory` SHALL accept every unit operation, including `supersede` and the assess or link operation, on a page whose

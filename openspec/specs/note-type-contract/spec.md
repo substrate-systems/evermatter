@@ -20,8 +20,8 @@ The experiment page type's status enum SHALL be `active`, `draft`, `archived`, o
 - **WHEN** an experiment page carries `status: concluded`
 - **THEN** the page is not treated as archived
 
-### Requirement: Experiment Outcome Is A Closed Categorical Enum
-A page MAY carry `outcome:` when its note type declares the typed field `outcome`, as `experiment` and its promoted children do; its values are the verdict registry's keys. A frontmatter write that sets `outcome` to any other value SHALL be refused, and a frontmatter write that sets `outcome` on a page whose note type does not declare the field SHALL be refused. The field SHALL remain optional: a concluded experiment without a recorded outcome SHALL NOT be rejected by the write path.
+### Requirement: Experiment Outcome Follows The Verdict Registry
+An experiment page MAY carry an `outcome:` frontmatter field whose value is exactly one key of the verdict registry: the shipped entries `abandoned`, `confirmed`, `inconclusive`, `qualified` and `refuted`, plus any verdict the vault's registry adds. It is the same set of keys as a semantic unit's `verdict`; a unit verdict also accepts labels, which resolve to those keys. A frontmatter write that sets `outcome` to any other value SHALL be refused, and a frontmatter write that sets `outcome` on a page that is not an experiment SHALL be refused. The field SHALL remain optional: a concluded experiment without a recorded outcome SHALL NOT be rejected by the write path.
 
 #### Scenario: A valid outcome is accepted
 - **WHEN** a caller patches an experiment page's frontmatter with `outcome` set to `refuted`
@@ -37,7 +37,7 @@ A page MAY carry `outcome:` when its note type declares the typed field `outcome
 
 #### Scenario: Outcome belongs only to experiments
 - **WHEN** a caller patches an insight page's frontmatter with `outcome` set to `confirmed`
-- **THEN** the write is refused because the `insight` type does not declare the field
+- **THEN** the write is refused because the field is experiment-only
 
 #### Scenario: A promoted child of experiment takes an outcome
 - **WHEN** a vault promotes `field-trial` under `experiment`, and a caller patches a `field-trial` page's frontmatter with `outcome` set to `confirmed`
@@ -45,7 +45,11 @@ A page MAY carry `outcome:` when its note type declares the typed field `outcome
 
 #### Scenario: Outcome shares the unit verdict vocabulary
 - **WHEN** the accepted experiment outcome values and the accepted unit verdict values are compared
-- **THEN** they are the same set
+- **THEN** they are the same set of keys
+
+#### Scenario: A vault-added verdict is a valid outcome
+- **WHEN** the vault's registry adds verdict `retracted`, and a caller patches an experiment page's frontmatter with `outcome` set to `retracted`
+- **THEN** the write succeeds and the field is recorded
 
 ### Requirement: Confidence Remains A Non-Field
 The frontmatter contract SHALL continue to exclude any numeric confidence, credence, probability, or certainty field, and SHALL state that the categorical `outcome` and `verdict` values are lifecycle state rather than a stored score. A frontmatter write that sets a confidence field SHALL be refused.

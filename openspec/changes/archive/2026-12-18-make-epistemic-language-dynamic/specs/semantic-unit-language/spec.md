@@ -44,9 +44,9 @@ The built-in unit kinds and verdicts SHALL be entries of the shipped vocabulary 
 - **THEN** activation counts, page claims and role-review results over a fixture vault are identical before and after
 
 ### Requirement: A belief is a unit owned by its holder
-The language SHALL recognize the kind `belief`. A belief unit is a unit whose kind has the `credence` kind trait, which ships on `belief`, so a vault kind with that trait is a belief unit too. A belief unit SHALL state the belief in prose, SHALL carry a governed `credence_holder` and a governed `credence`, MAY carry a governed `credence_basis`, and SHALL point at the claim it assesses through the core relation `assesses`. `credence_holder` SHALL be a plain name or a link to an entity page. The `credence` value SHALL be a key or label of the belief-level registry (shipped entries speculative, plausible, likely and near-certain) or a probability from 0 to 1. A probability SHALL be valid only when the unit also carries a `credence_basis`. A belief unit without `credence_holder`, or with a probability and no `credence_basis`, SHALL produce a deterministic source-addressed error that names the missing key. A `credence`, `credence_holder` or `credence_basis` row on a unit whose kind lacks the `credence` trait SHALL produce an error that shows the belief-unit form, and this error SHALL hold in the first release that reserves those keys, overriding the first-release warning rule for reserved keys. Exomem SHALL keep the stated value as written, SHALL accept any basis text, SHALL NOT override a holder's belief, and SHALL keep the beliefs of several holders about one claim side by side. Exomem SHALL NOT write a belief unit on a holder's behalf. In the first release that recognizes the kind, a belief unit that carries none of `credence`, `credence_holder` and `credence_basis` SHALL produce a warning that names the repair instead of an error, and every other problem it reports, including an empty `## Beliefs` section and an invalid ordinary row under it, SHALL be a warning in that release, so an older page with a plain `## Beliefs` section keeps parsing. In that release, a belief unit that carries its rows but no `assesses` relation SHALL produce a warning that names the relation to add.
+The language SHALL recognize the kind `belief`. A belief unit is a unit whose kind has the `credence` kind trait, which ships on `belief`, so a vault kind with that trait is a belief unit too. A belief unit SHALL state the belief in prose, SHALL carry a governed `credence_holder` and a governed `credence`, MAY carry a governed `credence_basis`, and SHALL point at the claim it assesses through the core relation `assesses`. `credence_holder` SHALL be a plain name or a link to an entity page. The `credence` value SHALL be a key or label of the belief-level registry (shipped entries speculative, plausible, likely and near-certain) or a probability from 0 to 1. A probability SHALL be valid only when the unit also carries a `credence_basis`. A belief unit without `credence_holder`, or with a probability and no `credence_basis`, SHALL produce a deterministic source-addressed error that names the missing key. A `credence`, `credence_holder` or `credence_basis` row on a unit whose kind lacks the `credence` trait SHALL produce an error that shows the belief-unit form. Exomem SHALL keep the stated value as written, SHALL accept any basis text, SHALL NOT override a holder's belief, and SHALL keep the beliefs of several holders about one claim side by side. Exomem SHALL NOT write a belief unit on a holder's behalf. A belief unit that carries none of `credence`, `credence_holder` and `credence_basis`, or that carries its rows but no `assesses` relation, SHALL produce an error that names the missing key or the relation to add.
 
-After that migration release, missing belief rows and a missing assessed-claim relation SHALL produce errors with the same repairs. The parser SHALL NOT downgrade other errors because a belief omits its rows.
+Missing belief rows and a missing assessed-claim relation SHALL produce errors with the repairs above. The parser SHALL NOT downgrade other errors because a belief omits its rows.
 
 #### Scenario: A sourced forecast is accepted
 - **WHEN** a belief unit says "The release will probably ship by Friday" and carries `- credence_holder: Platform team`, `- credence: 0.7` and `- credence_basis: last six release cycles`, and `assesses` a prediction
@@ -68,8 +68,8 @@ After that migration release, missing belief rows and a missing assessed-claim r
 - **WHEN** the platform team's belief unit says `likely` and the finance lead's says `speculative`, about the same claim
 - **THEN** context presents both beliefs with their holders, and neither replaces the other
 
-#### Scenario: An incomplete belief is refused after the migration release
-- **WHEN** a substantive belief unit omits its holder, credence and assessed-claim relation after the migration release
+#### Scenario: An incomplete belief is refused once reserved
+- **WHEN** a substantive belief unit omits its holder, credence and assessed-claim relation once reserved
 - **THEN** validation reports errors that name the missing belief rows and the assessed-claim relation
 - **AND** an invalid ordinary row under that heading remains an error
 
@@ -154,33 +154,25 @@ The semantic-unit language SHALL recognize `verdict` as a governed rich unit-met
 - **THEN** the unit remains an ordinary active unit and its parent page status is unchanged
 
 ### Requirement: Governed Unit Metadata Is Rich-Form Only And Reserved
-Governed unit-metadata keys SHALL be available only in the rich authoring form, because compact observations carry no metadata rows. `verdict`, `check_by`, `credence`, `credence_holder`, `credence_basis`, `asserted_by`, `modality`, `occurred_at`, `quantity_value`, `quantity_unit`, `quantity_error` and `inference_mode` SHALL be treated as reserved metadata rows, so a rich unit whose only content is governed metadata SHALL still be reported as an empty rich unit. For one release after a key becomes reserved, an invalid value of that key SHALL produce a warning instead of an error, so pages that already use the key as an ordinary row keep parsing. The warning SHALL name the key, its expected form and the repair: rename the row, or give it a valid value. In that release, a rich unit whose body holds no content other than rows of keys that the release newly reserves SHALL keep parsing as the unit it was and SHALL produce an `empty_rich_unit` warning instead of an error.
+Governed unit-metadata keys SHALL be available only in the rich authoring form, because compact observations carry no metadata rows. `verdict`, `check_by`, `credence`, `credence_holder`, `credence_basis`, `asserted_by`, `modality`, `occurred_at`, `quantity_value`, `quantity_unit`, `quantity_error` and `inference_mode` SHALL be treated as reserved metadata rows, so a rich unit whose only content is governed metadata SHALL still be reported as an empty rich unit.
 
-After that migration release, invalid or misplaced governed rows SHALL produce errors that name the expected form and the repair. A metadata-only rich unit SHALL produce an `empty_rich_unit` error and SHALL be excluded from parsed units, stored structural views and search results. The parser version SHALL invalidate stored interpretations that retained these empty units during the migration release.
+Invalid or misplaced governed rows SHALL produce errors that name the expected form and the repair. A metadata-only rich unit SHALL produce an `empty_rich_unit` error and SHALL be excluded from parsed units, stored structural views and search results. The parser version SHALL invalidate stored interpretations that retained these empty units before this rule.
 
 #### Scenario: A metadata-only prediction is still empty
 - **WHEN** a page contains `## Prediction` followed only by `- verdict: refuted` and `- check_by: 2026-11-01`
 - **THEN** the document reports an `empty_rich_unit` error for that heading
 
-#### Scenario: A unit emptied only by a newly reserved key still parses in its first release
-- **WHEN** a page written before this change holds `## Claim` whose body is only `### Detail` and `- modality: should`
-- **THEN** the document keeps the claim unit and reports an `empty_rich_unit` warning and no error
-
 #### Scenario: Compact observations carry no governed metadata
 - **WHEN** a compact observation line is parsed
 - **THEN** the resulting unit has no verdict and no check-by value
 
-#### Scenario: A newly reserved key warns during its first release
-- **WHEN** a page written before this change carries `- modality: video` on a claim in the first release that reserves `modality`
-- **THEN** the document reports a warning that names `modality`, the registered modalities and the repair, and no error
-
-#### Scenario: A reserved row is invalid after the migration release
-- **WHEN** a claim carries `- modality: video` after the migration release
+#### Scenario: A reserved row is invalid once reserved
+- **WHEN** a claim carries `- modality: video` once reserved
 - **THEN** validation and commit report an error that names `modality`, its registered values and the repair
 - **AND** the invalid row projects no modality value
 
-#### Scenario: A metadata-only unit is excluded after the migration release
-- **WHEN** a claim body contains only `### Detail` and `- modality: should` after the migration release
+#### Scenario: A metadata-only unit is excluded once reserved
+- **WHEN** a claim body contains only `### Detail` and `- modality: should` once reserved
 - **THEN** parsing reports an `empty_rich_unit` error and emits no claim unit
 - **AND** stored structural views and search results emit no claim unit for that heading
 - **AND** the parser invalidates an older stored interpretation that retained that heading as a unit
