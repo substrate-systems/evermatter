@@ -24,7 +24,7 @@ Each step's idempotency key derives from the provider, the account and the SHA-2
 
 ### D2: The cursor comes from the data
 
-The refresh reads `max(cursor field)` through the query engine and subtracts the overlap. It keeps no window between calls. Pages arrive newest first, so the refresh keeps the fetched items oldest first (D3). An import commits a prefix of its file, so after a stopped import no fetched item older than the stored maximum is missing. The next call therefore covers the gap. The forward order from `min_ts` makes the fetched range contiguous. A backward walk with `max_ts` would raise the maximum before the older pages arrive.
+The refresh reads the newest cursor value through the query engine, one row sorted newest first on the cursor field's index (D9), and subtracts the overlap. It keeps no window between calls. Pages arrive newest first, so the refresh keeps the fetched items oldest first (D3). An import commits a prefix of its file, so after a stopped import no fetched item older than the stored maximum is missing. The next call therefore covers the gap. The forward order from `min_ts` makes the fetched range contiguous. A backward walk with `max_ts` would raise the maximum before the older pages arrive.
 
 The next bound after a page is that page's newest value minus one unit, so a run of items sharing one second is fetched again across a page boundary. The natural key collapses the repeats. A full page whose items all share one value cannot advance, so the refresh stops with `CONNECTED_SOURCE_PAGE_STUCK` and names the value.
 
@@ -38,7 +38,7 @@ The fetched items are kept once each, oldest first, as `{"items":[...]}`, each i
 
 ### D4a: Reads take the store's last commit, and stored items are found by item key
 
-A refresh dispatches its writes, so the dispatcher binds it to no store snapshot. Each read runs on one snapshot of the store's last commit (`runtime.read_served`), outside the call's own ownership scope, so a read after a create sees the new collection. The stored-item check derives each fetched item's item key from the natural key and looks the keys up. An automatically created collection declares no index on the cursor field, and every collection can filter on the item key.
+A refresh dispatches its writes, so the dispatcher binds it to no store snapshot. Each read runs on one snapshot of the store's last commit (`runtime.read_served`), outside the call's own ownership scope, so a read after a create sees the new collection. The stored-item check derives each fetched item's item key from the natural key and looks the keys up, because every collection can filter on the item key. An item whose key fields are not valid scalars has no item key; it goes to the importer, which skips and counts it (D9).
 
 A refresh does not look up jobs that an earlier refresh started. It waits a bounded time for its own import and otherwise answers `importing`. A refresh sent again with the same items replays the same start and reads that job. A refresh with new items keeps a new file and starts a new job beside the old one, and the natural key absorbs the overlap.
 
@@ -63,6 +63,18 @@ The row's template holds the manifest's `item_schema`, with field names that sui
 - the status, the `Retry-After` header and the `X-RateLimit-Reset-In` header.
 
 The helper refuses any host but the row's own.
+
+### D9: Every bound holds on every path
+
+Two blind review passes found places where a bound held on the expected path but not on another. Each rule below names the invariant and every path it covers.
+
+- **One deadline per call.** A refresh computes one absolute deadline from its time budget. Before each request it checks that the pause and the request still fit, and it passes the deadline to `provider_request`. `provider_request` bounds the connect, the response headers and the body read by the time left, and cancels the connection when the deadline passes. A call whose budget is spent sends no request. A call that fetched nothing before its deadline answers `retry_later` and saves nothing.
+- **Provider data never raises.** Every value read from a provider page is checked before use. A cursor value that is not a number sorts after every valid one. A key field that is not a scalar gives no item key. Such items reach the importer, whose skip policy counts them. No comparison, hash or lookup runs on an unchecked value.
+- **A revise uses the guards of the text it drafted from.** Adoption reads the manifest once and takes its text and its manifest hash from that read. The revise carries that hash, so the store refuses it when another change landed in between.
+- **Reads scale with the answer, not the collection.** The newest stored value comes from one row read on an index of the cursor field. A create declares the cursor field `sortable`, and an adoption adds the flag in its one revise, so the index exists before the second refresh. A collection read before its adoption, which has no index yet, falls back to one aggregate read. The row count comes from the store's own accounting, bounded by the items-mode row limit.
+- **The tool's annotations follow its operations.** An operation entry declares `open_world` when it calls a service outside the vault. A door's `openWorldHint` is true when one of its served operations declares it.
+- **A delivery reports `delivered` only for a link that works.** The link must parse as an `https` URL with a host, and its expiry must be a number in the future. Any other answer reports `failed`.
+- **A mapping's unix unit is text.** A `unix` value that is not text is refused at its key with `IMPORT_MAPPING_INVALID`.
 
 ### D8: Ownership proof is required before Cloud
 

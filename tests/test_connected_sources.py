@@ -62,6 +62,8 @@ class Origin:
         self.next: list[tuple[int, dict[str, str], bytes]] = []
         self.port = 0
         self.expires_at = int(time.time()) + 86_400
+        #: While set, each GET waits here before it answers, as a provider that keeps a request open does.
+        self.stall: threading.Event | None = None
 
     def page(self, query: dict[str, list[str]]) -> bytes:
         count = int(query.get("count", ["25"])[0])
@@ -107,6 +109,8 @@ def origin(tmp_path, monkeypatch):
 
         def do_GET(self):  # noqa: N802 - http.server's handler name
             served.requests.append(self.path)
+            if served.stall is not None:
+                served.stall.wait(60)
             if served.next:  # a queued answer replaces the provider's own for one request
                 status, headers, payload = served.next.pop(0)
                 self._answer(status, payload, headers)
@@ -149,6 +153,8 @@ def origin(tmp_path, monkeypatch):
     try:
         yield served
     finally:
+        if served.stall is not None:
+            served.stall.set()
         server.shutdown()
         server.server_close()
 
@@ -279,6 +285,23 @@ def test_a_refresh_with_no_fetch_time_left_sends_no_request(service, origin, sil
 
     assert (reply["outcome"], reply["saved_to_vault"], reply["more_available"]) == ("retry_later", False, True)
     assert len(origin.requests) == sent
+
+
+def test_a_provider_that_keeps_a_request_open_is_cut_off_at_the_deadline(service, origin, silent, monkeypatch):
+    from evermatter import source_refresh
+
+    origin.listens = [listen(T0, "seed")]
+    refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+    monkeypatch.setattr(source_refresh, "_budget_seconds", lambda: 1.0)
+    origin.stall = threading.Event()  # the provider never answers while this call runs
+
+    started = time.monotonic()
+    reply = refresh(service.root, provider="listenbrainz")
+
+    # The budget is 1 second. Without the call's deadline the request's own 20-second timeout ends it, so 12
+    # seconds leaves room for a busy runner and still fails when the deadline does not reach the request.
+    assert time.monotonic() - started < 12
+    assert (reply["outcome"], reply["saved_to_vault"]) == ("retry_later", False), reply
 
 
 def existing_plays(root, path, front):

@@ -50,7 +50,11 @@ The pack loader SHALL refuse a source row with `credential: none` that is `on` i
 
 #### Scenario: An existing collection is adopted
 - **WHEN** a collection with the template's title, natural key and mapped field types already exists
-- **THEN** the service adds the saved import to that collection and imports into it, without a new collection
+- **THEN** the service adds the saved import and an index on the cursor field to that collection in one revise, and imports into it, without a new collection
+
+#### Scenario: The collection changes during adoption
+- **WHEN** another change revises the collection after the refresh read its manifest and before the refresh's revise
+- **THEN** the store refuses the refresh's revise as stale, and the other change is kept
 
 ### Requirement: Connecting follows the capture setting
 
@@ -95,6 +99,18 @@ A refresh SHALL stop at a page shorter than the page size, at the row's page cap
 #### Scenario: A full page within one second
 - **WHEN** a full page holds items that all share one cursor value
 - **THEN** the refresh stops paging and reports `CONNECTED_SOURCE_PAGE_STUCK` with the value
+
+#### Scenario: The time budget is spent
+- **WHEN** a refresh has no time left before its first request
+- **THEN** it sends no request, saves nothing and answers `retry_later`
+
+#### Scenario: A provider answers slowly
+- **WHEN** the provider keeps a request open past the call's deadline
+- **THEN** the request is cancelled at the deadline, and the refresh keeps the pages it already fetched
+
+#### Scenario: A page holds a malformed item
+- **WHEN** a page holds an item whose time is text or whose id is a list
+- **THEN** the refresh imports the valid items, and the importer skips and counts the malformed one
 
 ### Requirement: A refresh keeps the provider's answer
 
@@ -191,6 +207,10 @@ A refresh SHALL refuse with `COLLECTION_ITEM_LIMIT` and its next step when the c
 #### Scenario: A tracklist reaches Soundiiz
 - **WHEN** an agent calls `deliver_list` with a title and 26 tracks for Soundiiz
 - **THEN** the reply carries the import link and the time it expires, and the vault is unchanged
+
+#### Scenario: The destination returns a link that cannot be opened
+- **WHEN** the destination answers with a link that has no host, or with an expiry in the past
+- **THEN** the reply is `failed`, carries no link, and says that nothing was delivered
 
 #### Scenario: Too many tracks
 - **WHEN** an agent sends 250 tracks to a destination whose limit is 200
