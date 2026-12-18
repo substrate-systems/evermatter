@@ -2948,7 +2948,9 @@ def op_find(
             pages that hold every word and every quoted phrase in title or
             body (any order) come back; when none does, unquoted words rank
             by BM25. A query with a quoted phrase, a wikilink or a single
-            word stays exact. Empty string always falls back to
+            word stays exact. A quoted phrase that a page breaks over two
+            lines does not match; on a miss, try without the quotes.
+            Empty string always falls back to
             "most-recent filtered" behaviour regardless of mode.
         types: Filter to these page types (source, research-note, insight, failure, pattern, experiment, production-log, entity).
         projects: Filter to pages whose `project` or `projects:` includes any of these keys.

@@ -24,7 +24,7 @@ from typing import Any
 _SUMMARY_LEADS = "Memory found <n> leads for this message, including <titles>."
 _SUMMARY_LEAD_ONE = "Memory found one lead for this message: <titles>."
 _SUMMARY_NONE = "Nothing in the part of memory that was searched matches this message."
-_SUMMARY_UNFINISHED = "Memory did not finish searching, so it cannot say whether it holds this; see limits. Call search_memory with the names in the message before you answer."
+_SUMMARY_UNFINISHED = "Memory did not finish searching, so it cannot say whether it holds this; see limits. Call search_memory with the names or key words in the message before you answer."
 _SUMMARY_INCOMPLETE = "Memory could not search everything; see limits."
 _SUMMARY_HELD = "What you hold from your earlier recall in this conversation still applies."
 

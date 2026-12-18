@@ -33,7 +33,7 @@ def templates(activate: str, read: str, search: str) -> dict[str, str]:
         # packet already says which blocks the budget cut. The MCP door's `say` names both (`_follow_up`).
         "task_refresh": f"Recall ran out of time before it finished its context. Call {activate} again with the same turn and `trigger` set to `task_refresh`.",
         "refresh_cut": f"Recall ran out of time again. Use {search} for what you need instead of recalling again.",
-        "unfinished": f"Recall did not finish searching and found no lead. Use {search} with the names in the message as the query before you say what memory holds.",
+        "unfinished": f"Recall did not finish searching and found no lead. Use {search} with the names or key words in the message as the query before you say what memory holds.",
         "related": f"Related pages (not loaded). Use {read} to read a relevant ref before relying on it.",
         "search_miss": "Empty recall means not found in that query/scope. Try related terms or scope='vault'. Raw Records/Planning remain excluded; inspect/query collections.",
     }

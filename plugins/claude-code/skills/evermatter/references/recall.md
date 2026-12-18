@@ -11,6 +11,7 @@ fused into one ranking. A natural-language query reaches pages that do not conta
 - **Exact lookups.** For a name, a code identifier or an exact phrase, use
   `search_memory(query="<term>", options={"mode": "keyword"})`. Quote a phrase of two or more words:
   a single word or a quoted phrase returns no hit rather than a fuzzy one, and unquoted words can match in part.
+  A quoted phrase that a page breaks over two lines does not match, so try without the quotes before you call it absent.
   A hit without the literal query carries `match`: `partial`, or `successor` with the superseded page it
   replaces in `of`. The `vector` mode is a diagnostic aid.
 - **Scope.** Search covers the managed root. `options={"scope": "vault"}` covers the whole vault,
