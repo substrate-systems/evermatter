@@ -75,7 +75,7 @@ This edits a rule of two active changes. `name-every-failed-save` adds, and `set
 
 The scenario "A corrected save leaves the failed one named", in "A named failure clears only by its own call, a redeem, a settlement or the person", stays true unchanged. It asks that the notice names the failed update and says that the agent can prepare its dismissal. The notice still names the update, and `DISMISSAL_GATHER` in the same notice says that the agent can prepare its dismissal. So this change does not modify that requirement.
 
-**Archive order.** The MODIFIED block names a requirement that exists only in active changes. `settle-unknown-save-outcomes` already does the same against `name-every-failed-save`, and both are on `main` under the strict gate, so the gate accepts the form (to be confirmed by this change's own gate run). At archive, OpenSpec applies a MODIFIED block only to a requirement that the canonical spec holds, so this change archives after `name-every-failed-save` and `settle-unknown-save-outcomes` (task 8.3). Task 8.2 runs the strict gate before and after the archive; an archive in the wrong order fails there.
+**Archive order.** The MODIFIED block names a requirement that exists only in active changes. `settle-unknown-save-outcomes` already does the same against `name-every-failed-save`, and both are on `main` under the strict gate, so the gate accepts the form (to be confirmed by this change's own gate run). At archive, OpenSpec applies a MODIFIED block only to a requirement that the canonical spec holds, so this change archives after `name-every-failed-save` and `settle-unknown-save-outcomes` (task 8.3). Task 8.2 runs the strict gate before and after the archive. A wrong order does not always fail: if `name-every-failed-save` is archived, then this change, then `settle-unknown-save-outcomes`, every step succeeds and the last one restores the per-line "prepare the dismissal" scenario. So task 8.4 checks, before this archive, that the canonical requirement already holds a scenario that only `settle-unknown-save-outcomes` adds.
 
 ### 3. One link covers at most 20 distinct saves
 
@@ -104,7 +104,7 @@ Rejected: one digest over the set and its versions. Any one change would void th
 
 Rejected: a new table of shared links. It needs a migration and still needs a mark on each row for the per-row checks.
 
-Cost: when the anchor's mark is replaced, by a newer prepare or by the link drop, or the anchor row is deleted, the shared link goes stale as a whole. Nothing is dismissed. The page says that the link was used, replaced or never issued, and asks the person to request a new link. The other members keep marks that no link reaches. Such a mark does nothing: only a valid link acts on a mark, and the next prepare that names the row replaces it.
+Cost: when the anchor's mark is replaced or cleared, by a newer prepare, by the link drop or by a settlement, or the anchor row is deleted, the shared link goes stale as a whole. Nothing is dismissed. The page says that the link was used, replaced or never issued, and asks the person to request a new link. The other members keep marks that no link reaches. Such a mark does nothing: only a valid link acts on a mark, and the next prepare that names the row replaces it.
 
 ### 5. Prepare checks every save before it writes anything
 
@@ -152,7 +152,7 @@ After the owner signs in, the page shows the agent's reason once, cut at 1,000 c
 
 - the title, or "Untitled save";
 - the command;
-- what failed: the refusal message that the row records, or "No reason recorded";
+- what failed: the refusal message that the row records, or "No reason recorded"; for a confirmed-cleanup save, first the line "Saved; a follow-up step failed.";
 - "A later save of the same target landed." when the row has `superseded_at`, or has `later_save_at` on a store that has the column, and "No later save of the same target is recorded." otherwise;
 - the kept input, folded and cut at 4 KiB, or "Input not kept";
 - for a member that will not be removed, why: changed after this link was made, no longer covered by this link, no longer open, or already removed.

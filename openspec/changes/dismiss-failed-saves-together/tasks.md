@@ -43,6 +43,7 @@
 - [ ] 3.8 Cut each kept input at 4 KiB, each title, command and refusal message at 512 B, and the reason at 1,000 characters.
 - [ ] 3.9 Render the list page in `write_intake_confirmation.py` with escaped values and a "Remove N saves" button.
 - [ ] 3.10 Show "Input shortened. Ask your assistant to prepare this save alone to see all of it." on a cut input.
+- [ ] 3.10a For a confirmed-cleanup save, show "Saved; a follow-up step failed." before its refusal message.
 - [ ] 3.11 In `confirm`, apply the five outcomes in one transaction and delete only the unchanged open members.
 - [ ] 3.12 Report "already removed" only when no row has the member's id.
 - [ ] 3.13 Clear the link's mark from every member not removed, in the same transaction.
@@ -85,7 +86,7 @@
 - [ ] 8.1 Add one user note under `user-notes/`.
 - [ ] 8.2 Run the strict OpenSpec gate before and after the archive.
 - [ ] 8.3 Archive this change only after `keep-every-write-attempt`, `name-every-failed-save` and `settle-unknown-save-outcomes` are archived.
-- [ ] 8.4 Before the archive, check that the canonical spec holds "A named line says only what the agent can do with that save".
+- [ ] 8.4 Before the archive, check that the canonical requirement "A named line says only what the agent can do with that save" holds the scenario "A not-confirmed save names one check", which only `settle-unknown-save-outcomes` adds.
 
 ## 9. Acceptance
 
