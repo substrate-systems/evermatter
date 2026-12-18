@@ -2508,6 +2508,47 @@ def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool
     return True
 
 
+def _readable_pages(vault_root: Path, rel_paths: Iterable[str]) -> set[str]:
+    """The paths of `rel_paths` that `_page_local_path(..., withheld=True)` accepts, decided together.
+
+    The caller has already passed each path through `_page_local_path(..., withheld=False)`, the path-only
+    tests. What remains of the withheld branch is two conditions, kept here in its order:
+    a path that this request's pinned promotion read marked unavailable is refused; and a page
+    must be readable, which is the store holding a row for a path that it serves (`read.owned_meta`:
+    no row refuses), or the file opening for any other path. The store's pages are proved from one
+    batched metadata read in the request's snapshot, where the unbatched proof asks once per page.
+    A store that cannot be reached refuses its pages: a wrong refusal costs one unit decided live, a
+    wrong acceptance would be a held verdict that outlives a refusal. `tests/test_held_verdict_readability.py`
+    keeps this equal to `_page_local_path` page by page.
+    """
+    from ..vault_store import read
+
+    root = Path(vault_root)
+    memo = read.request_memo(root)
+    refused = () if memo is None else memo.get(_PROMOTION_UNAVAILABLE_PATHS, ())
+    wanted = [path for path in dict.fromkeys(rel_paths) if path not in refused]
+    served = read.serves_many(root, wanted)
+    readable: set[str] = set()
+    stored = [path for path in wanted if served[path]]
+    if stored:
+        try:
+            with read.snapshot(root) as view:
+                readable.update(view.page_metas(stored))
+        except OSError:
+            pass
+    for path in wanted:
+        if served[path]:
+            continue
+        # A page outside the store has only its file to prove it readable, and only an open does: the open stays.
+        try:
+            with open(root / path, "rb"):
+                pass
+        except OSError:
+            continue
+        readable.add(path)
+    return readable
+
+
 def _decision_is_page_local(decision: Decision) -> bool:
     """Whether a decision read nothing beyond the page, the policy and the caller.
 
@@ -4660,7 +4701,7 @@ class _HeldRead:
         named = [(index, path) for index, path in named if path]
         # One batched read of the store's page metadata, so no unit's stat below asks the store a query of its own.
         read.prime_page_metadata(self.root, [path for _, path in named])
-        reused = set()
+        reusable = []
         for index, path in named:
             if not _page_local_path(self.root, path, withheld=False):
                 continue
@@ -4671,13 +4712,14 @@ class _HeldRead:
             unit_key = hashlib.sha256(json.dumps(self.units[index], sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
             inputs = (self.subject, unit_key, stat.st_mtime_ns, stat.st_size, self.held.versions[index])
             self.probes[index] = (path, (self.identity, path), inputs)
-            # `withheld=True` is the readable-page proof a refusal uses: an unreadable page moves neither its stat nor
-            # its signature, and a held kept verdict would outlive the live refusal that `guard_block` then reaches.
-            # It opens the page, so it runs only for a unit about to be reused; a cold listing opens nothing here.
-            # A wrong refusal of the proof costs one unit decided live: latency, never a different verdict.
-            if self.held.verdicts.reuses(self.probes[index][1], inputs) and _page_local_path(self.root, path, withheld=True):
-                reused.add(index)
-        return reused
+            if self.held.verdicts.reuses(self.probes[index][1], inputs):
+                reusable.append(index)
+        # The readable-page proof a refusal uses (`_page_local_path(withheld=True)`): an unreadable page moves neither
+        # its stat nor its signature, and a held kept verdict would outlive the live refusal that `guard_block` then
+        # reaches. It runs once, for the units about to be reused; a cold listing proves nothing here.
+        # A wrong refusal of the proof costs one unit decided live: latency, never a different verdict.
+        readable = _readable_pages(self.root, [self.probes[index][0] for index in reusable])
+        return {index for index in reusable if self.probes[index][0] in readable}
 
     def remember(self, decided: Sequence[int], verdicts: Sequence[str], ctx: _PacketRelease | None) -> None:
         """Hold each unit of `decided` that was kept on a decision that read its page alone. A unit that names
