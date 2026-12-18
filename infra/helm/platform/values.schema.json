@@ -20,6 +20,23 @@
         }
       }
     },
+    "servingVaultSetting": {
+      "type": "object",
+      "additionalProperties": false,
+      "$comment": "cellctl checks the value rules (one line, URL shape, id shape) at load; the chart checks the shape.",
+      "properties": {
+        "label": {"type": "string", "minLength": 1, "maxLength": 40},
+        "primaryLabel": {"type": "string", "minLength": 1, "maxLength": 40},
+        "primaryAddress": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "^https?://"},
+        "primaryVaultId": {"type": "string", "minLength": 16, "maxLength": 36},
+        "readOnly": {"type": "boolean"}
+      },
+      "dependentRequired": {
+        "primaryLabel": ["primaryAddress", "primaryVaultId"],
+        "primaryAddress": ["primaryLabel", "primaryVaultId"],
+        "primaryVaultId": ["primaryLabel", "primaryAddress"]
+      }
+    },
     "ed25519PublicKeyPem": {
       "type": "string",
       "$comment": "RFC 8410 Ed25519 SubjectPublicKeyInfo in PEM. RFC 4648 requires zero unused Base64 bits.",
@@ -293,6 +310,11 @@
           "type": "object", "maxProperties": 1024,
           "propertyNames": {"pattern": "^[a-z2-7]{16}$"},
           "additionalProperties": {"$ref": "#/$defs/linkAcquisitionSetting"}
+        },
+        "servingVaultCellSettings": {
+          "type": "object", "maxProperties": 1024,
+          "propertyNames": {"pattern": "^[a-z2-7]{16}$"},
+          "additionalProperties": {"$ref": "#/$defs/servingVaultSetting"}
         },
         "facesHostedCellIds": {
           "type": "array", "maxItems": 1024, "uniqueItems": true,

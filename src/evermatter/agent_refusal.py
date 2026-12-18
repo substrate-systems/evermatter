@@ -5,7 +5,8 @@ remediation prose, and whatever operational details the refusing layer attached.
 keep that block. An MCP agent needs less: what happened to its data, and the exact call that can
 succeed. This module turns the public block into that, once, for every tool.
 
-Compact result: `{"error": {"code", "message", "retry"?, "candidates"?}}`.
+Compact result: `{"error": {"code", "message", "user_summary"?, "retry"?, "candidates"?}}`.
+`user_summary`, when the producer states one, is the outcome in words the agent can repeat to the person.
 `message` says what was refused. When there is no `retry`, it carries the whole remediation next,
 because that text is the only fix the agent gets. A refused write ends it with what happened to the
 data.
@@ -30,7 +31,14 @@ import math
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from . import capabilities, mutation_journal, mutation_lock, relation_options
+from . import (
+    capabilities,
+    mutation_journal,
+    mutation_lock,
+    relation_options,
+    serving_vault,
+    write_intake_kept,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -52,6 +60,10 @@ _SAVE_UNKNOWN = "Whether it was saved is not known."
 _NOTHING_READ = "Nothing was read or changed."
 
 _PENDING_CODE = "MUTATION_ACKNOWLEDGEMENT_PENDING"
+#: The codes whose refusal never says whether the write was saved; a caller that counts saves keeps them apart.
+#: A refusal under another code with `committed: null` is unknown too, and its message says so, but the compact
+#: error carries no field for it, so a caller that reads only the code counts it as refused.
+UNKNOWN_FATE_CODES = frozenset({write_intake_kept.OUTCOME_UNKNOWN, _PENDING_CODE})
 
 #: The refusals the seam renders by code: many producers raise them, so the agent-facing message
 #: lives here and the producer's own text moves to diagnostics and the log. The second item is the
@@ -387,7 +399,7 @@ def reply(
             fate = _NOTHING_READ
         if default_after is not None:
             wait_seconds = _after_seconds(refusal) or default_after
-    if code == "MUTATION_OUTCOME_UNKNOWN":
+    if code == write_intake_kept.OUTCOME_UNKNOWN:
         # One next step on every cell (OpenSpec settle-unknown-save-outcomes, decision 7): the seam's fate carries it
         # for a save that the intake keeps, and a call that it cannot keep leads with the producer's read. A reply
         # that runs nothing builds no retry.
@@ -440,8 +452,15 @@ def reply(
     elif kept is not None:
         # The write-intake seam kept this refused save, or said why it could not (`write_intake_kept.mark`).
         message = f"{refusal.get('kept_lead') or _NOT_SAVED_LEAD} {message}"
-    sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate)
+    # Rule 2 rides every failed write, where it applies. A read-only refusal carries rule 1 instead,
+    # and a write whose change was saved did not fail.
+    failed_write = write and code not in serving_vault.READ_ONLY_CODES and fate != _SAVED
+    rule = serving_vault.FAILED_WRITE_RULE if failed_write else None
+    sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate, rule)
     body: dict[str, Any] = {"code": code, "message": " ".join(filter(None, sentences))}
+    if isinstance(summary := refusal.get("user_summary"), str) and summary:
+        # The producer's sentence for the person, which `message` cannot be when it carries rules for the agent.
+        body["user_summary"] = summary
     diagnostics = dict(kept_diagnostics)
     # A producer's own diagnostics are what its caller needs to act, such as a vocabulary preparation.
     diagnostics.update(_mapping(refusal.get("diagnostics")) or {})
@@ -461,6 +480,9 @@ def reply(
         body["retry"] = retry
     if candidates := _candidates(refusal) or list(relations):
         body["candidates"] = candidates[:MAX_CANDIDATES]
+    if code in serving_vault.READ_ONLY_CODES and isinstance(primary := refusal.get("primary"), Mapping):
+        # Rule 1 of the read-only refusal needs the vault that takes writes; the agent resends its own call.
+        body["primary"] = dict(primary)
     result: dict[str, Any] = {"error": body}
     if full:
         result["diagnostics"] = dict(envelope)

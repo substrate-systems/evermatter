@@ -13,13 +13,13 @@ from urllib.parse import unquote
 
 from . import (
     capabilities,
-    cloud_cell,
     context_refs,
     document_identity,
     memory_refs,
     operation_entries,
     page_ids,
     relation_registry,
+    serving_vault,
     source_result_attribution,
     write_advice,
 )
@@ -199,8 +199,8 @@ MEDIA_REQUEUE_OPERATIONS = frozenset({"retry", "reprocess"})
 #: `canonical_loop` and by the shipped SKILL.md; `tests/test_plain_write_outcomes.py`
 #: keeps both copies equal to this one.
 NARRATION_RULE = (
-    "Tell the user the user_summary. Give codes, ids, hashes, retries and sync state "
-    "only if asked. State a blocker plainly."
+    "Relay user_summary with the vault name. Give codes, ids, hashes, retries and sync state "
+    "only if asked. Name blockers."
 )
 
 #: Keys a client may branch on. Everything else in a response is advisory.
@@ -2905,11 +2905,10 @@ def project_terminal(
         user_summary = left_out
     records_routing = _records_routing_projection(leaf)
     if user_summary is not None:
-        # Named at render time from the deployment, so a replay of the stored terminal reads the
-        # same. Two connectors can present one display name; the sentence says which store it was.
+        # Named at render time from the deployment, so a replay of the stored terminal shows the current
+        # label. Two connectors can present one display name; the sentence says which vault it was.
         compact["user_summary"] = (
-            f"{user_summary}{_unfiled_record_clause(records_routing)} "
-            f"({cloud_cell.store_identity()['name']})"
+            f"{user_summary}{_unfiled_record_clause(records_routing)} {serving_vault.summary_suffix()}"
         )
         # An update that dropped relations, a compact observation whose source link went to the page,
         # a dated observation, an entity saved without a refused edge or with an affiliation kept as

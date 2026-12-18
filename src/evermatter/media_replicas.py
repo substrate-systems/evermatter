@@ -1787,8 +1787,11 @@ def _copy_counts(counts: dict[str, int]) -> dict[str, int]:
 
 
 def progress(vault: Path, store: str) -> dict[str, object]:
-    """One store's copy counts and scan state, read without initializing the ledger."""
-    unknown = {"store": store, **dict.fromkeys(_copy_counts({})), "scan": "unknown"}
+    """One store's copy counts and scan state, read without initializing the ledger.
+
+    The store's name is `replica_store`: an MCP result's top-level `store` names the serving vault.
+    """
+    unknown = {"replica_store": store, **dict.fromkeys(_copy_counts({})), "scan": "unknown"}
     try:
         with closing(MediaJobStore(vault, create=False)._connect(readonly=True)) as conn:
             conn.execute("BEGIN")
@@ -1799,7 +1802,7 @@ def progress(vault: Path, store: str) -> dict[str, object]:
             scanned = conn.execute("SELECT scanned_at FROM media_replica_demands WHERE store = ?", (store,)).fetchone()
     except (sqlite3.Error, OSError):
         return unknown
-    return {"store": store, **_copy_counts(counts),
+    return {"replica_store": store, **_copy_counts(counts),
             "scan": "complete" if scanned is not None and scanned["scanned_at"] is not None else "running"}
 
 

@@ -20,3 +20,4 @@
 - [x] 4.2 Update the existing tests that asserted the refusal.
 - [x] 4.3 Check that an agent answers and mentions incomplete results on recall turns against a store partway through a pass.
 - [ ] 4.4 Verify a running pass on a disposable store or at the next parser upgrade. After installation, check readiness, recall and the canary.
+- [x] 4.5 Serve through a pass that also raises the owner schema, above a declared floor. Test both sides of the floor.

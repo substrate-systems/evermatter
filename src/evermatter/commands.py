@@ -88,6 +88,7 @@ from . import (
     query_log,
     retrieval_models,
     semantic_census,
+    serving_vault,
     source_capture,
     source_corrections,
     upload_tokens,
@@ -1815,8 +1816,8 @@ def op_bootstrap(
             },
             "compute_policy": compute_policy,
         },
-        # Which Evermatter this connector reaches: two connectors can share a display name.
-        "store": cloud_cell_module.store_identity(),
+        # Which vault this connector reaches: two connectors can share a display name. The MCP seam adds the same block.
+        "store": serving_vault.block(vault_root),
         "active_capabilities": active_descriptor.as_metadata(),
         # How much Evermatter should participate, as a behavioural contract the client can
         # follow directly. Deliberately tool-agnostic: `_filter_bootstrap_payload`
@@ -2871,9 +2872,7 @@ def _store_registry_lag(vault_root: Path, restricted: bool | None = None, *, par
         return None
     if restricted is None:
         restricted = egress_module.caller_restricted(vault_root)
-    if restricted:
-        found.pop("lag", None)
-    return found
+    return store_read.notice_for_caller(found, restricted=restricted)
 
 
 def _read_with_parser_notice(vault_root: Path, result: dict[str, Any]) -> dict[str, Any]:
@@ -9528,10 +9527,9 @@ def read_memory_stored(
                 "INVALID_VIEW_READ_OPTIONS: a brief read cannot be combined with "
                 "unit_ref, frontmatter_only, include_history, links, include_raw, units, or offset"
             )
-        with store_read.request_snapshot(vault_root), store_read.serving_answers():
-            return _with_registry_lag(vault_root, topic_brief_module.read(
-                vault_root, path, continuation=continuation, purpose=purpose
-            ))
+        return _with_registry_lag(vault_root, topic_brief_module.read(
+            vault_root, path, continuation=continuation, purpose=purpose
+        ))
     # A derived view is not a page: it is dispatched before any identifier resolves. It takes
     # `purpose` as an argument, the one the terminal guard decides it under (`egress.postfilter`).
     if context_views_module.in_view_namespace(path):
@@ -9540,10 +9538,9 @@ def read_memory_stored(
                 "INVALID_VIEW_READ_OPTIONS: a derived view cannot be combined with "
                 "unit_ref, frontmatter_only, include_history, links, include_raw, or offset"
             )
-        with store_read.request_snapshot(vault_root), store_read.serving_answers():
-            return _with_registry_lag(vault_root, _in_emitted_scheme(context_views_module.read_view(
-                vault_root, path, continuation=continuation, purpose=purpose
-            )))
+        return _with_registry_lag(vault_root, _in_emitted_scheme(context_views_module.read_view(
+            vault_root, path, continuation=continuation, purpose=purpose
+        )))
     # `purpose` is a per-call leaf parameter, not a surface property: layer it
     # onto the bound principal so the release decisions taken inside `op_get`
     # (which has no `purpose` parameter of its own) see the declared purpose.
@@ -12626,6 +12623,8 @@ def _show_images(
         # Parallel calls compete for the bounded original slots; one call with `paths` shows them in turn.
         raise ValueError("ORIGINAL_BUSY: other pictures are being shown; show several in one call with `paths`, or retry shortly") from error
     except artifact_recovery.RecoveryUnavailable as error:
+        if isinstance(error, artifact_recovery.RecoveryDeferred) and (notice := error.notice()):
+            raise image_view.ImageViewError(notice.code, notice.reason) from error
         # The custody refusal stays content-free: missing, changed and withheld look the same.
         raise ValueError(f"ORIGINAL_UNAVAILABLE: {selected[0] if len(selected) == 1 else 'an image'} cannot be shown; check the path, or retry if the server was busy") from error
     pages: dict[str, media_readings.PageReadings | None] = {}
@@ -12688,8 +12687,9 @@ def _fit_reply_text(result, images: list[dict], call_bytes: int):
     as structured content. A page with many readings would otherwise push a call that was full of images past the
     client's ceiling and drop its connection. One image always stays.
     """
-    from . import image_view
+    from . import image_view, record_page
 
+    call_bytes -= record_page.wrapper_reserve()
     kept = len(images)
     wire = [image_view.wire_bytes(item.data) for item in result.images]
     # The structured copy is the readings' JSON; the text block holds that JSON as a string, which the wire escapes again.
@@ -17674,6 +17674,43 @@ def invocation_writes_outside_writer(command: Command, kwargs: dict[str, Any]) -
     return command.name == "transfer_artifact" and kwargs.get("operation") == "cancel"
 
 
+#: The selector adapters whose read form previews or plans a write: a closed set of the registry (egress adapters).
+_PREVIEW_ADAPTERS = frozenset({  # nosemgrep: ep-word-set -- closed adapter names of the selector registry.
+    "validation", "dry-run-default", "dry-run-opt-in", "apply-conditional", "structure-preview",
+})
+
+
+def invocation_previews_write(command: Command, kwargs: dict[str, Any]) -> bool:
+    """Whether a call that the lease serves as a read only validates, previews or plans a write.
+
+    A read-only vault refuses it as it refuses the write: a passing preview of a write that the
+    vault then refuses misleads the agent (OpenSpec name-the-serving-vault D11). The registry's
+    adapters decide; a command without a selector previews only through its `validate_only` form.
+    """
+    if command.read_only or not invocation_is_read_only(command, kwargs):
+        return False
+    if command.name == "maintain_memory" and kwargs.get("mode") == "curation":
+        from . import curation as curation_module
+
+        return kwargs.get("curation_action") in curation_module.PREVIEW_ACTIONS
+    selector = egress_module.selector_for_command(command.name)
+    if selector is None:
+        operation = kwargs.get("operation")
+        return kwargs.get("validate_only") is True or (
+            isinstance(operation, dict) and operation.get("validate_only") is True
+        )
+    value = _resolved_invocation_selector(command, kwargs, selector)
+    if not isinstance(value, str):
+        return False
+    adapter = egress_module.assert_selector_covered(command.name, selector, value)
+    if adapter == "import-conditional":
+        from .collection_store.import_modes import PREVIEW_MODES
+
+        request = kwargs.get("import_request")
+        return isinstance(request, dict) and request.get("mode") in PREVIEW_MODES
+    return adapter in _PREVIEW_ADAPTERS
+
+
 def invocation_issues_ticket(command: Command, kwargs: dict[str, Any]) -> bool:
     """Whether the call only issues an upload ticket, whose row lives in session-private state.
 
@@ -17681,6 +17718,15 @@ def invocation_issues_ticket(command: Command, kwargs: dict[str, Any]) -> bool:
     announces reaches the store on its own send. So it never waits for the store thread.
     """
     return command.name == "transfer_artifact" and kwargs.get("operation", "upload") == "upload"
+
+
+def invocation_resolves_held_item(command: Command, kwargs: dict[str, Any]) -> bool:
+    """Whether the call resolves a held item with keep-mine or keep-store.
+
+    Both versions of the item are already on this vault, so the resolution completes admitted work, and a
+    read-only vault serves it (OpenSpec name-the-serving-vault D12).
+    """
+    return command.name == "maintain_memory" and kwargs.get("mode") == held_operation_module.RESOLVE_MODE
 
 
 def invocation_dispatches_write(command: Command, kwargs: dict[str, Any]) -> bool:
@@ -17693,6 +17739,18 @@ def invocation_dispatches_write(command: Command, kwargs: dict[str, Any]) -> boo
     from . import write_intake_redeem
 
     return command.name == "triage_memory" and kwargs.get("action") == write_intake_redeem.ACTION
+
+
+def invocation_held_here(command: Command, kwargs: dict[str, Any]) -> str | None:
+    """What a refused call leaves held on this vault, or None when another vault could take the call.
+
+    A redeem's kept save and a cancel's upload ids exist only here, so a read-only refusal names no primary for them.
+    """
+    if invocation_dispatches_write(command, kwargs):
+        return "A kept save"
+    if command.name == "transfer_artifact" and kwargs.get("operation") == "cancel":
+        return "A held upload"
+    return None
 
 
 def invocation_is_read_only(command: Command, kwargs: dict[str, Any]) -> bool:

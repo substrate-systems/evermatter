@@ -806,6 +806,60 @@ def test_removing_a_linked_line_names_every_page_whose_link_now_points_nowhere(s
     assert "could not check which pages link" in unchecked["user_summary"]
 
 
+def test_a_text_edit_that_drops_a_linked_line_names_the_pages_that_link_to_it(stored, monkeypatch):  # noqa: F811
+    # An agent retired a linked line through a text edit and told the owner that no page cited it.
+    from test_consolidated_tools import _build, _tool
+
+    home = "Knowledge Base/Notes/Observations/Compass.md"
+    night = "Knowledge Base/Notes/Observations/Night route.md"
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record the navigation rules.", puts=(
+                write.PagePut(home, (
+                    b"---\ntitle: Compass\ntype: insight\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000074\n---\n\n# Compass\n\n"
+                    b"- [rule] Check the compass. ^compass\n- [rule] Re-check [[#^compass]] at dusk.\n"
+                    b"- [rule] Carry a spare map. ^map\n- [rule] Tell someone the route.\n"
+                )),
+                write.PagePut(night, b"# Night route\n\n- [rule] Follow [[Compass#compass]] with [[Compass#map|the map]].\n"),
+            ),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected == 2
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    compass = {"old_text": "- [rule] Check the compass. ^compass\n", "new_text": ""}
+    recheck = {"old_text": "- [rule] Re-check [[#^compass]] at dusk.\n", "new_text": ""}
+    edit = {
+        "action": "replace_text", "note": home, "why": "The rule moved to another page.",
+        "unlinked_reason": "A checklist kept on its own.",
+    }
+
+    def line(position):
+        # Each edit changes the page, so the line's reference is read again first.
+        return _tool(mcp, "read_page", {"page": home, "part": "units"})["units"][position]["unit_ref"]
+
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        refused = _tool(mcp, "edit_note", {**edit, **compass})
+        # Two pairs take the multi-edit route; the page's own link leaves in the same edit.
+        both = _tool(mcp, "edit_note", {**edit, "edits": [compass, recheck], "retire_units": [line(0)]})
+        retire_map = {**edit, "old_text": "- [rule] Carry a spare map. ^map\n", "new_text": "", "retire_units": [line(0)]}
+        planned = _tool(mcp, "edit_note", {**retire_map, "preview": True})
+        single = _tool(mcp, "edit_note", retire_map)
+    refusal = json.dumps(refused["error"])
+    assert refused["error"]["code"] == "REFERENCED_UNIT_CHANGED", refused
+    # The page's own link stays in that edit, so the refusal names the page as well.
+    assert "Compass, Night route link to" in refusal and "observations.move" in refusal, refusal
+    # A preview names the same page before anything is saved.
+    assert planned["links_broken"] == ["Night route"], planned
+    assert planned["outcome"] == "Night route links to this line, so that link will point nowhere.", planned
+    for retired in (both, single):
+        assert "error" not in retired, retired
+        assert retired["links_broken"] == ["Night route"] and retired["links_broken_count"] == 1, retired
+        assert "Night route linked to this line" in retired["user_summary"], retired
+        assert "observations.move" in retired["next_action"], retired
+
+
 def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, writer, monkeypatch):  # noqa: F811
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Record the route and its citations.", puts=(
