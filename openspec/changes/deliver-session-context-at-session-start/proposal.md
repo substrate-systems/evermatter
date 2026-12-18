@@ -28,7 +28,7 @@ None.
 ## Impact
 
 - Code: `src/evermatter/_hooks/evermatter_retrieve_nudge.py` (a session-start path that reuses `_fetch_context`) and `src/evermatter/install_hook.py` (one `SessionStart` entry and its check).
-- Behaviour: a session whose service answers within 7 s starts with its session context. When the first prompt is sent before the fetch ends, Claude Code holds that prompt until the fetch ends, at most 7 s. Codex runs the hook after the prompt is submitted, so that prompt always waits for the fetch. Every session start pays the interpreter start. Prompt fetches do not change.
+- Behaviour: a session whose service answers within 7 s starts with its session context. When the first prompt is sent before the fetch ends, Claude Code holds that prompt until the fetch ends, at most 7 s. Codex runs the hook after the prompt is submitted, so that prompt always waits for the fetch. Every session start pays the interpreter start. Prompt fetches keep their budget; on Codex they now count the context cap in bytes.
 - After a compaction, the session context is injected again. Today the checkpoint hook clears the continuity token at compaction, and the next prompt fetch usually misses its budget.
 - Stored data: none.
 - Rollback: remove the `SessionStart` entry, or revert the change.

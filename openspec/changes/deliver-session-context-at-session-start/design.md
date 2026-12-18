@@ -75,7 +75,7 @@ Codex 0.177.4 has its own cap: 2,500 tokens of four UTF-8 bytes, so 10,000 bytes
 
 Codex 0.177.4 runs `SessionStart` hooks at the start of the first turn and waits for them before it records the user's message (`run_turn` and `run_pending_session_start_hooks` in its source). In the Codex sessions read for task 3.2, a short hook's context came before the first user message. A hook that runs for seconds is tested on the real client in task 3.7. So the installer registers the same entry for Codex.
 
-The cost differs from Claude Code. Claude Code starts the hook when the session opens, so the fetch runs while the person types. Codex starts it after the person submits the first prompt, so that prompt waits for the whole fetch: at most the 7-second budget and the hook's own start. The same wait follows a resume and a clear. A compaction inside a turn pauses that turn for the fetch. Other prompts keep the 0.8-second budget. The wait is the price of a first answer that holds the project's goals.
+The cost differs from Claude Code. Claude Code starts the hook when the session opens, so the fetch runs while the person types. Codex starts it after the person submits the first prompt, so that prompt waits for the whole fetch: at most the 7-second budget and the hook's own start. The same wait follows a resume, a clear and a compaction between turns. A compaction inside a turn pauses that turn for the fetch. Other prompts keep the 0.8-second budget. The wait is the price of a first answer that holds the project's goals.
 
 The sessions read do not show the Codex editor extension separately, so its behaviour is not claimed. The Codex refresh entries and checkpoint entries do not change.
 
@@ -91,7 +91,7 @@ The sessions read do not show the Codex editor extension separately, so its beha
 - **The first prompt can wait up to 7 s** when it is sent at once and the service is slow.
 - **One more compile per session start** on the service. The session fetch replaces the first prompt's full compile, which the hook abandoned before, so the service compiles about as often as today.
 - **A compaction or resume can inject the session context twice** when the checkpoint hook clears the token after this fetch. The blocks are small and carry their own data header.
-- **A Codex prompt always waits for the fetch** after a start, resume or clear, because Codex runs the hook after the prompt is submitted (decision 6). After an automatic compaction inside a turn, the running turn pauses for the fetch instead.
+- **A Codex prompt always waits for the fetch** after a start, resume, clear or a compaction between turns, such as a manual one, because Codex runs the hook after the prompt is submitted (decision 6). After an automatic compaction inside a turn, the running turn pauses for the fetch instead.
 
 ## Proof plan
 
