@@ -30,3 +30,4 @@
 - [x] 5.2 Test that a hostile link cannot change the child's address, extractor or environment.
 - [ ] 5.3 Run the real resolver once against a public dubbed video before release.
 - [ ] 5.4 After release, save the acceptance video on the live service from its link, its title and a screenshot, and have a fresh agent session answer questions about it, with off-script turns.
+- [x] 5.5 Test the save, the comments job, a restart in two phases, a repeat save after failed comments, and a busy or queued store on a served store-mode vault (`tests/test_link_acquisition_media_text_store.py`).

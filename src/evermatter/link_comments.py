@@ -416,6 +416,10 @@ class _Job:
                     raw_protection=protected, idempotency_key=identity,
                     idempotency_principal_scope=self.principal.audience_id, mutation_request_id=str(uuid.uuid4()))
         except base.OpError as error:
+            if error.code in write_intake.RETRY_REFUSALS:
+                # A busy or warming store, or one that moved: this save never queues, so the job asks again under the
+                # same identity, which files the page once. It is no refusal of the comments themselves.
+                return None
             if write_intake_kept.commit_answer(error) is False:
                 raise _End(_failed(f"the save of the comments was refused: {error.message}", code=error.code)) from error
             return None
@@ -442,14 +446,15 @@ class _Job:
         # Every Source of the address, as the owner sees it now: a Source that landed after the Source phase listed
         # its paths gets the pointer too.
         found = self._lookup()
+        deadline = self._deadline()
         for path in sorted({*paths, *(found or [])}):
             if _read_link(self.vault_root, path) is None:
-                self._set(path, page)
+                self._set(path, page, deadline)
         missing = [p for p in sorted({*paths, *(found or [])}) if _read_link(self.vault_root, p) is None]
         if missing:
             raise _End(_failed("the discussion page was filed but a Source does not point to it yet", sources=len(missing)))
 
-    def _set(self, path: str, page: str) -> None:
+    def _set(self, path: str, page: str, deadline: float) -> None:
         from . import serving_vault, write_intake, writer_lease
         from .command_surface import Command
         from .set_frontmatter_field import SetFrontmatterError
@@ -457,16 +462,20 @@ class _Job:
         command = Command(name="link_discussion_pointer", leaf=_write_pointer, params=(), surfaces=frozenset(),
                           cli_writes=True, response_detail="legacy")
         descriptor = write_intake.restore_surface(self.record.get("surface"), command.name)
-        try:
-            with serving_vault.admitted_work(), writer_lease.as_background_work():
-                write_intake.invoke_in_background(
-                    self.principal, descriptor, command, self.vault_root, path=path, value=page,
-                    idempotency_key=f"link-comments-pointer:{path}:{page}",
-                    idempotency_principal_scope=self.principal.audience_id, mutation_request_id=str(uuid.uuid4()))
-        except SetFrontmatterError as error:
-            raise _End(_failed(f"the pointer to the comments was refused: {error.reason}", code=error.code)) from error
-        except base.OpError as error:
-            raise _End(_failed(f"the pointer to the comments was refused: {error.message}", code=error.code)) from error
+        while True:
+            try:
+                with serving_vault.admitted_work(), writer_lease.as_background_work():
+                    write_intake.invoke_in_background(
+                        self.principal, descriptor, command, self.vault_root, path=path, value=page,
+                        idempotency_key=f"link-comments-pointer:{path}:{page}",
+                        idempotency_principal_scope=self.principal.audience_id, mutation_request_id=str(uuid.uuid4()))
+                return
+            except SetFrontmatterError as error:
+                raise _End(_failed(f"the pointer to the comments was refused: {error.reason}", code=error.code)) from error
+            except base.OpError as error:
+                if error.code not in write_intake.RETRY_REFUSALS:
+                    raise _End(_failed(f"the pointer to the comments was refused: {error.message}", code=error.code)) from error
+            self._wait(deadline)  # busy, warming or moved: the same call is asked again, and the pointer is set once
 
 
 def _write_pointer(vault_root: Path, *, path: str, value: str) -> dict[str, Any]:
