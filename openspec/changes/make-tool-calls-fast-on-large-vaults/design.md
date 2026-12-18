@@ -102,7 +102,7 @@ Use the ledger and repeated thread dumps to identify candidate work. Verify inte
 
 Such a process starts as the media child starts. It takes `--parent-pid` and lowers its own priority with `os.nice`. A unit's CPU weight would not separate it, because a child shares its parent's cgroup. It returns results that carry their input version and producer, and it never opens the store. The serving process commits a result only while its input version still matches. When the child is unavailable, the parent queues the job and does not run it in the serving process.
 
-The first slice builds no such process, because the attribution that names the job does not exist yet. Tasks 4.1 and 4.2 measure and then build the split for each job that the measurement names. This is a deferral, not a rejection of the split. A job that reads the store is not decided here: `move-store-hot-paths-to-rust` D3 and its task 3.3 decide a child for the sweep's detection walk.
+The first slice builds no such process, because the attribution that names the job does not exist yet. Tasks 4.1 and 4.2 measure and then build the split for each job that the measurement names. This is a deferral, not a rejection of the split. A job that reads the store is not decided here: `move-store-hot-paths-to-rust` D3 and its task 3.3 decide a child for the sweep's detection walk only; another pass that reads the store gets its treatment revisited there, and a child for it needs a change of its own.
 
 ## Risks / Trade-offs
 
