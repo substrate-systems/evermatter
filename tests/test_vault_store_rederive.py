@@ -16,7 +16,9 @@ import json
 import multiprocessing
 import os
 import sqlite3
+import threading
 import time
+from collections import deque
 from contextlib import closing, contextmanager
 from types import SimpleNamespace
 
@@ -745,6 +747,7 @@ def test_the_store_threads_tick_derives_one_batch_per_call_and_asks_to_come_back
         _idle_released=lambda: False,
         _write=lambda method, *arguments: method(*arguments),
         _registry_yield_since=None,
+        _aside=lambda: False,
     )
     thread._registry_batch_yields = functools.partial(runtime.StoreServer._registry_batch_yields, thread)
 
@@ -754,6 +757,130 @@ def test_the_store_threads_tick_derives_one_batch_per_call_and_asks_to_come_back
     assert set(waits[:first_idle]) == {0.0}, "each batch but the last asks to run again at once"
     assert mode.status(stored)["registry"] == rederive.CURRENT
     assert tier(stored, ALPHA) == "readonly"
+
+
+#: What one page of a batch costs in the cases below, as a large page does, so a whole batch outlasts a slice.
+SLOW_PAGE_SECONDS = 0.15
+
+
+def filler_pages(bound, root, count):
+    """``count`` more stored pages, derived and on disk, so a pass over the vault fills more than one batch."""
+    from evermatter.vault_store import derivation
+
+    puts = tuple(
+        write.PagePut(f"Knowledge Base/Notes/Filler {number:03d}.md",
+                      f"---\ntitle: Filler {number}\ntype: note\n---\n# Filler {number}\n\nA page.\n".encode())
+        for number in range(count)
+    )
+    write.commit(bound, write.StoreChange(write.Origin.GOVERNED, "filler", puts=puts))
+    project(bound, root)
+    derivation.drain(root, bound)
+
+
+def test_a_request_sent_during_a_registry_batch_is_taken_within_the_slice_not_after_the_whole_batch(
+    stored, writer, monkeypatch  # noqa: F811
+):
+    """Defect: a registry batch derived all its pages in one go however long each took, so a save sent during it
+    waited for the whole batch, long enough to be queued or answered busy. A batch now ends between its pieces once
+    a request waits, and after one derivation slice when none does."""
+    from evermatter.vault_store import derivation
+
+    filler_pages(writer, stored, rederive.BATCH_PAGES + 8)
+    commit_policy(writer, stored, READ_ONLY_NOTES)
+    project(writer, stored)
+    started, derived = threading.Event(), []
+    rederive_pages = derive.rederive_pages
+
+    def slow_pages(tx, root, rels, **options):
+        started.set()
+        time.sleep(SLOW_PAGE_SECONDS * len(rels))
+        derived.extend(rels)
+        return rederive_pages(tx, root, rels, **options)
+
+    @contextmanager
+    def checkout(root, handle):
+        yield writer
+
+    monkeypatch.setattr(derive, "rederive_pages", slow_pages)
+    monkeypatch.setattr(preview, "preview_store", checkout)
+    thread = SimpleNamespace(
+        root=stored,
+        runtime=SimpleNamespace(path=connection.store_path(stored), reader_pool=lambda: None),
+        _idle_released=lambda: False,
+        _registry_yield_since=None,
+        _requests=deque(),
+        # No lease handoff and no writer at the vault boundary: only the store thread's queue wants it.
+        manager=SimpleNamespace(_store_handoff=False,
+                                _mutation_coordinator_for=lambda root: SimpleNamespace(waiter_count=lambda: 0)),
+    )
+    thread._registry_batch_yields = functools.partial(runtime.StoreServer._registry_batch_yields, thread)
+    thread._aside = functools.partial(runtime.StoreServer._aside, thread)
+    sent = []
+
+    def send_a_save():
+        if started.wait(10):
+            sent.append(time.monotonic())
+            thread._requests.append("a save")
+
+    # The writer belongs to the thread that opened it, so the tick runs here, as on the store thread.
+    sender = threading.Thread(target=send_a_save)
+    sender.start()
+    wait = runtime.StoreServer._registry_tick(thread)
+    returned = time.monotonic()
+    sender.join(10)
+
+    assert sent, "the tick never started its batch"
+    assert wait == 0.0, "the stopped batch asks to run again at once"
+    assert returned - sent[0] < derivation.SLICE_SECONDS, f"the save waited {returned - sent[0]:.2f} s for the batch"
+    assert 0 < len(derived) < rederive.BATCH_PAGES
+
+    thread._requests.clear()
+    derived.clear()
+    began = time.monotonic()
+    assert runtime.StoreServer._registry_tick(thread) == 0.0
+    took = time.monotonic() - began
+
+    # With no request waiting, a batch still ends near its slice, at the page cost its writer measured.
+    assert 0 < len(derived) < rederive.BATCH_PAGES
+    assert took < 2 * derivation.SLICE_SECONDS, f"a batch held the thread {took:.2f} s"
+
+
+def test_a_batch_that_stops_for_a_request_resumes_after_its_last_page_and_derives_each_page_once(
+    stored, writer, tmp_path, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: a batch stopped part way that records its whole selection as derived, so the pass
+    skips the pages after its last piece or reports itself done, or one that derives a page again."""
+    # A ceiling above the vault's page count: the first batch selects every page, fewer than its ceiling.
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 1000)
+    commit_policy(writer, stored, READ_ONLY_NOTES)
+    project(writer, stored)
+    with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
+        pages = [row[0] for row in reader.execute(
+            "SELECT path FROM store_pages "
+            f"UNION SELECT path FROM {lexstore.lexical_source(reader, 'pages')} "
+            "UNION SELECT path FROM identities ORDER BY path"
+        )]
+    assert len(pages) > 1
+    derived = []
+    rederive_pages = derive.rederive_pages
+
+    def recording(tx, root, rels, **options):
+        derived.append(list(rels))
+        return rederive_pages(tx, root, rels, **options)
+
+    monkeypatch.setattr(derive, "rederive_pages", recording)
+    outcomes = []
+    for _ in range(len(pages) + 1):
+        # Every batch meets a waiting request: each ends after its first piece.
+        outcomes.append(rederive.settle(stored, writer, deadline=time.monotonic() + 60, stop=lambda: True))
+        if outcomes[-1] != rederive.ADVANCED:
+            break
+
+    assert len(derived[0]) == 1 and outcomes[0] == rederive.ADVANCED, "the first batch stopped after one page"
+    assert outcomes[-1] == rederive.DONE
+    assert [rel for piece in derived for rel in piece] == pages
+    assert mode.status(stored)["registry"] == rederive.CURRENT
+    assert_cold_derivation(stored, tmp_path)
 
 
 def _settle_and_die(environment, root, nth):
@@ -1147,9 +1274,12 @@ def served_store(tmp_path, monkeypatch):
         runtime=runtime.CollectionStoreRuntime(root, manager, authority_check=lambda: True),
         _idle_released=lambda: False,
         _registry_yield_since=None,
+        manager=manager,
+        _requests=deque(),
     )
     thread._write = functools.partial(runtime.StoreServer._write, thread)
     thread._registry_batch_yields = functools.partial(runtime.StoreServer._registry_batch_yields, thread)
+    thread._aside = functools.partial(runtime.StoreServer._aside, thread)
     yield thread
     if thread.runtime._handle is not None:
         thread.runtime._handle.close()

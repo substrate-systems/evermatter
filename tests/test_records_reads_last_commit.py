@@ -3664,8 +3664,9 @@ def test_the_due_copy_closes_the_gate_waits_out_open_snapshots_and_empties_the_w
         with query_runtime.query_snapshot(store, limits=query_runtime.QueryLimits()) as snapshot:
             snapshot.connection.execute("SELECT count(*) FROM sqlite_master").fetchone()  # the snapshot is open
             for number in range(12):
-                call(root, "record_memory", action="append", collection=CID, item={"title": f"Row {number}"},
-                     why="grow the WAL behind the open snapshot")
+                # An append behind the copy's wait for this snapshot answers busy after the intake wait: it retries.
+                append_once_served(root, CID, item={"title": f"Row {number}"},
+                                   why="grow the WAL behind the open snapshot")
             _until(lambda: server._wal_pending > runtime.CHECKPOINT_WAL_PAGES)
             _until(lambda: gate._closed)  # the due turn waits for the open snapshot
             late = pool.submit(lambda: call(root, "record_memory", **QUERY))
@@ -3690,8 +3691,8 @@ def test_a_read_whose_deadline_ends_at_the_gate_closed_for_the_wal_copy_names_th
     with query_runtime.query_snapshot(store, limits=query_runtime.QueryLimits()) as snapshot:
         snapshot.connection.execute("SELECT count(*) FROM sqlite_master").fetchone()  # the snapshot is open
         for number in range(12):
-            call(root, "record_memory", action="append", collection=CID, item={"title": f"Row {number}"},
-                 why="grow the WAL behind the open snapshot")
+            # An append behind the copy's wait for this snapshot answers busy after the intake wait: it retries.
+            append_once_served(root, CID, item={"title": f"Row {number}"}, why="grow the WAL behind the open snapshot")
         _until(lambda: server._wal_pending > runtime.CHECKPOINT_WAL_PAGES)
         _until(lambda: gate._closed)  # the due turn waits for the open snapshot
         with monkeypatch.context() as short, pytest.raises(OpError) as refused:
