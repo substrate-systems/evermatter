@@ -8,13 +8,14 @@ not: a file this process just created goes unseen, and a census that expects it 
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import os
 from collections.abc import Iterator
 
 _FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
 # Carried from the held descriptor: a caller that opened with O_NOATIME checks that listing left the access time alone.
 _KEPT_FLAGS = getattr(os, "O_NOATIME", 0)
+if _KEPT_FLAGS:  # O_NOATIME exists only on Linux, which has fcntl; Windows has neither.
+    import fcntl
 
 
 @contextlib.contextmanager
