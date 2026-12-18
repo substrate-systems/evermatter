@@ -18559,7 +18559,12 @@ def refusal_before_queueing(command: Command, vault_root: Path, arguments: Mappi
     """
     if reserved := reserved_paths_module.reserved_preflight(command, arguments):
         return reserved_paths_module.mutation_refusal(reserved)
-    return refusal_before_waiting(command, vault_root, arguments)
+    if (refusal := refusal_before_waiting(command, vault_root, arguments)) is not None:
+        return refusal
+    # Queue-only: a direct call waits on the store thread too, and keeps the writer's per-row report.
+    if command.name == operation_entries.RECORDS.command:
+        return record_memory_module.queue_refusal(arguments)
+    return None
 
 
 def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:

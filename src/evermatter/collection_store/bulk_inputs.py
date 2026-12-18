@@ -6,7 +6,6 @@ import datetime as dt
 import json
 import uuid
 from collections import ChainMap
-from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -45,10 +44,6 @@ class PreparedBulk:
     related: related_pages.RelatedPages | None = None
     #: Each written row's effective time, by key.
     timeline: dict = field(default_factory=dict)
-
-
-#: A store row may also state its own effective time; an import row takes its write time.
-_STORE_ROW_KEYS = records._BULK_ROW_KEYS | {"effective_at"}
 
 
 def validate(rows, why, source, on_reject):
@@ -232,14 +227,13 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
     for index, raw in enumerate(rows):
         candidate = Candidate(index)
         candidates.append(candidate)
-        if (not isinstance(raw, Mapping) or set(raw) - (records._BULK_ROW_KEYS if settlement else _STORE_ROW_KEYS)
-                or not isinstance(raw.get("item"), Mapping)):
-            candidate.error = records._bulk_reject(index, "INVALID_BULK_ROW",
-                "each row is an object {\"item\": {<field>: <value>}} with optional body, source and effective_at; a source is required on "
-                "the row or once for the batch")
+        shape = records.bulk_row_shape_refusal(
+            index, raw, records._BULK_ROW_KEYS if settlement else records._BULK_STORE_ROW_KEYS)
+        if shape is not None:
+            candidate.error = shape
             continue
         body = raw.get("body")
-        reference = raw["source"] if raw.get("source") is not None else source
+        reference = records.bulk_row_reference(raw, source)
         try:
             candidate.effective = (batch if raw.get("effective_at") is None
                                    else (timeline.stated(raw["effective_at"], now=now), True))
@@ -251,8 +245,7 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
                     raise collections.CollectionError("UNREPRESENTABLE_RECORD_BODY",
                                                       "markdown-log storage cannot represent item bodies")
             if reference is None:
-                candidate.error = records._bulk_reject(index, "SOURCE_REQUIRED",
-                    "a row needs a preserved source reference")
+                candidate.error = records.bulk_source_required(index)
                 continue
             resolved = (settlement.source if settlement is not None else
                         records._resolve_bulk_source(writer.root, reference, writer._operation.allows_file, cache))

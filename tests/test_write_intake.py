@@ -3470,6 +3470,38 @@ def _queue_a_batch(vault: Path, holder, collection: str, rows: list[dict]) -> st
     return receipt["queued_write"]["ref"]
 
 
+def test_a_bulk_write_with_malformed_rows_behind_the_queue_is_refused_at_once_and_never_queued(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: bare rows and rows with no source were queued, and the replay rejected every row only after the
+    vault freed up. A direct call keeps the writer's report of each row."""
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    record = _command("record_memory")
+    snapshot = _send(record, vault, {"action": "inspect", "collection": collection})["snapshot"]
+    plain = {
+        "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+        "operation": "add", "category": "operating_constraint", "content": "A busy vault must not lose a save",
+    }
+    paused = threading.Event()
+    real_claim = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
+    with _Hold(holder, vault):
+        first = _send(_command("observe_memory"), vault, plain)
+    rows = [ledger_item(slug="entry-0"), {"item": ledger_item(slug="entry-1")}, {"item": ledger_item(slug="entry-2")}]
+    bare = {"action": "bulk_upsert", "collection": collection, "rows": rows, "why": "record a batch of entries",
+            "expected_container_hash": snapshot}
+    with pytest.raises(OpError, match=r"3 of 3 rows would be rejected .*INVALID_BULK_ROW: rows 0; SOURCE_REQUIRED: rows 1, 2"):
+        _send(record, vault, bare, scope="principal:session-b")
+    assert [item["ref"] for item in _queue_listing(vault)] == [first["queued_write"]["ref"]]
+    paused.set()
+    _wait_for_state(vault, first["queued_write"]["ref"], "applied")
+    # Sent directly, with nothing queued, the same rows keep the writer's report of every row.
+    direct = _send(record, vault, bare, scope="principal:session-c")
+    assert direct["committed"] is False
+    assert [row["code"] for row in direct["rows"]] == ["INVALID_BULK_ROW", "SOURCE_REQUIRED", "SOURCE_REQUIRED"]
+
+
 def test_a_queued_batch_that_skips_a_refused_row_fails_naming_it_and_keeps_every_row(
     vault: Path, managers, drainer,
 ) -> None:
