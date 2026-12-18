@@ -241,11 +241,15 @@ Each reply to a call with `parts` SHALL lead with one short sentence that an age
 
 ### Requirement: A larger read does not hide what is kept
 
-A part that can be read SHALL stay `present` while more of it is fetched. Its `more` SHALL give the state, the reason and the next step of that fetch.
+A part that can be read SHALL stay `present` while more of it is fetched. Its `more` SHALL give the state, the reason and the next step of that fetch. It SHALL say that replies were not fetched only when the discussion file records a reply limit of 0.
 
 #### Scenario: A large read that takes too long
 - **WHEN** a video has a saved discussion, and a read of 10,000 comments reaches its time limit
 - **THEN** `comments` reads `present` with the saved page, and `more` reads `failed` and names a smaller count as the next step
+
+#### Scenario: A discussion without recorded limits
+- **WHEN** the file of a saved discussion records no limits
+- **THEN** no reply says that its replies were not fetched
 
 ### Requirement: A request after an end opens one new job
 
@@ -298,7 +302,7 @@ The child SHALL take `track` only as one of the three names, and `language` only
 
 ### Requirement: Two caption tracks stay apart
 
-A further caption track SHALL be filed as a text original on a kept page of its own. That page SHALL state in `caption_track` whether the uploader or the site made the track. No track SHALL replace another. The `captions` part SHALL list each track with its label, language, state and page. It SHALL name one page to read first: the uploader's track in the video's language, and otherwise the automatic one.
+A further caption track SHALL be filed as a text original on a kept page of its own. That page SHALL state in `caption_track` whether the uploader or the site made the track. No track SHALL replace another. The `captions` part SHALL list each track with its label, language, state and page. When a plain save took the automatic track, the uploader's SHALL read `failed`. It SHALL name one page to read first: the uploader's track in the video's language, and otherwise the automatic one.
 
 #### Scenario: Both at the first save
 - **WHEN** a person saves a new video link with `track: both`, and the site has both tracks
@@ -308,6 +312,10 @@ A further caption track SHALL be filed as a text original on a kept page of its 
 #### Scenario: The uploader's track comes second
 - **WHEN** a video was saved with the automatic track, and a later call brings the uploader's
 - **THEN** the part names the uploader's page as the one to read first, and the automatic track stays on the video's Source
+
+#### Scenario: A plain save finds no track by the uploader
+- **WHEN** a save that names no track takes the automatic one
+- **THEN** the uploader's track reads `failed` and says that no captions by the uploader were found in the video's language
 
 ### Requirement: A captions page without a track field keeps its track
 
@@ -387,7 +395,7 @@ A saved discussion SHALL answer each call that the limits in its file cover: the
 
 ### Requirement: The newest discussion is the one to read
 
-A limit that a call leaves out SHALL take at least what the newest discussion records: its count, and its replies when it has them. The `comments` part SHALL give the newest page with `route`, the whole call that reads its comments, most liked first. It SHALL list each earlier page under `earlier`, newest first, with its date, its counts and its own `route`.
+A limit that a call leaves out SHALL take at least what the newest discussion records: its count, and its replies when it has them. The `comments` part SHALL give the newest page with `route`, the whole call that reads its comments, most liked first. It SHALL list each earlier page under `earlier`, newest first, with its date, its counts and its own `route`, and SHALL leave out one that the caller may not read.
 
 #### Scenario: Replies after a large read
 - **WHEN** a discussion was read for 5,000 comments without replies, and a call asks for `replies: true` and gives no count
@@ -396,6 +404,15 @@ A limit that a call leaves out SHALL take at least what the newest discussion re
 #### Scenario: Two dated discussions
 - **WHEN** a video has two discussions, and an agent needs what viewers say
 - **THEN** the part's own `route` opens the newest one, and the entry in `earlier` opens the older one
+
+#### Scenario: An earlier discussion that the caller may not read
+- **WHEN** a video has two discussions, and the caller may read only the newest one
+- **THEN** `earlier` does not list the other one, and nothing in the reply says that it exists
+
+#### Scenario: An earlier and larger discussion answers
+- **WHEN** the newest discussion was read for 1,000 comments with replies and an earlier one for 5,000 without them, and a call asks for 5,000 with `replies: false`
+- **THEN** the service reads nothing, and the sentence gives the counts of the earlier one
+- **AND** the reply names its entry in `earlier`
 
 ### Requirement: A removal takes every text page of the video
 
