@@ -9641,20 +9641,19 @@ def read_memory_stored(
         return out
     path = _resolve_read_page(vault_root, path)
 
-    with store_read.request_snapshot(vault_root) if expand_embeds else nullcontext():
-        result = op_get(
-            vault_root,
-            path=_source_of_part(vault_root, path),
-            frontmatter_only=frontmatter_only,
-            include_history=include_history,
-            links=links,
-            include_raw=include_raw,
-            follow_corrections=follow_corrections,
-        )
-        if expand_embeds and isinstance(result.get("body"), str):
-            from . import unit_embeds
+    result = op_get(
+        vault_root,
+        path=_source_of_part(vault_root, path),
+        frontmatter_only=frontmatter_only,
+        include_history=include_history,
+        links=links,
+        include_raw=include_raw,
+        follow_corrections=follow_corrections,
+    )
+    if expand_embeds and isinstance(result.get("body"), str):
+        from . import unit_embeds
 
-            result["embeds"] = unit_embeds.expand(vault_root, result["path"], result["body"])
+        result["embeds"] = unit_embeds.expand(vault_root, result["path"], result["body"])
     if not (frontmatter_only or include_raw):
         result = _window_extracted_text(vault_root, result, offset)
     elif offset is not None:
