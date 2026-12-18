@@ -2087,7 +2087,8 @@ _ENRICHED_CONTEXT_MEMO: dict[tuple[tuple[str, str], bool], _EnrichedMemo] = {}
 _PREPARED_ENRICHMENT: dict[tuple[tuple[str, str], bool], dict[tuple, _EnrichedMemo]] = {}
 _CORPUS_CONTEXT_UPDATE_LOCK = threading.RLock()
 _CORPUS_CONTEXT_CACHE_MAX_VAULTS = 2
-#: How often one advance derives again after another thread replaced the entry that it read.
+#: How often one advance derives again after another thread replaced the entry that it read, and how
+#: many lookups a reconcile makes when the vault keeps changing under it before it builds instead.
 _CORPUS_SWAP_ATTEMPTS = 3
 
 #: Bounds populate-on-miss (#539). Both halves exist because that build is
@@ -2252,16 +2253,6 @@ CHECKPOINT_DIFFERS = "checkpoint_differs"
 LOCK_BUSY = "lock_busy"
 
 
-def _file_events_serve(root: Path) -> bool:
-    """Whether the registry of file events can prove a resident corpus, asked before the corpus lock.
-
-    Never in store mode, so that no caller there, the store thread among them, waits for that lock.
-    ``is_live`` alone does not say so: a worker promoted from standby has a live registry that nothing
-    maintains.
-    """
-    return not find_corpus.store_serves(root) and freshness.is_live(root, "vault")
-
-
 def current_reference_identity_snapshot(
     vault_root: Path,
     *,
@@ -2288,7 +2279,7 @@ def current_reference_identity_snapshot(
             on_decline(reason)
 
     root = Path(vault_root)
-    if not _file_events_serve(root):
+    if not find_corpus.file_events_serve(root, "vault"):
         return decline("events_not_live")
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         if not tolerate_external_pending and freshness.external_pending(root):
@@ -2334,7 +2325,7 @@ def reference_identity_snapshot_is_current(
     :func:`current_reference_identity_snapshot`.
     """
     root = Path(vault_root)
-    if not _file_events_serve(root):
+    if not find_corpus.file_events_serve(root, "vault"):
         return False
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         if (
@@ -2467,7 +2458,7 @@ def current_writer_resolver_entries(
     except Exception:  # noqa: BLE001 - an unkeyable root has no authority
         return decline("unkeyable")
 
-    if not _file_events_serve(root):
+    if not find_corpus.file_events_serve(root, "vault"):
         return decline("events_not_live")
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         if freshness.external_pending(root):
@@ -3189,7 +3180,7 @@ def link_corpus_coming(vault_root: Path, declined: str | None) -> bool:
     live events no published corpus can be borrowed.
     """
     root = Path(vault_root)
-    if not corpus_context_cache_enabled() or not freshness.is_live(root, "vault"):
+    if not corpus_context_cache_enabled() or not find_corpus.file_events_serve(root, "vault"):
         return False
     if declined not in (CORPUS_ABSENT, CHECKPOINT_DIFFERS, LOCK_BUSY):
         return False

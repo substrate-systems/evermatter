@@ -1222,6 +1222,43 @@ def test_bounded_passes_share_one_walk_and_reach_every_file(
     assert len(walks) == 1
 
 
+def test_a_walk_paused_in_a_bulk_pass_does_not_wait_for_requests_when_a_plain_pass_goes_on_with_it(
+    vault: Path,
+) -> None:
+    """Defect that this guards: the walk decided once, in the pass that made it, to wait for requests at each file,
+    so the startup pass that resumed it outside a bulk scope waited up to 2 s a file while requests ran."""
+    from evermatter import foreground_priority
+
+    media_processing = _media_processing()
+    for number in range(8):
+        media_processing.reconcile_media(vault, _drop_media(vault, f"recording-{number}.mp3"))
+    media_processing.reconcile_all_media(vault, limit=1)  # leaves a cursor, so the next walk searches for it
+    media_processing._PAUSED_WALKS.clear()
+    with foreground_priority.bulk():
+        media_processing.reconcile_all_media(vault, limit=2)
+    assert media_processing._PAUSED_WALKS
+
+    running, release = threading.Event(), threading.Event()
+
+    def request() -> None:
+        with foreground_priority.foreground():
+            running.set()
+            release.wait(timeout=5)
+
+    beside = threading.Thread(target=request, daemon=True)
+    beside.start()
+    assert running.wait(timeout=5)
+    started = time.monotonic()
+    try:
+        media_processing.reconcile_all_media(vault, limit=2)
+    finally:
+        took = time.monotonic() - started
+        release.set()
+        beside.join(timeout=5)
+
+    assert took < foreground_priority.MAX_YIELD_SECONDS / 2, took
+
+
 def test_a_paused_walk_whose_files_have_gone_does_not_fail_the_next_pass(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

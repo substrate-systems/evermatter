@@ -2096,6 +2096,7 @@ class FileWatcher:
         # In a server process the sweep's owned walk also compares each folder with the listing cache.
         comparison = listing_cache.sweep_comparison(self._vault_root)
         try:
+            # No stop, unlike the passes below: a stop raises at the next yield, and the sweep's can sit inside an import.
             with foreground_priority.bulk():
                 report = importer.sweep(on_listing=None if comparison is None else comparison.compare)
             self._after_import(report)

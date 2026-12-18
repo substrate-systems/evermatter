@@ -537,6 +537,16 @@ def store_serves(vault_root: Path) -> bool:
     return mode.store_mode_for_reads(vault_root)
 
 
+def file_events_serve(vault_root: Path, scope: str) -> bool:
+    """Whether ``scope``'s registry of file events names every change to this vault's pages.
+
+    Never in store mode: the importer settles writes there and nothing maintains the registry, yet a
+    worker promoted from standby rebaselines it live, so ``freshness.is_live`` alone says yes for ever.
+    Every check of "do file events prove this" asks here, not ``is_live``.
+    """
+    return not store_serves(vault_root) and freshness.is_live(vault_root, scope)
+
+
 def corpus_paths(
     vault_root: Path,
     scope: str,

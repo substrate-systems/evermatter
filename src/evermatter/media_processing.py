@@ -1002,7 +1002,9 @@ def _iter_rotating_governed_media(
         return
 
     found_cursor = False
-    for binary in foreground_priority.yielding_in_bulk(_iter_governed_media(vault, kb_root)):
+    for binary in _iter_governed_media(vault, kb_root):
+        # Asked at each file, not once: a paused walk is resumed by later passes, inside a bulk scope or not.
+        foreground_priority.yield_in_bulk()
         relative = binary.relative_to(vault).as_posix()
         if found_cursor:
             yield binary
