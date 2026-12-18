@@ -228,8 +228,14 @@ def _read_fallback(vault: Path) -> _Fallback:
         return _NO_FALLBACK
     except OSError as error:
         # A closed config folder hides the manifest as well, so a hold here would freeze every vault; say it instead.
+        if isinstance(error, PermissionError):
+            # Name the folder that is closed: the first one from the root that this user cannot search.
+            closed = next((folder for folder in reversed(path.parents) if not os.access(folder, os.X_OK)), path.parent)
+            fix = f"give this user search (x) permission on {closed}"
+        else:
+            fix = f"repair the path to {path}"
         _warn_once("service.env", str(path), f"{path} cannot be checked ({error.strerror}); "
-                   f"a read-only mode it sets is not read; give this user search (x) permission on {path.parent}")
+                   f"a read-only mode it sets is not read; {fix}")
         return _NO_FALLBACK
     managed = managed_vault_root()
     if managed is None:
