@@ -39,7 +39,7 @@ def default_lifetime() -> float:
     """Seconds that a store read may hold its slot, the Records deadline's wall bound (design D6)."""
     from ..query_engine import runtime
 
-    return runtime.WALL_BACKSTOP_MS / 1000
+    return runtime.wall_backstop_ms() / 1000
 
 
 #: Seconds past the drain bound that a closed gate is expected to stay closed for the copy itself. A reader that

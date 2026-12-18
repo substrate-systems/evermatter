@@ -63,7 +63,7 @@ _GUARD_MODULES = Path("tests/pr_guard_modules.txt")
 #: The measured test time one changed-tests group may carry. `--dist loadfile`
 #: can run one module's share on a single worker, so this stays below the core
 #: job's `--session-timeout` (1400 s) with room for one 180 s test and new tests.
-#: The harness tier caps a worker at 900 s, which holds while no single harness
+#: The harness tier caps a worker at 1320 s, which holds while no single harness
 #: module's measured share exceeds it; the full harness shards enforce the same bound.
 _GROUP_SECONDS = 1000
 

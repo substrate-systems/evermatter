@@ -287,6 +287,8 @@ def test_an_invalid_binding_is_unevaluated_not_guessed(
     unevaluated = (report.metadata or {})[FAMILY]["unevaluated"]
     assert [entry["collection"] for entry in unevaluated] == [INCIDENTS_PATH]
     assert unevaluated[0]["reason"] == reason
+    # The worklist and the review pass read the family's coverage, not its metadata.
+    assert report.metadata["coverage"][FAMILY] == "unknown"
 
 
 def test_a_binding_on_a_non_records_profile_is_unevaluated(tmp_path: Path) -> None:

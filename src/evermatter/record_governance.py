@@ -2832,7 +2832,7 @@ def _presentation_inspection(
 
 @canonical_read
 def visible_collection_titles(
-    vault_root: Path, *, semantic_profile: str
+    vault_root: Path, *, semantic_profile: str, title: str | None = None
 ) -> tuple[tuple[tuple[str, str], ...], int]:
     """The `(title, manifest_path)` of each collection of this profile whose manifest the caller may see,
     and how many more such collections live in a store this thread does not serve, so their titles are unknown.
@@ -2842,13 +2842,17 @@ def visible_collection_titles(
     `_authorize` of each manifest path, as the manifest-path route does, so a collection that route
     withholds is neither listed nor counted. It decides visibility only and emits no release receipt,
     as a link projector's `visible_path` does; `released_manifest_paths` records what a reply lists.
+
+    A caller that looks for one ``title`` may pass it: where the store's title index can say which store
+    collections carry it, the others are left out unread. The listed titles then include every visible
+    collection that carries ``title``, and the unserved count is unchanged.
     """
     root = Path(vault_root)
     with authorization_pass(root):
         # A duplicated identity is the refusal of the collection that carries it, not of every title.
         manifests, unreadable = collections.discover_collections_with_errors(
             root, authorize_path=lambda path: _authorize(root, path),
-            reject_duplicates=False, semantic_profile=semantic_profile,
+            reject_duplicates=False, semantic_profile=semantic_profile, title=title,
         )
     titles = tuple((manifest.title, manifest.path) for manifest in manifests
                    if manifest.semantic_profile == semantic_profile)

@@ -438,16 +438,38 @@ The discussion file SHALL record the provider, the provider id, the canonical pa
 
 ### Requirement: The discussion is bounded by a configured maximum
 
-The command SHALL keep at most the number of comments that the service reports as its maximum. It SHALL take the first comments in the order of the metadata and SHALL order them by no field. It SHALL state how many comments it kept of how many the metadata held. A service that reports no maximum SHALL get no discussion, and the command SHALL say so.
+The command SHALL keep at most the number of comments that the service reports as its maximum. It SHALL take the first comments in the order of the metadata and SHALL order them by no field. It SHALL state how many comments it kept of how many the metadata held, and the count the site states when that differs from the number held (or that the total is unknown), naming no cause. A service that reports no maximum SHALL get no discussion, and the command SHALL say so.
 
 #### Scenario: More comments than the maximum
 - **WHEN** the metadata holds 1,200 comments and the service's maximum is 500
 - **THEN** the file keeps the first 500 in the metadata's order
 - **AND** the output states 500 kept of 1,200
 
+#### Scenario: The site states more comments than the metadata held
+- **WHEN** the metadata holds 1,200 comments, states a `comment_count` of 1,500, and the service's maximum is 10,000
+- **THEN** the first output line states 1,200 comments and that the site states 1,500, and names no cause
+
 #### Scenario: An older service
 - **WHEN** the pre-check reply holds no discussion settings, as an older service's reply does
 - **THEN** the command files the media file without a discussion and says that the service does not keep one
+
+### Requirement: Metadata without comments says so
+
+When the service keeps a discussion and the metadata tied to the link states a comment count above zero and holds no comments, the command SHALL file no discussion. Its first output line SHALL say that the metadata holds none of the comments the site states, that the post is saved without them and a rerun will not add them, and name the downloader option that writes them for a later post.
+
+#### Scenario: The downloader wrote only the count
+- **WHEN** the metadata states `comment_count` 1,500 and holds no `comments` list
+- **THEN** no discussion file is filed
+- **AND** the first output line says that the post is saved without them, that a rerun will not add them, and names the option that writes them
+
+### Requirement: A discussion file stays readable by one query
+
+The command SHALL keep comments, in the metadata's order, only while the discussion file fits the bytes that `dataset.query` reads. The file SHALL record whether that bound stopped it, so a rerun reports the file's own counts. When that bound stops it before the comment maximum, the first output line SHALL state the kept count and say that the rest would make the file too large to read back.
+
+#### Scenario: Long comments reach the read bound
+- **WHEN** the metadata holds 900 comments of 40,000 characters each and the maximum is 10,000
+- **THEN** the file keeps the first comments whose bytes fit the read bound, in order
+- **AND** the first output line states how many were kept of 900 and that the rest would make the file too large to read back
 
 ### Requirement: The pre-check reports the discussion settings
 
@@ -480,7 +502,7 @@ The service SHALL take the discussion file in parts when it is larger than one r
 
 #### Scenario: The maximum is over the ceiling
 - **WHEN** the maximum setting is `10001`
-- **THEN** `sources.by_url` returns 500 and the service logs a warning
+- **THEN** `sources.by_url` returns 10,000, which is the default, and the service logs a warning
 
 ### Requirement: The discussion is filed once, before the Source
 

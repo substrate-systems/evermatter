@@ -429,7 +429,7 @@ collection has one unambiguous child container.
 
 Examples:
 
-- "Remember this decision" -> write a concise compiled note and report `Saved -> <title>`.
+- "Remember this decision" -> write a concise compiled note and relay `user_summary`, including the vault name.
 - "What did I conclude about onboarding?" -> reuse current context, search the remaining gaps with `search_memory`,
   cite hits, and retry with adjacent terms before you treat a miss as meaningful.
 - "Save this article" -> `save_source` with provenance. Ask about compiling only if a conclusion is present.

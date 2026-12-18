@@ -31,6 +31,7 @@ from .. import (
     planning,
     record_formats,
     records,
+    request_budget,
     sensitivity_classes,
     state_paths,
     sync_providers,
@@ -213,6 +214,8 @@ class CollectionWriter:
         self._bulk_inputs = None
         self._record_inputs = None
         self._record_authorization = None
+        # Each collection's owed row proofs at this mutation's start check, before its own writes owe more.
+        self._lineage_backlog: dict[str, int] = {}
 
     def _require_operation_context(self) -> None:
         self.handle.require_owner_thread()
@@ -236,14 +239,48 @@ class CollectionWriter:
             self._operation = None
 
     def _precommit(self, manifest):
+        # Bind before the release check: the row proof reads each row's Sources from the bindings, and a later
+        # binding owes the row again, so a check after it (an import batch's settlement) would find it unproven.
+        self._bind_sources(manifest.collection_id)
         if self._publication is not None:
             self._publication.precommits[manifest.collection_id] = manifest
-        self._operation.require_collection(manifest.collection_id, refresh=True)
+        self._recheck_publication(manifest.collection_id)
+
+    def _bind_sources(self, cid):
+        """Persist the Source bindings that this publication's transactions on ``cid`` planned, each once."""
+        pending = getattr(self._publication, "source_bindings", {})
+        for txn_id, (collection_id, bindings) in tuple(pending.items()):
+            if collection_id != cid:
+                continue
+            del pending[txn_id]
+            keys = tuple(dict.fromkeys(binding.item_key for binding in bindings))
+            row_ids = dict(self.connection.execute(
+                "SELECT item_key,row_id FROM item_rows WHERE collection_id=? "
+                "AND item_key IN (SELECT value FROM json_each(?))", (cid, _json(keys))))
+            version_sources.persist(self, bindings, txn_id=txn_id, row_ids=row_ids)
+
+    def _recheck_publication(self, cid):
+        from ..vault_store import sensitivity_lineage
+
+        if not self._operation.withholds_unproven_classes:
+            self._operation.require_collection(cid, refresh=True)
+            return
+        sensitivity_lineage.prove_owed_rows(self.connection, self.root, cid, BULK_UPSERT_MAX_ROWS)
+        try:
+            self._operation.require_collection(cid, refresh=True)
+        except governance.RowsUnproven:
+            before = self._lineage_backlog.get(cid)
+            if before is not None and before <= BULK_UPSERT_MAX_ROWS:
+                owed = len(sensitivity_lineage.collection_debt(self.connection, cid, before + BULK_UPSERT_MAX_ROWS + 1))
+                if owed - before > BULK_UPSERT_MAX_ROWS:
+                    # The write's own debt rolls back with it, so no tick proves it and a retry would wait forever.
+                    raise governance.RowsExceedProof() from None
+            raise
 
     def _publication_refused(self, cid):
         """Whether the write authorization refuses this collection: the check ``_precommit`` ends a publication on."""
         try:
-            self._operation.require_collection(cid, refresh=True)
+            self._recheck_publication(cid)
         except collections.CollectionError as error:
             if error.code != "COLLECTION_NOT_FOUND":
                 raise
@@ -281,6 +318,7 @@ class CollectionWriter:
                     )
                 batch = self._publication = views.PublicationBatch(self, stop=stop, defer_physical=defer_physical)
                 self._row_counts = {}
+                self._lineage_backlog = {}
                 if self._view_edit is not None and not self._view_edit.get("partial_log"):
                     # The edited bytes become canonical here, so displacing them loses nothing.
                     batch.accept(self._view_edit["path"], self._view_edit["digest"])
@@ -333,9 +371,11 @@ class CollectionWriter:
                 raise connection.CollectionStoreError(
                     "COLLECTION_STORE_DIVERGED", "foreign view input was preserved; business mutation was refused"
                 )
-        except BaseException:
+        except BaseException as error:
             if batch is not None and not batch.committed:
                 batch.rollback()
+            if isinstance(error, governance.RowRefusal):
+                raise error.outcome() from None
             raise
         finally:
             self._publication = None
@@ -407,8 +447,15 @@ class CollectionWriter:
     ):
         """The collection row, manifest and declared type; `action` is the writer action that asked, for a refusal's advice."""
         row = self._collection_row(selector, facade_profile=facade_profile)
-        with self._authorization() as operation:
+        with self._authorization() as operation, governance.row_refusal_outcomes():
             operation.require_collection(row["collection_id"], complete=operation.mutation)
+            cid = row["collection_id"]
+            if (operation.mutation and self._publication is not None and cid not in self._lineage_backlog
+                    and operation.withholds_unproven_classes):
+                from ..vault_store import sensitivity_lineage
+
+                self._lineage_backlog[cid] = len(sensitivity_lineage.collection_debt(
+                    self.connection, cid, BULK_UPSERT_MAX_ROWS + 1))
         manifest, declared = self._collection_manifest(row)
         profile = facade_profile or (self._facade_profile if operation.mutation else None)
         if profile is not None and not (profile == "records" and not operation.mutation) and manifest.semantic_profile != profile:
@@ -479,8 +526,7 @@ class CollectionWriter:
         Only a reader of the whole row gets the body, as only such a reader got the item file. Call
         it inside ``read_collection``, after the row itself was released.
         """
-        subject = next(iter(governance.iter_subjects(
-            self.connection, cid, self._operation.logical_vault_id, row_key=key)), None)
+        subject = next(self._operation.iter_subjects(cid, row_key=key), None)
         row = self.connection.execute(
             "SELECT body FROM items WHERE collection_id = ? AND item_key = ?", (cid, key)).fetchone()
         if row is None or not self._operation.reads_whole_row(cid, subject):
@@ -527,32 +573,72 @@ class CollectionWriter:
         one case where the sweep still needs to know it exists.
         """
         with self.read_snapshot():
-            manifests = []
-            for cid, path in self._admitted_entries(semantic_profile):
-                with call_spans.span("records.inventory_store_visibility"):
-                    shown = self._shown(cid, path, authorize_path)
-                if not shown:
-                    continue
-                if len(manifests) >= min(max_candidates, max_raw_candidates):
-                    raise collections.CollectionError(
-                        "COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect"
-                    )
-                # Read discovery already admitted the manifest; row admission belongs to the census.
-                with call_spans.span("records.inventory_store_manifest"):
-                    manifest = (self._collection(cid)[1] if self._operation.mutation
-                                else self._collection_manifest(self._collection_row(cid))[0])
-                with call_spans.span("records.inventory_store_fields"):
-                    manifests.append(self._operation.field_plan(manifest).manifest)
-            return tuple(manifests), ()
+            entries = self._admitted_entries(semantic_profile, self._ownership_proof())
+            return self._released_manifests(entries, authorize_path, min(max_candidates, max_raw_candidates)), ()
+
+    def discover_titled(self, title, *, authorize_path=None, max_candidates=512, max_raw_candidates=512,
+                        semantic_profile=None):
+        """`discover_collections` narrowed to the collections that the store's title index files under ``title``.
+
+        It returns those releasable manifests and the number of admitted collections that the full sweep
+        would read, which bounds how many it could release. It decides visibility and loads a manifest only
+        for a collection that carries the title. It returns None where the index cannot answer, so the
+        caller reads every collection: the index lists Records collections only, and an index whose stamp
+        no longer matches this reader's declarations is stale.
+        """
+        if semantic_profile != collection_profiles.RECORDS_PROFILE.name:
+            return None
+        with self.read_snapshot():
+            proof = self._ownership_proof()
+            if proof.titles_at(self.connection, check=request_budget.checkpoint) is None:
+                return None
+            entries = self._admitted_entries(semantic_profile, proof)
+            titled = {cid for cid, _path, _title in proof.titled_records(title)}
+            manifests = self._released_manifests([entry for entry in entries if entry[0] in titled], authorize_path,
+                                                 min(max_candidates, max_raw_candidates))
+            return manifests, len(entries)
+
+    def released_manifest(self, selector):
+        """The manifest that `discover_collections` releases for the one admitted collection ``selector`` names, or None.
+
+        It decides only that collection's visibility, so a caller that needs one collection does not pay for
+        every collection in the store.
+        """
+        with self.read_snapshot():
+            proof = self._ownership_proof()
+            entry = proof.selected(self.root, selector)
+            if entry is None or entry["collection_id"] not in proof.admitted:
+                return None
+            manifests = self._released_manifests([(entry["collection_id"], entry["manifest_path"])], None, 1)
+            return manifests[0] if manifests else None
+
+    def _released_manifests(self, entries, authorize_path, limit) -> tuple:
+        """The field-planned manifests of those of ``entries`` that the caller may see, at most ``limit`` of them."""
+        manifests = []
+        for cid, path in entries:
+            with call_spans.span("records.inventory_store_visibility"):
+                shown = self._shown(cid, path, authorize_path)
+            if not shown:
+                continue
+            if len(manifests) >= limit:
+                raise collections.CollectionError(
+                    "COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect"
+                )
+            # Read discovery already admitted the manifest; row admission belongs to the census.
+            with call_spans.span("records.inventory_store_manifest"):
+                manifest = (self._collection(cid)[1] if self._operation.mutation
+                            else self._collection_manifest(self._collection_row(cid))[0])
+            with call_spans.span("records.inventory_store_fields"):
+                manifests.append(self._operation.field_plan(manifest).manifest)
+        return tuple(manifests)
 
     def collection_proof(self):
         """The store's ownership proof and title index, before it decides what one caller may read."""
         with self.read_snapshot():
             return self._ownership_proof()
 
-    def _admitted_entries(self, semantic_profile) -> list[tuple[str, str]]:
+    def _admitted_entries(self, semantic_profile, proof) -> list[tuple[str, str]]:
         """The admitted collections of the store's ownership proof, by manifest path, of one profile when named."""
-        proof = self._ownership_proof()
         return sorted(((entry["collection_id"], entry["manifest_path"]) for entry in proof.entries
                        if entry["collection_id"] in proof.admitted
                        # A marker entry without a recorded profile may still be of the asked one.
@@ -580,17 +666,18 @@ class CollectionWriter:
             return tuple(cid for cid in identities
                          if cid in paths and self._shown(cid, paths[cid], authorize_path))
 
-    def released_item_keys(self, collection_id, item_keys):
-        """The item keys of ``item_keys`` that name a Planning row of ``collection_id`` that this caller may read.
+    def released_item_keys(self, collection_id, item_keys, *, facade_profile="planning"):
+        """The item keys of ``item_keys`` that name a row of ``collection_id`` that this caller may read.
 
-        The collection is admitted as a Planning query admits it, so a collection the caller may not read, an
-        unknown one and one of another profile release nothing. The rows are then decided together
-        (`OperationAuthorization.released_rows`): one decision for each set of rows that the policy treats alike.
+        The collection is admitted as a query of ``facade_profile`` admits it, so a collection the caller may not
+        read and an unknown one release nothing; a Planning caller also gets nothing from another profile. The
+        rows are then decided together (`OperationAuthorization.released_rows`): one decision for each set of
+        rows that the policy treats alike, where `_allowed_item_keys` decides each row.
         """
         wanted = json.dumps(sorted(set(item_keys)))
         with self.read_snapshot():
             try:
-                self._collection(collection_id, facade_profile="planning")
+                self._collection(collection_id, facade_profile=facade_profile)
             except collections.CollectionError:
                 return frozenset()
             rows = dict(self.connection.execute(
@@ -644,8 +731,7 @@ class CollectionWriter:
             if manifest.view_mode == summary.SUMMARY:
                 return frozenset(
                     subject.basis.identity.removeprefix(prefix)
-                    for subject in governance.iter_subjects(self.connection, manifest.collection_id,
-                                                            self._operation.logical_vault_id, item_keys=keys)
+                    for subject in self._operation.iter_subjects(manifest.collection_id, item_keys=keys)
                     if self._operation.decision(subject).level >= 6
                 )
             wanted = {prefix + key for key in keys}
@@ -674,11 +760,8 @@ class CollectionWriter:
             own_ref = collections._profile_item_ref(manifest.semantic_profile, cid, key)  # noqa: SLF001
             if row[0] != path and context_refs.stored(own_ref) != context_refs.stored(path):
                 return None
-            manifest = next(governance.iter_subjects(
-                self.connection, cid, self._operation.logical_vault_id,
-                identity=manifest_path, include_held=False), None)
-            item = next(governance.iter_subjects(
-                self.connection, cid, self._operation.logical_vault_id, row_key=key, include_held=False), None)
+            manifest = next(self._operation.iter_subjects(cid, identity=manifest_path, include_held=False), None)
+            item = next(self._operation.iter_subjects(cid, row_key=key, include_held=False), None)
             if manifest is None or item is None or any(
                     self._operation.decision(subject).level < 6 for subject in (manifest, item)):
                 return None
@@ -1095,9 +1178,7 @@ class CollectionWriter:
         """
         self._publication.business_started = True
         seq, previous = chain.recorded_head(self.connection)
-        txn_id = self.connection.execute(
-            "SELECT COALESCE(MAX(txn_id), 0) + 1 FROM txns"
-        ).fetchone()[0]
+        txn_id = self.connection.execute(schema.NEXT_TXN_ID_SQL).fetchone()[0]
         generation = 0 if row is None else row["generation"]
         before_manifest = None if row is None else row["manifest_version"]
         after_manifest = 1 if row is None else before_manifest + (operation == "revise")
@@ -1141,7 +1222,7 @@ class CollectionWriter:
                 ordinal: (current, prior) for ordinal, current, prior in _source_completeness or ()}
             if not hasattr(self._publication, "source_bindings"):
                 self._publication.source_bindings = {}
-            self._publication.source_bindings[txn_id] = _source_bindings
+            self._publication.source_bindings[txn_id] = (manifest.collection_id, _source_bindings)
         if _timeline is not None:
             # The stated facts join the event material, so the hash chain covers them; the marker says so.
             event["timeline"] = timeline.event_member(_timeline)
@@ -1210,13 +1291,11 @@ class CollectionWriter:
         if not valid:
             raise RuntimeError("writer constructed an invalid collection receipt")
         data = {**txn, "receipt_json": _json(receipt)}
-        bindings = getattr(self._publication, "source_bindings", {}).get(txn["txn_id"], ())
-        if bindings:
-            keys = tuple(dict.fromkeys(binding.item_key for binding in bindings))
-            row_ids = dict(self.connection.execute(
-                "SELECT item_key,row_id FROM item_rows WHERE collection_id=? "
-                "AND item_key IN (SELECT value FROM json_each(?))", (txn["collection_id"], _json(keys))))
-            version_sources.persist(self, bindings, txn_id=txn["txn_id"], row_ids=row_ids)
+        self._bind_sources(txn["collection_id"])
+        if txn["manifest_version_before"] != txn["manifest_version_after"]:
+            from ..vault_store import sensitivity_lineage
+
+            sensitivity_lineage.owe_changed_manifest(self.connection, self.root, txn["collection_id"])
         from . import history
 
         through = history.verify(self.connection, txn["collection_id"],
@@ -1529,7 +1608,7 @@ class CollectionWriter:
 
     def _require_detached_path(self, manifest, path, item=None):
         """Check the proposed path against canonical metadata, never detached frontmatter."""
-        subjects = governance.iter_subjects(self.connection, manifest.collection_id, "unbound",
+        subjects = self._operation.iter_subjects(manifest.collection_id,
             **({"identity": manifest.path} if item is None else {"row_key": item["item_key"]}))
         try:
             subject = next(subjects)
@@ -2944,6 +3023,7 @@ class CollectionWriter:
         if plan is not None and plan.sources_prepared:
             if tuple(sources) != plan.source_arguments:
                 raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "explicit Source arguments changed after preparation")
+            self._operation.require_identified_sources(plan.explicit)
             return ([value.path for value in plan.explicit], [value.guard for value in plan.explicit], list(plan.explicit))
         validated, guards, resolved_sources = [], [], []
         cache = {}
@@ -2957,6 +3037,7 @@ class CollectionWriter:
             validated.append(relative)
             guards.append(guard)
             resolved_sources.append(resolved)
+        self._operation.require_identified_sources(resolved_sources)
         return validated, guards, resolved_sources
 
     def _require_items_capacity(self, cid):

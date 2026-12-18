@@ -216,6 +216,9 @@ writes:
   unit's loopback server. `"remote_owner": true` makes the loopback sign-in act
   as the vault's owner, as the personal service is configured. Without it the sign-in is a separate
   principal, and the product withholds the task context (declared methods and leads) from it.
+- `"https_origin": true` (an http case) gives the loopback server an HTTPS public origin on its port, as the
+  personal service behind its TLS tunnel has. The product mints download and excerpt links only under such an
+  origin. The session still connects over loopback HTTP, and nothing in the unit fetches those links.
 - `"shell": false` (a case with files) withholds the Claude actor's shell, so it plays a client
   that holds its files only as handles, such as a chat app whose sandbox has no network. The OpenAI
   actor has no shell in any case.
@@ -326,7 +329,8 @@ A case file's `library` may hold a `{"kind": "remote", "url": ..., "sha256": ...
 work directory does not hold, which the prompt lists as a chat client does (`file_name`, `file_id`,
 `download_url`) for the server to fetch. The `sha256` is the digest of the bytes at that HTTPS URL, taken from
 the bytes and never from a system's output, so `source_saved`, `file_kept` and `evidence_kept` compare the stored
-original with it. `evidence_kept` is a list of file names; each must be stored by an Evidence page, and a Source
+original with it. A library may also build an `mp4` video whose frames print their own index and time, or an `m4a`
+recording of sine passages, with PyAV (`fixtures.py`); run such a case under `uv run --extra frame-codecs`. `evidence_kept` is a list of file names; each must be stored by an Evidence page, and a Source
 that holds the bytes does not count.
 
 `"save_fault"` (an http case) gives the session's first save an outcome that no product setting produces.

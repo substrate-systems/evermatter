@@ -233,10 +233,14 @@ def verify_codex_wiring(home: HookHome) -> list[str]:
         # 869-885): the installer must not wire one.
         if _entries(settings, "SessionEnd"):
             problems.append("SessionEnd: codex must not wire SessionEnd")
+        # The installer renders commandWindows only on Windows; elsewhere it would name a path the host cannot run.
+        on_windows = os.name == "nt"
         for event in CODEX_EVENTS:
             for entry in _entries(settings, event):
-                if "commandWindows" not in entry:
+                if on_windows and "commandWindows" not in entry:
                     problems.append(f"{event}: codex entry lacks commandWindows")
+                if not on_windows and "commandWindows" in entry:
+                    problems.append(f"{event}: codex entry carries commandWindows off Windows")
                 break
     return problems
 

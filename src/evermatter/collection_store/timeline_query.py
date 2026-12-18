@@ -542,13 +542,10 @@ def _warming(writer, manifest, field: str) -> collections.CollectionError:
 
 def _whole(writer, cid: str, row_ids: list[int]) -> set[int]:
     """The page rows that the caller reads whole, decided from one read of their subjects."""
-    from . import governance
-
     operation = writer._operation
     if not row_ids:
         return set()
-    return operation.whole_rows(cid, list(governance.iter_subjects(writer.connection, cid, operation.logical_vault_id,
-                                                                    row_ids=row_ids)))
+    return operation.whole_rows(cid, list(operation.iter_subjects(cid, row_ids=row_ids)))
 
 
 def _provenance(writer, spans: list[tuple[int, timeline.Span]]) -> tuple[dict[int, str | None], dict]:

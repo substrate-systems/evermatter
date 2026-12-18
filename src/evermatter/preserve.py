@@ -2668,11 +2668,23 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
     def text(value: str | None) -> str:
         return "null" if value is None else yaml_scalar(value)
 
+    # A set's seconds per language, as a flow mapping with quoted keys: an unquoted `no` (Norwegian) reads as a boolean.
+    languages = (
+        []
+        if asr.languages is None
+        else [("asr_languages", json.dumps({code: round(seconds, 2) for code, seconds in asr.languages.items()}, ensure_ascii=False))]
+    )
+    # Under a set, what decided the opening language and how many windows voted, so a wrong language is diagnosable.
+    if asr.language_rule is not None:
+        languages.append(("asr_language_rule", text(asr.language_rule)))
+    if asr.voting_windows is not None:
+        languages.append(("asr_voting_windows", str(asr.voting_windows)))
     fields = [
         ("asr_language", text(asr.language)),
         ("asr_language_probability", number(asr.language_probability, 4)),
         ("asr_language_source", text(asr.language_source)),
         (_ASR_MODE_FIELD, text(asr.language_mode)),
+        *languages,
         ("asr_decoding", text(asr.decoding)),
         ("asr_speech_seconds", number(asr.speech_seconds, 2)),
         ("asr_duration_seconds", number(asr.duration_seconds, 2)),

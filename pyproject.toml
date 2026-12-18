@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.245.0" # x-release-please-version
+version = "0.248.1" # x-release-please-version
 description = "Memory and knowledge for AI assistants, over owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -145,7 +145,8 @@ embeddings = [
 # Select with EVERMATTER_EMBED_BACKEND=onnx; `auto` picks torch whenever it is importable.
 embeddings-onnx = [
     "onnxruntime>=1.20",
-    "tokenizers>=0.20",       # fast tokenizer, no torch and no transformers
+    # 1.0 removed Tokenizer.enable_truncation, which the ONNX and CLIP encoders call.
+    "tokenizers>=0.20,<1",    # fast tokenizer, no torch and no transformers
     "huggingface-hub>=0.24",  # resolves the published ONNX export from the hub cache
     "sqlite-vec>=0.1.6",
 ]
@@ -190,7 +191,7 @@ media-cpu = [
 # faster-whisper) bundles ffmpeg for audio/video decode. See README for sm_120.
 media = [
     "evermatter[media-cpu]",
-    "faster-whisper>=1.1",  # 1.1.0 added BatchedInferencePipeline and the multilingual option
+    "faster-whisper>=1.2,<2",  # the decoding policy in media_models.json, declared sets included, is checked on 1.2.x; the set path calls encode and detect_language, which a major release may change
     "ctranslate2>=4.6.3,<5",
     # CUDA-12 runtime owned by CTranslate2 on Linux and Windows. torch's cuBLAS
     # major is independent; the media parent discovers these wheel directories
@@ -264,7 +265,7 @@ dev = [
     # Exact paired-binary decision bounds in the tool-selection evaluation.
     "scipy>=1.17.1,<2",
     "tiktoken>=0.7",
-    "tokenizers>=0.20",
+    "tokenizers>=0.20,<1",
     # The tenant lock vector generator and its drift test derive Argon2id through it;
     # 44 is the first release with Argon2id.
     "cryptography>=44",

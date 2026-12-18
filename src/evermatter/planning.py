@@ -250,7 +250,7 @@ def normalize_item(
     planning_values = PlanningValues(vault_root)
     values = dict(item)
     if apply_defaults:
-        values.setdefault("kind", "work-item")
+        values.setdefault("kind", _DEFAULT_KIND)
         if not _is_area(values):
             values.setdefault("status", "candidate")
             values.setdefault("lifecycle", "active")
@@ -271,13 +271,56 @@ def normalize_item(
         )
     # The registry names the governed fields. A deliverable must declare each
     # governed field an area may not carry; any other governed field is optional.
+    refused: list[str] = []
     for name in planning_values.fields():
         if name != "kind" and (name in values or (not area and name in _AREA_FORBIDDEN)):
-            _governed(planning_values, values, stored, name)
+            if (refusal := _governed_refusal(planning_values, values, stored, name)) is not None:
+                if refusal.code != "INVALID_PLAN":
+                    # A value refused already stays the answer; unreadable values only stop the collection.
+                    if refused:
+                        break
+                    raise refusal
+                refused.append(refusal.reason)
+    if refused:
+        raise _values_refusal(planning_values, values, refused, new_item=not area and stored is None)
     if not area:
         _validate_lifecycle(values, planning_values, stored)
     _validate_optional(values, validate_motivation=validate_motivation)
     return values
+
+
+#: The kind that `normalize_item` gives an item that names none.
+_DEFAULT_KIND = "work-item"  # nosemgrep: ep-word-literal -- the shipped default kind, which `normalize_item` already fixed
+
+
+def _values_refusal(
+    planning_values: PlanningValues, values: Mapping[str, Any], refused: list[str], *, new_item: bool
+) -> CollectionError:
+    """One refusal that names every refused value, and a new item's parent rule when it names no parent.
+
+    `normalize_item` and `supplied_value_refusal` both build it here: a busy store refuses at call time only when
+    this text equals the commit's, so a second copy that drifted would queue a save that later fails.
+    """
+    reasons = list(refused)
+    if new_item and values.get("parent") is None:
+        reasons.append(_new_item_parent_hint(planning_values, {"kind": _DEFAULT_KIND, **values}))
+    return CollectionError("INVALID_PLAN", "; ".join(reason for reason in reasons if reason))
+
+
+def _new_item_parent_hint(planning_values: PlanningValues, values: Mapping[str, Any]) -> str:
+    """The parent rule a new item without a parent meets once its values pass, or "" when none.
+
+    A value refusal stops before the hierarchy check, so without this the agent would learn
+    the parent rule only from a second refusal.
+    """
+    try:
+        definition = planning_values.find("kind", values.get("kind"))
+    except Unavailable:
+        return ""
+    parents = () if definition is None else tuple(definition.attributes.get("parents") or ())
+    if not parents:
+        return ""
+    return "once committed, " + _parent_rule(values["kind"], parents, True, planning_values)
 
 
 def _governed(
@@ -329,12 +372,19 @@ def supplied_value_refusal(
     if (_is_area(values) or (stored is not None and _is_area(stored))) and _AREA_FORBIDDEN & governed.keys():
         return None
     planning_values = PlanningValues(vault_root)
-    for name in planning_values.fields():
-        if name not in governed:
-            continue
+    # The commit refuses a bad kind alone and every other bad value together, so this does too.
+    names = [name for name in ("kind", *planning_values.fields()) if name in governed]
+    refused: list[str] = []
+    for name in dict.fromkeys(names):
         refusal = _governed_refusal(planning_values, governed, stored, name)
-        if refusal is not None and refusal.code != _VALUES_UNAVAILABLE:
+        if refusal is None or refusal.code == _VALUES_UNAVAILABLE:
+            continue
+        if name == "kind" or refusal.code != "INVALID_PLAN":
             return refusal
+        refused.append(refusal.reason)
+    if refused:
+        new_item = adding and not _is_area(values)
+        return _values_refusal(planning_values, governed, refused, new_item=new_item)
     return records.supplied_value_refusal(manifest, supplied)
 
 
@@ -2087,18 +2137,28 @@ def _tightens(stored: Mapping[str, Any] | None, values: Mapping[str, Any]) -> bo
     )
 
 
-def _kind_definition(write: HierarchyWrite | None, key: str, values: Mapping[str, Any]) -> Any:
-    """The kind definition whose `parents` judge one item's hierarchy.
+def _kind_values(write: HierarchyWrite | None, key: str, values: Mapping[str, Any]) -> PlanningValues:
+    """The registry whose kind definitions judge one item's hierarchy.
 
     Only the item a write changes, and only when the write can tighten its
-    rule, reads the vault registry; a withheld definition then refuses the
-    write. Every other item keeps the shipped kind rules, which no registry
-    save or restore can move, so a stored hierarchy stays readable.
+    rule, reads the vault registry. Every other item keeps the shipped kind
+    rules, which no registry save or restore can move, so a stored hierarchy
+    stays readable.
+    """
+    if write is None or write.plan_id != key or not _tightens(write.stored, values):
+        return PlanningValues(None)
+    return PlanningValues(write.vault_root)
+
+
+def _kind_definition(write: HierarchyWrite | None, key: str, values: Mapping[str, Any]) -> Any:
+    """The kind definition whose `parents` judge one item's hierarchy, from `_kind_values`.
+
+    A withheld vault definition refuses the write.
     """
     kind = values["kind"]
     if write is None or write.plan_id != key or not _tightens(write.stored, values):
         return PlanningValues(None).find("kind", kind)
-    definition = _registered(PlanningValues(write.vault_root), "kind", kind)
+    definition = _registered(_kind_values(write, key, values), "kind", kind)
     if definition is None:
         _invalid("kind is not registered, so its parent rule is unknown")
     return definition
@@ -2174,10 +2234,10 @@ def validate_hierarchy(
         required_parent = active and _committed(values) and bool(allowed)
         if allowed == ():
             if parent is not None:
-                _rule_error(own, _parent_rule(kind, allowed, active))
+                _rule_error(own, _item_parent_rule(write, key, values, allowed, own))
         elif parent is None:
             if required_parent:
-                _rule_error(own, _parent_rule(kind, allowed, active))
+                _rule_error(own, _item_parent_rule(write, key, values, allowed, own))
         else:
             target = plans.get(parent)
             if (
@@ -2187,7 +2247,7 @@ def validate_hierarchy(
             ):
                 if allowed is None:
                     _relation_error()
-                _rule_error(own, _parent_rule(kind, allowed, active))
+                _rule_error(own, _item_parent_rule(write, key, values, allowed, own))
             if (
                 area is not None
                 and target.get("area") is not None
@@ -2341,11 +2401,47 @@ def _relation_error() -> Never:
     raise CollectionError("INVALID_PLAN_RELATION", _RELATION_REFUSAL)
 
 
-def _parent_rule(kind: str, parents: Sequence[str], active: bool) -> str:
-    """The item's own parent rule, from the registry's `parents` for its kind."""
+def _item_parent_rule(
+    write: HierarchyWrite | None, key: str, values: Mapping[str, Any], allowed: Sequence[str], own: bool
+) -> str:
+    """One item's parent rule; the item a write changes also gets the rules above it."""
+    kinds = _kind_values(write, key, values) if own else None
+    return _parent_rule(values["kind"], allowed, values["lifecycle"] == "active", kinds)
+
+
+def _parent_rule(
+    kind: str, parents: Sequence[str], active: bool, kinds: PlanningValues | None = None
+) -> str:
+    """The item's own parent rule, from the registry's `parents` for its kind.
+
+    With `kinds`, the rule goes on up the chain: each parent kind's own rule, until a kind that
+    takes no parent. An agent that creates the missing parent then meets no second refusal.
+    """
     if not parents:
         return f"kind {kind} takes no parent"
-    return f"kind {kind} takes {'an active' if active else 'a'} parent of kind: {', '.join(parents)}"
+    rules = [f"kind {kind} takes {'an active' if active else 'a'} parent of kind: {', '.join(parents)}"]
+    seen, level = {kind}, [name for name in parents if name != kind]
+    while kinds is not None and level:
+        upper: list[str] = []
+        for name in level:
+            # Two parents can share an ancestor; its rule is named once.
+            if name in seen:
+                continue
+            seen.add(name)
+            try:
+                definition = kinds.find("kind", name)
+            except Unavailable:
+                definition = None
+            if definition is None:
+                continue
+            above = tuple(definition.attributes.get("parents") or ())
+            if not above:
+                rules.append(f"{name} takes no parent")
+                continue
+            rules.append(f"{name} takes {'an active' if active else 'a'} parent of kind: {', '.join(above)}")
+            upper.extend(item for item in above if item not in seen and item not in upper)
+        level = upper
+    return "; ".join(rules)
 
 
 def _rule_error(own: bool, rule: str) -> Never:
@@ -2429,7 +2525,10 @@ def _validate_evidence(value: Any) -> None:
         _invalid("progress_evidence must be a bounded list")
     for descriptor in value:
         if not isinstance(descriptor, Mapping) or set(descriptor) != {"collection", "role", "view"}:
-            _invalid("progress evidence descriptor is invalid")
+            _invalid(
+                "each progress_evidence entry must be an object with exactly collection (a collection ref), "
+                f"role ({' or '.join(EVIDENCE_ROLES)}) and view (a view name); progress notes go in why or body"
+            )
         if memory_refs.parse_memory_ref(descriptor["collection"]) is None:
             _invalid("progress evidence collection is invalid")
         if descriptor["role"] not in EVIDENCE_ROLES:
@@ -2447,7 +2546,7 @@ def _validate_execution(value: Any) -> None:
             {"kind", "ref"},
             {"kind", "ref", "label"},
         ):
-            _invalid("execution descriptor is invalid")
+            _invalid("each execution entry must be an object with kind and ref, and optionally label")
         kind = descriptor.get("kind")
         if (
             not isinstance(kind, str)

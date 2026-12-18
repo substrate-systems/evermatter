@@ -66,7 +66,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | preserve_evidence | Direct inputs | preserve_evidence |
 | process_media | Direct inputs | process_media |
 | query_dataset | Direct inputs | query_dataset |
-| read_media | video, image, preview | read_media |
+| read_media | video, image, preview, audio | read_media |
 | read_memory | page | read_memory |
 | recall_context | Direct inputs | activate_context |
 | record_memory | Direct inputs | record_memory |
@@ -85,7 +85,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | --- | ---: | --- | --- | --- | --- | --- | --- | --- |
 | served_context | 2 | REST, CLI | read | no | - | served_context | served_context_id | Inspect retained composed response metadata with verified owner authority. |
 | configure_memory | 1 | REST, CLI | write | yes | - | configure_memory | action, prominence, expected_revision, context, response_detail | Inspect or change saved Evermatter engagement for this vault. |
-| memory_settings | 1 | MCP | write | no | - | memory_settings | change, reset, context, why, response_detail | See and change how Evermatter works for the person, and what it is doing now. |
+| memory_settings | 1 | MCP | write | no | - | memory_settings | change, reset, context, why, more, response_detail | See and change how Evermatter works for the person, and what it is doing now. |
 | inspect_captured_sources | 1 | MCP, REST, CLI | read | no | - | inspect_captured_sources | system*, record_id, cursor, limit | List canonical captured revisions with complete-publication and exact-index observations. |
 | inspect_capture_erasure_policy | 1 | MCP, REST, CLI | read | no | - | - | system* | Read whether current host policy enables erasure for one opaque identity system. |
 | erase_captured_source | 1 | MCP, REST, CLI | write | no | - | - | operation_id*, source_identity*, expected_source_ref*, expected_source_hash*, response_detail | Advance retirement of one captured Source incarnation and report each component's progress. |
@@ -114,7 +114,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | preserve_evidence | 1 | MCP, REST, CLI | write | no | - | preserve | scope*, category*, filename*, content*, description, raw_protection, sensitivity, response_detail | Preserve text as append-only proof. |
 | preserve_artifacts | 1 | MCP, REST, CLI | write | no | - | preserve | scope*, category*, files, adoption, transcriptions, raw_protection, archive, description, sensitivity, upload, response_detail | Preserve client file handles as append-only Evidence. |
 | transfer_artifact | 1 | MCP, REST, CLI | write | no | - | transfer_token | operation, lane, artifact, expected_sha256, hold, artifacts, uploads, import_identity, size_bytes, scope, category, description, filename, status, batch, response_detail | Prepare a file transfer, cancel owned waiting uploads or read one ticket's status. |
-| process_media | 1 | MCP, REST, CLI | write | no | - | - | path, paths, operation, language, multilingual, store, diarize, binary_sha256, binary_size, segments, turns, engine, asr, names, replace_labelled, renames, tracks, readings, retract, reader, response_detail | Check governed media; retry after remediation; extract again; replicate originals; attach speech or readings. |
+| process_media | 1 | MCP, REST, CLI | write | no | - | - | path, paths, operation, language, multilingual, languages, store, diarize, binary_sha256, binary_size, segments, turns, engine, asr, names, replace_labelled, renames, tracks, readings, retract, reader, response_detail | Check governed media; retry after remediation; extract again; replicate originals; attach speech or readings. |
 | review_memory | 1 | MCP, REST, CLI | write | no | - | attention, audit, evolution, provenance_report, propose_compilation | mode, categories, limit, continuation, query, sources, suggested_title, tag, key, value, path, state, ref, detail, legacy_sample_limit, family, window_days, response_detail | Review health, provenance, drift and backlog. |
 | review_item_context | 1 | MCP, REST, CLI | read | no | ref | review_item_context | ref*, expected_fingerprint, max_body_chars, max_related_pages, max_graph_nodes, max_graph_edges, max_history, max_evolution_versions, continuation | Read one review item's target, provenance, relations and history. |
 | triage_memory | 1 | MCP, REST, CLI | write | no | ref | attention | ref, action, until, why, expected_fingerprint, source_path, decision, item_id, overrides, outcome, response_detail | Save review decisions or attention settings; use returned refs and fingerprints. |
@@ -132,7 +132,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | record_memory | 1 | MCP, REST, CLI | write | yes | - | record_memory | action*, collection, title, manifest_path, manifest_text, why, scaffold, view, filters, columns, sort_by, descending, limit, aggregate, date_from, date_to, date_column, expand_children, expand_child, continuation, include_agent_history, output_format, detail, item, item_key, expected_container_hash, expected_manifest_hash, acknowledged_gap_codes, body, delivery, changes, expected_item_version, refresh_presentation, held, hold, rows, source, on_reject, import_request, query, item_id, automatic, new_collection, new_fields, natural_key, effective_at, corrects, timeline, response_detail | Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence. |
 | plan_memory | 1 | MCP, REST, CLI | write | yes | - | plan_memory | action*, collection, manifest_path, manifest_text, why, scaffold, view, filters, columns, sort_by, descending, limit, aggregate, date_from, date_to, date_column, lifecycle, hierarchy_mode, hierarchy_depth, hierarchy_limit, continuation, include_agent_history, output_format, item, plan_id, expected_manifest_hash, expected_container_hash, acknowledged_gap_codes, body, changes, transition, expected_item_version, item_id, response_detail | Manage intent; record_memory holds outcomes. |
 | query_dataset | 2 | MCP, REST, CLI | read | no | path | query_data | path*, record_path, filters, columns, sort_by, descending, limit, offset, aggregate, date_from, date_to, date_column | Query a vault CSV, TSV or JSON dataset. |
-| read_media | 2 | MCP | read | no | path | get_video_frames | path, media, paths, max_frames, start_sec, end_sec, max_side, region, rotate, tile, tile_side | Show images, sampled video frames or a stored preview inline (MCP only). |
+| read_media | 2 | MCP | read | no | path | get_video_frames | path, media, paths, max_frames, start_sec, end_sec, max_side, region, rotate, tile, tile_side, at_sec | Show images, sampled video frames or a stored preview inline, or measure audio (MCP only). |
 | observe_transfer | 1 | MCP (Cloud only) | read | no | - | - | action, import_id | Check imports into and exports out of this Evermatter Cloud memory, and how to send files. |
 | transfer_memory | 1 | MCP (Cloud only) | write | yes | - | - | action*, import_id, export_id, confirm | Cancel or discard an import, or request an export of this Evermatter Cloud memory. |
 

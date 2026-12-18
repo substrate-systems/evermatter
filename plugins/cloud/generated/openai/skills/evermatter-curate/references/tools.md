@@ -35,7 +35,8 @@ has the same name as the write, call it first: it previews the write.
 | Read an episode's revisions | `inspect_memory(operation="episodes.inspect", arguments={"episode": "<ep- key>"})` | |
 | Bind already-kept material to an episode, or read one bound material | `episodes.input`, `episodes.material` | Binding creates no Source |
 | Look at a stored image | `inspect_memory(operation="media.image", arguments={"path": "<image or its page>"})` | `region` crops at full resolution. A camera raw file cannot be shown: recover it with `download_files` |
-| Look at a video's frames | `inspect_memory(operation="media.video", arguments={"path": "<video>", "start_sec": 0, "end_sec": 60})` | [recall](recall.md) |
+| Look at a video's frames | `inspect_memory(operation="media.video", arguments={"path": "<video>", "start_sec": 0, "end_sec": 60})` | `at_sec` reads the one frame on screen at that time. [recall](recall.md) |
+| Measure a recording's audio | `inspect_memory(operation="media.audio", arguments={"path": "<recording>", "start_sec": 0, "end_sec": 30})` | Returns a spectrogram, levels, band energies and an `excerpt` link to pass on |
 | Check or repair media transcription | `media.status`; `media.process`; `media.retry` after fixing the recorded reason; `media.reprocess` with `language` when a finished transcript is wrong | These queue work and do not wait for it. Only `media.reprocess` replaces a finished transcript; the old text stays on a linked page |
 | Audit, fix links, reconcile out-of-band edits, add ids, add capture metadata, convert originals | `maintenance.audit`, `maintenance.fix`, `maintenance.reconcile`, `maintenance.backfill_ids`, `maintenance.capture_metadata`, `maintenance.convert_originals` | A remote write runs as a job: [vault care](vault-care.md) |
 | Rename structured item files, merge tag variants, move or export a collection store | `maintenance.structured_files`, `maintenance.tag_variants`, `maintenance.adopt_local`, `maintenance.export` | [vault care](vault-care.md), [Planning and Records](planning-records.md) |
@@ -114,7 +115,7 @@ A held upload works on a personal server and on Evermatter Cloud.
    in a message. Send within fifteen minutes; each token works once.
 5. Send the bytes. With the CLI, run `evermatter attach <file> --handoff-file handoff.json --root <dir>`
    (CLI only); for a batch, list the files in the order of `tickets`. A sandbox can install it with
-   `pip install evermatter==0.245.0`. Otherwise, run the `shell` line of the reply's `next` send step, with `<token>` read
+   `pip install evermatter==0.248.1`. Otherwise, run the `shell` line of the reply's `next` send step, with `<token>` read
    from the file into a shell variable, such as
    `TOKEN=$(python3 -c 'import json; print(json.load(open("handoff.json"))["token"])')`.
    For a batch, that line sends every file: read `<token N>` from `tickets[N-1]` and put each file's path
@@ -179,7 +180,7 @@ and never by you. A link that no provider row covers saves the link and the pers
    the site, only when the provider row keeps the original and the post needs their login; a row that
    keeps only the link ignores it. Add `--note "<text>"` for their note. This is CLI only on a personal server.
 2. If the command says the link extra is missing, the person runs the install line it prints, which is
-   `pip install 'evermatter[link]==0.245.0'`.
+   `pip install 'evermatter[link]==0.248.1'`.
 3. The first run opens a browser to sign in to the service, and later runs reuse that sign-in.
    `evermatter auth sign-out` ends it.
 4. Repeat the command's first line to the person as is. "Already saved" means a Source already holds

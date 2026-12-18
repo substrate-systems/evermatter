@@ -24,11 +24,17 @@ from relayout_fixture import (
     add_video_with_titled_pages,
     build_nested_vault,
 )
+from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_relayout_plan import PART_PAGE, full_report, tree_state
+from test_vault_store_migration import vault  # noqa: F401
+from test_vault_store_read_write import stored  # noqa: F401
+from test_vault_store_readers import restrict_external
 
 from evermatter.cli_ops import OpError
 from evermatter.governance import lifecycle, raw_protection
+from evermatter.governance import policy as governance_policy
 from evermatter.governance.principal import library_scope
+from evermatter.relayout import disclosure as disclosure_module
 from evermatter.relayout import plan, preflight
 
 
@@ -155,8 +161,6 @@ def renamed_note_vault(tmp_path):
 
 
 def test_apply_preflight_names_a_path_ref_to_a_renamed_page(renamed_note_vault):
-    from test_vault_store_readers import restrict_external
-
     restrict_external(renamed_note_vault, f'refs: ["{KB}/Notes/Insights/old-name.md"]')
 
     with pytest.raises(OpError, match="Replace the untranslatable path selectors") as refused:
@@ -431,3 +435,44 @@ def test_a_link_to_a_missing_collection_page_is_counted_as_retired_and_not_as_un
         RECORD_PAGE,
         RETIRED_LINKER,
     }
+
+
+def test_a_class_scope_leaves_every_moved_page_resolved(stored, capsys):  # noqa: F811
+    """A move keeps the classes that each file holds, so a class scope must not leave a page unresolved."""
+    restrict_external(stored, 'sensitivity: ["health"]')
+    capsys.readouterr()  # the migration's own report
+
+    disclosure = disclosure_of(capsys, stored)
+
+    assert disclosure["scopes"]["state"] == "evaluated"
+    assert disclosure["files_evaluated"] > 0
+    not_evaluated = disclosure["files_not_evaluated"]
+    assert (not_evaluated["membership_unresolved_today"], not_evaluated["membership_unresolved_after"]) == (0, 0)
+    # The class scope is named as not evaluated, never reported as an evaluated scope with 0 members.
+    assert disclosure["scopes"]["not_evaluated_class_scopes"] == ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]
+    assert "01ARZ3NDEKTSV4RRFFQ69G5FAV" not in {item["scope"] for item in disclosure["scopes"]["items"]["items"]}
+    preflight.require_plan(plan(stored))
+
+def test_a_class_scope_that_a_binding_places_by_path_is_counted(stored, capsys, monkeypatch):  # noqa: F811
+    """A registry binding keyed by a class scope places files by path; the plan once crashed on that scope's id."""
+    restrict_external(stored, 'sensitivity: ["health"]')
+    # A real vault holds path scopes beside its class scopes; with none, the move's policy would be empty.
+    (governance_policy.governance_root(stored) / "scopes" / "notes.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nname: Notes\npaths: ["Notes/**"]\n'
+    )
+    capsys.readouterr()  # the migration's own report
+    class_scope = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    real = disclosure_module._assignment
+
+    def bound_to_the_class_scope(*args, **kwargs):
+        # Stands in for a configured private binding: building one needs the whole connector-boundary setup.
+        _assigned, public = real(*args, **kwargs)
+        return (lambda path: frozenset((class_scope,))), public
+
+    monkeypatch.setattr(disclosure_module, "_assignment", bound_to_the_class_scope)
+
+    disclosure = disclosure_of(capsys, stored)
+
+    assert disclosure["scopes"]["not_evaluated_class_scopes"] == [class_scope]
+    (placed,) = [item for item in disclosure["scopes"]["items"]["items"] if item["scope"] == class_scope]
+    assert placed["members_before"] > 0 and placed["members_after"] > 0

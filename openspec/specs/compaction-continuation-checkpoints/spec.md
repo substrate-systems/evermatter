@@ -307,6 +307,37 @@ Where the deployed config is itself an alternate link, the regular-file requirem
 - **WHEN** `install-hook` runs against a deployed config with no `##`-suffixed sibling
 - **THEN** exactly the deployed config is written, with the existing backup and replacement behavior
 
+### Requirement: Codex hook commands run isolated and keep an owner's Windows command
+
+`exomem install-hook --client codex` SHALL start each hook isolated (`python3 -s -E`; on Windows `python -s -E -X utf8`). Only a run on Windows SHALL write a Windows command; a run elsewhere SHALL keep an existing one only when it is isolated and passes the same arguments. Off Windows, an entry that differs only by leaving out a `--hook-home` the hook finds by itself SHALL be left as written. Leaving MCP SHALL remove older refresh entries.
+
+#### Scenario: A reinstall off Windows keeps the owner's Windows command
+
+- **WHEN** a synced Codex hooks file holds an Evermatter entry whose Windows command was set on Windows, and `install-hook --client codex` runs on Linux
+- **THEN** the rewritten entry keeps that Windows command unchanged
+- **AND** the health check reports the entry as current
+
+#### Scenario: A reinstall off Windows drops a Windows command that does another job
+
+- **WHEN** a Codex hooks file holds an Evermatter entry whose Windows command runs another activation mode, or has no isolation flags, and `install-hook --client codex` runs on Linux
+- **THEN** the rewritten entry has no Windows command
+
+#### Scenario: Leaving MCP removes older refresh entries
+
+- **WHEN** a Codex hooks file holds refresh entries written without `-s -E` and with a Windows command, and `install-hook --client codex` runs in working-set or legacy mode
+- **THEN** no refresh entry remains
+
+#### Scenario: A reinstall leaves an entry that relies on the default home
+
+- **WHEN** a Codex hooks file holds the Evermatter entries without `--hook-home`, and `install-hook --client codex --activation-mode mcp` runs for the default Codex home
+- **THEN** the hooks file is not rewritten
+- **AND** the health check reports the entries as current
+
+#### Scenario: A hook ignores the person's PYTHONPATH
+
+- **WHEN** `PYTHONPATH` names a directory with a module named like a standard one, and Codex runs an installed hook command
+- **THEN** the hook never imports that module
+
 ### Requirement: Uninstall reports truthfully on an alternate-link deployment
 
 `exomem install-hook --uninstall` SHALL resolve an alternate-link deployed config through the same bounded relaxation as install, prune the resolved target, and report that removal against the deployed config rather than raising the regular-file refusal. Where the resolved target is also reached as an alternate sibling, the second visit SHALL be a normalized no-op creating neither backup nor rewrite, so exactly one backup per config exists on disk. `success` SHALL reflect what is on disk: a run that removed entries SHALL NOT report failure, and `uninstall_all_hooks` SHALL aggregate those verdicts unchanged. Removal semantics SHALL be unchanged — this requirement governs only what the run reports about work it performed.

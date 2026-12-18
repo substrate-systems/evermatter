@@ -76,3 +76,36 @@ def test_a_face_model_entry_that_drops_its_licence_sources_is_refused():
 
     with pytest.raises(ValueError, match="names no licence source"):
         media_models.check_entry("face-embed", entry)
+
+
+def test_a_language_set_policy_that_asks_the_engine_for_more_than_one_window_per_clip_is_refused():
+    """The engine silently drops speech past its window, so the data must not be able to ask for it."""
+    import copy
+    from importlib.resources import files
+
+    from evermatter import media_models
+
+    shipped = json.loads(files("evermatter").joinpath("media_models.json").read_text(encoding="utf-8"))
+    entry = copy.deepcopy(shipped["speech"])
+    media_models.check_entry("speech", entry)
+    window = entry["chunk_seconds"]
+    entry["faster_whisper"]["declared_set"]["max_run_seconds"] = window + 1
+
+    with pytest.raises(ValueError, match=rf"max_run_seconds is {window + 1}.*at most {window}"):
+        media_models.check_entry("speech", entry)
+
+
+def test_a_language_set_policy_where_no_window_can_vote_is_refused():
+    """With min_vote_seconds above window_seconds no window votes, and every recording quietly takes the likeliest rule."""
+    import copy
+    from importlib.resources import files
+
+    from evermatter import media_models
+
+    shipped = json.loads(files("evermatter").joinpath("media_models.json").read_text(encoding="utf-8"))
+    entry = copy.deepcopy(shipped["speech"])
+    declared = entry["faster_whisper"]["declared_set"]
+    declared["min_vote_seconds"] = declared["window_seconds"] + 1
+
+    with pytest.raises(ValueError, match="min_vote_seconds must be at most window_seconds"):
+        media_models.check_entry("speech", entry)

@@ -1168,9 +1168,11 @@ class MediaWorker:
         if completed and not reprocessing:
             return _ProcessOutcome(_COMPLETE)
         replaces = prior_extraction.extraction_digest(claimed_content) if reprocessing else None
-        # A request names the language or the multilingual mode; failing that, the sidecar keeps the last request's.
+        # A request names the language, the set of languages or the multilingual mode; failing that, the sidecar keeps
+        # the last request's. A set rides in `language` as its codes, with the mode; only the bare mode has no language.
         if job.language is not None or job.language_mode == LANGUAGE_MODE_MULTILINGUAL:
-            language, multilingual = job.language, job.language_mode == LANGUAGE_MODE_MULTILINGUAL
+            language = job.language
+            multilingual = job.language is None and job.language_mode == LANGUAGE_MODE_MULTILINGUAL
         else:
             language, multilingual = preserve.asr_language_pin(claimed_content)
         diarize = job.diarize if job.diarize is not None else preserve.diarize_pin(claimed_content)
@@ -3889,6 +3891,11 @@ class MediaWorker:
         wasted work. The deliberate `evermatter backfill-media` pass writes their sidecars
         (+ OCR + CLIP) — this incremental scan only tops up already-sidecar'd images.
         """
+        from . import serving_vault
+
+        # A missing vector is fresh work, unlike a sidecar that already requests OCR.
+        if serving_vault.frozen(self._vault_root):
+            return 0
         kb = managed_root(self._vault_root)
         if not kb.is_dir():
             return 0

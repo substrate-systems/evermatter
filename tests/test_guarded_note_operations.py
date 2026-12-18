@@ -85,7 +85,10 @@ def _serve(scenario):
                 payload = result.structured_content or {
                     "error": " ".join(getattr(block, "text", "") for block in result.content)
                 }
-                return payload.get("result", payload)
+                reply = payload.get("result", payload)
+                # The MCP seam names the serving vault in a `store` block after the leaf's fields (design D7 of
+                # name-the-serving-vault); REST and CLI carry none, so the closed reply is the rest.
+                return {name: value for name, value in reply.items() if name != "store"}
 
             return await scenario(call, client)
 

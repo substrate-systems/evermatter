@@ -1429,8 +1429,14 @@ class VocabularyAuthority:
         finally:
             connection.close()
 
-    def check_eligible(self, operation: CanonicalOperation, *, principal: RequestPrincipal, now: int | None = None) -> str:
-        """Check current complete authority without reserving, requesting or spending it."""
+    def check_eligible(
+        self, operation: CanonicalOperation, *, principal: RequestPrincipal, now: int | None = None,
+        exact_only: bool = False,
+    ) -> str:
+        """Check current complete authority without reserving, requesting or spending it.
+
+        `exact_only` admits only the owner's exact approvals of this operation, never a grant.
+        """
         if not isinstance(operation, CanonicalOperation):
             raise VocabularyAuthorityDenied("canonical operation required")
         with _preparation_scope(self.vault_root):
@@ -1465,14 +1471,20 @@ class VocabularyAuthority:
                         return "committed"
                     if existing[4] != "reserved":
                         raise VocabularyAuthorityDenied("reservation is not current")
-                if self._matching_authorities(connection, operation, principal, custody, now=current) is None:
+                if self._matching_authorities(
+                    connection, operation, principal, custody, now=current, exact_only=exact_only,
+                ) is None:
                     raise VocabularyAuthorityDenied("complete effect set lacks current authority")
                 self._validate_custody(principal, now=self._now(now))
                 return "eligible"
             finally:
                 connection.close()
 
-    def reserve(self, operation: CanonicalOperation, *, principal: RequestPrincipal, now: int | None = None) -> Reservation:
+    def reserve(
+        self, operation: CanonicalOperation, *, principal: RequestPrincipal, now: int | None = None,
+        exact_only: bool = False,
+    ) -> Reservation:
+        """Reserve the authorities that cover every effect; `exact_only` takes the owner's exact approvals alone."""
         current = self._now(now)
         custody = self._validate_custody(principal, now=current)
         connection = self._connect(custody, create=False)
@@ -1492,9 +1504,16 @@ class VocabularyAuthority:
                 if existing[1:4] != (principal.audience_id, operation.command_digest, operation.effect_digest):
                     raise VocabularyAuthorityConflict("operation identity is already bound")
                 ids = tuple(str(row[0]) for row in connection.execute("SELECT authority_id FROM reservation_authorities WHERE reservation_id = ? ORDER BY authority_id", (existing[0],)))
+                if exact_only and connection.execute(
+                    "SELECT COUNT(*) FROM reservation_authorities JOIN authorities USING (authority_id) "
+                    "WHERE reservation_id = ? AND kind != 'exact'", (existing[0],),
+                ).fetchone()[0]:
+                    raise VocabularyAuthorityDenied("complete effect set lacks an exact approval")
                 connection.commit()
                 return Reservation(str(existing[0]), operation.operation_id, ids, int(existing[4]), str(existing[5]))
-            authorities = self._matching_authorities(connection, operation, principal, custody, now=current)
+            authorities = self._matching_authorities(
+                connection, operation, principal, custody, now=current, exact_only=exact_only,
+            )
             if authorities is None:
                 raise VocabularyAuthorityDenied("complete effect set lacks current authority")
             reservation_id = f"vocab-reservation-{uuid.uuid4()}"
@@ -1530,7 +1549,7 @@ class VocabularyAuthority:
         finally:
             connection.close()
 
-    def _matching_authorities(self, connection: sqlite3.Connection, operation: CanonicalOperation, principal: RequestPrincipal, custody: object, *, now: int) -> list[str] | None:
+    def _matching_authorities(self, connection: sqlite3.Connection, operation: CanonicalOperation, principal: RequestPrincipal, custody: object, *, now: int, exact_only: bool = False) -> list[str] | None:
         rows = connection.execute(
             "SELECT authority_id, kind, status, actions_json, scope_json, command_digest, effect_digest, operation_id, expires_at, generation "
             "FROM authorities WHERE audience_id = ? AND issuer_family = ? AND cell_id = ? AND logical_vault_id = ? AND keyring_id = ?",
@@ -1541,6 +1560,8 @@ class VocabularyAuthority:
             candidate = None
             for row in rows:
                 if row[2] not in {"active", "reserved"} or int(row[8]) < now or int(row[9]) != custody.control.activation_epoch:
+                    continue
+                if exact_only and row[1] != "exact":
                     continue
                 actions = tuple(json.loads(row[3]))
                 if effect.action not in actions:

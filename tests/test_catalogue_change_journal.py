@@ -179,3 +179,64 @@ def test_rows_patched_after_seeded_writes_equal_a_whole_read(tmp_path: Path) -> 
         compare()
     # The long-lived store read the whole catalogue once, then patched at every step.
     assert patched == [0] + [1] * 14, patched
+
+
+def test_a_catalogue_read_keeps_every_value_of_its_rows_exact(tmp_path: Path) -> None:
+    """Defect: a one-step read of the catalogue that loses a row id above 2**53, an escaped character, a NULL, the
+    raw-material flag or an identity, or whose read of a few paths differs from the whole read."""
+    conn = _catalogue(tmp_path / "catalogue.sqlite")
+    quoted = 'Knowledge Base/Notes/say "hi" \\ back ✓.md'
+    raw = lexstore.managed_join("Sources/raw.md")
+    unparsed, untexted = "Journal/unparsed.md", "Journal/no text.md"
+    big = 2**53 + 1
+    conn.executemany(
+        "INSERT INTO pages(rowid, path, title, emitted_parent_path, in_vault, in_kb, is_nav, content_hash, updated, "
+        "mtime_ns) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+        [
+            (big, quoted, 'Café\n"quoted"', None, 1, 1, 0, "hash-a", "2026-01-02"),
+            (2, raw, None, quoted, 1, 1, 1, "hash-b", "0000-00-00"),
+            (3, unparsed, "Unparsed", None, 1, 0, 0, None, "2026-01-03"),
+            (4, untexted, "No text", None, 0, 0, 0, "hash-d", "2026-01-04"),
+        ],
+    )
+    conn.executemany("INSERT INTO fts(rowid, stemmed) VALUES(?, ?)", [(big, "harbor"), (2, "tide"), (3, "gauge reef")])
+    # Each page insert drew a random revision for its path; these replace them with known ones.
+    conn.execute("DELETE FROM unit_revisions")
+    conn.executemany(
+        "INSERT INTO unit_revisions(parent_path, revision) VALUES(?, ?)", [(quoted, 'r"1\\'), ("orphan ✓.md", "r2")]
+    )
+    key = b"k" * 16
+    raw_clause, raw_params = lexstore._excluded_rows_clause(navigation=False, raw_material=True)
+    context = (key, raw_clause, tuple(raw_params))
+
+    def identity(path: str, content_hash: str | None, text: str | None) -> tuple[bytes, bytes]:
+        value = lexstore._page_identity(key, content_hash, text)
+        return value, lexstore._framed(path, value)
+
+    pages, revisions = lexstore._read_catalogue_rows(conn, None, context, True)
+    assert pages == {
+        quoted: lexstore._PageRow('Café\n"quoted"', None, 1, 1, 1, *identity(quoted, "hash-a", None), big, "2026-01-02", 0),
+        raw: lexstore._PageRow(None, quoted, 1, 1, 0, *identity(raw, "hash-b", None), 2, "0000-00-00", 1),
+        unparsed: lexstore._PageRow("Unparsed", None, 1, 0, 1, *identity(unparsed, None, "gauge reef"), 3, "2026-01-03", 0),
+        untexted: lexstore._PageRow("No text", None, 0, 0, 1, None, None, 4, "2026-01-04", 0),
+    }
+    assert revisions == {
+        quoted: ('r"1\\', lexstore._framed(quoted, b'r"1\\')),
+        "orphan ✓.md": ("r2", lexstore._framed("orphan ✓.md", b"r2")),
+    }
+
+    few = [unparsed, "Journal/gone.md", quoted]
+    assert lexstore._read_catalogue_rows(conn, few, context, True) == (
+        {path: pages[path] for path in (unparsed, quoted)},
+        {quoted: revisions[quoted]},
+    )
+
+    # Each row fits SQLite's value limit, but the JSON aggregate of all pages or revisions need not.
+    conn.executemany(
+        "INSERT INTO unit_revisions(parent_path, revision) VALUES(?, ?)",
+        [(f"orphan-{i}.md", "r" * 24) for i in range(32)],
+    )
+    conn.execute("UPDATE pages SET title = ? WHERE path = ?", ("t" * 330, quoted))
+    expected = lexstore._read_catalogue_rows(conn, None, context, True)
+    conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 512)
+    assert lexstore._read_catalogue_rows(conn, None, context, True) == expected

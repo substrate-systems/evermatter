@@ -125,11 +125,8 @@ def claims_in(frontmatter: Mapping[str, Any], type_basis: note_types.Basis) -> t
 
 
 def _target(value: str) -> str:
-    cleaned = value.strip()
-    if cleaned.startswith("[[") and cleaned.endswith("]]"):
-        cleaned = cleaned[2:-2].strip()
-    cleaned = cleaned.split("|", 1)[0].strip()
-    return cleaned.split("#", 1)[0].strip()
+    # Sensitivity lineage reads a claim by the same rule (`claim_keys`), so a cited unit names its page in both.
+    return vault.split_wikilink_target(value)[0]
 
 
 def source_claims(markdown: str, type_basis: note_types.Basis) -> tuple[str, ...]:

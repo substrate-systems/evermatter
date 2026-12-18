@@ -12,8 +12,9 @@ import io
 import os
 import sqlite3
 import sys
+import threading
 import time
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 
 import pytest
 from test_artifact_census_publication import _gate, _withhold_from_external
@@ -33,6 +34,7 @@ from evermatter import (
     note,
     request_budget,
     workflow_contracts,
+    writer_lease,
 )
 from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
@@ -62,6 +64,29 @@ def served(stored, writer):  # noqa: F811
         yield stored
     finally:
         preview._BOUND.reset(token)
+
+
+@contextmanager
+def held_elsewhere(root, *, seconds=None):
+    """Another thread of this process holds the vault's mutation boundary, as a background holder
+    does: until the block ends, or for `seconds`."""
+    taken, release = threading.Event(), threading.Event()
+
+    def hold():
+        with writer_lease.get_manager().mutation_guard(root, operation="another_holder", holder_kind="background"):
+            taken.set()
+            release.wait(60)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert taken.wait(30), "the other holder took the boundary"
+    if seconds is not None:
+        threading.Timer(seconds, release.set).start()
+    try:
+        yield release
+    finally:
+        release.set()
+        holder.join(30)
 
 
 def tree(root):
@@ -168,17 +193,23 @@ def test_source_metadata_between_request_checkouts_uses_canonical_store_without_
     assert not source_custody.manifest_path(served, reference).exists()
 
 
+@pytest.mark.parametrize("neutral_scope", [False, True], ids=["plain", "with-class-scope"])
 def test_source_capture_stores_sealed_original_declarations_without_manifest_files(
-        served, writer, source_schema, selected_store, monkeypatch):  # noqa: F811
+        served, writer, source_schema, selected_store, monkeypatch, neutral_scope):  # noqa: F811
+    from test_governance_egress import write_neutral_class_scope
     from test_media_store import _offload
 
     from evermatter import add, media_bindings, media_store, source_custody, writer_lease
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    if neutral_scope:
+        write_neutral_class_scope(served)
     original = b"Sealed transcript retained by the canonical store.\n"
     manager = writer_lease.active_manager()
     with manager.mutation_guard(served):
         saved = add.add(served, source_schema, title="Stored attachment", content="", source_type="session",
+            sensitivity=["health"],
             artifact=add.SourceArtifact(io.BytesIO(original), "transcript.txt", "text/plain"),
             source_identity={"system": "archive", "record_id": "stored-attachment", "revision": "one"})
         manifest, _ = source_custody.read_manifest(served, saved.ref)
@@ -189,6 +220,9 @@ def test_source_capture_stores_sealed_original_declarations_without_manifest_fil
     assert not source_custody.manifest_path(served, saved.ref).exists()
     with read.snapshot(served) as view:
         assert view.page(saved.path).body
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")), read.request_snapshot(served):
+        released = commands.op_read_memory(served, path=saved.path, frontmatter_only=True)
+    assert released["path"] == saved.path
     retained, _ = source_custody.read_manifest(served, saved.ref)
     assert retained.originals == manifest.originals
     path = served / saved.artifact_path
@@ -1199,6 +1233,90 @@ def test_a_stored_split_merges_a_subfolder_that_only_the_other_spelling_holds(se
     rows = store_rows(served, "SELECT path FROM store_pages WHERE path LIKE ? ORDER BY path", "Knowledge Base/Notes/%/Trip/%")
     assert rows == [(rel.replace("stored only", "Stored Only"),) for rel in trip]
     assert path_variants.preview(served)["split_count"] == 0
+
+
+def _split_with_two_moves(served, writer):  # noqa: F811
+    """A folder split that the store holds, whose merge moves two pages: their sources, in plan order."""
+    from evermatter import path_variants
+
+    _store_pages(served, "Knowledge Base/Notes/Stored Only", ["Gamma", "Delta"])
+    trip = [f"Knowledge Base/Notes/stored only/Trip/{stem}.md" for stem in ("Epsilon", "Zeta")]
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR,
+            "an outside edit that splits a folder",
+            puts=tuple(write.PagePut(rel, GAMMA_TEXT.encode()) for rel in trip),
+        ),
+    )
+    preview = path_variants.preview(served)
+    assert preview["move_count"] == 2
+    return preview["plan_id"], [unit["from"] for unit in preview["moves"]]
+
+
+def _stored_paths(root, folder):
+    # GLOB, not LIKE: the folder's two spellings differ only in case, which LIKE ignores.
+    return [path for (path,) in store_rows(root, "SELECT path FROM store_pages WHERE path GLOB ? ORDER BY path", f"{folder}*")]
+
+
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+def test_a_merge_whose_next_commit_finds_the_vault_busy_ends_with_what_it_moved(served, writer, monkeypatch):  # noqa: F811
+    """Failure caught: a merge whose second move found the vault busy raised that refusal past the first
+    move, which had committed, so the job ended with an uncertain outcome and no account of what had
+    moved. It ends partial: the first move moved, the second and the folder clean-up not attempted."""
+    from evermatter import maintenance_jobs, path_variants
+
+    plan_id, (first, second) = _split_with_two_moves(served, writer)
+    monkeypatch.setattr(maintenance_jobs, "BUSY_BUDGET_SECONDS", 0.0)
+    monkeypatch.setattr(writer_lease.get_manager(), "_mutation_timeout_seconds", 0.1)
+    moving, holders = path_variants._move, []
+
+    with ExitStack() as stack:
+        def move_then_hold_the_boundary(root, unit):
+            outcome = moving(root, unit)
+            if not holders:
+                # Taken after the first move committed: the second move's preview holds no boundary, its commit does.
+                holders.append(stack.enter_context(held_elsewhere(root)))
+            return outcome
+
+        monkeypatch.setattr(path_variants, "_move", move_then_hold_the_boundary)
+        result = path_variants.apply(served, plan_id=plan_id, why="merge the stored split")
+
+    assert (result["outcome"], result["moved_count"], result["skipped_count"]) == ("partial", 1, 1)
+    assert result["moved"] == [{"from": first, "to": first.replace("stored only", "Stored Only")}]
+    [left] = result["skipped"]
+    assert (left["path"], left["code"]) == (second, "MUTATION_BUSY") and "not attempted" in left["reason"]
+    assert result["stopped"]["code"] == "MUTATION_BUSY" and result["next"]["args"]["mode"] == "path-variants"
+    assert "folder clean-up was not attempted" in result["stopped"]["reason"]
+    assert _stored_paths(served, "Knowledge Base/Notes/stored only/Trip/") == [second]
+
+
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+def test_a_merge_whose_next_preview_finds_the_derived_store_behind_skips_only_that_move(served, writer, monkeypatch, caplog):  # noqa: F811
+    """Failure caught: the preview of a merge's second move refused as derived-behind, which was not a
+    move refusal, so it ended the whole job past the first move's commit. It skips that move with the
+    refusal's own code, and the merge ends partial."""
+    from evermatter import move_file, path_variants
+
+    plan_id, (_, second) = _split_with_two_moves(served, writer)
+    previewing = move_file.move_file
+
+    def derived_behind_for_the_second(root, *, old_path, **keywords):
+        if keywords.get("preview") and old_path == second:
+            raise OpError(read.DERIVED_BEHIND, "the references are being derived", "Retry shortly.")
+        return previewing(root, old_path=old_path, **keywords)
+
+    monkeypatch.setattr(move_file, "move_file", derived_behind_for_the_second)
+    result = path_variants.apply(served, plan_id=plan_id, why="merge the stored split")
+
+    assert (result["outcome"], result["moved_count"], result["skipped_count"]) == ("partial", 1, 1)
+    [left] = result["skipped"]
+    assert (left["path"], left["code"]) == (second, read.DERIVED_BEHIND)
+    assert _stored_paths(served, "Knowledge Base/Notes/stored only/Trip/") == [second]
+    # The skip is logged with its code and the refusal's class, so a vault that keeps skipping is visible.
+    assert any(
+        read.DERIVED_BEHIND in record.getMessage() and "OpError" in record.getMessage() for record in caplog.records
+    )
 
 
 @pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")

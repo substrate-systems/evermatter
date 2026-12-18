@@ -30,9 +30,9 @@ def test_queued_items_bounds_the_cold_catalog_before_building_subjects(store, mo
     seen = []
     row_subject = governance._row_subject
 
-    def witness(cid, contract, row):
+    def witness(cid, contract, row, **options):
         seen.append(row[0])
-        return row_subject(cid, contract, row)
+        return row_subject(cid, contract, row, **options)
 
     store.handle.release_cache.states.clear()
     monkeypatch.setattr(governance, "_row_subject", witness)

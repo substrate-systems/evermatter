@@ -8,6 +8,7 @@ keeps the budget and still puts the named page first.
 from __future__ import annotations
 
 import importlib.util
+import math
 import os
 import sys
 from pathlib import Path
@@ -65,7 +66,10 @@ def test_timing_the_store_leaves_the_callers_vault_and_release_settings_intact(m
     report = harness.run(pages=24, turns=1, repeat=1, turn_words=12, seed=4, arm="store")
 
     assert report["bounded"]["lexical.query.match.recorded"] == 1
-    assert report["bounded"]["cold_p95_ms"] is None
+    assert report["bounded"]["lexical.query.cpu_p95_ms"] > 0
+    assert len(report["conditions"]["none"]["raw"][0]["bounded"]["ranking_sha256"]) == 64
+    assert report["bounded"]["cold.lexical.query.cpu_recorded"] == 1
+    assert report["bounded"]["cold.lexical.query.postings.cpu_recorded"] == 1
     assert os.environ.get("EVERMATTER_VAULT_PATH") == original_vault
     assert "EVERMATTER_WRITER_LEASE_URL" not in os.environ
     assert os.environ[harness.OPERATOR_ENV] == "test-operator"
@@ -139,8 +143,31 @@ def test_the_harness_times_a_short_common_turn_warm_and_cold(
     assert bounded["samples"] == 3
     assert bounded["named_page_first"] is None
     assert bounded["cold_p95_ms"] is not None and bounded["cold_p95_ms"] > 0
+    assert bounded["cold.lexical.query.cpu_recorded"] == 3
+    raw = report["conditions"]["none"]["raw"][0]["bounded"]
+    assert raw["ranking_sha256"] == raw["cold_ranking_sha256"]
     assert bounded["mean_units_kept"] == working_set_runtime.ACTIVATION_LEXICAL_MAX_TERMS
     assert report["unbounded"]["cold_p95_ms"] is None
+
+
+@pytest.mark.parametrize("change", ["score", "order"])
+def test_the_cold_digest_detects_score_or_rank_drift(monkeypatch: pytest.MonkeyPatch, change: str) -> None:
+    cold = False
+
+    def clear() -> None:
+        nonlocal cold
+        cold = True
+
+    def measure(*args):
+        hits = [("a", 1.0), ("b", 1.0)]
+        if cold:
+            hits = [("a", math.nextafter(1.0, 2.0)), hits[1]] if change == "score" else hits[::-1]
+        return hits, "available", harness._Turn(0, 1, 1, 1, None, {}, {})
+
+    monkeypatch.setattr(harness, "_measure", measure)
+    arm = harness._Arm(Path(), {}, [], 2, lambda *_: None, lambda: None, {}, clear)
+    metrics = harness._time_shape(arm, [("query", "a")], 1, bounded=True)
+    assert metrics["cold_ranking_sha256"] != metrics["ranking_sha256"]
 
 
 @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs the kernel's view of open files")

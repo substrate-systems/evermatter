@@ -3,8 +3,8 @@
 They are the providers' limits and move when the providers move them, so they live in
 `image_client_limits.json`, which names each row's documentation and the day it was read, and
 never in code constants. The class is a hint, not an identity: it comes from the MCP `clientInfo`
-name, else the User-Agent, sizes images and grants nothing. A client that matches no row takes
-the `default` row.
+name, else the User-Agent, sizes images and grants nothing. The longest matching name prefix
+picks the row, and a client that matches no row takes the `default` row.
 """
 
 from __future__ import annotations
@@ -29,6 +29,10 @@ class ClientImageLimits:
     call_bytes: int
     source_url: str
     source_read: str
+    #: True only where a measurement showed the client hands an image within these limits to its model as sent.
+    passes_unchanged: bool = False
+    #: The measurement behind a measured row: the client, its release as of that day, transport and day; None for a documented row.
+    source_measured: str | None = None
 
 
 @lru_cache(maxsize=1)
@@ -45,20 +49,24 @@ def rows() -> tuple[ClientImageLimits, ...]:
             call_bytes=int(row["call_bytes"]),
             source_url=row["source"]["url"],
             source_read=row["source"]["read"],
+            passes_unchanged=row.get("passes_unchanged") is True,
+            source_measured=row["source"].get("measured"),
         )
         for row in data["classes"]
     )
 
 
 def for_client(name: str | None) -> ClientImageLimits:
-    """The row whose name prefix the client's name starts with, else `default`."""
+    """The row with the longest name prefix that the client's name starts with, else `default`.
+
+    The longest prefix wins, so a client with its own row (`claude-code`) is not taken by a shorter
+    one (`claude`) that file order happens to list first.
+    """
     hint = (name or "").strip().casefold()
-    by_name = {row.name: row for row in rows()}
-    if hint:
-        for row in rows():
-            if any(hint.startswith(prefix) for prefix in row.clients):
-                return row
-    return by_name[DEFAULT_CLASS]
+    matches = [(len(prefix), row) for row in rows() for prefix in row.clients if hint and hint.startswith(prefix)]
+    if matches:
+        return max(matches, key=lambda match: match[0])[1]
+    return {row.name: row for row in rows()}[DEFAULT_CLASS]
 
 
 def current() -> ClientImageLimits:

@@ -240,6 +240,53 @@ def test_a_move_its_contract_would_refuse_is_refused_at_proposal(vault: Path) ->
     assert (vault / NOTES[0]).is_file() and (vault / NOTES[1]).is_file()
 
 
+def test_a_move_step_the_leaf_refuses_keeps_the_refusals_diagnostics_in_a_field(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the curation error rebuilt the leaf's refusal from its code and reason alone, so the
+    support code behind it never reached the caller."""
+    from evermatter import cli_ops
+
+    _with_identity(vault, NOTES[0])
+    proposed = _propose(vault, _move_step(NOTES[0]))
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise move_file.MoveFileError(
+            "MOVE_FAILED", "the capture note could not be read; make it one ordinary file", diagnostics="UNSAFE_PATH"
+        )
+
+    monkeypatch.setattr(move_file, "move_file", refuse)
+    with pytest.raises(curation.CurationError) as refused:
+        _run(vault, proposed)
+
+    served = cli_ops.error_dict(refused.value)
+    assert served["diagnostics"] == "UNSAFE_PATH" and "UNSAFE_PATH" not in served["message"]
+
+
+def test_a_move_whose_page_changed_between_its_validation_and_its_read_is_refused_at_proposal(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure caught: a store-mode validation holds no boundary, so a save that landed after it and
+    before the proposal read the page sealed a plan whose undo was cut from bytes that the move never
+    judged. The pair seals only when both reads saw the same bytes."""
+    read_target = curation._read_target  # noqa: SLF001 -- the proposal's own read of the page
+    saved: list[bool] = []
+
+    def read_after_a_save(vault_root: Path, path: str) -> tuple[str, str]:
+        if path == NOTES[0] and not saved:
+            saved.append(True)
+            _append(vault, NOTES[0], "A save that landed after the validation.")
+        return read_target(vault_root, path)
+
+    monkeypatch.setattr(curation, "_read_target", read_after_a_save)
+
+    with pytest.raises(curation.CurationError) as refused:
+        _propose(vault, _move_step(NOTES[0]))
+
+    assert saved and refused.value.code == "CURATION_BINDING_STALE"
+    assert (vault / NOTES[0]).is_file() and not (vault / _moved(NOTES[0])).exists()
+
+
 def test_two_moved_pages_that_link_to_each_other_propose_and_land_both_rewrites(
     vault: Path,
 ) -> None:

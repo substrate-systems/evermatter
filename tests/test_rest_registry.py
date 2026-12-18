@@ -1217,7 +1217,7 @@ def test_process_media_has_one_generated_registry_rest_and_openapi_contract(
         "requestBody"
     ]["content"]["application/json"]["schema"]
     assert set(schema["properties"]) == {
-        "path", "paths", "operation", "language", "multilingual", "store", "response_detail",
+        "path", "paths", "operation", "language", "multilingual", "languages", "store", "response_detail",
         "diarize", "binary_sha256", "binary_size", "segments", "turns", "engine", "asr", "names",
         "replace_labelled", "renames", "tracks", "readings", "retract", "reader",
     }

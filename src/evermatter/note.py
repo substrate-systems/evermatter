@@ -2487,7 +2487,7 @@ def note(
         )
     try:
         if not validate_only:
-            semantic_writes.require_profile_preview(root, note_type, previewed=draft_hash is not None)
+            semantic_writes.require_profile_preview(root, note_type, previewed=draft_hash is not None, step="create")
         preflight = semantic_writes.preflight_creation(
             root,
             path=destination,

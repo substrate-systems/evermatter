@@ -207,13 +207,24 @@ Each kind has `meta.class`, and a kind lists at most 50 findings, then one `omit
   (100 KB of text a file), `skill_bytes` (400 KB of scanned text a skill) and `unsupported_file` (an archive or
   another binary, or text in a `dist/` folder inside the skill) are `info`: they hold only on a scanned connector,
   such as a Directory connector on claude.ai, and a server added with `claude mcp add` loads the skill. The file types
-  the client names as unscanned, such as PNG, SVG and PDF, and dependency lock files count nothing. The limits are the
-  client's own, below the extension's, and they move with the client's documentation. Recall and `read_page` still
+  the client names as unscanned, such as PNG, SVG and PDF, and dependency lock files count nothing.
+  The client documents no lock filenames. `metadata.skill_scan_estimate` explains how the audit estimates which files to exclude.
+  The client's limits are lower than the extension's. Recall and `read_page` still
   offer the skill. Propose: shrink the file, move what the skill does not need out of its folder, or switch skills
   off by their status.
+- `invalid_frontmatter` (`warn`): YAML cannot read a `SKILL.md` page's front matter, or it needs more merges than the
+  reader allows, so it is no skill: no turn offers it and no client lists it. `meta.reason` is `frontmatter_limit` for
+  the merge limit. Propose: correct the value YAML cannot read, such as a date that does not exist, or simplify the
+  aliases.
 - `missing_fields` (`warn`): a `SKILL.md` page outside Sources and Evidence has no text `name` and text
   `description`, so it is no skill. A write that leaves a page like that says so on its receipt.
-- `not_checked` (`info`): skill pages that changed since the catalogue last read them. Run the audit again later.
+- `withheld` (`warn`): a live skill that the skills extension does not serve exactly, so a client that lists skills
+  over MCP does not show it. The other skills still list. `meta.reason` says why: `no_json` (a front matter value has
+  no JSON form), `key_collision` (two keys read as one), `long_key` (a key past YAML's key length), `credential` (the
+  front matter holds what looks like a credential), `unreadable` (a file in its folder cannot be read) or
+  `frontmatter_limit` (past the size, nesting or merge limit). Propose the fix the finding names.
+- `not_checked` (`info`): skill pages that changed since the catalogue last read them, or whose stored text could not
+  be read on this run. Run the audit again later.
 
 Skills whose status class is not live are switched off, usually on purpose, so they are no finding and add no work. The
 audit reports their count and up to five paths under `metadata.switched_off_skills`, as information; check the list

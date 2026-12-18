@@ -2,7 +2,7 @@
 name: evermatter-research
 description: 'Research a focused question with Evermatter: check what is already known, gather and keep sources, and save attributed findings. Use when the user asks to research, investigate, compare options, check a claim, or dig deeper into a topic.'
 metadata:
-  skill_contract: ce6c591638019e428b016706c4a33f0c50a99598f7b95685999fb67a5a2a2706
+  skill_contract: f7593a99028fe372f63deef125b565e0fbd92a92aa7fe6b7b07cd285d3e19309
   version: "0.2.0"
 ---
 
@@ -32,6 +32,13 @@ Findings, cited sources, limits, the saved note and follow-up questions.
 
 ## Save rules
 Save findings that answer the question, change a decision or create reusable context. Keep attribution explicit.
+
+## Memory connectors
+Each result's `store` block names the Evermatter that answered. When the user names a different Evermatter, use the connector they named; if it is unavailable, say so plainly and write nothing elsewhere. When you confirm a save, name the vault shown in `user_summary`.
+If the user names no destination, try the default connector first, even if it is read-only. Only a `VAULT_READ_ONLY` refusal with `error.primary` can redirect the save.
+Check `read_instructions` on candidate connectors. Send the refused call once, only where `store.vault_id` matches `error.primary.vault_id` and `store.read_only` is absent or false. Never guess by name. If none matches, tell the user and write nothing elsewhere.
+Report every other failed write, a failure at the primary included. Never send its content through another memory connector.
+Without a choice or default, check each connector's `store`. If writable connectors show different `store.vault_id` values, ask which to use before writing.
 
 ## Mistakes to avoid
 Do not research from scratch before checking memory. Do not save a source list without synthesis. Do not hide uncertainty or gaps in the sources.

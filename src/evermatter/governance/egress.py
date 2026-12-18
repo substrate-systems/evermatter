@@ -200,6 +200,10 @@ class DisclosureCollector:
     credential_purpose: str | None = None
     #: A collector that nothing emits (`disclosure_boundary(sink=True)`): a decision made inside it records no outcome.
     sink: bool = False
+    #: Whether each decided principal is restricted (`caller_restricted`), asked once per boundary; a failed ask is True.
+    restricted_by_principal: dict[RequestPrincipal, bool] = field(default_factory=dict)
+    #: Whether the deployment sends candidate pages to an API model (`_api_placement`), read once per boundary.
+    api_placement: bool | None = None
 
     def discard_release_outcomes(self) -> None:
         """Keep withheld outcomes and credential redactions for a rejected whole reply."""
@@ -533,6 +537,88 @@ def _decision_receipt_dimensions(
     return value
 
 
+def _receipt_ordinary_path(vault_root: Path, rel_path: str) -> bool:
+    """Whether no per-path rule treats this path specially: the tests a receipt and a published verdict share.
+
+    It reads the path and the process state alone, never a cache, the store or the page's bytes.
+    """
+    from .. import document_containers
+    from ..collection_store import ownership
+
+    # `ownership.relevant`, not `owned`: a layer page can become store-owned with no byte change, and `owned`
+    # needs a store read. Do not merge this with the `owned` test of `release_level_for` (design D2).
+    return not (raw_protection.marked(rel_path) or document_containers.in_payload_tree(rel_path)
+                or ownership.relevant(rel_path) or bound_writer(vault_root) is not None)
+
+
+def _api_placement(vault_root: Path) -> bool:
+    """Whether a context-fit or method-fit configuration places its judgment on an API model.
+
+    It reads each configuration through `context_fit.configured`, the loader the judgment itself uses. A
+    configuration that cannot be read counts as an API placement.
+    """
+    from .. import context_fit
+
+    try:
+        return any(
+            config is not None and config.placement == "api"
+            for config in (context_fit.configured(vault_root, env) for env in context_fit.JUDGMENT_ENVS)
+        )
+    except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - recording a receipt never raises
+        return True
+
+
+def _unrestricted_full_release(
+    vault_root: Path, rel_path: str, *, decision: Decision | None, policy: Policy, outcome: str,
+    principal: RequestPrincipal | None, collector: DisclosureCollector,
+) -> bool:
+    """Whether this is a full release of an ordinary path, under an empty policy and no API placement, to a principal
+    nothing restricts.
+
+    No rule could need its receipt row. The principal is the one decided for, which is not always the request's
+    caller (a context provider inside an owner's request); `None` is restricted, never `current_principal()`.
+    """
+    # Only a full release skips: a withheld row records a content-floor refusal that no empty policy makes moot.
+    if (outcome != "released" or decision is None or decision.level != DISCLOSURE_MAX or not policy.empty
+            or not _receipt_ordinary_path(vault_root, rel_path) or principal is None):
+        return False
+    if collector.api_placement is None:
+        collector.api_placement = _api_placement(vault_root)
+    # Under an API placement the provider's ordinary candidates pass `content_ok` and record nothing under an empty
+    # policy, so the owner's row may be the only record of a page sent to the external model.
+    if collector.api_placement:
+        return False
+    memo = collector.restricted_by_principal
+    try:
+        restricted = memo.get(principal)
+        if restricted is None:
+            restricted = caller_restricted(vault_root, principal=principal)
+            memo[principal] = restricted
+    except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - recording a receipt never raises
+        # A failed ask is restricted for the rest of the boundary, so a spent budget or a broken session read is
+        # not retried for every later path; the row records as it always did.
+        memo[principal] = True
+        return False
+    return not restricted
+
+
+def _receipt_row_skipped(
+    vault_root: Path, rel_path: str, *, decision: Decision | None, policy: Policy, outcome: str,
+    principal: RequestPrincipal | None, collector: DisclosureCollector,
+) -> bool:
+    """Whether `_outcome_for_decision` writes no row for this decision.
+
+    The per-path full-release rule first, because it reads no ownership; then the whole-vault skip, unchanged.
+    """
+    if _unrestricted_full_release(
+        vault_root, rel_path, decision=decision, policy=policy, outcome=outcome, principal=principal,
+        collector=collector,
+    ):
+        return True
+    return (decision is not None and _file_policy_empty(vault_root, policy)
+            and not raw_protection.marked(rel_path))
+
+
 def _outcome_for_decision(
     vault_root: Path,
     rel_path: str,
@@ -541,6 +627,7 @@ def _outcome_for_decision(
     policy: Policy,
     audience: str,
     outcome: str,
+    principal: RequestPrincipal | None = None,
     purpose: str | None = None,
     content_hash: str | None = None,
     size: int | None = None,
@@ -558,8 +645,11 @@ def _outcome_for_decision(
     # whole-vault gate below is not worth its proof and claiming a path would only hash the page for nobody.
     if collector is None or collector.sink:
         return
-    if (decision is not None and _file_policy_empty(vault_root, policy)
-            and not raw_protection.marked(rel_path)):
+    # `principal` is the one decided for; a call site that omits it keeps its row, never loses one.
+    if _receipt_row_skipped(
+        vault_root, rel_path, decision=decision, policy=policy, outcome=outcome, principal=principal,
+        collector=collector,
+    ):
         return
     if not _claim_path_outcome(
         collector, rel_path, outcome, decision.level if decision is not None else None,
@@ -2401,12 +2491,7 @@ def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool
     read error the same way they refuse a restricted page, and a refusal that a
     retry could lift must not outlast the retry.
     """
-    from .. import document_containers
-    from ..collection_store import ownership
-
-    if (not _is_markdown_path(rel_path) or raw_protection.marked(rel_path)
-            or document_containers.in_payload_tree(rel_path)
-            or bound_writer(vault_root) is not None or ownership.relevant(rel_path)):
+    if not _is_markdown_path(rel_path) or not _receipt_ordinary_path(vault_root, rel_path):
         return False
     if withheld:
         from ..vault_store import read
@@ -2439,9 +2524,10 @@ def content_admission(vault_root: Path, who: RequestPrincipal) -> AdmittedPredic
     """`content_permits` for one caller, offered to the catalogue for publication.
 
     The verdict of a markdown page that is not RAW-marked is a function of the
-    policy, the connector boundary and the page, so `Admission` names exactly
-    those and the catalogue reuses it until the page row, the policy or the
-    boundary changes.
+    policy, the connector boundary, the page and, under a class policy, the
+    classes the page inherits, so `Admission` names exactly those and the
+    catalogue reuses it until the page row, the policy, the boundary or the
+    lineage stamp changes.
     """
     root = Path(vault_root)
     compiled = policy_module.load(root)
@@ -2453,7 +2539,9 @@ def content_admission(vault_root: Path, who: RequestPrincipal) -> AdmittedPredic
             boundary = connector_boundary.admission_identity(root, who)
         except connector_boundary.BoundaryUnavailable:
             return None
-        return ("content-floor", str(root), compiled.fingerprint, boundary)
+        if (lineage := _lineage_identity(root, compiled)) is None:
+            return None
+        return ("content-floor", str(root), compiled.fingerprint, boundary, *lineage)
 
     def decide(rel_path: str, publish: bool) -> tuple[bool, bool]:
         allowed = content_permits(root, rel_path, who)
@@ -2737,12 +2825,14 @@ def _stored_admission_many(
         permitted, decision = classes[scopes]
         tombstoned = check_tombstones and lifecycle.is_tombstoned_in(tombstones, path)
         allowed = permitted and not tombstoned
+        # A governed vault records here. Under an empty policy no request reaches this recorder (the receipt tests
+        # show it), so it keeps its evidence read, and `_outcome_for_decision` still drops an ordinary full release.
         if record_outcomes and not tombstoned and decision is not None and recording:
             content_hash, size = page_admission.evidence(root, path)
             _outcome_for_decision(
                 root, path, decision=_resolve_l4_bridge(root, decision, policy=policy, audience=who.audience_id),
                 policy=policy, audience=who.audience_id, outcome="released" if allowed else "withheld",
-                purpose=purpose, content_hash=content_hash, size=size,
+                principal=who, purpose=purpose, content_hash=content_hash, size=size,
             )
         answers[path] = (allowed, publish)
     return answers
@@ -2869,6 +2959,10 @@ def _decide_path(
             scope_ids = membership_module.evaluate_path_only(
                 vault_root, rel_path, policy, artifact_copy=artifact_copy
             ).require_classified()
+        except membership_module.ClassesUnproven:
+            scope_ids = _unproven_classes_scopes(vault_root, who)
+            if scope_ids is None:
+                return None
         except membership_module.MembershipUnresolved:
             return None
     else:
@@ -2886,6 +2980,10 @@ def _decide_path(
                     # Undecodable Markdown retains the ordinary read refusal.
                     return None
                 scope_ids = found
+            except membership_module.ClassesUnproven:
+                scope_ids = _unproven_classes_scopes(vault_root, who)
+                if scope_ids is None:
+                    return None
             except membership_module.MembershipUnresolved:
                 # Same fail-closed signal as the stat failure above: no decision,
                 # so every consumer withholds. Reached on a TOCTOU race — the page
@@ -3645,7 +3743,7 @@ def annotate_projected_hits(
                 rel_path,
                 decision=decision,
                 policy=policy,
-                audience=principal.audience_id,
+                audience=principal.audience_id, principal=principal,
                 outcome="released",
                 purpose=purpose,
                 content_hash=content_hash,
@@ -3692,7 +3790,7 @@ def annotate_projected_hits(
             rel_path,
             decision=decision,
             policy=policy,
-            audience=principal.audience_id,
+            audience=principal.audience_id, principal=principal,
             outcome="withheld",
             purpose=purpose,
             content_hash=content_hash,
@@ -3993,7 +4091,7 @@ def annotate_hits(
             rel_path,
             decision=decision,
             policy=policy,
-            audience=who.audience_id,
+            audience=who.audience_id, principal=who,
             outcome="withheld",
             purpose=declared_purpose,
         )
@@ -4006,7 +4104,7 @@ def annotate_hits(
                 rel_path,
                 decision=decision,
                 policy=policy,
-                audience=who.audience_id,
+                audience=who.audience_id, principal=who,
                 outcome="released",
                 purpose=declared_purpose,
             )
@@ -4195,7 +4293,7 @@ def guard_graph_context(
                 authorization_context=who.verified_authorization_session,
             ),
             policy=policy,
-            audience=who.audience_id,
+            audience=who.audience_id, principal=who,
             outcome="withheld" if rel_path in withheld else "released",
             purpose=declared_purpose,
         )
@@ -4289,7 +4387,7 @@ def guard_referents(
                 rel_path,
                 decision=decision,
                 policy=policy,
-                audience=who.audience_id,
+                audience=who.audience_id, principal=who,
                 outcome="withheld" if rel_path in withheld else "released",
                 purpose=declared_purpose,
             )
@@ -4445,8 +4543,29 @@ def _release_admission_identity(
         boundary = connector_boundary.admission_identity(root, who)
     except connector_boundary.BoundaryUnavailable:
         return None
+    if (lineage := _lineage_identity(root, policy)) is None:
+        return None
     return ("release", str(root), policy.fingerprint, grants_hash, who.audience_id,
-            purpose, boundary, tombstones)
+            purpose, boundary, tombstones, *lineage)
+
+
+def _lineage_identity(root: Path, policy: Policy) -> tuple | None:
+    """What a published page verdict under `policy` read of inherited classes, for its identity.
+
+    A verdict under a class policy names the pages stamp because classes can spread without a page edit.
+    Until affected pending changes settle, decide paths at the current snapshot before keeping another verdict.
+    """
+    if not policy.class_scope_ids:
+        return ()
+    from ..vault_store import sensitivity_lineage
+
+    stamp = sensitivity_lineage.pages_stamp(root)
+    if stamp is None:
+        return None
+    overlay = sensitivity_lineage.request_gate(root).overlay
+    if overlay.unsettled is not None or overlay.withheld or overlay.linked:
+        return None
+    return (stamp,)
 
 
 class HeldVerdicts:
@@ -4706,7 +4825,7 @@ class _PacketRelease:
     declared_purpose: str | None = None
     grants_hash: str | None = None
 
-    def decide(self, rel_path: str) -> None:
+    def decide(self, rel_path: str, *, tombstones: frozenset[str] | None = None) -> None:
         """Decide `rel_path` for this caller, record the outcome, and add it to
         `withheld` when it may not be released. Only with a file policy."""
         vault_root = self.vault_root
@@ -4718,6 +4837,7 @@ class _PacketRelease:
             audience=self.who.audience_id,
             purpose=self.declared_purpose,
             grants_hash=self.grants_hash,
+            tombstones=tombstones,
             authorization_session=self.who.authorization_session_id,
             authorization_context=self.who.verified_authorization_session,
         )
@@ -4755,7 +4875,7 @@ class _PacketRelease:
                 rel_path,
                 decision=decision,
                 policy=self.policy,
-                audience=self.who.audience_id,
+                audience=self.who.audience_id, principal=self.who,
                 outcome=outcome,
                 purpose=self.declared_purpose,
             )
@@ -4766,9 +4886,13 @@ class _PacketRelease:
         return rel_path in self.withheld and decision is not None and decision.level > LEVEL_NONE
 
 
-def _floor_withholds(vault_root: Path, rel_path: str, who: RequestPrincipal) -> bool:
+def _floor_withholds(
+    vault_root: Path, rel_path: str, who: RequestPrincipal, tombstones: frozenset[str] | None = None,
+) -> bool:
     """Apply tombstone and RAW admission before any file-policy decision."""
-    return lifecycle.is_tombstoned(vault_root, rel_path) or not content_permits(
+    if tombstones is None:
+        tombstones = lifecycle.tombstoned_paths(vault_root)
+    return lifecycle.is_tombstoned_in(tombstones, rel_path) or not content_permits(
         vault_root, rel_path, who
     )
 
@@ -4787,8 +4911,10 @@ def _packet_release(
     """Decide every path `packet` names for `who`, or `None` when there is
     nothing to decide: no governance, no gate and nothing withheld."""
     named_paths, prose_names, interpretations, unresolvable = _working_set_paths(packet)
+    # One lifecycle snapshot per pass. The terminal guard takes its own after compilation.
+    tombstones = lifecycle.tombstoned_paths(vault_root) if named_paths or prose_names else frozenset()
     tombstoned = {
-        path for path in named_paths if path and _floor_withholds(vault_root, path, who)
+        path for path in named_paths if path and _floor_withholds(vault_root, path, who, tombstones)
     }
     withheld = set(release.withheld_paths) | tombstoned
     if not release_gate_active and policy.empty and not withheld:
@@ -4812,7 +4938,7 @@ def _packet_release(
     withheld |= {
         path
         for path in resolved_paths
-        if path and _floor_withholds(vault_root, path, who)
+        if path and _floor_withholds(vault_root, path, who, tombstones)
     }
 
     ctx = _PacketRelease(
@@ -4832,7 +4958,7 @@ def _packet_release(
         # Announced, the store decides every named page on one request instead of one per page.
         with deciding(named):
             for rel_path in named:
-                ctx.decide(rel_path)
+                ctx.decide(rel_path, tombstones=tombstones)
 
     # A candidate the guard could not resolve to a single real page has
     # a SET of interpretations instead (R3): a plain string containing `#`
@@ -6860,7 +6986,7 @@ def _annotate_page(
             rel_path,
             decision=decision,
             policy=policy,
-            audience=who.audience_id,
+            audience=who.audience_id, principal=who,
             outcome="withheld",
             purpose=declared_purpose,
             content_hash=snapshot_hash,
@@ -6876,7 +7002,7 @@ def _annotate_page(
         rel_path,
         decision=decision,
         policy=policy,
-        audience=who.audience_id,
+        audience=who.audience_id, principal=who,
         outcome="released" if decision.level >= RELEASE_FLOOR else "withheld",
         purpose=declared_purpose,
         content_hash=snapshot_hash,
@@ -7227,6 +7353,24 @@ def _held_fast_evidence(vault_root: Path, rel_path: str) -> Any | None:
         return None
 
 
+#: What a relocation preview says when the caller cannot read a page the move or embed changes in full. It names
+#: no list of changes that commit without a token: the gates live in semantic_writes, and a list here drifts.
+RELOCATION_WITHHELD_NEXT_ACTION = (
+    "This preview shows no lines and gives no `transition_token`, because you cannot read in full every page this "
+    "change rewrites. Tell the owner that this move or embed can't be previewed here. You can send it without a token; "
+    "if that send is refused because the change needs a preview or a review, tell the owner that it needs a client "
+    "that can read every page it changes in full."
+)
+
+
+class RelocationPreview(dict):
+    """A move or embed preview with the exact source and destination held off the wire."""
+
+    def __init__(self, value: dict, primary_paths: tuple[str, str]) -> None:
+        super().__init__(value)
+        self.primary_paths = primary_paths
+
+
 def _withheld_cross_check(
     command_name: str,
     vault_root: Path,
@@ -7546,6 +7690,7 @@ def _postfilter(
     if result is None:
         return None
     inventory_projection = result if command_name == "inspect_captured_sources" and isinstance(result, dict) else None
+    preview_pages = result["pages"] if isinstance(result, RelocationPreview) else None
     capture_attempt = command_name in {"reserve_source_capture", "settle_source_capture", "erase_captured_source"} or (command_name == "capture_source" and (request_kwargs or {}).get("capture_reservation") is not None)
     if inventory_projection is not None or capture_attempt or command_name == "inspect_capture_erasure_policy":
         from ..source_capture import require_authority
@@ -7693,6 +7838,10 @@ def _postfilter(
     from .. import origin_bindings
 
     cleaned = origin_bindings.release_origin_response(vault_root, cleaned)
+    # Terminal release can remove a diff row or scrub a line after the preview has counted its pages.
+    if (preview_pages is not None and isinstance(cleaned, dict)
+            and cleaned.get("pages_complete") is True and cleaned.get("pages") != preview_pages):
+        cleaned["pages_complete"] = False
     if title_projection is not None:
         from ..collection_store import title_lookup
 
@@ -7740,7 +7889,9 @@ def _release_pending_write_refs(command, vault_root, result, arguments):
         elif pending:
             summary = f"Evermatter accepted this save and it is still waiting. Check its outcome with {route} and this ref."
         else:
-            summary = f"No save of yours is waiting under this ref. Check whether it landed with {route} and this ref."
+            # Not waiting is not landed: a settled save also leaves the list, so this read cannot confirm either way.
+            summary = (f"No save of yours is waiting under this ref, so this read cannot confirm whether it landed. "
+                       f"Check it with {route} and this ref.")
         result["user_summary"] = summary
     return result
 
@@ -8181,10 +8332,11 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "insert": "mutation",
         "update": "mutation",
         "remove": "mutation",
-        "embed": "mutation",
-        "move": "mutation",
-        "validate": "structure",
-        # A claim correction with `validate_only` is its preview, which writes nothing.
+        # A claim correction or a relocation with `validate_only` is its preview, which writes nothing.
+        "embed": "validation",
+        "move": "validation",
+        # "structure-preview": a read that only validates a write; a read-only vault refuses it as it refuses the write.
+        "validate": "structure-preview",
         "supersede": "validation",
         "assess": "validation",
     },
@@ -8233,7 +8385,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "inventory": "structure",
         "inspect": "structure",
         "resolve": "structure",
-        "preview": "structure",
+        "preview": "structure-preview",
         "save": "mutation",
         "refresh": "mutation",
         "save-entity-types": "mutation",
@@ -8254,7 +8406,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
     },
     ("record_memory", "action"): {
         "describe": "structure",
-        "validate": "structure",
+        "validate": "structure-preview",
         "inspect": "structure",
         "create": "mutation",
         "query": "structure",
@@ -8288,7 +8440,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
     },
     ("plan_memory", "action"): {
         "inspect": "structure",
-        "validate": "structure",
+        "validate": "structure-preview",
         "create": "mutation",
         "query": "structure",
         "add": "mutation",
@@ -8625,7 +8777,7 @@ def annotate_dataset(
             rel_path,
             decision=decision,
             policy=policy,
-            audience=who.audience_id,
+            audience=who.audience_id, principal=who,
             outcome="withheld",
             purpose=declared_purpose,
         )
@@ -8635,7 +8787,7 @@ def annotate_dataset(
         rel_path,
         decision=decision,
         policy=policy,
-        audience=who.audience_id,
+        audience=who.audience_id, principal=who,
         outcome="released",
         purpose=declared_purpose,
     )
@@ -8720,7 +8872,7 @@ def release_level_for(
         rel_path,
         decision=decision,
         policy=policy,
-        audience=who.audience_id,
+        audience=who.audience_id, principal=who,
         outcome=(
             receipt_decision
             if level is not None and level >= RELEASE_FLOOR and receipt_decision is not None
@@ -8939,13 +9091,13 @@ def _unplaced(
             and _refused_by_its_reader(vault_root, rel_path)):
         if receipt_decision is not None:
             _outcome_for_decision(
-                vault_root, rel_path, decision=None, policy=policy, audience=who.audience_id,
+                vault_root, rel_path, decision=None, policy=policy, audience=who.audience_id, principal=who,
                 outcome=receipt_decision, purpose=purpose,
             )
         return DISCLOSURE_MAX
     if receipt_decision is not None:
         _outcome_for_decision(
-            vault_root, rel_path, decision=None, policy=policy, audience=who.audience_id,
+            vault_root, rel_path, decision=None, policy=policy, audience=who.audience_id, principal=who,
             outcome="withheld", purpose=purpose,
         )
     return DISCLOSURE_MIN
@@ -9014,7 +9166,7 @@ def _release_level_for_path_only_snapshot(
         if receipt_decision is not None:
             _outcome_for_decision(
                 vault_root, rel_path, decision=canonical, policy=policy,
-                audience=who.audience_id, purpose=declared_purpose,
+                audience=who.audience_id, principal=who, purpose=declared_purpose,
                 outcome=receipt_decision if canonical.level >= LEVEL_FULL else "withheld",
             )
         return canonical.level
@@ -9065,7 +9217,7 @@ def _release_level_for_path_only_snapshot(
                     rel_path,
                     decision=None,
                     policy=policy,
-                    audience=who.audience_id,
+                    audience=who.audience_id, principal=who,
                     outcome="withheld",
                     purpose=declared_purpose,
                 )
@@ -9093,7 +9245,7 @@ def _release_level_for_path_only_snapshot(
             rel_path,
             decision=decision,
             policy=policy,
-            audience=who.audience_id,
+            audience=who.audience_id, principal=who,
             outcome=receipt_decision if decision.level >= LEVEL_FULL else "withheld",
             purpose=declared_purpose,
         )
@@ -9613,7 +9765,7 @@ class _ArtifactReferenceGate:
                 rel_path,
                 decision=decision,
                 policy=self.policy,
-                audience=self.who.audience_id,
+                audience=self.who.audience_id, principal=self.who,
                 outcome="released" if allowed else "withheld",
                 purpose=self.purpose,
             )
@@ -9959,7 +10111,7 @@ def release_walk_filter(
             rel_path,
             decision=decision,
             policy=policy,
-            audience=who.audience_id,
+            audience=who.audience_id, principal=who,
             outcome="released" if allowed else "withheld",
             purpose=declared_purpose,
         )
@@ -10374,6 +10526,16 @@ def scope_set_level(basis: ReleaseBasis, scopes: frozenset[str]) -> int:
     ).level
 
 
+def _unproven_classes_scopes(vault_root: Path, who: RequestPrincipal) -> frozenset[str] | None:
+    """The scopes that decide an item whose sensitivity classes the store cannot prove yet, or None to withhold it.
+
+    A caller from whom nothing is withheld reads the item in no scope, as in file mode, where it gets no filter at
+    all; a bound store decides the owner's pages too. Any other caller gets no decision, so every consumer withholds
+    the item.
+    """
+    return None if caller_restricted(vault_root, principal=who) else frozenset()
+
+
 def path_levels(vault_root: Path, basis: ReleaseBasis, rel_paths: Iterable[str]) -> dict[str, int]:
     """The per-path chain's release level of each page for the basis's caller, as `release_walk_filter` decides it.
 
@@ -10382,8 +10544,11 @@ def path_levels(vault_root: Path, basis: ReleaseBasis, rel_paths: Iterable[str])
     """
     root = Path(vault_root)
     levels: dict[str, int] = {}
+    paths = list(rel_paths)
     with release_decision_context(root):
-        for rel_path in rel_paths:
+        # One lineage read for the set; each page's decision then finds its classes in the request memo.
+        membership_module.prefetch_classes(root, paths, basis.policy)
+        for rel_path in paths:
             decision = _decide_path(
                 root, rel_path, policy=basis.policy, principal=basis.who, audience=basis.who.audience_id,
                 purpose=basis.purpose, grants_hash=basis.grants_hash,
@@ -11671,6 +11836,7 @@ def filter_withheld_entries(
         inspection_evidence = operation.validate_inspection_projection(payload, writer.handle, writer=writer)
         metadata_evidence = inspection_evidence
     metadata_references = dict(metadata_evidence.references) if metadata_evidence is not None else {}
+    primary_paths = payload.primary_paths if isinstance(payload, RelocationPreview) else ()
     policy = operation.policy if operation is not None else policy_module.load(vault_root)
     tombstones = operation.tombstones if operation is not None else None
     who = principal if principal is not None else effective_principal()
@@ -11728,12 +11894,15 @@ def filter_withheld_entries(
             rel_path,
             decision=decision,
             policy=policy,
-            audience=who.audience_id,
+            audience=who.audience_id, principal=who,
             outcome="released" if allowed else "withheld",
             purpose=declared_purpose,
         )
         verdicts[rel_path] = allowed
         return allowed
+
+    def _full_text(rel_path: str) -> bool:
+        return _permitted(rel_path) and releases_body(decisions_by_path[rel_path])
 
     resolved_items: dict[str, tuple[str, ...]] = {}
     # One listing per directory per call: each entry by exact name. A directory's names grouped
@@ -12012,10 +12181,12 @@ def filter_withheld_entries(
         return owner_notice_paths(vault_root, hears)
 
     def _kept_paths(entry: Any, directory: str | None = None, location=()) -> list[str] | None:
+        raw_diff = primary_paths and len(location) == 2 and location[0] == "pages"
         candidates = _candidate_paths(entry, directory, location)
         if not candidates:
-            return candidates
+            return None if raw_diff else candidates
         review_audience = _bridge_review_audience(entry)
+        found_path = False
         for rel_path in candidates:
             if not _independent_content_permits(vault_root, rel_path, who):
                 return None
@@ -12028,6 +12199,7 @@ def filter_withheld_entries(
             resolved = _resolve_vault_item(rel_path)
             if not resolved:
                 continue  # not a vault item -> not the release plane's business
+            found_path = True
             if review_audience is not None and who.audience_id == OWNER_AUDIENCE:
                 # A bridge-review finding is owner work derived from an exact
                 # release approval. It remains actionable when that approval
@@ -12036,9 +12208,10 @@ def filter_withheld_entries(
                     return None
                 continue
             # A spelling that several items share is released only when each of them is.
-            if not all(_permitted(path) for path in resolved):
+            permits = _full_text if raw_diff else _permitted
+            if not all(permits(path) for path in resolved):
                 return None
-        return candidates
+        return None if raw_diff and not found_path else candidates
 
     def _is_admitted_source_versions(node: Any) -> bool:
         fields = {"path", "hash"}
@@ -12172,10 +12345,18 @@ def filter_withheld_entries(
             and not ownership.file_only(vault_root)):
         # The store decides the pages of one pass together; a vault with no store has none to announce.
         root_candidates = _candidate_paths(payload, None, ()) if isinstance(payload, Mapping) else ()
-        announce(
+        resolved_paths = (
             resolved for candidate in (*root_candidates, *_pages_named(payload))
             for resolved in _resolve_vault_item(candidate)
         )
+        announce((*primary_paths, *resolved_paths) if primary_paths else resolved_paths)
+    if primary_paths and not all(_full_text(path) for path in primary_paths):
+        # A primary page can supply lines to another page, and the token names the page it binds.
+        # The step is the same whatever the page holds, so it reveals nothing the caller cannot read.
+        payload = {
+            "operation": payload["operation"], "path": payload["path"], "mutated": False,
+            "pages": [], "pages_complete": False, "next_action": RELOCATION_WITHHELD_NEXT_ACTION,
+        }
     filtered = _walk(payload)
     if title_read is not None and filtered != payload:
         return title_lookup.unavailable("QUERY_RELEASE_CHANGED")

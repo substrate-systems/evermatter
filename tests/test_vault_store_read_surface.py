@@ -38,6 +38,7 @@ from test_vault_store_readers import EXTERNAL, SENTINEL, restrict_external
 from evermatter import (
     attention,
     commands,
+    context_refs,
     curation,
     derived_receipts,
     epistemic_graph,
@@ -70,6 +71,7 @@ DATA = "Knowledge Base/Records/dataset/readings.csv"
 SECRET = "Knowledge Base/Notes/Secret Log.md"
 DATASET = "Knowledge Base/Records/dataset/_collection.md"
 PLANNING = manifest_path("planning")
+LAMP_SURVEY = "Knowledge Base/Notes/Insights/Lamp Survey.md"
 
 # Each key names one read-only invocation that the registry declares (see `invocation_key`).
 # Each sample reaches that reader, rather than deliberately failing input validation. Media,
@@ -111,6 +113,15 @@ SAMPLES = {
     "observe_memory:assess": {
         "operation": "assess", "path": LAMP, "unit": "oil", "verdict": "confirmed",
         "reason": "The cask count agrees.", "validate_only": True,
+    },
+    # A relocation previews with validate_only: the destination page and the home unit's reference.
+    "observe_memory:move": {
+        "operation": "move", "path": LAMP_SURVEY, "unit_ref": "$oil", "reason": "Keep the claim with the survey.",
+        "validate_only": True,
+    },
+    "observe_memory:embed": {
+        "operation": "embed", "path": LAMP_SURVEY, "unit_ref": "$oil", "reason": "Show the claim in the survey.",
+        "validate_only": True,
     },
     "query_data": {"path": DATA},
     "list_directory": {"path": "Knowledge Base/Notes", "recursive": True},
@@ -346,7 +357,12 @@ OWNER_REFUSALS = {
     "govern_memory:vocabulary-request": "VOCABULARY_AUTHORITY_UNAVAILABLE:",
     "govern_memory:vocabulary-status": "VOCABULARY_AUTHORITY_UNAVAILABLE:",
     "observe_transfer": "CLOUD_GATEWAY_REQUIRED:",
+    # A unit relocates only in a store-mode vault, so file mode refuses its preview; the store answer is the baseline.
+    "observe_memory:move": "UNIT_STORE_MODE_REQUIRED:",
+    "observe_memory:embed": "UNIT_STORE_MODE_REQUIRED:",
 }
+#: The samples whose store answer is their baseline, because file mode refuses them.
+STORE_ONLY = frozenset({"observe_memory:move", "observe_memory:embed"})
 
 
 class ReadSurfaceViolation(AssertionError):
@@ -544,6 +560,11 @@ def comparable(value, *, inbound_links=False, prospective_relationships=False, g
         result["budget"].pop("serialized_chars", None)
     if graph_root is not None and "graph" in result:
         result["graph"] = comparable_graph(graph_root, result["graph"])
+    if result.get("operation") in ("move", "embed") and "transition_token" in result:
+        # Each relocation preview mints a fresh transition id and time, so only the rest of its answer compares.
+        for container in (result, result.get("semantic") or {}):
+            for field in ("transition_token", "transition_hash", "relation_review_hash"):
+                container.pop(field, None)
     if prospective_relationships and "unit_ref" in result:
         # Each preview allocates a fresh ID for its proposed row.
         facts = result["semantic"]["contract_result"]["relation_disposition"]["qualifying_facts"]
@@ -662,6 +683,9 @@ def prepare_sample(root, monkeypatch, request, sample):
         # A published advisory result names the claim page and that page's fingerprint.
         receipt, _fingerprint = prepare_advisory_custody(root, batch_id="b-surface", target_rel=CLAIM)
         arguments["ref"] = derived_receipts.advisory_result_ref(root, receipt)
+    if arguments.get("unit_ref") == "$oil":
+        # The lamp claim's stable name, as a caller that read the page would send it.
+        arguments["unit_ref"] = context_refs.vault_ref(LAMP) + "#oil"
     if arguments.get("expected_hash") == "$hash":
         # A guarded supersede binds to the version that the shared pages wrote above.
         arguments["expected_hash"] = hashlib.sha256((root / arguments["path"]).read_bytes()).hexdigest()
@@ -673,6 +697,25 @@ def prepare_sample(root, monkeypatch, request, sample):
 #: The violation of a read that reads a protected table of the store outside a governed or trusted view (D9,
 #: `store_guard`).
 PROTECTED_READ = "protected read outside a governed or trusted view"
+
+
+def store_read_violations(events):
+    violations = []
+    if events["page_io"]:
+        violations.append("page filesystem read")
+    if events["sidecars"]:
+        violations.append("sidecar connection")
+    if len(events["snapshots"]) != 1:
+        violations.append(f"snapshots={len(events['snapshots'])}")
+    if set(events["snapshot_threads"]) != set(events["request_threads"]):
+        violations.append("off-thread snapshot")
+    if events["machinery"]:
+        violations.append("file-mode machinery")
+    if events["checkpoints"]:
+        violations.append("file-mode graph checkpoint read")
+    if events["protected_reads"]:
+        violations.append(PROTECTED_READ)
+    return violations
 
 
 #: Each registered read that still breaks the store-mode read contract, why, and the only violations
@@ -764,6 +807,12 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
         structure["totals"]["max_depth_seen"] = max((row["depth"] for row in shown), default=0)
         if sample == "adopt_vault:scan-only":
             external["summary"]["totals"] = copy.deepcopy(structure["totals"])
+    if sample in STORE_ONLY:
+        for caller, scope in callers.items():
+            clear_reader_caches(vault)
+            with scope():
+                expected[caller] = comparable(answer(command, vault, arguments, source_schema), inbound_links=links)
+        assert expected["owner"]["mutated"] is False and expected["owner"]["pages"], expected["owner"]
     if sample == "observe_memory:supersede":
         # The store preview binds a stored relationship to its transition token.
         for caller, scope in callers.items():
@@ -840,23 +889,9 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                     raw, inbound_links=links, graph_root=vault,
                     prospective_relationships=sample == "observe_memory:supersede" and caller == "owner",
                 )
-            violations = []
+            violations = store_read_violations(events)
             if actual != expected[caller]:
-                violations.append("answer differs")
-            if events["page_io"]:
-                violations.append("page filesystem read")
-            if events["sidecars"]:
-                violations.append("sidecar connection")
-            if len(events["snapshots"]) != 1:
-                violations.append(f"snapshots={len(events['snapshots'])}")
-            if set(events["snapshot_threads"]) != set(events["request_threads"]):
-                violations.append("off-thread snapshot")
-            if events["machinery"]:
-                violations.append("file-mode machinery")
-            if events["checkpoints"]:
-                violations.append("file-mode graph checkpoint read")
-            if events["protected_reads"]:
-                violations.append(PROTECTED_READ)
+                violations.insert(0, "answer differs")
             observations.append({
                 "caller": caller, "damage": damage, "violations": violations,
                 "events": events, "file_answer": before[caller], "expected_answer": expected[caller],

@@ -121,6 +121,8 @@ def test_an_unresolvable_binding_is_reported_as_unevaluated_not_skipped(
     unevaluated = (report.metadata or {})[FAMILY]["unevaluated"]
     assert [entry["collection"] for entry in unevaluated] == [RECORDS_PATH]
     assert unevaluated[0]["reason"] == "unresolved_planning_reference"
+    # The worklist and the review pass read the family's coverage, not its metadata.
+    assert report.metadata["coverage"][FAMILY] == "unknown"
 
 
 def test_the_family_is_registered_in_every_category_surface() -> None:

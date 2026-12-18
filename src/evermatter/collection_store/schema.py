@@ -71,6 +71,9 @@ VAULT_STORE_READ_SCHEMA_VERSION = 16
 #: would refuse 0.119.0 and 0.120.0, which read it; the launcher's schema check covers 11.
 FIRST_GUARDED_SCHEMA_VERSION = 12
 
+# Effects and row versions can name this transaction before its event is recorded.
+NEXT_TXN_ID_SQL = "SELECT COALESCE(MAX(txn_id), 0) + 1 FROM txns"
+
 META_SCHEMA_VERSION = "schema_version"
 META_STORE_ID = "store_id"
 META_INSTANCE_ID = "instance_id"
@@ -374,6 +377,8 @@ _CONFLICT_KEYS = {
                             ("collection_id", "generation", "field_ordinal", "format_json")),
     "version_effective": (("row_id", "row_version"),),
     "timeline_points": (("row_id", "field_path", "txn_id"),),
+    # The sensitivity lineage's assessment log (`sensitivity_lineage.ASSESSMENTS`), outside the owner object.
+    "sensitivity_assessments": (("seq",),),
 }
 
 

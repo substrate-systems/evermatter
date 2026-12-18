@@ -1162,11 +1162,15 @@ def test_a_save_the_service_stopped_in_is_settled_at_the_next_start(
     from evermatter import write_intake
 
     vault, real = upload_env[0], write_intake.invoke_in_background
+    saving_acquirer = link_acquisition.acquirer_for(vault)
+    response_lost = threading.Event()
 
     def stopped(*args, **kwargs):
         if stored:
             real(*args, **kwargs)
-        link_acquisition.acquirer_for(vault)._stop.set()
+        # Looking up a stopped acquirer creates another one and leaves this job's thread behind.
+        saving_acquirer._stop.set()
+        response_lost.set()
         raise OpError("MUTATION_ACKNOWLEDGEMENT_PENDING", "the store has not answered", "Send it again.",
                       details={"committed": None})
 
@@ -1174,6 +1178,7 @@ def test_a_save_the_service_stopped_in_is_settled_at_the_next_start(
     monkeypatch.setattr(link_acquisition, "WAIT_SECONDS", 0.5)
     origin.serve("/article", ARTICLE)
     ref = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})["ref"]
+    assert response_lost.wait(30)
     link_acquisition.stop_all(timeout=30)
     job_id = ref.rsplit("/", 1)[-1]
     record = link_acquisition._read(vault, job_id)

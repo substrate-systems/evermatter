@@ -6739,6 +6739,10 @@ class _RenewalStop(threading.Event):
         self.renew_requested.set()
 
 
+#: The cause of a publication step that its ``cancelled`` ended: an orderly publication, a stop or a lost lease.
+_PUBLICATION_CANCELLED = "the publication step was cancelled"
+
+
 class LeaseManager:
     def __init__(
         self,
@@ -6802,6 +6806,9 @@ class LeaseManager:
         # collection-store fence setters are not counted (see that guard).
         # Shared grant claims also protect commands in other local processes.
         self._active_mutations = 0
+        # The threads that hold those guards, each with its count: a publication step ends early when one of
+        # them waits for the store thread that the step holds (`_publication_drain`).
+        self._mutation_threads: dict[int, int] = {}
         # Whole guard lifetimes include claim acquisition and release, beyond captured fence work.
         self._active_authority_guards = 0
         self._last_activity_monotonic = time.monotonic()
@@ -6820,6 +6827,8 @@ class LeaseManager:
         self._store_lease_moving = False
         # A coalesced replica publication holds the handoff; arrivals wait for it instead.
         self._store_publishing = False
+        # Counts releases waiting for a publication step, which then cancels instead of holding their deadline.
+        self._store_release_waiting = 0
         self._store_closed = False
         self._store_released = False
         self._store_condition = threading.Condition(self._lock)
@@ -6973,17 +6982,21 @@ class LeaseManager:
     def _store_refused(self, *, wait_for_publication=True) -> bool:
         """With the lock held: wait out a coalesced publication, then refuse closure or handoff.
 
-        A thread holding a mutation boundary or a store checkout passes a publication
-        (which needs both free), so the publication defers itself and never deadlocks.
+        A thread holding a mutation boundary, a store checkout or a mutation guard passes a publication
+        step, which waits for all three to end, so the step defers itself and never deadlocks with it.
+        A caller that cannot wait (``wait_for_publication`` False: a read within its own allowance)
+        passes a step that still drains, which then waits for it as for any borrower in flight
+        (`_publication_drain`). Only a step that holds the store, its handoff set, refuses it at once.
         """
-        if self._store_publishing and not wait_for_publication:
+        if self._store_publishing and self._store_handoff and not wait_for_publication:
             return True
         thread = threading.get_ident()
         exempt = self._store_publishing and (
             thread in self._store_borrowers
+            or thread in self._mutation_threads
             or self._mutation_coordinator_for(self._collection_store.root).current_thread_holds_boundary()
         )
-        if self._store_publishing and not exempt:
+        if self._store_publishing and not exempt and wait_for_publication:
             deadline = time.monotonic() + self._mutation_timeout_seconds
             while self._store_publishing and (remaining := deadline - time.monotonic()) > 0:
                 self._store_condition.wait(min(0.05, remaining))
@@ -7667,7 +7680,7 @@ class LeaseManager:
         """
         fence_context: Token[tuple[Any, int] | None] | None = None
         file_context = None
-        counted = False
+        counted = None  # the ident of the thread whose guard this counts
         renewal_stop = None
         renewer = None
         admission_now = int(time.time()) if attachment_now is None else attachment_now
@@ -7740,8 +7753,9 @@ class LeaseManager:
                                 self, self._file_store_acquisition, self._file_store_marker,
                             ))
                         self._active_mutations += 1
+                        counted = threading.get_ident()
+                        self._mutation_threads[counted] = self._mutation_threads.get(counted, 0) + 1
                         self._last_activity_monotonic = time.monotonic()
-                    counted = True
                 try:
                     if (fence_context is not None and self._collection_store is None
                             and (self._renewer is None or not self._renewer.is_alive())):
@@ -7767,9 +7781,11 @@ class LeaseManager:
                         _ACTIVE_COLLECTION_FILE_WRITE.reset(file_context)
                     if fence_context is not None:
                         _ACTIVE_WRITE_FENCE.reset(fence_context)
-                    if counted:
+                    if counted is not None:
                         with self._lock:
                             self._active_mutations -= 1
+                            if (left := self._mutation_threads.pop(counted) - 1) > 0:
+                                self._mutation_threads[counted] = left
                             self._last_activity_monotonic = time.monotonic()
                             self._store_condition.notify_all()
         finally:
@@ -10120,9 +10136,13 @@ class LeaseManager:
             return False
         started = time.monotonic()
         with self._store_condition:
-            # A coalesced publication finishes within its own deadline.
-            while self._store_publishing and (remaining := deadline - time.monotonic()) > 0:
-                self._store_condition.wait(min(0.05, remaining))
+            # A coalesced publication sees this wait through its `cancelled` and ends its step early.
+            self._store_release_waiting += 1
+            try:
+                while self._store_publishing and (remaining := deadline - time.monotonic()) > 0:
+                    self._store_condition.wait(min(0.05, remaining))
+            finally:
+                self._store_release_waiting -= 1
             if self._store_closed:
                 return True
             if self._store_handoff:
@@ -10207,69 +10227,118 @@ class LeaseManager:
 
         The snapshot copy runs outside the vault-wide boundary while writers proceed;
         only its two brief steps (record the intent, then verify and swap) hold it,
-        each taken at an idle instant. A write that arrives during a step waits for
-        it. Returns the published head, or None when the store was busy and the
-        publication should be retried.
+        each between two turns of the store thread. A write that arrives during a step
+        waits for it. Returns the published head, or None when the store was busy and
+        the publication should be retried. A step that held the gate and could not drain
+        raises its COLLECTION_STORE_BUSY, so the publisher backs off before gating again.
         """
         with self._lock:
-            if (self._fencing_token != token or self._store_handoff or self._store_closed
-                    or self._store_borrowers or self._active_mutations):
+            # Borrowers and mutations in flight are the step's to drain (`_store_publication_window`).
+            if self._fencing_token != token or self._store_handoff or self._store_closed:
                 return None
         return self._collection_store.publish(token, deadline=deadline, stage_new=stage_new)
 
     @contextmanager
-    def _store_publication_window(self, token, *, patience, cancelled=None):
-        """One brief publication step under the vault-wide boundary, taken at an idle instant.
+    def _store_publication_window(self, token, *, patience, cancelled=None, waits_on_store=None):
+        """One brief publication step under the vault-wide boundary: the gate first, then a bounded drain.
 
-        It waits up to ``patience`` seconds for an instant with no store borrower or
-        mutation in flight and a free boundary, never waiting on a writer. Arrivals then
-        wait for the step (bounded) and a thread already holding a boundary passes it.
-        Raises COLLECTION_STORE_BUSY when no idle instant came or ``cancelled`` fired,
-        and COLLECTION_STORE_LEASE_REQUIRED once ``token`` no longer holds the lease.
+        Setting the gate makes new checkouts and mutation guards wait for the step (bounded). A thread already
+        holding a boundary, a checkout or a mutation guard passes it, and so does a read that cannot wait
+        while the step still drains (`_store_refused`). The gate is ``_store_publishing`` alone until the step holds
+        the boundary: a holder that took the boundary first retires or releases the store as before, and
+        the step then sets the handoff. The borrowers and mutations already in flight then drain
+        and the boundary is taken in short tries, all within half of ``patience`` seconds. The caller holds
+        the store thread between two of its turns (`StoreServer.publication_turn`), so that thread, which
+        borrows for each whole request, is no borrower here. ``waits_on_store(threads)`` says whether a
+        request from one of ``threads`` (a borrower beside it, a mutation's holder, or the boundary's
+        holder) waits for the store thread: that thread cannot drain while the step holds the store
+        thread, so the step ends.
+
+        A step that cannot drain ends the gate, so every checkout waiting at it goes on. It raises
+        COLLECTION_STORE_BUSY naming what stayed (``gate_held`` set), or that ``cancelled`` fired, and
+        COLLECTION_STORE_LEASE_REQUIRED once ``token`` no longer holds the lease.
         """
         from .collection_store.connection import CollectionStoreError
 
+        def refused(cause):
+            error = CollectionStoreError("COLLECTION_STORE_BUSY", cause)
+            # Every arrival waited at the gate for this failed step, so the publisher backs off (`publish`).
+            error.gate_held = True
+            return error
+
         mutation = self._mutation_coordinator_for(self._collection_store.root)
-        until = time.monotonic() + patience
+        # Half: an arrival waits at the gate for one mutation timeout, and the step's own work follows the drain.
+        until = time.monotonic() + patience / 2
+        handoff = False  # whether this step set the handoff, which only then is its to end
         with ExitStack() as held:
-            while True:
-                with self._store_condition:
-                    if self._fencing_token != token or self._store_closed:
-                        raise CollectionStoreError(
-                            "COLLECTION_STORE_LEASE_REQUIRED", "publication authority was lost")
-                    idle = not (self._store_handoff or self._store_borrowers or self._active_mutations)
-                    if idle:
-                        self._store_handoff = self._store_publishing = True
-                    elif (remaining := until - time.monotonic()) > 0 and not (cancelled and cancelled()):
-                        self._store_condition.wait(min(0.05, remaining))
-                        continue
-                    else:
-                        raise CollectionStoreError("COLLECTION_STORE_BUSY", "no idle instant for publication")
-                # Unwinding releases the boundary first, then lets arrivals through.
-                held.callback(self._end_store_publication)
-                try:
-                    held.enter_context(mutation.hold(timeout_seconds=0.01, operation="collection_store_publish"))
-                    break
-                except BaseException as error:
-                    held.pop_all().close()
-                    if not isinstance(error, OpError) or error.code != "MUTATION_BUSY":
-                        raise
-                    if time.monotonic() >= until or (cancelled and cancelled()):
-                        raise CollectionStoreError(
-                            "COLLECTION_STORE_BUSY", "no idle instant for publication") from None
-                    time.sleep(0.01)
             with self._store_condition:
-                # A boundary holder that checked out before this step is unwinding.
-                unwound = time.monotonic() + 1.0
-                while self._store_borrowers:
-                    if (remaining := unwound - time.monotonic()) <= 0:
-                        raise CollectionStoreError("COLLECTION_STORE_BUSY", "a store borrower is unwinding")
-                    self._store_condition.wait(min(0.05, remaining))
+                if self._fencing_token != token or self._store_closed:
+                    raise CollectionStoreError(
+                        "COLLECTION_STORE_LEASE_REQUIRED", "publication authority was lost")
+                if self._store_handoff or self._store_publishing:
+                    raise CollectionStoreError(
+                        "COLLECTION_STORE_BUSY", "a store handoff or flush holds the store")
+                self._store_publishing = True
+            # Unwinding releases the boundary first, then lets arrivals through.
+            held.callback(lambda: self._end_store_publication(handoff=handoff))
+            if (cause := self._publication_drain(until, cancelled, waits_on_store)) is not None:
+                raise refused(cause)
+
+            def waited_on(holder):
+                return waits_on_store is not None and waits_on_store({holder})
+
+            while True:
+                try:
+                    with mutation_lock.ending_waits(waited_on):
+                        held.enter_context(mutation.hold(timeout_seconds=0.01, operation="collection_store_publish"))
+                    break
+                except mutation_lock.WaitEnded:
+                    raise refused("the vault boundary's holder waits for the store thread") from None
+                except OpError as error:
+                    if error.code != "MUTATION_BUSY":
+                        raise
+                if cancelled and cancelled():
+                    raise refused(_PUBLICATION_CANCELLED)
+                if time.monotonic() >= until:
+                    raise refused("the vault boundary stayed held")
+                time.sleep(0.01)
+            with self._store_condition:
+                if self._store_handoff:
+                    # A flush or close that stopped waiting for this step took the store first.
+                    raise refused("a store handoff or flush started")
+                self._store_handoff = handoff = True
+            # A boundary holder that checked out before this step is unwinding.
+            if (cause := self._publication_drain(time.monotonic() + 1.0, cancelled, waits_on_store)) is not None:
+                raise refused(cause)
             yield
 
-    def _end_store_publication(self):
+    def _publication_drain(self, until, cancelled, waits_on_store):
+        """Wait, holding the publication gate, for the store borrowers and mutations in flight to end.
+
+        Returns None once none is left, else that ``cancelled`` fired, what stayed at ``until``, or what
+        stays while a request that one of them needs waits for the held store thread (``waits_on_store``).
+        """
+        while True:
+            with self._store_condition:
+                if not self._store_borrowers and not self._active_mutations:
+                    return None
+                if cancelled and cancelled():
+                    return _PUBLICATION_CANCELLED
+                cause = ("a store borrower did not finish" if self._store_borrowers
+                         else "a mutation in flight did not finish")
+                if (remaining := until - time.monotonic()) <= 0:
+                    return cause
+                self._store_condition.wait(min(0.05, remaining))
+                holders = {*self._store_borrowers, *self._mutation_threads}
+            # Asked off the manager's lock: the store queue's lock is never taken under it.
+            if waits_on_store is not None and waits_on_store(holders):
+                return f"{cause}: it waits for the store thread"
+
+    def _end_store_publication(self, *, handoff):
         with self._store_condition:
-            self._store_handoff = self._store_publishing = False
+            self._store_publishing = False
+            if handoff:
+                self._store_handoff = False
             self._store_condition.notify_all()
 
     def _attempt_preferred_reclaim(self) -> None:
@@ -10849,25 +10918,40 @@ def _invocation_provenance(
     return wrapped
 
 
-def _cloud_read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
-    """Refuse writes before intake or the store can take custody of them."""
+def _read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Refuse new work on a read-only vault before intake or the store can take custody of it.
+
+    New work includes a write outside the writer and a call that validates, previews or plans a
+    write (OpenSpec name-the-serving-vault D11); every other read is served. The resolution of a held
+    item is served too, because it completes admitted work (D12).
+    """
     @wraps(function)
     def wrapped(command: Any, *injected: Any, **kwargs: Any) -> Any:
-        from . import cloud_cell
+        from . import serving_vault
 
-        if cloud_cell.cloud_read_only_enabled():
-            from .commands import invocation_writes_outside_writer
+        vault_root = injected[0] if injected else None
+        if serving_vault.frozen(vault_root):
+            from .commands import (
+                invocation_held_here,
+                invocation_previews_write,
+                invocation_resolves_held_item,
+                invocation_writes_outside_writer,
+            )
 
+            if invocation_resolves_held_item(command, kwargs):
+                # Keep-mine or keep-store settles a change that this vault already holds: admitted work (D12).
+                return function(command, *injected, **kwargs)
             if command.name == "edit_memory":
                 from .edit_operations import normalize_edit_surface_arguments
 
                 kwargs = normalize_edit_surface_arguments(kwargs)
-            if not _invocation_reads_only(command, kwargs) or invocation_writes_outside_writer(command, kwargs):
-                raise OpError(
-                    "CLOUD_CELL_READ_ONLY",
-                    "this Evermatter Cloud cell is serving read-only",
-                    "wait for the cell to leave read-only mode, or read instead of write",
-                )
+            if (
+                not _invocation_reads_only(command, kwargs)
+                or invocation_writes_outside_writer(command, kwargs)
+                or invocation_previews_write(command, kwargs)
+            ):
+                # A redeem's kept save and a cancel's held uploads stay on this vault: their refs and ids mean nothing elsewhere.
+                raise serving_vault.refusal(vault_root, held_here=invocation_held_here(command, kwargs))
         return function(command, *injected, **kwargs)
 
     return wrapped
@@ -11417,6 +11501,17 @@ def _collection_store_thread(func):
                 # A start on the store thread waits behind the unit of the job it starts.
                 return func(command, *injected, **kwargs)
 
+            if (
+                command.name == "maintain_memory"
+                and curation_module.prepares_beside_store(kwargs)
+                # The seal's visit to the store thread needs a request worker that holds no boundary.
+                and maintenance_jobs.may_leave_store_thread()
+            ):
+                # A relocation derives and prepares its whole plan before it seals, work that grows with the
+                # vault. On the store thread every save queued behind it could be refused as busy; its seal
+                # visits that thread on its own (`relocate._seal`).
+                return func(command, *injected, **kwargs)
+
             from .commands import invocation_issues_ticket
 
             if invocation_issues_ticket(command, kwargs):
@@ -11810,7 +11905,7 @@ def _command_field(command: Any, name: str) -> Any:
 
 
 @_invocation_provenance
-@_cloud_read_only_guard
+@_read_only_guard
 @_busy_write_intake
 @_foreground_command_activity
 @_fixed_projected_command_completion

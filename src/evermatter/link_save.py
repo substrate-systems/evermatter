@@ -17,6 +17,7 @@ import datetime as dt
 import hashlib
 import io
 import json
+import math
 import os
 import shutil
 import threading
@@ -50,7 +51,9 @@ from . import (
     link_record,
     preserve,
     private_json,
+    query_data,
     semantic_segments,
+    serving_vault,
     upload_sessions,
 )
 from .state_paths import state_store_root
@@ -499,12 +502,28 @@ class _Refused(LinkSaveError):
     def __init__(self, what: str, refusal: object) -> None:
         detail = refusal if isinstance(refusal, dict) else {"message": refusal}
         self.service_code = detail.get("code")
-        # The service ends a refused write with the fate of that write; the caller says what became of the whole save.
-        reason = str(detail.get("message") or "").strip().removesuffix(agent_refusal.NOTHING_SAVED).strip()
-        self.reason = reason[:400].rstrip(".") or "it gave no reason"
+        # The service ends a refused write with the fate of that write, then the agents' rule for a failed write;
+        # the caller says what became of the whole save, to the person, so both go.
+        # A producer's `user_summary` is written for the person; its `message` may carry rules for an agent.
+        reason = str(detail.get("user_summary") or detail.get("message") or "").strip()
+        reason = reason.removesuffix(serving_vault.FAILED_WRITE_RULE).strip()
+        reason = reason.removesuffix(agent_refusal.NOTHING_SAVED).strip()
+        # The reply comes from whichever service the command reached, so it prints as one line with no terminal control.
+        self.reason = (_line(reason[:400]) or "").rstrip(".") or "it gave no reason"
+        found = detail.get("primary")
+        if isinstance(found, dict):
+            # A read-only vault names the one that takes writes; the person can point the command there. The service's
+            # own rules for a label and an address bound both here too.
+            label = serving_vault.valid_label(found.get("label") if isinstance(found.get("label"), str) else None)
+            address = serving_vault.valid_address(found.get("address") if isinstance(found.get("address"), str) else None)
+            if label and address:
+                self.reason += f"; {label} at {address} takes saves instead"
         # `retry` names a wait only when the same call can succeed later, as for a busy store.
         wait = detail["retry"].get("after_s") if isinstance(detail.get("retry"), dict) else None
-        again = f"; run the command again in {wait} seconds" if wait else ""
+        # Only a number is a wait; the same rule keeps the line free of whatever else a reply puts there.
+        seconds = float(wait) if isinstance(wait, (int, float)) and not isinstance(wait, bool) and abs(wait) < 1e300 else None
+        # A finite positive wait only: an integer past the float range or an infinite one is no wait a person can keep.
+        again = f"; run the command again in {seconds:g} seconds" if seconds and math.isfinite(seconds) and seconds > 0 else ""
         super().__init__("SAVE_REFUSED", f"the service refused {what}: {self.reason}{again}")
 
 
@@ -860,6 +879,7 @@ class _FiledDiscussion:
     kept: int
     held: int
     stated: int | None
+    bounded: bool = False
 
 
 def _local_media(text: str) -> Path:
@@ -1001,11 +1021,24 @@ async def _file_discussion(
     reduced = link_discussion.reduce(
         info, provider=tie.key, provider_id=tie.provider_id, page_url=tie.address,
         max_comments=settings["max_comments"], now=dt.datetime.now(dt.UTC),
+        # The bound that dataset.query reads: a larger file would be kept but refused when read.
+        max_bytes=query_data.MAX_FILE_BYTES,
     )
     if not reduced.held:
         return None
     path = directory / "discussion.json"
-    if not path.is_file():  # a rerun sends the bytes of the first reduction
+    if path.is_file():  # a rerun sends the bytes of the first reduction
+        # The counts the line reports are the sent file's own, not a fresh reduction's under newer settings.
+        try:
+            sent = json.loads(path.read_bytes())
+            reduced = link_discussion.Discussion(
+                document=sent, kept=sent["comments_kept"], held=sent["comments_in_metadata"],
+                stated=None if sent["comment_count"] == link_discussion.UNKNOWN else sent["comment_count"],
+                bounded=bool(sent.get("stopped_by_size")),
+            )
+        except (ValueError, KeyError, TypeError):
+            path.unlink(missing_ok=True)  # a damaged cache file is rebuilt from this run's reduction
+    if not path.is_file():
         # The service sends a file larger than one request in parts, so only its own refusal below bounds the size.
         path.write_bytes(reduced.to_bytes())
     name = _discussion_name(tie)
@@ -1041,7 +1074,7 @@ async def _file_discussion(
     page = stored.get("page") or (stored.get("caption") or {}).get("page")
     if stored.get("state") not in ("stored", "already_stored") or not page:
         raise _unconfirmed("the discussion page", stored)
-    filed = _FiledDiscussion(page, reduced.kept, reduced.held, reduced.stated)
+    filed = _FiledDiscussion(page, reduced.kept, reduced.held, reduced.stated, reduced.bounded)
     private_json.write_object(directory / "discussion-page.json", asdict(filed))
     return filed
 
@@ -1243,11 +1276,26 @@ async def _save_local_file(
         parts = [f"{lead} with its link"]
         if filed is not None:
             parts[0] += f" and {filed.kept} of {filed.held} comments" if filed.kept < filed.held else f" and {filed.kept} comments"
+            # The site's count can include removed or held comments, so the line states it and claims no cause.
+            if filed.stated is None:
+                parts[0] += " (the site's total is unknown)"
+            elif filed.stated != filed.held:
+                parts[0] += f" (the site states {filed.stated})"
+            if filed.bounded:
+                parts[0] += "; the rest would make the file too large to read back"
         first = f"Saved: {parts[0]}; nothing was downloaded."
         if earlier_note:
             first += " The earlier note on this link stays."
         if not_kept is not None:
             first += f" The comments were not kept: {not_kept}."
+        if filed is None and not_kept is None and metadata is not None and settings is not None:
+            stated = link_discussion.stated_count(metadata)
+            if stated:
+                # The downloader writes the count but no comments unless asked, so name the option that fetches them.
+                # The Source is now saved, and a rerun cannot add comments to it, so the advice is for the next post.
+                first += (f" The metadata holds none of the {stated} comments the site states, so this post is saved"
+                          " without them and saving it again will not add them. To keep a post's comments, have the"
+                          " downloader write them (yt-dlp --write-comments) before you save it.")
         if tie.untied:
             first += " The metadata was not tied to the link, so none of it was used."
         diagnostics = [f"source: {source}", f"size: {size:,} bytes", f"raw protected: {'yes' if protect else 'no'}"]

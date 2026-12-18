@@ -101,6 +101,7 @@ The origin budget must leave time before either the client or the ingress gives 
 | Bound | Where it is set | Default |
 | --- | --- | --- |
 | Origin request budget | `EVERMATTER_MCP_REQUEST_BUDGET_SECONDS` in `.env` | 50 s |
+| Collection query wall-clock bound | `EVERMATTER_QUERY_WALL_BACKSTOP_MS` in `.env` | 5000 ms |
 | Edge tool-call timeout | `MCP_TOOL_TIMEOUT_MS` on the Cloudflare worker | 60000 ms |
 | Client tool timeout | the connector's own, not yours to set | ~60 s |
 
@@ -116,6 +117,14 @@ is a success, not an error, and the agent may re-ask with a narrower option set.
 Raising the origin budget above either transport timeout risks finishing work
 after its response can be delivered. Lower it if your edge or client is stricter.
 Local CLI calls and reconcile-class maintenance carry no budget at all.
+
+A collection query also stops at its own wall-clock bound, with `QUERY_TIMEOUT`.
+Its CPU limits stay fixed. The wall-clock bound covers time the query waits, for
+example behind background indexing in the same process. Set
+`EVERMATTER_QUERY_WALL_BACKSTOP_MS` to a whole number of milliseconds from 1 to
+60000. A query still ends when its request budget ends. Any other value logs one
+warning and the service uses the 5000 ms default. A store read holds its reader
+slot for up to this bound, so a high value can make other reads wait longer.
 
 Validate:
 

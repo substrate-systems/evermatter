@@ -43,7 +43,8 @@ A vector result SHALL carry it when its vector lane ranked the newest members an
 
 #### Scenario: A parser upgrade never becomes an exact empty answer
 - **WHEN** stored semantic rows reflect another parser version and a filtered request depends on those rows
-- **THEN** the request returns the existing typed warming outcome before candidate SQL or a cached miss
+- **THEN** the request returns the units of re-derived parents and marks its answer partial, never an exact empty answer or a cached miss
+- **AND** a parent whose stored summary predates the running parser contributes no unit (`live-index-freshness`, "A stale parent returns only as a page hit")
 - **AND** the existing bounded job restarts older generation cursors and qualifies the parser only after its final full batch
 - **AND** raw pages, path lists and complete inbound links remain available while semantic counts remain unknown
 

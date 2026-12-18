@@ -1342,7 +1342,10 @@ def drop_empty_anchors_mode_arrays(packet: dict[str, Any]) -> None:
 
 
 def serialized_chars(packet: Mapping[str, Any]) -> int:
-    """The length of the packet's compact JSON form, the form the MCP layer sends, without a `serialized_chars` field."""
+    """The length of the packet's compact JSON form, without a `serialized_chars` field.
+
+    The MCP seam adds the `store` block and the notices after this count, so it does not include them.
+    """
     value = dict(packet)
     if isinstance(value.get("budget"), Mapping):
         value["budget"] = {key: item for key, item in value["budget"].items() if key != "serialized_chars"}
@@ -1680,7 +1683,7 @@ def _activation_packet(
             # its own bound, so it neither reduces `max_chars` nor counts as spent from it. The views that the
             # skills' release decided afresh and those it served kept, so the request ledger shows when a read
             # stops sharing them (design decision 16).
-            with (call_spans.meter(call_spans.VIEWS_DECIDED, call_spans.VIEWS_KEPT) as views,
+            with (call_spans.meter(*call_spans.SKILL_VIEW_FIELDS) as views,
                   find_types.timing_span(timings, "working_set.skills", measured=views)):
                 if working_set.budget_exhausted("working_set.skills"):
                     # The request cannot afford the catalogue: the skills are unknown, not absent.
