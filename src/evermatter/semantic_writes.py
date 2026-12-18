@@ -2557,7 +2557,7 @@ def _preflight_existing(
             unit_references.require_available_names(root, unit_names)
             unit_references.require_kept(
                 root, path, before.document, after.document, kept=(*retire_units, *moved),
-                relocated_ids=relocated, before_source=exact_before_source,
+                relocated_ids=relocated, after_source=after_source,
             )
     with mutation_timing_span(timings, "preflight.contracts"):
         if not validate_only:

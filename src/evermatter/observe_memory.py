@@ -1183,7 +1183,7 @@ def observe_memory(
         broken_links: tuple[list[dict[str, str]], int] | None = (
             unit_references.visible_referrers(
                 vault_root, editable.rel_path, current.document, (removed_unit,),
-                home_text=editable.raw_text, limit=unit_references.MAX_BROKEN_LINK_PAGES,
+                after_text=after_source, limit=unit_references.MAX_BROKEN_LINK_PAGES,
             )
             if op == "remove" and removed_unit is not None
             else ([], 0)
