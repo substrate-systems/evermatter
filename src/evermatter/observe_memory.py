@@ -1304,7 +1304,8 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
         return {
             "status": "unavailable",
             "reason": (
-                "Evermatter is re-reading stored pages after an update and has not reached this page's units yet"
+                "Evermatter is re-reading stored pages after an update "
+                "and has not reached this page's units yet"
             ),
         }
     selected = semantic_index.selected_parent_index_state(vault_root, path)
