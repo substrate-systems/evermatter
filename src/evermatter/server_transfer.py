@@ -2502,8 +2502,8 @@ async def _serve_session_create(
             headers=_tus_headers(
                 session,
                 Location=f"{upload_sessions.SESSIONS_PATH}/{session.id}",
-                # One spelling only: the Cloud gateway rewrites this header to a capsule-bound value and relays the
-                # cell's other headers, so a second spelling would reach the client with a conflicting value.
+                # One spelling only: the Cloud gateway rewrites this header to a capsule-bound value, so a second
+                # spelling would carry a conflicting value to any path that relays it. A credential has one name.
                 **{upload_sessions.SECRET_HEADER: secret},
             ),
         )
