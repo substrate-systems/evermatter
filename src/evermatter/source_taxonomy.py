@@ -200,7 +200,8 @@ class Definition:
     #: The domain this one sits under (domains only): its profile is served after this domain's own.
     parent: str | None = None
     #: The most this domain lets the agent save without asking (domains only), one of
-    #: `envelope.RANGES["proactive_capture"]`. It only lowers the vault-wide value; `capture_scopes` reads it.
+    #: `envelope.RANGES["proactive_capture"]`. It only lowers the vault-wide value;
+    #: `capture_scopes` reads it.
     proactive_capture: str | None = None
 
     def as_dict(self) -> dict[str, object]:
@@ -448,13 +449,16 @@ class SourceTaxonomy:
     kind_aliases: Mapping[str, str] = field(default_factory=dict)
     domain_aliases: Mapping[str, str] = field(default_factory=dict)
     findings: tuple[str, ...] = ()
-    #: False when the overlay could not be parsed, so this is the built-ins alone and an owner's row may be missing.
+    #: False when the overlay could not be parsed, so this is the built-ins alone and an
+    #: owner's row may be missing.
     readable: bool = True
-    #: Domain keys whose row holds a saving value that cannot be read: a row of the wrong shape or a
-    #: `proactive_capture` that is not one of the closed range. `capture_scopes` resolves each to ask-first.
+    #: Domain keys whose row holds a saving value that cannot be read: a row of the wrong
+    #: shape or a `proactive_capture` that is not one of the closed range. `capture_scopes`
+    #: resolves each to ask-first.
     unreadable_domains: frozenset[str] = frozenset()
-    #: Values derived from this snapshot, kept with it. A copy made by `replace` shares the dict, and a new
-    #: snapshot starts empty, so an entry is never read after the overlay changed.
+    #: Values derived from this snapshot, kept with it. A copy made by `replace` shares the
+    #: dict, and a new snapshot starts empty, so an entry is never read after the overlay
+    #: changed.
     derived: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
     selected_spec: vocabulary_registry.RegistrySpec | None = field(
         default=None, compare=False, repr=False
@@ -733,7 +737,8 @@ def taxonomy_from_data(data: object, *, governed: bool = False) -> SourceTaxonom
         kind_aliases=_alias_table(kinds.values()),
         domain_aliases=_alias_table(domains.values()),
         findings=tuple(findings),
-        # A domains section that is not a mapping may hold any owner's value, so nothing in it can be told apart.
+        # A domains section that is not a mapping may hold any owner's value, so nothing in it
+        # can be told apart.
         readable=section is None or isinstance(section, dict),
         unreadable_domains=frozenset(unread),
     )
@@ -746,7 +751,10 @@ def _merge_section(
     findings: list[str],
     unread: set[str] | None = None,
 ) -> dict[str, Definition]:
-    """Overlay one axis's rows on the built-ins; `unread` collects each domain row that holds a value it cannot read."""
+    """Overlay one axis's rows on the built-ins.
+
+    `unread` collects each domain row that holds a value it cannot read.
+    """
     merged = dict(builtins)
     unread = set() if unread is None else unread
     if section is None:
@@ -877,17 +885,18 @@ def _definition_from_entry(
             findings.append(f"domain {key!r} parent is ignored: {exc}")
     proactive_capture = existing.proactive_capture if existing else None
     if axis == "domain" and "proactive_capture" in entry:
-        declared = entry["proactive_capture"]
-        if declared is None:
+        stated = entry["proactive_capture"]
+        if stated is None:
             proactive_capture = None
-        elif str(declared).strip() in envelope.RANGES["proactive_capture"]:
-            proactive_capture = str(declared).strip()
+        elif str(stated).strip() in envelope.RANGES["proactive_capture"]:
+            proactive_capture = str(stated).strip()
         else:
             findings.append(
-                f"domain {key!r} proactive_capture is ignored: {declared!r} is not one of "
+                f"domain {key!r} proactive_capture is ignored: {stated!r} is not one of "
                 f"{', '.join(envelope.RANGES['proactive_capture'])}"
             )
-            # YAML 1.1 reads an unquoted off as false: the value is the owner's, so it asks first, not silent.
+            # YAML 1.1 reads an unquoted off as false: the value is the owner's, so it asks
+            # first, not silent.
             unread.add(key)
     return Definition(
         key=key,
@@ -1425,16 +1434,23 @@ class _Adapter:
     def owner_note(
         self, previous: vocabulary_registry.Entry, entry: vocabulary_registry.Entry | None
     ) -> str | None:
-        """Where the owner's value on a key went when the key was deprecated or removed, or None when it held none."""
+        """Where the owner's value on a key went when the key was deprecated or removed.
+
+        None when the key held no value.
+        """
         value = previous.attributes.get("proactive_capture")
         if self.axis != "domain" or not value:
             return None
         from . import capture_scopes
 
-        return capture_scopes.carried_note(value, entry.replaced_by if entry else None, removed=entry is None)
+        return capture_scopes.carried_note(
+            value, entry.replaced_by if entry else None, removed=entry is None
+        )
 
     def owner_changes(self, before: SourceTaxonomy, after: SourceTaxonomy) -> list[str]:
-        """What a restore did to the owner's domain values, longest sentence first; empty when it touched none.
+        """What a restore did to the owner's domain values, longest sentence first.
+
+        Empty when it touched none.
 
         Both axes share one overlay, so a restore through either axis can change a domain's value.
         """
@@ -1521,7 +1537,8 @@ DOMAIN_SPEC = vocabulary_registry.RegistrySpec(
     # A domain may name its parent: profile serving reads the chain nearest first.
     fields=_LABEL_FIELDS | {"parent"},
     attributes=frozenset({"path_label", "proactive_capture"}),
-    # A value the owner did not set would change the owner's saving setting unasked; `memory_settings` writes it.
+    # A value the owner did not set would change the owner's saving setting unasked;
+    # `memory_settings` writes it.
     owner_attributes=frozenset({"proactive_capture"}),
     immutable=frozenset({"attributes.path_label"}),
     promotion="auto-register",

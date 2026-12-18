@@ -524,11 +524,17 @@ def test_a_registry_declared_segment_must_be_a_safe_directory_name(
     assert taxonomy.findings
 
 
-def test_a_domains_saving_value_round_trips_and_an_out_of_range_value_is_ignored(vault: Path) -> None:
-    """A value the registry kept wrongly would silently change how the assistant saves; a bad one must not lower or crash anything."""
+def test_a_domains_saving_value_round_trips_and_an_out_of_range_value_is_ignored(
+    vault: Path,
+) -> None:
+    """A value the registry kept wrongly would silently change how the assistant saves.
+
+    A bad one must not lower or crash anything.
+    """
     st.registry_path(vault).parent.mkdir(parents=True, exist_ok=True)
     st.registry_path(vault).write_text(
-        "schema_version: 1\nsource_kinds: {}\ndomains:\n  health:\n    label: Health\n    proactive_capture: advisory\n"
+        "schema_version: 1\nsource_kinds: {}\ndomains:\n"
+        "  health:\n    label: Health\n    proactive_capture: advisory\n"
         "  travel:\n    label: Travel\n    proactive_capture: loud\n",
         encoding="utf-8",
     )
@@ -540,7 +546,9 @@ def test_a_domains_saving_value_round_trips_and_an_out_of_range_value_is_ignored
 
     assert taxonomy.domains["health"].proactive_capture == "advisory"
     assert taxonomy.domains["travel"].proactive_capture is None
-    assert any("proactive_capture" in finding and "loud" in finding for finding in taxonomy.findings)
+    assert any(
+        "proactive_capture" in finding and "loud" in finding for finding in taxonomy.findings
+    )
     assert kept["health"]["proactive_capture"] == "advisory"
 
 
