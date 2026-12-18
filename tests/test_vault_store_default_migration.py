@@ -480,6 +480,28 @@ def test_a_supervised_worker_leaves_the_first_start_migration_to_the_supervisor(
     assert backups
 
 
+def test_a_read_only_vault_start_leaves_it_in_file_mode(vault_root, monkeypatch):
+    """A vault set read-only for a move restarts to drain its work; migrating its storage then would change it
+    mid-move. The migration waits until the mode is lifted."""
+    from evermatter import server_runtime, serving_vault
+
+    init_vault(vault_root)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault_root))
+    monkeypatch.setenv(serving_vault.READ_ONLY_ENV, "1")
+    monkeypatch.setattr(
+        capability,
+        "RELEASED",
+        RELEASED | {capability.VAULT_STORE_FIRST_START_V1},
+    )
+    backups = []
+    _recording_backup(monkeypatch, backups)
+
+    server_runtime._migrate_file_mode_at_first_start(vault_root)
+
+    assert mode.state(vault_root) == mode.FILE_MODE
+    assert backups == []
+
+
 def test_a_cloud_cell_start_leaves_a_file_mode_vault_to_cell_init(vault_root, monkeypatch):
     """Defect: a Cloud cell's serving start ran the first-start migration outside an upgrade hold, and the refusal
     of that migration then stopped the cell from serving. Only cell-init changes a cell's mode, on the hold's key."""

@@ -232,7 +232,7 @@ def update_notice(vault_root: Path, app_id: str) -> dict[str, str] | None:
     result is unchanged. While the notes are unknown (no usable file) nothing happens at all: no
     record moves, so the next image that has the notes tells everything since the app's version.
     """
-    from . import cloud_cell
+    from . import serving_vault
 
     running = running_version()
     running_parsed = parse_version(running)
@@ -254,4 +254,4 @@ def update_notice(vault_root: Path, app_id: str) -> dict[str, str] | None:
     ]
     if not arrived:
         return None
-    return {"version": running, "say": _say(cloud_cell.store_identity()["name"], arrived)}
+    return {"version": running, "say": _say(serving_vault.display_name(vault_root), arrived)}

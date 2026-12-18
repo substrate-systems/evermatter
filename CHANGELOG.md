@@ -5,6 +5,52 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.247.1](https://github.com/substrate-systems/evermatter/compare/v0.247.0...v0.247.1) (2026-12-18)
+
+
+### What's new
+
+- **Vaults work on btrfs disks**
+
+  Creating a vault and saving notes or records now works on Linux computers whose disk uses btrfs\, such as Fedora and openSUSE\, where it used to fail saying a folder had changed\.
+
+- **Automatic updates on Linux**
+
+  If an automatic update fails\, Evermatter can now restore your previous version even when its packages are no longer available\.
+
+- **A fresh backup on request**
+
+  If a backup is already running when you request one\, Evermatter waits up to two hours for it to finish and then takes a fresh backup\.
+
+- **Moving a note line into a profile asks first**
+
+  When your assistant moves or copies a line into your profile\, it shows you the exact change before saving and tells you if part of it could not be shown\.
+
+- **Search keeps answering during updates**
+
+  Search and recall keep answering while Evermatter re\-reads your pages after an update and tell you when results may be incomplete\.
+
+- **Memory returns when you turn it back on**
+
+  After you set your assistant\'s memory involvement to off and later turn it back on\, it uses your memory again within a few minutes\, even if your computer\'s clock was changed meanwhile\.
+
+- **Your saving setting covers shown files**
+
+  When you set your assistant to ask before saving\, or not to save on its own\, it no longer keeps a screenshot or document you show it without asking\.
+
+
+### Bug Fixes
+
+* **capture:** let an advisory or off capture setting outrank the keep-unasked instruction ([#4201](https://github.com/substrate-systems/evermatter/issues/4201)) ([1e7b566](https://github.com/substrate-systems/evermatter/commit/1e7b566aacfc08f7a222782e98c96c8e1ab5c465))
+* **hooks:** let a saved Off ask again after the clock is set back, and mark nothing shown under off ([#4129](https://github.com/substrate-systems/evermatter/issues/4129)) ([6381d8e](https://github.com/substrate-systems/evermatter/commit/6381d8e188de95bb48b0fdeafb25f8537e5bcd2f))
+* **search:** keep search and recall available during parser upgrades ([#4208](https://github.com/substrate-systems/evermatter/issues/4208)) ([d8fb65f](https://github.com/substrate-systems/evermatter/commit/d8fb65f8a095b6d6ce8caea3189307429956d922))
+* speed and reliability follow-ups (backup wait, replica cancel, catalogue limit, kept-save guidance) ([#4216](https://github.com/substrate-systems/evermatter/issues/4216)) ([eecc0e5](https://github.com/substrate-systems/evermatter/commit/eecc0e59f5b7a4ab5e573f9c11d549a90fe5e19f))
+* **units:** name the next step when a relocation preview withholds a page ([#4223](https://github.com/substrate-systems/evermatter/issues/4223)) ([cbc9762](https://github.com/substrate-systems/evermatter/commit/cbc9762f375a5bade8ef561f284e913a4a9bc3a1))
+* **units:** preview moves and embeds before adding lines to profiles ([#4195](https://github.com/substrate-systems/evermatter/issues/4195)) ([f652048](https://github.com/substrate-systems/evermatter/commit/f652048428bfe53b3d262a8d3de736b93d780744))
+* **upgrade:** restore the installed launcher from a verified offline copy ([#4200](https://github.com/substrate-systems/evermatter/issues/4200)) ([2e00afe](https://github.com/substrate-systems/evermatter/commit/2e00afe52b5528e56451b42be934862a5bec2c7d))
+* **vault:** list a held folder through a fresh open so btrfs sees new files ([#4225](https://github.com/substrate-systems/evermatter/issues/4225)) ([c691b9f](https://github.com/substrate-systems/evermatter/commit/c691b9f575523e676a47ff36ab768b648d20425e))
+
+
 ## [0.247.0](https://github.com/substrate-systems/evermatter/compare/v0.246.0...v0.247.0) (2026-12-17)
 
 

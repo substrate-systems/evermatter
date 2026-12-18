@@ -437,11 +437,14 @@ def test_the_reply_says_whether_the_codec_is_lossy(audio_vault, monkeypatch, nam
 def test_the_mcp_audio_read_returns_the_measurement_then_the_spectrogram(audio_vault, monkeypatch) -> None:
     """Defect: the reply hides the effective range, or sends the image in a form a model cannot view."""
     path = _write(audio_vault, "steps.flac", _stepped(90, 8000), 8000)
+    monkeypatch.setenv("EVERMATTER_VAULT_LABEL", "Archive")
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
     mcp = _build_server(monkeypatch)
     result = asyncio.run(mcp.call_tool(
         "inspect_memory", {"operation": "media.audio", "arguments": {"path": path, "start_sec": 10.0,
                                                                       "end_sec": 200.0}}, run_middleware=True))
     meta = result.structured_content
+    assert meta["store"]["label"] == "Archive" and meta["store"]["read_only"] is True
     assert meta["requested"] == {"start_sec": 10.0, "end_sec": 200.0}
     assert meta["effective"] == {"start_sec": 10.0, "end_sec": 70.0}
     assert "first 60 s" in meta["outcome"] and "70" in meta["outcome"]
