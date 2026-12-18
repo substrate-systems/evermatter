@@ -7,6 +7,11 @@ writers emit both with the same value, so installed clients, the gateway and
 other readers that only know the old spelling keep working. A later release
 drops the old spelling once every reader is deployed.
 
+A few headers keep one spelling, each with its reason at the writer: a header
+that an intermediary rewrites or must consume (the upload secret, the cell
+refusal mark), a request credential whose reader refuses or reads two names
+(the authorization session, CSRF).
+
 Every reader and writer goes through this module so the rule lives in one
 place: equal values under both spellings are one header, and a conflicting
 pair is refused the way that reader already refuses a malformed value. No
