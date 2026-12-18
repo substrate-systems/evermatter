@@ -591,6 +591,8 @@ def test_the_hook_cuts_follow_ups_and_dated_lines_apart_at_every_ceiling(vault):
     for client in range(400, 4000, 50):
         shown, alone = (hook._format_session_context({**empty_turn, "agenda": day}, 6000, "", client_max_chars=client)[0]
                         for day in (block, dated_only))
+        # The rule never stands without a follow-up that it rules.
+        assert agenda.MOVE not in shown or follow_ups[0] in shown, (client, shown)
         if (hook._CONTEXT_CUT_LINE in shown) != (hook._CONTEXT_CUT_LINE in alone):
             continue  # the day alone just fits; the notice that more was left out takes its own few characters
         assert [ref for ref in dated if ref in shown] == [ref for ref in dated if ref in alone], (client, shown)

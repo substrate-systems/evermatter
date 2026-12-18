@@ -129,8 +129,8 @@ what it exercises.
 ## 9. The hook and the packaged copies
 
 - [x] 9.1 Add the part to the hook's part list, tally and render lines. Render the lines in this order: the heading;
-  the part's header line with the part's count and the gap counts folded in; `move`; the part's first row; the dated
-  lines; the part's second and third rows. Drop `move` when no part row is kept. Make the cut's marker line and
+  the dated lines; the part's header line with the part's count and the gap counts folded in; `move`; the part's first
+  row; `declare`; the part's second and third rows. Drop `move` when no part row is kept. Make the cut's marker line and
   `no_rows_shown` count row lines only, and name follow-ups apart from dated items. Proof: a hook test finds the
   header, the `move` line and the rows. At every hook ceiling: the dated rows it keeps and the follow-up rows it keeps
   are each a prefix of their own order, and a follow-up takes no dated row's room; `move` shows

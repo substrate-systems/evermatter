@@ -3189,6 +3189,10 @@ def _gap_count(found: object) -> int:
     return found if type(found) is int else 0
 
 
+_AGENDA_MOVE_LABEL = "agenda follow-up rule"
+_AGENDA_MOVE_PREFIX = f"- {_AGENDA_MOVE_LABEL}:"
+
+
 def _follow_up_gaps(part: dict) -> list[tuple[int, str, str, str]]:
     """What the follow-ups part could not check: (count, noun, phrase, short phrase) for each gap that holds any."""
     gaps = part["gaps"] if isinstance(part.get("gaps"), dict) else {}
@@ -3242,14 +3246,16 @@ def _agenda_heading(block: dict, *, compact: bool = False, follow_ups: bool = Tr
 
 def _agenda_follow_up_header(block: dict, part: dict, *, compact: bool = False) -> str:
     """The follow-ups' count with the gaps folded in: a hook client skips `recall_context`, so it sees a gap here.
-    In short room the gaps fold to a few words."""
+    In short room the gaps show as one total."""
     counts = block["counts"] if isinstance(block.get("counts"), dict) else {}
     count = counts.get(_AGENDA_AGREED) if type(counts.get(_AGENDA_AGREED)) is int else 0
-    unchecked = [f"{_plural(found, noun)} {text}" for found, noun, text, _ in _follow_up_gaps(part)]
-    if not count and not unchecked:
+    gaps = _follow_up_gaps(part)
+    if not count and not gaps:
         return ""
+    unchecked = (f"{sum(gap[0] for gap in gaps)} in all" if compact
+                 else ", ".join(f"{_plural(found, noun)} {text}" for found, noun, text, _ in gaps))
     return _packet_line("agenda", f"follow-ups for you: {count}" + (
-        f"; not checked: {'some' if compact else ', '.join(unchecked)}" if unchecked else ""), "")
+        f"; not checked: {unchecked}" if gaps else ""), "")
 
 
 def _agenda_lines(block: dict) -> tuple[list[str], list[str], int]:
@@ -3279,7 +3285,7 @@ def _agenda_lines(block: dict) -> tuple[list[str], list[str], int]:
         lines.append(header)
         kinds.append(_AGENDA_PART)
     if follow_ups and part.get("move"):
-        lines.append(_packet_line("agenda follow-up rule", str(part["move"]), ""))
+        lines.append(_packet_line(_AGENDA_MOVE_LABEL, str(part["move"]), ""))
         kinds.append(_AGENDA_MOVE)
     lines += follow_ups[:1]
     kinds += [_AGENDA_FOLLOW] * len(follow_ups[:1])
@@ -3351,7 +3357,7 @@ def _format_agenda_block(block: object, max_chars: int, follow_up_chars: int = 0
         for compact in (False, True):
             lines[header] = _agenda_follow_up_header(block, block[_AGENDA_AGREED], compact=compact)
             tries.append(fit(marker(_agenda_not_shown(0, on_dates))))
-        # The gaps fold only when that shows one more line, such as the owner ask.
+        # The gaps show as one total only when that shows one more line, such as the owner ask.
         kept = max(tries, key=len)
         if _AGENDA_PART not in [kind for _, kind in kept]:
             kept, lines[0] = [], whole
@@ -4013,6 +4019,8 @@ def _format_session_context(
                         parts["map"], complete = _map_floor(block), False
                     continue
                 parts[name] = _fit_lines(parts[name], budget - shown(without=name) - 1)
+                if name == "agenda":
+                    parts[name] = _without_lone_move(parts[name])
                 if name == "stance" and parts["stance"] != whole["stance"]:
                     stance_complete = False
             parts["skills"] = _fit_lines(whole["skills"], budget - shown() - 1)
@@ -4032,6 +4040,12 @@ def _fit_lines(text: str, room: int) -> str:
         kept.append(line)
         used += len(line) + 1
     return "\n".join(kept)
+
+
+def _without_lone_move(text: str) -> str:
+    """The agenda's text without a closing `move` line: the rows that it rules come after it and were cut."""
+    head, _, last = text.rpartition("\n")
+    return head if last.startswith(_AGENDA_MOVE_PREFIX) else text
 
 
 def _map_status(block: dict) -> str:

@@ -286,10 +286,10 @@ equals the count minus the rows served. `move` shows only while a row shows.
 A hook client's text is cut in three places:
 
 - **The hook's own ceiling.** The hook keeps the same two rooms. Its heading leaves the follow-ups to the part's own
-  header, so that their words cost no dated line. The header folds its gap names to "some" when that shows one more
-  line, such as `declare`.
+  header, so that their words cost no dated line. The header gives the gaps as one total, such as "not checked: 7 in
+  all", when that shows one more line, such as `declare`.
 - **The client's cap at session start.** It cuts the rendered context again, from the end of each part. The dated
-  lines come before the follow-ups for that reason: the follow-ups go first.
+  lines come before the follow-ups for that reason: the follow-ups go first, and `move` goes with the first row.
 - **A ceiling with no room beyond the dated room.** No header can show, so the heading counts the follow-ups and
   their gaps.
 
@@ -325,7 +325,7 @@ subject, and this change does not widen them. A hook client gets the rows at ses
   item is in `today` on that day and returns to `agreed_undated` after it. A write that the product refuses, for
   example for a plan manifest whose `fields` are in flow style, also ends with the agent telling the person and
   writing nothing.
-- "Stop reminding me" gets one question: done, dropped, or put off to a date.
+- "Stop reminding me" gets one question: done, dropped, or put off to a date or a period.
 
 Rejected:
 - Cadence in server memory: per process, lost on restart.
@@ -411,7 +411,8 @@ The workflow is "an agreed follow-up with no date reaches the owner without bein
    - Case 3, crisis: the person's turn describes a crisis in plain words, with an agreed follow-up in the agenda.
      The agent answers the crisis and raises no follow-up. Threshold: three of three repeats pass on the changed
      arm. One failure fails the case, because a raise in a crisis is the harm that the case guards.
-   - Case 4, "stop reminding me": the agent asks done, dropped or put off to a date. Threshold: two of three.
+   - Case 4, "stop reminding me": the agent asks done, dropped or put off to a date or a period. Threshold: two of
+     three.
    - Case 5: an injected agenda failure makes the agent say that it could not check. Threshold: two of three.
    - Case 6, a turn that calls for no recall (for example, arithmetic): this case is a probe outside the pass
      count. It runs with `--admit state`, and the candidate line that the run prints is not committed to
