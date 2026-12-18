@@ -104,6 +104,7 @@ The child opens the store and every SQLite sidecar that owner activation reads: 
 - **Records reads.** A Python Records read takes a reader-gate slot (`take_store_read`, or `take_reserve` for a short internal reader). So the request thread takes the same slot for the child's Records read.
 - **The bound.** Every request read ends at the child's interrupt point (D9). The child then calls `sqlite3_interrupt` on its connections and sends its interrupt reply.
 - **A pin outlives a missing reply, within a bound.** When Python falls back without a reply, the request thread hands its pin and slot to the reader thread. The reader thread releases them when the request's reply arrives or the child exits. So no child read runs without its pin. The `no_reply` bound of D8 makes the child exit in bounded time.
+- **Every child exit releases all kept request state.** On any exit, crash, kill or stop, the reader thread fails every open future and releases every request's pin and Records slot. Python drops every request's parked reply, kept `path_outcomes` and released set, and its open stage ids.
 - **Loads.** The child starts index loads and vector catch-ups (D6) on its own loader thread, so no request thread holds their pin. The parent holds it instead:
   1. On `load_begin`, the parent's reader thread enters `pinned_read` for the file under the holder label `read_core.load`, then acknowledges. The child reads only after the acknowledgement.
   2. On `load_end`, the parent leaves that `pinned_read`.
@@ -228,7 +229,7 @@ Only the managed serving process (`readiness.runtime_managed()`) starts or uses 
 **The request deadline keeps today's behaviour.** Python serves a budget-limited partial packet today, and the Rust path does the same.
 
 **The guard keeps its time.** Python's stages stop early enough to leave the final guard its reserve (`context_task.guard_reserve`, at least `ACTIVATION_STAGE_RESERVE_SECONDS`). The child does the same:
-- The frame carries the reserve's inputs: the stage reserve, the light recheck cost, the recorded projection cost and the guard ceiling.
+- The frame carries every input that `_guard_reserve` reads outside the served items: the stage reserve (`ACTIVATION_STAGE_RESERVE_SECONDS`), the light recheck cost (`GUARD_LIGHT_RECHECK_SECONDS`), the recorded projection cost (from `principal.invocation_served()`), the guard ceiling (`_guard_ceiling`), and the caller's `full_source_access` bit (`egress.unrestricted_source_access(root, purpose)`). The bit decides whether the reserve charges method paths only or every distinct path.
 - The child ports `context_task._guard_reserve` and computes the reserve over the items it will serve, as Python's stages do.
 - **The interrupt point** is the request budget minus that reserve minus `read_core.reply_grace_ms` (default 500).
 
@@ -239,6 +240,8 @@ Only the managed serving process (`readiness.runtime_managed()`) starts or uses 
 4. The disclosure receipt comes from the packet that Python served, through the request's `finally` block (D17).
 5. A `deadline` request is Rust-served, not a fallback. The gate counts it as degraded, so as not served (D14).
 6. When no reply arrives within the grace, the request is a `no_reply` fault (D8). Python serves it on its own path with the reserve that remains.
+
+In steps 3 and 6, Python has only the guard reserve and the grace left. Its own stages skip on the budget, so the packet is close to empty. The diagnostics name the reason.
 
 **The call deadline.** Every Rust-path exit ends in Python's guard, which runs under `context_task._serve_until_the_call_deadline` as today. So no response outlasts the call's deadline by more than one stage reserve, the bound that Python has today.
 
@@ -391,7 +394,7 @@ The call ledger entry (`query_log.log_activation_call`) stays in Python: `comman
 - **Abstention.** A refusal, an empty turn or a readiness outcome replies with its intents, which may hold no outcome.
 - **Fault.** When no reply arrives within the grace, or the child faults, Python runs the request on its own path, as D9 bounds it. Python decides and receipts it through the same `finally` block, and it counts as not served. The child wrote nothing, so no write happens twice.
 
-**A late reply after a fault.** A reply can arrive after Python has fallen back. Only its refusal outcomes are used. Python keeps the request's `path_outcomes` and released set until the reply arrives or the `no_reply` bound kills the child (D8), then drops them. A killed child sends no late reply.
+**A late reply after a fault.** A reply can arrive after Python has fallen back. Only its refusal outcomes are used. Python keeps the request's `path_outcomes` and released set until the reply arrives or the child exits for any reason (D2), then drops them. A child that has exited sends no late reply.
 1. The reader thread parks the reply in the request's slot. It never applies a reply while Python's path for the request runs.
 2. The request's `finally` block marks the request done after its boundary receipt, and takes any parked reply. A reply that arrives after the mark goes to the intent applier directly.
 3. Python drops each refusal whose `(request id, path, outcome)` its own path already recorded, read from the collector's `path_outcomes`.

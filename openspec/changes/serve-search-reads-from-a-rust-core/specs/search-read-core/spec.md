@@ -89,7 +89,7 @@ At its interrupt point, the child SHALL send an interrupt reply with its partial
 
 ### Requirement: The child leaves the final guard its reserve
 
-The frame SHALL carry the inputs of Python's guard reserve. The child SHALL compute the reserve over the items it will serve as Python's stages do. Its interrupt point SHALL be the request budget minus that reserve minus `read_core.reply_grace_ms`. No Rust-path response SHALL outlast the call deadline by more than one stage reserve, the bound that Python's guard keeps today.
+The frame SHALL carry the inputs of Python's guard reserve, the caller's `full_source_access` bit included. The child SHALL compute the reserve over the items it will serve as Python's stages do. Its interrupt point SHALL be the request budget minus that reserve minus `read_core.reply_grace_ms`. No Rust-path response SHALL outlast the call deadline by more than one stage reserve, the bound that Python's guard keeps today.
 
 #### Scenario: A slow activation near the call deadline
 
@@ -107,7 +107,7 @@ When Python's plane recheck fails on an interrupt reply, or no time remains to r
 
 ### Requirement: A missing reply falls back and receipts once
 
-When no reply arrives within the grace, or the child faults during a request, Python SHALL serve the request on its own path with the budget that remains, name the fallback reason, and receipt it through the same `finally` block. The request SHALL count as not served. The request's store pin and reader-gate slot SHALL stay held until the child's reply arrives or the child exits.
+When no reply arrives within the grace, or the child faults during a request, Python SHALL serve the request on its own path with the budget that remains, name the fallback reason, and receipt it through the same `finally` block. The request SHALL count as not served. The request's store pin, reader-gate slot, kept `path_outcomes` and released set SHALL stay held until the child's reply arrives or the child exits for any reason, and SHALL be released then.
 
 #### Scenario: The child dies mid-request
 
