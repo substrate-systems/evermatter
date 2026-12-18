@@ -30,7 +30,7 @@
 
 ### Requirement: A figure is found by a word
 
-`dataset.query` on a JSON dataset SHALL accept `search` and SHALL return the members whose path or value contains that text in any letter case. Members that differ only in list places or numeric keys SHALL form one entry with their number, and the first one's value and exact path. Entries with the fewest path steps SHALL come first. The reply SHALL state how many entries and members matched, also when it is cut. With `record_path`, the search SHALL stay below that path.
+`dataset.query` on a JSON dataset SHALL accept `search` and SHALL return the members whose path or value contains that text in any letter case. Members that differ only in list places or numeric keys SHALL form one entry with their number, and the first one's value and exact path. Entries with the fewest path steps SHALL come first. The reply SHALL state how many entries and members matched, also when it is cut.
 
 #### Scenario: A figure that the text shows as zero
 - **WHEN** the page's text says "0 achievements", its data holds 37 in an object inside a list inside a string, and the agent searches for "achievement"
@@ -43,6 +43,10 @@
 #### Scenario: A word that is not there
 - **WHEN** no member's path or value contains the text
 - **THEN** the reply says that no member holds this text and that the data may use another word, and for a page it points to the list of names
+
+### Requirement: A search combines with few arguments
+
+`search` SHALL go only with `record_path`, `limit` and `offset`. With `record_path`, the search SHALL stay below that path. `limit` and `offset` SHALL count entries. Any other argument beside `search` SHALL be refused by name.
 
 #### Scenario: Search with a filter
 - **WHEN** a call has both `search` and `filters`
