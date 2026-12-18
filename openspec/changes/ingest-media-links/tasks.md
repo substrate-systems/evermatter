@@ -8,7 +8,7 @@
 
 ## 2. Resolver
 
-- [x] 2.1 Move the shared yt-dlp code out of `link_save.py` into `link_resolver.py`, with no change to `evermatter save`.
+- [x] 2.1 Move the shared yt-dlp code out of `link_save.py` into `link_resolver.py`. `evermatter save` changes only in how it reads caption lines.
 - [x] 2.2 Add the child with its limits, its environment, the caption choice and the two steps.
 - [x] 2.3 Add the `link` extra to the managed `standard` and `media` profiles.
 
