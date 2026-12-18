@@ -12,7 +12,7 @@ Two things go wrong:
 ## What Changes
 
 - The extractor runs in its own recall mode, which keeps the sections that it drops today.
-- `dataset.query` reads the JSON data blocks of a saved HTML page, also of pages that were saved earlier. One call lists the names in the data, and a new `search` argument finds a figure by one of them. Both work for every JSON dataset.
+- `dataset.query` reads the JSON data blocks of a saved HTML page, also of pages that were saved earlier. One call lists the names in the page's data. A new `search` argument finds a figure by one of them, and works for every JSON dataset.
 - A field on the Source says what data the page carries. The save reply, the page and a search reply that finds it say that figures in the text can be missing or read 0, and how to look at the data. For a page saved earlier they say that its data was not checked.
 - A page that holds data and no text is kept, and no longer saved as a link only.
 

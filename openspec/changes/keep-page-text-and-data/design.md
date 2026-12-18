@@ -20,28 +20,28 @@ Copying the blocks into files of their own was rejected. It stores the same byte
 
 A person's words rarely match a site's names for its data. So the agent sees the names first and chooses.
 
-- **Look.** A call without a path lists each block with its size, its tables, and each distinct member name once. Names are short and repeat, so the list stays small where the data is large. A list over the reply limit is cut, and the reply says how many names it left out.
-- **Search.** A new argument `search` returns the members whose path or value contains a text, in any letter case. Members that differ only in their place in a list or under a numeric key form one entry: the common path, the number of members, and the first member with its value and its exact path. Entries near the top of the document come first. With `record_path`, the search stays below that path. The reply says how many entries and members matched.
-- **No match.** The reply says that no member holds this text. It says that the data may use another word, and it points to the look. It never says that the page lacks the fact.
+- **Look, for a saved page only.** A call with the path of a saved page and no other argument lists each block with its size, its tables, and each distinct member name once. Numeric names are ids, so they are counted and not listed. Names are short and repeat, so the list stays small where the data is large. A list over the reply limit is cut, and the reply says how many names it left out.
+- **Search, for a page and for every JSON dataset.** A new argument `search` returns the members whose path or value contains a text, in any letter case. Members that differ only in their place in a list or under a numeric key form one entry: the common path, the number of members, and the first member with its value and its exact path. Entries with the fewest path steps come first, because totals sit above details. With `record_path`, the search stays below that path. The reply says how many entries and members matched.
+- **No match.** The reply says that no member holds this text. It says that the data may use another word, and for a page it points to the look. It never says that the page lacks the fact.
 
-Both hold for every JSON dataset. They decide nothing: the search is literal, in one file that the agent names.
+A saved page is refused today, so the look replaces no answer. A call on a JSON, CSV or TSV file without `search` keeps its meaning in every combination of arguments, with the one addition below. `search` together with `filters`, `sort_by` or `aggregate` is refused with the reason, and so is a page call that has one of these and no `record_path`. A path that does not exist keeps today's answer. The name of an outer member matches everything inside it, so the skill tells the agent to search for an inner name or to set `record_path`.
 
-The exact paths use today's syntax, with numbers for places in a list. A path to an object or to a single value now gives one row, where today it fails. A name that holds `.` or a bracket has no path. The entry says so and still gives the value. Joining the rows of several lists was considered and left out, because Records share the path code and no known case needs it.
+The exact paths use today's syntax, with numbers for places in a list. The one addition: a path to an object or to a single value gives one row, where today it fails. A name that holds `.` or a bracket has no path. The entry says so and still gives the value. Joining the rows of several lists was considered and left out, because Records share the path code and no known case needs it.
 
 ### D4. A field says that data exists
 
-The Source gets a field that only the service writes: the number, kind and size of the data blocks, and the lengths of the kept and the visible text. It is not part of the page's text, so a page cannot write it and the supplied text stays what the extractor gave.
+Every Source whose original is HTML, from a link or an upload, gets a field that only the service writes: the number, kind and size of the data blocks, and the lengths of the kept and the visible text. A length that is not known yet is marked unknown and never 0. It is not part of the page's text, so a page cannot write it and the supplied text stays what the extractor gave.
 
 The save reply, `read_page` and a search reply with a hit on the Source say, in one short sentence for the whole reply, that figures in the text can be missing or read 0, and how to look at the data. They say it in two cases:
 
 - The field lists a data block other than JSON-LD. JSON-LD describes a page for search engines, and most pages have it.
-- The Source has an HTML original and no field, because it was saved earlier. The sentence then says that the page's data was not checked. A repeat save of the link writes the field.
+- The Source has an HTML original and no field, because it was saved earlier. The sentence then says that the page's data was not checked. A repeat save writes the field.
 
 Many ordinary sites ship their state as JSON, so the sentence will also appear where it is not needed. It costs one sentence. The proof checks that it does not send agents on needless calls. The service never says that a given figure is wrong, because it cannot know.
 
 ### D5. A page with data and no text
 
-Today such a page is kept as a link only. With a data block other than JSON-LD, the service keeps the HTML and gives the sentence of D4. The text state is the one that the install's engines give, as for a page over the extraction budget. The rules for paid and reserved pages come first, as today.
+Today such a page is kept as a link only. With a data block other than JSON-LD, the service keeps the HTML and gives the sentence of D4. The text state is the one that the install's engines give, as for a page over the extraction budget, and the reply says that the page gave no readable text. A small settings block is enough to keep such a page. That is accepted: the cost is one small file, and a size limit would drop pages without a sign. The rules for paid and reserved pages come first, as today.
 
 ### D6. Trust and access
 

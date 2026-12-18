@@ -16,9 +16,13 @@
 - **WHEN** an agent queries a saved page that holds no data block
 - **THEN** the answer says so
 
-### Requirement: An agent sees the names in the data
+### Requirement: An agent sees the names in a page's data
 
-`dataset.query` on a JSON dataset without a path SHALL list its tables and each distinct member name once, within the reply limit. When it leaves names out, it SHALL say how many. For a saved page it SHALL also list each data block with its size.
+`dataset.query` with the path of a saved page and no other argument SHALL list each data block with its size, its tables, and each distinct member name once, within the reply limit. It SHALL count numeric names instead of listing them. When it leaves names out, it SHALL say how many. A call on a JSON, CSV or TSV file without `search` SHALL keep its meaning.
+
+#### Scenario: Filters on an ordinary JSON file
+- **WHEN** an agent queries a JSON file that holds a list of rows, with a filter and without `record_path`
+- **THEN** it gets the filtered rows, as before this change
 
 #### Scenario: A person's word is not the data's word
 - **WHEN** a person asks for hours played and the data calls it `play_seconds`
@@ -26,19 +30,23 @@
 
 ### Requirement: A figure is found by a word
 
-`dataset.query` on a JSON dataset SHALL accept `search` and SHALL return the members whose path or value contains that text in any letter case. Members that differ only in list places or numeric keys SHALL form one entry with their number, and the first one's value and exact path. Entries nearer the top of the document SHALL come first. The reply SHALL state how many entries and members matched, also when it is cut. With `record_path`, the search SHALL stay below that path.
+`dataset.query` on a JSON dataset SHALL accept `search` and SHALL return the members whose path or value contains that text in any letter case. Members that differ only in list places or numeric keys SHALL form one entry with their number, and the first one's value and exact path. Entries with the fewest path steps SHALL come first. The reply SHALL state how many entries and members matched, also when it is cut. With `record_path`, the search SHALL stay below that path.
 
 #### Scenario: A figure that the text shows as zero
 - **WHEN** the page's text says "0 achievements", its data holds 37 in an object inside a list inside a string, and the agent searches for "achievement"
 - **THEN** one call returns the value 37 with its path
 
 #### Scenario: A word with a thousand matches
-- **WHEN** more than a thousand members match and one of them is a total near the top
+- **WHEN** more than a thousand members match and one of them is a total with fewer path steps
 - **THEN** the total is in the first entries, and the reply states the full number
 
 #### Scenario: A word that is not there
 - **WHEN** no member's path or value contains the text
-- **THEN** the reply says that no member holds this text and that the data may use another word, and points to the list of names
+- **THEN** the reply says that no member holds this text and that the data may use another word, and for a page it points to the list of names
+
+#### Scenario: Search with a filter
+- **WHEN** a call has both `search` and `filters`
+- **THEN** it is refused, and the reply names the two arguments
 
 ### Requirement: A returned path works in the next call
 
@@ -50,7 +58,7 @@
 
 ### Requirement: A Source records what data its page carries
 
-A Source saved from a page SHALL carry a field that only the service writes, with the number, kind and size of its data blocks and the lengths of the kept and the visible text. A repeat save of the link SHALL write the field on a Source that has none.
+A Source whose original is HTML SHALL carry a field that only the service writes, with the number, kind and size of its data blocks and the lengths of the kept and the visible text. A length that is not known SHALL be marked unknown. A repeat save SHALL write the field on a Source that has none.
 
 #### Scenario: A page that imitates the field
 - **WHEN** a page's own text describes other data blocks or another call
