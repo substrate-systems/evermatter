@@ -1,31 +1,36 @@
 ## ADDED Requirements
 
-### Requirement: A supervised Rust child serves a rust operation end to end
+### Requirement: A supervised Rust child serves owner activation end to end
 
-For each operation whose read engine resolves to `rust` for a vault, a read child that the managed serving process supervises SHALL serve the operation from the turn to the packet. Python SHALL send the turn, the caller's binding and purpose, and the encoder's query vectors in the request frame. The child SHALL read every other input from the store. The child SHALL start only when at least one vault resolves to a Rust engine.
+For owner activation on a vault whose read engine resolves to `rust`, a read child that the managed serving process supervises SHALL serve the request from the turn to the packet. Python SHALL send the turn, the caller's binding and purpose, the encoder's query vectors, the input generations and the state with no store equivalent in the request frame. The child SHALL read every other input from the store. Every other operation and caller SHALL read on Python.
 
 #### Scenario: Owner activation on rust
 
-- **WHEN** the owner calls activation on a vault whose activation engine is `rust`
-- **THEN** the child assembles the packet from the store, and Python's only work on the request is framing, the encoder, the backstop, the writes from the child's intents and the MCP surface
+- **WHEN** the owner calls activation on a vault whose read engine is `rust`
+- **THEN** the child assembles the packet from the store, and Python's work on the request is framing, the encoder, the release check, the writes from the child's intents and the MCP surface
+
+#### Scenario: Another caller on a rust vault
+
+- **WHEN** a restricted caller activates, or any caller searches, on a vault whose read engine is `rust`
+- **THEN** the request takes today's Python path unchanged
 
 #### Scenario: No rust vault, no child
 
 - **WHEN** every vault on the service resolves to `python`
-- **THEN** no read child runs, and every read takes today's Python path unchanged
+- **THEN** no read child runs
 
 ### Requirement: The child reads the store read-only and never holds a checkpoint open
 
-The child SHALL open each store file with a read-only connection that is also `query_only`. It SHALL read each request in one transaction, and SHALL never keep a transaction open across frames.
+The child SHALL open each store file with a read-only connection that is also `query_only`. It SHALL read each file in at most one transaction per request, and SHALL never keep a transaction open across requests.
 
 #### Scenario: A request spans several frames
 
 - **WHEN** a request's message is staged across several frames
-- **THEN** the child opens its read transaction only after the commit frame, and closes it before the reply
+- **THEN** the child opens its read transactions only after the commit frame, and closes them before the reply
 
 ### Requirement: A child read is pinned and bounded as a Python read
 
-Each child read SHALL be pinned and bounded as the Python read of the same kind is: a snapshot read under `pinned_read` within the request budget, and a Records read under a reader-gate slot within the Records deadline. When the bound runs out, the child SHALL interrupt its read, and the request SHALL report the deadline.
+Each child request read SHALL be pinned and bounded as the Python read of the same kind is: a snapshot read under `pinned_read` and a Records read under a reader-gate slot, each within the request budget. When the budget runs out, the child SHALL interrupt its read, and the request SHALL report the deadline.
 
 #### Scenario: A checkpoint during a child read
 
@@ -35,16 +40,52 @@ Each child read SHALL be pinned and bounded as the Python read of the same kind 
 #### Scenario: A child Records read meets a closed gate
 
 - **WHEN** the reader gate is closed for a truncating copy and the child must read Records
-- **THEN** the request thread waits for a slot as a Python Records read waits, within the Records deadline
+- **THEN** the request thread waits for a slot as a Python Records read waits, within the request budget
+
+### Requirement: The child loads indexes only under a pinned, bounded read and does no background work
+
+The child SHALL load an index only at start-up and when the index's generation changes. Each load SHALL hold `pinned_read` and SHALL end at `read_core.load_budget_seconds`. The child SHALL run no sweep, catch-up pass or other background read.
+
+#### Scenario: A load that outlasts its budget
+
+- **WHEN** a vector index load is still reading when the load budget runs out
+- **THEN** the child interrupts the load, releases its pin, and the lane stays `cold`
+
+### Requirement: No rust read waits for a load
+
+A vector, unit or CLIP lane on `rust` SHALL be served only when the child holds the exact generation that the request frame names. Otherwise the lane SHALL report `cold` or `lagging` and count as not served, and the child SHALL start a load when none runs. A queued request read SHALL run before a queued load.
+
+#### Scenario: A cold vector index on rust
+
+- **WHEN** an activation runs on `rust` before the child has loaded the vault's vector index
+- **THEN** the vector lane reports `cold`, the other lanes answer, and no load runs on the request path
 
 ### Requirement: The child never writes, and every write still happens once
 
-The child SHALL open no store file for writing. Its reply SHALL carry receipt evidence and write intents as data. Python SHALL perform every write that a Python request makes today, once, with identical content, after the backstop. In `shadow`, Python SHALL apply only its own writes, and SHALL compare the child's intents with them.
+The child SHALL open no store file for writing. Its reply SHALL carry write intents as data: the disclosure and refusal receipts, due-state claims, the served-context row, the skills invocation pin, heat and session marks, and build requests. Python SHALL apply every write and request-state entry that a Python activation makes today, once, with identical content.
 
 #### Scenario: A rust activation that refuses a unit
 
 - **WHEN** a rust activation refuses a unit and delivers a vocabulary-delta block
 - **THEN** Python writes the refusal receipt, the boundary receipt and the due-state claim once each, with the content that a Python activation writes
+
+### Requirement: Write intents apply after the release check and name no withheld item
+
+Python SHALL install the request state that the release check reads, such as the skills invocation pin, then run the release check, then apply the remaining intents. It SHALL filter the intents by what the release check removed. No release receipt, served-context row, heat mark or session mark SHALL name an item that the release check withheld.
+
+#### Scenario: The release check withholds an item that an intent names
+
+- **WHEN** the child's served-context intent names an item that Python's release check withholds
+- **THEN** the served-context row that Python writes omits the item
+
+### Requirement: A census compares every write and request state
+
+A test SHALL record every write and every request-scoped state entry that a later step reads during a Python activation, and SHALL compare them with the child's intents across multi-turn sessions. A write or state entry with no intent SHALL fail the test.
+
+#### Scenario: A new writer on the activation path
+
+- **WHEN** a change adds a write to the Python activation path and no matching intent
+- **THEN** the census test fails and names the write
 
 ### Requirement: The child lets go of a file before it is replaced
 
@@ -66,7 +107,7 @@ The child SHALL apply the same read readiness checks as Python's store reader: d
 
 ### Requirement: An incompatible child falls back to Python visibly
 
-At start, the child and the serving process SHALL each run a fixed probe text through every FTS5 tokeniser that the store uses and through the query tokeniser, and SHALL compare digests of the tokens. Any mismatch SHALL serve every vault on `python` with the reason `tokenizer_mismatch`. A schema or build mismatch SHALL give the reason `version_mismatch`.
+At start, the child and the serving process SHALL each run a probe text that holds every assigned code point of the serving process's Unicode tables through every FTS5 tokeniser that the store uses and through the query tokeniser, and SHALL compare token digests. Any mismatch SHALL serve every vault on `python` with the reason `tokenizer_mismatch`. A schema or build mismatch SHALL give the reason `version_mismatch`.
 
 #### Scenario: A child SQLite that tokenises differently
 
@@ -75,16 +116,25 @@ At start, the child and the serving process SHALL each run a fixed probe text th
 
 ### Requirement: Every fallback names its engine and reason
 
-Every response that Python serves in place of a Rust engine SHALL name the engine and the reason in its diagnostics and in its call-ledger entry.
+Every activation that Python serves in place of `rust` SHALL name the engine and the reason in its diagnostics and in its call-ledger entry.
 
 #### Scenario: A response served on the fallback
 
 - **WHEN** a rust activation falls back to Python for any reason
 - **THEN** the response's diagnostics and its call-ledger entry name the engine `python` and the reason
 
+### Requirement: Request state over the frame cap falls back visibly
+
+When the state that a request must send exceeds `read_core.frame_state_max_bytes`, the request SHALL run on Python with the reason `frame_state_over_cap`, and SHALL count as not served.
+
+#### Scenario: A vault with very large plane state
+
+- **WHEN** a vault's governance-plane state exceeds the frame-state cap
+- **THEN** its activations run on Python with the reason `frame_state_over_cap`, and the parity and gate runs count them as not served
+
 ### Requirement: Rust results equal Python's
 
-For the same request at the same snapshot, a rust read SHALL return the same governance outcome, the same released items and the same lexical candidates, scores and order as the Python path. The child's SQLite SHALL build the store's FTS5 tables with the same tokenisers as the serving process's SQLite.
+For the same request at the same input generations, a rust activation SHALL return the same governance outcome, the same released items and the same lexical candidates, scores and order as the Python path. The child's SQLite SHALL tokenise with the store's FTS5 tokenisers as the serving process's SQLite does.
 
 #### Scenario: The same lexical result on both engines
 
@@ -109,120 +159,73 @@ Vector scores on `rust` SHALL agree with Python's within `1e-5` absolute on unit
 - **WHEN** the same vector lane runs on both engines
 - **THEN** the scores agree within `1e-5`, and order or a threshold cut differs only for scores within `1e-5` of each other or of the threshold
 
-### Requirement: One governance kernel decides for both engines
+### Requirement: The child reads Python's stored governance and ports its read-side decisions
 
-A pure governance kernel with no I/O SHALL compile policies, evaluate membership, decide, compute scope-set levels and narrow by purpose for the child. A kernel call SHALL take every fact it needs as input and SHALL make no lookup during the call. A differential test SHALL require that Python's kernel and the Rust kernel return equal outputs on the same inputs.
+The child SHALL read the stored scope rows as Python's kernel writes them, and SHALL NOT write or re-derive them. It SHALL port the read-side decisions of owner activation exactly. It SHALL take the governance-plane state that Python sends in the frame, and SHALL make no lookup outside the frame and the store.
 
-#### Scenario: The kernels agree
+#### Scenario: A policy change on a rust vault
 
-- **WHEN** the kernel differential test runs its policies, scope sets, audiences and purposes on both kernels
-- **THEN** every output is equal, and any difference fails the test
-
-### Requirement: Exactly one kernel decides within a vault
-
-The per-vault setting `governance_kernel` SHALL choose `python`, `shadow` or `rust`. With `rust`, the Rust kernel SHALL decide for the child and for Python's write-side calls, the scope pass included. With `shadow`, Python's kernel SHALL decide, and the Rust kernel's differences SHALL be logged as fingerprints. A `read_engine` of `rust` SHALL be rejected for a vault whose `governance_kernel` is not `rust`. The kernel's identity SHALL be part of the scope-set owner version.
-
-#### Scenario: Switching a vault's kernel
-
-- **WHEN** the owner sets a vault's `governance_kernel` from `python` to `rust`
-- **THEN** the vault's scope rows re-derive under the Rust kernel, and reads decide with the same kernel
-
-#### Scenario: A rust read engine on a python kernel
-
-- **WHEN** the config sets a vault's activation engine to `rust` while its `governance_kernel` is `python`
-- **THEN** activation reads as `python`, and status names the reason `kernel_not_rust`
+- **WHEN** the owner changes a vault's policy and Python's kernel re-derives the scope rows
+- **THEN** the child's next activation reads the new rows at the generation that the frame names, and decides as Python decides
 
 ### Requirement: Python's release check backstops every Rust-served packet
 
-Until the cut-over for an operation, Python's final release check SHALL run on every packet that the child serves for that operation. The caller SHALL receive what the backstop releases. Every item that the backstop removes SHALL count as a governance diff.
+Python's final release check SHALL run on every packet that the child serves, at the child's input generations. The caller SHALL receive what the release check releases. Every item that the release check removes SHALL count as a governance diff.
 
-#### Scenario: The backstop removes an item
+#### Scenario: The release check removes an item
 
 - **WHEN** the child returns a packet with an item that Python's final release check withholds
 - **THEN** the caller does not receive the item, and the item is counted as a governance diff
 
-### Requirement: Parity runs prove that the child served every read
+### Requirement: Parity runs prove that the child served every activation
 
-The command-driving tests that can reach the engine SHALL run on `python` and on `rust`. Each rust run SHALL assert, from the client's per-operation counts, that the child served every read. A read that fell back to Python SHALL count as not served. A synthetic turn set SHALL run on both engines over one store copy, and each diff SHALL be kept only as a fingerprint of its stage, its first diverging position and its length delta. The bar SHALL be no governance diff and no release diff.
+The command-driving activation tests that can reach the engine SHALL run on `python` and on `rust`. Each rust run SHALL assert, from the client's counts, that the child served every activation. An activation that fell back to Python SHALL count as not served. A synthetic turn set SHALL run on both engines over one store copy, and each diff SHALL be kept only as a fingerprint. The bar SHALL be no governance diff and no release diff.
 
 #### Scenario: A test passes only on the fallback
 
-- **WHEN** a command-driving test passes on `rust` while one of its reads fell back to Python
-- **THEN** the rust run fails, because the child did not serve every read
+- **WHEN** a command-driving test passes on `rust` while one of its activations fell back to Python
+- **THEN** the rust run fails, because the child did not serve every activation
 
 #### Scenario: A diff in the turn set
 
 - **WHEN** a turn's packet differs between the engines
 - **THEN** the run records only the diff's stage, first diverging position and length delta, grouped by kind, and keeps neither the turn nor the packet
 
-### Requirement: Parity compares one store revision, or names the skew
+### Requirement: The child reads every input at the generation that the frame names
 
-The request frame SHALL carry the store revision of Python's snapshot. When the child's transaction reads another revision, Python SHALL refresh its snapshot and send the request once more. A second mismatch SHALL run the request on Python and SHALL count as `revision_skew`, a diff kind of its own that is not a governance diff. The backstop SHALL read at the child's revision.
+The request frame SHALL name the canonical store revision, the lexical catalogue's generation, each vector sidecar's token, the context-catalogue and activation-index generations, and the Records store revision. On any mismatch, Python SHALL refresh and send the request once more. A second mismatch SHALL run the request on Python with the reason `revision_skew`, and its fingerprint SHALL name the input that differed.
 
-#### Scenario: The stores differ in revision
+#### Scenario: A sidecar moves between snapshot and read
 
-- **WHEN** the child's transaction reads a different store revision from the `snapshot_identity` in the request frame, twice
-- **THEN** the request runs on Python, and the run counts one `revision_skew` fingerprint, which is not a governance diff
+- **WHEN** the vector sidecar's token that the child reads differs from the frame's token, twice
+- **THEN** the request runs on Python, and one `revision_skew` fingerprint names the vector sidecar
 
 ### Requirement: Revision skew is bounded
 
-A parity run, shadow window or gate run SHALL be invalid when `revision_skew` exceeds `read_core.revision_skew_max_share` of its requests, 1% by default.
+Every parity run and gate run SHALL report its `revision_skew` rate. A run SHALL be invalid when the rate exceeds `read_core.revision_skew_max_share`, 1% by default. `revision_skew` SHALL be a diff kind of its own and not a governance diff.
 
-#### Scenario: A run with too much skew
+#### Scenario: A gate run with too much skew
 
-- **WHEN** 2% of a shadow window's requests end as `revision_skew` under the default cap
-- **THEN** the window is reported invalid, and its timings and diff counts do not count toward a release
+- **WHEN** 2% of a gate run's requests end as `revision_skew` under the default cap
+- **THEN** the gate fails, whatever its CPU and latency figures
 
 ### Requirement: Parity compares writes as well as packets
 
-The both-engine tests and the turn set SHALL run multi-turn sessions, and SHALL compare the receipt events and due-state claims of each turn, not only its packet. A missing, extra or different write SHALL count as a governance diff.
+The both-engine tests and the turn set SHALL run multi-turn sessions, and SHALL compare each turn's receipts and due-state claims, not only its packet. A missing, extra or different write SHALL count as a governance diff.
 
 #### Scenario: A missing due-state claim
 
 - **WHEN** a rust session's second turn delivers no vocabulary-delta claim that the Python session's second turn makes
 - **THEN** the run records a governance diff for the write
 
-### Requirement: Shadow runs beside Python and keeps fingerprints only
-
-When an operation's engine is `shadow`, Python SHALL serve the reply and the child SHALL run the same request beside it. The serving process SHALL write each diff's fingerprint and the two timings to a bounded diff log in the state directory. The diff log SHALL hold no turns and no bodies. A reserved-path descriptor SHALL mark the diff log as rebuildable, so that the backup skips it.
-
-#### Scenario: Shadow on a live call
-
-- **WHEN** a caller activates on a vault whose activation engine is `shadow`
-- **THEN** the caller receives Python's packet, and the diff log gains at most one fingerprint and two timings for the call
-
-#### Scenario: A backup of the state directory
-
-- **WHEN** the vault backup stages the machine-local state
-- **THEN** it skips the diff log
-
 ### Requirement: Page term counts are keyed by path and identity
 
-The child SHALL keep page term counts by page path and identity together.
+The child SHALL keep page term counts by page path and identity together, in one term store per child under `read_core.term_store_max_bytes`.
 
 #### Scenario: Two pages share their bytes
 
 - **WHEN** two pages at different paths have the same content hash
 - **THEN** the child keeps separate term counts for each path, and each page ranks on its own text
-
-### Requirement: No rust read waits for a load, and an unread index stays visible
-
-A vector or CLIP read on `rust` SHALL be served from the token that the child holds. It SHALL mask lagging paths only within today's catch-up bounds. A unit read SHALL be served only when the child holds the exact read token. Otherwise the lane SHALL report `cold` or `lagging` while the child loads off the request path. A sweep that cannot read SHALL report `not_checked` with a reason, never an empty result.
-
-#### Scenario: A cold CLIP index on rust
-
-- **WHEN** a search runs on `rust` before the child has loaded the vault's CLIP index
-- **THEN** the CLIP lane reports itself cold, and the other lanes answer
-- **AND** no load runs on the request path
-
-### Requirement: Request reads run ahead of worker reads, and worker reads still progress
-
-The child SHALL run a queued request read before a queued worker read. A worker read that has waited 2 seconds SHALL run at the next free pool thread. The frame-reader thread SHALL run no read.
-
-#### Scenario: A warm-up and a request read at once
-
-- **WHEN** an index warm-up and an activation both wait in the child's queues
-- **THEN** the activation's read runs first, and under continuous request load the warm-up starts on the first pool thread that becomes free after it has waited 2 seconds
 
 ### Requirement: Child failures degrade visibly
 
@@ -243,25 +246,25 @@ A missed deadline SHALL NOT count as a fault.
 
 ### Requirement: A faulted child restarts while Python serves
 
-The supervisor SHALL restart the child with capped backoff after a fault. While the child is down, each Rust operation SHALL run on Python with the reason `child_down`.
+The supervisor SHALL restart the child with capped backoff after a fault. While the child is down, each rust activation SHALL run on Python with the reason `child_down`.
 
 #### Scenario: The child wedges under load
 
 - **WHEN** the child stops answering pings while requests keep arriving
-- **THEN** the supervisor kills and restarts it, and the requests in between run on Python with the reason `child_down`
+- **THEN** the supervisor kills and restarts it, and the activations in between run on Python with the reason `child_down`
 
 ### Requirement: Repeated faults fall back cold to Python
 
-Three faults within 10 minutes SHALL switch the affected vaults to the Python read path until the setting is written again or the service restarts. On a switch, the child SHALL drop the vault before Python loads its indexes.
+Three faults within 10 minutes SHALL switch the affected vaults to the Python read path until the setting is written again or the service restarts. On a switch, the child SHALL drop the vault.
 
 #### Scenario: The child crashes repeatedly
 
 - **WHEN** the child exits three times within 10 minutes
-- **THEN** status reports the vault on `python` with the reason `faults`, and reads take the Python path
+- **THEN** status reports the vault on `python` with the reason `faults`, and activations take the Python path
 
 ### Requirement: Status names the read engine
 
-Status SHALL show, for each vault and operation, the read-engine setting, the engine in use, any fallback reason, and the served and fallen-back counts. For the child, it SHALL show its faults, restarts and SQLite version. For each index, it SHALL show what the child holds and its lag. A value the service cannot read SHALL show as unknown, never as zero.
+Status SHALL show, for each vault, the read-engine setting, the engine in use, any fallback reason, and the served and fallen-back counts. For the child, it SHALL show its faults, restarts and SQLite version. For each index, it SHALL show the generation that the child holds and its load state. A value the service cannot read SHALL show as unknown, never as zero.
 
 #### Scenario: The owner checks status during a fallback
 
@@ -270,18 +273,18 @@ Status SHALL show, for each vault and operation, the read-engine setting, the en
 
 ### Requirement: The read engine is a per-vault setting
 
-The machine config SHALL hold the read engine per vault, keyed by the vault's state key, with `python` as the default. An entry SHALL name one engine for the vault or one engine for each operation, from `python`, `shadow`, `rust` and `oracle`. An invalid value SHALL read as `python`, with a reason in status. A change SHALL take effect without a service restart. Switching back to `python` SHALL need no data conversion.
+The machine config SHALL hold the read engine per vault, keyed by the vault's state key, from `python`, `rust` and `oracle`, with `python` as the default. An invalid value SHALL read as `python`, with a reason in status. A change SHALL take effect without a service restart. Switching back to `python` SHALL need no data conversion.
 
-#### Scenario: Switching one operation back
+#### Scenario: Switching a vault back
 
-- **WHEN** the owner sets a vault's activation engine from `rust` to `python` and leaves search on `rust`
-- **THEN** the next activations take the Python path with today's results, and searches stay on the child
+- **WHEN** the owner sets a vault's read engine from `rust` to `python`
+- **THEN** the next activations take the Python path with today's results, and the child drops the vault
 
 ### Requirement: Only the managed service honours a Rust engine
 
-Only the managed serving process SHALL honour a read engine other than `python`. A one-shot command SHALL read through the Python path and SHALL start no child.
+Only the managed serving process SHALL honour `rust`. A one-shot command SHALL read through the Python path and SHALL start no child. Without a child binary at `read_core.child_path`, a rust vault SHALL read on Python with the reason `not_installed`.
 
 #### Scenario: A one-shot command on a rust vault
 
-- **WHEN** the owner runs a one-shot CLI find on a vault set to `rust`
+- **WHEN** the owner runs a one-shot CLI command on a vault set to `rust`
 - **THEN** the command reads through the Python path, starts no child, and returns today's result
