@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from . import link_values
+
 #: The two reads of one video: its details and captions, then its comments.
 STEPS = ("text", "comments")  # nosemgrep: ep-word-set -- the closed set of this protocol's steps, not vocabulary.
 #: What an error answer names. The parent adds `timeout` and `stopped`, which only it can see.
@@ -44,7 +46,6 @@ _MEMORY_BYTES = 4 * 1024**3
 #: Room above the answer's own bound for the caption file the child writes before it answers.
 _FILE_SLACK_BYTES = 1024**2
 _MAX_REQUEST_BYTES = 64 * 1024
-_MAX_CHAPTERS = 500
 _MAX_DIAGNOSTIC_CHARS = 300
 _RETRIES = 3
 _SOCKET_TIMEOUT_SECONDS = 30
@@ -300,25 +301,24 @@ def _chapters(info: Mapping[str, Any]) -> list[dict[str, Any]]:
     for chapter in listed if isinstance(listed, list) else []:
         if not isinstance(chapter, Mapping):
             continue
-        start, title = chapter.get("start_time"), chapter.get("title")
-        if isinstance(start, int | float) and not isinstance(start, bool) and 0 <= start < 10**7 and isinstance(title, str):
-            chapters.append({"start": int(start), "title": title.strip()[:200]})
-    return chapters[:_MAX_CHAPTERS]
+        start = link_values.seconds(chapter.get("start_time"))
+        title = link_values.line(chapter.get("title"), link_values.MAX_CHAPTER_CHARS)
+        if start is not None and title is not None:
+            chapters.append({"start": start, "title": title})
+    return chapters[:link_values.MAX_CHAPTERS]
 
 
 def _details(info: Mapping[str, Any], resolver) -> dict[str, Any]:
     """The video's details as plain values; each is checked again by the parent."""
-    duration = info.get("duration")
     stated = info.get("comment_count")
     description = info.get("description")
-    availability = info.get("availability")
     return {
-        "title": resolver.line(info.get("title")),
-        "uploader": resolver.line(info.get("uploader") or info.get("channel")),
+        "title": link_values.line(info.get("title")),
+        "uploader": link_values.line(info.get("uploader") or info.get("channel")),
         "published": resolver.published_date(dict(info), []),
         "description": description if isinstance(description, str) and description.strip() else None,
-        "duration": int(duration) if isinstance(duration, int | float) and not isinstance(duration, bool) and 0 <= duration < 10**7 else None,
-        "availability": resolver.line(availability) if isinstance(availability, str) else None,
+        "duration": link_values.seconds(info.get("duration")),
+        "availability": link_values.line(info.get("availability")),
         "chapters": _chapters(info),
         "comment_count": stated if isinstance(stated, int) and not isinstance(stated, bool) and stated >= 0 else None,
     }

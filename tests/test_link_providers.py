@@ -144,6 +144,8 @@ def test_the_shipped_pack_gives_a_youtube_link_one_canonical_address_and_a_resol
                  "https://youtube.com/shorts/A1b2C3d4E5f", "https://m.youtube.com/live/A1b2C3d4E5f?si=x",
                  "https://www.youtube.com/embed/A1b2C3d4E5f"):
         assert link_providers.canonical_address(row, link).address == "https://www.youtube.com/watch?v=A1b2C3d4E5f"
+    for no_video in ("https://www.youtube.com/embed/videoseries?list=PLinvented", "https://www.youtube.com/embed/live_stream?channel=x"):
+        assert link_providers.canonical_address(row, no_video) is None
 
 
 def test_a_host_row_carries_canonical_url_id_from_and_id_shape_together_or_none() -> None:

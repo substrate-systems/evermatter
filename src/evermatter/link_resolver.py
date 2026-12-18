@@ -18,6 +18,7 @@ from yt_dlp.cookies import SUPPORTED_BROWSERS
 from yt_dlp.utils import clean_html
 
 from . import semantic_segments
+from .link_values import line
 
 RESOLVE_TIMEOUT_SECONDS = 60
 _MAX_FOLLOWED_RESULTS = 3
@@ -192,14 +193,6 @@ def transcript_from_file(subtitle_path: Path | None, *, max_chars: int | None) -
     if subtitle_path is None or not subtitle_path.is_file():
         return None, "the post has no publisher captions in WebVTT"
     return transcript_from_bytes(subtitle_path.read_bytes(), max_chars=max_chars)
-
-
-def line(value: object) -> str | None:
-    """One short printable line, or None: the service refuses anything else in a single-line key."""
-    if not isinstance(value, str):
-        return None
-    text = "".join(c if c.isprintable() else " " for c in value)
-    return " ".join(text.split())[:512] or None
 
 
 def published_date(raw: dict[str, Any], notes: list[str]) -> str | None:

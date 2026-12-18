@@ -172,7 +172,8 @@ BOOTSTRAP = textwrap.dedent('''
                     "comment_count": 2}}
             return {"id": video_id, "title": "A talk", "uploader": "A Channel", "upload_date": "20261104",
                     "duration": 754.4, "availability": "public", "description": "About tides.\\nSecond line.",
-                    "chapters": [{"start_time": 0, "end_time": 60, "title": "Start"}],
+                    "chapters": [{"start_time": 0, "end_time": 60, "title": "Start"},
+                                 {"start_time": 60, "end_time": 90, "title": "A\\tlook \\u200fback"}],
                     "formats": [], "subtitles": {}, "automatic_captions": {}, "comment_count": 12}
 
     extractors.value["YoutubeIE"] = YoutubeIE
@@ -203,7 +204,8 @@ def test_the_child_reads_a_video_with_no_captions_and_reports_its_details(tmp_pa
     assert answer["ok"] is True and answer["captions"] is None
     assert answer["details"] == {
         "title": "A talk", "uploader": "A Channel", "published": "2026-11-04", "description": "About tides.\nSecond line.",
-        "duration": 754, "availability": "public", "chapters": [{"start": 0, "title": "Start"}], "comment_count": 12}
+        "duration": 754, "availability": "public", "chapters": [
+            {"start": 0, "title": "Start"}, {"start": 60, "title": "A look back"}], "comment_count": 12}
 
 
 def test_a_rate_limit_from_the_site_is_reported_as_its_own_cause(tmp_path: Path) -> None:

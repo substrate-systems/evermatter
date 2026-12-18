@@ -208,7 +208,7 @@ class _Job:
     def run(self) -> dict[str, Any] | None:
         from . import held_uploads, write_intake
 
-        if self.row is None or self.row.route != "media-text":
+        if self.row is None or self.row.route != "media-text" or not reads_video(self.row):
             return {"comments": {"state": NOT_FETCHED, "reason": "this service no longer reads comments for this address",
                                  "next_step": "ask the operator of this service to turn the video reader on"}}
         with (
@@ -317,7 +317,7 @@ class _Job:
             self._note(stated=stated)
         if stated == 0:
             raise _End({"comments": {"state": UNAVAILABLE, "reason": "the site states that the video has no comments"}})
-        settings = sources_by_url.discussion_settings()
+        settings = sources_by_url.discussion_settings(media_text.DEFAULT_MAX_COMMENTS)
         try:
             with self._scratch() as scratch:
                 read = media_text.read_comments(
@@ -610,10 +610,10 @@ def reads_video(row: link_providers.ProviderRow) -> bool:
 def parts_for(vault_root: Path, canonical: str, sources: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
     """The state of the captions and the comments of the video at `canonical`, given its Sources as the caller sees them.
 
-    None for an address that no `media-text` row reads. `sources` lists dicts with a vault `path` and `holds_content`.
+    None for an address that no `media-text` row reads, such as a channel or a playlist. `sources` lists dicts with a vault `path` and `holds_content`.
     """
     row = policy.host_row((urlsplit(canonical).hostname or "").lower())
-    if row is None or row.route != "media-text" or not reads_video(row):
+    if row is None or row.route != "media-text" or not reads_video(row) or policy.item_of(canonical) is None:
         return None
     record = _record(vault_root, canonical)
     holding = [s["path"] for s in sources if s.get("holds_content")]

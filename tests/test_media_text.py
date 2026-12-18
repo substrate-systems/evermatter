@@ -107,13 +107,15 @@ def test_an_answer_that_is_missing_too_large_or_wrongly_shaped_fails_the_read(ro
 
 
 def test_a_detail_that_fails_its_check_is_left_out_and_the_rest_stays(row, child, tmp_path) -> None:
-    """One bad value that fails the whole save, or a line break in a title that reaches a frontmatter value."""
-    child.behave(answers={"text": text_answer(title="two\nlines", published="not a date", duration=-5, uploader="A Channel")})
+    """One bad value that fails the whole save, or a line break in a title that reaches a frontmatter value. A chapter with a mark in its title keeps its place."""
+    child.behave(answers={"text": text_answer(title=7, published="not a date", duration=-5, uploader="A\nChannel",
+        chapters=[{"start": 0, "title": "Start"}, {"start": 60, "title": "\u200fThe\tturn"}, {"start": 90, "title": "End"}])})
 
     read = _read(row, tmp_path / "scratch")
 
     assert (read.details.title, read.details.published, read.details.duration) == (None, None, None)
     assert read.details.uploader == "A Channel" and read.captions is not None
+    assert read.details.chapters == ((0, "Start"), (60, "The turn"), (90, "End"))
 
 
 def test_a_missing_resolver_fails_without_starting_a_process(row, child, tmp_path, monkeypatch) -> None:

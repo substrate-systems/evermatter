@@ -68,7 +68,7 @@ Each hand-authored `SKILL.md` under `src/evermatter/_scaffold/` carries one shar
 2. Resolve every hand-authored file hunk by hunk, never by taking one side's whole file.
 3. Run every generator: `scripts/refresh-skill-contract.py`, `scripts/dump-tool-schemas.py`, `scripts/cloud-plugin.py build`, `uv run evermatter package-skills --plugin-root plugins/claude-code` and `scripts/generate-capabilities.py`.
 4. Stage every file the generators changed, then commit the merge.
-5. With `git status --porcelain` empty, run the generator checks, `tests/test_connector_guardrails.py` and `tests/test_plugin_sync.py`.
+5. With `git status --porcelain` empty, run the generator checks and `tests/test_connector_guardrails.py`.
 6. Run `git show --remerge-diff HEAD -- . ':!plugins/cloud/generated' ':!plugins/claude-code' ':!*.zip'`, and confirm that each removed line was meant to go.
 
 Step 5 needs a clean tree because a check reads the working tree, not the commit. Step 6 is the only check that sees text dropped outside a conflict.

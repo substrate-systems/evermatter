@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import link_providers, link_resolver_child, semantic_segments
+from . import link_providers, link_resolver_child, link_values, semantic_segments
 
 TEXT_TIMEOUT_SECONDS = 60
 COMMENTS_TIMEOUT_SECONDS = 600
@@ -36,10 +36,8 @@ _INHERITED = (
     "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "SYSTEMROOT", "LANG", "LC_ALL",
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
 )
-_MAX_LINE_CHARS = 512
-_MAX_CHAPTER_CHARS = 200
-_MAX_SECONDS = 10**7
-_MAX_CHAPTERS = 500
+#: The comments that a read asks for when the owner set no limit: what one read brings well inside its time limit.
+DEFAULT_MAX_COMMENTS = 1_000
 _MAX_COMMENTS_READ = 100_000
 #: A description over this is a site's hostile or broken value, not a video's: it is left out like any value that fails its check.
 _MAX_DESCRIPTION_CHARS = 20_000
@@ -227,11 +225,7 @@ def _answer(path: Path, max_bytes: int) -> dict[str, Any]:
 # --- checks on what the site said -----------------------------------------------------------------------------------
 
 
-def _line(value: object, limit: int = _MAX_LINE_CHARS) -> str | None:
-    return value if isinstance(value, str) and 0 < len(value) <= limit and value.isprintable() else None
-
-
-def _whole(value: object, high: int = _MAX_SECONDS) -> int | None:
+def _whole(value: object, high: int) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= high else None
 
 
@@ -247,16 +241,16 @@ def _details(raw: object) -> Details:
         raise ReadFailed("malformed", "the answer holds no details")
     chapters = []
     for chapter in raw.get("chapters") if isinstance(raw.get("chapters"), list) else []:
-        if isinstance(chapter, dict) and (start := _whole(chapter.get("start"))) is not None:
-            if title := _line(chapter.get("title"), _MAX_CHAPTER_CHARS):
+        if isinstance(chapter, dict) and (start := link_values.seconds(chapter.get("start"))) is not None:
+            if title := link_values.line(chapter.get("title"), link_values.MAX_CHAPTER_CHARS):
                 chapters.append((start, title))
     description = raw.get("description")
     return Details(
-        title=_line(raw.get("title")), uploader=_line(raw.get("uploader")), published=_date(raw.get("published")),
+        title=link_values.line(raw.get("title")), uploader=link_values.line(raw.get("uploader")), published=_date(raw.get("published")),
         description=description if isinstance(description, str) and description.strip()
         and len(description) <= _MAX_DESCRIPTION_CHARS else None,
-        duration=_whole(raw.get("duration")), availability=_line(raw.get("availability"), 32),
-        chapters=tuple(chapters[:_MAX_CHAPTERS]), comment_count=_whole(raw.get("comment_count"), 2**40),
+        duration=link_values.seconds(raw.get("duration")), availability=link_values.line(raw.get("availability"), 32),
+        chapters=tuple(chapters[:link_values.MAX_CHAPTERS]), comment_count=_whole(raw.get("comment_count"), 2**40),
     )
 
 

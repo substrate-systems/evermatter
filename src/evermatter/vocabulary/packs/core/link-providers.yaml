@@ -180,6 +180,7 @@ entries:
         - {path_prefix: /shorts/, segment: 1}
         - {path_prefix: /live/, segment: 1}
         - {path_prefix: /embed/, segment: 1}
-      id_shape: '^[A-Za-z0-9_-]{11}$'
+      # The embed player's two fixed words have the length of an id and name no video.
+      id_shape: '^(?!(?:videoseries|live_stream)$)[A-Za-z0-9_-]{11}$'
       resolver: Youtube
       reason: Links from this site are saved as links. For a video, save it with the app's own save or download, then upload the file.

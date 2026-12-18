@@ -74,8 +74,8 @@ class Saves:
         self.env, self.monkeypatch, self.tmp_path = upload_env, monkeypatch, tmp_path
         self.vault: Path = upload_env[0]
 
-    def save(self, url: str = ADDRESS, title: str = TITLE) -> dict:
-        return _save(self.env, self.monkeypatch, self.tmp_path, {"title": title, "url": url})
+    def save(self, url: str = ADDRESS, title: str = TITLE, **more: str) -> dict:
+        return _save(self.env, self.monkeypatch, self.tmp_path, {"title": title, "url": url, **more})
 
     def read(self, ref: str) -> dict:
         return _read(self.env, self.monkeypatch, self.tmp_path, ref)
@@ -543,6 +543,16 @@ def test_a_discussion_states_the_owners_limit_and_the_count_the_site_states(save
     assert (comments["kept"], comments["stated"]) == (2, 5000)
 
 
+def test_a_read_asks_for_a_thousand_comments_when_the_owner_set_no_limit(saves, video, monkeypatch):
+    """The larger limit of `evermatter save` has no time limit behind it; a service read that times out keeps nothing."""
+    monkeypatch.delenv(sources_by_url.MAX_COMMENTS_ENV, raising=False)
+    saves.save()
+    saves.discussion()
+
+    (asked,) = [start["request"] for start in video.all_starts() if start["request"]["step"] == "comments"]
+    assert asked["max_comments"] == 1000
+
+
 def test_a_caller_who_may_not_read_the_discussion_sees_it_as_not_fetched_and_a_save_files_no_second_page(saves, video, monkeypatch):
     saves.save()
     saves.discussion()
@@ -617,6 +627,27 @@ def test_a_hostile_link_cannot_change_the_childs_address_extractor_or_environmen
         assert start["argv"] == [start["argv"][0]] and start["argv"][0].endswith("answer.json")
         assert not any(marker in json.dumps(start["environ"]) for marker in ("pwned", "internal.example.test", "EXTRACTOR"))
         assert set(start["request"]) <= {"step", "address", "extractor", "hosts", "max_bytes", "max_comments", "max_replies"}
+
+
+def test_a_share_link_finds_the_video_that_another_link_saved(saves, video):
+    saves.save()
+    saves.discussion()
+
+    found = saves.by_url(SHARE)
+
+    assert found["state"] == "found" and found["url"] == ADDRESS
+    assert found["parts"]["captions"]["state"] == found["parts"]["comments"]["state"] == "present"
+
+
+def test_an_address_of_no_video_states_no_parts_and_its_text_saves_twice(saves, video):
+    """A channel has no captions or comments to ask for, so no reply tells the agent to save it again for them."""
+    channel = "https://www.youtube.com/channel/UCinvented"
+    assert "parts" not in saves.save(channel) and "parts" not in saves.by_url(channel)
+
+    saves.save(channel, content="The invented text of the channel page.", source_kind="article", document_form="full-text")
+    again = saves.save(channel)
+
+    assert again["outcome"] == "already_saved" and "parts" not in again and video.all_starts() == []
 
 
 def test_a_link_with_no_video_id_never_starts_the_resolver(saves, video):

@@ -165,12 +165,9 @@ def validate_address(value: object) -> Address:
     # A fragment is never sent to an origin, and the hardened fetcher refuses one.
     fetch = parts._replace(fragment="").geturl()
     host = (parts.hostname or "").lower()
-    row = policy.host_row(host)
-    if row is not None:
-        # A host row that maps its links to one item files them all under the item's canonical address.
-        derived = link_providers.canonical_address(row, fetch)
-        if derived is not None:
-            canonical = derived.address
+    # A host row that maps its links to one item files them all under the item's canonical address.
+    if (item := policy.item_of(fetch)) is not None:
+        canonical = item.address
     return Address(text, canonical, fetch, host, value if isinstance(value, str) else text)
 
 
@@ -643,23 +640,6 @@ def acquirer_for(vault_root: Path) -> Acquirer:
 # --------------------------------------------------------------------------- the call
 
 
-def _earlier_lookup(vault_root: Path, canonical: str, given: str) -> dict[str, Any]:
-    """Earlier saves of this address: its canonical form, and the form as given when a host row rewrites it.
-
-    A host row's canonical address may differ from the address as given, so an earlier save under the given
-    form counts too. Either lookup still unready makes the whole answer unknown.
-    """
-    from . import duplicates, sources_by_url
-
-    found = sources_by_url.lookup(vault_root, canonical)
-    if duplicates.canonical_url(given) == canonical:
-        return found
-    other = sources_by_url.lookup(vault_root, given)
-    if "unknown" in (found["state"], other["state"]):
-        return {"state": "unknown", "sources": []}
-    return {**found, "sources": found["sources"] + other["sources"]}
-
-
 def acquire(
     vault_root: Path, *, title: str, url: str | None, source_kind: str | None = None, domain: str | None = None,
     projects: list[str] | None = None, tags: list[str] | None = None, why: str | None = None,
@@ -684,7 +664,7 @@ def acquire(
     except _Stop as stop:
         return _reply_for(None, {"outcome": stop.outcome, "reason": stop.reason, "fix": stop.fix}, title=title)
     deadline = time.monotonic() + WAIT_SECONDS
-    holding, link_only, check_pending = _earlier_save_check(vault_root, address.canonical, address.given, deadline=deadline)
+    holding, link_only, check_pending = _earlier_save_check(vault_root, address.given, deadline=deadline)
     if holding is not None:
         found = {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}}
         _ask_again(vault_root, address, title=title, principal=principal, scopes=scopes, source=found["source"])
@@ -823,7 +803,7 @@ def _check_fields(
 
 
 def _earlier_save_check(
-    vault_root: Path, canonical: str, given: str, *, deadline: float, principal: Any | None = None,
+    vault_root: Path, given: str, *, deadline: float, principal: Any | None = None,
 ) -> tuple[dict[str, str] | None, dict[str, str] | None, bool]:
     """The earlier-save check, re-asked until the index answers or `deadline` ends.
 
@@ -831,14 +811,15 @@ def _earlier_save_check(
     first seconds after a start, so the check re-asks inside the caller's window rather
     than failing. `principal` scopes the lookup when a job thread asks on the caller's behalf.
     """
+    from . import sources_by_url
     from .governance import principal as principal_module
 
     scope = principal_module.request_scope(principal) if principal is not None else contextlib.nullcontext()
     with scope:
-        found = _earlier_lookup(vault_root, canonical, given)
+        found = sources_by_url.lookup(vault_root, given)
         while found["state"] == "unknown" and time.monotonic() < deadline:
             time.sleep(_EARLIER_SAVE_POLL_SECONDS)
-            found = _earlier_lookup(vault_root, canonical, given)
+            found = sources_by_url.lookup(vault_root, given)
     if found["state"] == "unknown":
         return None, None, True
     return (next((s for s in found["sources"] if s["holds_content"]), None),
@@ -1139,7 +1120,7 @@ class _Job:
         """The earlier-save check that the call could not finish, or that a resumed job needs, waited for before a fetch."""
         deadline = time.monotonic() + _JOB_CHECK_WAIT_SECONDS
         holding, link_only, unknown = _earlier_save_check(
-            self.vault_root, self.request["canonical"], self.request["given"], deadline=deadline, principal=principal)
+            self.vault_root, self.request["given"], deadline=deadline, principal=principal)
         if unknown:
             self.check_unready = True
             return None  # unready at the budget's end: the job fetches, and the result's diagnostics say so
@@ -1579,7 +1560,7 @@ class _Job:
         # The filing-time check, not the call-time one: a moved or deleted Source is not returned,
         # and content that landed while the job fetched answers `already_saved`.
         holding, existing, unknown = _earlier_save_check(
-            self.vault_root, self.request["canonical"], self.request["given"], deadline=time.monotonic(),
+            self.vault_root, self.request["given"], deadline=time.monotonic(),
             principal=principal)
         if unknown:
             existing = self.request.get("existing_link_only")
