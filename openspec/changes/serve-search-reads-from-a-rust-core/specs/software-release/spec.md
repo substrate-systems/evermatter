@@ -14,6 +14,15 @@ The read child's binary SHALL ship in the companion distribution `evermatter-nat
 - **WHEN** someone installs the main distribution, or runs `uv sync` in a checkout
 - **THEN** no Rust toolchain is needed, and every vault serves on `python`
 
+### Requirement: The kernel module in the companion links no SQLite
+
+The companion wheel SHALL carry the governance kernel's PyO3 module beside the read child's binary. A release check SHALL fail when the kernel module links any SQLite symbol.
+
+#### Scenario: A kernel build that pulls in SQLite
+
+- **WHEN** a dependency change makes the kernel module link `sqlite3_` symbols
+- **THEN** the release check fails, and the companion is not published
+
 ### Requirement: Every install path adds the companion only where a wheel matches
 
 The managed install and every image SHALL install `evermatter-native` pinned to the release's exact version, only when a published companion wheel matches the platform, and SHALL never build it from source. Images SHALL install it from the release's own wheels. Every shipped install line SHALL be pinned to the release.

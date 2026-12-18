@@ -7,7 +7,7 @@ For each operation whose read engine resolves to `rust` for a vault, a read chil
 #### Scenario: Owner activation on rust
 
 - **WHEN** the owner calls activation on a vault whose activation engine is `rust`
-- **THEN** the child assembles the packet from the store, and Python's only work on the request is framing, the encoder, the backstop and the MCP surface
+- **THEN** the child assembles the packet from the store, and Python's only work on the request is framing, the encoder, the backstop, the writes from the child's intents and the MCP surface
 
 #### Scenario: No rust vault, no child
 
@@ -16,12 +16,35 @@ For each operation whose read engine resolves to `rust` for a vault, a read chil
 
 ### Requirement: The child reads the store read-only and never holds a checkpoint open
 
-The child SHALL open each store file with a read-only connection that is also `query_only`. It SHALL read each request in one transaction, and SHALL never keep a transaction open across frames. The Python request thread SHALL hold a reader-gate slot for the whole of the child's read. At the slot's deadline, the child SHALL interrupt its read, and the request SHALL report the deadline.
+The child SHALL open each store file with a read-only connection that is also `query_only`. It SHALL read each request in one transaction, and SHALL never keep a transaction open across frames.
+
+#### Scenario: A request spans several frames
+
+- **WHEN** a request's message is staged across several frames
+- **THEN** the child opens its read transaction only after the commit frame, and closes it before the reply
+
+### Requirement: A child read is pinned and bounded as a Python read
+
+Each child read SHALL be pinned and bounded as the Python read of the same kind is: a snapshot read under `pinned_read` within the request budget, and a Records read under a reader-gate slot within the Records deadline. When the bound runs out, the child SHALL interrupt its read, and the request SHALL report the deadline.
 
 #### Scenario: A checkpoint during a child read
 
-- **WHEN** the store's `TRUNCATE` checkpoint starts while the child reads for a request
-- **THEN** the reader gate drains the child's read as it drains a Python read, and the checkpoint truncates or falls back to passive as it does today
+- **WHEN** the store thread bounds the WAL while the child reads a snapshot for a request
+- **THEN** the store thread sees the child's read as a pinned read, as it sees a Python snapshot read
+
+#### Scenario: A child Records read meets a closed gate
+
+- **WHEN** the reader gate is closed for a truncating copy and the child must read Records
+- **THEN** the request thread waits for a slot as a Python Records read waits, within the Records deadline
+
+### Requirement: The child never writes, and every write still happens once
+
+The child SHALL open no store file for writing. Its reply SHALL carry receipt evidence and write intents as data. Python SHALL perform every write that a Python request makes today, once, with identical content, after the backstop. In `shadow`, Python SHALL apply only its own writes, and SHALL compare the child's intents with them.
+
+#### Scenario: A rust activation that refuses a unit
+
+- **WHEN** a rust activation refuses a unit and delivers a vocabulary-delta block
+- **THEN** Python writes the refusal receipt, the boundary receipt and the due-state claim once each, with the content that a Python activation writes
 
 ### Requirement: The child lets go of a file before it is replaced
 
@@ -43,12 +66,21 @@ The child SHALL apply the same read readiness checks as Python's store reader: d
 
 ### Requirement: An incompatible child falls back to Python visibly
 
-At start, the child SHALL report its schema hash, its build, its SQLite version and its compile options. When its SQLite is older than the serving process's or lacks an option that the store uses, every vault SHALL serve on `python` with the reason `sqlite_older`. A schema or build mismatch SHALL give the reason `version_mismatch`. Every response that Python serves in place of a Rust engine SHALL name the engine and the reason in its diagnostics and in its call-ledger entry.
+At start, the child and the serving process SHALL each run a fixed probe text through every FTS5 tokeniser that the store uses and through the query tokeniser, and SHALL compare digests of the tokens. Any mismatch SHALL serve every vault on `python` with the reason `tokenizer_mismatch`. A schema or build mismatch SHALL give the reason `version_mismatch`.
 
-#### Scenario: An old SQLite in the child
+#### Scenario: A child SQLite that tokenises differently
 
-- **WHEN** the child reports an SQLite version older than the serving process's
-- **THEN** status shows each Rust vault on `python` with the reason `sqlite_older`, and each response names the fallback in its diagnostics
+- **WHEN** the child's SQLite returns a different token digest for the probe than the serving process's SQLite
+- **THEN** status shows each Rust vault on `python` with the reason `tokenizer_mismatch`
+
+### Requirement: Every fallback names its engine and reason
+
+Every response that Python serves in place of a Rust engine SHALL name the engine and the reason in its diagnostics and in its call-ledger entry.
+
+#### Scenario: A response served on the fallback
+
+- **WHEN** a rust activation falls back to Python for any reason
+- **THEN** the response's diagnostics and its call-ledger entry name the engine `python` and the reason
 
 ### Requirement: Rust results equal Python's
 
@@ -70,7 +102,7 @@ The child SHALL register bit-exact ports of the Records expression functions `ex
 
 ### Requirement: Vector results agree within a stated tolerance
 
-Vector scores on `rust` SHALL agree with Python's within `1e-5` absolute on unit-normalised vectors. Order and threshold cuts SHALL differ only for scores within `1e-5` of each other or of the threshold.
+Vector scores on `rust` SHALL agree with Python's within `1e-5` absolute on unit-normalised vectors. Order and threshold cuts SHALL differ only for scores within `1e-5` of each other or of the threshold. A difference within the tolerance that changes which items are released SHALL count as a release diff.
 
 #### Scenario: Vector results within the tolerance
 
@@ -86,14 +118,19 @@ A pure governance kernel with no I/O SHALL compile policies, evaluate membership
 - **WHEN** the kernel differential test runs its policies, scope sets, audiences and purposes on both kernels
 - **THEN** every output is equal, and any difference fails the test
 
-### Requirement: Exactly one kernel decides within an installation
+### Requirement: Exactly one kernel decides within a vault
 
-When the companion is installed, the Rust kernel SHALL decide for the child and, through a PyO3 module, for Python's write-side calls alike. Otherwise Python's kernel SHALL decide for everything.
+The per-vault setting `governance_kernel` SHALL choose `python`, `shadow` or `rust`. With `rust`, the Rust kernel SHALL decide for the child and for Python's write-side calls, the scope pass included. With `shadow`, Python's kernel SHALL decide, and the Rust kernel's differences SHALL be logged as fingerprints. A `read_engine` of `rust` SHALL be rejected for a vault whose `governance_kernel` is not `rust`. The kernel's identity SHALL be part of the scope-set owner version.
 
-#### Scenario: A save on an installation with the companion
+#### Scenario: Switching a vault's kernel
 
-- **WHEN** a save runs its scope pass on an installation where the companion is installed
-- **THEN** the Rust kernel computes the scope-set rows, the same kernel that the child's reads use
+- **WHEN** the owner sets a vault's `governance_kernel` from `python` to `rust`
+- **THEN** the vault's scope rows re-derive under the Rust kernel, and reads decide with the same kernel
+
+#### Scenario: A rust read engine on a python kernel
+
+- **WHEN** the config sets a vault's activation engine to `rust` while its `governance_kernel` is `python`
+- **THEN** activation reads as `python`, and status names the reason `kernel_not_rust`
 
 ### Requirement: Python's release check backstops every Rust-served packet
 
@@ -117,6 +154,33 @@ The command-driving tests that can reach the engine SHALL run on `python` and on
 
 - **WHEN** a turn's packet differs between the engines
 - **THEN** the run records only the diff's stage, first diverging position and length delta, grouped by kind, and keeps neither the turn nor the packet
+
+### Requirement: Parity compares one store revision, or names the skew
+
+The request frame SHALL carry the store revision of Python's snapshot. When the child's transaction reads another revision, Python SHALL refresh its snapshot and send the request once more. A second mismatch SHALL run the request on Python and SHALL count as `revision_skew`, a diff kind of its own that is not a governance diff. The backstop SHALL read at the child's revision.
+
+#### Scenario: The stores differ in revision
+
+- **WHEN** the child's transaction reads a different store revision from the `snapshot_identity` in the request frame, twice
+- **THEN** the request runs on Python, and the run counts one `revision_skew` fingerprint, which is not a governance diff
+
+### Requirement: Revision skew is bounded
+
+A parity run, shadow window or gate run SHALL be invalid when `revision_skew` exceeds `read_core.revision_skew_max_share` of its requests, 1% by default.
+
+#### Scenario: A run with too much skew
+
+- **WHEN** 2% of a shadow window's requests end as `revision_skew` under the default cap
+- **THEN** the window is reported invalid, and its timings and diff counts do not count toward a release
+
+### Requirement: Parity compares writes as well as packets
+
+The both-engine tests and the turn set SHALL run multi-turn sessions, and SHALL compare the receipt events and due-state claims of each turn, not only its packet. A missing, extra or different write SHALL count as a governance diff.
+
+#### Scenario: A missing due-state claim
+
+- **WHEN** a rust session's second turn delivers no vocabulary-delta claim that the Python session's second turn makes
+- **THEN** the run records a governance diff for the write
 
 ### Requirement: Shadow runs beside Python and keeps fingerprints only
 
