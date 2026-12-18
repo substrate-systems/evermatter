@@ -287,8 +287,8 @@ def create_file(
 
     if frontmatter is not None:
         fm = dict(frontmatter)
-        fm.setdefault("created", stamp_iso)
-        fm.setdefault("updated", stamp_iso)
+        fm.setdefault(vault_module.CREATED_FIELD, stamp_iso)
+        fm.setdefault(vault_module.UPDATED_FIELD, stamp_iso)
         fm_block = serialize_frontmatter(fm)
         body = content if content.endswith("\n") else content + "\n"
         full_text = f"---\n{fm_block}\n---\n{body}"
