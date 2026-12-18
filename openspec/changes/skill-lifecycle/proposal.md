@@ -39,7 +39,7 @@ None.
 - Code: `vault_skills`, `skill_notes` (new), `note_types` and the core pack's note types, `create_file`, `semantic_writes`, `context_catalogue` (two columns), `skills_context`, `skills_extension`, `skill_block`, `context_task`, `edit`, `edit_operations`, `compiled_history`, `commands`, `public_tools`, `public_surface`, `wire_refusal`, `mutation_terminal`, `vault`, `reserved_paths`, `context_views`, `vault_store.read`, `vault_store.derivation`, `lexstore`, `find_types`, `structured_filters`, `procedure_approval_operation`, `recall_summary`, `read_next_action` and the retrieve hook.
 - Tool surface: `edit_note` gains `revert` and `revision`. The `create_note` and `manage_memory` descriptions name skills. The tool-surface contract and the schema budget change.
 - Stored data, two changes:
-  - The lexical store's schema version moves from 23 to 24. The first start after the upgrade rebuilds the store from canonical pages, as every earlier version bump does, and a rollback rebuilds it again. No partial migration path exists. The rebuild derives the skill type and the name-based title for every skill page.
+  - The parser version moves from 15 to 16. The first start after the upgrade derives every page again once, and a rollback does so again. Search and recall answer during that pass in store mode, with a notice. The pass derives the skill type and the name-based title for every skill page.
   - The context catalogue gains the columns `skill_mode` and `skill_when` in place. The migration puts every existing skill row on the catalogue's pending list, so the listing reads `behind` until the next fold re-reads those rows.
   - No vault-wide id backfill runs; a skill gets its id on its next governed write.
 

@@ -62,7 +62,7 @@ The cost of the status refusal falls on an owner who uses a status label of thei
 
 ### A skill page is titled and typed by what it is
 
-Every skill page is a file named `SKILL.md` that declares no `type`. `vault.resolve_display_title` orders a frontmatter `title`, then the skill's `name`, then the first heading, then the file stem, so a search no longer lists each skill as "SKILL" and a link or read by the skill's `name` finds the page. A link by a skill page's first heading no longer resolves when that heading differs from the `name`. `vault_skills.implied_type` gives a `SKILL.md` page that declares no `type` the shipped skill type, so a search or listing filter on that type finds it. Both derive from the page at index time, so the lexical store schema version moves from 23 to 24 and the store rebuilds once (see Migration).
+Every skill page is a file named `SKILL.md` that declares no `type`. `vault.resolve_display_title` orders a frontmatter `title`, then the skill's `name`, then the first heading, then the file stem, so a search no longer lists each skill as "SKILL" and a link or read by the skill's `name` finds the page. A link by a skill page's first heading no longer resolves when that heading differs from the `name`. `vault_skills.implied_type` gives a `SKILL.md` page that declares no `type` the shipped skill type, so a search or listing filter on that type finds it. Both derive from the page at index time, so the parser version moves from 15 to 16 and every page derives again once (see Migration).
 
 ### Approval leaves a skill's mode alone
 
@@ -88,7 +88,7 @@ The guarantee has a scope. The process mark is per process. A file-mode change m
 
 ### Migration and stored data
 
-- **Lexical store.** `SCHEMA_VERSION` moves from 23 to 24 (`lexstore.py`). The first start after the upgrade rebuilds the store from canonical pages once, as every earlier version bump does, and a rollback rebuilds it again. No partial-migration path exists.
+- **Page rows.** `semantic_index.PARSER_VERSION` moves from 15 to 16. The first start after the upgrade derives every page again from canonical pages once, and a rollback does so again. Search and recall answer during that pass in store mode, with the parser-pass notice; a skill that the pass has not reached keeps its old title and type until then. The lexical `SCHEMA_VERSION` stays at 23. An upgrade that finds both versions behind refuses every search until its pass ends, and a release can carry other parser changes.
 - **Context catalogue.** The catalogue adds `skill_mode` and `skill_when` in place. Its migration puts every existing skill row on the pending list, so the listing reads `behind` until the next fold re-reads those rows. The MCP skills extension reads the same rows through `skills_context.live_skills` (`skills_extension.py`), leaves pending pages out and has no `behind` state. After the upgrade it therefore lists none of those skills until the next fold. This is a known limit.
 - **Store-mode retry window.** A store-mode `SKILL.md` derivation that failed and waits for its retry marks the listing `behind` only for a request that stopped waiting for other derivation work. A request that waited for nothing reads `ready` without that skill until the retry folds it. This is a known limit.
 - **Archive order.** This change and `skills-work-like-native-skills` MODIFY the requirement "The catalogue is session context with vault-owned bounds" with identical wording, so the canonical spec holds the five-value state list, including `behind`, whichever change archives first.

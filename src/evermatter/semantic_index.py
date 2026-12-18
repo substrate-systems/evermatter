@@ -37,7 +37,9 @@ from .vocabulary import instances
 # v13 derives page-admission facts again at facts version 3, whose project subjects
 # `find_corpus.all_projects` now reads item by item; this file's own `page_projects` is unchanged.
 # v14 derives page rows again under the bounded YAML merge reader, with facts version 4.
-PARSER_VERSION = 14
+# v16 derives each skill page's type columns from `vault_skills.implied_type` when the page declares no `type`,
+# and its title columns and title link key from the skill's `name` when it has no frontmatter `title`.
+PARSER_VERSION = 16
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _GENERATION_SCHEMA = "exomem.semantic-unit.parent-generation.v5"
 _ACTIVE_PARENT_STATES: ContextVar[Mapping[str, SemanticParentIndexState] | None] = ContextVar(

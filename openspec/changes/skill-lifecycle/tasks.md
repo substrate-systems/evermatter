@@ -17,7 +17,7 @@
 - [x] 3.3 Refuse a write that sets or changes an invocation key to the wrong type, at create and at edit, naming the fix. A key that the write leaves untouched is not checked.
 - [x] 3.4 Leave a disabled skill's text out of the agent's read unless the read sets `for_edit`, and keep edit and revert working.
 - [x] 3.5 Refuse a write that sets or changes a skill page's `status` to a label that the status registry does not know, or to a value that is not text, naming the registered on and off labels. A null status is allowed and leaves the skill live.
-- [x] 3.6 Title a skill page by its `name` after a frontmatter `title`, and give a `SKILL.md` page that declares no `type` the skill type in search and listing filters. Move the lexical store's schema version from 23 to 24 so that the store rebuilds once.
+- [x] 3.6 Title a skill page by its `name` after a frontmatter `title`, and give a `SKILL.md` page that declares no `type` the skill type in search and listing filters. Move the parser version from 15 to 16 so that every page derives again once, with search still answering.
 - [x] 3.7 Carry the skill's settings in a revoke or quarantine of a skill page, and say that approval does not switch a skill on or off.
 
 ## 4. Revert
