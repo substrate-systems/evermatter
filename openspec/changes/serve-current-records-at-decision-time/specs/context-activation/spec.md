@@ -74,6 +74,15 @@ The `records_query` move's `tool` and `args` SHALL hold the surface's full Recor
 - **WHEN** a strongly reached collection's rows exceed the block's bound and the catalogue is listed on the same turn
 - **THEN** `next_action.state` is `records_query`, and its `args`, run as given, return the rows the entry would have shown, then the rows it left out, with the same columns
 
+### Requirement: A collection served whole is not called partly read
+
+When the `records` block serves every row and value of every collection that the turn reached, and the recall was incomplete, `limits` SHALL say that the reply holds every row of those collections. It SHALL still point at `query_records` for what the person has beyond those rows. It SHALL NOT say that recall served only their newest rows.
+
+#### Scenario: Every row is in an incomplete recall
+
+- **WHEN** the block serves all five rows of the only reached collection and other leads did not fit the reply
+- **THEN** `limits` says that the reply holds every row of that collection, and points at `query_records` for anything beyond those rows
+
 ### Requirement: Served Records rows say how current they are
 
 A row that the `records` block serves SHALL carry `changed` under the row-age rules of the `records` capability, or state that its age is unknown. The entry sentence SHALL name at most the three most recently changed served rows whose date-passed note fires, under the same rules, and SHALL count the rest.

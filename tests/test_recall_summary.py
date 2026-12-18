@@ -353,6 +353,25 @@ class TestLimits:
             "check query_records before saying what the person has, bought or planned."
         )
 
+    def test_a_collection_served_whole_is_not_called_partly_read(self):
+        """The agent that was told otherwise re-read every page about rows it already held."""
+        whole = {"state": "ready", "collection": {"title": "Purchases", "ref": "c1"}, "truncated": False, "rows": []}
+        cases = {
+            "whole": ([whole], True),
+            "cut": ([whole, {**whole, "collection": {"title": "Loans", "ref": "c2"}, "truncated": True}], False),
+            "values left out": ([{**whole, "left_out": {"rows": 0, "fields": 2}}], False),
+        }
+        for name, (entries, says_whole) in cases.items():
+            packet = _packet(
+                missing=[{"role": "map", "reason": "lane_truncated"}],
+                skills={"state": "ready", "items": [], "names": {"collection": ["Purchases"]}},
+                records={"state": "ready", "entries": entries},
+            )
+            recall_summary.attach(packet)
+            last = packet["limits"][-1]
+            assert ("every row of Purchases" in last) is says_whole, name
+            assert "query_records" in last, name
+
     def test_cap_keeps_a_records_sentence(self):
         packet = _packet(
             request_budget={"applied": True},
