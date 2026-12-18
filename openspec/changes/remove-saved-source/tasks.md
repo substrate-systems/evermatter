@@ -5,7 +5,7 @@
 - [ ] 1.1 Add the marker and key tables to the idempotent statements, among the store-mode tables that a return to file mode keeps, and the removal member of a store commit.
 - [ ] 1.2 Check the keys at all five doors, by origin and by whether a save or a job was accepted before the removal. Order them by store revision where one is recorded.
 - [ ] 1.3 Make the importer leave a returned file alone, record it and offer the person's two choices.
-- [ ] 1.4 Run and resume the work list on the store thread. Turn on overwriting for every writing connection, record when it began, and merge the full-text indexes in steps.
+- [ ] 1.4 Run and resume the work list on the store thread. Turn on overwriting for every writing connection, and merge the full-text indexes in steps.
 - [ ] 1.5 Prove that the two tables outlive a return to file mode, that the next migration asks them, and that the index repair of file mode never replaces the store's file.
 - [ ] 1.6 After `make-vault-store-canonical` is archived, write the `canonical-vault-store` delta: the exception for outside pages and binaries, and the named exclusion from the bar for write holds.
 
@@ -27,7 +27,7 @@
 
 ## 4. Proof
 
-- [ ] 4.1 In an isolated store-mode vault with a replica store and a backup, remove a Source that has a recording with frames, a text of several parts, a transcript, comments and a citing page. Edit the Source several times first, with other saves in between, and confirm by a byte scan that the old wordings are in the files. Start from a database that an earlier release wrote. Do it with a Source saved after overwriting began, which must leave nothing, and with one saved before, whose reply must say `unknown`. Run the integrity check of each full-text index after it. After the removal, read, search and query for marked words, and scan every file of the vault and its state for them.
+- [ ] 4.1 In an isolated store-mode vault with a replica store and a backup, remove a Source that has a recording with frames, a text of several parts, a transcript, comments and a citing page. Edit the Source several times first, with other saves in between. Run the integrity check of each full-text index after it. After the removal, read, search and query for marked words, and scan every file of the vault and its state for them. In a database file, dump every table and every full-text vocabulary, because unused parts can hold scraps. The plan and the reply hold the fragment notice.
 - [ ] 4.2 Stop the service at each step and start it again. Restore a backup made before the removal and one made while its work was running.
 - [ ] 4.3 Put the file and the original back, replay a save that was queued earlier, and finish a fetch and a comments job that started earlier.
 - [ ] 4.4 Try a forged, an expired, a used and a swapped confirmation, and an agent's own request to the confirmation page.

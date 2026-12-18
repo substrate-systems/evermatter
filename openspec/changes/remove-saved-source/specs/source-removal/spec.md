@@ -167,7 +167,7 @@ Each table of the store, each table of a sidecar index and each file in the serv
 
 ### Requirement: The reply claims only what was checked
 
-The reply SHALL give each place one state from `removed`, `remaining` and `unknown`. `removed` SHALL mean that a check found nothing. `remaining` SHALL give the end date or say that there is none. The first sentence SHALL name every place that still holds a copy or could not be checked. It SHALL say that the Source is removed without naming a place only when none is left.
+The reply SHALL give each place one state from `removed`, `remaining` and `unknown`. `removed` SHALL mean that a check found no file, row or index entry. `remaining` SHALL give the end date or say that there is none. The first sentence SHALL name every place that still holds a copy or could not be checked. It SHALL say that the Source is removed without naming a place only when none is left.
 
 #### Scenario: A broken index
 - **WHEN** one index cannot be read during a removal
@@ -185,22 +185,19 @@ The reply SHALL give each place one state from `removed`, `remaining` and `unkno
 - **WHEN** a kept copy of the store lies where new backups read it
 - **THEN** the reply gives no end date for the backups and says which copy the owner must delete first
 
-### Requirement: Freed space holds no removed text
+### Requirement: The service says that scraps can remain
 
-Every connection that writes the store, a sidecar or a state database SHALL overwrite what it deletes, and the store SHALL record when this began. After the removal of a Source first saved later than that, the service SHALL clear the full-text indexes of its words before it reports those places as `removed`. For an older Source it SHALL report leftover fragments in the database and in backups as `unknown`, with the reason.
+Every connection that writes the store, a sidecar or a state database SHALL overwrite what it deletes, and a removal SHALL clear the full-text indexes of the Source's words. The plan and the reply of every removal SHALL say that scraps of the Source's text can remain in unused parts of the database file and in later backups, where no read or search reaches them. The service SHALL NOT claim that the database file is free of them.
 
-#### Scenario: An older wording of the Source
-- **WHEN** a Source saved after overwriting began was edited before its removal
-- **THEN** after the removal a byte search finds no wording of it
-
-#### Scenario: A Source from before this release
-- **WHEN** the owner removes a Source that was saved before overwriting began
-- **THEN** no read or search finds it, and the reply says that fragments of its text may remain in the database file and its backups
+#### Scenario: What the person reads before they confirm
+- **WHEN** the owner opens the confirmation page
+- **THEN** it says that scraps of text can remain in the database file and in later backups
 
 #### Scenario: Search after a removal
 - **WHEN** a removal has cleared the full-text indexes
 - **THEN** each search gives the same pages as before, without the removed Source, and each index passes its integrity check
 
 #### Scenario: A scan of the files
-- **WHEN** the removal of a Source saved after overwriting began has finished
-- **THEN** a byte search of the vault, the state directory and the original pool, without the kept copies that the reply lists, finds no text that only the Source held
+- **WHEN** a removal has finished
+- **THEN** a byte search of the vault, the state directory and the original pool finds no text that only the Source held, outside the kept copies that the reply lists and unused parts of database files
+- **AND** no table and no full-text index of those databases holds that text

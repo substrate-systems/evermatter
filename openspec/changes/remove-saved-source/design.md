@@ -61,17 +61,17 @@ While a governed deletion or recovery is open on one of the paths, the confirmat
 
 An original's bytes go only when no other binary record in the store holds the same digest. The commit reads that from the store's own table, because the derived media ledger can answer "unknown". The file is deleted later, so the work step reads the table again just before it deletes. It holds the guard that a filing of the same bytes also takes from that read until the file is gone. A person who saves the same file again in between keeps it.
 
-**Freed space.** Backups copy free pages too, so a deleted row is not enough. From this release on, every connection that writes the store, a sidecar or a state database overwrites what it deletes (`secure_delete`), through one shared helper, because the setting holds for one connection only. A removal then merges the full-text indexes in small steps until one segment is left, because an old segment keeps deleted words. Other saves run between the steps.
+**Freed space.** A deleted row can leave bytes in the database file, and later backups copy them. From this release on, every connection that writes the store, a sidecar or a state database overwrites what it deletes (`secure_delete`), through one shared helper, because the setting holds for one connection only. A removal then merges the full-text indexes in small steps, because an old segment keeps deleted words. Other saves run between the steps. The work ends when the extension has nothing left to merge.
 
-This clears a Source that was first saved after overwriting began. It does not clear an older one. Wordings that earlier releases deleted can lie anywhere in the file, also inside pages that are still in use, and nothing can find them. The store therefore records when overwriting began. For a Source that was saved before that date, the places "leftover fragments in the database" and "backups" read `unknown`, with that reason and no end date. The plan says this before the person confirms. The store revision decides which Source is older, not a clock. No read and no search can reach a fragment.
+This clears nearly everything, and it proves nothing. Earlier releases left old wordings anywhere in the file. SQLite also leaves bytes behind when it moves a row inside the file, with overwriting on. So the service does not claim it. The plan and the reply of every removal carry one fixed sentence, the fragment notice: scraps of the Source's text can remain in unused parts of the database file and in later backups, where no read or search reaches them. It is not the state of a place.
 
 Left out, each after a scratch run:
 
 - `VACUUM` once. Pages and their full-text rows are joined by row number, and SQLite may renumber such rows. The store's file cannot be rebuilt from itself.
-- The `secure-delete` option of FTS5. It left an index that failed its integrity check, on SQLite 3.45.1 and 3.53.1.
-- Blank rows over the free pages. They do not reach pages still in use.
+- The `secure-delete` option of FTS5. It left an index that failed its integrity check.
+- Blank rows over the free pages, and a date after which a Source counts as clean. Both left scraps in pages still in use.
 
-A one-time cleaning that would settle the older Sources is a change of its own.
+A cleaning that rewrites the file safely is a change of its own. It would let the service drop the notice.
 
 ### D4. The work after the commit finishes by itself
 
@@ -129,11 +129,11 @@ Each place has one state:
 
 | State | Meaning |
 |---|---|
-| `removed` | A check found nothing there. |
+| `removed` | A check found no file, row or index entry there. |
 | `remaining` | A copy stays. The reply gives the date when it ends, or says that it has none. |
 | `unknown` | The service could not check, with the reason. |
 
-The first sentence can be repeated as it is, and it always names what is left. When nothing is left anywhere, it says that the Source is removed. When every `clear` place is proven empty and kept copies exist, it says that the Source is removed from Evermatter and that copies remain in the named places, with their dates. In every other case it says that the Source is gone from reading and search, and which places still hold it or could not be checked. A backup's date is the latest one that its keep rules allow. While a kept copy of the store lies where backups read, each new backup holds the Source again, so the reply gives no end date for backups until the owner has deleted that copy.
+The first sentence can be repeated as it is, and it always names what is left. When no place holds anything, it says that the Source is removed. The fragment notice of D3 follows it in every reply. When every `clear` place is proven empty and kept copies exist, it says that the Source is removed from Evermatter and that copies remain in the named places, with their dates. In every other case it says that the Source is gone from reading and search, and which places still hold it or could not be checked. A backup's date is the latest one that its keep rules allow. While a kept copy of the store lies where backups read, each new backup holds the Source again, so the reply gives no end date for backups until the owner has deleted that copy.
 
 The name of the Source stays in the change history and in the pages that cite it. The reply says so.
 
@@ -154,6 +154,5 @@ A caller who is not the owner gets the ordinary not-found answer for the old ref
 - **Larger commits.** Each door gets one indexed lookup, only in a vault that has a marker.
 - **A replica store that never comes back.** The removal would stay open. The owner can give that replica up, and it then counts as a kept copy with no end date.
 - **Merging an index takes time.** It rewrites the whole full-text index in steps, and the reply says `purging` until it ends.
-- **An older release writes in between.** It does not overwrite what it deletes. The release notes say that a removal after a downgrade can leave fragments.
 - **A repair that replaces the file.** The index repair of file mode builds a new file. A test proves that it never runs on the store's file.
 - **A replica store without delete.** The copy stays until the person deletes it there. The reply names it.
