@@ -57,7 +57,7 @@ Constraint 2 applies here. The pointer is therefore `next_action`, with the call
 - `records_digest.for_packet` returns each strong reach whose entry carries no rows, or fewer rows than exist: `no_room`, `header` for a skip or a size limit, `unavailable` or a truncated entry.
 - While the packet holds a strong Records reach, `read_next_action.attach` holds its full `MAX_CHARS`. `read_next_action.settle_records`, called right after the digest, swaps in the records move when it ranks higher, charges its real length and releases the rest. One module keeps owning the next-action budget.
 - The new state is `records_query`. It ranks below `index_warming`, `ambiguous`, `method_reset`, `task_refresh`, `refresh_cut` and `review_due`, and above `method_selected` and `skill_check`. The relative order of the states above it does not change.
-- `tool` and `args` hold the surface's spelling of the Records query, with the collection and, when the read reached the rows, `select` (the read's scalar columns in schema order), `order_by` and `page.limit`. `say` is at most 240 characters and tells the agent to run the call before it says what the collection records.
+- `tool` and `args` hold the surface's spelling of the Records query, with the collection and, when the read reached the rows, `select` (the read's scalar columns in schema order), and `order_by`. They name no page size, because one the size of the block returns only the rows the caller was already shown. `say` is at most 240 characters and tells the agent to run the call before it says what the collection records.
 - A surface that cannot call the Records query gets no records move.
 - The trade-off: on a turn where `next_action` points at the rows, the skills list is still in that packet, and the catalogue pointer is not owed later. The catalogue is sent once per conversation (`skills_context.py:5`), so a later turn cannot be pointed at it without serving it again.
 
@@ -65,7 +65,8 @@ Constraint 2 applies here. The pointer is therefore `next_action`, with the call
 
 `changed` is the one name for a row's last change, as rows in last-change order already carry it. No second name is added.
 
-- **Store collections.** One statement per served collection or `query_records` page reads `items` by `(collection_id, item_key)`, then `txns` by `updated_txn`. Each lookup uses a primary key or a unique index. The row carries `changed` and no stated effective time.
+- **Store collections.** One statement per served collection or `query_records` page reads `items` by `(collection_id, item_key)`, then `txns` by `updated_txn`. Each lookup uses a primary key or a unique index. The row carries `changed` and no stated effective time. Every row page of the queried collection carries ages, whichever path builds it: the flat query, a typed page, and the row pages of a query or a filtered total that follows a reference. A related row that a reference brings in carries none.
+- **Planning collections** share the query engine and carry no ages. The agenda reads their dates.
 - **Legacy rows.** A row whose `updated_txn` equals the collection's legacy import checkpoint carries that checkpoint as `changed` with `changed_basis: "at_or_before"`. The checkpoint bounds the row's last change from above and is not the row's own time.
 - **File collections** report the age as unknown, never a file modification time.
 - **A caller whose field plan withholds any field** gets no `changed`, because a write to the withheld field would move it. The reply says ages are shown to readers of whole rows.
@@ -90,12 +91,12 @@ A new module, `record_currency`, holds one pure function over a row's values, th
 
 ### 7. The agent writes a correction back to the row
 
-When a note that the agent already read, or the person, shows that a Records row is out of date, the agent fixes the row. One clause says so: fix it with `edit_record`, citing the source in `why`, and do not search for such a note. Without the last part, an agent that already held every row read page after page for a newer note. The agent judges what is out of date; no word list or detector decides it.
+When a note that the agent already read, or the person, shows that a Records row is out of date, the agent fixes the row. One clause says so: fix it with `edit_record` under `proactive_capture`, citing the source in `why`, and do not search for such a note. Naming the setting keeps the clause an offer for a person who chose `advisory`. Without the last part, an agent that already held every row read page after page for a newer note. The agent judges what is out of date; no word list or detector decides it.
 
 The clause rides in the bootstrap core after the correction rule and in the activation block's `rules`, not `say`, so a hook installed before `rules` existed still renders `say` within 1,600 characters.
 
 - Proof owed: the paid `fix` admissions in task 4.8 must prove the clause on real models; until they do, it is unproven. A base-to-branch `fix` proves that the branch fixes `two-corrections-in-one-note` and `correction-in-a-crowded-vault`. It does not prove that the clause alone did, because the branch also carries the row block and row ages.
-- Cost: the clause adds 148 bytes. The bootstrap core ceiling grows by exactly that amount. Every other capture rule keeps its wording.
+- Cost: the clause adds 160 bytes. The bootstrap core ceiling grows by exactly that amount. Every other capture rule keeps its wording.
 
 ### 8. Vocabulary
 

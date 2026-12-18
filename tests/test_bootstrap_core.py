@@ -34,8 +34,8 @@ from evermatter import (
 
 #: Core ceiling at maximal on the worst-case surface. Ruled 15,000; measured
 #: 14,407 (claude-code, maximal) when set, i.e. about 590 bytes of margin.
-#: Raised by exactly the 148 bytes of the stale-Records-row clause (2026-12-18).
-CORE_BYTE_CEILING = 15_148
+#: Raised by exactly the 160 bytes of the stale-Records-row clause (2026-12-18).
+CORE_BYTE_CEILING = 15_160
 CORE_HEADROOM_WARNING_BYTES = 512
 
 #: The widest `store` block that the MCP seam adds to the core, so both ceiling tests count it. The

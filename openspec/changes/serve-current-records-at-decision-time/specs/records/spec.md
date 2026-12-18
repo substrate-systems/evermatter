@@ -2,12 +2,17 @@
 
 ### Requirement: Records rows state when they last changed
 
-A `query_records` row of a store collection SHALL carry `changed`, the commit time of its last record write. A row that the legacy import carried in, and that no write changed since, SHALL carry the import checkpoint as `changed` with `changed_basis: "at_or_before"`. The store path SHALL read the times with one statement per page, over primary-key or unique-index lookups.
+Each row that `query_records` returns from the queried store collection SHALL carry `changed`, the commit time of its last record write, on every query path. A related row that a reference brings in, and a Planning row, carry none. A row that the legacy import carried in, and that no write changed since, SHALL carry the import checkpoint as `changed` with `changed_basis: "at_or_before"`. The store path SHALL read the times with one statement per page, over primary-key or unique-index lookups.
 
 #### Scenario: A legacy row reports an upper bound
 
 - **WHEN** a row came in through the legacy import and was never written since
 - **THEN** it carries the import checkpoint as `changed` with `changed_basis: "at_or_before"`
+
+#### Scenario: A query follows a reference
+
+- **WHEN** a `query_records` call selects a field of a referenced row, or totals rows filtered through a reference
+- **THEN** each returned row of the queried collection carries `changed`, and the related row does not
 
 ### Requirement: Row age is withheld where it cannot be honest
 

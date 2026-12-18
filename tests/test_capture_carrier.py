@@ -324,7 +324,7 @@ def test_the_served_policy_tells_the_agent_to_revise_a_records_row_a_newer_note_
     """An agent that read a correcting note said the row was stale and left it wrong for the next reader."""
     from test_retrieve_nudge_working_set import hook
 
-    stale_row = "shows a Records row out of date, fix it with edit_record"
+    stale_row = "shows a Records row out of date, fix it under proactive_capture: edit_record"
     block = prominence.capture_policy(disposition, "confirm-shortcut")
 
     # It rides in `rules`, which a hook that supports `rules` renders whole or not at all.

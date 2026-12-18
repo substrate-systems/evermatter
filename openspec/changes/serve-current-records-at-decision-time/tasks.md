@@ -53,7 +53,7 @@
 
 - [x] 3.5 Make a stale Records row a corrected claim in the capture policy.
   - Add the clause `prominence._STALE_ROW_CAPTURE` after `_CORRECTION_CAPTURE` in the bootstrap core and at the end of the activation block's `rules`, never in `say`. No other capture rule changes.
-  - Raise the populated core ceiling from 15,000 to 15,132, by exactly the clause's 132 bytes. The hook's `say` bound stays at 1,600. Regenerate the hook copies.
+  - Raise the populated core ceiling from 15,000 to 15,160, by exactly the clause's 160 bytes. The hook's `say` bound stays at 1,600. Regenerate the hook copies.
   - Test: the hook's rendered `rules` text carries the clause.
 
 ## 4. Proof on agent outcomes

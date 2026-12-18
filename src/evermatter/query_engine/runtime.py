@@ -671,6 +671,11 @@ class ReadSession:
         plan = self._field_plans.get(collection_id)
         return plan.manifest.schema.fields if plan is not None and self.reads_every_field(collection_id) else None
 
+    def holds_records(self, collection_id: str) -> bool:
+        """Whether an admitted collection is a Records one; Planning collections share the query engine."""
+        plan = self._field_plans.get(collection_id)
+        return plan is not None and plan.manifest.semantic_profile == "records"
+
     @property
     def vault_root(self) -> Path:
         return self._root

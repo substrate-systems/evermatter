@@ -103,12 +103,14 @@ class PageAges:
 def for_page(session, collection_id: str, items: str) -> PageAges:
     """The ages of a version-1 row page of ``collection_id`` read through ``session``.
 
-    A store row gets its last change and notes. For a derived file's rows the reply says once that ages are unknown.
+    A store row gets its last change and notes; a Planning row gets neither, as in the flat Planning query. For a derived file's rows the reply says once that ages are unknown.
     A caller whose field plan withholds a field gets no age, and the reply says so, since a write to that field would
     move it. A row whose link egress may hold back from the caller says so in its own `changed` (`held_links`).
     """
     from .. import record_currency
 
+    if not session.holds_records(collection_id):
+        return PageAges(0, lambda rows, ids: {})
     fields = session.full_fields(collection_id)
     if fields is None:
         return PageAges(0, lambda rows, ids: {"row_ages": record_currency.WHOLE_ROWS_ONLY} if rows else {})

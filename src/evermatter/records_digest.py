@@ -260,7 +260,9 @@ def linked_collections(vault_root: Path, leads: Sequence[Mapping[str, Any]], *,
         root = Path(vault_root)
         index = WorkingSetIndex(root)
         token = index.token()
-        paths = {row.ref: row.path for row in index.anchors() if row.ref}
+        # Most leads carry their path; only one that does not costs a pass over the index.
+        unplaced = any(not lead.get("path") for lead in leads)
+        paths = {row.ref: row.path for row in index.anchors() if row.ref} if unplaced else {}
         links: list[tuple[str, list[str]]] = []
         for lead in leads:
             ref = lead.get("ref")

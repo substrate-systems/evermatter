@@ -272,8 +272,8 @@ _CORRECTION_CAPTURE = (
 #: `say`, because a hook installed before `rules` existed renders `say` within 1,600 characters. It says not to
 #: search: without that, an agent holding every row read page after page for a newer note.
 _STALE_ROW_CAPTURE = (
-    "If the person or a note you already read shows a Records row out of date, fix it with edit_record, "
-    "citing the source in why; do not search for one."
+    "If the person or a note you already read shows a Records row out of date, fix it under "
+    "proactive_capture: edit_record, citing it in why; do not search for one."
 )
 
 #: The durable-baseline doctrine that `balanced` and `maximal` share word for word, and the
