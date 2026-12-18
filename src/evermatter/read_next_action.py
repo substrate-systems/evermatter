@@ -258,7 +258,7 @@ def _records_say(title: str, tool: str) -> str:
     """Run the call before saying what the collection records; a long title is shortened to keep the bound."""
     for limit in (_SUBJECT_MAX_CHARS, 40, 24):
         text = (f"This recall shows only part of {json.dumps(_shortened(title, limit), ensure_ascii=False)}. "
-                f"Run {tool} with these args before you say what it records, and answer from the rows it returns.")
+                f"Run {tool} with these args, page by page, before you say what it records, and answer from its rows.")
         if len(text) <= MAX_CHARS:
             return text
     return f"This recall shows only part of a collection. Run {tool} with these args before you say what it records."

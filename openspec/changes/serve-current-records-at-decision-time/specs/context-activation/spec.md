@@ -33,14 +33,23 @@ A Records collection SHALL be strongly reached when the turn reaches it by exact
 - **WHEN** a served lead that is not a turn-resolved Entity page links to a Records collection
 - **THEN** the collection's entry is a header with the call
 
+### Requirement: A link to a withheld collection names nothing
+
+A link to a collection that the caller may not read, or whose release cannot be decided in time, SHALL be as if absent: no entry, title, path or next step names the collection, and it does not make another collection's name ambiguous.
+
+#### Scenario: A link to a collection the caller may not read
+
+- **WHEN** a served page links to a collection that a rule withholds from the caller, whether the link is strong or weak
+- **THEN** the reply is the one the caller would get if the collection did not exist
+
 ### Requirement: Served Records rows carry their id and say what was left out
 
-Each row of a `records` block entry SHALL carry its row id, the id that `query_records` returns for the row and that `edit_record` accepts. An entry that shows fewer rows than its collection holds for the caller SHALL say in its lead how many it shows and how many exist, or that the total is unknown, and that the named call returns the rest.
+Each row of a `records` block entry SHALL carry its row id, the id that `query_records` returns for the row and that `edit_record` accepts. An entry that shows fewer rows than its collection holds for the caller SHALL say in its lead how many it shows and how many exist, or that the total is unknown, and that the named call lists them all, a page at a time.
 
 #### Scenario: A truncated entry names its counts
 
 - **WHEN** the block shows 5 rows of a collection that holds 9 rows the caller may read
-- **THEN** the entry's lead says it shows 5 of 9 and that the named call returns all, and each row carries an id that `edit_record` accepts
+- **THEN** the entry's lead says it shows 5 of 9 and that the named call lists them all, and that call returns the 9 rows, and each row carries an id that `edit_record` accepts
 
 ### Requirement: A cut Records read gives the records_query next step
 
@@ -58,12 +67,12 @@ When a strongly reached collection's entry carries no rows, or fewer rows than e
 
 ### Requirement: The records_query move carries the full call
 
-The `records_query` move's `tool` and `args` SHALL hold the surface's full Records query call: the collection and, when the read reached the rows, the read's columns, order and page size. Its `say` SHALL tell the agent to run the call before it says what the collection records. While a strong reach exists, the activation SHALL keep the next action's full room until the `records` block is charged.
+The `records_query` move's `tool` and `args` SHALL hold the surface's full Records query call: the collection and, when the read reached the rows, the read's columns and order. It SHALL name no page size, so that it reaches the rows the entry left out. Its `say` SHALL tell the agent to run the call before it says what the collection records. While a strong reach exists, the activation SHALL keep the next action's full room until the `records` block is charged.
 
 #### Scenario: Rows cut by the block's bound give the query
 
 - **WHEN** a strongly reached collection's rows exceed the block's bound and the catalogue is listed on the same turn
-- **THEN** `next_action.state` is `records_query`, and its `args`, run as given, return the rows and columns the entry would have shown
+- **THEN** `next_action.state` is `records_query`, and its `args`, run as given, return the rows the entry would have shown, then the rows it left out, with the same columns
 
 ### Requirement: Served Records rows say how current they are
 

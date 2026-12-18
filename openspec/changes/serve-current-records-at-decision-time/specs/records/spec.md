@@ -11,13 +11,17 @@ A `query_records` row of a store collection SHALL carry `changed`, the commit ti
 
 ### Requirement: Row age is withheld where it cannot be honest
 
-A reply with rows of a file collection SHALL state once that their ages are unknown, and no such row SHALL carry a file modification time. A caller whose field plan withholds any field of the collection SHALL get no `changed`, and the reply SHALL say that ages are shown to readers of whole rows. A caller from whom egress can hold back a link SHALL get `changed: "withheld"`, with no basis and no date-passed note, on each row that does not show a single link value in every field that can hold a link.
+A caller whose field plan withholds any field of the collection SHALL get no `changed`, and the reply SHALL say that ages are shown to readers of whole rows. A caller from whom egress can hold back a link SHALL get `changed: "withheld"`, with no basis and no date-passed note, on each row that does not show a single link value in every field that can hold a link.
 
 #### Scenario: A field-limited reader learns nothing from ages
 
 - **WHEN** a caller whose field plan withholds one field queries a collection, and a twin collection differs only by writes to that field
 - **THEN** both replies carry no `changed` and are equal
 - **AND** a caller from whom egress holds back one row's link gets `changed: "withheld"` and no date-passed note on that row and on a row with no link, and a row whose link it can follow keeps its age
+
+### Requirement: A file collection states once that row ages are unknown
+
+A reply with rows of a file collection SHALL state once that their ages are unknown, and no such row SHALL carry a file modification time.
 
 #### Scenario: A file collection
 

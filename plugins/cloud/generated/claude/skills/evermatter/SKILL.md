@@ -2,7 +2,7 @@
 name: evermatter
 description: 'The user''s memory and knowledge (Evermatter). Use it when a turn touches the user''s own life or work: people they know, health, home, equipment, purchases, accounts, money, travel, plans, projects and past decisions, even mid-chat or in general terms. Before you recommend, ask the user for a fact, or write about one of these, load memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. Recall before drafting anything the user will send as themselves, even a one-line text (a message, reply, email or post in their name, any language): their voice and the people involved live in memory. The engagement level a tool reports wins: at off, search memory only when asked. Also for KB, vault, Obsidian or notes (save, log, compile, "interesting, save it", "what did I conclude"), capture as allowed. A general question about nothing of the user''s own needs no recall; a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: 5fc5b6b3ee5696c68e4e7fd623a38fdda72812b09b8da2a2d8a93c5d8a0122e5
+  skill_contract: ccf124c895d69e8b0cd8005e07910206f5678a78b00f16770b82282201a2d340
   version: "0.32.0"
 ---
 

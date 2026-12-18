@@ -40,6 +40,7 @@ from evermatter import (
     records_digest,
     records_rows,
     request_budget,
+    working_set_index,
 )
 from evermatter import structured_collections as collections
 from evermatter.collection_store import reader_gate
@@ -283,7 +284,7 @@ def test_a_collection_with_no_date_index_is_read_by_last_change_and_says_so(stor
 
 
 @pytest.mark.parametrize("layout", ["sqlite", "markdown-items"], ids=["typed rows", "json rows"])
-def test_a_declared_date_index_orders_the_rows_by_that_date_and_the_named_call_reads_the_same_page(
+def test_a_declared_date_index_orders_the_rows_by_that_date_and_the_named_call_starts_with_them(
         store, monkeypatch, corpus_cache_on, layout):
     """The failure this catches: rows in an order the named call does not return, so the agent's follow-up disagrees."""
     world(store, monkeypatch, layout=layout, indexes=BY_DAY)
@@ -295,12 +296,12 @@ def test_a_declared_date_index_orders_the_rows_by_that_date_and_the_named_call_r
     assert all(row["changed"].endswith("Z") and row["id"] for row in entry["rows"])
     assert entry["summary"].startswith("Showing 3 of 5 rows of Tab, newest by day, read at ")
     call = ("record_memory(action='query', collection='Knowledge Base/Records/Tab/_collection.md', query={'version': 1, "
-            "'order_by': [{'field': 'day', 'direction': 'desc'}], 'page': {'limit': 3}})")
+            "'order_by': [{'field': 'day', 'direction': 'desc'}]})")
     assert call in entry["summary"]
     with request_scope(owner_principal()):
-        reply = route.run(store, LEDGER, {"version": 1, "order_by": [{"field": "day", "direction": "desc"}],
-                                          "page": {"limit": 3}}, facade_profile="records")
-    assert [row["label"] for row in reply["rows"]] == [row["key"] for row in entry["rows"]]
+        reply = route.run(store, LEDGER, {"version": 1, "order_by": [{"field": "day", "direction": "desc"}]},
+                          facade_profile="records")
+    assert [row["label"] for row in reply["rows"]][:3] == [row["key"] for row in entry["rows"]]
 
 
 def test_a_link_in_the_natural_key_serves_the_record_ref_in_place_of_the_key(store, monkeypatch, corpus_cache_on):
@@ -773,10 +774,11 @@ def test_a_strong_reach_leaves_the_map_the_slice_and_the_leads_as_they_were(vaul
     assert grown <= records_digest.settings_for(vault).max_chars + read_next_action.MAX_CHARS
 
 
-def test_a_cut_read_sends_the_agent_to_a_call_that_returns_the_same_rows_and_columns(store, monkeypatch,
-                                                                                    corpus_cache_on):
-    """The failure this catches: a next step whose call returns other rows than the entry, so the answer disagrees."""
-    build = world(store, monkeypatch, indexes=BY_DAY)
+@pytest.mark.parametrize("indexes", [BY_DAY, ""], ids=["by date", "by last change"])
+def test_a_cut_read_sends_the_agent_to_a_call_that_returns_the_rows_it_left_out(store, monkeypatch, corpus_cache_on,
+                                                                               indexes):
+    """The failure this catches: a next step whose call returns only the rows already shown, read as the whole."""
+    build = world(store, monkeypatch, indexes=indexes)
     _override(build.root, {"schema_version": 1, "budgets": {"records_rows": 3}})
     packet, cuts = served(build.root, packet_of(lead()))
     entry = tab(packet)
@@ -786,9 +788,11 @@ def test_a_cut_read_sends_the_agent_to_a_call_that_returns_the_same_rows_and_col
     assert len(found["say"]) <= read_next_action.MAX_CHARS and '"Tab"' in found["say"]
     with store_call(build):
         reply = commands.op_record_memory(build.root, **found["args"])
-    assert [row["label"] for row in reply["rows"]] == [row["key"] for row in entry["rows"]]
-    shown = {name for row in entry["rows"] for name in row["values"]}
-    assert shown <= set(reply["rows"][0]) and "person" not in reply["rows"][0]
+    assert {row["label"] for row in reply["rows"]} == {"r1", "r2", "r3", "r4", "r5"} and len(entry["rows"]) == 3
+    if indexes:  # the call keeps the entry's order and columns, so the agent can match the two
+        assert [row["label"] for row in reply["rows"]][:3] == [row["key"] for row in entry["rows"]]
+        shown = {name for row in entry["rows"] for name in row["values"]}
+        assert shown <= set().union(*reply["rows"]) and not any("person" in row for row in reply["rows"])
 
 
 def test_a_truncated_entry_counts_its_rows_and_each_row_carries_an_id_an_edit_accepts(store, monkeypatch,
@@ -880,6 +884,30 @@ def test_a_link_from_the_entity_the_turn_resolved_serves_rows_and_one_from_anoth
     assert strong["reached_by"] == "linked" and strong["rows"] and strong["via"] == ledgers.MARA_REF
     weak = tab(served(build.root, packet_of(note), linked=from_note)[0])
     assert weak["reached_by"] == "linked" and weak["state"] == "header" and "rows" not in weak
+
+
+def test_a_link_to_a_collection_the_caller_may_not_read_is_never_named(store, monkeypatch, corpus_cache_on):
+    """The failure this catches: a linked collection's title and path shown to an audience that a rule keeps out."""
+    build = world(store, monkeypatch, indexes=BY_DAY, subject="")
+    linking(build.root, MARA_PAGE)
+    linking(build.root, METHOD_PAGE)
+    leads = [{"kind": "page", "ref": ledgers.MARA_REF, "path": MARA_PAGE},
+             {"kind": "page", "ref": f"exomem://memory/{ledgers.METHOD}", "path": METHOD_PAGE}]
+    index = working_set_index.WorkingSetIndex(build.root)
+    token = index.token()
+    with store_call(build):  # what the index update publishes for every request: the owner's whole set
+        manifests = collections.discover_collections(build.root)
+    working_set_index.publish_collection_manifests(build.root, token[1], manifests, token=token)
+
+    def linked(principal):
+        with request_scope(principal):
+            return [path for path, _ in records_digest.linked_collections(build.root, leads)]
+
+    write_scope(build.root, paths="Unrelated/**")
+    write_rule(build.root, ceiling=0)
+    assert linked(_external()) == linked(owner_principal()) == [LEDGER_PATH, LEDGER_PATH]
+    write_scope(build.root, paths="Records/Tab/**")
+    assert linked(_external()) == [] and linked(owner_principal()) == [LEDGER_PATH, LEDGER_PATH]
 
 
 @contextmanager

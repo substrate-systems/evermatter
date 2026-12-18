@@ -42,10 +42,10 @@ Raw Records items do not appear in search.
    returned into `record`; a record key or a label is not a row id.
 
 Each row of a store collection carries `changed`, when the row last changed. `changed_basis: "at_or_before"` marks
-an imported row whose time is only an upper bound, and `"unknown"` marks a file collection's row. `date_passed`
-lists each date field whose value passed since the row last changed. It is a fact about the row, not an outcome:
-say the date passed and was not confirmed since, never that something renewed or ended. No write is needed to
-clear it; revise the row only when a newer note or the person shows what happened.
+an imported row whose time is only an upper bound. For a collection kept in files, the reply's `row_ages` says once
+that ages are unknown. `date_passed` lists each date field whose value passed since the row last changed. It is a
+fact about the row, not an outcome: say the date passed and was not confirmed since, never that something renewed or
+ended. No write is needed to clear it; revise the row only when a newer note or the person shows what happened.
 
 A flat structured `query_records` page holds at most 32 KiB. When it carries `continuation`, send the same query again with
 `more=<continuation>` until it is empty. A plain browse leaves out a collection's long-text columns and reports how many

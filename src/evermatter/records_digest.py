@@ -251,7 +251,7 @@ def linked_collections(vault_root: Path, leads: Sequence[Mapping[str, Any]], *,
     read from the page cache. The collections are the Records manifests the index update published, which include
     those a store owns and no file holds. A link resolves by Obsidian's rule over the manifests' paths, or by the
     collection's title or folder name, the way agents name a collection; a name that fits two collections resolves
-    to neither. The read that follows serves only collections the caller may read.
+    to neither. A collection the caller may not read takes no part, not even in that rule.
     """
     from . import context_views, find_corpus, find_results, obsidian_links, provenance
     from .working_set_index import WorkingSetIndex, normalize, records_manifests
@@ -261,11 +261,8 @@ def linked_collections(vault_root: Path, leads: Sequence[Mapping[str, Any]], *,
         index = WorkingSetIndex(root)
         token = index.token()
         caller = context_views.CallerView.current(root, purpose=purpose)
-        # The page filter judges vault files; a manifest only the store holds is judged by the store's governed
-        # read, which leaves a collection the caller may not read out of the block.
-        manifests = {str(manifest.path): str(manifest.title or "")
-                     for manifest in records_manifests(root, token[1], token=token)
-                     if manifest.path and (caller.sees(str(manifest.path)) or not (root / manifest.path).is_file())}
+        manifests = _readable(root, caller, [manifest for manifest in records_manifests(root, token[1], token=token)
+                                             if manifest.path])
         if not manifests:
             return []
         resolver = obsidian_links.IndexResolver(obsidian_links.build_index(manifests))
@@ -294,6 +291,37 @@ def linked_collections(vault_root: Path, leads: Sequence[Mapping[str, Any]], *,
     except Exception:  # noqa: BLE001 - an optional route never breaks an activation
         log.debug("records digest: linked collections unavailable", exc_info=True)
         return []
+
+
+def _readable(root: Path, caller: Any, manifests: Sequence[Any]) -> dict[str, str]:
+    """The path and title of each manifest the caller may read.
+
+    The published manifests are the owner's. The page filter judges one that a vault file holds. One that only the
+    store holds needs the store's own admission, before any of its text is used: a linked collection can be named
+    without a read of its rows. One that cannot be judged now is left out.
+    """
+    named = {str(manifest.path): str(manifest.title or "") for manifest in manifests}
+    if not caller.restricted:
+        return named
+    stored = [manifest for manifest in manifests if not (root / manifest.path).is_file()]
+    admitted: set[str] = set()
+    if stored:
+        with open_reads(root) as reads:
+            if reads is not None:
+                try:
+                    with reads.session(root) as session:
+                        for manifest in stored:
+                            try:
+                                session.admit_lookup(str(manifest.collection_id), visit_rows=False)
+                            except QueryError as error:
+                                if error.code != "COLLECTION_NOT_FOUND":
+                                    raise
+                                continue
+                            admitted.add(str(manifest.path))
+                except QueryError as error:
+                    log.debug("records digest: some linked collections could not be judged: %s", error)
+    judged = {str(manifest.path) for manifest in stored}
+    return {path: title for path, title in named.items() if (path in admitted if path in judged else caller.sees(path))}
 
 
 # --- reach ---------------------------------------------------------------------------------------------------
@@ -498,30 +526,27 @@ def _plural(count: int) -> str:
     return f"{count} row" if count == 1 else f"{count} rows"
 
 
-def _arguments(item: _Item, rows: int = 0, *, columns: bool = False) -> dict[str, Any]:
+def _arguments(item: _Item, *, columns: bool = False) -> dict[str, Any]:
     """The Records query arguments that read the collection; with ``columns``, also the read's columns.
 
-    A store-held read names its own order, so the call's first page repeats the rows read. A file read names its
-    sort in the flat grammar. Anything else is the plain query, which lists the collection in its own order.
+    A store-held read names its own order and a file read names its sort in the flat grammar, so the call starts
+    with the rows read and goes on to the others. Anything else is the plain query, in the collection's own order.
+    No call names a page size: one the size of the block returns only the rows the caller was already shown.
     """
     read, arguments = item.read, {"action": "query", "collection": item.reach.selector}
     chosen = list(read.select) if columns and read is not None and read.select else None
     if read is not None and read.order not in (None, records_rows.LAST_CHANGE) and read.rows:
         if read.engine:
             arguments["query"] = {"version": 1, **({"select": chosen} if chosen else {}),
-                                  "order_by": [{"field": read.order, "direction": "desc"}],
-                                  "page": {"limit": len(read.rows)}}
+                                  "order_by": [{"field": read.order, "direction": "desc"}]}
         else:
-            arguments |= {"sort_by": read.order, "descending": True, "limit": len(read.rows),
-                          **({"columns": chosen} if chosen else {})}
-    elif rows:
-        arguments["limit"] = rows
+            arguments |= {"sort_by": read.order, "descending": True, **({"columns": chosen} if chosen else {})}
     return arguments
 
 
-def _call(item: _Item, rows: int = 0) -> str:
+def _call(item: _Item) -> str:
     """The call that reads the collection, spelled for the caller's surface."""
-    return capabilities.active_call_text("record_memory", _arguments(item, rows))
+    return capabilities.active_call_text("record_memory", _arguments(item))
 
 
 def _entry(item: _Item, summary: str, state: str, **more: Any) -> dict[str, Any]:
@@ -608,8 +633,8 @@ def _sentence(item: _Item, now: dt.datetime, count: int, day: record_currency.Da
     assert read is not None
     by = "by last change" if read.order == records_rows.LAST_CHANGE else f"by {read.order}"
     when = f"read at {now.strftime('%H:%M')} UTC"
-    call = _call(item, rows=count)
-    rest = ("the call lists them in another order" if read.order == records_rows.LAST_CHANGE else "the call returns the rest")
+    call = _call(item)
+    rest = "the call lists them all, a page at a time" + (", in another order" if read.order == records_rows.LAST_CHANGE else "")
     if read.total == 0:
         lead = f"{item.title} holds no rows, {when}; read again with: {call}."
     elif read.total is not None and read.total <= count:

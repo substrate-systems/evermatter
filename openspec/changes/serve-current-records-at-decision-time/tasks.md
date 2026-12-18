@@ -19,7 +19,7 @@
   2. Make `read_next_action.attach` hold `MAX_CHARS` while a strong Records reach exists.
   3. Add `settle_records`, which swaps in `records_query` and releases the unused room.
   4. Rank `records_query` below `review_due` and above `method_selected`. Keep the order of the states above it.
-  5. Fill `tool` and `args` with the full call: collection, columns, order and page size.
+  5. Fill `tool` and `args` with the full call: collection, columns and order, without a page size.
   6. Render the state in the retrieve hook and regenerate the hook copies.
 - [x] 2.5 Test the failures:
   - a full map and a full slice, with the agenda and capture policy owed, still serve a claims-routed collection's rows;
