@@ -76,6 +76,8 @@ The cap is Claude Code's. Codex prompt fetches use the same renderer and get the
 
 The installer adds the Codex entry only when the real Codex client delivers `SessionStart` context before the first prompt. Until task 3.2 shows that, Codex keeps today's behaviour. The Codex refresh entries and checkpoint entries do not change.
 
+Result of task 3.2 on Codex 0.177.4, command line and editor extension: the context of a short `SessionStart` hook precedes the first task in every rollout read. No rollout held a hook that runs for seconds, as a session fetch can, so it is not known whether Codex waits for one. The installer therefore still adds no Codex entry.
+
 ## Alternatives considered
 
 - **The service keeps the answer that the hook abandoned, and the next fetch reuses it.** Serving a kept answer still runs the service's freshness, readiness and guard stages, under the same contention. Under contention, that reuse cost alone can pass 0.8 s. The first prompt would also still miss.
@@ -105,4 +107,4 @@ The instrument reads Claude Code transcripts of sessions whose working folder be
 
 ## Open Questions
 
-- Whether Codex holds the first prompt for `SessionStart` hooks and delivers their context before it (task 3.2).
+- Whether Codex holds the first prompt for a `SessionStart` hook that runs for seconds. A short hook's context arrives in time (task 3.2).

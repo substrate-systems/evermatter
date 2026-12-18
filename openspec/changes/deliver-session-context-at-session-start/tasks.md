@@ -13,7 +13,7 @@
 ## 3. Proof
 
 - [x] 3.1 Hook tests: delivery with the policy first and the stored token, no repeated block on the first prompt, a slow service, `off` and the disable switch, no lane.
-- [ ] 3.2 Codex: test on the real Codex client whether a `SessionStart` hook's context reaches the first prompt, and record the result in the design.
+- [x] 3.2 Codex: test on the real Codex client whether a `SessionStart` hook's context reaches the first prompt, and record the result in the design.
 - [x] 3.3 Installer tests: one entry after two installs, the check passing, removal on another mode, no Codex entry.
 - [x] 3.4 End to end on interactive Claude Code with the built hook and a running service, at start and after `/compact`: the first answer names a goal line from the project's profile.
 - [x] 3.5 Add a user note under `user-notes/`.
