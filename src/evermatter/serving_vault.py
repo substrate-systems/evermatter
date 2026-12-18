@@ -273,12 +273,12 @@ def read_only(vault_root: Path | str | None = None) -> bool:
         fallback = _fallback(vault_root)
         # Each warning comes only from a setting this process takes from the file, so none blames an overridden one.
         if name in fallback.fail_closed:
-            _warn_once(name, "fail_closed", fallback.fail_closed[name])
+            _warn_once(name, fallback.fail_closed[name], fallback.fail_closed[name])
             on.append(True)
         elif name in fallback.values:
             held = _mode_value(name, fallback.values[name])
             if held and fallback.unnamed is not None:
-                _warn_once(name, "unnamed", f"{name}: {fallback.unnamed}")
+                _warn_once(name, fallback.unnamed, f"{name}: {fallback.unnamed}")
             on.append(held)
     return any(on)
 
