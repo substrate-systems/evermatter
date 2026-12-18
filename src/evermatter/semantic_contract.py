@@ -51,6 +51,7 @@ from . import (
     semantic_language_registry,
     semantic_units,
     vault,
+    vault_skills,
 )
 from . import find as find_module
 from .cli_ops import OpError, relation_review_stable_id_remediation
@@ -1833,8 +1834,10 @@ def enrich_page_state(
         page_type, note_types.governed_endpoint
     )
     compiled = state.structurally_placed and type_basis.selects(page_type, note_types.compiled)
-    connectable = state.structurally_placed_connectable and type_basis.selects(
-        page_type, note_types.connectable
+    # A link to a method is a connection. A skill page declares no type, so no note-type predicate selects it.
+    connectable = state.structurally_placed_connectable and (
+        type_basis.selects(page_type, note_types.connectable)
+        or vault_skills.recognise(state.path, state.frontmatter) is not None
     )
     manifest = state.structurally_placed and type_basis.selects(
         page_type, note_types.collection_manifest

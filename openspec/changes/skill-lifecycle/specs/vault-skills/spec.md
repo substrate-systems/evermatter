@@ -316,6 +316,20 @@ The MCP skills extension SHALL leave a skill page on the context catalogue's pen
 - **WHEN** an upgrade's migration puts every skill row on the catalogue's pending list
 - **THEN** the recall listing reads `behind`, and the extension lists none of those skills until a fold covers them
 
+### Requirement: A link to a skill connects a note
+
+A resolved body link to a live skill SHALL satisfy a note's relation disposition as a connection, as a link to a governed page does. A skill page itself SHALL need no relation.
+
+#### Scenario: A note links the skill it follows
+
+- **WHEN** an agent saves a note whose only link names a live skill
+- **THEN** the note is saved and no reason for standing alone is asked
+
+#### Scenario: A page that is no skill
+
+- **WHEN** a note links only a `SKILL.md` page without a name or a description
+- **THEN** the link does not connect the note
+
 ## MODIFIED Requirements
 
 ### Requirement: Status switches a skill off

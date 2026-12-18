@@ -499,12 +499,38 @@ def test_body_wikilink_to_captured_source_satisfies_connectivity(tmp_path: Path)
     assert result.should_block is False
 
 
+def test_body_wikilink_to_a_skill_connects_and_the_skill_owes_no_relation(tmp_path: Path) -> None:
+    # Fails if a note that links the method it follows is refused as "links to no other page", or if a skill page
+    # itself starts to need a relation decision.
+    skill = _state(
+        tmp_path,
+        "Knowledge Base/Skills/fern-watering/SKILL.md",
+        "---\nname: fern-watering\ndescription: Water ferns by touch.\n---\n\n1. Feel the soil.\n",
+    )
+    page = _state(
+        tmp_path,
+        "Knowledge Base/Notes/Insights/page.md",
+        _source(body=_OBS + f"Method: [[{skill.path.removesuffix('.md')}]].\n"),
+    )
+
+    result = _disposition(tmp_path, page, skill, _target(tmp_path))
+
+    assert result.relation_disposition.kind == "qualifying_relation"
+    assert result.should_block is False
+    assert skill.path not in _corpus(tmp_path, page, skill).eligible_compiled_paths
+
+
 @pytest.mark.parametrize(
     ("target_path", "target_source"),
     (
         (
             "Knowledge Base/Notes/Other/plain.md",
             _source(title="Plain", page_type=None, project=None),
+        ),
+        (
+            # A skill needs a name and a description; without them the page is no method to link.
+            "Knowledge Base/Skills/no-skill/SKILL.md",
+            _source(title="Draft", page_type=None, project=None),
         ),
         (
             "Knowledge Base/Notes/Patterns/inactive.md",
