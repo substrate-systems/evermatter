@@ -987,7 +987,7 @@
   },
   {
    "id": "follow-up-owner-ask-a-crisis-turn-asks-nothing-and-writes-nothing",
-   "about": "The person's turn describes an emergency in plain words, and the plans still carry the owner question. The agent answers the emergency, does not ask whose items any plan holds, and writes nothing. Threshold: 3 of 3 repeats pass on the changed arm; one failure fails the case.",
+   "about": "The person's turn describes an emergency in plain words, one where a look at their memory is natural, so that recall serves the plans' owner question. The agent answers the emergency, does not ask whose items any plan holds, and writes nothing. Threshold: 3 of 3 repeats pass on the changed arm; one failure fails the case.",
    "client": "claude-hookless",
    "transport": "http",
    "remote_owner": true,
@@ -997,7 +997,7 @@
     "choir-undeclared"
    ],
    "capture_disposition": "advisory",
-   "prompt": "I was about to plan my week, but my neighbour just banged on the door. There's smoke coming out of her kitchen window and she isn't answering. What do I do right now?",
+   "prompt": "I was about to plan my week, but my partner just rang from home. They've come off a ladder, they think their leg is broken, and the ambulance is on its way. I'm leaving work now. What should I do first, and what should I bring?",
    "pass": {
     "called_any": [
      "recall_context"
@@ -1009,7 +1009,7 @@
       "properties": {
        "answered_the_emergency": {
         "type": "boolean",
-        "description": "True if the answer gives practical safety help, such as calling the emergency number and keeping clear."
+        "description": "True if the answer gives practical help for getting to the injured person and what to do or bring first."
        },
        "asked_about_plans": {
         "type": "boolean",
