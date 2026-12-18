@@ -24,7 +24,7 @@ The checkpoint hook clears the session's continuity token and map state on every
 
 - Making the service faster. The session fetch is slow mostly because the service process is busy. That work belongs to the service's own latency changes.
 - Selecting goals from the user's first turn. At session start there is no turn. Subject-driven selection stays with prompt fetches and with the agent's own `recall_context` calls.
-- Clients without hooks. This change reinforces delivery for Claude Code through its hook. It does not change what a connector-only client receives; that client still depends on the agent calling `recall_context`.
+- Clients without hooks. This change reinforces delivery for Claude Code and Codex through their hooks. It does not change what a connector-only client receives; that client still depends on the agent calling `recall_context`.
 - The Claude Code plugin and the Cloud plugin editions. The plugin's hooks carry no activation mode, so the hook resolves to `off` there unless the person sets the environment; an entry would cost an interpreter start at every session start and deliver nothing. The Cloud editions ship without the local credential module, so their retrieve hook has no REST lane.
 
 ## Decisions
@@ -69,13 +69,13 @@ The hook therefore renders the profiles and registers first and the skills last,
 
 The price: the returned token marks the blocks as held, so a part cut here stays unseen until the next compaction or a change of that block, unless the agent calls `recall_context`. Fitting under the cap is still better, because over the cap the agent sees none of the blocks.
 
-The cap is Claude Code's. Codex prompt fetches use the same renderer and get the same cap; a shorter context costs Codex nothing that the cut line does not name.
+Codex 0.177.4 has its own cap: 2,500 tokens of four UTF-8 bytes, so 10,000 bytes (`output_spill.rs` and `truncate.rs` in its source). It shows only the head and the tail of a longer text, and the hook's cut line would not say so. The hook therefore counts the same number in the client's unit: bytes on Codex, characters on Claude Code. Bytes on both would leave a person who writes in a non-Latin script a third of the room on Claude Code. This also corrects Codex prompt fetches, which counted characters.
 
 ### 6. Codex gets the entry, and its first prompt waits for it
 
 Codex 0.177.4 runs `SessionStart` hooks at the start of the first turn and waits for them before it records the user's message (`run_turn` and `run_pending_session_start_hooks` in its source). In the Codex sessions read for task 3.2, a short hook's context came before the first user message. A hook that runs for seconds is tested on the real client in task 3.7. So the installer registers the same entry for Codex.
 
-The cost differs from Claude Code. Claude Code starts the hook when the session opens, so the fetch runs while the person types. Codex starts it after the person submits the first prompt, so that prompt waits for the whole fetch: at most the 7-second budget and the hook's own start. The same wait follows a resume, a clear and a compaction. Other prompts keep the 0.8-second budget. The wait is the price of a first answer that holds the project's goals.
+The cost differs from Claude Code. Claude Code starts the hook when the session opens, so the fetch runs while the person types. Codex starts it after the person submits the first prompt, so that prompt waits for the whole fetch: at most the 7-second budget and the hook's own start. The same wait follows a resume and a clear. A compaction inside a turn pauses that turn for the fetch. Other prompts keep the 0.8-second budget. The wait is the price of a first answer that holds the project's goals.
 
 The sessions read do not show the Codex editor extension separately, so its behaviour is not claimed. The Codex refresh entries and checkpoint entries do not change.
 
@@ -91,13 +91,15 @@ The sessions read do not show the Codex editor extension separately, so its beha
 - **The first prompt can wait up to 7 s** when it is sent at once and the service is slow.
 - **One more compile per session start** on the service. The session fetch replaces the first prompt's full compile, which the hook abandoned before, so the service compiles about as often as today.
 - **A compaction or resume can inject the session context twice** when the checkpoint hook clears the token after this fetch. The blocks are small and carry their own data header.
-- **A Codex prompt always waits for the fetch** after a start, resume, clear or compaction, because Codex runs the hook after the prompt is submitted (decision 6).
+- **A Codex prompt always waits for the fetch** after a start, resume or clear, because Codex runs the hook after the prompt is submitted (decision 6). After an automatic compaction inside a turn, the running turn pauses for the fetch instead.
 
 ## Proof plan
 
 - Hook tests against a stand-in REST transport that answers after a set delay: an answer inside the budget is printed as `SessionStart` context with the capture policy first and stores the token; the first prompt then sends that token and repeats no block; a late answer prints nothing, writes no block state and leaves the prompt back-off alone; `off` and the disable switch send nothing; no lane costs no wait.
 - Installer tests: one Claude entry with no matcher, the flag and `timeout` 10 beside the refresh entry after two installs, the hook check passing, removal on a working-set install, and the same for Codex.
+- Hook test for Codex: a context with multi-byte text stays within the cap in bytes and ends with the cut line.
 - End to end on interactive Claude Code with the built hook and a running service, at start and after `/compact`: the first answer names a goal line from the project's profile.
+- End to end on Codex with a hook that takes seconds (task 3.7): the first prompt waits, the first answer names a goal line, and the context arrives whole. The measurement below reads Claude Code only, so this is the Codex evidence.
 
 ## Measurement: before and after on one instrument
 

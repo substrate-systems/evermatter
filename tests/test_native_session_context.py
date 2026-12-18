@@ -807,6 +807,22 @@ def test_a_long_skills_list_keeps_the_goals_in_view_within_the_client_cap(
     assert "- agenda: " in started
 
 
+def test_codex_context_fits_its_cap_in_bytes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Codex counts bytes: a context that fits in characters was cut in the middle there, and the agent was not told."""
+    skills = {"state": "ready", "items": [
+        {"name": f"skill-{at:03d}", "summary": "倉庫の長い説明。" * 12, "ref": f"exomem://skill/{at}"} for at in range(120)]}
+    _serve(monkeypatch, _packet(skills=skills))
+    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 4500)
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "codex")
+
+    context = _session_start(monkeypatch, capsys)
+
+    assert len(context.encode()) <= 4500
+    assert "skill-000" in context and context.rstrip().endswith(hook._CONTEXT_CUT_LINE)
+
+
 def test_blocks_that_alone_pass_the_cap_give_way_before_the_goals(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
