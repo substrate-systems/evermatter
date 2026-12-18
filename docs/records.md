@@ -81,7 +81,8 @@ would have made, for the agent to make after you confirm.
 A collection is rarely complete at its first row. When a later fact has no field, such as a
 claim from an outside source, the agent adds the field in the same call that writes the row:
 `add_record` or `edit_record` with `options: {"new_fields": [...]}`, which names the fields of
-the row that the collection does not declare. Under `silent` the server adds each one, typed
+the row that the collection does not declare, including a field that a held candidate carries
+when the call resumes it with `held`. Under `silent` the server adds each one, typed
 from its value (a whole number and a decimal are both a number), leaves the earlier rows
 without a value for it, and reports `added_fields` in the reply. Under `advisory` or `off`, or
 when an automatic collection would pass 12 fields, the call is refused with a proposal and the
