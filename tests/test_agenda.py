@@ -546,10 +546,12 @@ def test_the_hook_cuts_follow_ups_and_dated_lines_apart_at_every_ceiling(vault):
     assert len(header) == 1 and "not checked: 1 " in header[0]
     # The gap rides in the header only: a separate gap line would be one more line for the cut to drop first.
     assert [line for line in lines if "whose items" in line] == header
-    assert lines.index(header[0]) == 1 and lines[2].endswith(agenda.MOVE)
+    start = lines.index(header[0])
+    assert lines[start + 1].endswith(agenda.MOVE)
     # The plan with no owner declaration gets the ask, named, right after the first follow-up.
-    assert lines[4].endswith(agenda.declare_line(["Garage"])) and '"Garage"' in lines[4]
-    keep_order = [follow_ups[0], *dated, *follow_ups[1:]]
+    assert lines[start + 3].endswith(agenda.declare_line(["Garage"])) and '"Garage"' in lines[start + 3]
+    # The session context cuts this text again from its end, so the dated lines lead.
+    keep_order = [*dated, *follow_ups]
     assert [ref for line in lines for ref in re.findall(r"\[([^\]]+)\]$", line)] == keep_order
 
     named_apart = False
@@ -583,6 +585,15 @@ def test_the_hook_cuts_follow_ups_and_dated_lines_apart_at_every_ceiling(vault):
                 assert not_shown == {noun: count for noun, count in expected.items() if count}, (cap, text)
                 named_apart = named_apart or len(not_shown) == 2
     assert named_apart
+
+    # A client's own cap cuts the rendered session context again. That cut costs no dated line either.
+    empty_turn = {"map": {"items": [], "generation": "g1"}, "stance": {"lines": [{"text": "s" * 80} for _ in range(8)]}}
+    for client in range(400, 4000, 50):
+        shown, alone = (hook._format_session_context({**empty_turn, "agenda": day}, 6000, "", client_max_chars=client)[0]
+                        for day in (block, dated_only))
+        if (hook._CONTEXT_CUT_LINE in shown) != (hook._CONTEXT_CUT_LINE in alone):
+            continue  # the day alone just fits; the notice that more was left out takes its own few characters
+        assert [ref for ref in dated if ref in shown] == [ref for ref in dated if ref in alone], (client, shown)
 
 
 def test_the_hook_keeps_follow_ups_and_their_gaps_at_every_ceiling():

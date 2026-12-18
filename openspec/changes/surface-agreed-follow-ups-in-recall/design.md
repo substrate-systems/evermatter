@@ -252,14 +252,11 @@ With several plans, `"read": {"plans": {"Household": 2, "Garage": 1}}`.
   first row.
 - `limits` says that the agenda shows up to three of a plan's agreed follow-ups with no date besides its dated and
   waiting items.
-- The hook keeps its own part list. It gains the new part, the tally and the render lines, cut by whole line as
-  today. It orders its lines so that its end-first cut follows the block's cut order (the order, not the sizes: the server
-  measures serialized JSON, the hook rendered lines) (decision 9; the hook renders no
-  `read` line): the heading; the part's header line with the part's count and the gap counts folded in (for example
-  "follow-ups for you: 5; not checked: 3 agreed items in plans that do not say whose items they are"); the `move` line; the part's first row;
-  `declare`; the dated lines; then the part's second and third rows. The hook's cut keeps lines from the first and
-  drops from the end (`_cut_whole_lines`), so it drops the third and second rows, then dated lines from the end,
-  then `declare`, then the first row, and it drops `move` with that row. `move` shows whenever a follow-up row shows, and not without one. A hook
+- The hook keeps its own part list. It gains the new part, the tally and the render lines (it renders no `read`
+  line). Its lines are, in order: the heading; the dated lines; the part's header line with the part's count and the
+  gap counts folded in (for example "follow-ups for you: 5; not checked: 3 agreed items in plans that do not say
+  whose items they are"); `move`; the part's first row; `declare`; then the part's second and third rows. It cuts the
+  dated lines and the part's lines apart, by whole line (decision 9). `move` shows whenever a follow-up row shows, and not without one. A hook
   client skips `recall_context` when a hook injected the turn's context (`SERVER_INSTRUCTIONS` in `server.py`), so
   the header is where it sees a gap. The hook's not-shown counts, in the cut's marker line and in `no_rows_shown`,
   count row lines only, so the header and `move` lines are never items, and they name follow-ups apart from dated
@@ -270,20 +267,43 @@ With several plans, `"read": {"plans": {"Household": 2, "Garage": 1}}`.
 
 ### 9. Budget and cut order
 
-The part never costs a dated row. Recall fits the dated parts into a quarter of `limit_chars` first, as if the plans
+The part never costs a dated row, save for the two notices named below. Recall fits the dated parts into a quarter of `limit_chars` first, as if the plans
 held no follow-up: 1,500 characters at the default 6,000. The part then takes the room they leave. On a busy day that
 room is too small, so the part gets at least seven tenths of the agenda's share on top of it: 1,050 characters at the
-default. `move` is fixed text of about 400 characters, one row takes about 130 and `declare` about 400, so one
-follow-up, its rule and the ask for one plan fit that room in the block and in the hook. A block with three rows, a
-`read` call and the gaps is about 1,200 characters, so it shows whole on a quiet day, and `declare` then costs rows. The body pays for the extra room only on a day that is busy and holds a follow-up.
+default. `move` is fixed text of about 400 characters, one row takes about 130 and `declare` about 300 to 400, so one
+follow-up, its rule and the ask for one plan fit that room. A block with three rows, a `read` call and the gaps is
+about 1,200 characters, so it shows whole on a quiet day, and `declare` then costs rows.
+
+The agenda can so take up to 2,550 of the default 6,000 characters, 42.5% of the reply, and the turn's own material
+gets the rest. It passes the old quarter once the dated rows take more than about 450 characters, which two or three
+rows do, and the part holds a follow-up or an ask. Until a person answers the ask, it alone can spend that room. The
+answer ends it.
 
 In short room the part cuts in this order: the names in its lists, its third and second rows, `read` (with
 `read_with`), `declare`, then its first row. The counts, `more` and `put_off` ride past the cap, and `more` always
-equals the count minus the rows served. `move` shows only while a row shows. The hook keeps the same two rooms,
-and its heading leaves the follow-ups to the part's own header so that their words cost no dated line.
+equals the count minus the rows served. `move` shows only while a row shows.
 
-Rejected: one room for both, whichever goes first. Dated rows cut first hid today's items at the default budget. The
-part cut first never showed on the busy days of a person with much agreed work.
+A hook client's text is cut in three places:
+
+- **The hook's own ceiling.** The hook keeps the same two rooms. Its heading leaves the follow-ups to the part's own
+  header, so that their words cost no dated line. The header folds its gap names to "some" when that shows one more
+  line, such as `declare`.
+- **The client's cap at session start.** It cuts the rendered context again, from the end of each part. The dated
+  lines come before the follow-ups for that reason: the follow-ups go first.
+- **A ceiling with no room beyond the dated room.** No header can show, so the heading counts the follow-ups and
+  their gaps.
+
+Two texts may still cost a dated line, and both say that something is not shown. One is that heading's count. The
+other is the fixed notice, under 100 characters, that the client's cap left something out, where the day alone would
+have just fitted. Without them an unshown follow-up would read as none.
+
+Rejected:
+
+- One room for both, whichever goes first. Dated rows cut first hid today's items at the default budget. The part cut
+  first never showed on the busy days of a person with much agreed work.
+- The follow-ups before the dated lines in the hook. Each later cut from the end then costs the day.
+- Shorter `move` and `declare` lines in place of the larger room. The replays passed on these words, and a shorter
+  text is new behaviour to prove. It stays the way to shrink the room later.
 
 ### 10. No cadence state: the agent raises items once, and never in a crisis
 
@@ -341,8 +361,9 @@ The statements use indexes that exist.
 - The rows statement has the same plan. It is one more pass over the open rows of the reached plans, beside the
   count statement's pass and the dated row statements' passes, and it returns only the rows of part 6. The dated
   and ended row statements use a part expression without the follow-up branch, so they never classify a
-  follow-up. The ids then
-  go to Python, which hashes them. The hash work grows with the owner's matching rows.
+  follow-up. The statement
+  orders by the draw's hash, a function registered on the connection, and returns at most three rows (decision 6).
+  The hash work grows with the owner's matching rows; the rows read into Python do not.
 - A correlated per-collection lookup, as `_SHUT` does for closed states, repeats work for each collection. The
   statements therefore bind flat lists.
 - Each write adds four values to `maintain_many`. No index entry is added.

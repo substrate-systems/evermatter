@@ -281,9 +281,9 @@ Because the agenda shows only a plan's dated and waiting items and up to three a
 
 ### Requirement: Hook sessions carry the agenda
 A client whose hook gives it recall context, and that skips `recall_context`, SHALL still receive the agenda's
-counts line and rows, within the hook's size ceiling. The hook SHALL order its lines as heading, part header,
-`move`, first row, `declare`, dated lines, then the second and third rows. It SHALL cut the dated lines and the
-part's lines apart, with the block's own rooms. `move` SHALL show whenever a part row shows, and not without one. Its
+counts line and rows, within the hook's size ceiling. The hook SHALL order its lines as heading, dated lines, part
+header, `move`, first row, `declare`, then the second and third rows. It SHALL cut the dated lines and the part's
+lines apart, with the block's own rooms. `move` SHALL show whenever a part row shows, and not without one. Its
 part list SHALL name each part that recall names.
 
 #### Scenario: A hook session asks what is on today
@@ -292,8 +292,8 @@ part list SHALL name each part that recall names.
 
 #### Scenario: A hook session with agreed follow-ups
 - **WHEN** a hook-driven session starts and the owner has agreed follow-ups with no date
-- **THEN** the context carries the header with their count, the `move` line and the first row before the dated
-  lines, and the other rows after them
+- **THEN** the context carries the dated lines, then the header with the follow-ups' count, the `move` line and the
+  rows
 
 #### Scenario: A hook session with a gap
 - **WHEN** a hook-driven session starts and a plan declares no `vault_owner` and holds an agreed, open item with no
@@ -302,8 +302,17 @@ part list SHALL name each part that recall names.
 
 #### Scenario: A hook session with a short ceiling
 - **WHEN** the hook's ceiling leaves room for fewer lines than the agenda holds
-- **THEN** the context drops the third and second rows, then dated lines from the end, then `declare`, then the
-  first row with `move`
+- **THEN** the context keeps the dated lines that it keeps in a vault with no follow-ups
+- **AND** the part drops its third and second rows, then `declare`, then its first row with `move`
+
+#### Scenario: A client cap cuts the session context again
+- **WHEN** the client's own cap is smaller than the rendered session context
+- **THEN** the agenda gives way from its end, so the follow-ups go before any dated line
+- **AND** only the notice that more was left out may cost a dated line, where the day alone would have just fitted
+
+#### Scenario: No room beyond the dated room
+- **WHEN** the hook has no room left beyond the dated lines' room
+- **THEN** the heading still counts the follow-ups and their gaps, and those words are all that may cost a dated line
 
 ### Requirement: The agenda states what it could not check
 The agenda SHALL state the time zone it used, or that it used the UTC date. It SHALL name each declaring collection

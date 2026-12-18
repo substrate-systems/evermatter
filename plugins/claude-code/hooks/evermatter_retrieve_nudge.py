@@ -3255,12 +3255,22 @@ def _agenda_follow_up_header(block: dict, part: dict, *, compact: bool = False) 
 def _agenda_lines(block: dict) -> tuple[list[str], list[str], int]:
     """The agenda's lines, what each line is, and the number of dated items the server did not include.
 
-    The heading leads, then the follow-ups' header, `move`, the first follow-up and the owner ask, then the dated
-    lines, then the other follow-ups. `_format_agenda_block` cuts the dated lines and the follow-ups' lines apart.
+    The heading leads, then the dated lines, then the follow-ups' header, `move`, the first follow-up, the owner ask
+    and the other follow-ups. The dated lines come first because the session context cuts this text again from the
+    end. `_format_agenda_block` cuts the dated lines and the follow-ups' lines apart.
     """
     lines, kinds = [_agenda_heading(block)], [_AGENDA_HEAD]
     if block.get("available") is False:
         return lines, kinds, 0
+    for name in _AGENDA_PARTS:
+        for row in block.get(name) or ():
+            if isinstance(row, dict):
+                lines.append(_packet_line(f"agenda {name.replace('_', ' ')}", _agenda_row_text(row), ""))
+                kinds.append(_AGENDA_DATED)
+    ended = [str(title) for title in block.get(_AGENDA_ENDED) or ()]
+    if ended:
+        lines.append(_packet_line("agenda ended but open", "; ".join(json.dumps(title, ensure_ascii=False) for title in ended), ""))
+        kinds.append(_AGENDA_DATED)
     part = block[_AGENDA_AGREED] if isinstance(block.get(_AGENDA_AGREED), dict) else {}
     follow_ups = [_packet_line("agenda follow-up", _agenda_row_text(row), "")
                   for row in part.get("rows") or () if isinstance(row, dict)]
@@ -3276,15 +3286,6 @@ def _agenda_lines(block: dict) -> tuple[list[str], list[str], int]:
     if part.get("declare"):
         lines.append(_packet_line("agenda follow-up owners", str(part["declare"]), ""))
         kinds.append(_AGENDA_PART)
-    for name in _AGENDA_PARTS:
-        for row in block.get(name) or ():
-            if isinstance(row, dict):
-                lines.append(_packet_line(f"agenda {name.replace('_', ' ')}", _agenda_row_text(row), ""))
-                kinds.append(_AGENDA_DATED)
-    ended = [str(title) for title in block.get(_AGENDA_ENDED) or ()]
-    if ended:
-        lines.append(_packet_line("agenda ended but open", "; ".join(json.dumps(title, ensure_ascii=False) for title in ended), ""))
-        kinds.append(_AGENDA_DATED)
     lines += follow_ups[1:]
     kinds += [_AGENDA_FOLLOW] * len(follow_ups[1:])
     cut = block["cut"] if isinstance(block.get("cut"), dict) else {}
@@ -3346,12 +3347,13 @@ def _format_agenda_block(block: object, max_chars: int, follow_up_chars: int = 0
         # the room that they get with no follow-up.
         whole, lines[0] = lines[0], _agenda_heading(block, follow_ups=False)
         header = kinds.index(_AGENDA_PART)
+        tries = []
         for compact in (False, True):
             lines[header] = _agenda_follow_up_header(block, block[_AGENDA_AGREED], compact=compact)
-            kept = fit(marker(_agenda_not_shown(0, on_dates)))
-            if _AGENDA_PART in [kind for _, kind in kept]:
-                break
-        else:
+            tries.append(fit(marker(_agenda_not_shown(0, on_dates))))
+        # The gaps fold only when that shows one more line, such as the owner ask.
+        kept = max(tries, key=len)
+        if _AGENDA_PART not in [kind for _, kind in kept]:
             kept, lines[0] = [], whole
     # With no header shown, the heading is the only line that counts the follow-ups.
     kept = kept or fit(marker(worst))

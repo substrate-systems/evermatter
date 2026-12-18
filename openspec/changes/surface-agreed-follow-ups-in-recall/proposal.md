@@ -31,7 +31,7 @@ So the owner must remember to ask for these items. A conversation that never ask
   of the owner's local day and the row id, so the rows change from day to day and no read writes. It also carries
   the exact remainder with a ready `query_plan_items` call, the count put off by a deferral, and one `move` line
   for the agent. The counts line, the hook and `limits` say the same. The hook carries the part as a header line with
-  the count and the gap counts, `move`, the first row, and the other rows after the dated lines.
+  the count and the gap counts, `move`, the first row and the other rows, after the dated lines.
 - **Visible gaps, inside the block.** `owner_not_declared`, `unknown_commitment` and `follow_ups_in_records` name
   what the part could not check, as counts inside the part's object. They are not in the counts line or in
   `user_summary`. Agreed follow-ups kept as Records rows stay named as not checked, whether or not the Records
