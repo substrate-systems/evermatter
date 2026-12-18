@@ -2214,6 +2214,26 @@ def test_the_hosted_update_summary_carries_the_dropped_relation(tmp_path: Path) 
     assert "drops 1 relation the unit had (contradicts: [[Other]])" in result["user_summary"]
 
 
+def test_a_replacement_that_names_no_category_keeps_every_category_of_the_claim(tmp_path: Path) -> None:
+    # A replacement that keeps only the primary would drop out of its other categories' lanes.
+    page = _write_page(tmp_path, source=_page_source(
+        "# Observe\n\n## Observations\n\n## Claim\n- category: rule, preference\n\nThe beacon stays lit.\n"
+    ))
+    claim = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[-1]
+
+    commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="supersede", unit_ref=claim.unit_ref,
+        expected_fingerprint=claim.fingerprint, expected_hash=_page_hash(page),
+        content="The beacon goes dark at midnight.", reason="The schedule changed.",
+    )
+
+    replacement = next(
+        unit for unit in semantic_index.current_parent_index_state(tmp_path, PAGE).document.units
+        if "midnight" in unit.content
+    )
+    assert replacement.category_keys == ("rule", "preference")
+
+
 def test_an_assessment_keeps_every_category_of_the_claim_it_rewrites(tmp_path: Path) -> None:
     page = _write_page(tmp_path, source=_page_source(
         "# Observe\n\n## Observations\n\n- [rule] Earlier fact ^earlier\n\n"
