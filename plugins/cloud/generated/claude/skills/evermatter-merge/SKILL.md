@@ -2,7 +2,7 @@
 name: evermatter-merge
 description: 'Merge duplicate, stale or conflicting notes in Evermatter while keeping history: fold together, supersede or leave alone. Use when the user asks to merge, reconcile, deduplicate or defrag notes, or asks what is stale or contradictory on a topic.'
 metadata:
-  skill_contract: 6b714624a0f917e0cbf93f45ba9a88bce56e262742687a8fa881cd5df73e3336
+  skill_contract: 44849c8e16c579bfc6cb9ac7e8a48c34f30b645e61878c44552dffc00649bc97
   version: "0.2.0"
 ---
 
@@ -35,6 +35,13 @@ What was kept, merged, superseded or left alone, and why.
 
 ## Save rules
 History stays readable: supersession and folding keep the old pages linked. Sources and Evidence never change.
+
+## Memory connectors
+Each result's `store` block names the Evermatter that answered. When the user names a different Evermatter, use the connector they named; if it is unavailable, say so plainly and write nothing elsewhere. When you confirm a save, name the vault shown in `user_summary`.
+If the user names no destination, try the default connector first, even if it is read-only. Only a `VAULT_READ_ONLY` refusal with `error.primary` can redirect the save.
+Check `read_instructions` on candidate connectors. Send the refused call once, only where `store.vault_id` matches `error.primary.vault_id` and `store.read_only` is absent or false. Never guess by name. If none matches, tell the user and write nothing elsewhere.
+Report every other failed write, a failure at the primary included. Never send its content through another memory connector.
+Without a choice or default, check each connector's `store`. If writable connectors show different `store.vault_id` values, ask which to use before writing.
 
 ## Mistakes to avoid
 Do not delete memory. Do not treat closeness of meaning as a contradiction by itself. Do not merge notes that answer different questions.

@@ -2,7 +2,7 @@
 name: evermatter-curate
 description: 'Improve how Evermatter is organised: links, topics, titles, structure, and moving or splitting pages, through previewed plans. Use when the user asks to clean up, organise, link, restructure, rename or file notes.'
 metadata:
-  skill_contract: 6b714624a0f917e0cbf93f45ba9a88bce56e262742687a8fa881cd5df73e3336
+  skill_contract: 44849c8e16c579bfc6cb9ac7e8a48c34f30b645e61878c44552dffc00649bc97
   version: "0.2.0"
 ---
 
@@ -38,6 +38,13 @@ What changed, the plan fingerprint that was confirmed, and anything left blocked
 
 ## Save rules
 Curation changes structure and links. The content of Sources and Evidence never changes; their links move only through a plan's steps.
+
+## Memory connectors
+Each result's `store` block names the Evermatter that answered. When the user names a different Evermatter, use the connector they named; if it is unavailable, say so plainly and write nothing elsewhere. When you confirm a save, name the vault shown in `user_summary`.
+If the user names no destination, try the default connector first, even if it is read-only. Only a `VAULT_READ_ONLY` refusal with `error.primary` can redirect the save.
+Check `read_instructions` on candidate connectors. Send the refused call once, only where `store.vault_id` matches `error.primary.vault_id` and `store.read_only` is absent or false. Never guess by name. If none matches, tell the user and write nothing elsewhere.
+Report every other failed write, a failure at the primary included. Never send its content through another memory connector.
+Without a choice or default, check each connector's `store`. If writable connectors show different `store.vault_id` values, ask which to use before writing.
 
 ## Mistakes to avoid
 Do not mass-edit without reading the notes. Do not collapse distinct conclusions because they share words. Do not reuse one confirmation for another plan, for compensation, or as standing approval.

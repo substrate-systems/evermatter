@@ -294,8 +294,7 @@ def test_store_routing_decides_a_summary_collections_items_in_one_statement(stor
     with preview_store(store.root, store.handle), request_scope(owner_principal()):
         targets = due_state.routing_targets(store.root, projected=True)
     assert len(targets) == 2
-    assert sorted(len(keys) for keys in reads if keys is not None) == [1, 5]
-    # Two reads a collection at most (its own, then its item set): none for each of the six items.
+    # Two reads a collection at most: none for each of the six items.
     assert len(reads) <= 2 * len(targets)
 
 

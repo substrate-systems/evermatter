@@ -749,7 +749,7 @@ def test_observe_unrelated_refusals_reach_the_client_as_a_coded_envelope(
         },
     )
 
-    assert set(result) == {"error"}
+    assert set(result) == {"error", "store"}
     assert result["error"]["code"] == "UNIT_REFERENCE_REQUIRED"
 
 

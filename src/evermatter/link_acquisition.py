@@ -516,6 +516,12 @@ def _acquirer(vault_root: Path) -> tuple[Acquirer, bool]:
     return acquirer, True
 
 
+def open_count(vault_root: Path) -> int:
+    """How many link fetches are still open: admitted work that a read-only vault still lands."""
+    return sum(1 for path in _store(vault_root).glob("*.json")
+               if (record := _read(vault_root, path.stem)) is not None and record["state"] == _OPEN)
+
+
 def start(vault_root: Path) -> Acquirer:
     """Start this process's acquirer for one vault and run its open jobs again: the serving runtime calls it once."""
     acquirer, created = _acquirer(vault_root)
@@ -1304,7 +1310,7 @@ class _Job:
     def _capture(self, principal: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         """File through the normal write path, as the owner who asked. The job's id is the identity, so a crash repeats it once."""
         from . import schema as schema_module
-        from . import write_intake, write_intake_kept, writer_lease
+        from . import serving_vault, write_intake, write_intake_kept, writer_lease
 
         if not self.acquirer.running(self.record["id"]):
             raise _RecordClosed
@@ -1318,27 +1324,30 @@ class _Job:
         # or during its commit, so one answer can name no Source or leave the outcome open. The same identity replays
         # the stored result: asking again never saves twice. A repeat's refusal speaks for that repeat only, so it
         # takes back neither a landed save nor an open outcome.
+        # A writable process admitted this fetch, so a read-only restart lands it, retries included, rather than
+        # strand it (D12).
         landed, unknown = False, None
-        for attempt in range(_CAPTURE_REPLIES):
-            if attempt:
-                time.sleep(_CAPTURE_REPLY_WAIT_SECONDS)
-            try:
-                with writer_lease.as_background_work():
-                    filed = _filed(self.vault_root, write_intake.invoke_in_background(
-                        principal, descriptor, command, *injected, idempotency_key=f"link-acquire:{self.record['id']}",
-                        idempotency_principal_scope=principal.audience_id, mutation_request_id=str(uuid.uuid4()),
-                        **arguments))
-            except Exception as error:  # noqa: BLE001 - what the fault proves about the save decides, not its type
-                answer = False if isinstance(error, _NotStored) else write_intake_kept.commit_answer(error)
-                if answer is False and not landed and unknown is None:
-                    raise
-                landed = landed or answer is True
-                if answer is None:
-                    unknown, self.unsettled = error, True
-                continue
-            if filed.get("source") is not None or (filed.get("queued_write") is not None and not landed):
-                return filed
-            landed = True
+        with serving_vault.admitted_work():
+            for attempt in range(_CAPTURE_REPLIES):
+                if attempt:
+                    time.sleep(_CAPTURE_REPLY_WAIT_SECONDS)
+                try:
+                    with writer_lease.as_background_work():
+                        filed = _filed(self.vault_root, write_intake.invoke_in_background(
+                            principal, descriptor, command, *injected, idempotency_key=f"link-acquire:{self.record['id']}",
+                            idempotency_principal_scope=principal.audience_id, mutation_request_id=str(uuid.uuid4()),
+                            **arguments))
+                except Exception as error:  # noqa: BLE001 - what the fault proves about the save decides, not its type
+                    answer = False if isinstance(error, _NotStored) else write_intake_kept.commit_answer(error)
+                    if answer is False and not landed and unknown is None:
+                        raise
+                    landed = landed or answer is True
+                    if answer is None:
+                        unknown, self.unsettled = error, True
+                    continue
+                if filed.get("source") is not None or (filed.get("queued_write") is not None and not landed):
+                    return filed
+                landed = True
         if landed:
             return {"source": None}
         if self.acquirer.stopped:

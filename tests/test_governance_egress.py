@@ -3331,6 +3331,8 @@ def test_conditional_mixed_selectors_are_in_the_same_registry() -> None:
     assert commands.invocation_is_read_only(
         product["observe_memory"], {"operation": "supersede", "validate_only": True}
     )
+    # A relocation's preview writes nothing, so a busy store must not queue it as a write.
+    assert commands.invocation_is_read_only(product["observe_memory"], {"operation": "move", "validate_only": True})
 
     assert registry[("schema_memory", "operation")] == {
         "infer": "save-conditional",
@@ -3339,7 +3341,7 @@ def test_conditional_mixed_selectors_are_in_the_same_registry() -> None:
         "inventory": "structure",
         "inspect": "structure",
         "resolve": "structure",
-        "preview": "structure",
+        "preview": "structure-preview",
         "propose": "structure",
         "save": "mutation",
         "refresh": "mutation",

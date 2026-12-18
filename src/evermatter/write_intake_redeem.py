@@ -255,7 +255,10 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             return reply
         # An unknown outcome, or a fault past the dispatch: only the owner settles it (decision 12).
         _finish(vault_root, intake_id, claim, _unknown(error, overrides))
-        raise
+        reply = _unknown_reply(error, taken)
+        if reply is error:
+            raise
+        raise reply from error
     finally:
         write_intake._REDEEM.reset(token)  # noqa: SLF001
         if not same_row and not running.detached:
@@ -342,6 +345,7 @@ class _Taken:
         self.attempts = int(row["attempt_count"] or 0)
         self.fill = row["redeem_fill"]
         self.title = row["title"]
+        self.read_first = bool(row["read_first"])
         self.target = (row["target_collection"], row["target_item"])
         target = json.loads(row["resolved_target"]) if row["resolved_target"] else None
         self.resolved_target = (target[0], target[1]) if (
@@ -454,7 +458,10 @@ def _take(
             if row["unresolved"]:
                 from .write_intake_settle import unknown_step
 
-                help_text = (unknown_step(row["title"], read_first=bool(row["read_first"])) if row["state"] == write_intake.FAILED
+                # The row stores no mark of whether a redeem or the first send left it unknown (the sweep clears
+                # the redeem's key), so this refusal keeps the first send's step. The redeem's own reply knows.
+                help_text = (unknown_step(row["title"], read_first=bool(row["read_first"]))
+                             if row["state"] == write_intake.FAILED
                              else "It was settled as superseded. If the person still wants the change, send it again.")
                 raise OpError(
                     "KEPT_SAVE_NEEDS_OWNER",
@@ -608,6 +615,27 @@ def _wrote_nothing() -> _Ending:
     reason = {"code": write_intake_settle.NOT_LANDED_CODE, "message": "The redeemed save ran and wrote nothing.",
               "remediation": "Read its target first: it may already hold this change."}
     return write_intake_kept.KEPT, write_intake_settle.NOT_LANDED_CODE, reason, None
+
+
+def _unknown_reply(error: Exception, taken: _Taken) -> Exception:
+    """The refusal of a redeem whose outcome is now unknown. It advises no retry: a second redeem is refused."""
+    from .write_intake_settle import unknown_step
+
+    from .writer_lease import _HeadUnreported
+
+    if not isinstance(error, OpError):
+        return error
+    details = error.details or {}
+    # A fault that states its commit is known: its own reply says what to send next. A head report still owed is the
+    # exception, because its own advice is the same-identity retry that a second redeem refuses.
+    committed = details.get("committed") is True or (details.get("outcome") or {}).get("committed") is True
+    if committed and not isinstance(error, _HeadUnreported):
+        return error
+    details = {key: value for key, value in details.items() if key != "retry_after_ms"}
+    step = unknown_step(taken.title, read_first=taken.read_first, redeemed=True)
+    # The fault's own remediation, or its code's default, may advise that same retry; the settlement step replaces it.
+    return OpError(error.code, error.message, step,
+                   details={**details, "committed": None, "fate": f"Whether it was saved is not known. {step}"})
 
 
 def _unknown(error: Exception, overrides: Any = None) -> _Ending:

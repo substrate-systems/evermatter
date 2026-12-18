@@ -54,6 +54,38 @@ def test_cell_init_second_run_is_a_no_op(tmp_path: Path) -> None:
     assert _is_vault(vault)
 
 
+def test_an_index_copied_in_after_the_first_start_is_kept_and_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect this prevents: the import runbook's step 7a copies the source's index into a started cell,
+    and the next start refuses the state or drops the index, so the cell re-encodes every chunk."""
+    from evermatter import index_paths, recall_space, state_paths
+    from evermatter.embedding_index import EmbeddingIndex
+
+    space = recall_space.SpaceIdentity(recall_space.recall_model(), "weights-a", 1024)
+    source = tmp_path / "source" / "vault"
+    cell_init.run_cell_init(source)
+    connection = EmbeddingIndex(source)._connect()
+    with connection:
+        recall_space.write_identity(connection, space)
+    connection.close()  # the last close folds SQLite's write-ahead log into the file that is copied
+    cell = tmp_path / "cell" / "vault"
+    cell_init.run_cell_init(cell)  # the first start writes the cell's migration manifest
+    copied = state_paths.vault_state_dir(cell) / index_paths.EMBEDDINGS_SIDECAR
+    shutil.copyfile(index_paths.sidecar_path(source), copied)
+    before = copied.read_bytes()
+
+    cell_init.run_cell_init(cell)
+    state_migration.require_vault_state_ready(cell)
+
+    assert copied.read_bytes() == before
+    monkeypatch.setattr(recall_space, "resident_fingerprint", lambda model: "weights-a")
+    index = EmbeddingIndex(cell)
+    assert index.path == copied and index.identity == space
+    with index.encoding():  # raises VectorSpaceMismatch for an index that another encoder wrote
+        pass
+
+
 def test_cell_init_resumes_cleanly_after_an_interruption_right_after_init(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

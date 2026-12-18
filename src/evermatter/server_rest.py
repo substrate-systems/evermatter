@@ -239,6 +239,15 @@ _OPENAPI_ERROR_SCHEMA = {
         "request_id": {"type": "string", "format": "uuid"},
         "receipt_id": {"type": ["string", "null"]},
         "idempotency_key": {"type": "string"},
+        # A refusal's sentence for the person, which `message` cannot be when it carries rules for an agent.
+        "user_summary": {"type": "string"},
+        # The vault that takes writes instead of a read-only one (`serving_vault.primary`).
+        "primary": {
+            "type": "object",
+            "properties": {"label": {"type": "string"}, "address": {"type": "string"}, "vault_id": {"type": "string"}},
+            "required": ["label", "address", "vault_id"],
+            "additionalProperties": False,
+        },
     },
     "required": ["code", "message", "remediation"],
     "additionalProperties": False,

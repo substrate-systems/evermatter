@@ -111,6 +111,7 @@ def test_an_evicted_video_answers_restoring_at_once_and_starts_one_restore_for_r
 ):
     """Catches a read that restores inside the request, and repeated reads that each start their own restore."""
     path = _video(vault)
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")  # Ordinary cache fills still work.
     release = threading.Event()
     with _store_reads(monkeypatch, held=release) as reads:
         try:
