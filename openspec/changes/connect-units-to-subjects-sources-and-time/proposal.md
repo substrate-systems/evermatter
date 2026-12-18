@@ -17,17 +17,14 @@ Time has the same shape. A recall lead loses the currency its note declares, and
 **Representation.** This change does not move storage, and it does not add a unit record.
 
 - **Subjects.** Each `[[link]]` inside a unit's text, each typed relation from a rich unit to a page, and each Entity name the unit's text names become subjects of that unit. Each is recorded at unit grain, labelled by origin. The page-level `links_to` and `mentions` edges keep their meaning.
-- **`graph_unit_subjects`.** A new derived table holds those subjects, indexed by subject. Each row also carries whether the unit or its note is no longer current, and when the unit ends. A link to a thing that has no page is kept by name, so a page created later finds it.
+- **`graph_unit_subjects`.** A new derived table holds those subjects, indexed by subject. The table holds nothing about currency. A link to a thing that has no page is kept by name, so a page created later finds it.
 - **`units_concerning(subject)`.** One indexed read returns every unit that concerns a page, through its title and aliases, whichever note holds the unit:
-  - each unit carries its state: current, closed, superseded or retired, with its successor when superseded;
-  - units still in force come before history, including every unit of a superseded or archived note;
+  - each unit carries the working set's own currency verdict for it, with its successor when superseded;
   - each unit carries its dates and its source, at the grain it exists;
   - a withheld unit is absent without a trace;
   - partial coverage is stated.
 - **`read_page(part="about")`.** Agents get this read through `read_page`.
-- **Write fixes.** Two write refusals that blocked the incident are fixed:
-  - `observe_memory` accepts a full unit reference or a bare anchor where it took only a short id;
-  - a `create_note` refusal of an Entity field names the operation that creates an Entity.
+- **Write fix.** A `create_note` refusal of an Entity field names the operation that creates an Entity. The `observe_memory` fix that accepts a full unit reference belongs to the uploads-and-saves programme; this change depends on it.
 
 **Time, phase 1.**
 
@@ -45,7 +42,7 @@ Time has the same shape. A recall lead loses the currency its note declares, and
 ## Impact
 
 - **Specs.** `epistemic-graph`, `semantic-unit-retrieval`, `semantic-write-contract`, `semantic-unit-language` and `context-activation`.
-- **Code.** `epistemic_graph` (subject rows, schema), `name_mentions` (the per-unit walk), a reader beside `unit_corrections`, `observe_memory` (unit binding), `public_tools` (the Entity refusal), `read_page` (`about`), `working_set` and `find` (the superseded label), and the capture skill text in `_scaffold/_Schema`.
+- **Code.** `epistemic_graph` (subject rows, schema), `name_mentions` (the per-unit walk), a reader beside `unit_corrections`, `public_tools` (the Entity refusal), `read_page` (`about`), `working_set` and `find` (the superseded label), and the capture skill text in `_scaffold/_Schema`.
 - **Migration.** The graph rows rebuild once, on owner version 16 after `type-units-with-several-categories` takes 15. Units are not re-embedded.
 - **Neighbours.**
   - `extend-anchored-unit-identity`: its non-goals hold.

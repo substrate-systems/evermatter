@@ -19,7 +19,7 @@ What a unit does not have is a record of what it concerns that a reader can look
 
 **The mechanism, seen in an incident on 2026-12-18.** A note about one subject holds compact observations about another subject. Confirming an identity supersedes an observation: a rich successor links `[[Person]]` and `[[Company]]`, and the original keeps its anchor. The Entity pages were refused, and a later write to the original was refused as above. So no mention, graph edge or reverse lookup reached the units.
 
-The recall-accuracy programme owns retrieval over these signals, the recall timeout that reads as "nothing matches", and the regression evaluation, which asks plain questions through the MCP handler. This change owns what a unit records, the read that looks it up, and the two write refusals above.
+The recall-accuracy programme owns retrieval over these signals, the recall timeout that reads as "nothing matches", and the regression evaluation, which asks plain questions through the MCP handler. This change owns what a unit records, the read that looks it up, and the Entity refusal above. The uploads-and-saves programme owns the `observe_memory` refusal.
 
 ## Goals and non-goals
 
@@ -35,7 +35,7 @@ Non-goals:
 
 - **No unit record, unit UUID or storage move.** The 2026-11-24 ruling in `extend-anchored-unit-identity` stands. This reverses a statement in the gap assessment of 2026-12-18, which said the operator's direction reopens that ruling. The evidence since then:
   - In the incident, no unit's id changed. Confirmation created successors, and supersession leads an old reference to its successor.
-  - The failed write was refused by a tool defect (D7), not by an id change.
+  - The failed write was refused by a tool defect, which the uploads-and-saves programme fixes (D7), not by an id change.
 
   An independent unit UUID stays gated by `close-memory-loop` 3.17.
 - **No ranking or recall-lane change.** The recall-accuracy programme owns ranking. `add-activation-temporal-currency` already orders history last within a role.
@@ -71,19 +71,16 @@ graph_unit_subjects(
   subject_path TEXT,             -- the resolved page, or NULL
   subject_key  TEXT NOT NULL,    -- the name, keyed as its origin resolves it (below)
   line         INTEGER NOT NULL,
-  history      INTEGER NOT NULL, -- 1 when the unit or its page is no longer current (below)
-  history_reason TEXT,           -- unit_superseded | page_superseded | page_retired | page_abandoned
-  until_end    TEXT,             -- `until` widened to the last day of its precision
   PRIMARY KEY (source_path, src_key, ordinal)
 )
-INDEX (subject_path, history, source_path, src_key)
-INDEX (subject_key, history, source_path, src_key)
+INDEX (subject_path, source_path, src_key)
+INDEX (subject_key, source_path, src_key)
 ```
 
 - **Ownership.** `epistemic_graph.create_row_schema` owns the table. It derives with the page's other graph rows ("The connection derives with its page's other graph rows").
 - **Deletion and registration.** Every place that deletes a page's `graph_unit_links` rows also deletes its `graph_unit_subjects` rows. The store guard, governed views and the table registry list the table. `type-units-with-several-categories` did the same for `graph_unit_categories`.
 - **Keys.** A `wikilink` row is keyed by the link resolver's own identity key, the one `vault.py` uses to resolve a title or a filename stem. A `name_mention` row is keyed as the mention rule matches: NFC, with a one-word name keeping its case. A `relation:<kind>` row is keyed by its resolved page.
-- **Currency at derivation time.** `history` is 1 in two cases. A unit on the same page supersedes the unit: a supersede writes its successor there. Or the page's status has a registry class of `superseded`, `retired` or `abandoned` (`statuses.yaml`), as `supersede_note` sets for a replaced page. Both facts live on the page, and a write that changes either re-derives the page. `until_end` widens a month or a year to its last day, so `2026-12` holds through 31 December. The unit's other dates stay in the lexical store and are read for the returned page only.
+- **No currency in the table.** The table records who concerns what, and nothing about currency. Currency has one definition, the working set's currency contract (D4), and the table keeps no second copy of it.
 - **Volume.** One row per distinct link, typed page relation and named Entity in a unit. A unit's text bounds the count, as it bounds the page's existing link edges. No cap drops rows.
 
 **Why a table and not a read-time filter.** The read-time filter would take the pages that link or mention a thing (`links_to` edges with `raw_target`, `inbound_name_mentions`), then filter their units from the lexical store by text. It needs no schema change. But its cost grows with every note that names the thing, multiplied by that note's units, on every call. It also reads two stores in file mode, and it cannot page without loading all of them. The table answers a page of results by index scans whose cost grows with the page size and the key count (D4).
@@ -112,23 +109,25 @@ A plain-text name before its page exists yields no row. A mention needs an Entit
 
 ### D4. The read and what it returns
 
-`units_concerning(subject, *, caller, limit=50, after=None)` returns one entry per unit, in two groups: first the units with `history = 0`, then the units with `history = 1`.
+`units_concerning(subject, *, caller, limit=50, after=None)` returns one entry per unit.
 
-**State.** Each entry carries a `state`, and a consumer reads currency from `state`, never from position:
+**Currency.** For each returned unit, the read asks the working set's own currency contract and returns its verdict unchanged. That contract is `working_set_currency.state`, with the supersession annotation (`annotate`, `same_page_supersessions`). It covers lifecycle status ordering, `until` with its precision and `check_by`. The verdict is:
 
-- `current`: `history = 0`, and `until_end` empty or on or after today.
-- `closed`: `history = 0`, and `until_end` before today.
-- `superseded` or `retired`, from `history_reason`.
+- `history`: true or false;
+- the reason the contract gives;
+- the review date;
+- `superseded_by`, when it applies.
+
+A unit is history on exactly the paths where the working set treats it as history. This read defines no currency rule of its own.
 
 **Order and paging.**
 
-- Within each group the order is `(source_path, src_key)`, which the indexes serve.
-- The read merges one index scan per key of the key set. Each scan reads at most `limit` rows past the cursor, so a page costs at most the key count times `limit` row reads, whatever the number of notes that concern the subject. No row is skipped: `until_end` sets an entry's `state`, never its place.
+- Entries come in index order: subject key, then `(source_path, src_key)`. Order says nothing about currency, so a consumer reads `history`, never position.
+- The read merges one index scan per key of the key set. Each scan reads at most `limit` rows past the cursor, so a page costs at most the key count times `limit` row reads.
+- Egress is applied before paging. Rows the caller may not see are skipped within the request's read budget, as `inbound_name_mentions` does. A read that runs out of budget reports `incomplete`.
 - A unit reached through several keys or origins is one entry. It lists all its origins.
-- `after` is a cursor over (group, `source_path`, `src_key`).
-- Ranking by date or relevance is the consumer's job.
-
-**Supersession across notes.** A unit whose successor sits on another page keeps its place in the first group, so the cursor never moves an entry. Its `state` is `superseded`, with `superseded_by`. The read checks this once for each unit on the returned page, so it makes at most `limit` indexed probes.
+- `after` is a cursor over (`source_path`, `src_key`).
+- Ranking by currency, date or relevance is the consumer's job.
 
 **Each entry carries:**
 
@@ -137,7 +136,7 @@ A plain-text name before its page exists yields no row. A mention needs an Entit
 - its categories;
 - its origins and lines;
 - `as_of`, `until` and `occurred_at`, read from the lexical store for the returned page only;
-- `state`, and `superseded_by` when it applies;
+- the currency verdict above;
 - its sources: its own citations when the unit is rich, otherwise its page's `sources`, labelled `grain: unit` or `grain: page`.
 
 The units of the subject's own page are entries like any other.
@@ -173,9 +172,7 @@ A unit-grain citation for compact units changes the contract "Compact observatio
 ### D7. References that writes accept
 
 - **Old references.** Reading a unit by the reference of a superseded unit serves `superseded_by` and the successor's reference. "Units Show Their Supersession" requires this for page reads. The build adds it to the read by reference where it is missing.
-- **Full references and bare anchors in writes.** `observe_memory` resolves a value passed in `unit` that is a full unit reference, as `unit_ref` is resolved. It also resolves a bare anchor of the target note.
-  - A reference to a unit of another note is refused, and the refusal names that note only when the caller's egress admits it.
-  - "Names no unit of this note" is used only when the note has no such unit.
+- **Full references in writes: a dependency.** `observe_memory` will accept the reference form that reads return, so a held reference can be written to. The uploads-and-saves programme owns that fix, ships it in its own batch and names the PR. This change depends on it, and does not build it.
 - **Each mode, honestly.**
   - In store mode, an edit or a move keeps a held reference through its alias.
   - In file mode, an anchored unit keeps its reference across edits. `add_observation` anchors every unit it writes.
@@ -189,10 +186,10 @@ The refusal is triggered by a field that `create_note` refuses and that `connect
 
 ### D9. A recall lead that is history says so
 
-Search hits already carry `status` and `superseded_by` for a superseded page. This decision adds the same to `task_context` candidates. A candidate whose page status has the registry class `superseded`, `retired` or `abandoned` carries its `status` and `history: true`. A superseded candidate also carries its successor.
+Search hits already carry `status` and `superseded_by` for a superseded page. This decision adds the same to `task_context` candidates. Each candidate carries its page `status`, and the `history` verdict that the lifecycle status ordering (`lifecycle_statuses`) gives for that page, the same ordering `working_set_currency.state` reads. A superseded candidate also carries its successor.
 
 - The successor's title passes the egress guard. A withheld successor reads "superseded" with no name.
-- The label comes from the page's status class and its supersession links only. It carries no date, because `add-activation-temporal-currency` keeps a page's time internal. No text cue is read, so `_DEADLINE_CUE` reaches no new surface.
+- The label comes from that ordering and the page's supersession links only. It carries no date, because `add-activation-temporal-currency` keeps a page's time internal. No text cue is read, so `_DEADLINE_CUE` reaches no new surface.
 - This decision adds a label only. Ranking stays with the recall-accuracy programme and with `add-activation-temporal-currency`.
 
 ### D10. Capture records change correctly
@@ -203,7 +200,7 @@ The capture skill, in `_scaffold/_Schema`, teaches three outcomes:
 - **A correction.** Supersede, and keep what was believed.
 - **A plan.** Record it as planned, and retire nothing.
 
-An uncertain case is saved as open. The skill text names no fixed reply line. D4 serves a closed unit after the current ones.
+An uncertain case is saved as open. The skill text names no fixed reply line. D4 returns each unit's currency verdict from the working set's contract, so a closed unit reads as history.
 
 ### D11. Migration
 
@@ -239,10 +236,8 @@ Then:
 1. `read_page(Company page, part="about")` returns the first unit once the Company page is created.
 2. `read_page(Person page, part="about")` returns both units after the Person page is created, as two entries, the first listing two origins if it also names the person.
 3. Adding an alias finds a unit written with the alias.
-4. A supersede puts the original in the second group with `state: superseded` and its successor.
-5. `supersede_note` on the unrelated note puts both its units in the second group with `state: superseded`, and archiving it gives `state: retired`.
-6. A unit with `until: 2026-12` has `state: current` on 2026-12-18 and `state: closed` on 2027-01-01, in the same place.
-7. A restricted caller sees no trace of a withheld unit, in entries, cursors or refusals.
+4. Each entry's currency verdict equals `working_set_currency.state` and its supersession annotation for the same unit, on every path. The paths are a same-page supersede, `supersede_note` on the unrelated note, archiving it, abandoning it, a draft page and a planned page, a unit with `until: 2026-12` read on 2026-12-18 and on 2027-01-01, and a successor on another note.
+5. A restricted caller sees no trace of a withheld unit, in entries, cursors or refusals.
 
 **Other tests, one per realistic failure.**
 
@@ -250,7 +245,6 @@ Then:
 - A cited relation is not a subject.
 - A read across 33 keys pages without loading every row: a page of 50 makes at most 33 bounded scans.
 - The read answers `pending` during a rebuild.
-- `observe_memory` accepts a full reference and a bare anchor in `unit`, and names another note only when egress admits it.
 - The `create_note` refusal names `connections.create_entity` and its declared fields for `entity_type`, and does not fire for `aliases`.
 - A `task_context` candidate on an archived page carries `history: true` and no date.
 
