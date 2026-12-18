@@ -95,7 +95,7 @@ from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import call_spans, context_refs, owner_relation_review, page_ids, published_admission
+from . import call_spans, collection_profiles, context_refs, owner_relation_review, page_ids, published_admission
 from . import promotions as promotions_module
 from . import review_state as review_state_module
 from .collection_store.preview import (
@@ -1712,7 +1712,7 @@ def _routing_targets(
             # decision per item made each save's reply cost grow with the vault's rows.
             allowed = writer.released_item_keys(
                 manifest.collection_id, [str(item.get("key") or "") for item in items],
-                facade_profile="records",
+                facade_profile=collection_profiles.RECORDS_PROFILE.name,
             )
             items = [item for item in items if str(item.get("key") or "") in allowed]
         else:

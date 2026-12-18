@@ -638,7 +638,7 @@ class CorpusPostings:
         found: dict[str, _PostingBuilder] = {}
         for path, document in documents:
             if hits := wanted.intersection(document):
-                page = bisect_left(self._paths, path)
+                page = self._slot(path)
                 for word in hits:
                     _record_posting(found, word, page, document.count(word))
         return self._keep(found, wanted, document_frequency)
@@ -730,7 +730,7 @@ class CorpusPostings:
         corpus_size = len(self._paths)
         candidates = (
             np.arange(corpus_size, dtype=np.intp) if len(paths) == corpus_size else
-            np.fromiter((bisect_left(self._paths, path) for path in paths), dtype=np.intp, count=len(paths))
+            np.fromiter((self._slot(path) for path in paths), dtype=np.intp, count=len(paths))
         )
         dense = len(paths) * 4 >= corpus_size
         size = corpus_size if dense else len(paths)
@@ -801,10 +801,17 @@ class CorpusPostings:
         ranked = selected[np.lexsort((selected, -scores[selected]))[:k]]
         return [(self._paths[slot if dense else candidates[slot]], float(scores[slot])) for slot in ranked]
 
+    def _slot(self, path: str) -> int:
+        """The corpus ID of `path`; refuses a path outside the corpus rather than crediting its neighbour."""
+        page = bisect_left(self._paths, path)
+        if page == len(self._paths) or self._paths[page] != path:
+            raise LookupError(f"{path!r} is not in this corpus")
+        return page
+
     def _candidate_counts(
         self, paths: Sequence[str], postings: Mapping[str, WordPosting],
     ) -> Iterator[tuple[str, int, dict[str, int]]]:
-        rows: dict[int, dict[str, int]] = {bisect_left(self._paths, path): {} for path in paths}
+        rows: dict[int, dict[str, int]] = {self._slot(path): {} for path in paths}
         for word, posting in postings.items():
             if isinstance(posting, tuple):
                 page, frequency = posting
