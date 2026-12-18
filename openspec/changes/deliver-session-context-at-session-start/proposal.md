@@ -12,7 +12,7 @@ A per-prompt budget must stay short, because every prompt pays it. A session sta
 - The session-start fetch has its own wall budget, `SESSION_START_BUDGET_SECONDS` (7 s). This is the service's activation budget plus one second for credential discovery and transport. The prompt budget stays 0.8 s.
 - The session-start fetch sends no continuity token, because a session start begins a new run of turns. It stores the token and the generations that it receives, as a prompt fetch does. The next prompt's fetch is then served `unchanged` and injects no block again.
 - The session-start fetch prints the capture policy first, as a prompt fetch does, and honours the `off` level and the disable switch.
-- The installer registers the entry for Claude in native activation mode and removes it when another mode is installed. Codex gets it only after a test on the real Codex client shows that Codex delivers `SessionStart` context before the first prompt. The plugin gets no entry, because its hooks carry no activation mode.
+- The installer registers the entry for Claude and Codex in native activation mode and removes it when another mode is installed. Codex runs the hook after the first prompt is submitted, so that prompt waits for the fetch, at most 7 seconds and the hook's own start. The plugin gets no entry, because its hooks carry no activation mode.
 - This reinforces delivery for Claude Code through its hook. Connector-only clients do not change.
 
 ## Capabilities

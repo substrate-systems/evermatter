@@ -24,20 +24,16 @@ For Claude Code in native MCP activation mode with a credentialed lane, the retr
 - **WHEN** no credentialed lane exists
 - **THEN** the hook sends no request, prints nothing, and exits without waiting for the budget
 
-### Requirement: The installer registers the session-start entry for Claude
-In native activation mode for Claude, the installer SHALL register the retrieve hook on `SessionStart` with no matcher, the `--session-start` flag in `command` and `commandWindows`, and a `timeout` of 10 s. The installer SHALL tell this entry apart from the other retrieve entries by that flag, and it SHALL remove the entry when it installs another mode.
+### Requirement: The installer registers the session-start entry
+In native activation mode, for Claude and for Codex, the installer SHALL register the retrieve hook on `SessionStart` with no matcher, the `--session-start` flag in `command` and `commandWindows`, and a `timeout` of 10 s. The installer SHALL tell this entry apart from the other retrieve entries by that flag, and it SHALL remove the entry when it installs another mode.
 
-#### Scenario: Claude gets one session-start entry
-- **WHEN** the installer runs twice for Claude in native activation mode
+#### Scenario: Each client gets one session-start entry
+- **WHEN** the installer runs twice for Claude or for Codex in native activation mode
 - **THEN** settings hold exactly one retrieve-hook `SessionStart` entry with `--session-start`, beside the refresh and checkpoint entries
 - **AND** the hook check reports the entry as configured
 
 #### Scenario: Another mode removes the entry
-- **WHEN** the installer runs for Claude in working-set mode after a native activation install
-- **THEN** settings hold no `--session-start` entry
-
-#### Scenario: Codex gets no entry
-- **WHEN** the installer runs for Codex in native activation mode
+- **WHEN** the installer runs for the same client in working-set mode after a native activation install
 - **THEN** settings hold no `--session-start` entry
 
 ### Requirement: Session context fits the client's limit with the goals first
