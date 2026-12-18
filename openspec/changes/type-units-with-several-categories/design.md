@@ -138,7 +138,7 @@ Profile lines are budgeted first. Definitions fill what is left of `budgets.prof
 | `semantic_units.py` | `SemanticUnit` fields and `to_dict` | PRIMARY plus list (D2) |
 | `semantic_units.py` | `_semantic_unit_signature` | D3 |
 | `unit_rows.py` | `build`, `lexical_columns` | SET, DS: emits `unit_categories` rows |
-| `lexstore.py` | `_UNIT_AXIS_COLUMNS`, `_selected_axis_labels`, `_SelectedUnits.predicate` | SET, DS: `EXISTS` on `unit_categories` (D5) |
+| `lexstore.py` | `_UNIT_AXIS_COLUMNS`, `_selected_axis_labels`, `_SelectedUnits.predicate` | SET, DS: two-arm `UNION` (D5). Inside an `$or` or `$not` filter tree, the second arm is an index-served `IN` subquery. |
 | `lexstore.py` | `_SelectedUnits.matches`, eligibility unit dicts | SET |
 | `lexstore.py` | `excluded_categories_by_parent` | SET: a unit is excluded when any category is excluded |
 | `lexstore.py` | `unit_categories_of`, `units_of` | SET: return the category set per unit |
