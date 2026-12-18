@@ -4263,7 +4263,8 @@ def _refuse_a_link_path(
     else:
         how = "a plain filter, sort or column does not follow a link"
     message = (f"{through}, and {how}. The typed query in the retry follows it: send the same collection with that query "
-               "alone. Columns and paging go inside it; the next page is \"page\": {\"after\": the reply's next_cursor}.")
+               "alone. Columns and paging go inside it; the next page is \"page\": {\"after\": the reply's next_cursor}. "
+               "It returns rows only, without an export format or agent history.")
     if omitted:
         message += f" That query leaves out {', '.join(omitted)}, so its answer is not the whole question."
         if "aggregate" in omitted:
