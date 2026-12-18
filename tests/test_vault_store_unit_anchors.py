@@ -749,6 +749,63 @@ def test_public_mcp_embeds_an_unanchored_unit_by_reference(stored, monkeypatch):
     assert unit_anchors.lookup(stored, before["unit_ref"]).anchor == anchor
 
 
+def test_removing_a_linked_line_names_every_page_whose_link_now_points_nowhere(stored, monkeypatch):  # noqa: F811
+    # An agent that moves a line by removing it and re-adding it elsewhere broke a block link and told nobody.
+    from test_consolidated_tools import _build, _tool
+
+    home = "Knowledge Base/Notes/Observations/Compass.md"
+    night = "Knowledge Base/Notes/Observations/Night route.md"
+    day = "Knowledge Base/Notes/Observations/Day route.md"
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record the navigation rules.", puts=(
+                write.PagePut(home, (
+                    b"---\ntitle: Compass\ntype: insight\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000072\n---\n\n# Compass\n\n"
+                    # The page spells its own title in one link; the map line's link to itself leaves with it.
+                    b"- [rule] Check the compass. ^compass\n- [rule] Carry a spare map, see [[#^map]]. ^map\n"
+                    b"- [rule] Tell someone the route.\n- [rule] Recheck [[Compass#compass]] at each stop.\n"
+                )),
+                # Both fragment forms address the same line, as the shipped authoring guide says.
+                write.PagePut(night, b"# Night route\n\n- [rule] Follow [[Compass#^compass]] after dark.\n"),
+                write.PagePut(day, b"# Day route\n\n- [rule] Follow [[Compass#compass|the compass rule]].\n"),
+            ),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected == 3
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    reason = {"unlinked_reason": "A checklist kept on its own."}
+
+    def remove(position, why):
+        # Each remove changes the page, so the line's reference is read again first.
+        line = _tool(mcp, "read_page", {"page": home, "part": "units"})["units"][position]
+        return _tool(mcp, "edit_note", {
+            "action": "remove_observation", "note": home, "observation": line["unit_ref"], "why": why, **reason,
+        })
+
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        linked = remove(0, "The rule moved to another page.")
+        unlinked = remove(0, "No longer needed.")
+
+        def unreadable(*_args, **_kwargs):
+            raise RuntimeError("lexical catalog is not ready: stale")
+
+        # A link index that cannot answer, as during a parser pass, only costs the report.
+        monkeypatch.setattr("evermatter.vault.find_inbound_wikilinks_many", unreadable)
+        unchecked = remove(0, "Covered elsewhere.")
+    assert "error" not in linked, linked
+    assert linked["links_broken"] == ["Compass", "Day route", "Night route"]
+    assert linked["links_broken_count"] == 3
+    assert "3 pages linked to this line" in linked["user_summary"]
+    assert "observations.move" in linked["next_action"]
+    assert "error" not in unlinked, unlinked
+    assert "links_broken" not in unlinked and "links_unchecked" not in unlinked
+    assert "error" not in unchecked, unchecked
+    assert unchecked["links_unchecked"] is True and "links_broken" not in unchecked
+    assert "could not check which pages link" in unchecked["user_summary"]
+
+
 def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, writer, monkeypatch):  # noqa: F811
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Record the route and its citations.", puts=(
