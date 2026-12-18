@@ -26,7 +26,7 @@ None.
 
 - `find-recall-efficiency`: the literal match keeps its exact contract; what keyword search answers beyond it is new.
 - `multilingual-recall`: the word-majority gate is stated for hybrid search only.
-- `context-activation`: what a recall that did not finish says when it found no lead. This narrows two requirements of open changes: "The recall reply leads with its outcome" in `speak-plainly-to-agents`, and "A cut recall names its follow-up call" in `keep-found-context-under-budget`.
+- `context-activation`: what a recall that did not finish says when it found no lead. This change also amends the two open requirements that said otherwise: "The recall reply leads with its outcome" in `speak-plainly-to-agents`, and "A cut recall names its follow-up call" in `keep-found-context-under-budget`.
 
 ## Impact
 

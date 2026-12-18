@@ -2,7 +2,7 @@
 
 ### Requirement: A recall that did not finish never reads as absence
 
-When a recall ran out of time or could not read part of memory, found no lead and kept nothing from an earlier recall, `user_summary` SHALL open by saying that memory did not finish searching and cannot say whether it holds this. `user_summary` and `next_action` SHALL both name `search_memory` with the names in the message as the next call, in place of `task_refresh`. A method reset SHALL still come first. A search that finished SHALL keep the plain sentence for no match.
+When a recall ran out of time or could not read part of memory, found no lead and kept nothing from an earlier recall, `user_summary` SHALL open by saying that memory did not finish searching and cannot say whether it holds this. `user_summary` and `next_action` SHALL both name `search_memory` with the names or key words in the message as the next call, in place of `task_refresh`. A method reset SHALL still come first. A search that finished SHALL keep the plain sentence for no match.
 
 #### Scenario: The deadline cuts a recall before it finds a lead
 

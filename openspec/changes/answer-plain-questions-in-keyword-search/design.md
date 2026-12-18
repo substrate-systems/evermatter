@@ -22,7 +22,7 @@ Keyword mode has two uses. A caller looks up an exact name, identifier or phrase
 ## Risks / Trade-offs
 
 - A question that no page answers now returns weak matches instead of nothing. Hybrid search does not: it drops a page that only BM25 found when the page holds less than a majority of the query's words. Keyword mode keeps such a page, because it has no other lane to find the answer and the hit is marked as partial.
-- BM25's word statistics count pages that a policy withholds, as they already do in hybrid search. Such a page is never returned or named, but it can change the order of two visible pages with close scores. Pages that the caller has no right to read at all stay out of the statistics.
+- BM25's word statistics count pages that a policy withholds, as they already do in hybrid search. Such a page is never returned or named, but it can change the order of two visible pages with close scores. Pages that the caller has no right to read at all stay out of the statistics. A caller who reads the visible pages can infer from a changed order that some withheld page holds a query word. This is accepted debt, not a guarantee: closing it needs statistics over the released pages, built once per policy and corpus version, for hybrid search as well.
 - A phrase that a page breaks over two lines does not match, because the stored text keeps its line breaks.
 - Every search that finds nothing literally pays for one BM25 query. The BM25 index already exists and the query is bounded.
 - A reader of the index outside this package must split the query into the same needles and add the same two steps, or its keyword answers differ.

@@ -2,7 +2,7 @@
 
 ### Requirement: Keyword search answers a plain question when nothing matches literally
 
-When a keyword search's literal match holds no page that the caller may see, the search SHALL rank the pages that the caller may see by BM25 on the query's content words. A withheld page SHALL neither hold back this answer nor appear in it. Ranking evidence, when requested, SHALL name the BM25 lane. The keyword fallback of hybrid search SHALL stay literal, because hybrid search has already ranked the query by BM25.
+When a keyword search's literal match holds no page that the caller may see, the search SHALL rank the pages that the caller may see by BM25 on the query's content words. A withheld page SHALL neither hold back this answer nor appear in it; word statistics may still count it, so it can change the order of visible pages. Ranking evidence, when requested, SHALL name the BM25 lane. The keyword fallback of hybrid search SHALL stay literal, because hybrid search has already ranked the query by BM25.
 
 #### Scenario: A question in ordinary words finds its page
 
