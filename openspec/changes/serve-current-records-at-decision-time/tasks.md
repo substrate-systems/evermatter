@@ -3,9 +3,9 @@
 ## 1. Base and sequencing
 
 - [x] 1.1 Move `serve-records-in-recall` tasks 2.3 and 2.4 here, as tasks 4.4 and 4.6. Leave a pointer to them in its tasks file.
-- [ ] 1.2 Record the archive order before this change archives:
-  1. Archive `serve-records-in-recall` with `openspec archive`, after its tasks 3.2 and 3.3 close with release evidence.
-  2. Reconcile the vault-skills delta with `keep-found-context-under-budget`: the change that archives second carries the other's wording.
+- [x] 1.2 Record the archive order before this change archives:
+  1. Archive `serve-records-in-recall` with `openspec archive`, after its tasks 3.2 and 3.3 close with release evidence. Done in this change's pull request.
+  2. Reconcile the vault-skills delta with `keep-found-context-under-budget`: the change that archives second carries the other's wording. This change archives first, so task 3.3 of that change carries the step.
   - Check: every MODIFIED block keeps the requirements and scenarios that later work added.
 - [x] 1.3 Run the blind plan critic on the proposal, the design and the spec deltas with the code anchors, and fix each finding that changes a decision.
 

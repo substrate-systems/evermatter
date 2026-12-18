@@ -17,5 +17,6 @@
 ## 3. Delivery
 
 - [x] 3.1 Update the tool description, the shipped skill and the docs, and add the user note.
-- [ ] 3.2 Complete two independent review passes and required CI, then publish through the ordinary release.
-- [ ] 3.3 Verify the published wheel and sync and archive the completed change.
+- [x] 3.2 Complete two independent review passes and required CI, then publish through the ordinary release.
+- [x] 3.3 Verify the published wheel and sync and archive the completed change.
+  - Evidence: #3494 carries both review passes; release 0.217.0 is the first that holds it; the published 0.248.1 wheel contains `records_digest` and the `working_set.records` span.
