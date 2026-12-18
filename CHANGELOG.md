@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.248.1](https://github.com/substrate-systems/evermatter/compare/v0.248.0...v0.248.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **read-only:** keep a rebound vault read-only, and point a refused save at the writable vault ([#4235](https://github.com/substrate-systems/evermatter/issues/4235)) ([49de5a1](https://github.com/substrate-systems/evermatter/commit/49de5a149e84557c69c606ceff483adc1dd25883))
+* **read-only:** keep the install manifest on the served vault, and say why a service file is not read ([#4239](https://github.com/substrate-systems/evermatter/issues/4239)) ([f29d672](https://github.com/substrate-systems/evermatter/commit/f29d67261e7b89dddde5e9734f4e40c0bad817f6))
+* **read-only:** name only a wait a person can keep, and the folder that is closed ([#4242](https://github.com/substrate-systems/evermatter/issues/4242)) ([69c0afd](https://github.com/substrate-systems/evermatter/commit/69c0afd178c5ab5eea64847b0274aa9828efe644))
+* **store:** stop re-settling evicted originals on every sweep ([#4238](https://github.com/substrate-systems/evermatter/issues/4238)) ([ee49f7a](https://github.com/substrate-systems/evermatter/commit/ee49f7a92ed5c593b6d2b29bda6ab83b916df65e))
+* **units:** make the withheld move step and its weak-relation step true, and give link names a public helper ([#4232](https://github.com/substrate-systems/evermatter/issues/4232)) ([9246d94](https://github.com/substrate-systems/evermatter/commit/9246d94eae6137e9bb1d7e259f7f1db8e95f56b3))
+
+
+### Performance
+
+* make record queries, saves and keyword recall faster on large vaults ([#4240](https://github.com/substrate-systems/evermatter/issues/4240)) ([94aa85c](https://github.com/substrate-systems/evermatter/commit/94aa85cf162160908e7d492f1c62b4b562e58c41))
+
 ## [0.248.0](https://github.com/substrate-systems/evermatter/compare/v0.247.1...v0.248.0) (2026-12-18)
 
 
