@@ -7,6 +7,10 @@ When a domain carries a `proactive_capture` value below the vault-wide one, `act
 - **WHEN** the vault-wide value is silent and the domain `health` carries advisory
 - **THEN** the packet carries `capture_scopes` saying health asks first and that it outranks the capture policy, and `capture_policy` is unchanged
 
+#### Scenario: An MCP-only caller reads the list in the compact reply
+- **WHEN** an MCP client with no hooks calls `activate_context` without asking for the full reply, and `health` carries advisory
+- **THEN** the compact reply carries `capture_scopes` at its top level, not under `diagnostics`
+
 #### Scenario: A label cannot reach the block
 - **WHEN** an agent's own vocabulary save sets the label of `health` to several lines of text
 - **THEN** the block names `health` by its key and carries none of the label
