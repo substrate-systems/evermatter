@@ -84,7 +84,11 @@ _SYSTEM_FIELDS = frozenset(
 
 
 def _profile_system_fields(manifest: collections.CollectionManifest) -> frozenset[str]:
-    profile = profile_for(manifest.semantic_profile)
+    return _system_fields(manifest.semantic_profile)
+
+
+def _system_fields(semantic_profile: str) -> frozenset[str]:
+    profile = profile_for(semantic_profile)
     return frozenset(
         {
             COLLECTION_ID_FIELD,
@@ -2602,6 +2606,17 @@ def selection_columns(
     table's column. None when the selection reads every column (a profile) or names a column in a
     shape that validation refuses.
     """
+    roots = _named_selection_roots(filters=filters, sort_by=sort_by, date_column=date_column, aggregate=aggregate)
+    if roots is None:
+        return None
+    dated = date_from or date_to or (aggregate and DEFAULT_DATE_COLUMN in manifest.schema.fields)
+    if date_column is None and dated:
+        roots.add(DEFAULT_DATE_COLUMN)  # it bounds dates and orders `latest`
+    return roots
+
+
+def _named_selection_roots(*, filters: object, sort_by: object, date_column: object, aggregate: object) -> set[str] | None:
+    """The top-level names that `selection_columns` reads from the query alone, before its default date column."""
     if aggregate is not None and (not isinstance(aggregate, str) or is_profile_aggregate(aggregate)):
         return None  # a profile reads every column
     aggregated = aggregate.split(":", 1)[1] if isinstance(aggregate, str) and ":" in aggregate else None
@@ -2619,10 +2634,47 @@ def selection_columns(
             if type(column) is not str or not column.strip():
                 return None
             roots.add(column.strip().split(".", 1)[0])
-    dated = date_from or date_to or (aggregate and DEFAULT_DATE_COLUMN in manifest.schema.fields)
-    if date_column is None and dated:
-        roots.add(DEFAULT_DATE_COLUMN)  # it bounds dates and orders `latest`
     return roots
+
+
+def _projects_links(
+    link_fields: Iterable[str], *, columns: object, aggregate: object, date_column: object, date_from: object,
+    date_to: object,
+) -> bool:
+    """Whether a query's reply shows a value of one of `link_fields`, which only the ordinary release path projects."""
+    link_fields = frozenset(link_fields)
+    if not link_fields:
+        return False
+    reads_all = (not columns or aggregate is not None
+                 or date_column is None and (date_from is not None or date_to is not None))
+    return reads_all or any(type(name) is str and name.split(".", 1)[0] in link_fields for name in columns)
+
+
+def records_snapshot_exit(
+    semantic_profile: str, link_fields: Iterable[str], arguments: Mapping[str, Any],
+) -> str | None:
+    """The reason a flat Records query of a collection read on the detached snapshot would leave it, else None.
+
+    The routing asks before the read starts, from the declaration it proved, so such a read starts on the ordinary
+    release path and runs its body and receipt once. It names only exits that `query_collection` would also take
+    for these arguments; anything it cannot decide from them is left to that read, which raises the exit itself.
+    """
+    if arguments.get("view") is not None:
+        return None  # a saved view's shaping comes from the manifest, which the read resolves
+    if not isinstance(arguments.get("columns"), (list, type(None))):
+        return None  # validation refuses this shape on either path
+    roots = _named_selection_roots(
+        filters=arguments.get("filters"), sort_by=arguments.get("sort_by"),
+        date_column=arguments.get("date_column"), aggregate=arguments.get("aggregate"),
+    )
+    if roots is not None and roots & _system_fields(semantic_profile):
+        # The read leaves for `system_fields`, or for `unstaged_selection` where it cannot stage that selection.
+        return "system_fields"
+    if _projects_links(link_fields, columns=arguments.get("columns"), aggregate=arguments.get("aggregate"),
+                       date_column=arguments.get("date_column"), date_from=arguments.get("date_from"),
+                       date_to=arguments.get("date_to")):
+        return "projected_links"
+    return None
 
 
 def _selection_roots(manifest: collections.CollectionManifest, **query: Any) -> set[str] | None:
@@ -3275,6 +3327,8 @@ def query_collection(
     if getattr(adapter, "detached_records_snapshot", False):
         from .collection_store.connection import RecordsSnapshotIneligible
 
+        # The routing decides these exits before the read starts (`records_snapshot_exit`); these raises
+        # stay for what it could not see, such as a manifest that changed after its proof.
         if roots is None:
             raise RecordsSnapshotIneligible("unstaged_selection", beside=True)
         if roots & _profile_system_fields(manifest):
@@ -3282,9 +3336,8 @@ def query_collection(
         # A link can need live corpus, retired-path or prior-claim evidence. Decide
         # before selection so a fallback cannot repeat an already charged scan.
         link_fields = {link.path[0] for link in collections.declared_links(checked.schema)}
-        reads_all = (not columns or aggregate is not None
-                     or date_column is None and (date_from is not None or date_to is not None))
-        if link_fields and (reads_all or any(name.split(".", 1)[0] in link_fields for name in columns)):
+        if _projects_links(link_fields, columns=columns, aggregate=aggregate, date_column=date_column,
+                           date_from=date_from, date_to=date_to):
             raise RecordsSnapshotIneligible("projected_links", beside=True)
     query: dict[str, Any] = {
         "filters": filters or [],
