@@ -101,6 +101,8 @@ WITHHELD_EVERY = 10
 TOMBSTONED = (10, 20, 30)
 UPLOAD_THREADS = 2
 MODELS = os.environ.get("EVERMATTER_READ_ENGINE_DRILL_MODELS") == "1"
+# Opt-in: each arm traces its allocations and reports what its resident memory holds. It slows the arm, so its ratios are not read.
+MEMORY = os.environ.get("EVERMATTER_READ_ENGINE_DRILL_MEMORY") == "1"
 #: A performance-profile service's model settings, which every arm and the seed process run under when MODELS is
 #: on. The recall encoder is the default one, so no setting names it; each arm reports what it resolved.
 MODEL_ENV = {
@@ -579,6 +581,35 @@ def rss_mb():
     return None
 
 
+def memory_breakdown():
+    """What this process's resident memory holds: Python objects, numpy arrays, and the native rest (models, SQLite, interpreter)."""
+    import tracemalloc
+
+    numpy_domain = 389047  # numpy reports its array buffers to tracemalloc under this domain
+    rollup = {}
+    with open("/proc/self/smaps_rollup") as status:
+        for line in status:
+            name, _, value = line.partition(":")
+            if value.strip().endswith("kB"):
+                rollup[name] = int(value.split()[0]) / 1024
+    snapshot = tracemalloc.take_snapshot()
+    arrays = snapshot.filter_traces([tracemalloc.DomainFilter(True, numpy_domain)])
+    objects = snapshot.filter_traces([tracemalloc.DomainFilter(False, numpy_domain)])
+    numpy_mb = sum(stat.size for stat in arrays.statistics("filename")) / 2**20
+    python_mb = sum(stat.size for stat in objects.statistics("filename")) / 2**20
+    tracing_mb = tracemalloc.get_tracemalloc_memory() / 2**20
+    rss = rollup.get("Rss", 0.0) - tracing_mb
+    return {
+        "rss_mb": rss, "anonymous_mb": rollup.get("Anonymous", 0.0) - tracing_mb, "swap_mb": rollup.get("Swap", 0.0),
+        "python_objects_mb": python_mb, "numpy_arrays_mb": numpy_mb, "native_rest_mb": rss - python_mb - numpy_mb,
+        "tracing_overhead_mb": tracing_mb,
+        "python_top_files": [
+            {"file": stat.traceback[0].filename.split("site-packages/")[-1].split("/src/")[-1], "mb": stat.size / 2**20}
+            for stat in objects.statistics("filename")[:15]
+        ],
+    }
+
+
 def vector_counts(root):
     """What the vault's vector sidecars hold, read from the sidecars themselves."""
     from evermatter import embeddings
@@ -885,6 +916,7 @@ def run_arm(root, output, kind, seconds, pages):
         "switch_interval_s": sys.getswitchinterval(),
         "embeddings": "off" if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS") else "on",
         "models": models,
+        "memory": memory_breakdown() if MEMORY else None,
     }
     Path(output).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
@@ -1069,4 +1101,8 @@ if __name__ == "__main__":
     if kind_arg == "seed":
         build_seed_models(Path(root_arg), Path(output_arg))
     else:
+        if MEMORY:
+            import tracemalloc
+
+            tracemalloc.start()
         run_arm(Path(root_arg), Path(output_arg), kind_arg, float(seconds_arg), int(pages_arg))
