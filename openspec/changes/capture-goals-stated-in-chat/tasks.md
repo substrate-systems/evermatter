@@ -1,6 +1,6 @@
 ## 1. Text
 
-- [x] 1.1 Add the goal sentence to `domain_profiles.ABOUT` (the hook renders the served `about`; it holds no copy). The agent cannot see which categories a curation role maps, so the sentence names the roles and the existing call that lists their categories (`inspect_memory` `schema.inspect`, subject `context-roles`) rather than naming categories, which would fix vocabulary in code.
+- [x] 1.1 Add the goal sentence to the profiles block's `about` (the hook renders the served text; it holds no copy). The service lists the categories in it from the registry projection that curation reads; a restricted caller gets no categories.
 - [x] 1.2 Update the scaffold's profile and authoring guidance (`references/profiles.md` goals section; the versioned authoring contract in `semantic-authoring.md` keeps its general tags rule, and the profiles reference states the domain-membership condition where the save is described) to state the curation conditions: a compiled note with the domain in `topics` (tags do not count) and a category a curation role maps; keep it generic.
 - [x] 1.3 Add a user note.
 
