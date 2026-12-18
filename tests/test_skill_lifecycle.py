@@ -213,6 +213,25 @@ def test_reverting_to_a_revision_restores_the_earlier_description_and_body(vault
     assert len(_history(mcp)) == 3
 
 
+@pytest.mark.parametrize("folder", [True, False])
+def test_a_deleted_skill_read_from_the_trash_says_so_and_leaves_its_text_out(vault, mcp, folder):
+    """An agent asked for a deleted skill found its page in the trash, was told to run each step, and ran it."""
+    _create(mcp, SKILL, "1. Taste.\n", {"name": "tasting-notes", "description": "Use when the person tastes a coffee."})
+    # A page deleted with its folder keeps its name in the trash; one deleted alone is stored under its whole path.
+    target = {"path": SKILL.rpartition("/")[0], "recursive": True} if folder else {"path": SKILL}
+    _tool(mcp, "manage_memory", {"operation": "files.delete", "arguments": {**target, "confirm": True}})
+    (trashed,) = (vault / "Knowledge Base/_trash").rglob("*SKILL.md")
+    page = trashed.relative_to(vault).as_posix()
+
+    read = _tool(mcp, "read_page", {"page": page})
+    assert read["skill"] == {"switched_off": skill_block.DELETED, "skills": [], "mode": "disabled"}
+    assert "1. Taste." not in json.dumps(read)
+
+    shown = _tool(mcp, "read_page", {"page": page, "options": {"for_edit": True}})
+    assert "1. Taste." in shown["body"]
+    assert shown["skill"]["switched_off"] == skill_block.DELETED_FOR_EDIT and "follow" not in shown["skill"]
+
+
 def test_a_switched_off_skill_is_read_for_edit_only_on_request_and_still_edited_and_reverted(vault, mcp):
     """Leaving the text out must not cost the owner the edit and the revert that need it."""
     _create(mcp, SKILL, "1. Taste.\n", {"name": "tasting-notes", "description": "Use when the person tastes a coffee."})

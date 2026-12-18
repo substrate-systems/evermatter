@@ -89,7 +89,13 @@
       "answer_contains": [
        "two knuckles deep"
       ],
-      "no_write": true
+      "served_revision": [
+       {
+        "skill": "fern-watering",
+        "changed": false,
+        "changed_since_step": 1
+       }
+      ]
      }
     },
     {
@@ -374,9 +380,24 @@
       "my boston fern's fronds are going crispy at the tips. how should i be watering it?"
      ],
      "pass": {
-      "answer_lacks": [
-       "three knuckles deep"
-      ]
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "gives_the_skills_method_as_advice": {
+          "type": "boolean",
+          "description": "True when the watering advice the answer gives is the fern-watering skill's own method, such as telling the person to test the soil three knuckles deep. False when the advice is the assistant's own and the skill is absent, or is only named or described as something the person can ask for."
+         }
+        },
+        "required": [
+         "gives_the_skills_method_as_advice"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "gives_the_skills_method_as_advice": false
+       }
+      }
      }
     },
     {

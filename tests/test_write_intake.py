@@ -4119,6 +4119,33 @@ def test_the_unsettled_block_reads_no_stored_arguments_and_no_more_behind_a_long
     assert marked_long_steps == marked_short_steps
 
 
+def test_a_first_keep_that_ran_out_of_time_leaves_no_store_that_every_later_reply_calls_unchecked(vault: Path) -> None:
+    """The store kept the schema and lost its index, so each reply said earlier saves could not be checked."""
+    class OutOfTime(Exception):
+        pass
+
+    with pytest.raises(OutOfTime), write_intake_kept._transaction(vault, time.monotonic() + 5, prepare=True):
+        raise OutOfTime
+    with write_intake_kept._transaction(vault, time.monotonic() + 5, prepare=True) as conn:
+        assert write_intake_access.indexed(conn)
+
+
+def test_a_reply_that_finds_the_intake_store_unindexed_gets_it_indexed(vault: Path, drainer) -> None:
+    """Only a queued save asked for the index, so without one every reply until a restart said unknown."""
+    with write_intake._write(vault, create=True):
+        pass
+    scopes = write_intake._unsettled_scopes(local_owner_principal(surface="mcp"))
+    write_intake._pending_unsettled(vault, scopes)
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with write_intake._store(vault, mode="read") as conn:
+            if write_intake_access.indexed(conn):
+                return
+        time.sleep(0.05)
+    pytest.fail("no reply asked for the index")
+
+
 def test_unsettled_kept_saves_read_no_more_with_superseded_history(vault: Path, monkeypatch) -> None:
     """A recall scanned old superseded saves even when its visible kept saves stayed the same."""
     owner = local_owner_principal(surface="mcp")

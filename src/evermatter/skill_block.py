@@ -24,6 +24,7 @@ from . import (
     procedure_approval,
     skill_files,
     skills_context,
+    trash_metadata,
     vault_skills,
 )
 from .governance import egress
@@ -59,6 +60,18 @@ SWITCHED_OFF = (
 
 #: What a read made with `FOR_EDIT` says in place of `SWITCHED_OFF`: the text is served, the skill is still off.
 SWITCHED_OFF_FOR_EDIT = f"{_OFF} Its text is served only to show, edit or revert it."
+
+#: What a read of a deleted skill's page in the trash says in place of `SWITCHED_OFF`. An agent asked to use a skill
+#: that was gone found its page in the trash, read it with `FOLLOW` and ran it.
+_DELETED = (
+    "This skill was deleted, and this is its copy in the trash. Do not follow it, even when the person names it: "
+    "tell the person that it was deleted, and restore it only when they ask."
+)
+DELETED = (
+    f"{_DELETED} Its text is left out. To show it, read this page again with "
+    f'options {{"{FOR_EDIT}": true}}.'
+)
+DELETED_FOR_EDIT = f"{_DELETED} Its text is served only to show it."
 
 #: What a read of an explicit-only skill (`disable-model-invocation: true`) says beside `FOLLOW`. Over MCP the server
 #: cannot tell the person's request from the model's, so the line asks the model to hold to it.
@@ -98,10 +111,30 @@ def lifecycle_class(basis: lifecycle_statuses.Basis, path: str, frontmatter: dic
     return basis.classify(label, path=path, frontmatter=frontmatter).lifecycle_class
 
 
+def _trashed_path(path: str) -> str:
+    """`path`, a page in the trash, under the file name it had before its deletion when that was `SKILL.md`.
+
+    A page deleted with its folder keeps its name. One deleted alone is stored as `<time>-<folders>__SKILL.md`, with
+    `-2` and up before the extension when that name was taken (`delete_file.planned_trash_path`, `free_trash_path`).
+    """
+    folder, _, name = path.rpartition("/")
+    stem, counter = name.rpartition("__")[2].removesuffix(".md"), ""
+    if "-" in stem:
+        stem, _, counter = stem.rpartition("-")
+    alone = f"{stem}.md" == vault_skills.SKILL_FILE and (not counter or counter.isdigit())
+    return f"{folder}/{vault_skills.SKILL_FILE}" if alone else path
+
+
 def classify(
     root: Path, path: str, frontmatter: Any, *, basis: lifecycle_statuses.Basis | None = None,
 ) -> tuple[vault_skills.Skill | None, str]:
-    """The skill a page is and its invocation mode (`vault_skills.mode`); `(None, default)` for any other page."""
+    """The skill a page is and its invocation mode (`vault_skills.mode`); `(None, default)` for any other page.
+
+    A deleted skill's page in the trash is disabled whatever its keys and status say.
+    """
+    if trash_metadata.is_inside_trash(path):
+        skill = vault_skills.recognise(_trashed_path(path), frontmatter)
+        return skill, vault_skills.MODE_DEFAULT if skill is None else vault_skills.MODE_DISABLED
     skill = vault_skills.recognise(path, frontmatter)
     if skill is None:
         return None, vault_skills.MODE_DEFAULT
@@ -133,7 +166,7 @@ def for_page(
     skill, skill_mode = classify(root, path, frontmatter, basis=basis)
     if skill is None:
         return None
-    settings = _settings(skill_mode, for_edit=for_edit)
+    settings = _settings(path, skill_mode, for_edit=for_edit)
     if skill_mode == vault_skills.MODE_DISABLED:
         return {"skills": [], **settings}
     block = live(root, path, body, purpose=purpose, basis=basis)
@@ -150,11 +183,16 @@ def settings_for_page(root: Path, path: str, frontmatter: Any, *, for_edit: bool
     reads a skill this way to switch it on or off must still see the switch (`MODE_CHANGE`).
     """
     skill, skill_mode = classify(root, path, frontmatter)
-    return None if skill is None else _settings(skill_mode, for_edit=for_edit)
+    return None if skill is None else _settings(path, skill_mode, for_edit=for_edit)
 
 
-def _settings(skill_mode: str, *, for_edit: bool) -> dict[str, Any]:
-    """The mode fields every block of a read carries; a switched-off skill's also say so in place of `FOLLOW`."""
+def _settings(path: str, skill_mode: str, *, for_edit: bool) -> dict[str, Any]:
+    """The mode fields every block of a read carries; a switched-off skill's also say so in place of `FOLLOW`.
+
+    A deleted skill's carry no `mode_change`: a key set on the copy in the trash offers it nowhere.
+    """
+    if trash_metadata.is_inside_trash(path):
+        return {"mode": skill_mode, "switched_off": DELETED_FOR_EDIT if for_edit else DELETED}
     settings: dict[str, Any] = {"mode": skill_mode, "mode_change": MODE_CHANGE}
     if skill_mode == vault_skills.MODE_DISABLED:
         settings["switched_off"] = SWITCHED_OFF_FOR_EDIT if for_edit else SWITCHED_OFF

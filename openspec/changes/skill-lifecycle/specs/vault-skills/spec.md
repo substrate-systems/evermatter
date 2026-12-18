@@ -93,7 +93,7 @@ A skill's `disable-model-invocation` and `user-invocable` keys SHALL set its mod
 
 ### Requirement: A read says how a skill's mode applies
 
-A read of an explicit-only skill SHALL carry a line that the skill runs only when the person names it. A read of a disabled skill SHALL leave out its text and say that it is switched off, must not be followed, and opens for editing with `for_edit`. A `for_edit` read SHALL serve the text and say the same.
+A read of an explicit-only skill SHALL carry a line that the skill runs only when the person names it. A read of a disabled skill SHALL leave out its text and say that it is switched off, must not be followed, and opens for editing with `for_edit`. A `for_edit` read SHALL serve the text and say the same. A read of a deleted skill's copy in the trash SHALL do as for a disabled skill, and say that the skill was deleted.
 
 #### Scenario: A disabled skill read by path
 
@@ -105,6 +105,12 @@ A read of an explicit-only skill SHALL carry a line that the skill runs only whe
 
 - **WHEN** an agent reads a disabled skill with `for_edit: true`
 - **THEN** the result holds the skill's body and the switched-off block, and no follow text
+
+#### Scenario: A deleted skill read from the trash
+
+- **WHEN** an agent deletes a skill and then reads its copy in the trash
+- **THEN** the result says that the skill was deleted and must not be followed
+- **AND** the result holds none of the skill's text, no follow text and no keys that change its mode
 
 #### Scenario: A disabled skill is edited and reverted
 
