@@ -48,7 +48,7 @@ An inventory of `src/evermatter` at this change's base found 76 places that read
   - Index on `category_key`.
   - It follows `unit_row_keys`: one row per extra category, positions 1 and up. The primary stays in `semantic_units.category` and is not repeated.
   - `category_key` is the registry-independent normalized label, so no registry save makes a row stale.
-- **Graph store:** the same rows in `graph_unit_categories`, keyed on the unit node.
+- **Graph store:** the same rows in `graph_unit_categories`, keyed on the unit node, created by the graph's own row DDL (`epistemic_graph.create_row_schema`).
 - **Summaries:** `structure_json` summaries and graph node `metadata` carry `categories` as an additive list. A reader that finds no list reads `[primary]`. `STRUCTURAL_FORMAT` does not change, because occurrence keys stay as they are.
 
 ### D3. Identity
@@ -76,23 +76,24 @@ An anonymous unit's reference is its fingerprint: `parent#unit-<fingerprint>` (`
 - `$contains` keeps its substring meaning, and matches when any category contains the operand.
 - `$exists` is unchanged. `$all` stays refused, as for every string field.
 
-For a single-category unit, every existing filter keeps its result. The candidate SQL tests `u.category` or an `EXISTS` on `unit_categories`, never a plain join, so a unit is proposed once and `$ne` is not satisfied by a row for another category. The exact check runs on the interpreted unit, as today.
+For a single-category unit, every existing filter keeps its result. The candidate SQL is a `UNION` of two arms, each read through an index. The first arm reads `semantic_units` by `category`, as today. The second reads `unit_categories` by `category_key`, then fetches each unit by its key. A correlated `EXISTS` inside an `OR` would stop SQLite from planning the OR as an index union, and every category-seeded read would scan `semantic_units`. The union proposes each unit once. `$ne` is decided on the interpreted unit, never by a row for another category. The exact check runs on the interpreted unit, as today.
 
 ### D6. Definitions and skills on demand
 
 - Category entries gain two optional attributes in the categories registry only:
   - `teach`: at most 160 characters;
-  - `skill`: the name of the skill that applies to units of the category, checked for shape only.
+  - `skill`: the name of the skill that applies to units of the category. A save checks only its shape, because skills can be added later. A read serves the name only when it resolves to a skill the caller can see (`skills_context.live_skills`); otherwise it serves `skill_state: unresolved` and no name.
 
   Kinds and relations keep their own `teach` rule, and no other registry changes.
-- `schema.inspect` with subject `categories` returns each entry's `description`, `teach` and `skill`.
+- `schema.inspect` with subject `categories` returns each entry's `description`, `teach` and `skill`, with the same resolution rule.
+- The shipped `goal` entry carries a `teach` line.
 - Bootstrap does not change.
 
 ### D7. Profiles
 
 Each served profile line that is a semantic unit carries `categories`. The block carries `category_definitions`: for each category its lines use, the `teach` line or else the `description`, and the `skill` when set.
 
-Profile lines are budgeted first. Definitions fill what is left of `budgets.profiles_max_chars`, and a definition that does not fit is counted in `definitions_omitted`, an integer, never in `omitted`. These readers change:
+Profile lines are budgeted first. Definitions fill what is left of `budgets.profiles_max_chars`, and a definition that does not fit is counted in `definitions_omitted`, an integer, never in `omitted`. The compact reply keeps `definitions_omitted`, and the hook renders it as one line telling the agent to read the rest with `schema.inspect`. These readers change:
 - `session_units.serve` adds `categories` to each `{ref, text}` line.
 - `domain_profiles.item_line` writes `[goal]` before the text, so the budget counts what the hook writes.
 - The retrieve-nudge hook's `_format_domain_profiles_block` renders the category prefix and one definitions line. The source is in `plugins/claude-code`, and the cloud copies are generated from it.
@@ -108,7 +109,7 @@ Profile lines are budgeted first. Definitions fill what is left of `budgets.prof
 ### D9. Migration through the parser pass
 
 - The grammar change raises `semantic_index.PARSER_VERSION`, because a newer parser must not reuse an older parser's interpretation of the same bytes. `STRUCTURAL_FORMAT` does not change.
-- The lexical `SCHEMA_VERSION` does not change. A lexical bump leaves every catalogue behind this build (`vault_store/rederive.py`), so all lexical reads would stop until a full rebuild. The new tables are created with `CREATE TABLE IF NOT EXISTS` in the shared catalogue DDL (`create_catalogue_schema`), which both the file-mode sidecar setup and the store's owner schema run.
+- The lexical `SCHEMA_VERSION` does not change. A lexical bump leaves every catalogue behind this build (`vault_store/rederive.py`), so all lexical reads would stop until a full rebuild. The new tables are created with `CREATE TABLE IF NOT EXISTS`. `unit_categories` is created in the shared catalogue DDL (`create_catalogue_schema`), which both the file-mode sidecar setup and the store's owner schema run. `graph_unit_categories` is created in `epistemic_graph.create_row_schema`, which the store's owner schema also runs.
 - **Store mode.**
   - The owner schema rises to version 15, `UNIT_CATEGORIES_OWNER_VERSION`, whose pass fills the new rows.
   - `SERVING_OWNER_FLOOR` stays at 13, so answers keep serving during the pass. That holds because every reader of the new rows treats a parent the pass has not reached as unproven (below).

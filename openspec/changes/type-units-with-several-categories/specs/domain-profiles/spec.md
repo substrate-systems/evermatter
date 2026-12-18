@@ -14,3 +14,10 @@ A served profile line that is a semantic unit SHALL carry `categories`, and ever
 #### Scenario: The compact reply keeps the categories
 - **WHEN** a client receives the compact form of a maps response that serves a `[goal]` line
 - **THEN** the line keeps its `categories` and the block keeps its `category_definitions`
+
+### Requirement: A dropped category definition stays visible
+The compact reply SHALL keep `definitions_omitted`, and the rendered block SHALL show it with the way to read the missing definitions.
+
+#### Scenario: The agent learns a definition was dropped
+- **WHEN** the block serves a `[goal]` line but has no room for the definition of `goal`
+- **THEN** the rendered block says that one definition was not shown and names `schema.inspect` as the way to read it

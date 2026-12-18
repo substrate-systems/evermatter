@@ -7,14 +7,14 @@
 
 ## 2. Storage and migration
 
-- [ ] 2.1 Add `unit_categories` and `graph_unit_categories` to the shared catalogue DDL under D2. Emit their rows from `unit_rows.py` and the graph builder, and carry the list in `structure_json` and node metadata.
+- [ ] 2.1 Add `unit_categories` to the shared catalogue DDL and `graph_unit_categories` to `epistemic_graph.create_row_schema` under D2. Emit their rows from `unit_rows.py` and the graph builder, and carry the list in `structure_json` and node metadata.
 - [ ] 2.2 Raise `PARSER_VERSION`. Add owner version 15 for the new rows, keep `SERVING_OWNER_FLOOR` at 13, and move `SERVING_CHECKED_THROUGH` to 15 after checking each new reader under D9.
 - [ ] 2.3 Run the parser pass and re-embed once on a synthetic vault at realistic counts, after `harness resources admit`. Record the figure in the programme's private evidence.
 
 ## 3. Readers
 
 - [ ] 3.1 Add `language.unit_has(unit, trait)` over the kind and every category, and route every trait reader through it.
-- [ ] 3.2 Switch the candidate SQL in `lexstore.py`, `epistemic_graph.py`, `vocabulary/usage.py` and `dreamer_families.py` to an `EXISTS` test on the new tables.
+- [ ] 3.2 Switch the candidate SQL in `lexstore.py`, `epistemic_graph.py`, `vocabulary/usage.py` and `dreamer_families.py` to the two-arm `UNION` of D5. Check with `EXPLAIN QUERY PLAN` that both arms use an index.
 - [ ] 3.3 Apply every SET and PRIMARY ruling of D11, module by module.
 - [ ] 3.4 Evaluate `unit.category` and `unit.category_key` filters over the set under D5.
 - [ ] 3.5 Give shipped `question` the `question` trait, and replace the question name tests in `epistemic_graph.py` and `audit.py` with trait reads.
@@ -23,7 +23,7 @@
 
 ## 4. Definitions, profiles and writes
 
-- [ ] 4.1 Accept `teach` and `skill` on category entries in `vocabulary/registry.py`, return them from `schema.inspect`, and ship category `goal`.
+- [ ] 4.1 Accept `teach` and `skill` on category entries in `vocabulary/registry.py`, and return them from `schema.inspect` with the skill resolution rule of D6. Ship category `goal` with a `teach` line.
 - [ ] 4.2 Serve `categories` and `category_definitions` under D7: `session_units.serve`, `domain_profiles.item_line`, `recall_summary`, and the retrieve-nudge hook's source and generated copies.
 - [ ] 4.3 Accept a string or a list for `category` in `add_observation` and `observe_memory`, with validation equal to commit. Apply the multi-category read rule if `show-existing-observations-before-append` has merged.
 - [ ] 4.4 Teach the list form in the scaffold skill's capture guidance: add a second category only when the statement must be found under both.
