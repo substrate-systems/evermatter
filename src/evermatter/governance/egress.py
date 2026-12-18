@@ -7357,7 +7357,8 @@ def _held_fast_evidence(vault_root: Path, rel_path: str) -> Any | None:
 RELOCATION_WITHHELD_NEXT_ACTION = (
     "This preview shows no lines and gives no `transition_token`, because you cannot read in full every page this "
     "change rewrites. Tell the owner that this move or embed can't be previewed here. A change that adds a line to a "
-    "profile page needs a client that can read both pages in full; any other change can be sent without a token."
+    "profile page or adds a weak relation needs a client that can read both pages in full; any other change can be "
+    "sent without a token."
 )
 
 

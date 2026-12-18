@@ -209,7 +209,7 @@ def visible_referrers(
             hit.path for hits in inbound.values() for hit in hits
             if addresses(vault.split_wikilink_target(hit.raw_target)[1].removeprefix("#"))
         }
-        own_names = set(vault._inbound_target_forms(path)[1:])
+        own_names = set(vault.link_names(path))
         # The page's own links count as the write leaves them: a link the same write deletes
         # breaks nothing. They resolve against `home`, the page before the write.
         normalized = after_text.replace("\r\n", "\n").replace("\r", "\n")
