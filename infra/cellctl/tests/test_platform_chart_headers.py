@@ -2270,8 +2270,8 @@ def test_uploads_refuse_a_traefik_read_timeout_that_would_cut_the_body(timeout: 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 @pytest.mark.parametrize(("setting", "refused"), [
-    (("--set", "cloudGateway.enabled=false"), "cloudGateway.uploadCellIds requires cloudGateway.enabled"),
-    (("--set", "cellctl.enabled=false"), "cloudGateway.uploadCellIds requires cellctl.enabled"),
+    (("--set", "cloudGateway.enabled=false"), "cloudGateway.uploadCellIds or cloudGateway.uploadAllCells requires cloudGateway.enabled"),
+    (("--set", "cellctl.enabled=false"), "cloudGateway.uploadCellIds or cloudGateway.uploadAllCells requires cellctl.enabled"),
 ])
 def test_uploads_refuse_to_select_cells_that_no_one_keys(setting: tuple[str, str], refused: str) -> None:
     # A gateway that selects a cell the controller never keys offers a handoff that cannot work.
