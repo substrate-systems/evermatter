@@ -79,6 +79,32 @@ def test_needs_schema_command_gets_schema_injected(vault: Path):
     assert created, "capture_source should have written a source file"
 
 
+@pytest.mark.parametrize("names_the_vault", ["environment", "argument"])
+def test_an_edit_lands_when_the_vault_path_is_spelled_another_way(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names_the_vault: str
+):
+    """Windows can spell one folder with an 8.3 short name; a symlink is the portable stand-in."""
+    page = vault / "Knowledge Base/Notes/Insights/spelling.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("---\ntype: insight\nstatus: active\n---\n# Spelling\n", encoding="utf-8")
+    alias = tmp_path / "alias"
+    alias.symlink_to(vault, target_is_directory=True)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(alias))
+
+    product_invoke.invoke_product(
+        "observe_memory",
+        {
+            "path": page.relative_to(vault).as_posix(),
+            "operation": "add",
+            "category": "finding",
+            "content": "the seam resolves the vault path",
+        },
+        vault_root=alias if names_the_vault == "argument" else None,
+    )
+
+    assert "the seam resolves the vault path" in page.read_text(encoding="utf-8")
+
+
 def test_explicit_uninitialized_root_allows_scan_only(tmp_path: Path):
     plain = tmp_path / "plain-folder"
     plain.mkdir()

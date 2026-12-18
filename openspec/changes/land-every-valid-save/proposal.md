@@ -30,7 +30,7 @@ The notice also needs one rule for the caller's own failed saves, so that each r
 
 - `remember` keeps its note-contract refusals at the call. The agent still holds the content, so nothing is lost.
 - The acceptance check keeps its shape. This change adds no stored basis mark, target key, verdict column or index.
-- Under contention, a refusal that depends on vault state stays at the replay. The exceptions run at the call where their guards allow: the declared value, untyped-link, generic relation line, taken Evidence filename and Source page refusals, and the snapshot checks. The relation disposition refusal and a relation refusal that the registry or the vault mode decides stay at the replay. The existing kept, settle and redeem paths tell a late refusal.
+- Under contention, a refusal that depends on vault state stays at the replay. The exceptions run at the call where their guards allow: the refusals that `busy-write-intake` defines, the generic relation line, taken Evidence filename and Source page refusals, and the snapshot checks. The relation disposition refusal stays at the replay. The existing kept, settle and redeem paths tell a late refusal.
 - An outcome that is not known stays with `settle-unknown-save-outcomes`.
 - Store-busy contention stays with the single-store programme.
 - Upload custody does not change.

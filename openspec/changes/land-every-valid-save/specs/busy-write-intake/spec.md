@@ -169,7 +169,7 @@ A save or recall reply's `unsettled_writes` block SHALL leave out of its saves, 
 
 ### Requirement: A save its arguments condemn is refused, not queued
 
-Before accepting a save, the server SHALL apply its argument checks: compact observation metadata and arguments, a recap's validation, and the `record_memory` and `plan_memory` argument rules. A refused save SHALL get its refusal at once and be kept, not queued, even when the egress filter faults. Vault-state refusals SHALL stay at the replay, except the declared value, untyped-link, generic relation line, taken Evidence filename and Source page refusals and the snapshot checks where they run.
+Before accepting a save, the server SHALL apply its argument checks: compact observation metadata and arguments, a recap's validation, and the `record_memory` and `plan_memory` argument rules. A refused save SHALL get its refusal at once and be kept, not queued, even when the egress filter faults. Vault-state refusals SHALL stay at the replay, except those that other requirements here define and the snapshot checks where they run.
 
 #### Scenario: An oversized recap behind the queue is refused at once
 
@@ -190,7 +190,7 @@ Before accepting a save, the server SHALL apply its argument checks: compact obs
 - **AND** earlier saves are still queued
 - **THEN** the call returns the refusal that the commit gives that argument, with a kept reference
 - **AND** the intake queues only the earlier saves
-- **AND** of the relation refusals that the registry or the vault mode decides, only the generic relation line check runs at the call, and the others come at the replay
+- **AND** a relation that the registry or the vault mode refuses is refused at the call only where no earlier save can undo it, and otherwise at the replay
 
 #### Scenario: An observation that its commit accepts is never refused at the call
 

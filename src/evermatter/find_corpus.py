@@ -375,11 +375,16 @@ def stored_relative(path: Path, vault_root: Path) -> str | None:
 
     if not store_serves(vault_root):
         return None
+    rel = _vault_relative(path, vault_root)
+    return rel if rel is not None and read.owned_as_page(vault_root, rel) else None
+
+
+def _vault_relative(path: Path, vault_root: Path) -> str | None:
+    """The vault-relative spelling of ``path``, or None when it lies outside the vault."""
     try:
-        rel = path.absolute().relative_to(vault_root.absolute()).as_posix()
+        return path.absolute().relative_to(vault_root.absolute()).as_posix()
     except ValueError:
         return None
-    return rel if read.owned_as_page(vault_root, rel) else None
 
 
 CACHE = FrontmatterCache()
@@ -1206,6 +1211,44 @@ def page_stat(path: Path, vault_root: Path) -> PageStat:
         except (ValueError, held_fs.HeldFsError, reserved_paths.ReservedPathLeafError) as error:
             raise OSError("original metadata is unavailable") from error
     return PageStat(found.st_mtime, found.st_mtime_ns, found.st_size)
+
+
+def page_stats(paths: Iterable[Path], vault_root: Path) -> dict[Path, PageStat]:
+    """``page_stat`` of each of ``paths``, read together: the pages the store serves share one mode read and one
+    batched metadata read in one snapshot, and every other page keeps its own ``page_stat``.
+
+    A path whose ``page_stat`` raises ``OSError`` is absent from the answer, as it is skipped wherever that error is
+    caught; any other error still raises. A store that cannot be read leaves every stored page absent.
+    ``tests/test_held_verdict_readability.py`` keeps each answer equal to ``page_stat``'s.
+    """
+    from .vault_store import read
+
+    wanted = list(dict.fromkeys(paths))
+    stored: dict[Path, str] = {}
+    if store_serves(vault_root):
+        relative = {path: rel for path in wanted if (rel := _vault_relative(path, vault_root)) is not None}
+        served = read.serves_many(vault_root, relative.values())
+        stored = {path: rel for path, rel in relative.items() if served[rel]}
+    found: dict[Path, PageStat] = {}
+    if stored:
+        try:
+            with read.snapshot(vault_root) as view:
+                metas = view.page_metas(stored.values())
+        except OSError:
+            metas = {}
+        for path, rel in stored.items():
+            # A page that the store serves but holds no row for is a missing file: it stays absent, as
+            # ``page_stat`` raises for it, and is never answered from the file.
+            if (meta := metas.get(rel)) is not None:
+                found[path] = PageStat(meta.mtime, meta.mtime_ns, meta.size)
+    for path in wanted:
+        if path in stored:
+            continue
+        try:
+            found[path] = page_stat(path, vault_root)
+        except OSError:
+            continue
+    return found
 
 
 def stored_page_signature(path: Path, vault_root: Path) -> freshness.FileSignature | None:

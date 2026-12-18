@@ -42,7 +42,7 @@ from . import (
     vault,
     working_set_currency,
 )
-from .cli_ops import OpError
+from .cli_ops import OpError, find_or_create_note_steps
 from .governance import egress
 from .kbdir import managed_form
 from .mutation_timings import MutationTimings, write_timings_enabled
@@ -91,6 +91,11 @@ _CLAIM_OPERATIONS = frozenset({"supersede", "assess"})
 _VALIDATE_PREVIEWED = frozenset({"add", "update"})
 
 
+def previews_as_validate(operation: Any) -> bool:
+    """Whether an `operation` of this name previews as `operation="validate"`: an add or update."""
+    return str(operation or "").strip().lower() in _VALIDATE_PREVIEWED
+
+
 def profile_preview_step(op: str) -> str:
     """The preview step that a profile page's `op` takes.
 
@@ -136,6 +141,8 @@ class ObserveMemoryError(ValueError):
     reason: str
     remediation: str | None = None
     resolution: dict[str, Any] | None = None
+    #: The refusal read the kind of a target unit, which an observation queued ahead can change.
+    reads_target_unit: bool = False
 
     def __post_init__(self) -> None:
         ValueError.__init__(self, f"{self.code}: {self.reason}")
@@ -154,7 +161,11 @@ def page_refusal(error: edit.EditError) -> ObserveMemoryError:
     An example is a page under Sources/.
     """
     code = "STALE_PARENT_HASH" if error.code == "STALE_EDIT" else error.code
-    return ObserveMemoryError(code, error.reason)
+    # An observation never creates its page, so a missing page has to be found or created first.
+    remediation = None
+    if code == "NOT_FOUND":
+        remediation = f"No note has that title or path. {find_or_create_note_steps()}"
+    return ObserveMemoryError(code, error.reason, remediation)
 
 
 def _legacy_routing_remediation(resolution: dict[str, Any]) -> str:
@@ -1828,6 +1839,8 @@ def _plan_stored_relationships(
             if definition.canonical is None or definition.status == "scope_violation":
                 raise ObserveMemoryError(
                     "INVALID_SEMANTIC_RELATION", "the relation type is unavailable for these ends",
+                    # A relation the registry does not know is unavailable whatever its target is.
+                    reads_target_unit=unit is not None and definition.canonical is not None,
                 )
             target_anchor = page.anchor(unit, before=target_before) if unit is not None else None
             targets.append((
@@ -1978,6 +1991,11 @@ def _names_compact_kind(kind: str | None) -> bool:
     )
 
 
+def names_a_rich_kind(kind: Any) -> bool:
+    """Whether a call's `kind` asks for a governed rich kind, which the registry may refuse."""
+    return isinstance(kind, str) and not _names_compact_kind(kind)
+
+
 def _select_kind(
     language: semantic_language_registry.SemanticLanguageRegistry,
     *,
@@ -2002,6 +2020,8 @@ def _select_kind(
     )
     refusal = _kind_refusal(registry, raw, resolution, keeps_its_kind=keeps_its_kind)
     if refusal is not None:
+        # A unit that is updated is read for its kind, which an observation queued ahead can change.
+        refusal.reads_target_unit = current_unit is not None
         raise refusal
     return str(resolution.resolved)
 

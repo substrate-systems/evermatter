@@ -64,12 +64,12 @@ def _failure() -> artifacts.SafeFetchError:
 
 def artifact_head_headers(staged: artifacts.StagedArtifact) -> list[tuple[bytes, bytes]]:
     """The head a broker writes for one staged artifact, on both the file-fetch and the link-acquisition paths."""
-    return [
+    return wire_headers.write_pairs([
         (b"content-length", str(staged.size).encode("ascii")),
         (b"content-type", transport_content_type(staged.content_type).encode("ascii")),
         (b"x-exomem-artifact-sha256", staged.sha256.encode("ascii")),
         (b"x-exomem-artifact-filename", encode_filename(staged.filename).encode("ascii")),
-    ]
+    ])
 
 
 def read_artifact_head(response: http.client.HTTPResponse) -> tuple[int, str, str, str | None]:

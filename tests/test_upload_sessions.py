@@ -133,6 +133,23 @@ def _create(client: _ASGIClient, data: bytes, *, sha256: str | None = None) -> t
     return created.headers["location"], created.headers["exomem-upload-secret"]
 
 
+def test_a_created_session_returns_its_secret_under_one_spelling(vault, monkeypatch) -> None:
+    """Defect: a second spelling of the secret reaches the client beside the value the Cloud gateway rewrote,
+    so attach reads a conflicting pair and refuses the session."""
+    client = _client(vault, monkeypatch)
+    data = b"secret-bearing upload"
+    metadata = {"filename": "samples.json", "scope": "Device", "category": "Uploads",
+                "sha256": hashlib.sha256(data).hexdigest()}
+    created = client.request("POST", "/upload/sessions", headers={
+        **TUS, "Upload-Length": str(len(data)),
+        "Upload-Metadata": ",".join(
+            f"{key} {base64.b64encode(value.encode()).decode()}" for key, value in metadata.items()),
+    })
+    assert created.status_code == 201, created.text
+    assert created.headers["exomem-upload-secret"]
+    assert "evermatter-upload-secret" not in created.headers
+
+
 def _patch(client: _ASGIClient, location: str, secret: str, offset: int, chunk: bytes) -> httpx.Response:
     return client.request(
         "PATCH",
