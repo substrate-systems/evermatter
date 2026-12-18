@@ -507,7 +507,7 @@ def test_body_wikilink_to_a_skill_connects_and_the_skill_owes_no_relation(tmp_pa
         tmp_path,
         "Knowledge Base/Skills/fern-watering/SKILL.md",
         "---\nname: fern-watering\ndescription: Water ferns by touch.\n---\n\n1. Feel the soil.\n\n"
-        "## Relations\n\n- links_to [[Knowledge Base/Notes/Insights/target]]\n",
+        "## Relations\n\n- links_to [[Knowledge Base/Notes/Patterns/target]]\n",
     )
     page = _state(
         tmp_path,
