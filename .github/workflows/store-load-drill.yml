@@ -28,6 +28,10 @@
 # released package's tag.
 # The store-mode Records job compares edits and imports with the merge base on the same runner. It also measures
 # a restricted query at both sizes with a quarter of the rows bound to a classified Source.
+#
+# A dispatch that names `skills_report_recipient` runs only the skills job: the skills list, a cold list page,
+# a held list and a skill page read at the load target, on the branch and on the merge base, on one runner.
+# It encrypts both reports to that age recipient before upload, so the measurements stay private.
 name: Store load drill
 
 on:
@@ -45,6 +49,10 @@ on:
         description: Samples per cell. A dispatch with fewer than the store-load bars' min_samples is refused.
         type: number
         default: 3
+      skills_report_recipient:
+        description: Supply a public age recipient to run only the skills comparison and encrypt the measurements.
+        type: string
+        default: ""
       records_base:
         description: >-
           The ref that the Records drill's "before" runs on, such as a release tag. Empty means the merge base with
@@ -105,9 +113,9 @@ jobs:
           EOF
 
   store-load-drill:
+    if: &all-drills inputs.skills_report_recipient == '' && inputs.drills != 'records'
     name: store-mode load drill
     needs: repeats
-    if: inputs.drills != 'records'
     runs-on: ubuntu-24.04
     # Hosted runners end a job at 360 minutes, so each of the two drill runs gets 170 and the rest
     # covers setup, the base worktree, judging and uploads.
@@ -206,6 +214,7 @@ jobs:
           retention-days: 7
 
   records-contention-drill:
+    if: &include-records inputs.skills_report_recipient == ''
     name: Records contention drill
     needs: repeats
     runs-on: ubuntu-24.04
@@ -293,7 +302,7 @@ jobs:
   store-records-drill:
     name: Store-mode Records drill
     needs: repeats
-    if: inputs.drills != 'records'
+    if: *all-drills
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -371,6 +380,7 @@ jobs:
           retention-days: 7
 
   served-write-load:
+    if: *include-records
     name: served save load drill
     needs: repeats
     runs-on: ubuntu-24.04
@@ -413,4 +423,56 @@ jobs:
             ${{ runner.temp }}/served-write-load.json.age
             ${{ runner.temp }}/served-write-load.log.age
           if-no-files-found: warn
+          retention-days: 7
+
+  skills-load:
+    if: inputs.skills_report_recipient != ''
+    needs: repeats
+    runs-on: ubuntu-24.04
+    timeout-minutes: 270
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - run: scripts/ci-install-age.sh
+      - name: Measure skills on this ref and its merge base with separate derived stores
+        env:
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+          EVERMATTER_READERS_DRILL_PAGES: ${{ inputs.pages }}
+          EVERMATTER_ADMISSION_DRILL_LINKS: ${{ inputs.hub_links }}
+          EVERMATTER_ADMISSION_DRILL_REPEATS: ${{ inputs.repeats }}
+          EVERMATTER_SKILL_DRILL_REQUIRE_TARGET: "1"
+          REPORT_RECIPIENT: ${{ inputs.skills_report_recipient }}
+        run: |
+          age -r "$REPORT_RECIPIENT" </dev/null >/dev/null
+          base=$(git merge-base HEAD origin/main)
+          trees=("$GITHUB_WORKSPACE")
+          if [[ "$base" != "$GITHUB_SHA" ]]; then
+            git worktree add --detach "$RUNNER_TEMP/base" "$base"
+            cp tests/test_skills_load_drill.py "$RUNNER_TEMP/base/tests/"
+            trees+=("$RUNNER_TEMP/base")
+          fi
+          status=0
+          for tree in "${trees[@]}"; do
+            cd "$tree" || exit 1
+            revision=$(git rev-parse HEAD)
+            export EVERMATTER_SKILL_DRILL_REPORT="$RUNNER_TEMP/skills-$revision.json"
+            uv run --frozen --python 3.13 python -m pytest tests/test_skills_load_drill.py -q --tb=short || status=1
+            if [[ -f "$EVERMATTER_SKILL_DRILL_REPORT" ]]; then
+              age -r "$REPORT_RECIPIENT" -o "$EVERMATTER_SKILL_DRILL_REPORT.age" "$EVERMATTER_SKILL_DRILL_REPORT"
+            else
+              status=1
+            fi
+          done
+          exit "$status"
+      - name: Upload only encrypted skills reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: skills-load
+          path: ${{ runner.temp }}/skills-*.json.age
+          if-no-files-found: error
           retention-days: 7

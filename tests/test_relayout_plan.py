@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import shutil
+import traceback
 import unicodedata
 from pathlib import Path
 
@@ -492,6 +493,27 @@ def test_a_page_whose_frontmatter_does_not_read_fails_the_plan_and_names_the_fix
     [failure] = [note for note in report["diagnostics"]["pointer_failures"] if note["page"] == LINK_LAB]
     assert failure["field"] == "frontmatter"
     assert "frontmatter does not read" in failure["reason"] and "repeated key" in failure["reason"]
+
+
+def test_a_page_with_an_impossible_date_refuses_the_plan_by_name():
+    """The lenient reader turns an impossible date into empty front matter; the plan must stop and name the page."""
+    from evermatter.relayout import facts
+
+    page = b"---\ntitle: Scan\nevidence_file: Evidence/scan.pdf\nupdated: 2026-02-30\n---\n\nBody.\n"
+    with pytest.raises(OpError) as refused:
+        facts.read_fact("Notes/scan.md", page)
+    assert refused.value.code == "RELAYOUT_FRONTMATTER" and "Notes/scan.md" in str(refused.value)
+
+
+def test_a_refused_value_is_not_quoted_in_the_plan_error():
+    """A constructor error quotes the value it refused, and a tagged value can be a credential."""
+    from evermatter.relayout import facts
+
+    page = b"---\ntitle: Scan\napi_key: !!int sk-example-not-a-number\n---\n\nBody.\n"
+    with pytest.raises(OpError) as refused:
+        facts.read_fact("Notes/scan.md", page)
+    # A logged traceback prints every chained cause, so the refusal must not carry the quoting error either.
+    assert "sk-example" not in "".join(traceback.format_exception(refused.value))
 
 
 def test_a_quoted_link_is_resolved_by_what_it_reads_as(vault):

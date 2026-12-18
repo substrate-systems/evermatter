@@ -375,7 +375,8 @@ def features() -> dict:
             "max_side": "a JPEG whose long side is at most this many pixels, never above the original's scale; lossy",
             "original": 'max_side "original": the decoded pixels as an exact PNG when they fit one tile, otherwise a '
             "refusal that lists the tile calls; never shrunk",
-            "tile": "[[column, row], ...] of the tile_grid that every reply names, with tile_side its side: exact, "
+            "tile": "[[column, row], ...] of the tile_grid that every reply names, with tile_side its side, which the "
+            "grid sets per image and never above client_class.tile_side: exact, "
             "lossless PNG tiles at scale 1. One call decodes once, stops at call_bytes and lists the tiles it did not show",
             "region": "[x, y, width, height] as fractions of the upright image",
             "rotate": list(ROTATIONS),
@@ -1323,8 +1324,8 @@ def _refusal(path: str, frame: dict, request: ViewRequest, vault_root: Path | No
             grid, (asked,) = _grid_of(frame.get("grid")), _ints([frame.get("asked_side")], 1)
             return ImageViewError(
                 "IMAGE_TILE_INVALID",
-                f"a tile of {asked} px no longer fits one image of {path} for this connection, so its tile_grid "
-                f"changed to {grid.columns} columns by {grid.rows} rows of {grid.side} px; ask again with "
+                f"tiles of {asked} px do not fit one image of {path} for this connection; its tile_grid is "
+                f"{grid.columns} columns by {grid.rows} rows of {grid.side} px; ask again with "
                 f"tile_side {grid.side} and tiles of that grid",
             )
         if code == "IMAGE_TILE_INVALID":

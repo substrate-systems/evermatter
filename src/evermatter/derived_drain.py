@@ -572,6 +572,8 @@ class _Pass:
         busy = False
         for batch_id, outcome in self.recovery:
             if outcome == "repair" and (busy or not repair):
+                # A deferred repair backs off as a failed one does: the backoff yields the
+                # boundary to saves, so it counts every pass that left the batch stranded.
                 outcome = "stranded"
             try:
                 derived_receipts.finish_recovery(

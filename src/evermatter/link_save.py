@@ -52,6 +52,7 @@ from . import (
     private_json,
     query_data,
     semantic_segments,
+    serving_vault,
     upload_sessions,
 )
 from .state_paths import state_store_root
@@ -500,8 +501,12 @@ class _Refused(LinkSaveError):
     def __init__(self, what: str, refusal: object) -> None:
         detail = refusal if isinstance(refusal, dict) else {"message": refusal}
         self.service_code = detail.get("code")
-        # The service ends a refused write with the fate of that write; the caller says what became of the whole save.
-        reason = str(detail.get("message") or "").strip().removesuffix(agent_refusal.NOTHING_SAVED).strip()
+        # The service ends a refused write with the fate of that write, then the agents' rule for a failed write;
+        # the caller says what became of the whole save, to the person, so both go.
+        # A producer's `user_summary` is written for the person; its `message` may carry rules for an agent.
+        reason = str(detail.get("user_summary") or detail.get("message") or "").strip()
+        reason = reason.removesuffix(serving_vault.FAILED_WRITE_RULE).strip()
+        reason = reason.removesuffix(agent_refusal.NOTHING_SAVED).strip()
         self.reason = reason[:400].rstrip(".") or "it gave no reason"
         # `retry` names a wait only when the same call can succeed later, as for a busy store.
         wait = detail["retry"].get("after_s") if isinstance(detail.get("retry"), dict) else None

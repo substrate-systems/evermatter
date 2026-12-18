@@ -39,6 +39,7 @@ from .service_ingress import (
     INGRESS_PROOF_HEADER,
     INGRESS_STAMP_HEADER,
     INTERNAL_HEADER_PREFIXES,
+    LOCAL_INGRESS_SCOPE_KEY,
     local_refusal,
 )
 from .session_settings import LOCAL_AUDIENCE, LOCAL_ISSUER, LOCAL_SCOPES  # noqa: F401 - callers read them from here
@@ -302,6 +303,7 @@ class LocalIngressMiddleware:
             return
         path = str(scope.get("path") or "")
         if path == "/health" or path.startswith("/health/"):
+            scope[LOCAL_INGRESS_SCOPE_KEY] = True
             await self.app(scope, receive, send)
             return
 

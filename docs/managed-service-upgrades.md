@@ -303,10 +303,14 @@ exits 1.
 4. The unit's main process is the only listener on its port.
 5. No full lexical repair is running.
 6. The launcher can install the serving release and its profile dependencies (`uv pip install --dry-run`).
-7. The launcher's frozen package set installs from the local uv cache with `uv pip install
-   --offline` into a throwaway venv under the run's scratch directory, which the script then
-   deletes. The venv needs disk for the launcher's packages. A failure here means the
-   rollback would not work, so the run does not stop the unit.
+7. The script saves a private copy of the launcher in the managed runtime. It verifies
+   the files, interpreter, version and package list offline. The launcher needs a dedicated
+   virtual environment on the runtime filesystem and a writable parent directory.
+   Install wheels that keep their code inside that environment. Editable packages and external
+   import paths prevent the refresh. The script supports the standard import hooks from uv and setuptools.
+   Replace packages that install other import hooks before retrying. Allow space for a full copy and ongoing writes.
+   The script checks space before copying and reserves room for recovery records before shutdown.
+   If a check fails, the unit keeps running.
 8. A new vault backup completes with no findings. The script uses the active worker's
    interpreter and reads `EVERMATTER_VAULT_PATH` and `EVERMATTER_STATE_ROOT` from `service.env`.
    It also reads `EVERMATTER_VAULT_BACKUP_CONFIG` there and falls back to the invoking
@@ -340,9 +344,48 @@ the lexical repair, then for a settle window, and records the warm state as `unk
 The window, `EVERMATTER_UNATTENDED_SETTLE`, has a floor value that no measurement set. Size it
 from a rehearsal on a large vault before you rely on it.
 
-When the launcher install fails, the script reinstalls the frozen set with `uv pip install
---offline`, starts the unit and verifies it. The report names the failed install and the
-version restored. A failed reinstall leaves the unit stopped. A failed start or check
+When the launcher install fails, the script restores the old launcher offline, starts the
+unit and verifies it. The report names the failed install and the restored version.
+A failed reinstall leaves the unit stopped.
+
+Keep both `launcher-rollback` and `unattended-rollback.txt` in the private runtime until
+recovery finishes. The resume command below verifies the saved copy and completes an
+interrupted exchange at the original launcher path. Before restarting a stopped rollback,
+the script checks the restored files and package list again.
+It reads settings through the active worker before loading launcher packages. If a failed start changed the
+bytecode cache, the script clears the caches that Python can rebuild from verified source files.
+If recovery reports a changed copy,
+restore the original copy and record before you resume. The restore works even if the package index, mirror settings and shared cache disappear.
+If a reboot starts the restored launcher, resume verifies it in place and reports the failed install.
+The next fresh refresh discards abandoned copies only after verifying ownership.
+
+The script removes the copy and its record only when the launcher's installed files match a
+digest that the record keeps. The record keeps the digest of the saved copy. When the
+refreshed launcher serves and passes its checks, the script adds that launcher's digest to
+the record. Bytecode that Python writes or clears does not count as a change. The script marks
+the receipt before it removes the copy, so resume can finish after a crash at that point.
+
+A reboot or crash can leave a launcher serving that matches no recorded digest while the
+receipt records no install. No run then removes the copy, the record or the receipt, and the
+report names a failed refresh and the resume command. That resume stops the serving
+replacement through the protected stop, restores the saved copy, then starts and verifies
+the unit. The report then names the restored version. If the script cannot prepare the
+protected stop, the replacement keeps serving and the report repeats the resume command.
+
+A reboot can also land after the receipt records the forward install and before the script
+adds the launcher's digest. Resume then checks the serving launcher's readiness and package
+list against the receipt. When both match, resume adds the digest, removes the copy and
+reports the refresh as completed. A changed package list fails the resume and keeps the copy
+and the receipt.
+
+A fresh refresh that finds a copy and record with no receipt and no recorded stop removes
+both, because nothing can restore from them. When the launcher matches no digest in the
+record, the report's `detail` says so.
+
+Only older transitions with a freeze alone need the shared cache. Resume uses the recorded
+cache path when present and reinstalls that package list offline.
+
+A failed start or check
 stops the proved replacement through protected grace. The report says `stopped` after
 exit proof and shows `serving` or `unknown` when the run cannot prove a safe stop.
 

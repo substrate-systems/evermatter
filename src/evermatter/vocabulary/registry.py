@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import yaml
 
 if TYPE_CHECKING:
+    from ..vault import PathGuard
     from ..vault_store.read import PageMeta
 
 PACK_SCHEMA_VERSION = 1
@@ -457,6 +458,13 @@ def _stat_key(path: Path) -> tuple[int, ...] | None:
     return (info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_ino)
 
 
+def _overlay_guard(root: Path, relative: str) -> PathGuard:
+    """The guard that ``load`` holds while it trusts a file overlay: the overlay and every folder above it."""
+    from .. import vault
+
+    return vault.PathGuard.capture(root, relative, leaf_policy="stable")
+
+
 def _build(spec: RegistrySpec, text: str | None) -> Snapshot:
     digest = content_hash(text) if text is not None else NO_OVERLAY_HASH
     typed = spec.adapter.parse(text, digest)
@@ -500,8 +508,12 @@ def load(
 def _load_selected(
     spec: RegistrySpec, root: Path, *, authorize_overlay: Callable[[str, str], None] | None = None,
 ) -> Snapshot:
-    """Read the selected registry after admission or inside its shared compiler's owner boundary."""
-    from .. import registry_history, vault
+    """Read the selected registry after admission or inside its shared compiler's owner boundary.
+
+    Every input that decides whether the cached snapshot still holds belongs in
+    ``overlay_identities`` too: callers key their own caches on it.
+    """
+    from .. import registry_history
     from ..vault_store import read
 
     path = spec.overlay(root)
@@ -530,9 +542,7 @@ def _load_selected(
     with _CACHE_LOCK:
         cached = _CACHE.get(key)
     # A matching leaf fingerprint cannot admit a replaced or aliased ancestor.
-    guard = vault.PathGuard.capture(
-        root, path.relative_to(root).as_posix(), leaf_policy="stable"
-    )
+    guard = _overlay_guard(root, relative)
     if cached is not None and cached.stat == stat:
         guard.recheck(root)
         if _stat_key(path) == stat:
@@ -569,6 +579,35 @@ def store_overlay_needs_body(root: Path, spec: RegistrySpec, meta: PageMeta | No
     with _CACHE_LOCK:
         cached = _CACHE.get(_cache_key(root, spec))
     return cached is None or cached.stat != _store_stamp(meta)
+
+
+def overlay_identities(vault_root: Path, specs: Iterable[RegistrySpec]) -> tuple[tuple[object, ...], ...]:
+    """Each overlay's identity as ``load`` trusts it, by registry name: when it moves, ``load`` reads anew.
+
+    A stored overlay's identity is the stamp that ``load`` caches, or None for a page the store lacks.
+    A file overlay's is its stat key and, for a present file, the identity of the vault root and every
+    folder above it, as ``load``'s guard captures them. It raises what ``load`` raises for an overlay
+    that it refuses or cannot read: ``OSError``, ``PathGuardError`` or ``CollectionStoreError``.
+    """
+    from ..vault_store import read
+
+    root = Path(vault_root)
+    overlays = {spec.name: spec.overlay(root).relative_to(root).as_posix() for spec in specs}
+    served = read.serves_many(root, overlays.values())
+    metas: Mapping[str, PageMeta] = {}
+    if any(served.values()):
+        with read.snapshot(root) as view:
+            metas = view.page_metas([rel for rel, held in served.items() if held])
+    identities: list[tuple[object, ...]] = []
+    for name, rel in sorted(overlays.items()):
+        if served[rel]:
+            meta = metas.get(rel)
+            identities.append((name, rel, None if meta is None else _store_stamp(meta)))
+            continue
+        stat_key = _stat_key(root / rel)
+        ancestors = None if stat_key is None else _overlay_guard(root, rel).ancestors
+        identities.append((name, rel, stat_key, ancestors))
+    return tuple(identities)
 
 
 def _load_stored(

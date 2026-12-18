@@ -194,9 +194,13 @@ class _Eraser:
             return None if self.attempts.allocated_identity(self.reference) == self.identity else "custody_missing"
         try:
             text, _guard = vault.read_guarded_text(self.root, self.root / path)
-            fields, _body, _raw = vault.parse_frontmatter(text)
         except (OSError, ValueError):
             return "canonical_page_unavailable"
+        try:
+            # A lenient read turns an impossible date into no fields, which would read as another identity.
+            fields, _body, _raw = vault.parse_frontmatter(text, reject_invalid_values=True)
+        except vault.FrontmatterError:
+            return "canonical_page_invalid"
         # `self.reference` is in the stored spelling; the page emits its own.
         page_ref = context_refs.stored(memory_refs.ref_from_markdown(text))
         if page_ref != self.reference or vault.content_hash(text) != self.fence.source_hash:
