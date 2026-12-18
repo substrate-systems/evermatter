@@ -121,6 +121,27 @@ def test_span_counts_how_often_its_thread_waited_for_a_lock(token) -> None:
     assert call_spans.pop_call_spans(token)[0]["fields"]["thread_waits"] >= 1
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux reads a thread's own usage")
+def test_span_separates_memory_reclaim_from_cpu_oversubscription(token) -> None:
+    """CPU alone could not say whether a slow stage faulted its pages in or waited for a CPU."""
+    with call_spans.span("phase.touches_memory"):
+        touched = bytearray(32 * 1024 * 1024)
+        touched[:: 4096] = b"x" * len(touched[:: 4096])
+
+    fields = call_spans.pop_call_spans(token)[0]["fields"]
+    assert fields["thread_minor_faults"] > 0
+    assert {"thread_user_us", "thread_system_us", "thread_major_faults", "thread_preemptions"} <= set(fields)
+
+
+def test_a_platform_without_thread_usage_times_spans_by_cpu_alone(token, monkeypatch) -> None:
+    """macOS and Windows count no usage per thread: a span there still records instead of failing."""
+    monkeypatch.setattr(call_spans, "_RUSAGE_THREAD", None)
+    with call_spans.span("phase.elsewhere"):
+        pass
+
+    assert set(call_spans.pop_call_spans(token)[0]["fields"]) == {"thread_cpu_us", "process_cpu_us"}
+
+
 def test_a_stage_that_runs_past_the_call_deadline_says_for_how_long(token) -> None:
     """A budget-limited call that still overran could not say which stage kept running."""
     from evermatter import request_budget
@@ -185,7 +206,7 @@ def test_recall_stages_record_cpu_and_counts_when_a_stage_refuses(token, monkeyp
     assert fields["entry_ms"] <= row["ms"] <= fields["entry_ms"] + 2
     counts_and_thread_cpu = {
         key: value for key, value in fields.items()
-        if key not in {call_spans.PROCESS_CPU_US, call_spans.THREAD_WAITS, "entry_ms"}
+        if key not in call_spans.CPU_FIELDS - {call_spans.THREAD_CPU_US} | {"entry_ms"}
     }
     assert counts_and_thread_cpu == {
         "candidates": 6, "thread_cpu_us": 4000,

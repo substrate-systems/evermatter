@@ -36,7 +36,7 @@ from typing import Any
 
 try:
     import resource
-except ImportError:  # Windows has no resource module, so spans there carry no thread_waits.
+except ImportError:  # Windows has no resource module, so spans there carry no thread usage fields.
     resource = None
 
 from . import recall_timing, request_budget
@@ -93,7 +93,21 @@ PROCESS_CPU_US = "process_cpu_us"
 #: busy wait). Each disk read also counts once, so check I/O pressure first. Absent where the
 #: platform does not count a thread's own waits.
 THREAD_WAITS = "thread_waits"
-CPU_FIELDS = frozenset({THREAD_CPU_US, PROCESS_CPU_US, THREAD_WAITS})
+#: The executing thread's user and kernel CPU over the span, from the same Linux usage reading as
+#: `thread_waits`. Kernel time far above its share of `thread_cpu_us` is page reclaim or I/O setup.
+THREAD_USER_US = "thread_user_us"
+THREAD_SYSTEM_US = "thread_system_us"
+#: Page faults the thread took over the span: a major one read the page from disk (memory under
+#: reclaim), a minor one mapped a page already in memory.
+THREAD_MAJOR_FAULTS = "thread_major_faults"
+THREAD_MINOR_FAULTS = "thread_minor_faults"
+#: How many times the kernel took the CPU from the thread while it could still run (involuntary
+#: context switches): many of them say the host has more runnable threads than CPUs.
+THREAD_PREEMPTIONS = "thread_preemptions"
+CPU_FIELDS = frozenset({
+    THREAD_CPU_US, PROCESS_CPU_US, THREAD_WAITS, THREAD_USER_US, THREAD_SYSTEM_US, THREAD_MAJOR_FAULTS,
+    THREAD_MINOR_FAULTS, THREAD_PREEMPTIONS,
+})
 #: Milliseconds of the span that ran after its call's request deadline had passed. Only spans timed
 #: by `span()`, recall stage spans and intervals closed by `record_span_since` measure it; on those,
 #: absence means the span ended in time or the call had no budget. Other recorded spans never
@@ -101,7 +115,7 @@ CPU_FIELDS = frozenset({THREAD_CPU_US, PROCESS_CPU_US, THREAD_WAITS})
 PAST_DEADLINE_MS = "past_deadline_ms"
 #: Fixed fields every timed span may carry, outside the caller's five measurements.
 METADATA_FIELDS = CPU_FIELDS | {PAST_DEADLINE_MS}
-# RUSAGE_THREAD is Linux only; elsewhere the thread's waits are not counted.
+# RUSAGE_THREAD is Linux only; elsewhere the thread's waits and the other usage fields are not counted.
 _RUSAGE_THREAD = getattr(resource, "RUSAGE_THREAD", None)
 # These fixed measurements describe projection I/O as integer counts and byte totals.
 PROJECTION_SAVE_ATTEMPTS = "save_attempts"
@@ -295,30 +309,41 @@ def _warn_rejected_field_key(key: str) -> None:
 
 def thread_waits() -> int | None:
     """The executing thread's voluntary context switches so far; None where they are not counted."""
-    if _RUSAGE_THREAD is None:
-        return None
-    return resource.getrusage(_RUSAGE_THREAD).ru_nvcsw
+    usage = _thread_usage()
+    return None if usage is None else usage.ru_nvcsw
 
 
-def cpu_started() -> tuple[int, int, int | None, float] | None:
-    """The thread and process CPU clocks, the thread's waits and the monotonic time at span start.
+def _thread_usage() -> Any:
+    """The executing thread's resource usage so far; None where the platform does not count it per thread."""
+    return None if _RUSAGE_THREAD is None else resource.getrusage(_RUSAGE_THREAD)
+
+
+def cpu_started() -> tuple[int, int, Any, float] | None:
+    """The thread and process CPU clocks, the thread's resource usage and the monotonic time at span start.
 
     None outside an MCP call.
     """
     if MCP_CALL_TOKEN.get() is None:
         return None
-    return time.thread_time_ns(), time.process_time_ns(), thread_waits(), time.monotonic()
+    return time.thread_time_ns(), time.process_time_ns(), _thread_usage(), time.monotonic()
 
 
-def cpu_fields(started: tuple[int, int, int | None, float]) -> dict[str, int]:
-    """The metadata fields for a span that began at `started`: CPU, waits, past deadline."""
-    thread_ns, process_ns, waits, began = started
+def cpu_fields(started: tuple[int, int, Any, float]) -> dict[str, int]:
+    """The metadata fields for a span that began at `started`: CPU, the thread's usage, past deadline."""
+    thread_ns, process_ns, usage, began = started
     fields = {
         THREAD_CPU_US: (time.thread_time_ns() - thread_ns) // 1000,
         PROCESS_CPU_US: (time.process_time_ns() - process_ns) // 1000,
     }
-    if waits is not None and (now := thread_waits()) is not None:
-        fields[THREAD_WAITS] = now - waits
+    if usage is not None:
+        # One reading at each end serves every usage field.
+        now = _thread_usage()
+        fields[THREAD_WAITS] = now.ru_nvcsw - usage.ru_nvcsw
+        fields[THREAD_USER_US] = round((now.ru_utime - usage.ru_utime) * 1_000_000)
+        fields[THREAD_SYSTEM_US] = round((now.ru_stime - usage.ru_stime) * 1_000_000)
+        fields[THREAD_MAJOR_FAULTS] = now.ru_majflt - usage.ru_majflt
+        fields[THREAD_MINOR_FAULTS] = now.ru_minflt - usage.ru_minflt
+        fields[THREAD_PREEMPTIONS] = now.ru_nivcsw - usage.ru_nivcsw
     fields.update(past_deadline_fields(began))
     return fields
 
