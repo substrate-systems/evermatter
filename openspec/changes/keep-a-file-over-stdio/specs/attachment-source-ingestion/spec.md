@@ -1,67 +1,76 @@
 ## ADDED Requirements
 
-### Requirement: A stdio upload call answers with one local line
+### Requirement: A first stdio upload call answers with a copy line
 
-When a proven stdio request of the owner, without an authorization session, calls `save_source` with `upload`, the server SHALL run the save's own validation, record the save privately and reply with one shell line and a private drop folder. The line SHALL carry no save argument but the path. The reply SHALL say what to tell the person when no shell can run it. Any other caller without a verified session, a read-only vault and native Windows SHALL get a refusal and no line.
-
-#### Scenario: An agent keeps a PDF over stdio
-
-- **WHEN** an agent calls `save_source` with `upload` for a PDF over stdio and runs the line
-- **THEN** one Source holds the PDF's exact bytes with the call's title and kind
-- **AND** the line prints "Saved <title>." and exits 0
+When a proven stdio request of the owner, without an authorization session, calls `save_source` with `upload` and no copy is in place, the server SHALL run the save's own validation, write nothing to the vault and reply "The file is not kept yet." with one copy line. The reply SHALL state the size limit, tell the agent to send the same call again, and say what to tell the person if the line cannot run. The server SHALL NOT open the path. No status read applies.
 
 #### Scenario: The call would be refused
 
 - **WHEN** the call carries an argument that the save refuses
-- **THEN** the reply is that refusal, and no folder or line exists
+- **THEN** the reply is that refusal and holds no line
 
 #### Scenario: Nobody runs the line
 
-- **WHEN** the call names any path and the ticket ends without a run
-- **THEN** the server has opened no file at that path, stored nothing and removed the folder
+- **WHEN** the call names any path and nobody runs the line
+- **THEN** the server has opened no file at that path and stored nothing
+
+#### Scenario: The same call is repeated without a copy
+
+- **WHEN** the agent sends the call again and no copy is in place
+- **THEN** the reply says again that the file is not kept yet, and never replays an earlier reply
+
+### Requirement: The same stdio call saves the copy
+
+When the copy is in place, the same call SHALL save its exact bytes in the serving process and answer as a save with an attached file does. It SHALL take the copy once, through one open that follows no link, and accept only a regular file that the server's user owns. After a refusal that committed and kept nothing, the copy SHALL stay for a corrected call until it expires.
+
+#### Scenario: An agent keeps a PDF over stdio
+
+- **WHEN** an agent sends the call, runs the line and sends the same call again
+- **THEN** one Source holds the PDF's exact bytes with the second call's title and kind
+
+#### Scenario: A store-mode vault
+
+- **WHEN** the vault is in store mode
+- **THEN** the second call commits through the live server
+
+#### Scenario: Two runs of the line overlap
+
+- **WHEN** a second run starts while the first still copies
+- **THEN** every copy that a call can take holds the complete bytes of one run
+
+#### Scenario: The copy is cut off
+
+- **WHEN** the copy stops before it is complete
+- **THEN** the next call answers that the file is not kept yet
+
+#### Scenario: A refused call is corrected
+
+- **WHEN** the second call is refused for its kind and the agent sends it with a valid one
+- **THEN** the corrected call saves the file without another copy
+
+### Requirement: Stdio offers the line only where it can work
+
+A caller without a verified session that is not the proven stdio owner, a read-only vault and a server on native Windows SHALL get a refusal and no line. The line SHALL check the folder, the file and its size before it copies, and SHALL say that the file is not kept when a check fails. A copy that no call took SHALL be removed within a stated time, also after the server has crashed.
 
 #### Scenario: A caller that is not the stdio owner
 
 - **WHEN** a REST key caller or an HTTP caller without a session sends `upload`
 - **THEN** it gets the refusal that names the inline argument, and no line
 
-### Requirement: The stdio server commits the copied file itself
-
-The server SHALL take only a completed copy from the call's own folder, open it once without following a link, and accept only a regular file that its user owns. It SHALL hold the exact bytes and commit the bound save in its own process, as an HTTP arrival does. One ticket SHALL have at most one committed save.
-
-#### Scenario: A store-mode vault
-
-- **WHEN** the vault is in store mode and the agent runs the line
-- **THEN** the save commits through the live server
-
-#### Scenario: The copy is cut off
-
-- **WHEN** the copy stops before it is complete
-- **THEN** the server takes nothing, and the line says that the file is not kept
-
-#### Scenario: A link in the drop folder
-
-- **WHEN** the completed name is a symbolic link
-- **THEN** the server refuses it and stores nothing
-
-### Requirement: The local line reports one honest outcome
-
-The line SHALL print one plain outcome sentence and exit 0 only when the save committed. After a bounded wait without an answer, it SHALL say that the outcome is not known yet and that the same line is safe to run again. A refused save SHALL carry the sentence of an HTTP arrival, and SHALL NOT say that nothing is kept while the service keeps a copy.
-
-#### Scenario: The line runs twice
-
-- **WHEN** the first run committed and the agent runs the line again before the ticket ends
-- **THEN** the second run prints the first outcome and saves nothing
-
 #### Scenario: The shell cannot reach the folder
 
 - **WHEN** the server runs in a container and the line runs on the host
 - **THEN** the line says that the file is not kept and exits non-zero
 
-#### Scenario: The file is gone
+#### Scenario: The file is above the limit
 
-- **WHEN** the path names no file when the line runs
-- **THEN** the line says that the file is not kept and why, and exits non-zero
+- **WHEN** the file is larger than the limit
+- **THEN** the line copies nothing and says that the file is not kept
+
+#### Scenario: The server crashed with a copy in place
+
+- **WHEN** the next stdio server of the same user starts
+- **THEN** it removes the abandoned folder and leaves the folder of a live server
 
 ## MODIFIED Requirements
 
@@ -70,7 +79,7 @@ The line SHALL print one plain outcome sentence and exit 0 only when the save co
 Tool guidance SHALL direct agents to original handles or upload handoffs for material they did not author.
 The CLI SHALL refuse traversal, symlinks and special files outside its selected read root.
 The service SHALL receive bytes rather than a caller-selected server path.
-Cloud without a gateway bridge, and stdio where it offers no local line, SHALL report that limitation explicitly.
+Cloud without a gateway bridge, and stdio where it offers no copy line, SHALL report that limitation explicitly.
 
 #### Scenario: A file path escapes the selected root
 

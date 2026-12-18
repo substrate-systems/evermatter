@@ -1,40 +1,40 @@
 ## Context
 
-- A stdio server lives as long as its client's connection, and gets its settings from the client's configuration. The agent's shell does not have those settings.
+- A stdio server gets its settings from the client's configuration. The agent's shell does not have them.
 - A store-mode vault accepts a commit only in the process that runs the store thread (`VAULT_STORE_SERVICE_REQUIRED` elsewhere).
-- The HTTP route binds the validated save to a ticket record. The arrival saves the held bytes under a key derived from the ticket.
-- `authorization_transport.is_stdio_request` proves a stdio request. The `mcp-local-stdio` label alone does not, because a call with no bound request also gets it.
+- Over HTTP, the send itself saves the file, and the line prints the outcome. The change `keep-a-sandbox-file-in-one-step` chose that because a second call can be forgotten.
+- `authorization_transport.is_stdio_request` proves a stdio request. The `mcp-local-stdio` label alone does not.
 
 ## Decisions
 
-### The shell copies, and the server commits
+### Copy, then the same call again
 
-The agent's shell reads the file under the client's own permission policy. The server reads only its own drop folder. The save then runs where the server's `save_source` calls run, with its vault, lease, read-only state and locks.
+The shell reads the file under the client's own permission policy, and the second call saves it in the serving process. The second call is an ordinary tool call. It has the caller's identity, the save's own refusals, its busy handling and its reply.
 
-A command that commits in its own process was rejected. It fails on a store-mode vault, and elsewhere it needs every setting of the server. A loopback listener was rejected, because `local-client-ingress` keeps it off by default.
+The alternative was a line that copies, waits for the server and prints the outcome. It saves one turn. It needs a watcher thread, a stored copy of the save, an outcome file, an expiry and a wait longer than some clients let a command run. A cut line then leaves the outcome unknown. Over HTTP the send's own answer carries the outcome, so that cost does not arise there.
 
-### The drop folder
+The cost of this choice is the second call. The first reply leads with "The file is not kept yet." and ends with the instruction to send the same call again. Task 2.1 measures how often a real model stops before it. If it does, the choice is reopened.
 
-Each call gets its own folder, made with `mkdtemp` (mode 0700) under the server's temporary directory. Agent sandboxes commonly allow writes there and deny them in the state folder. The line copies to a `.part` name and renames it, so the server never reads a half copy. The server opens the renamed file once, without following a link, accepts only a regular file that its own user owns, and passes that handle to `held_uploads.hold`. It removes the copy when it holds the bytes, and the folder when the ticket ends or the server stops.
+### The call names the copy
 
-The cost is one temporary copy of the file. A full temporary disk fails the copy, and the line then says that the file is not kept.
+The server process makes one private folder (`mkdtemp`, mode 0700). A copy's name there is derived from the path, the kept name and a random key of the process. The second call derives the same name, so nothing is stored between the calls, and the arguments of the second call are the ones that count.
 
-### The line carries only a path and a folder
+### The line
 
-The validated save stays in the server's private record, as it does for an HTTP ticket. Titles and descriptions therefore reach neither the process list nor the reply's scrubber. The path uses the quoting that the HTTP line uses. The line runs no Python, so no module in the working folder can load.
+The line uses `sh` tools only. It checks that the folder exists and is the user's own, that the path is a regular file and that its size is within the limit. It copies to a part name of its own run, then renames the part to the final name. Two overlapping runs therefore each publish a complete copy. The path uses the quoting of the HTTP line. Each failed check prints that the file is not kept, and why.
 
-### Waiting and reruns
+### Taking the copy
 
-The server watches a call's folder only until its ticket ends, and the live-ticket limit bounds the number of watches. The server writes the outcome into the folder. The line waits for it for a bounded time. After that, it says that the outcome is not known yet and that the same line is safe to run again. A run that finds a copy or an outcome in place copies nothing.
+The second call renames the copy to a name of its own before it opens it, so two calls cannot take one copy. It opens it once without following a link, and accepts only a regular file that the server's user owns. It holds the bytes through `held_uploads.hold` inside one `job_binding`, and runs the save with the held file.
 
-One ticket has one outcome. A file that the person edits after the first run needs a new call, as over HTTP.
+The copy goes when the save has committed or is queued with its own pinned input. After any other refusal the copy returns to its place, so a corrected call needs no second copy. The reply then says that the file is not kept, unless the service kept the save's input, which that reply names.
 
-### Who gets a line
+### Limits and cleanup
 
-The request must be proven stdio and resolve to the owner, with no authorization session, on a vault that this server may write. The server cannot tell whether the client has a shell. The reply therefore carries the sentence for the person when the line cannot run. In a container, the host shell finds no drop folder, and the line says that the file is not kept.
+The limit is the one-request limit of the HTTP route, because the temporary directory can be memory. The media allowance check of that route runs before the hold. A copy that no call took is removed after one hour. The folder goes when the server stops. After a crash, the next stdio server of the same user removes folders whose lock is free, as `upload_stage.sweep` does.
 
 ## Risks
 
-- **The server stops while the line waits.** Nothing answers, so the line ends as unknown. A rerun finds no folder and says that the file's outcome is unknown and that a search shows whether it was saved.
-- **A refused save.** The outcome is the sentence of the HTTP arrival. Where the service kept the save's input, it names the kept save, and it never says that nothing is kept while a copy exists.
-- **A permanent shell approval.** A person who approves every such line approves later files too. The run text asks for no standing approval.
+- **A reply is lost after the commit.** The same call again finds no copy and answers "not kept yet". The reply says that copying again is safe, because a save of bytes already kept answers "Already saved".
+- **The file changes after the copy.** The save keeps the bytes as copied. The next run of the line replaces a copy that no call took.
+- **A sandbox denies the temporary directory.** The line fails, and the reply already says what to tell the person.

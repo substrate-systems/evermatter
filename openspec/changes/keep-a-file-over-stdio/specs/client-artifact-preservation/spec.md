@@ -1,10 +1,15 @@
 ## ADDED Requirements
 
-### Requirement: save_evidence over stdio answers with the local line
+### Requirement: save_evidence over stdio keeps a file in the same steps
 
-When a proven stdio request of the owner calls `save_evidence` with `upload`, the reply SHALL carry the same local line as `save_source` does, bound to the Evidence save's scope, category and description. Running it SHALL preserve the exact bytes as Evidence.
+`save_evidence` with `upload` over stdio SHALL follow the stdio requirements of `save_source` for the copy line, the second call, its callers and its limits. The second call SHALL preserve the exact bytes as Evidence under all of its own arguments, including its protection and sensitivity.
 
 #### Scenario: An agent preserves a photo over stdio
 
-- **WHEN** an agent calls `save_evidence` with `upload` for a photo over stdio and runs the line
+- **WHEN** an agent sends `save_evidence` with `upload` for a photo, runs the line and sends the same call again
 - **THEN** the named scope and category hold the photo's exact bytes
+
+#### Scenario: A protected original
+
+- **WHEN** the second call asks for raw protection
+- **THEN** the stored original is protected
