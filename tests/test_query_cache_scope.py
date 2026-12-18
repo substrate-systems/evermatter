@@ -158,6 +158,20 @@ def test_matching_write_evicts_cached_query_and_returns_new_page(
     assert any(hit.path.endswith("new-match.md") for hit in hits)
 
 
+def test_a_new_page_joins_a_cached_answer_that_no_page_held_literally(tmp_path: Path) -> None:
+    """The new page holds only some of the question's words, which a literal match never notices."""
+    question = "which ferry crosses the fjord in winter?"
+    _write_page(tmp_path, "Knowledge Base/Notes/timetable.md", body="The ferry timetable hangs by the door.")
+    _seed(tmp_path)
+    assert [hit.path for hit in _query(tmp_path, question)[0]] == ["Knowledge Base/Notes/timetable.md"]
+    better = _write_page(tmp_path, "Knowledge Base/Notes/crossing.md", body="A winter ferry crosses the fjord.")
+    freshness.on_files_changed(tmp_path, changed=[better])
+
+    hits, _ = _query(tmp_path, question)
+
+    assert hits[0].path == "Knowledge Base/Notes/crossing.md"
+
+
 def test_scene_frame_change_evicts_cached_emitted_parent(tmp_path: Path) -> None:
     parent = _write_page(
         tmp_path,

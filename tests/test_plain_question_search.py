@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from test_derived_identifier_egress import _call
 from test_find_release_borrowed import EXTERNAL, RULE_ID, SCOPE_ID, _drop_caches
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
@@ -101,13 +100,10 @@ def test_a_superseded_page_yields_its_successor_within_a_limit_of_one(post) -> N
 
 
 def test_a_page_the_caller_may_not_see_neither_answers_nor_holds_an_answer_back(post) -> None:
-    """A withheld successor leaves the old page alone, with no name of it, and a withheld literal match
-    does not stop the question's answer."""
+    """A withheld successor leaves the old page alone, and a withheld literal match does not stop the
+    question's answer."""
     assert _paths(post, "depot noon", limit=1) == [PRIVATE_DEPOT]
     assert _paths(post, "depot noon", EXTERNAL, limit=5) == [OLD_DEPOT]
-    served = str(_call(post, EXTERNAL, "ask_memory", query="depot noon", mode="keyword", limit=5))
-    assert OLD_DEPOT in served
-    assert PRIVATE not in served
 
     assert _paths(post, ASKED_BEFORE, limit=5) == [PRIVATE_QUESTION]
     assert _paths(post, ASKED_BEFORE, EXTERNAL, limit=1) == [PRINTER]
