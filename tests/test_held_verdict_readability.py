@@ -1,4 +1,4 @@
-"""A held skill verdict is reused only for a page that a live decision would still find readable.
+"""A held skill verdict is reused only for a page that a live decision would still find readable and current.
 
 The skills listing keeps each kept verdict across requests (`egress.HeldVerdicts`) and, before it reuses one, proves
 the page readable (`egress._readable_pages`, once per listing, the batched form of `_page_local_path(withheld=True)`).
@@ -10,6 +10,7 @@ vault, where the store's row answers for the page.
 
 from __future__ import annotations
 
+import os
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -33,8 +34,8 @@ from test_skills_context import (  # noqa: F401
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 from test_working_set_withheld_twins import _withhold
 
-from evermatter import skills_context
-from evermatter.collection_store import connection
+from evermatter import find_corpus, skills_context
+from evermatter.collection_store import connection, ownership
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import egress, lifecycle
 from evermatter.governance.principal import OWNER_AUDIENCE
@@ -197,3 +198,46 @@ def test_the_batched_proof_accepts_exactly_the_pages_that_the_unbatched_proof_ac
 
     assert batched == unbatched == expected
     assert nothing == set()
+
+
+@pytest.mark.parametrize("pinned", [False, True], ids=["unpinned", "pinned request"])
+def test_the_batched_stat_gives_each_page_the_stat_that_it_gives_alone(governed, pinned, tmp_path_factory):
+    """`page_stats` and `page_stat` agree page by page: a held verdict is keyed on the stat, so a stat that differs would reuse a stale one."""
+    mode, root = governed
+    outside, missing = "Outside/readable.md", f"{KB}/Notes/Missing/gone.md"
+    (root / outside).parent.mkdir(parents=True, exist_ok=True)
+    (root / outside).write_text("# page\n", encoding="utf-8")
+    elsewhere = tmp_path_factory.mktemp("elsewhere") / "page.md"
+    elsewhere.write_text("# page\n", encoding="utf-8")
+    # A stored page's file may lag its commit, so the store's row answers and the file's own stat must not.
+    os.utime(root / ALPHA, ns=(10**9, 10**9))
+    undo = _unreadable(mode, root)
+    try:
+        paths = [root / rel for rel in (ALPHA, MID, ZETA, outside, missing)] + [elsewhere]
+        with read.request_snapshot(root) if pinned else nullcontext():
+            alone = {}
+            for path in paths:
+                try:
+                    alone[path] = find_corpus.page_stat(path, root)
+                except OSError:
+                    pass
+            batched = find_corpus.page_stats([*paths, paths[0]], root)
+            nothing = find_corpus.page_stats([], root)
+    finally:
+        undo()
+
+    assert batched == alone and nothing == {}
+    # A file that is only unreadable still has its stat, and a stored page whose row is gone has none: it is never answered from its file.
+    assert (root / MID in batched) == (mode == "file")
+    assert root / missing not in batched and {root / ALPHA, root / outside, elsewhere} <= batched.keys()
+    assert (batched[root / ALPHA].st_mtime_ns == (root / ALPHA).stat().st_mtime_ns) == (mode == "file")
+
+
+def test_a_page_in_a_collection_layer_is_never_held_so_a_held_verdict_never_skips_a_store_decision(tmp_path):
+    """The collection store decides the pages that its placement layers hold (`projection_route`), and a held verdict
+    is reused only for a page that `_page_local_path` accepts. Both test the placement alone, so no page is both."""
+    for folder in ownership.layer_folders():
+        for name in ("SKILL.md", "_collection.md"):
+            path = f"{folder}/Example/{name}"
+            assert ownership.relevant(path)
+            assert not egress._page_local_path(tmp_path, path, withheld=False)

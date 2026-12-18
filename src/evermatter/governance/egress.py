@@ -4699,15 +4699,15 @@ class _HeldRead:
 
         named = [(index, _unit_page_path(unit)) for index, unit in enumerate(self.units) if self.held.versions[index]]
         named = [(index, path) for index, path in named if path]
-        # One batched read of the store's page metadata, so no unit's stat below asks the store a query of its own.
+        # One batched read of the store's page metadata, so no later live decision's stat asks the store a query of its own.
         read.prime_page_metadata(self.root, [path for _, path in named])
+        ordinary = [(index, path) for index, path in named if _page_local_path(self.root, path, withheld=False)]
+        # One batched stat for the units about to be probed; a page with no stat is decided live, as one whose stat raised was.
+        stats = find_corpus.page_stats([self.root / path for _, path in ordinary], self.root)
         reusable = []
-        for index, path in named:
-            if not _page_local_path(self.root, path, withheld=False):
-                continue
-            try:
-                stat = find_corpus.page_stat(self.root / path, self.root)
-            except OSError:
+        for index, path in ordinary:
+            stat = stats.get(self.root / path)
+            if stat is None:
                 continue
             unit_key = hashlib.sha256(json.dumps(self.units[index], sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
             inputs = (self.subject, unit_key, stat.st_mtime_ns, stat.st_size, self.held.versions[index])
