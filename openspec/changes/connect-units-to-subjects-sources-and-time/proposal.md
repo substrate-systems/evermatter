@@ -41,7 +41,7 @@ Time has the same shape. A recall lead loses the currency its note declares, and
 
 ## Impact
 
-- **Specs.** `epistemic-graph`, `semantic-unit-retrieval`, `semantic-write-contract`, `semantic-unit-language` and `context-activation`.
+- **Specs.** `epistemic-graph`, `semantic-unit-retrieval`, `semantic-write-contract`, `context-activation` and `agent-bootstrap-contract`.
 - **Code.** `epistemic_graph` (subject rows, schema), `name_mentions` (the per-unit walk), a reader beside `unit_corrections`, `public_tools` (the Entity refusal), `read_page` (`about`), `working_set` and `find` (the superseded label), and the capture skill text in `_scaffold/_Schema`.
 - **Migration.** The graph rows rebuild once, on owner version 16 after `type-units-with-several-categories` takes 15. Units are not re-embedded.
 - **Neighbours.**
