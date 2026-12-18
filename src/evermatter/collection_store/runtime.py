@@ -72,7 +72,7 @@ _WRITER_LOOK_SECONDS = 0.05
 _IDLE = object()
 #: The refusal waits that a turn of the store thread explains: the request was never taken, so the thread was
 #: busy with other work (`StoreServer._busy_refusal`).
-_WAITS_ON_THE_THREAD = frozenset({"queue", "intake"})
+_WAITS_ON_THE_THREAD = frozenset({"queue", "intake", "take"})
 #: How often a read that waits for a save of its connection looks at the queue again. A write that
 #: the queue refuses leaves it without ending its wait (``_Call.done``), and each look walks the
 #: queue under its lock.
@@ -2539,6 +2539,7 @@ class StoreServer:
         # Once taken, the save owns its outcome. Only the wait to take it spends the intake budget.
         take_before = (deadline if terminal_read else None if read_only or accepted_unit
                        else write_intake.busy_wait_cap(initial_attempt=True))
+        unqueued_write = take_before is None and not (read_only or accepted_unit) and (client_write or record_request)
         if take_before is not None:
             deadline = min(deadline, take_before)
             if (ceiling := save_answer.ceiling_deadline()) is not None:
@@ -2546,6 +2547,11 @@ class StoreServer:
                 completion_deadline = min(completion_deadline, ceiling)
         # The wait ends at the acceptance deadline, which the queue wait below shares.
         self._await_admission(deadline, waiting_check)
+        take_wait = "intake"
+        if unqueued_write and (take_before := write_intake.unqueued_take_deadline(time.monotonic())) is not None:
+            # A client write that no intake queues waits for this thread as long as a save waits before the intake
+            # queues it, then answers busy. Its bound starts after admission: a lease handoff keeps its longer wait.
+            deadline, take_wait = min(deadline, take_before), "take"
         def refuse(error):
             if on_refusal is not None:
                 on_refusal(error, time.monotonic() - entry)
@@ -2571,7 +2577,7 @@ class StoreServer:
                 refusal = TerminalReadUnavailable("terminal_read_not_taken")
             elif take_before is not None and time.monotonic() >= take_before:
                 refusal = self._busy_refusal(
-                    "the collection store did not take this request within the intake wait", "intake")
+                    f"the collection store did not take this request within the {take_wait} wait", take_wait)
             elif record_request and (len(self._record_requests) >= maximum
                     or any(active.client == request.client for active in self._record_requests)):
                 # One client cannot occupy every acquisition worker; plain reads and writes bypass this pool.
@@ -2622,14 +2628,14 @@ class StoreServer:
                         self._requests.remove(request)
                         self._record_requests.discard(request)
                     # Built here, where the queue is stable; journaled below, off the lock the store thread takes.
-                    wait_name = "intake wait" if intake_expired else "mutation timeout"
+                    wait_name = f"{take_wait} wait" if intake_expired else "mutation timeout"
                     if terminal_read:
                         reason = "store_closed" if self._closed else "terminal_read_not_taken"
                         refusal = TerminalReadUnavailable(reason)
                     else:
                         refusal = self._busy_refusal(
                             f"the collection store did not take this request within the {wait_name}",
-                            "intake" if intake_expired else "queue",
+                            take_wait if intake_expired else "queue",
                         )
                     break
                 # The queue's own events wake a wait. A writer that another request
@@ -3793,7 +3799,8 @@ class StoreServer:
         """The retryable refusal for a request this store thread did not serve in time.
 
         `wait` says which wait ended: `queue` (the request was never taken within the mutation timeout),
-        `intake` (never taken within the intake wait), `record_pool` (the acquisition pool was full) or
+        `intake` (never taken within the intake wait), `take` (a client write that no intake queues was
+        never taken within that same wait), `record_pool` (the acquisition pool was full) or
         `own_deadline` (the read's own deadline passed, taken or not).
         """
         error = connection.busy(message)
@@ -4996,7 +5003,10 @@ class StoreServer:
         """Derive a store-mode vault's pages again after a commit changed its registries or policy.
 
         The job is ``vault_store.rederive``: one bounded transaction per tick, resumed from the
-        store's own cursor after a restart. A plain read decides first, as the import and derived
+        store's own cursor after a restart. A batch holds the thread for about one derivation slice
+        (``derivation.SLICE_SECONDS``) and ends sooner between its pieces when a request waits
+        (``_aside``), so a save sent during a batch waits for one piece, not the whole batch. A
+        plain read decides first, as the import and derived
         ticks do: a file-mode vault costs one stat of the manifest, and a store-mode vault whose
         rows already reflect the overlay, or that waits for the projector, costs one read. Only a
         batch that can run takes the store checkout, under the derived-row authority that a drain
@@ -5025,7 +5035,10 @@ class StoreServer:
                 with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
                       state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
                       derivation.scope(self.root)):
-                    outcome = rederive.settle(self.root, writer)
+                    # The drain's slice, below the intake wait (`write_intake.intake_wait_seconds`) that a save
+                    # waits for this thread: a longer batch makes a save sent during it queue or answer busy.
+                    outcome = rederive.settle(self.root, writer, deadline=time.monotonic() + derivation.SLICE_SECONDS,
+                                              stop=self._aside)
                 self._registry_yield_since = None
         except Exception:  # noqa: BLE001 - a refused batch leaves the rows behind the store, and a later tick retries
             logger.warning(

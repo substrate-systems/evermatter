@@ -5504,6 +5504,52 @@ def test_zero_intake_wait_allows_an_idle_store_to_commit(service, monkeypatch, i
         write_intake.stop(root)
 
 
+def test_a_save_the_intake_cannot_queue_answers_busy_within_the_intake_wait_behind_a_long_tick(service, monkeypatch):
+    """Defect: a save that the write intake never queues, here one with no idempotency identity, waited the whole
+    mutation timeout behind a long background turn of the store thread before it answered busy. It now answers the
+    same retryable busy refusal once the intake wait passes, and saves nothing."""
+    from evermatter import write_intake
+
+    root = service.root
+    server = runtime._SERVERS[root]
+    intake_wait = 0.5
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", str(intake_wait))
+    entered, release = threading.Event(), threading.Event()
+    registry_tick = runtime.StoreServer._registry_tick
+
+    def long_tick(self):
+        if self is server and not release.is_set():
+            entered.set()
+            release.wait(30)
+        return registry_tick(self)
+
+    write_intake.start(root)
+    try:
+        with monkeypatch.context() as held:
+            held.setattr(runtime.StoreServer, "_registry_tick", long_tick)
+            held.setattr(service.manager, "_mutation_timeout_seconds", 6)
+            with server._condition:
+                server._ticks["registry"] = time.monotonic() - 60  # starved: it starts at the next turn
+                server._condition.notify_all()
+            try:
+                assert entered.wait(10), "the registry tick never started"
+                started = time.monotonic()
+                with pytest.raises(OpError) as refused:
+                    call(root, "record_memory", action="append", collection=CID, item={"title": "Behind the tick"},
+                         item_key=LATER, why="record the row")
+                elapsed = time.monotonic() - started
+            finally:
+                release.set()
+    finally:
+        write_intake.stop(root)
+
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert (refused.value.remediation, refused.value.details["committed"]) == ("Retry shortly.", False)
+    assert refused.value.details["store_thread"]["occupant"]["site"] == "registry"
+    assert elapsed < intake_wait + 1.5, elapsed  # unfixed, it waited the whole mutation timeout
+    assert titles(root, CID) == ["Canonical"]
+
+
 def _save_by_title(service, changes, **guards):
     """The save an agent sends with the collection's title, under the busy intake's own scope."""
     command = next(c for c in commands.product_commands_for("mcp") if c.name == "record_memory")

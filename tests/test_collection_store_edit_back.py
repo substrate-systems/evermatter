@@ -1389,6 +1389,54 @@ def test_a_views_tick_stops_a_window_between_rows_for_a_queued_request(served, m
     until(lambda: store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE state='pending'")[0][0] == 0)
 
 
+def test_a_starved_views_tick_publishes_one_row_before_a_queued_request(served, monkeypatch):
+    """A starved views tick runs its turn beside requests, so it must not keep the store thread for a window of rows
+    while a request waits: it publishes one row, takes the request, and leaves the rest pending for later turns.
+    Its row runs without a stop, because a row stopped part way starts again at the window's start."""
+    from evermatter.collection_store import runtime
+    from evermatter.collection_store.writer import CollectionWriter
+
+    root = served.root
+    server = runtime._server(root)
+    release, ticked = threading.Event(), threading.Event()
+    tick = runtime.StoreServer._views_tick
+
+    def one_starved_tick_per_release(current):
+        if not release.is_set():
+            return 0.05
+        release.clear()
+        current._ticks["views"] = time.monotonic() - 60  # due long ago: the turn is starved
+        try:
+            return tick(current)
+        finally:
+            ticked.set()
+
+    monkeypatch.setattr(runtime.StoreServer, "_views_tick", one_starved_tick_per_release)
+    for number in range(3):
+        owner(root, "record_memory", action="append", collection=CID,
+              item={"title": f"Starved {number}", "count": number}, why="capture")
+    until(lambda: store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE state='pending'")[0][0] >= 3)
+    queued, calls = threading.Event(), []
+    reconcile = CollectionWriter.reconcile_views
+
+    def queue_a_request_at_the_first_row(writer, **kwargs):
+        if kwargs.get("pending_only"):
+            calls.append(kwargs["stop"])
+            if not queued.is_set():
+                queued.set()
+                with server._condition:
+                    server._requests.append(runtime._Call(lambda: None, wake_maintenance=False))
+                    server._condition.notify_all()
+        return reconcile(writer, **kwargs)
+
+    monkeypatch.setattr(CollectionWriter, "reconcile_views", queue_a_request_at_the_first_row)
+    release.set()
+    assert ticked.wait(10), "the views tick did not run"
+
+    assert calls == [None], "the starved turn published more than one row while a request waited"
+    assert store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE state='pending'")[0][0] > 0
+
+
 def test_a_views_tick_store_write_holds_the_boundary_as_background(served, monkeypatch):
     """Defect: a views tick's boundary hold ran under "command" — it counted as an interactive
     waiter, so background work yielded to itself. The store thread's own writes hold as
