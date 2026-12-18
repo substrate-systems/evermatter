@@ -1821,7 +1821,10 @@ class FileWatcher:
         if not rels:
             return
         try:
-            report = importer.import_paths(rels, moves)
+            # Its hashing and settling yield to requests between files only in a bulk pass; a burst of
+            # events, such as a pull, can name the whole vault.
+            with foreground_priority.bulk():
+                report = importer.import_paths(rels, moves)
         except Exception:  # noqa: BLE001 - the next sweep settles these paths from their hashes
             log.exception("file watcher: importing %d outside change(s) failed", len(rels))
             return

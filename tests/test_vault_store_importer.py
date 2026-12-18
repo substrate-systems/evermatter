@@ -361,7 +361,9 @@ def test_an_ordinary_editor_list_uses_no_projection_witness(stored, importing):
     assert not rows(stored, "SELECT path FROM store_held")
 
 
-@pytest.mark.parametrize("seed", [True, False], ids=["the-first-after-a-start", "a-later-one"])
+@pytest.mark.parametrize(
+    "seed", [True, False, None], ids=["the-first-sweep-after-a-start", "a-later-sweep", "an-import-of-events"]
+)
 def test_a_sweep_reads_no_file_while_a_request_runs(stored, importing, monkeypatch, seed):
     """Hashing every owned file is CPU-bound Python: unyielded, it slowed every request (GIL)."""
     path = stored / ALPHA
@@ -388,7 +390,12 @@ def test_a_sweep_reads_no_file_while_a_request_runs(stored, importing, monkeypat
     assert running.wait(timeout=5)
 
     # The sweep runs on this thread, which owns the test's store writer.
-    assert file_watcher.FileWatcher(stored, importer=importing)._reconcile_once(seed=seed) is True
+    watcher = file_watcher.FileWatcher(stored, importer=importing)
+    if seed is None:
+        watcher._pending_import = {ALPHA}  # as an outside editor's event names it
+        watcher._import_pending()
+    else:
+        assert watcher._reconcile_once(seed=seed) is True
     beside.join(timeout=5)
 
     assert first_read and first_read[0] >= request_ended[0]
