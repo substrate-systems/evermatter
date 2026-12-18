@@ -1777,14 +1777,15 @@ def _safe_regular_fd(path: Path) -> int:
         raise
 
 
-def _transcript_tail_lines(path: str, tail_bytes: int = CONVERSATION_TAIL_BYTES) -> list[str]:
-    """The transcript's final `tail_bytes` as lines, a first partial line discarded."""
+def _transcript_tail_lines(path: str) -> list[str]:
+    """The transcript's final `CONVERSATION_TAIL_BYTES` as lines, a first
+    partial line discarded."""
     fd = _safe_regular_fd(Path(path).expanduser())
     try:
         size = os.fstat(fd).st_size
-        offset = max(0, size - tail_bytes)
+        offset = max(0, size - CONVERSATION_TAIL_BYTES)
         os.lseek(fd, offset, os.SEEK_SET)
-        raw = os.read(fd, tail_bytes)
+        raw = os.read(fd, CONVERSATION_TAIL_BYTES)
     finally:
         os.close(fd)
     lines = raw.decode("utf-8", "replace").splitlines()
@@ -1877,13 +1878,10 @@ class _Directories:
         #: The directory each Claude tool call began in: the one its assistant record names. A `cd` in that call
         #: shows only in the record after it, the tool result.
         self.began: dict[str, str] = {}
-        #: The directories of the session's lane transcripts, newest lane first.
-        self.lanes: list[str] = []
 
     def clear(self) -> None:
         self.visited.clear()
         self.began.clear()
-        self.lanes.clear()
 
     def note(self, record: dict) -> None:
         directory = _record_directory(record)
@@ -1898,53 +1896,14 @@ class _Directories:
                 self.began[block["id"]] = directory
 
     def newest_first(self) -> list[str]:
-        """Each directory once: the session's own, newest first, then its lanes'."""
-        return list(dict.fromkeys([*reversed(self.visited), *self.lanes]))
-
-
-#: The lane transcripts one read opens, and the bytes it takes from each. Every record of a lane carries the
-#: directory the lane works in, so a tail this small names it.
-_LANE_TRANSCRIPTS_MAX = 4
-_LANE_TAIL_BYTES = 32 * 1024
-
-
-def _lane_directories(path: str, deadline: float, directories: _Directories) -> None:
-    """Add the directories of the session's lane transcripts to `directories`, newest lane first.
-
-    Claude Code keeps a lane's transcript beside the session's own, in `<session id>/subagents/`. A lane that
-    cannot be read adds nothing; the others still do.
-    """
-    try:
-        folder = Path(path).expanduser().with_suffix("") / "subagents"
-        with os.scandir(folder) as entries:
-            lanes = sorted(
-                (entry for entry in entries if entry.name.endswith(".jsonl") and entry.is_file(follow_symlinks=False)),
-                key=lambda entry: entry.stat(follow_symlinks=False).st_mtime,
-                reverse=True,
-            )[:_LANE_TRANSCRIPTS_MAX]
-        for lane in lanes:
-            if time.monotonic() > deadline:
-                return
-            seen = _Directories()
-            try:
-                for line in _transcript_tail_lines(lane.path, _LANE_TAIL_BYTES):
-                    try:
-                        record = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(record, dict):
-                        seen.note(record)
-            except OSError:
-                continue
-            directories.lanes.extend(reversed(seen.visited))
-    except OSError:
-        return
+        """Each directory once, newest first."""
+        return list(dict.fromkeys(reversed(self.visited)))
 
 
 def _tail_events(path: str, deadline: float, directories: _Directories | None = None) -> list[tuple[str, str]]:
     """The events of the transcript's tail, read by the client's own parser: Codex first, then Claude Code.
 
-    `directories` takes what the parser that read the tail found, then the lanes' directories."""
+    `directories` takes what the parser that read the tail found."""
     lines = _transcript_tail_lines(path)
     if time.monotonic() > deadline:
         raise TimeoutError("conversation parse budget spent")
@@ -1954,13 +1913,11 @@ def _tail_events(path: str, deadline: float, directories: _Directories | None = 
         if directories is not None:
             directories.clear()
         events = _claude_records(lines, deadline, directories)
-    if directories is not None:
-        _lane_directories(path, deadline, directories)
     return events
 
 
 def _transcript_directories(path: str) -> _Directories:
-    """Where the session worked, from its transcript tail and its lanes; nothing when the tail cannot be read.
+    """Where the session worked, from its transcript tail; nothing when the tail cannot be read.
 
     Never partial: a read that fails or overruns the conversation budget leaves no directory at all."""
     directories = _Directories()
@@ -5096,7 +5053,7 @@ def _repository_switch_context(data: dict) -> str:
     activation only; `""` otherwise, and never raises.
 
     A lane's call fetches nothing. The continuity token belongs to the session, so goals shown to a lane would be
-    marked as held and the main agent would never see them. Its next prompt names the lane's repository.
+    marked as held and the main agent would never see them.
     """
     try:
         if (

@@ -80,17 +80,13 @@ Any other `repositories` value SHALL be rejected with an error that names the li
 
 ### Requirement: The hook finds touched repositories where the session worked
 
-The Claude Code and Codex hooks SHALL take touched repositories from working directories only: each transcript record's own working directory, the hook payload's, and those of the session's lane transcripts, within the existing conversation-tail bound.
+The Claude Code and Codex hooks SHALL take touched repositories from working directories only: each transcript record's own working directory and the hook payload's, within the existing conversation-tail bound.
 They SHALL send at most 4 distinct keys, most recent first, and SHALL NOT parse command text.
 No remote, path or key SHALL appear in the response or in text the hook adds.
 
 #### Scenario: A shell that changed directory serves the other repository's goals
-- **WHEN** a session whose working folder is bound to `atlas` runs a shell command after changing directory into a worktree whose `origin` is listed on `harbor`, and the user sends the next prompt
+- **WHEN** a session whose working folder is bound to `atlas` changes directory, and the client keeps the change, into a worktree whose `origin` is listed on `harbor`, and the user sends the next prompt
 - **THEN** the recall for that prompt serves the `harbor` and `atlas` profiles
-
-#### Scenario: A lane's working directory counts
-- **WHEN** a subagent lane of the session started in the `harbor` worktree
-- **THEN** the hook's next recall names the `harbor` key
 
 #### Scenario: A path inside command text touches nothing
 - **WHEN** the only reference to a `harbor` path is inside a shell command's text
@@ -102,10 +98,10 @@ No remote, path or key SHALL appear in the response or in text the hook adds.
 
 ### Requirement: Claude Code delivers a newly entered repository's goals mid-turn
 
-In MCP activation mode the Claude Code installation SHALL run the hook after each Bash call that contains a `cd`, and after no other call for this purpose. When a main-agent call ends in a different repository than it began in, the hook SHALL fetch through the existing session path with the session's touched repositories, the new one first, and its continuity token, and add what that path renders to the tool result's context.
+In MCP activation mode the Claude Code installation SHALL register the hook after Bash calls with a filter for `cd`. When a main-agent call ends in a different repository than it began in, the hook SHALL fetch through the existing session path with the session's touched repositories, the new one first, and its continuity token, and add what that path renders to the tool result's context.
 
 #### Scenario: The first command in another repository brings its goals
-- **WHEN** in MCP mode a `cd` enters the `harbor` worktree for the first time this session
+- **WHEN** in MCP mode a `cd` that the client keeps enters the `harbor` worktree for the first time this session
 - **THEN** the context after that call carries the `harbor` profile lines, and a later call there makes no fetch
 
 #### Scenario: A held profile is not sent twice
@@ -113,5 +109,5 @@ In MCP activation mode the Claude Code installation SHALL run the hook after eac
 - **THEN** the fetch serves the profile as `unchanged` and the hook adds no lines
 
 #### Scenario: A lane does not use up the main agent's goals
-- **WHEN** a lane's `cd` enters the `harbor` worktree and the main agent has not been in it
-- **THEN** the hook makes no fetch after that call, and the main agent's next prompt serves the `harbor` profile lines
+- **WHEN** a lane's tool call reaches the hook with a `harbor` directory and the main agent does not hold the `harbor` profile
+- **THEN** the hook makes no fetch after that call, so the main agent's own next fetch still carries the `harbor` profile lines

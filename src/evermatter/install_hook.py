@@ -742,7 +742,8 @@ def _repository_switch_item(
 ) -> dict:
     """The retrieve hook's `PostToolUse` entry that brings the goals of a repository a `cd` just entered.
 
-    `if` matches each subcommand, so `make && cd ../other` runs it and a command with no `cd` starts no process.
+    `if` matches each subcommand, so `make && cd ../other` runs it. Claude Code
+    runs it unfiltered for input it cannot split, and the hook then finds no switch and fetches nothing.
     """
     item = _nudge_item(script, wrapper, "PostToolUse", hook_dir, client, home, "mcp")
     item.update({"kind": "repository_switch", "activation_mode": "mcp", "matcher": "Bash", "if": "Bash(cd *)"})

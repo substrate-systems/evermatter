@@ -159,20 +159,6 @@ def test_a_cd_into_another_worktree_adds_its_key(
     assert "acme" not in wire and str(tmp_path) not in wire, "a remote or a path never leaves the process"
 
 
-def test_a_lanes_directory_adds_its_key(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    """A lane edits a repository the session itself never entered; only its own transcript, beside the session's, shows where."""
-    atlas, beacon, _ = _repositories(tmp_path)
-    transcript = _lines(tmp_path / "session.jsonl", [_typed(atlas, "Have a lane fix the beacon schedule")])
-    _lines(tmp_path / "session" / "subagents" / "agent-a1.jsonl", [_typed(beacon, "Fix the schedule"), _call(beacon, "l1", "make test")])
-    service = _Service(monkeypatch, _packet())
-
-    _prompt(monkeypatch, capsys, atlas, transcript)
-
-    assert service.bodies[0]["repositories"] == [_key(atlas), _key(beacon)]
-
-
 def test_command_text_adds_nothing(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
