@@ -898,24 +898,6 @@ def busy_wait_cap(*, initial_attempt: bool = False) -> float | None:
     return deadline
 
 
-def unqueued_take_deadline(now: float) -> float | None:
-    """When the collection store must take a client write that the intake does not queue, or None.
-
-    A write with no intake cap (`busy_wait_cap`) waits for the store thread for the intake wait from
-    ``now``, as an eligible save does before the intake queues it, and then answers busy. Nothing
-    lands later for it, so waiting out the mutation timeout behind long store work only delays the
-    retry that its caller makes anyway. The intake's own replay and a redeem keep their waits, and a
-    zero intake wait leaves every write as it was. So does a write whose request already committed
-    another write (`writer_lease.request_committed`): a busy answer then would leave the request half applied.
-    """
-    from . import writer_lease
-
-    if _REPLAY.get() is not None or _REDEEM.get() is not None or writer_lease.request_committed():
-        return None
-    wait = intake_wait_seconds()
-    return now + wait if wait > 0 else None
-
-
 def intake_replay_running() -> bool:
     """Whether this call is the intake's own replay of a queued save, whose caller was answered at queueing."""
     return _REPLAY.get() is not None
@@ -4282,7 +4264,7 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         return None
     if not (source_mode != "off" and (eligible or claim_only)) and not writer_lease.rerun_safe(command, jsonable):
         # A replay would fetch the caller's temporary file links again, or find them expired; such
-        # a save keeps today's busy refusal, so only its caller retries it (`unqueued_take_deadline`).
+        # a save keeps today's busy refusal and full wait, so only its caller retries it.
         return None
     control = {key: kwargs[key] for key in control_names if key in kwargs}
     try:

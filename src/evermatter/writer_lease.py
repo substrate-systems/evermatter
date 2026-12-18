@@ -1743,27 +1743,6 @@ def mark_active_mutation_committed(*, requested: bool = False) -> None:
         _ACTIVE_MUTATION_COMMITTED.set(True)
         if requested or not _ACTIVE_MUTATION_STEP.get():
             _ACTIVE_REQUESTED_COMMIT.set(True)
-        from .governance.principal import invocation_served
-
-        if (record := invocation_served()) is not None:
-            record[_REQUEST_COMMITTED] = True
-
-
-#: The key of `request_committed`'s mark in the request's record (`principal.invocation_served`). The
-#: record, unlike a context variable, is the same object in the caller and in the store thread's copy of its context.
-_REQUEST_COMMITTED = object()
-
-
-def request_committed() -> bool:
-    """Whether a write of this request already committed, on any thread and in any invocation nested in it.
-
-    The request is one MCP call, REST request, CLI command or library call (`principal.invocation_scope`). False
-    outside one.
-    """
-    from .governance.principal import invocation_served
-
-    record = invocation_served()
-    return record is not None and record.get(_REQUEST_COMMITTED, False)
 
 
 def active_requested_commit() -> bool:

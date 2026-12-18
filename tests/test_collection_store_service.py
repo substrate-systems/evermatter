@@ -92,7 +92,6 @@ from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import connector_boundary, egress
 from evermatter.governance.principal import (
     RequestPrincipal,
-    invocation_scope,
     local_owner_principal,
     owner_principal,
     request_scope,
@@ -5482,6 +5481,40 @@ def test_a_save_waiting_for_the_store_queues_within_the_intake_budget(service, m
         write_intake.stop(root)
 
 
+def test_a_save_the_intake_cannot_queue_waits_out_long_store_work_and_commits(service, monkeypatch):
+    """Only the caller can retry a save that the intake never queues, here one with no idempotency identity. A busy
+    answer at the intake wait, while the store thread runs other work, would lose a save that lands a moment later."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from evermatter import write_intake
+
+    intake_wait = 0.3
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", str(intake_wait))
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        entered.set()
+        assert release.wait(20)
+
+    write_intake.start(service.root)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            occupied = pool.submit(runtime._SERVERS[service.root].call, occupy)
+            try:
+                assert entered.wait(5)
+                write = pool.submit(call, service.root, "record_memory", action="append", collection=CID,
+                                    item={"title": "Behind the work"}, item_key=LATER, why="record the row")
+                time.sleep(5 * intake_wait)
+                assert not write.done(), write.exception()
+            finally:
+                release.set()
+            occupied.result(timeout=10)
+            assert write.result(timeout=20)["outcome"] == "committed"
+    finally:
+        write_intake.stop(service.root)
+    assert sorted(titles(service.root, CID)) == ["Behind the work", "Canonical"]
+
+
 @pytest.mark.parametrize("intake_unreadable", [False, True], ids=["available", "unreadable"])
 def test_zero_intake_wait_allows_an_idle_store_to_commit(service, monkeypatch, intake_unreadable):
     """Zero intake wait removes retries, not the first attempt at an idle store."""
@@ -5503,101 +5536,6 @@ def test_zero_intake_wait_allows_an_idle_store_to_commit(service, monkeypatch, i
         assert titles(root, CID) == ["Canonical", "New row"]
     finally:
         write_intake.stop(root)
-
-
-def test_a_save_the_intake_cannot_queue_answers_busy_within_the_intake_wait_behind_a_long_tick(service, monkeypatch):
-    """Defect: a save that the write intake never queues, here one with no idempotency identity, waited the whole
-    mutation timeout behind a long background turn of the store thread before it answered busy. It now answers the
-    same retryable busy refusal once the intake wait passes, and saves nothing."""
-    from evermatter import write_intake
-
-    root = service.root
-    server = runtime._SERVERS[root]
-    intake_wait = 0.5
-    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", str(intake_wait))
-    entered, release = threading.Event(), threading.Event()
-    registry_tick = runtime.StoreServer._registry_tick
-
-    def long_tick(self):
-        if self is server and not release.is_set():
-            entered.set()
-            release.wait(30)
-        return registry_tick(self)
-
-    write_intake.start(root)
-    try:
-        with monkeypatch.context() as held:
-            held.setattr(runtime.StoreServer, "_registry_tick", long_tick)
-            held.setattr(service.manager, "_mutation_timeout_seconds", 6)
-            with server._condition:
-                server._ticks["registry"] = time.monotonic() - 60  # starved: it starts at the next turn
-                server._condition.notify_all()
-            try:
-                assert entered.wait(10), "the registry tick never started"
-                started = time.monotonic()
-                with pytest.raises(OpError) as refused:
-                    call(root, "record_memory", action="append", collection=CID, item={"title": "Behind the tick"},
-                         item_key=LATER, why="record the row")
-                elapsed = time.monotonic() - started
-            finally:
-                release.set()
-    finally:
-        write_intake.stop(root)
-
-    assert refused.value.code == "COLLECTION_STORE_BUSY"
-    assert (refused.value.remediation, refused.value.details["committed"]) == ("Retry shortly.", False)
-    assert refused.value.details["store_thread"]["occupant"]["site"] == "registry"
-    assert elapsed < intake_wait + 1.5, elapsed  # unfixed, it waited the whole mutation timeout
-    assert titles(root, CID) == ["Canonical"]
-
-
-def test_a_request_whose_first_store_write_committed_waits_for_its_second_behind_a_long_tick(service, monkeypatch):
-    """Defect: a request that sends two store writes had its first committed when a long background turn took the
-    store thread. Its second answered busy once the intake wait passed, so the request came back refused with half
-    of it saved. Once a write of the request committed, its later writes wait for the store thread and commit."""
-    from evermatter import write_intake
-
-    root = service.root
-    server = runtime._SERVERS[root]
-    intake_wait = 0.5
-    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", str(intake_wait))
-    armed, entered = threading.Event(), threading.Event()
-    registry_tick = runtime.StoreServer._registry_tick
-
-    def long_tick(self):
-        if self is server and armed.is_set() and not entered.is_set():
-            entered.set()
-            # The turn holds the thread until the second write queues, then well past its intake wait, and ends.
-            until = time.monotonic() + 10
-            while not self._requests and time.monotonic() < until:
-                time.sleep(0.01)
-            time.sleep(3 * intake_wait)
-        return registry_tick(self)
-
-    write_intake.start(root)
-    try:
-        with monkeypatch.context() as held:
-            held.setattr(runtime.StoreServer, "_registry_tick", long_tick)
-            held.setattr(service.manager, "_mutation_timeout_seconds", 6)
-            # One request, as one MCP tool call is: both writes share its scope. A write command's own leaf holds the
-            # vault boundary, so a second write sent from inside it would wait at the boundary, never at this queue.
-            with request_scope(OWNER), invocation_scope():
-                call(root, "record_memory", action="append", collection=CID, item={"title": "First half"},
-                     item_key=LATER, why="record the row")
-                armed.set()
-                with server._condition:
-                    server._ticks["registry"] = time.monotonic() - 60  # starved: it starts at the next turn
-                    server._condition.notify_all()
-                assert entered.wait(10), "the registry tick never started"
-                started = time.monotonic()
-                call(root, "record_memory", action="append", collection=CID, item={"title": "Second half"},
-                     item_key=str(uuid.uuid4()), why="record the row")
-                waited = time.monotonic() - started
-    finally:
-        write_intake.stop(root)
-
-    assert waited > intake_wait, waited  # it waited past the intake wait for the long turn
-    assert titles(root, CID) == ["Canonical", "First half", "Second half"]
 
 
 def _save_by_title(service, changes, **guards):
@@ -6594,10 +6532,6 @@ def test_a_keyed_write_waits_out_a_held_boundary_on_the_store_thread_and_commits
         refusals.append(wait_start)
         return refused(coordinator, wait_start)
 
-    # A publication turn that meets the hold keeps the store thread while it waits, so the write would answer busy
-    # before the thread takes it. The call after the patch lets a turn that already runs end first.
-    monkeypatch.setattr(runtime.StoreServer, "_views_work", lambda self: runtime.IMPORT_IDLE_SECONDS)
-    runtime._SERVERS[service.root].call(lambda: None)
     monkeypatch.setattr(mutation_lock.VaultMutationCoordinator, "_refused", noted)
 
     def hold():
