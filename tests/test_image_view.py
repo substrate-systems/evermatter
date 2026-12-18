@@ -1259,7 +1259,7 @@ def test_readings_in_a_call_s_entries_leave_tiles_out_so_the_whole_reply_stays_w
     ceiling and dropped its connection."""
     from types import SimpleNamespace
 
-    from evermatter import commands, image_view
+    from evermatter import commands, image_view, record_page
 
     call_bytes = 8_000_000
     tiles = [(column, 0) for column in range(5)]
@@ -1283,9 +1283,9 @@ def test_readings_in_a_call_s_entries_leave_tiles_out_so_the_whole_reply_stays_w
     # The left-out tiles come back in request order, before the one that was already left out.
     assert [skipped.tile for skipped in fitted.tiles_not_shown] == tiles[len(kept):] + [(9, 9)]
     assert fitted.not_shown_reason == "size_and_time"
-    # Empty readings must not displace a tile when the images fit exactly.
+    # Empty readings must not displace a tile when the images fit exactly in what the wrapper leaves.
     bare = [{"tile": list(tile), "readings": []} for tile in tiles[:3]]
-    exact = sum(image_view.wire_bytes(item.data) for item in items[:3])
+    exact = sum(image_view.wire_bytes(item.data) for item in items[:3]) + record_page.wrapper_reserve()
     whole, same = commands._fit_reply_text(image_view.Shown(items[:3], []), bare, exact)  # noqa: SLF001
     assert len(whole.images) == 3 and same == bare
 
