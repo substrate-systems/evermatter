@@ -81,8 +81,8 @@ def declare_line(titles: list[str]) -> str:
     more = len(titles) - DECLARE_TITLES
     plans = named + (f" and {more} more plan{'s' if more > 1 else ''}" if more > 0 else "")
     return (f"Ask the person once whether the agreed items in {plans} are theirs and which owner values mean them, "
-            "never in a crisis turn. In an autonomous or agent-only session do not ask, and leave the question out of "
-            "your report: a later conversation with the person asks it. Record only their answer, in "
+            "never in a crisis turn. In an autonomous or agent-only session do not ask, not even in your report. "
+            "Record only their answer, in "
             "each plan's follow_up with plans.revise; never decide it yourself.")
 #: Why the reading did not read a collection's rows. These are this module's own closed output keys.
 WARMING = "warming"
