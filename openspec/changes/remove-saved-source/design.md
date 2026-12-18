@@ -94,6 +94,8 @@ The schema, the version marks and the other rows of the three `meta` tables stay
 - The rows that could prove an empty file current go: the `recall_checkpoint:` and `triple:` rows of the search file, and the recall checkpoint of the graph file. Without them, today's readers treat the search file as stale and compare the graph file with the pages themselves. The graph's availability marker stays, because the reply to a save reads it.
 - The graph's handoff record names the paths of the last file-mode save. It goes when it names a removed path. The reply to a save then has no `graph_sync` field, as in a vault that was never in file mode.
 
+The state directory keeps the same paths in `.graph-sync.json`, `.graph-sync-floor.json`, `.graph-sync-recovery.json` and `.graph-commit-receipts`. The registry of state files marks them as rebuildable, and a vault that was never in file mode has none of them. So the removal deletes all four through the functions of their owner, in the same step as the handoff record. Their readers then answer as in such a vault.
+
 A rollback fills the three files as it fills missing ones. The search file's check finds no page and adds every page, and the graph and the references are always rebuilt. A maintenance run can fill the search file earlier, from the pages that are left. The next removal empties it again.
 
 **Files that no check asks for.** The removal deletes these whole, with their journal files:
