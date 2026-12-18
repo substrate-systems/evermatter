@@ -207,13 +207,17 @@ line and `user_summary` SHALL NOT carry any of them.
 
 ### Requirement: The part asks once whose items a plan holds
 When `owner_not_declared` holds a count, the part SHALL carry `declare`: one line that names the plans and tells
-the agent to ask the person once, never in a crisis turn or an agent-only session, and to record only their answer
-in each plan's `follow_up`. Under a short reserve, `declare` SHALL go after the dated rows and before the part's
+the agent to ask the person once, never in a crisis turn, and to record only their answer in each plan's
+`follow_up`. In an agent-only session the line SHALL keep the question out of the agent's report too. Under a short reserve, `declare` SHALL go after the dated rows and before the part's
 first row, and the gap's count SHALL stay.
 
 #### Scenario: A plan that does not say whose items it holds
 - **WHEN** a plan holds agreed, open, undated items, declares no owner keys, and the reserve has room
 - **THEN** the part carries `declare` naming the plan, and the hook renders it right after the part's first row
+
+#### Scenario: A scheduled session writes a report
+- **WHEN** a session with no person in it reads `declare` and writes a report for later
+- **THEN** the report does not ask whose items the plans hold, and a later conversation with the person asks once
 
 #### Scenario: Every plan declares its owner
 - **WHEN** no gap `owner_not_declared` exists

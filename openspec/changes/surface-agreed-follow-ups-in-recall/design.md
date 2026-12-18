@@ -243,7 +243,8 @@ With several plans, `"read": {"plans": {"Household": 2, "Garage": 1}}`.
   agents silenced an item with a date that nobody gave. The line shows only while a row shows.
 - `declare` names up to five undeclared plans by title (JSON-quoted, the rest counted) and says: ask the person
   once whether those plans' agreed items are theirs and which owner values mean them, never in a crisis turn and
-  never in an autonomous or agent-only session; record only their answer in each plan's `follow_up` with
+  never in an autonomous or agent-only session, where the question stays out of the report as well, because one
+  unattended run left it there; record only their answer in each plan's `follow_up` with
   `plans.revise`; never decide it yourself. It shows while `owner_not_declared` holds a count. No plan declares
   its owner before this change, so without it the part stays empty in every vault until someone edits a manifest.
   The guard rides in the line, because a hook client and an agent that never opens the skill reference read only
