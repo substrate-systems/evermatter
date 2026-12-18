@@ -16812,7 +16812,8 @@ class LexicalStore:
             return self._pool_substring_query(conn, tokens, scope, k, allowed_paths, pages)
         if allowed_paths is None:
             clauses, params = self._substring_predicate(tokens, scope)
-            source = f"FROM tri JOIN {lexical_source(conn, 'pages')} p ON p.rowid = tri.rowid WHERE " + " AND ".join(clauses)
+            # With a plain JOIN, SQLite can read the scope's page index first and run the MATCH again for each page.
+            source = f"FROM tri CROSS JOIN {lexical_source(conn, 'pages')} p ON p.rowid = tri.rowid WHERE " + " AND ".join(clauses)
         else:
             # The surrounding catalogue callback pins both statements to one proven snapshot.
             matched = self._matched_substring_paths(conn, tokens, scope, allowed_paths)
@@ -16878,7 +16879,7 @@ class LexicalStore:
             params = [json.dumps(matched, ensure_ascii=False)]
         clauses.extend((
             "p.eligibility_view_json IS NOT NULL", "p.content_hash IS NOT NULL",
-            "p.ranking_json IS NOT NULL", "NOT EXISTS (SELECT 1 FROM pending WHERE path = p.path)",
+            "p.ranking_json IS NOT NULL", "p.path NOT IN (SELECT path FROM pending WHERE path IS NOT NULL)",
         ))
         # Keep MATCH first: older SQLite otherwise probes tri once per admitted page.
         # JSON keys are the private transport of frozen pending parser facts.

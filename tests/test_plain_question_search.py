@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 
 import pytest
+from _public_call import public_call
 from fastmcp import Client
 from test_find_release_borrowed import EXTERNAL, RULE_ID, SCOPE_ID, _drop_caches
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 
-from evermatter import commands, find, server
+from evermatter import commands, find, lexstore, server
+from evermatter.collection_store import connection
 from evermatter.governance import principal
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from evermatter.ranking_config import DEFAULT_RANKING
@@ -113,13 +117,15 @@ def _matches(root, query: str, who: RequestPrincipal = OWNER, **find_args) -> li
 def _over_mcp(monkeypatch, who: RequestPrincipal, query: str, **arguments) -> list[dict]:
     """The hits that an MCP client bound to `who` receives from `search_memory`."""
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
+    # A caller without an issuer gets no authorization session from the MCP stack.
+    caller = replace(who, issuer_family="example-issuer")
+    monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: caller)
     mcp = server.build_server(require_auth=False)
 
     async def call():
         async with Client(mcp) as client:
             return await client.call_tool(
-                "search_memory", {"query": query, "mode": "keyword", "detail": "full", **arguments}
+                *public_call("ask_memory", {"query": query, "mode": "keyword", "detail": "full", **arguments})
             )
 
     payload = asyncio.run(call()).structured_content
@@ -199,3 +205,33 @@ def test_a_superseded_hit_names_only_a_successor_that_the_caller_may_see(post, m
 
     assert (OLD_BADGE, [PRIVATE_BADGE_LINK, SITE_RULES_LINK]) in named(OWNER, "yellow badge")
     assert named(EXTERNAL, "yellow badge") == [(OLD_BADGE, [SITE_RULES_LINK])]
+
+
+@pytest.mark.parametrize("post", [True], ids=["store-mode"], indirect=True)
+def test_a_search_of_the_whole_vault_runs_its_full_text_match_once(post, monkeypatch) -> None:
+    """If SQLite reads the scope's pages first, it runs the match again for each page, and a large vault runs out
+    of time."""
+    # Some SQLite versions choose that order for a store on their own. With these statistics every version does.
+    with closing(sqlite3.connect(connection.store_path(post))) as store, store:
+        store.execute("ANALYZE sqlite_schema")
+        store.execute(f"INSERT INTO sqlite_stat1 VALUES ('pages', '{lexstore.BROWSE_INDEX}', '2000000 2 1 1')")
+    outer_loops = []
+    query = lexstore.LexicalStore._substring_query
+
+    def explained(self, conn, *args):
+        sent = []
+        conn.set_trace_callback(sent.append)
+        found = query(self, conn, *args)
+        conn.set_trace_callback(None)
+        for sql in (sql for sql in sent if "tri MATCH" in sql):
+            plan = [row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql)]
+            outer_loops.append(next(step for step in plan if step.startswith(("SCAN", "SEARCH"))))
+        return found
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_substring_query", explained)
+
+    with request_scope(OWNER):
+        found = lexstore.search_substring_result(post, "larkline parcels", scope="vault")
+
+    assert found.value == [COURIER]
+    assert outer_loops and all(step.startswith("SCAN tri ") for step in outer_loops), outer_loops
