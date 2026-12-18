@@ -115,13 +115,13 @@ A plain-text name before its page exists yields no row. A mention needs an Entit
 
 - `lifecycle`: the unit's lifecycle class (`live`, `pending`, `superseded`, `retired` or `abandoned`), as `lifecycle_statuses` gives it for the page's status, after `working_set_currency.annotate` marks a unit that another unit on its page supersedes;
 - `history` and the review date: `working_set_currency.state` for that item;
-- `superseded_by`: `working_set_currency.same_page_supersessions`, which, like the working set, sees supersession on the same page only.
+- `superseded_by`: `working_set_currency.same_page_supersessions`, which, like the working set, sees supersession on the same page only. In store mode the read passes it the store's saved supersessions (`stored`, from `unit_edges.current_supersessions`), as `annotate` reads them, so a superseded unit always names its successor.
 
-`history: false` does not mean current. A planned or draft unit is `pending`, and a dropped unit is `abandoned`; a consumer reads `lifecycle` to tell them from `live` material. When `annotate` raises `CurrencyUnavailable`, the read returns no currency for that page's entries and reports `unavailable` with the reason. It never defaults to `history: false`.
+`history: false` does not mean current. A planned or draft unit is `pending`, and a dropped unit is `abandoned`; a consumer reads `lifecycle` to tell them from `live` material. When `annotate` raises `CurrencyUnavailable` for one page, the read returns no currency for that page's entries and reports `incomplete` with the reason. It reports `unavailable` only when no page's currency can be read. It never defaults to `history: false`.
 
 **Order and paging.**
 
-- Entries come in index order: subject key, then `(source_path, src_key)`. Order says nothing about currency, so a consumer reads `history`, never position.
+- Entries come in index order: subject key, then `(source_path, src_key)`. Order says nothing about currency, so a consumer reads `lifecycle` and `history`, never position.
 - The read merges one index scan per key of the key set. Each scan reads at most `limit` rows past the cursor, so a page costs at most the key count times `limit` row reads.
 - Egress is applied before paging. Rows the caller may not see are skipped within the request's read budget, as `inbound_name_mentions` does. A read that runs out of budget reports `incomplete`.
 - A unit reached through several keys or origins is one entry. It lists all its origins.
@@ -140,7 +140,7 @@ A plain-text name before its page exists yields no row. A mention needs an Entit
 
 The units of the subject's own page are entries like any other.
 
-**Egress.** The read applies the caller's egress before grouping and paging. A unit the caller may not see is absent, exactly as if it did not exist: there is no count and no gap. A successor the caller may not see is reported as `superseded` with no reference.
+**Egress.** The read applies the caller's egress before paging. A unit the caller may not see is absent, exactly as if it did not exist: there is no count and no gap. A successor the caller may not see is reported as `superseded` with no reference.
 
 **Coverage.** The read reports the states that `inbound_name_mentions` already reports: `available`, `partial`, `pending` with the count of notes not yet derived, `incomplete` with the reason, and `unavailable`. A partial read is never presented as the whole.
 
@@ -235,7 +235,7 @@ Then:
 1. `read_page(Company page, part="about")` returns the first unit once the Company page is created.
 2. `read_page(Person page, part="about")` returns both units after the Person page is created, as two entries, the first listing two origins if it also names the person.
 3. Adding an alias finds a unit written with the alias.
-4. Each entry's `lifecycle`, `history`, review date and `superseded_by` equal what the working set's sources give for the same unit, on every path. A unit on a planned page reads `lifecycle: pending` with `history: false`, never as `live`. A missing recall checkpoint reads `unavailable`. The paths are a same-page supersede, `supersede_note` on the unrelated note, archiving it, abandoning it, a draft page and a planned page, a unit with `until: 2026-12` read on 2026-12-18 and on 2027-01-01, and a successor on another note.
+4. Each entry's `lifecycle`, `history`, review date and `superseded_by` equal what the working set's sources give for the same unit, on every path. A unit on a planned page reads `lifecycle: pending` with `history: false`, never as `live`. A missing recall checkpoint on one page reads `incomplete`. In store mode, a successor saved by the store is named by its own reference, checked against the successor unit itself. The paths are a same-page supersede, `supersede_note` on the unrelated note, archiving it, abandoning it, a draft page and a planned page, a unit with `until: 2026-12` read on 2026-12-18 and on 2027-01-01, and a successor on another note.
 5. A restricted caller sees no trace of a withheld unit, in entries, cursors or refusals.
 
 **Other tests, one per realistic failure.**
