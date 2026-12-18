@@ -28,14 +28,19 @@ from evermatter.governance.principal import owner_principal, request_scope
 
 
 @pytest.fixture
-def enrolled_original(vault, source_schema, selected_store, monkeypatch):  # noqa: F811
+def enrolled_original(vault, source_schema, selected_store, monkeypatch, request):  # noqa: F811
     monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
-    expected = b"Original transcript with exact binary custody.\n"
+    if getattr(request, "param", None) == "image":
+        from test_image_view import _photo
+
+        expected, filename, mime = _photo(80, 60), "photo.jpg", "image/jpeg"
+    else:
+        expected, filename, mime = b"Original transcript with exact binary custody.\n", "transcript.txt", "text/plain"
     manager = writer_lease.active_manager()
     with request_scope(owner_principal(surface="mcp")):
         with manager.mutation_guard(vault):
             saved = add.add(vault, source_schema, title="Attached transcript", content="", source_type="session",
-                artifact=add.SourceArtifact(io.BytesIO(expected), "transcript.txt", "text/plain"),
+                artifact=add.SourceArtifact(io.BytesIO(expected), filename, mime),
                 source_identity={"system": "archive", "record_id": "transcript", "revision": "one"})
         path = vault / saved.artifact_path
         _offload(vault, path)
@@ -217,3 +222,80 @@ def test_legacy_unknown_original_declaration_hydrates_without_claiming_whole_sou
             assert native.observe(retained[0].binding_id, destination=True).matching is True
         finally:
             store.close()
+
+
+def test_a_read_only_restore_never_starts_source_custody(vault, enrolled_original, monkeypatch):
+    manager, reference, path, expected = enrolled_original
+
+    def reservations():
+        with manager.mutation_guard(vault):
+            return source_native_custody.NativeCustody(vault).lookup(source_ref=reference).reservations
+
+    before = reservations()
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    for mode in (media_store.RESTORE_BACKGROUND, media_store.RESTORE_INLINE):
+        with pytest.raises(media_store.MediaStoreError, match="MEDIA_RESTORE_READ_ONLY"):
+            with media_store.open_original(vault, path, read=True, restore=mode):
+                pytest.fail("the read would have created a canonical copy")
+    assert not path.exists() and reservations() == before
+
+    monkeypatch.delenv("EVERMATTER_VAULT_READ_ONLY")
+    with media_store.open_original(vault, path) as opened:
+        assert opened.stream.read() == expected
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    with media_store.open_original(vault, path, read=True) as opened:
+        assert opened.stream.read() == expected
+
+
+@pytest.mark.parametrize("enrolled_original", ["image"], indirect=True)
+def test_reading_an_image_reports_deferred_custody_only_with_current_access(vault, enrolled_original, monkeypatch):
+    from test_governance_egress import _external, _reset_governance_caches, write_rule, write_scope
+
+    from evermatter import commands
+
+    _, _, path, _ = enrolled_original
+    selected = path.relative_to(vault).as_posix()
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    with request_scope(_external()), pytest.raises(ValueError, match="MEDIA_RESTORE_READ_ONLY"):
+        commands.op_read_media(vault, media="image", path=selected)
+    write_scope(vault, paths=selected.removeprefix("Knowledge Base/"))
+    write_rule(vault, ceiling=5)
+    _reset_governance_caches()
+    with request_scope(_external()), pytest.raises(ValueError, match="ORIGINAL_UNAVAILABLE"):
+        commands.op_read_media(vault, media="image", path=selected)
+
+
+def test_a_previously_queued_job_can_still_restore_its_source(vault, enrolled_original, monkeypatch):
+    _, _, path, expected = enrolled_original
+    ledger = media_jobs.MediaJobStore(vault)
+    job_id = ledger.enqueue(media_jobs.MediaJob(path, path.with_name(path.name + ".md"), "text"))
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    job = ledger.claim_next()
+    assert job.id == job_id
+    assert ledger.defer(job, free_hydration_slot=True)
+    current = ledger.claim_next()
+    for stale in (job, media_jobs.MediaJob(path, job.sidecar_path, "text")):
+        with pytest.raises(media_store.MediaStoreError, match="MEDIA_ORIGINAL_CHANGED"):
+            with media_store.open_original(vault, path, job=stale):
+                pytest.fail("an unclaimed job started custody")
+        assert not path.exists()
+    from evermatter import source_original_custody
+
+    metadata = source_original_custody._metadata
+
+    def handoff(root, work):
+        # The queue can release its claim while the worker waits for metadata admission.
+        during.setattr(source_original_custody, "_metadata", metadata)
+        assert ledger.defer(current, free_hydration_slot=True)
+        return metadata(root, work)
+
+    with monkeypatch.context() as during:
+        during.setattr(source_original_custody, "_metadata", handoff)
+        with pytest.raises(media_store.MediaStoreError, match="MEDIA_ORIGINAL_CHANGED"):
+            with media_store.open_original(vault, path, job=current):
+                pytest.fail("the released claim registered an original")
+    assert not path.exists()
+    job = ledger.claim_next()
+    with media_store.open_original(vault, path, job=job) as opened:
+        assert opened.stream.read() == expected
+    ledger.complete(job)

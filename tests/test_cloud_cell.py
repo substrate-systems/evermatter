@@ -821,7 +821,7 @@ def test_a_transfer_call_that_reaches_a_cell_is_refused_before_the_writer_lease(
     vault: Path, monkeypatch: pytest.MonkeyPatch, read_only: bool
 ) -> None:
     """The write tool must answer CLOUD_GATEWAY_REQUIRED even on a read-only cell, which
-    would otherwise answer CLOUD_CELL_READ_ONLY. Tripping `invoke_command` proves the
+    would otherwise answer VAULT_READ_ONLY. Tripping `invoke_command` proves the
     refusal comes before the dispatcher that takes the lease and writes receipts."""
     from evermatter import writer_lease
 
@@ -902,10 +902,18 @@ def test_cloud_call_trace_omits_a_distinctive_query_phrase(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(("cloud_switch", "has_primary"), [(True, False), (True, True), (False, True)])
 def test_cloud_read_only_refuses_a_write_but_serves_a_read(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
+    vault: Path, monkeypatch: pytest.MonkeyPatch, cloud_switch: bool, has_primary: bool,
 ) -> None:
-    mcp, _ = _build_cloud_server(monkeypatch, read_only=True)
+    primary = {"label": "Home", "address": "https://memory.example/mcp", "vault_id": "cccccccccccccccc"}
+    if has_primary:
+        monkeypatch.setenv("EVERMATTER_PRIMARY_VAULT_LABEL", primary["label"])
+        monkeypatch.setenv("EVERMATTER_PRIMARY_VAULT_ADDRESS", primary["address"])
+        monkeypatch.setenv("EVERMATTER_PRIMARY_VAULT_ID", primary["vault_id"])
+    if not cloud_switch:
+        monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    mcp, _ = _build_cloud_server(monkeypatch, read_only=cloud_switch)
     try:
         app = mcp.http_app(stateless_http=True, json_response=True)
 
@@ -939,7 +947,8 @@ def test_cloud_read_only_refuses_a_write_but_serves_a_read(
         # structured refusal in this codebase uses.
         assert write_result["isError"] is False, write_result
         write_structured = write_result["structuredContent"]
-        assert write_structured["error"]["code"] == "CLOUD_CELL_READ_ONLY", write_structured
+        assert write_structured["error"]["code"] == "VAULT_READ_ONLY", write_structured
+        assert write_structured["error"].get("primary") == (primary if has_primary else None)
         assert read.status_code == 200, read.text
         assert read.json()["result"]["isError"] is False
     finally:
@@ -972,14 +981,6 @@ def test_cloud_not_read_only_allows_writes(
         assert write.json()["result"]["isError"] is False, write.text
     finally:
         _teardown_activation(mcp)
-
-
-def test_cloud_read_only_env_helper() -> None:
-    from evermatter import cloud_cell
-
-    assert cloud_cell.cloud_read_only_enabled({"EVERMATTER_CLOUD_READ_ONLY": "1"}) is True
-    assert cloud_cell.cloud_read_only_enabled({"EVERMATTER_CLOUD_READ_ONLY": "0"}) is False
-    assert cloud_cell.cloud_read_only_enabled({}) is False
 
 
 # ---------------------------------------------------------------------------

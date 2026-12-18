@@ -1005,8 +1005,9 @@ async def step_9_read_only(ctx: Context, record: StepRecord) -> None:
             "read_kept_working": ctx.a.phrase in read.text(),
         }
     )
-    if refused.error_code != "CLOUD_CELL_READ_ONLY":
-        raise StepFailure(f"a write in read-only mode was not refused with CLOUD_CELL_READ_ONLY: {refused.error_code}")
+    # A cell of this release refuses with VAULT_READ_ONLY; an older cell image still answers with the earlier code.
+    if refused.error_code not in ("VAULT_READ_ONLY", "CLOUD_CELL_READ_ONLY"):
+        raise StepFailure(f"a write in read-only mode was not refused with VAULT_READ_ONLY: {refused.error_code}")
     if ctx.a.phrase not in read.text():
         raise StepFailure("reads stopped working in read-only mode")
     snapshot_logs(ctx)

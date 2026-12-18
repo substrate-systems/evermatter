@@ -150,7 +150,7 @@ def test_a_refused_save_carries_an_incident_notice(run_cell):
 
     result = run_cell(scenario, read_only=True)["structuredContent"]
 
-    assert result["error"]["code"] == "CLOUD_CELL_READ_ONLY"
+    assert result["error"]["code"] == "VAULT_READ_ONLY"
     assert result["service_notice"] == relayed(INCIDENT)
     assert result["service_notice"]["ends_at"] is None
 

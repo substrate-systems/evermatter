@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from . import request_budget
+from . import call_spans, request_budget
 
 log = logging.getLogger(__name__)
 
@@ -296,9 +296,11 @@ class Run:
                 else:
                     self.inside_failed = True
             if self.delivery is not None:
-                _guarded("vocabulary carrier", self.delivery.carrier_work)
+                with call_spans.span("write_advice.vocabulary_carrier"):
+                    _guarded("vocabulary carrier", self.delivery.carrier_work)
                 # Reserves the carrier's notice in review state, which the snapshot does not hold.
-                _guarded("vocabulary carrier take", self.delivery.take_carrier)
+                with call_spans.span("write_advice.vocabulary_take"):
+                    _guarded("vocabulary carrier take", self.delivery.take_carrier)
 
     def merged(self, *, with_due: bool, mark: str | None = None) -> Mapping[str, Any]:
         """The canonical terminal with every block this run produced, marked when advice is missing.

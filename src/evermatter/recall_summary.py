@@ -289,6 +289,8 @@ def _agenda_plans(packet: Mapping[str, Any]) -> set[str] | None:
 
 
 def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]:
+    from .vault_store.read import PARSER_PASS_LANE
+
     entries = _missing_entries(packet)
     reasons = {str(e.get("reason") or "") for e in entries}
 
@@ -337,11 +339,16 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]
     )
 
     map_block = packet.get("map")
+    lag = packet.get("lag")
+    parser_pass = PARSER_PASS_LANE in (packet.get("degraded") or ())
+    # The parser warning already describes incomplete coverage of stored pages. Only other lag describes recent saves.
+    recent_writes_pending = lag and (
+        not parser_pass or isinstance(lag, Mapping) and (lag.get("derived_pending") or lag.get("derived_failed"))
+    )
     fired["stale"] = bool(
         (isinstance(generation, Mapping) and generation.get("index_stale"))
         or (isinstance(map_block, Mapping) and map_block.get("stale"))
-        # The store-registry lag notice means recent saves are not searchable yet.
-        or packet.get("lag")
+        or recent_writes_pending
     )
 
     slice_items = _items(packet.get("turn_slice"))
@@ -466,8 +473,15 @@ def _any_unchanged(packet: Mapping[str, Any]) -> bool:
 
 def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
     """Set `user_summary` and `limits` on the final packet, on every door."""
+    from . import serving_vault
+    from .vault_store.read import PARSER_PASS_LANE, PARSER_PASS_SUMMARY
+
     limits = _limits(packet, empty_turn=empty_turn)
-    packet["user_summary"] = _user_summary(packet, limits, empty_turn=empty_turn)
+    summary = _user_summary(packet, limits, empty_turn=empty_turn)
+    if PARSER_PASS_LANE in (packet.get("degraded") or ()):
+        summary = f"{PARSER_PASS_SUMMARY} {summary}"
+    # Which vault answered, read at render time; a read-only vault says so, so the person knows where a save would go.
+    packet["user_summary"] = f"{summary} {serving_vault.summary_suffix(mark_read_only=True)}" if summary else summary
     if limits:
         packet["limits"] = limits
 

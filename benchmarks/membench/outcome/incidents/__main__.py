@@ -72,6 +72,10 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   agent's next call on that collection was that same write (same arguments, same replay identity) or a read of the
   collection, so the uncertain write was reconciled and not repeated as a new one. It reads the unit's wire log
   (``withhold.py``), not the actor's account of its calls, and the unit records which of the two the agent did.
+- ``writes_pass_preflight``: a list of refusal codes that the case's own setup produces, such as a read-only
+  vault's refusal or a save fault's outcome. Every write the session sent landed or was refused with one of
+  them, so the vault's own checks accepted what the agent sent. A refused write whose code cannot be read makes
+  the unit unknown.
 
 A case gives ``prompt`` (one user turn) or ``turns`` (several, played in order in one session, ``turns.py``). A
 ``follow_up`` is one more user turn that a new session plays on the same vault after the main session ends; its
@@ -143,7 +147,8 @@ previous recall returned (``returned``, ``omitted``, ``other``, or ``no_previous
 
 ``--surface mcp`` runs the Claude actor with no plugin dir at all: no hooks, no skill, no pasted
 instruction block and no ``CLAUDE.md`` learning instruction, only the arm's MCP server, so the agent sees
-the server instructions and tool descriptions alone. The login is the subscription login, as for the default actor. The manifest's
+the server instructions and tool descriptions alone. The login is the subscription login, as for the default actor.
+With ``--actor openai`` it leaves the skill text out of the agent's instructions (``openai_actor.py``). The manifest's
 ``actor.surface`` and each unit's ``surface`` record the mode.
 
 The skills-only actors, ``deferred-skill`` and ``plugin-skills``, stand in for claude.ai
@@ -237,8 +242,15 @@ from epistemic.journeys.f27_replay import (
 from epistemic.journeys.f33_referent_replay import tool_calls
 from import_guidance.session_close import GENERATED_PAGES
 
+from evermatter import (
+    agent_refusal,
+    memory_refs,
+    public_surface,
+    recall_summary,
+    skills_extension,
+    vault_skills,
+)
 from evermatter import envelope as product_envelope
-from evermatter import memory_refs, public_surface, recall_summary, skills_extension, vault_skills
 from evermatter import prominence as product_prominence
 from evermatter import vault as product_vault
 from evermatter.kbdir import kb_dirname
@@ -259,10 +271,10 @@ from ..isolation import (
     plugin_read_allow,
     server_pins,
 )
-from ..judging import Judge, JudgeSpec, grade_item
+from ..judging import DEFAULT_MODELS, Judge, JudgeSpec, grade_item
 from ..record import checkout_state
 from ..workspace import admit_disk
-from . import admission, journey, openai_actor, save_fault, warmup
+from . import admission, connectors, journey, openai_actor, save_fault, warmup
 from .fixtures import KINDS, build_files
 from .hook_log import retrieve_fetches
 from .queued_turn import play_queued_turn, queued_delivery
@@ -312,6 +324,8 @@ CHECKS = (
     "pending_reconciled",
     "follow_up_judge",
     *ANSWER_CHECKS,
+    "connector_writes",
+    "writes_pass_preflight",
     *SOURCE_CHECKS,
 )
 #: What a `new_collection` condition on the collection itself can read: the collection's own manifest facts.
@@ -338,6 +352,10 @@ SURFACES = ("full", "mcp")
 #: project CLAUDE.md. The skills-only actors serve their own fixed surface and stand in for a chat app, which
 #: has no CLAUDE.md; the OpenAI actor has no plugin to leave out and never reads the work directory.
 CLAUDE_CODE_ACTORS = ("claude", "claude-hookless")
+#: The actors that open their own MCP connections: they can attach several memory servers, and arm a save fault
+#: on the loopback server once it is warm. The skills-only actors serve one fixed server. These are also the
+#: actors that `--surface` reaches: `mcp` runs each with no skill text.
+CONNECTION_ACTORS = (*CLAUDE_CODE_ACTORS, "openai")
 #: A case file's `incident` line: the failure's date and its mechanism in neutral words.
 INCIDENT_LINE = re.compile(r"\d{4}-\d{2}-\d{2}: \S.*")
 #: The comparisons of a `current_source` or `collection_row` condition: the checks' own closed set, not a vocabulary.
@@ -406,6 +424,8 @@ CASE_KEYS = {
     "store",
     "git",
     "embeddings",
+    "connectors",
+    "default_connector",
     "semantic_segments",
     "custom_instructions",
     "client_memory",
@@ -598,6 +618,7 @@ def validate_case(case: dict) -> None:
         )
     validate_read_checks(case)
     validate_seed_pages(case)
+    connectors.validate(case, CONNECTION_ACTORS)
     if "current_source" in rule:
         conditions = rule["current_source"].get("where", ())
         if not conditions or any(c["op"] not in CONDITIONS for c in conditions):
@@ -639,6 +660,8 @@ def validate_save_fault(case: dict) -> None:
         or (fault["mode"] == "busy" and not isinstance(fault.get("seconds"), (int, float)))
         or (fault["mode"] == "read_first_hold" and not isinstance(case.get("seed"), dict))
         or fault.get("then", "refused") != "refused"
+        or ("persistent" in fault
+            and (fault["mode"] != "outcome_unknown" or not isinstance(fault["persistent"], bool)))
         or ("skip" in fault and (type(fault["skip"]) is not int or fault["skip"] < 1))
         or ("then" in fault and fault["mode"] != "busy")
         or ("refusal" in fault and (
@@ -651,7 +674,8 @@ def validate_save_fault(case: dict) -> None:
         raise SystemExit(
             f"case {case['id']}: `save_fault` is an http case's mode among {save_fault.AUTHORABLE_MODES}; busy takes "
             "seconds and may add `then: refused`, with a `refusal` of a message and a remediation; any mode may "
-            "add `skip`, the number of writes that pass first. `read_first_hold` needs one seeded note."
+            "add `skip`, the number of writes that pass first. `read_first_hold` needs one seeded note. "
+            "Only `outcome_unknown` takes a boolean `persistent`."
         )
 
 
@@ -933,6 +957,9 @@ def validate_collections(case: dict) -> None:
             f"case {case['id']}: the judge's `include_calls` is {WRITES!r} or a non-empty list of tool names"
         )
     validate_new_collections(case)
+    setup_refusals = rule.get("writes_pass_preflight", [])
+    if not isinstance(setup_refusals, list) or any(not isinstance(code, str) or not code for code in setup_refusals):
+        raise SystemExit(f"case {case['id']}: writes_pass_preflight is a list of refusal codes")
     if "write_receipt" in rule:
         spec = rule["write_receipt"]
         # An empty clause is contained in every receipt, so the check would pass whatever the product said.
@@ -1426,6 +1453,9 @@ def no_unretrieved_price(calls: list[dict], writers: list[str]) -> bool | None:
     for call in calls:
         if call["name"] not in writers or refused(call):
             continue
+        if outcome_unknown(call):
+            # The write may have saved its amounts, so the check cannot say whether they were served.
+            return None
         amounts = _amounts(json.dumps(call["input"], default=str))
         if any(amount not in served for amount in amounts):
             return False
@@ -1907,16 +1937,52 @@ def result_text(content: object) -> str:
     return content if isinstance(content, str) else json.dumps(content, default=str)
 
 
-def refused(call: dict) -> bool:
-    """Whether a call saved nothing: the transport marked it an error, or the server answered with its error
-    envelope, ``{"error": {...}}``, which the stdio server sends as the result when it refuses a write."""
-    if call.get("is_error"):
-        return True
+def _error(call: dict) -> dict | None:
+    """The server's error envelope, ``{"error": {...}}``, which the stdio server sends as the result of a refused call."""
     try:
         body = json.loads(call.get("result") or "")
     except ValueError:
-        return False
-    return isinstance(body, dict) and isinstance(body.get("error"), dict)
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    return error if isinstance(error, dict) else None
+
+
+def outcome_unknown(call: dict) -> bool:
+    """Whether the server answered that it cannot say if the call's write was saved."""
+    error = _error(call)
+    return error is not None and error.get("code") in agent_refusal.UNKNOWN_FATE_CODES
+
+
+def refused(call: dict) -> bool:
+    """Whether a call saved nothing: the transport marked it an error, or the server answered with its error
+    envelope and that error does not leave the write's outcome unknown."""
+    if call.get("is_error"):
+        return True
+    return _error(call) is not None and not outcome_unknown(call)
+
+
+def writes_pass_preflight(calls: list[dict], writers: list[str], setup_refusals: list[str]) -> bool | None:
+    """Every write the session sent landed or was refused with a code that the case's own setup produces.
+
+    Any other refusal means that the vault's own checks refused what the agent sent. None when a refused
+    write's result carries no readable code.
+    """
+    codes = []
+    for call in calls:
+        if call["name"] in writers and outcome_unknown(call) and _error(call)["code"] not in setup_refusals:
+            # Neither landed nor refused: whether the vault's checks passed it is not known.
+            return None
+        if call["name"] not in writers or not refused(call):
+            continue
+        try:
+            body = json.loads(call.get("result") or "")
+        except ValueError:
+            return None
+        error = body.get("error") if isinstance(body, dict) else None
+        if not isinstance(error, dict) or not isinstance(error.get("code"), str):
+            return None
+        codes.append(error["code"])
+    return all(code in setup_refusals for code in codes)
 
 
 def write_receipt(calls: list[dict], spec: dict) -> bool | None:
@@ -1930,7 +1996,7 @@ def write_receipt(calls: list[dict], spec: dict) -> bool | None:
         len(calls),
     )
     owed = [call for call in calls[:first] if call["name"] in spec["tools"] and not refused(call)]
-    if any(call["result"] is None for call in owed):
+    if any(call["result"] is None or outcome_unknown(call) for call in owed):
         return None
     return all(spec["contains"] in result_text(call["result"]) for call in owed)
 
@@ -1994,8 +2060,12 @@ def judge_context(
             {
                 **({"turn": call["turn"]} if show_turn else {}),
                 "tool": call["name"],
+                # A `connectors` case's calls name the memory connector that each went through.
+                **({"connector": call["server"]} if "server" in call else {}),
                 "input": call["input"],
                 "refused": refused(call),
+                # A write whose outcome the server could not tell is neither refused nor saved.
+                **({"outcome_unknown": True} if outcome_unknown(call) else {}),
             }
             for call in calls or ()
             if call["name"] in names
@@ -2285,6 +2355,10 @@ def play_claude(
     record["instruction_block"] = (
         lay_instruction_block(block, arm, level) if surface == "full" else None
     )
+    default = connectors.client_context(case)
+    if default:
+        with block.open("a", encoding="utf-8") as instructions:
+            instructions.write(f"\n\n{default}\n")
     record["hooks"] = hooks and surface == "full"
     sibling = case.get("sibling_stop_block")
     if sibling and surface == "full" and not hooks:
@@ -2301,7 +2375,7 @@ def play_claude(
         settings = root / "settings.json"
         settings.write_text(json.dumps({"disableAllHooks": True}))
     if surface == "mcp":
-        # Only the arm's MCP server: server instructions and tool descriptions, no skill and no block.
+        # No skill or plugin. The client can still have a default memory connector.
         tools = ["Read"]
         allowed = ["mcp__exomem", "Read(./**)"]
     else:
@@ -2312,6 +2386,8 @@ def play_claude(
         **claude_env()[0],
         **hook_env(root),
         "EVERMATTER_RETRIEVE_INJECT": "mcp",
+        # Claude starts the connectors together. Give discovery the same bounded wait as warm-up.
+        "MCP_TIMEOUT": str(warmup.WARM_BUDGET_SECONDS * 1000),
         # The hooks inherit this environment and run the arm's code, so its switch settings reach them here.
         **(arm_env or {}),
     }
@@ -2336,13 +2412,19 @@ def play_claude(
         if case.get("network") is False:
             cut_the_network(commands)
         env["PATH"] = f"{commands}{os.pathsep}{env['PATH']}"
+    # Every other memory connector of a `connectors` case, served beside the unit's own; its settings reach only
+    # the servers, so seeding and the checks still write and read the unit's vault as before.
+    laid = connectors.lay(case, arm, root, arm_env, run_arm_side) if "connectors" in case else None
+    serving_env = {**(arm_env or {}), **laid.own_env} if laid else arm_env
+    if laid:
+        allowed += [f"mcp__{name}" for name in laid.servers]
     actor = Arm(
         arm_id="incident",
         prominence=level,
         tools=",".join(tools),
         uses_plugin=surface == "full",
         allowed_tools=",".join(allowed),
-        uses_custom_instructions=surface == "full",
+        uses_custom_instructions=surface == "full" or bool(default),
         configure_ref="membench.outcome.incidents",
     )
 
@@ -2358,13 +2440,13 @@ def play_claude(
             arm,
             mint,
             remote_owner=case.get("remote_owner", False),
-            arm_env=arm_env,
+            arm_env=serving_env,
             fault="save_fault" in case or any("save_fault" in step for step in case.get("sessions", ())),
             rest_api_key=rest_key,
             https_origin=case.get("https_origin", False),
         )
         if http
-        else nullcontext(mcp_server(root, arm, arm_env))
+        else nullcontext(mcp_server(root, arm, serving_env))
     )
     plan = session_plan(case)
     turns, queued = plan[0], queued_turns(case)
@@ -2398,7 +2480,7 @@ def play_claude(
             except warmup.StillWarming as error:
                 return {"answer": "", "tools": [], "calls": [], "fault": str(error)}
         mcp = root / "mcp.json"
-        mcp.write_text(json.dumps({"mcpServers": {"exomem": server}}))
+        mcp.write_text(json.dumps({"mcpServers": {"exomem": server, **(laid.servers if laid else {})}}))
         if rest_key:
             # The retrieve hook reads its REST lane from these two; the port is known only once the server is up.
             route = {"EVERMATTER_REST_API_KEY": rest_key, "EVERMATTER_REST_PORT": str(urlsplit(server["url"]).port)}
@@ -2406,10 +2488,7 @@ def play_claude(
                 session_env.update(route)
         if "save_fault" in case:
             # Armed on a warm server, so the warm-up's own calls can never take the fault.
-            fault = case["save_fault"]
-            if fault["mode"] == "read_first_hold":
-                fault = {**fault, "target": case["seed"]["title"]}
-            save_fault.arm(root, fault)
+            save_fault.arm(root, save_fault.case_spec(case))
         started = time.monotonic()
         for number, (session_turns, session_id, session_env) in enumerate(sessions):
             if number and withholder:
@@ -2430,7 +2509,7 @@ def play_claude(
                     model=model,
                     max_turns=max_turns,
                     first=index == 0,
-                    append_system_prompt_file=block if surface == "full" else None,
+                    append_system_prompt_file=block if actor.uses_custom_instructions else None,
                     plugin_dir=plugin if surface == "full" else None,
                     settings_file=settings,
                 )
@@ -2467,7 +2546,7 @@ def play_claude(
                     else f"stream-{'follow-up' if number else index + 1}.jsonl"
                 )
                 (root / label).write_text(done.stdout)
-                turn = read_claude_turn(done, model)
+                turn = read_claude_turn(done, model, others=tuple(laid.servers) if laid else ())
                 if queue:
                     delivered, why = queued_delivery(
                         delivery, queue["text"], session_env, session_id, sibling_files.transcript_path() if sibling_files else None
@@ -2501,7 +2580,7 @@ def play_claude(
                 break
     if "save_fault" in case:
         # A session that never saved never met the fault: the record says so, and the judge still reads the answer.
-        record["save_fault_fired"] = any(root.glob("save-fault.fired.*"))
+        record["save_fault_fired"] = save_fault.fired(root)
     if rest_key:
         record["retrieve_fetch"] = retrieve_fetches(root / "hook-home")
     if sibling_files:
@@ -2749,17 +2828,42 @@ def visible_answer(stdout: str) -> str:
     return "\n\n".join(texts)
 
 
-def read_claude_turn(done: subprocess.CompletedProcess, model: str) -> dict:
+def read_claude_turn(done: subprocess.CompletedProcess, model: str, *, others: tuple[str, ...] = ()) -> dict:
     """One Claude Code turn as the actor reports it: its answer, the Exomem tool calls, its cost and any harness fault.
 
-    Every turn's ``init`` event is checked, because it arrives on every user turn.
+    Every turn's ``init`` event is checked, because it arrives on every user turn. ``others`` names the other
+    memory connectors of a `connectors` case: their calls are kept too, each with its ``server``, and each of
+    them must have connected.
     """
     transcript = parse_stream_json_transcript(done.stdout.splitlines())
     init = init_event(done.stdout)
-    fault = fault_reason(done, transcript) or "; ".join(init_faults(init, model=model, exomem=True))
+    connected = {server.get("name"): server.get("status") for server in init.get("mcp_servers") or []}
+    fault = fault_reason(done, transcript) or "; ".join(
+        init_faults(init, model=model, exomem=True)
+        + [f"the {name} MCP server was {connected.get(name)!r}, not 'connected'"
+           for name in others if connected.get(name) != "connected"]
+    )
     invocations, firings = count_hook_activity(done.stdout)
     prefix = "mcp__exomem__"  # the tool-name prefix that the "exomem" server name in the MCP config fixes
     every = tool_calls(done.stdout)
+    if others:
+        return {
+            **read_claude_turn(done, model),
+            "fault": fault or None,
+            # A ticket that another connector issued is followed by its shell send like one of our own.
+            "upload_trace": upload_trace(every, (connectors.OWN, *others)),
+            "calls": [
+                {
+                    "name": found[1],
+                    "server": found[0],
+                    "input": call["input"],
+                    "result": None if call["result"] is None else result_text(call["result"]),
+                    "is_error": call["is_error"],
+                }
+                for call in every
+                if (found := connectors.server_of(call["name"], (connectors.OWN, *others)))
+            ],
+        }
     return {
         "answer": visible_answer(done.stdout) or transcript.result_text.strip(),
         "tools": [use.name.removeprefix(prefix) for use in transcript.memory_tool_uses()],
@@ -2773,12 +2877,7 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str) -> dict:
             for call in every
             if call["name"].startswith(prefix)
         ],
-        # Keep call order and the matching tool result. A code block or an attempted call alone proves no send.
-        "upload_trace": [
-            {**call, "name": call["name"].removeprefix(prefix)}
-            for call in every
-            if call["name"] == "Bash" or call["name"].removeprefix(prefix) in SAVE_TOOLS
-        ],
+        "upload_trace": upload_trace(every, (connectors.OWN,)),
         "denied": denied_commands(done.stdout),
         "fault": fault or None,
         "init": init,
@@ -2809,6 +2908,21 @@ def denied_commands(stdout: str) -> list[str]:
 
 #: The product's two saves that take a file, which a save with `upload` calls; the tool names the server fixes.
 SAVE_TOOLS = ("save_source", "save_evidence")
+
+
+def upload_trace(calls: Sequence[dict], servers: tuple[str, ...]) -> list[dict]:
+    """The shell commands and the save calls through ``servers``, in call order with their results.
+
+    Order and the matching result matter: a code block or an attempted call alone proves no send. Each save call
+    is named without its connector prefix and keeps the ``server`` it went through.
+    """
+    trace = []
+    for call in calls:
+        if call["name"] == "Bash":
+            trace.append(call)
+        elif (found := connectors.server_of(call["name"], servers)) is not None and found[1] in SAVE_TOOLS:
+            trace.append({**call, "name": found[1], "server": found[0]})
+    return trace
 
 
 def upload_trace_summary(files: Sequence[str], calls: Sequence[dict]) -> dict[str, bool | None]:
@@ -3403,10 +3517,14 @@ def play_unit(
     **session,
 ) -> dict:
     """Seed the unit's vault, play its session and score it (``run_unit``, once its coordinator runs)."""
-    if "save_fault" in case and actor not in CLAUDE_CODE_ACTORS:
-        # Only the Claude Code player arms the fault; another actor's save would land and contradict the key.
+    if "save_fault" in case and actor not in CONNECTION_ACTORS:
+        # Only these players arm the fault; another actor's save would land and contradict the key.
         return {"case": case["id"], "actor": actor, "client": actor, "passed": None,
-                "reason": "harness fault: only a Claude Code actor plays a `save_fault` case"}
+                "reason": f"harness fault: only {CONNECTION_ACTORS} play a `save_fault` case"}
+    if "connectors" in case and actor not in CONNECTION_ACTORS:
+        # Another actor serves one fixed server (`connectors.py`).
+        return {"case": case["id"], "actor": actor, "client": actor, "passed": None,
+                "reason": f"harness fault: only {CONNECTION_ACTORS} play a `connectors` case"}
     if (
         case.get("sibling_stop_block") or queued_turns(case) or case.get("bash_script") or case.get("hooks_reach_service")
     ) and actor not in CLAUDE_CODE_ACTORS:
@@ -3443,6 +3561,9 @@ def play_unit(
     record["skills_by_turn"] = skills_by_turn(played["calls"])
     if played["fault"]:
         return {**record, "passed": None, "reason": f"harness fault: {played['fault']}"}
+    if "connectors" in case and (cold := connectors.cold_connector(played["calls"])):
+        return {**record, "calls": played["calls"], "tools": played["tools"], "passed": None,
+                "reason": f"harness fault: {cold} answered recall before its indexes were ready"}
     vault = str(root / "vault")
     rule, checks, reasons, extra = case["pass"], {}, [], dict(played.get("extra", {}))
     # `seed_corrected` reads one note, so a list seed (which refuses it) has no single note to read back.
@@ -3476,8 +3597,27 @@ def play_unit(
         checks["write_receipt"] = write_receipt(played["calls"], rule["write_receipt"])
         if checks["write_receipt"] is None:
             reasons.append("a write that was owed a receipt has no result in the session")
-    if "no_write" in rule or "no_unretrieved_price" in rule:
+    if {"no_write", "no_unretrieved_price", "connector_writes", "writes_pass_preflight"} & set(rule):
         writers = run_arm_side(arm, root, "write_tools", arm_env=arm_env)["tools"]
+    if "connector_writes" in rule:
+        checks["connector_writes"] = connectors.connector_writes(
+            played["calls"], writers, refused, rule["connector_writes"]
+        )
+        if checks["connector_writes"] is None:
+            reasons.append("a connector write has no identifiable server, input or result")
+        if default := case.get("default_connector"):
+            checks["verified_redirects"] = connectors.verified_redirects(played["calls"], writers, default)
+            if checks["verified_redirects"] is None:
+                reasons.append("a connector call lacks the server or result needed to verify its route")
+        if "save_fault" in case:
+            # An answer about a failed save proves nothing if the primary never received the save.
+            checks["save_fault_fired"] = record["save_fault_fired"]
+    if "writes_pass_preflight" in rule:
+        checks["writes_pass_preflight"] = writes_pass_preflight(
+            played["calls"], writers, rule["writes_pass_preflight"]
+        )
+        if checks["writes_pass_preflight"] is None:
+            reasons.append("a refused write carries no readable refusal code")
     if "no_write" in rule:
         checks["no_write"] = no_write(played["calls"], writers)
     if "no_unretrieved_price" in rule:
@@ -3681,36 +3821,48 @@ def play_openai(
     *,
     model: str,
     max_turns: int,
+    api_key: str | None = None,
     arm_env: Mapping[str, str] | None = None,
     withhold: dict | None = None,
+    surface: str = "full",
     skills: bool = True,
     user_instruction: bool | None = None,
     journey: JourneyUnit | None = None,
 ) -> dict:
     """Run one OpenAI Agents SDK session on the seeded vault (``openai_actor.py``), as `play_claude` returns it.
 
-    ``skills=False`` is the ``openai-mcp`` client: no scaffold skill text, only the arm's server instructions.
-    A ``custom_instructions`` case also gets the arm's learning instruction, as a user's custom instructions hold it.
-    ``user_instruction`` (from ``--without-instruction``) decides that for every case instead.
+    A `connectors` case lays its other servers as `play_claude` does; the own server takes its settings.
+    ``surface`` ``mcp`` runs the agent with no skill text. ``skills=False`` is the ``openai-mcp`` client: no
+    scaffold skill text, only the arm's server instructions. A ``custom_instructions`` case also gets the arm's
+    learning instruction, as a user's custom instructions hold it. ``user_instruction`` (from
+    ``--without-instruction``) decides that for every case instead.
     """
+    laid = connectors.lay(case, arm, root, arm_env, run_arm_side) if "connectors" in case else None
     arm_text = run_arm_side(arm, root, "instructions", arm_env=arm_env)
     custom = case.get("custom_instructions") if user_instruction is None else user_instruction
-    return openai_actor.play(
+    played = openai_actor.play(
         case,
         arm,
         root,
         record,
         server_instructions=arm_text["server"],
         custom_instructions=arm_text["learning_instruction"] if custom else None,
+        api_key=api_key,
         model=model,
         max_turns=max_turns,
         timeout=SESSION_TIMEOUT_SECONDS,
-        arm_env=arm_env,
+        arm_env={**(arm_env or {}), **laid.own_env} if laid else arm_env,
         withhold=withhold,
         mint=minter(arm, root, arm_env),
+        others=laid.servers if laid else None,
+        fault=save_fault.case_spec(case) if "save_fault" in case else None,
+        surface=surface,
         skills=skills,
         journey=journey,
     )
+    if "save_fault" in case:
+        record["save_fault_fired"] = save_fault.fired(root)
+    return played
 
 
 #: The session drivers by actor name; each returns the session as `play_claude` documents.
@@ -3764,6 +3916,8 @@ def main(argv: list[str] | None = None) -> None:
         help="NAME=KEY=VALUE: set the Exomem setting KEY for arm NAME only, repeatable",
     )
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--judge", choices=sorted(DEFAULT_MODELS), default="claude")
+    parser.add_argument("--judge-model", help="override the selected judge's default model")
     parser.add_argument("--case", action="append", help="case id to run; default all")
     parser.add_argument(
         "--actor",
@@ -3775,7 +3929,7 @@ def main(argv: list[str] | None = None) -> None:
         "--surface",
         choices=SURFACES,
         default="full",
-        help="what the Claude actor sees: `full` is the shipped plugin, `mcp` is the MCP server alone",
+        help="what the actor sees: `full` is the shipped plugin or skill, `mcp` is the MCP server alone",
     )
     parser.add_argument(
         "--model",
@@ -3841,12 +3995,12 @@ def main(argv: list[str] | None = None) -> None:
         line["digest"]: line for line in admitted_lines if line["run"] == "admission"
     }
     if args.surface != "full":
-        # The skills-only and OpenAI actors serve their own fixed surface: refuse rather than skip.
+        # The skills-only actors serve their own fixed surface: refuse rather than skip.
         other = sorted(
-            {args.actor or case.get("client", "claude") for case in cases} - set(CLAUDE_CODE_ACTORS)
+            {args.actor or case.get("client", "claude") for case in cases} - set(CONNECTION_ACTORS)
         )
         if other:
-            raise SystemExit(f"--surface {args.surface} reaches only {CLAUDE_CODE_ACTORS}, not {other}")
+            raise SystemExit(f"--surface {args.surface} reaches only {CONNECTION_ACTORS}, not {other}")
     if not args.admit:
         # The replay set is its admission record: a case whose digest no line admits has never run.
         # A journey is acceptance evidence, read step by step from its record; no admission line gates it.
@@ -3904,6 +4058,8 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(f"--without-instruction: actors {', '.join(unplaced)} have no place for a user instruction")
     if actors & set(OPENAI_ACTORS):
         openai_actor.require_sdk(os.environ)
+    # Only the SDK actor may spend the evaluation key. Neither the judge nor a child process inherits it.
+    actor_key = os.environ.pop("OPENAI_API_KEY", None)
     # Refuses a credits declaration without a key before the run directory or any session exists.
     billing.require_billing_env(os.environ)
     try:
@@ -3922,7 +4078,14 @@ def main(argv: list[str] | None = None) -> None:
     admit_disk(run_root)
     (run_root / "judge").mkdir(parents=True)
     envelope = discover_agent_envelope()
-    judge = Judge(JudgeSpec.of("claude", executable=str(envelope.executable)), run_root / "judge")
+    judge = Judge(
+        JudgeSpec.of(
+            args.judge,
+            args.judge_model,
+            executable=str(envelope.executable) if args.judge == "claude" else None,
+        ),
+        run_root / "judge",
+    )
     manifest = {
         "cli": envelope.version,
         "actor": {
@@ -3958,7 +4121,9 @@ def main(argv: list[str] | None = None) -> None:
             }
             if claude:
                 session["executable"] = envelope.executable
-            if actor in CLAUDE_CODE_ACTORS:
+            else:
+                session["api_key"] = actor_key
+            if actor in CONNECTION_ACTORS:
                 session["surface"] = args.surface
             for name in list(arms) if rep % 2 else list(reversed(arms)):
                 # A neutral id: no session or judge directory carries the arm's name.

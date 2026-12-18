@@ -1956,7 +1956,7 @@ def test_a_switched_off_skill_is_no_capture_method_until_its_status_is_live(vaul
 
     _write_skill_method(vault)
     assert capture_method.resolve(vault, SKILL_METHOD) == capture_method.CaptureMethod(
-        path=SKILL_METHOD, ref=SKILL_METHOD_REF, title="Dock capture"
+        path=SKILL_METHOD, ref=SKILL_METHOD_REF, title="dock-capture"
     )
 
     _write_skill_method(vault, status=lifecycle_statuses.pack_status_for_class("retired"))

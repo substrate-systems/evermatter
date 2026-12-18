@@ -23,6 +23,7 @@ from evermatter import (
     memory_refs,
     read_next_action,
     served_context,
+    serving_vault,
     stance,
     unit_corrections,
 )
@@ -670,6 +671,9 @@ def test_owner_cli_and_rest_read_the_same_retained_row(stance_vault, monkeypatch
             run_middleware=False,
         )).structured_content
     )
+    # The MCP seam adds the `store` block that names the serving vault after the leaf measured its packet, as it
+    # adds the notices (name-the-serving-vault D7), so `serialized_chars` measures the packet without it.
+    assert packet.pop("store")["kind"] == "personal"
     activated = client.post("/api/activate_context", json={"turn": "Keep a source"},
                             headers={"Authorization": "Bearer sekret"})
     assert activated.status_code == 200, activated.text
@@ -764,7 +768,9 @@ def test_the_terminal_store_stamp_reaches_limits_and_the_summary(stance_vault, m
 
     assert packet["generation"]["collection_store"] == "unavailable"
     assert any("pages kept in Records" in limit for limit in packet["limits"])
-    assert packet["user_summary"].endswith("Memory could not search everything; see limits.")
+    # The recall summary ends with the vault's name in parentheses (name-the-serving-vault D8).
+    limits = "Memory could not search everything; see limits."
+    assert packet["user_summary"].endswith(f"{limits} {serving_vault.summary_suffix(mark_read_only=True)}")
 
 
 def test_canonical_stance_does_not_depend_on_a_status_overlay(stance_vault):

@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from heapq import merge
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NotRequired
 
 from typing_extensions import TypedDict
 
@@ -72,6 +72,9 @@ class ViewerMap(TypedDict):
     counts: MapCounts
     ranking_complete: bool
     truncation: list[MapTruncation]
+    notice: NotRequired[str]
+    lag: NotRequired[dict[str, Any]]
+    degraded: NotRequired[list[str]]
 
 
 def _limit(name: str, default: float) -> float:
@@ -115,7 +118,7 @@ def op_viewer_map(
     started = time.monotonic()
     # One request reads the host configuration once: without the scope each page decision rereads
     # it. Freshness and page reads are evidence, so the scope never holds them.
-    with state_paths.resolution_scope(), store_read.request_snapshot(vault_root):
+    with state_paths.resolution_scope(), store_read.request_snapshot(vault_root), store_read.serving_answers():
         return _viewer_map(vault_root, max_nodes, max_edges, purpose, started)
 
 
@@ -193,6 +196,16 @@ def _viewer_map(
         result["snapshot"] = metadata
         result["available"] = True
         result["reason"] = None
+        if store_read.parser_pass_serving(conn):
+            # Unseen edges can change both ranking and totals, even if the bounded scan finishes.
+            stop("inspection_edges", store_read.PARSER_PASS_LANE, None)
+            notice = store_read.request_registry_notice(vault_root)
+            if notice:
+                notice = store_read.notice_for_caller(notice, restricted=restricted_store_read)
+                result["notice"] = notice["notice"]
+                result["degraded"] = notice["degraded"]
+                if "lag" in notice:
+                    result["lag"] = notice["lag"]
         conn.set_progress_handler(lambda: int(not budget.can_afford(_DELIVERY_SECONDS)), 1000)
         keep = egress.release_walk_filter(vault_root, purpose=purpose)
         # Borrow exact resident topology: a false miss costs partial edges, never a cold corpus walk.

@@ -44,11 +44,23 @@ from evermatter import (
     writer_lease,
 )
 from evermatter import find as find_module
+from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, preview, runtime, schema
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import connector_boundary
-from evermatter.vault_store import derive, migrate, mode, projection, read, rederive, verify, write
+from evermatter.vault_store import (
+    derivation,
+    derive,
+    migrate,
+    mode,
+    projection,
+    read,
+    rederive,
+    resident_catalogue,
+    verify,
+    write,
+)
 from evermatter.vocabulary import instances
 
 POLICY = "Knowledge Base/_access.yaml"
@@ -723,6 +735,145 @@ def test_a_second_overlay_commit_during_a_pass_restarts_it_at_the_new_target(
     assert_cold_derivation(stored, tmp_path)
 
 
+BULK = "Knowledge Base/Notes/Bulk"
+
+
+def commit_bulk_pages(bound, root, count):
+    """``count`` linked notes in one commit, written to disk and derived, so a pass has several batches."""
+    puts = tuple(
+        write.PagePut(
+            f"{BULK}/Page {number:03d}.md",
+            f"---\ntitle: Bulk {number:03d}\ntype: note\n---\n# Bulk {number:03d}\n\nSee [[Bulk {number + 1:03d}]].\n".encode(),
+        )
+        for number in range(count)
+    )
+    write.commit(bound, write.StoreChange(write.Origin.GOVERNED, "bulk notes", puts=puts))
+    project(bound, root)
+    derivation.drain(root, bound)
+
+
+def resident_rows(root):
+    """The catalogue rows that the resident resolver stands over now, or None when none stands at the store's triple."""
+    with read.snapshot(root) as view:
+        held = resident_catalogue.held(root, read.vault_triple(view.connection, view.revision))
+    return None if held is None else held[0]
+
+
+@pytest.mark.parametrize(
+    ("resident", "builds"), [("warm", 0), ("cold", 1)], ids=["current-resolver-reused", "built-once"],
+)
+def test_a_pass_builds_the_graph_resolver_once_not_once_per_batch(
+    stored, writer, monkeypatch, resident, builds  # noqa: F811
+):
+    """Defect that this guards: every batch read every page's path and title and built the resolver
+    over them, so a pass over a big vault did one full build per batch. A pass builds at most one: none
+    when the catalogue resolver that the last commit left still stands at the store's triple."""
+    commit_bulk_pages(writer, stored, 200)
+    commit_policy(writer, stored, READ_ONLY_NOTES)
+    project(writer, stored)
+    if resident == "cold":
+        resident_catalogue.forget(stored)
+    else:
+        assert resident_rows(stored) is not None, "the commits left no resolver, so this proved nothing"
+    from_entries = vault_module.WikilinkResolver.from_entries
+    built = []
+
+    def counted(vault_root, entries):
+        built.append(vault_root)
+        return from_entries(vault_root, entries)
+
+    monkeypatch.setattr(vault_module.WikilinkResolver, "from_entries", staticmethod(counted))
+
+    # Sample the vault count on this connection so the check follows its actual SQL.
+    sample = []
+    writer.connection.set_trace_callback(sample.append)
+    try:
+        read.vault_triple(writer.connection, 0)
+    finally:
+        writer.connection.set_trace_callback(None)
+    assert sample, "the baseline count must be visible to the trace"
+    recounts = []
+    writer.connection.set_trace_callback(lambda sql: recounts.append(sql) if sql in sample else None)
+    try:
+        outcomes = settle_to_the_end(stored, writer)
+    finally:
+        writer.connection.set_trace_callback(None)
+
+    assert outcomes[-1] == rederive.DONE and len(outcomes) > 3, "the pass must span several batches"
+    assert len(built) == builds
+    assert len(recounts) <= builds, "a matching resolver already has the vault page count"
+
+
+def test_a_page_committed_between_two_batches_resolves_for_the_batches_that_follow(
+    stored, writer, tmp_path, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: a resolver carried from one batch to the next that misses a commit
+    between them, so a later batch derives a link to the new page as unresolved. The new page sorts
+    inside the first batch's range, so no later batch derives it and only the commit's own delta
+    can tell the carried resolver about it."""
+    linker = "Knowledge Base/Notes/zz-linker.md"
+    arrival = "Knowledge Base/Notes/Late Arrival.md"
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED,
+            "linker",
+            puts=(write.PagePut(linker, b"---\ntitle: Linker\ntype: note\n---\n# Linker\n\nSee [[Late Arrival]].\n"),),
+        ),
+    )
+    commit_policy(writer, stored, READ_ONLY_NOTES)
+    project(writer, stored)
+    first_batch = [path for (path,) in rows(stored, "SELECT path FROM store_pages WHERE path < ? ORDER BY path", linker)]
+    assert arrival < first_batch[-1]
+    monkeypatch.setattr(rederive, "BATCH_PAGES", len(first_batch))
+    assert rederive.settle(stored, writer) == rederive.ADVANCED
+    assert resident_rows(stored) is not None, "the first batch left no resolver, so this proved nothing"
+
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED,
+            "arrival",
+            puts=(write.PagePut(arrival, b"---\ntitle: Late Arrival\ntype: note\n---\n# Late Arrival\n"),),
+        ),
+    )
+    project(writer, stored)
+    settle_to_the_end(stored, writer)
+
+    resolved = rows(stored, "SELECT dst_key FROM graph_edges WHERE source_path = ? AND raw_target = ?", linker, "Late Arrival")
+    assert resolved == [(f"file:{arrival}",)]
+    assert_cold_derivation(stored, tmp_path)
+    assert resident_rows(stored) == {
+        path: title for path, title in rows(stored, "SELECT path, title FROM pages WHERE in_vault = 1")
+    }
+
+
+@pytest.mark.parametrize("change", ["commit", "unowned removal"])
+def test_parser_progress_becomes_unknown_when_the_page_set_may_change(stored, monkeypatch, change):  # noqa: F811
+    """A parser batch must neither publish the old total nor recount the vault for progress."""
+    paths = [f"Aa External/{number}.md" for number in range(3)]
+    for path in paths:
+        (stored / path).parent.mkdir(exist_ok=True)
+        (stored / path).write_text("# A published page\n", encoding="utf-8")
+    with store_writer(stored) as bound:
+        write.commit(bound, write.StoreChange(write.Origin.OUTSIDE_EDITOR, "publish", refresh=tuple(paths)))
+        monkeypatch.setattr(semantic_index, "PARSER_VERSION", semantic_index.PARSER_VERSION + 1)
+        monkeypatch.setattr(rederive, "BATCH_PAGES", 1)
+        assert rederive.settle(stored, bound) == rederive.ADVANCED
+        initial = read.parser_pass_now(stored)
+        assert initial.pages_done == 1 and initial.pages_total >= len(paths)
+        if change == "commit":
+            write.commit(bound, write.StoreChange(write.Origin.GOVERNED, "add a page", puts=(
+                write.PagePut(GAMMA, GAMMA_TEXT),
+            )))
+        else:
+            (stored / paths[1]).unlink()
+        assert rederive.settle(stored, bound) == rederive.ADVANCED
+        progress = read.parser_pass_now(stored)
+        assert progress.state == read.PASS_RUNNING
+        assert progress.pages_done is None and progress.pages_total is None
+
+
 def test_the_store_threads_tick_derives_one_batch_per_call_and_asks_to_come_back_at_once_until_done(
     stored, writer, monkeypatch  # noqa: F811
 ):
@@ -825,18 +976,23 @@ def test_a_failure_in_a_batch_rolls_back_its_rows_and_its_cursor(
     real = derive.rederive_pages
     calls = []
 
-    def failing(tx, root, paths):
-        real(tx, root, paths)
+    def failing(tx, root, paths, **keywords):
+        delta = real(tx, root, paths, **keywords)
         calls.append(paths)
         if len(calls) == 2:
             raise RuntimeError("the batch failed after its rows were written")
+        return delta
 
     monkeypatch.setattr(derive, "rederive_pages", failing)
     assert rederive.settle(stored, writer) == rederive.ADVANCED
     cursor = rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS)
+    resident = resident_rows(stored)
+    assert resident is not None, "the first batch left no resolver, so this proved nothing"
     with pytest.raises(RuntimeError, match="the batch failed"):
         rederive.settle(stored, writer)
     assert rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS) == cursor
+    # The failed batch derived on forks, so the resolver that the next batch reuses is untouched.
+    assert resident_rows(stored) == resident
     assert mode.status(stored)["registry"] == rederive.REBUILDING
 
 
@@ -1020,7 +1176,8 @@ def test_an_overlay_revision_that_is_not_a_number_reads_unknown_until_a_pass_set
 def test_parser_upgrade_rederives_stored_units_before_reporting_current(
     stored, tmp_path, monkeypatch, legacy_cursor,  # noqa: F811
 ):
-    """A future parser upgrade must not turn valid stored units or a cached miss into an exact empty answer."""
+    """A future parser upgrade must not turn valid stored units or a cached miss into an exact empty answer: reads
+    answer meanwhile, as partial, and a decision that rests on the stored rows still refuses."""
     previous = semantic_index.PARSER_VERSION
     future = previous + 1
     before_cursor = "Knowledge Base/Notes/Aardvark.md"
@@ -1058,10 +1215,11 @@ def test_parser_upgrade_rederives_stored_units_before_reporting_current(
         assert ask("no matching words")["hits"] == []  # Cache a legitimate miss before the upgrade.
         monkeypatch.setattr(semantic_index, "PARSER_VERSION", future)
 
-        with pytest.raises(find_module.RetrievalIndexWarming):
-            ask("no matching words")
-        with pytest.raises(find_module.RetrievalIndexWarming):
-            ask()
+        assert mode.status(stored)["parser_pass"] == {"state": "running", "pages_done": None, "pages_total": None}
+        for query in ("no matching words", ""):
+            during = ask(query)
+            assert during["hits"] == [] and "no matches so far" in during["user_summary"]
+            assert "re-reading stored pages" in during["notice"]
         assert initial["parser_version"] == initial["required_parser_version"] == previous
         assert rederive.pending(upgrading.connection, stored) == rederive.READY
         assert read.owned_bytes(stored, ALPHA) == text
@@ -1080,8 +1238,10 @@ def test_parser_upgrade_rederives_stored_units_before_reporting_current(
         assert status["owner_schema"] == "current"
         assert status["parser_version"] == previous
         assert status["required_parser_version"] == future
-        with pytest.raises(find_module.RetrievalIndexWarming):
-            ask()
+        progress = status["parser_pass"]
+        assert progress["pages_done"] == prefix < progress["pages_total"]
+        reached = ask()
+        assert len(reached["hits"]) == 2 and "re-reading stored pages" in reached["notice"]
         first = json.loads(rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS)[0][0])
         assert first["after"] == ALPHA
         assert first["parser_version"] == future
@@ -1091,6 +1251,8 @@ def test_parser_upgrade_rederives_stored_units_before_reporting_current(
             write.PagePut(after_cursor, b"# Zulu\n\n## Claim\n\nA later note.\n"),
         ), deletes=(write.PageDelete(BETA),)))
         project(upgrading, stored)
+        # A commit on both sides of the cursor invalidates the counts for the rest of the pass.
+        assert mode.status(stored)["parser_pass"] == {"state": "running", "pages_done": None, "pages_total": None}
         commit_policy(upgrading, stored, READ_ONLY_NOTES)
         project(upgrading, stored)
         first_revision = rows(stored, "SELECT revision FROM unit_revisions WHERE parent_path = ?", ALPHA)
@@ -1100,6 +1262,7 @@ def test_parser_upgrade_rederives_stored_units_before_reporting_current(
         resumed = json.loads(rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS)[0][0])
         assert resumed["after"] > first["after"]
         assert resumed["target"] == first["target"]
+        assert mode.status(stored)["parser_pass"] == {"state": "running", "pages_done": None, "pages_total": None}
         assert rows(stored, "SELECT revision FROM unit_revisions WHERE parent_path = ?", ALPHA) == first_revision
         monkeypatch.setattr(rederive, "BATCH_PAGES", 32)
         settle_to_the_end(stored, restarted, limit=200)

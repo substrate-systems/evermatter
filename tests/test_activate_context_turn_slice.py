@@ -263,13 +263,14 @@ def full_admitted_rankings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Rank every admitted query from each candidate's own text, the full ranking that kept postings must equal."""
     monkeypatch.setattr(bm25.CorpusPostings, "kept", lambda self, words: {})
     monkeypatch.setattr(bm25.CorpusPostings, "counted", lambda self, *args: None)
+    monkeypatch.setattr(bm25.CorpusPostings, "counted_from_page_terms", lambda self, *args: None)
 
 
 def postings_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """A list that grows by one each time an admitted ranking scores from postings."""
     reads: list[int] = []
-    documents = bm25.CorpusPostings.documents
-    monkeypatch.setattr(bm25.CorpusPostings, "documents", lambda self, *args: reads.append(1) or documents(self, *args))
+    score = bm25.CorpusPostings.score
+    monkeypatch.setattr(bm25.CorpusPostings, "score", lambda self, *args, **kwargs: reads.append(1) or score(self, *args, **kwargs))
     return reads
 
 

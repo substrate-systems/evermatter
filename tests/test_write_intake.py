@@ -921,7 +921,7 @@ def test_a_replay_after_a_stop_that_followed_the_commit_writes_nothing_new(
         monkeypatch.setattr(writer.idempotency, "clock", lambda: now + writer_lease._EXPLICIT_RETRY_TTL_SECONDS + 1)
     if terminal == "blocked-before-dispatch":
         def blocked(*_args, **_kwargs):
-            raise OpError("CLOUD_CELL_READ_ONLY", "the cell cannot write", details={"committed": False})
+            raise OpError("DISPATCH_BLOCKED", "the call cannot run", details={"committed": False})
 
         monkeypatch.setattr(writer_lease, "invoke_command", blocked)
     if terminal == "unreadable-terminal":
@@ -6304,6 +6304,7 @@ def test_stateless_reads_only_disclose_explicit_owned_pending_receipts(vault, ma
     assert result["pending_write_refs"] == []
     # A settled save is gone from the waiting list, so the read must name the receipt route, not a dead end.
     assert write_intake.MODE in result["user_summary"]
+    assert "cannot confirm" in result["user_summary"]
 
 
 def test_another_login_sees_only_a_count_of_failed_saves(
@@ -8583,14 +8584,14 @@ def test_the_closest_titles_come_nearest_first_and_a_large_vault_keeps_its_resem
     scan over every title took seconds on a large vault, past the call's budget; and a title-count cap then dropped
     every misspelling's suggestion on a vault above the cap."""
     held = ["a rollout plan for the flag review board", "rollout plan", "rollout plans", "rollout plam", "unrelated page"]
-    assert page_names._titles_nearest("rollout plan", held) == [  # noqa: SLF001
+    assert page_names._titles_nearest("rollout plan", held) == ([  # noqa: SLF001
         "rollout plan", "rollout plans", "a rollout plan for the flag review board", "rollout plam",
-    ]
+    ], True)
     large = [f"filler title {number}" for number in range(6_000)]
-    assert page_names._titles_nearest("filler titel 1", large)[0] == "filler title 1"  # noqa: SLF001
-    # A spent budget still names the titles that contain the value, and no resemblance.
-    assert page_names._titles_nearest("filler titel 1", large, budget_s=0) == []  # noqa: SLF001
-    assert page_names._titles_nearest("filler title 1", large, budget_s=0)[0] == "filler title 1"  # noqa: SLF001
+    assert page_names._titles_nearest("filler titel 1", large)[0][0] == "filler title 1"  # noqa: SLF001
+    # A spent budget still names the titles that contain the value, no resemblance, and says the scan stopped.
+    assert page_names._titles_nearest("filler titel 1", large, budget_s=0) == ([], False)  # noqa: SLF001
+    assert page_names._titles_nearest("filler title 1", large, budget_s=0)[0][0] == "filler title 1"  # noqa: SLF001
 
 
 def test_a_public_tool_names_the_closest_titles_without_their_paths(

@@ -758,6 +758,8 @@
             "connections.inbound_links",
             "connections.resolve_entity",
             "connections.resolve_relation",
+            "observations.embed",
+            "observations.move",
             "files.list",
             "files.trash",
             "files.reclassify",

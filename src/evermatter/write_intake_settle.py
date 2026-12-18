@@ -57,6 +57,13 @@ NEXT_STEP = (
     ("If it holds this save, settle it as landed with {call}.", True),
     ("If it does not, send the same call again, unchanged.", False),
 )
+#: The last step of a kept save that a redeem left unknown. Redeem refuses that row until the person confirms it as not
+#: landed (decision 12), so "send the same call again" would be refused.
+REDEEM_STEP = (
+    "If it does not, prepare its settlement as not landed with {call} for the person to confirm, "
+    "then redeem the kept save once.",
+    True,
+)
 #: Read-first replies separate a save the agent sent in this conversation from one an earlier conversation left. Its
 #: own save waits for the person's next message, because the first write may still land late and a resend in the same
 #: reply could apply it twice. An earlier conversation's save is decided by the person's current request, which the
@@ -102,12 +109,15 @@ def _worded(sentences: Any, title: Any) -> str:
     return " ".join(text[:1].upper() + text[1:] for text in filled)
 
 
-def unknown_step(title: Any, *, read_first: bool, kept: bool = True) -> str:
+def unknown_step(title: Any, *, read_first: bool, kept: bool = True, redeemed: bool = False) -> str:
     """The step of a save whose outcome is not known: `READ_FIRST_STEP` or `NEXT_STEP`.
 
-    `kept` is false where no row holds the save, so it names no settlement.
+    `kept` is false where no row holds the save, so it names no settlement. `redeemed` is true for a kept save that
+    a redeem left unknown: a second redeem is refused until the row is settled, so its last step is `REDEEM_STEP`.
     """
     steps = READ_FIRST_STEP if read_first else NEXT_STEP
+    if redeemed and not read_first:
+        steps = (*NEXT_STEP[:-1], REDEEM_STEP)
     return _worded((text for text, settles in steps if kept or not settles), title)
 
 
