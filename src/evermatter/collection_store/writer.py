@@ -3913,23 +3913,7 @@ class CollectionWriter:
         collections.require_valid_subject(proposed)
         collections.require_valid_dated(proposed)
         collections.require_valid_follow_up(proposed)
-        if (
-            proposed.collection_id,
-            proposed.semantic_profile,
-            proposed.storage,
-            proposed.schema.version,
-            proposed.schema.natural_key,
-        ) != (
-            current.collection_id,
-            current.semantic_profile,
-            current.storage,
-            current.schema.version,
-            current.schema.natural_key,
-        ):
-            raise collections.CollectionError(
-                "IMMUTABLE_COLLECTION_REPRESENTATION",
-                "revision cannot migrate collection representation",
-            )
+        collections.require_same_representation(current, proposed)
         # A populated collection never changes view mode in place; refuse
         # before any manifest, mapping, file, guard or cursor work.
         if proposed.derived != current.derived:

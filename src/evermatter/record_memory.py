@@ -1289,6 +1289,8 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
         parts = []
         if surplus:
             parts.append(f"unexpected for {action}: " + ", ".join(sorted(surplus)))
+        if action == "describe" and "collection" in surplus:
+            parts.append("describe explains every manifest, and inspect reads one collection")
         if missing:
             parts.append(f"missing for {action}: " + ", ".join(sorted(missing)))
         parts.append(action_argument_contract(action, _ACTION_FIELDS[action], required))

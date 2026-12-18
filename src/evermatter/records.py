@@ -3238,20 +3238,7 @@ def _validate_revision_manifest(
     )
     require_valid_manifest(root, proposed, current=current)
     _refuse_store_only_features(proposed)
-    if proposed.semantic_profile != semantic_profile or (
-        proposed.collection_id != current.collection_id
-        or proposed.semantic_profile != current.semantic_profile
-        or proposed.storage.strategy != current.storage.strategy
-        or proposed.storage.source != current.storage.source
-        or proposed.storage.format_version != current.storage.format_version
-        or dict(proposed.storage.descriptor) != dict(current.storage.descriptor)
-        or proposed.schema.version != current.schema.version
-        or proposed.schema.natural_key != current.schema.natural_key
-    ):
-        raise collections.CollectionError(
-            "IMMUTABLE_COLLECTION_REPRESENTATION",
-            "revision cannot migrate collection representation",
-        )
+    collections.require_same_representation(current, proposed)
     proposed_audit = _manifest_audit_mapping(manifest_text, semantic_profile)
     current_audit = _manifest_audit_mapping(current_text, semantic_profile)
     if proposed_audit is not None and proposed_audit != current_audit:

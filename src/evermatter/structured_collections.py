@@ -2371,6 +2371,28 @@ def schema_natural_key(schema: ItemSchema, values: Mapping[str, Any]) -> str:
     )
 
 
+def require_same_representation(current: CollectionManifest, proposed: CollectionManifest) -> None:
+    """Refuse a revision that changes what a collection can never change in place, naming each such property."""
+    changed = [name for name, before, after in (
+        ("id", current.collection_id, proposed.collection_id),
+        ("semantic_profile", current.semantic_profile, proposed.semantic_profile),
+        ("storage", current.storage, proposed.storage),
+        ("schema_version", current.schema.version, proposed.schema.version),
+        ("natural_key", current.schema.natural_key, proposed.schema.natural_key),
+    ) if before != after]
+    if not changed:
+        return
+    # An author who adds a field tends to raise the version too, so the reply gives the number to send back.
+    version = (f"; schema_version stays {current.schema.version} when fields or references change"
+               if "schema_version" in changed else "")
+    raise CollectionError(
+        "IMMUTABLE_COLLECTION_REPRESENTATION",
+        f"a revision cannot change {', '.join(changed)}{version}. Send the same manifest with the current value, "
+        "or create a new collection",
+        {"unchangeable": changed},
+    )
+
+
 def manifest_natural_key(manifest: CollectionManifest, values: Mapping[str, Any]) -> str:
     """Serialise `values` under the manifest's own declared natural key."""
     return schema_natural_key(manifest.schema, values)
