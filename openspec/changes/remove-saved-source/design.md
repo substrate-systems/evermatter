@@ -61,17 +61,9 @@ While a governed deletion or recovery is open on one of the paths, the confirmat
 
 An original's bytes go only when no other binary record in the store holds the same digest. The commit reads that from the store's own table, because the derived media ledger can answer "unknown". The file is deleted later, so the work step reads the table again just before it deletes. It holds the guard that a filing of the same bytes also takes from that read until the file is gone. A person who saves the same file again in between keeps it.
 
-**Freed space.** A deleted row can leave bytes in the database file, and later backups copy them. From this release on, every connection that writes the store, a sidecar or a state database overwrites what it deletes (`secure_delete`), through one shared helper, because the setting holds for one connection only. A removal then merges the full-text indexes in small steps, because an old segment keeps deleted words. Other saves run between the steps. The work ends when the extension has nothing left to merge.
+**What stays inside the database files.** A deleted row can leave bytes in its file, and a deleted page can leave words in the old segments of a full-text index. Later backups copy both. From this release on, every connection that writes the store, a sidecar or a state database overwrites what it deletes (`secure_delete`), through one shared helper, because the setting holds for one connection only. That lowers what is left and proves nothing, so the service claims nothing. The plan, the confirmation page and the reply of every removal carry one fixed sentence, the fragment notice: scraps of the Source's text can remain inside Evermatter's database files and in later backups, where no read or search reaches them. It is not the state of a place.
 
-This clears nearly everything, and it proves nothing. Earlier releases left old wordings anywhere in the file. SQLite also leaves bytes behind when it moves a row inside the file, with overwriting on. So the service does not claim it. The plan and the reply of every removal carry one fixed sentence, the fragment notice: scraps of the Source's text can remain in unused parts of the database file and in later backups, where no read or search reaches them. It is not the state of a place.
-
-Left out, each after a scratch run:
-
-- `VACUUM` once. Pages and their full-text rows are joined by row number, and SQLite may renumber such rows. The store's file cannot be rebuilt from itself.
-- The `secure-delete` option of FTS5. It left an index that failed its integrity check.
-- Blank rows over the free pages, and a date after which a Source counts as clean. Both left scraps in pages still in use.
-
-A cleaning that rewrites the file safely is a change of its own. It would let the service drop the notice.
+This change does no deeper cleaning. Scratch runs showed that each in-place way fails in some case: `VACUUM` may renumber rows that search joins on, the `secure-delete` option of FTS5 left an index that failed its integrity check, blank rows do not reach pages in use, and a merge in steps beside other saves can end with the words still there. A cleaning that rewrites the files safely, with the service's writers stopped, is a change of its own. It would let the service drop the notice.
 
 ### D4. The work after the commit finishes by itself
 
@@ -84,7 +76,7 @@ Each step can repeat, and its result is written to the marker:
 5. Close queued, failed and kept saves, upload holds, fetch jobs and comments jobs that carry the Source, and delete their arguments. They are found by reference, by address or by digest, never by words in their text.
 6. Clear the description of the Source in the activity log and the index page, and delete its held exports.
 7. Delete the names and paths from the list of work, which then holds only kinds and states.
-8. Merge the full-text indexes as D3 says, then truncate each write-ahead log. Truncation waits for readers, so it has a deadline. When the deadline passes, the item stays on the work list.
+8. Truncate each write-ahead log. Truncation waits for readers, so it has a deadline. When the deadline passes, the item stays on the work list.
 
 An item that waits for a replica store which is away does not hold up the other steps. It keeps only the store's name and the version's identifier.
 
@@ -129,7 +121,7 @@ Each place has one state:
 
 | State | Meaning |
 |---|---|
-| `removed` | A check found no file, row or index entry there. |
+| `removed` | A check found no file, no row and no search result there. |
 | `remaining` | A copy stays. The reply gives the date when it ends, or says that it has none. |
 | `unknown` | The service could not check, with the reason. |
 
@@ -150,9 +142,8 @@ A caller who is not the owner gets the ordinary not-found answer for the old ref
 
 ## Risks
 
-- **A place nobody listed.** The walk test and a byte scan of the whole state directory in the proof are the guard.
+- **A place nobody listed.** The walk test is the guard. In the proof, a byte scan covers every file that is not a database, and a dump of every table covers the databases.
 - **Larger commits.** Each door gets one indexed lookup, only in a vault that has a marker.
 - **A replica store that never comes back.** The removal would stay open. The owner can give that replica up, and it then counts as a kept copy with no end date.
-- **Merging an index takes time.** It rewrites the whole full-text index in steps, and the reply says `purging` until it ends.
 - **A repair that replaces the file.** The index repair of file mode builds a new file. A test proves that it never runs on the store's file.
 - **A replica store without delete.** The copy stays until the person deletes it there. The reply names it.

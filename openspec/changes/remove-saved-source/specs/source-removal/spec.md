@@ -167,7 +167,7 @@ Each table of the store, each table of a sidecar index and each file in the serv
 
 ### Requirement: The reply claims only what was checked
 
-The reply SHALL give each place one state from `removed`, `remaining` and `unknown`. `removed` SHALL mean that a check found no file, row or index entry. `remaining` SHALL give the end date or say that there is none. The first sentence SHALL name every place that still holds a copy or could not be checked. It SHALL say that the Source is removed without naming a place only when none is left.
+The reply SHALL give each place one state from `removed`, `remaining` and `unknown`. `removed` SHALL mean that a check found no file, no row and no search result. `remaining` SHALL give the end date or say that there is none. The first sentence SHALL name every place that still holds a copy or could not be checked. It SHALL say that the Source is removed without naming a place only when none is left.
 
 #### Scenario: A broken index
 - **WHEN** one index cannot be read during a removal
@@ -187,17 +187,17 @@ The reply SHALL give each place one state from `removed`, `remaining` and `unkno
 
 ### Requirement: The service says that scraps can remain
 
-Every connection that writes the store, a sidecar or a state database SHALL overwrite what it deletes, and a removal SHALL clear the full-text indexes of the Source's words. The plan and the reply of every removal SHALL say that scraps of the Source's text can remain in unused parts of the database file and in later backups, where no read or search reaches them. The service SHALL NOT claim that the database file is free of them.
+Every connection that writes the store, a sidecar or a state database SHALL overwrite what it deletes. The plan, the confirmation page and the reply of every removal SHALL say that scraps of the Source's text can remain inside Evermatter's database files and in later backups, where no read or search reaches them. The service SHALL NOT claim that a database file is free of them.
 
 #### Scenario: What the person reads before they confirm
 - **WHEN** the owner opens the confirmation page
-- **THEN** it says that scraps of text can remain in the database file and in later backups
+- **THEN** it says that scraps of text can remain inside the database files and in later backups
 
 #### Scenario: Search after a removal
-- **WHEN** a removal has cleared the full-text indexes
-- **THEN** each search gives the same pages as before, without the removed Source, and each index passes its integrity check
+- **WHEN** a removal has finished
+- **THEN** each search gives the same pages as before, without the removed Source, and each full-text index passes its integrity check
 
 #### Scenario: A scan of the files
 - **WHEN** a removal has finished
-- **THEN** a byte search of the vault, the state directory and the original pool finds no text that only the Source held, outside the kept copies that the reply lists and unused parts of database files
-- **AND** no table and no full-text index of those databases holds that text
+- **THEN** a byte search of the vault, the state directory and the original pool finds no text that only the Source held, outside the kept copies that the reply lists and the database files
+- **AND** no row of those databases holds that text, outside the internal tables of a full-text index, and no search finds it

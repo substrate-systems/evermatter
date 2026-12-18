@@ -2,7 +2,7 @@
 
 ## Why
 
-A person can save anything to their memory, and today nothing can take it out for good. Deleting a page moves it to Trash and leaves its original file. The one eraser that exists serves service callers. It refuses a store-mode vault, a Source that was never enrolled and a Source that another page cites.
+A person can save anything to their memory, and today nothing can take it out again. Deleting a page moves it to Trash and leaves its original file. The one eraser that exists serves service callers. It refuses a store-mode vault, a Source that was never enrolled and a Source that another page cites.
 
 People need to remove what they saved: their own mistakes, and material that someone asks them to take down. Saving whole recordings must wait until that works.
 
@@ -19,6 +19,7 @@ People need to remove what they saved: their own mistakes, and material that som
 - Ordinary delete keeps moving a page to Trash.
 - The service-caller eraser and its contract stay as they are, for file-mode vaults.
 - Backups are not rewritten.
+- The database files are not cleaned byte by byte. Scraps of text can remain inside them, and the person reads that before they confirm.
 
 ## Scope of the first version
 
