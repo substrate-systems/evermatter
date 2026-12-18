@@ -474,6 +474,21 @@ def classify_intent(query: str) -> str:
     return "conceptual"
 
 
+def question_words(query: str) -> str:
+    """The content words that may rank `query` when no page holds it literally; empty for an exact lookup.
+
+    A quoted phrase or a wikilink is exact. So is a single spaced word, which is often an identifier:
+    it has no other word to rank on, and its parts alone would match unrelated pages.
+    """
+    from . import bm25, working_set_runtime
+
+    if classify_intent(query) == "exact":
+        return ""
+    if len(query.split()) < 2 and not any(unit.run for unit in bm25.token_units(query, query=True)):
+        return ""
+    return working_set_runtime.content_words(query)
+
+
 def parse_date(value: str | None) -> date | None:
     """Best-effort parse of a recorded date; None when unparseable.
 

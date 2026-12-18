@@ -2281,12 +2281,13 @@ class CatalogQueryResult(Generic[_CatalogValue]):
 
 @dataclass(frozen=True, slots=True)
 class KeywordGroup:
-    """A selected emitted page and its possible excerpt and frame sources."""
+    """A selected emitted page, its possible excerpt and frame sources, and the links to its successor."""
 
     path: str
     source_path: str
     frame_path: str | None
     hashes: Mapping[str, str]
+    superseded_by: tuple[str, ...] = ()
 
 
 class CatalogUnavailable(RuntimeError):
@@ -16912,15 +16913,19 @@ class LexicalStore:
             "annotation AS (PARTITION BY emitted_path ORDER BY "
             "CASE WHEN path <> emitted_path AND NULLIF(media_file, '') IS NOT NULL THEN 0 ELSE 1 END, "
             "priority, ordinal, updated DESC, path DESC)) "
-            "SELECT emitted_path, emitted_hash, path, hash, frame_path, frame_hash FROM ranked "
-            "WHERE source_rank = 1 ORDER BY COALESCE(NULLIF(emitted_updated, ''), '0000-00-00') DESC, "
-            "emitted_path DESC LIMIT ?",
+            # The outer read joins only the selected groups, so a wide match decodes no successor link it drops.
+            "SELECT g.emitted_path, g.emitted_hash, g.path, g.hash, g.frame_path, g.frame_hash, "
+            "json_extract(page.ranking_json, '$.superseded_by') FROM ("
+            "SELECT *, COALESCE(NULLIF(emitted_updated, ''), '0000-00-00') AS recency FROM ranked "
+            "WHERE source_rank = 1 ORDER BY recency DESC, emitted_path DESC LIMIT ?) g "
+            f"LEFT JOIN {lexical_source(conn, 'pages')} page ON page.path = g.emitted_path "
+            "ORDER BY g.recency DESC, g.emitted_path DESC",
             [json.dumps(pending_rows, ensure_ascii=False), *params, max(0, int(limit))],
         )
         groups = []
-        for path, parent_hash, source, source_hash, frame, frame_hash in rows:
+        for path, parent_hash, source, source_hash, frame, frame_hash, superseded_by in rows:
             hashes = {path: parent_hash, source: source_hash}
             if frame is not None:
                 hashes[frame] = frame_hash
-            groups.append(KeywordGroup(path, source, frame, hashes))
+            groups.append(KeywordGroup(path, source, frame, hashes, tuple(json.loads(superseded_by or "[]"))))
         return groups
