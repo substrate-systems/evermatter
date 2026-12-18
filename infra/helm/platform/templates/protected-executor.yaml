@@ -224,6 +224,15 @@ spec:
           annotations:
             summary: Protected executor route latency is elevated
             runbook: docs/runbooks/cloud-platform-deploy.md#respond-to-a-protected-executor-alert
+        # The two alerts above match nothing, and so stay silent, when no executor series reaches Prometheus:
+        # a missing scrape, or an executor image older than the chart that still exports the exomem_* names.
+        # The histogram count is unlabelled and exported from start, so its absence means no executor is seen.
+        - alert: ExomemExecutorMetricsAbsent
+          expr: absent(evermatter_executor_restore_permission_seconds_count)
+          for: {{ $alertWindow }}s
+          annotations:
+            summary: No protected executor metrics reach Prometheus
+            runbook: docs/runbooks/cloud-platform-deploy.md#respond-to-a-protected-executor-alert
 {{- end }}
 ---
 apiVersion: apps/v1
