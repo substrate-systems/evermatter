@@ -173,51 +173,40 @@ def _stored_referrer(
 def visible_referrers(
     root: Path, path: str, unit: semantic_units.SemanticUnit, *, limit: int,
 ) -> tuple[list[dict[str, str]], int] | None:
-    """The readable pages whose links point at `unit` on `path`: up to `limit` of them, title and path, and their count.
+    """The readable pages linking to `unit` by a block name: up to `limit`, and their count.
 
-    None when the store cannot tell (a file-mode vault, or links still being derived), so a reply says it could
-    not check instead of reporting no links. A unit without an anchor has no unit links.
+    It asks the vault's inbound-link index, which answers in both file and store mode, so a remove
+    shares the reader that page moves use instead of keeping its own. None when that read fails.
     """
-    from itertools import groupby
-
-    from . import request_budget
-    from .graph_released import governed_reads
-    from .vault_store import derivation, rederive
-
-    if not unit.anchor:
+    names = {"#^" + name for name in unit.block_names}
+    if unit.anchor:
+        names.add("#^" + unit.anchor)
+    if not names:
         return [], 0
-    if not mode.store_mode_for_reads(root):
-        return None
+    keep = egress.restricted_release_filter(root)
     try:
-        with (
-            request_budget.bound_to(derivation.READ_WAIT_SECONDS),
-            read.request_snapshot(root),
-            read.snapshot(root) as snapshot,
-            governed_reads(root) as governed,
-        ):
-            conn = snapshot.connection
-            if rederive.owner_schema_behind(conn, required_version=rederive.UNIT_LINKS_OWNER_VERSION):
-                return None
-            view = epistemic_graph.GraphView(
-                root, conn, keep=egress.restricted_release_filter(root), check=request_budget.checkpoint,
-                governed=governed,
-            )
-            links = view.visible_unit_links(
-                path, incoming=True, bindings={epistemic_graph._unit_candidate_key(path, unit): None},
-            )
-            sources = [source for source, _group in groupby(links, key=lambda item: item[0])]
-    except (epistemic_graph.GraphSnapshotUnavailable, request_budget.ReadBudgetExhausted):
+        inbound = vault.find_inbound_wikilinks_many(
+            root, [path], visible=keep, governed=keep is not None,
+        )
+        sources = sorted({
+            hit.path for hits in inbound.values() for hit in hits
+            if vault.split_wikilink_target(hit.raw_target)[1] in names
+        })
+        pages = [_titled(root, source) for source in sources[:limit]]
+    # The read only reports on a remove: a failure (a parser pass, a busy index) must not stop it.
+    except Exception:  # noqa: BLE001
         return None
-    pages = []
-    for source in sources[:limit]:
-        try:
-            text, _guard = vault.read_guarded_text(root, root / source)
-        except (OSError, UnicodeError, ValueError):
-            pages.append({"title": Path(source).stem, "path": source})
-            continue
-        front, body, _block = vault.parse_frontmatter(text)
-        pages.append({"title": vault.resolve_display_title(front, body, source), "path": source})
     return pages, len(sources)
+
+
+def _titled(root: Path, path: str) -> dict[str, str]:
+    """A page as a reply names it: its title, or its file name when the page cannot be read."""
+    try:
+        text, _guard = vault.read_guarded_text(root, root / path)
+    except (OSError, UnicodeError, ValueError):
+        return {"title": Path(path).stem, "path": path}
+    front, body, _block = vault.parse_frontmatter(text)
+    return {"title": vault.resolve_display_title(front, body, path), "path": path}
 
 
 def require_kept(

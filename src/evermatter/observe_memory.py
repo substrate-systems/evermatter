@@ -1178,8 +1178,8 @@ def observe_memory(
                 },
             )
 
-        # Read before the commit, while the store still resolves links to the line. A deliberate remove stays
-        # allowed (deleting a wrong line is common); refusing it would cost every such delete a second call.
+        # Read before the commit, while links to the line still resolve. A deliberate remove stays
+        # allowed (deleting a wrong line is common); a refusal would cost each such delete a call.
         broken_links = (
             unit_references.visible_referrers(
                 vault_root, editable.rel_path, removed_unit, limit=_MAX_BROKEN_LINK_PAGES,
@@ -3508,25 +3508,32 @@ def _dropped_relations_outcome(dropped: tuple[tuple[str, str], ...], *, compact:
     )
 
 
-#: How many pages a remove's reply names when the removed line was linked; its count covers the rest.
+#: How many linking pages a remove's reply names; its count covers the rest.
 _MAX_BROKEN_LINK_PAGES = 8
 
-#: The agent's step after a remove left links pointing nowhere: the owner hears of it, and a move keeps links.
+#: The agent's step after a remove broke links: the owner hears of it, and a move keeps links.
 BROKEN_LINKS_NEXT_ACTION = (
-    "Tell the owner which pages now link to nothing. To move a line to another page and keep its links, "
-    "use manage_memory with operation observations.move instead of removing and re-adding it."
+    "Tell the owner which pages now link to nothing. To move a line to another page and keep "
+    "its links, use manage_memory with operation observations.move instead of removing and "
+    "re-adding it."
 )
 
 
-def _broken_links_report(broken: tuple[list[dict[str, str]], int] | None) -> dict[str, Any] | None:
-    """What a remove's reply says about links to the removed line; None when no link pointed at it."""
+def _broken_links_report(
+    broken: tuple[list[dict[str, str]], int] | None,
+) -> dict[str, Any] | None:
+    """What a remove's reply says about links to the removed line; None when none pointed at it."""
     if broken is None:
-        return {"links_unchecked": True, "outcome": "Evermatter could not check which pages link to this line."}
+        return {
+            "links_unchecked": True,
+            "outcome": "Evermatter could not check which pages link to this line.",
+        }
     pages, total = broken
     if not total:
         return None
     titles = [page["title"] for page in pages]
-    named = ", ".join(titles) + (f" and {total - len(titles)} more" if total > len(titles) else "")
+    more = total - len(titles)
+    named = ", ".join(titles) + (f" and {more} more" if more else "")
     outcome = (
         f"{named} linked to this line, so that link now points nowhere." if total == 1
         else f"{total} pages linked to this line, so their links now point nowhere: {named}."

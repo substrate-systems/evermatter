@@ -762,7 +762,8 @@ def test_removing_a_linked_line_names_the_page_whose_link_now_points_nowhere(sto
                 write.PagePut(home, (
                     b"---\ntitle: Compass\ntype: insight\nstatus: active\n"
                     b"exomem_id: 00000000-0000-4000-8000-000000000072\n---\n\n# Compass\n\n"
-                    b"- [rule] Check the compass. ^compass\n- [rule] Carry a spare map.\n- [rule] Tell someone the route.\n"
+                    b"- [rule] Check the compass. ^compass\n- [rule] Carry a spare map. ^map\n"
+                    b"- [rule] Tell someone the route.\n"
                 )),
                 write.PagePut(linker, b"# Night route\n\n- [rule] Follow [[Compass#^compass]] after dark.\n"),
             ),
@@ -777,17 +778,25 @@ def test_removing_a_linked_line_names_the_page_whose_link_now_points_nowhere(sto
             "why": "The rule moved to another page.", "unlinked_reason": "A checklist kept on its own.",
         })
         # The remove changed the page, so the other line's reference is read again.
-        unlinked, _last = _tool(mcp, "read_page", {"page": home, "part": "units"})["units"]
+        anchored, _last = _tool(mcp, "read_page", {"page": home, "part": "units"})["units"]
+
+        def unreadable(*_args, **_kwargs):
+            raise RuntimeError("lexical catalog is not ready: stale")
+
+        # A link index that cannot answer, as during a parser pass, only costs the report.
+        monkeypatch.setattr("evermatter.vault.find_inbound_wikilinks_many", unreadable)
         plain = _tool(mcp, "edit_note", {
-            "action": "remove_observation", "note": home, "observation": unlinked["unit_ref"],
+            "action": "remove_observation", "note": home, "observation": anchored["unit_ref"],
             "why": "No longer needed.", "unlinked_reason": "A checklist kept on its own.",
         })
     assert "error" not in removed, removed
     assert removed["links_broken"] == ["Night route"]
     assert "Night route linked to this line" in removed["user_summary"]
     assert "observations.move" in removed["next_action"]
+    assert removed["links_broken_count"] == 1
     assert "error" not in plain, plain
-    assert "links_broken" not in plain and "linked to this line" not in plain["user_summary"]
+    assert plain["links_unchecked"] is True and "links_broken" not in plain
+    assert "could not check which pages link" in plain["user_summary"]
 
 
 def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, writer, monkeypatch):  # noqa: F811
