@@ -23,7 +23,7 @@
 
 ## 4. Definitions, profiles and writes
 
-- [ ] 4.1 Accept `teach` and `skill` on category entries in `vocabulary/registry.py`, and return them from `schema.inspect` with the skill resolution rule of D6. Ship category `goal` with a `teach` line.
+- [ ] 4.1 Accept `teach` and `skill` on category entries in `vocabulary/registry.py`, and return them from `schema.inspect` with the skill resolution rule of D6. Ship category `goal` with a `teach` line. Add `goal` to the shipped `preferences` role's categories in `context-roles.yaml`.
 - [ ] 4.2 Serve `categories` and `category_definitions` under D7: `session_units.serve`, `domain_profiles.item_line`, `recall_summary`, and the retrieve-nudge hook's source and generated copies.
 - [ ] 4.3 Accept a string or a list for `category` in `add_observation` and `observe_memory`, with validation equal to commit. Apply the multi-category read rule if `show-existing-observations-before-append` has merged.
 - [ ] 4.4 Teach the list form in the scaffold skill's capture guidance: add a second category only when the statement must be found under both.

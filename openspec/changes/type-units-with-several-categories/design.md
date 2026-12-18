@@ -87,6 +87,7 @@ For a single-category unit, every existing filter keeps its result. The candidat
   Kinds and relations keep their own `teach` rule, and no other registry changes.
 - `schema.inspect` with subject `categories` returns each entry's `description`, `teach` and `skill`, with the same resolution rule.
 - The shipped `goal` entry carries a `teach` line.
+- The shipped context-roles registry (`_scaffold/_Schema/context-roles.yaml`) adds `goal` to the `preferences` role's `categories`. Profile curation reads only categories of roles with `projection: curation`, so without the mapping a `[goal]` unit would never be proposed as a profile line.
 - Bootstrap does not change.
 
 ### D7. Profiles

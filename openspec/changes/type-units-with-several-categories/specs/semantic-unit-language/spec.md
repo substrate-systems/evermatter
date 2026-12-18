@@ -31,7 +31,7 @@ A unit SHALL have a trait when its kind or any of its categories carries that tr
 - **THEN** every reader of that trait treats the unit as having it, with no code change
 
 ### Requirement: Category Definitions Are Served On Demand
-A category entry MAY set `teach`, at most 160 characters, and `skill`, the name of a skill that applies to units of the category. `schema.inspect` with subject `categories` SHALL return each entry's `description`, `teach` and `skill`. A read SHALL serve a `skill` only when it names a skill the caller can see, and SHALL otherwise mark it unresolved without the name. Bootstrap SHALL NOT carry category definitions. The shipped pack SHALL include category `goal` with a `teach` line and no trait.
+A category entry MAY set `teach`, at most 160 characters, and `skill`, the name of a skill that applies to units of the category. `schema.inspect` with subject `categories` SHALL return each entry's `description`, `teach` and `skill`. A read SHALL serve a `skill` only when it names a skill the caller can see, and SHALL otherwise mark it unresolved without the name. Bootstrap SHALL NOT carry category definitions. The shipped pack SHALL include category `goal` with a `teach` line and no trait. The shipped context roles SHALL map `goal` to a role that profile curation reads.
 
 #### Scenario: An agent reads what a category means
 - **WHEN** an agent inspects the `categories` schema
