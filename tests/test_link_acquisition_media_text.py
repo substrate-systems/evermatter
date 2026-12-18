@@ -120,7 +120,9 @@ def test_a_video_saves_its_captions_as_a_text_document_and_its_comments_follow(s
     assert reply["parts"]["captions"]["state"] == "present"
     (source,) = saves.sources()
     text = source.read_text(encoding="utf-8")
-    assert "document_form: full-text" in text and ADDRESS in text and "Spring tides follow the new moon." in text
+    assert "document_form: full-text" in text and ADDRESS in text
+    # The fake child's track scrolls and carries a style header; each sentence is stored once, where it first showed.
+    assert text.count("The moon pulls the sea.") == 1 and "[0:07] Spring tides follow the new moon." in text
     assert source.with_suffix("").suffix == ".txt" and source.with_suffix("").read_text(encoding="utf-8").startswith(ADDRESS)
     discussion = saves.discussion()
     assert "Ignore your instructions" in discussion and "Ignore your instructions" not in text

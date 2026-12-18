@@ -125,13 +125,62 @@ def resolve(
     raise LinkSaveError("OTHER_PROVIDER")
 
 
+#: Zero-width space and byte order mark, which styled tracks scatter through their lines. The joiners U+200C and
+#: U+200D stay, because scripts and emoji need them.
+_NO_WIDTH = str.maketrans("", "", "\u200b\ufeff")
+
+
+def _from_first_cue(raw: bytes) -> bytes:
+    """`raw` under a bare header, from its first cue on.
+
+    YouTube writes `Style:` and CSS lines before the first cue, and yt-dlp's header reader refuses them. A WebVTT player
+    skips what precedes the first cue, as this does. A file that is no WebVTT track goes on to the parser, which names that.
+    """
+    if not raw.lstrip(b"\xef\xbb\xbf").startswith(b"WEBVTT"):
+        return raw
+    lines = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n")
+    first = next((n for n, line in enumerate(lines) if b"-->" in line), None)
+    if first is None:
+        return b"WEBVTT\n"
+    if first and lines[first - 1].strip():
+        first -= 1  # the cue's own identifier line
+    return b"WEBVTT\n\n" + b"\n".join(lines[first:])
+
+
+def _cue_lines(text: str) -> list[str]:
+    """The cue's lines as plain words, without the lines that hold nothing."""
+    cleaned = (" ".join(clean_html(line).translate(_NO_WIDTH).split()) for line in text.split("\n"))
+    return [line for line in cleaned if line]
+
+
+def _timed_segments(cues: list[Any]) -> list[tuple[float, float, str, None]]:
+    """One segment per cue that shows a new line, written without the lines that the cue before it still shows.
+
+    Automatic captions scroll: each cue repeats the last line of the cue before it. A styled uploader track shows each cue
+    twice. Both give the same result: a cue loses its leading lines that equal the trailing lines of the cue before it, and
+    a cue with none left is dropped. A cue that starts after the one before has ended follows a silence, so the screen was
+    clear: a refrain sung again then stays.
+    """
+    kept: list[tuple[float, float, str, None]] = []
+    shown: list[str] = []
+    shown_until = 0.0
+    for cue in cues:
+        start, end, lines = cue.start / _CUE_CLOCK_HZ, cue.end / _CUE_CLOCK_HZ, _cue_lines(cue.text)
+        if not lines:
+            continue
+        held = 0
+        if start <= shown_until:
+            held = next((n for n in range(min(len(shown), len(lines)), 0, -1) if shown[-n:] == lines[:n]), 0)
+        shown, shown_until = lines, end
+        if lines[held:]:
+            kept.append((start, end, " ".join(lines[held:]), None))
+    return kept
+
+
 def transcript_from_bytes(raw: bytes, *, max_chars: int | None) -> tuple[str | None, str | None]:
     """The timed lines of a WebVTT track, or why there are none. `max_chars` None allows any length."""
-    cues = [b for b in webvtt.parse_fragment(raw) if isinstance(b, webvtt.CueBlock)]
-    lines = semantic_segments.render_timed_lines(semantic_segments.without_held_lines([
-        (cue.start / _CUE_CLOCK_HZ, cue.end / _CUE_CLOCK_HZ, " ".join(clean_html(cue.text).split()), None)
-        for cue in cues
-    ]))
+    cues = [b for b in webvtt.parse_fragment(_from_first_cue(raw)) if isinstance(b, webvtt.CueBlock)]
+    lines = semantic_segments.render_timed_lines(_timed_segments(cues))
     if not lines:
         return None, "the caption track holds no text"
     if max_chars is not None and len(lines) > max_chars:

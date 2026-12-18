@@ -6,6 +6,7 @@ reads the request from its input, records what it was started with, and writes t
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -73,10 +74,31 @@ def details(**changes) -> dict:
     }
 
 
+#: An automatic track as YouTube writes it: a style header that precedes the first cue, a line held across two cues,
+#: and a short cue that repeats the line before it. Each sentence appears once in what the child writes.
+SCROLLING_TRACK = (
+    "WEBVTT\nKind: captions\nLanguage: en\nStyle:\n::cue(c.white) { color: rgb(255,255,255); }\n\n"
+    "00:00:00.000 --> 00:00:07.000 align:start position:0%\nThe moon pulls the sea.\n\n"
+    "00:00:07.000 --> 00:00:07.010 align:start position:0%\nThe moon pulls the sea.\n\n"
+    "00:00:07.010 --> 00:00:12.000 align:start position:0%\nThe moon pulls the sea.\nSpring tides follow the new moon.\n\n"
+    "00:00:12.000 --> 00:00:12.010 align:start position:0%\nSpring tides follow the new moon.\n"
+)
+KEPT_LINES = "[0:00] The moon pulls the sea.\n[0:07] Spring tides follow the new moon."
+
+
+def _read_by_the_child(track: str) -> str | None:
+    """The lines the child writes for `track`, read by the same code. A lean environment has no yt-dlp, so it gets the lines."""
+    if importlib.util.find_spec("yt_dlp") is None:
+        return KEPT_LINES
+    from evermatter import link_resolver
+
+    return link_resolver.transcript_from_bytes(track.encode(), max_chars=None)[0]
+
+
 def captions(**changes) -> dict:
     """The child's `captions` for an uploader track in the video's language, with `changes` applied."""
-    return {"kind": "uploader", "language": "en", "match": "video-language",
-            "text": "[0:00] The moon pulls the sea.\n[0:07] Spring tides follow the new moon.\n", **changes}
+    return {"kind": "uploader", "language": "en", "match": "video-language", "text": _read_by_the_child(SCROLLING_TRACK),
+            **changes}
 
 
 def text_answer(*, with_captions: bool = True, **detail_changes) -> dict:
