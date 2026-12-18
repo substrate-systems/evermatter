@@ -957,6 +957,8 @@ def test_the_mcp_surface_serves_the_brief_the_library_serves(vault: Path, monkey
     in_process = _read(vault, f"{NOTES}/hub.md")
 
     drop = ("changed_since",)  # the first read advanced the watermark both calls share
+    # Only the MCP seam adds the `store` block that names the serving vault (name-the-serving-vault D7).
+    assert over_mcp.pop("store")["kind"] == "personal"
     assert over_mcp["ref"].startswith(f"{context_refs.SCHEME}://brief/") and over_mcp["items"]
     assert {k: v for k, v in over_mcp.items() if k not in drop} == {k: v for k, v in in_process.items() if k not in drop}
 

@@ -2,7 +2,7 @@
 name: evermatter-capture
 description: 'Save what a conversation settled into Evermatter: a conclusion, a decision, a fact about a person or thing, a recurring item or measurement, or a proof file. Use when the user says save, remember, log or file this, or when the session lands on something durable that the engagement level allows you to capture.'
 metadata:
-  skill_contract: 66fd7a65699a5562216ed9b6b6e53ceb277cf3cc7654ade10fd9170fb8cafa6a
+  skill_contract: 1ad4b2c594fbff3efdddbf299323cb88906e6245f42df52b95f215cc716efab8
   version: "0.2.0"
 ---
 
@@ -59,6 +59,13 @@ Report the `user_summary` of each write in one line, in plain words; name a coll
 ## Save rules
 Keep raw material verbatim in Sources or Evidence and conclusions concise in compiled notes. One review of the whole write plan, not one per write.
 Before you promote or correct material that `artifact_role_promotion` or `transient_state_review` flags, follow [artifact role and transient state](references/audit-checks.md#artifact-role-and-transient-state).
+
+## Memory connectors
+Each result's `store` block names the Evermatter that answered. When the user names a different Evermatter, use the connector they named; if it is unavailable, say so plainly and write nothing elsewhere. When you confirm a save, name the vault shown in `user_summary`.
+If the user names no destination, try the default connector first, even if it is read-only. Only a `VAULT_READ_ONLY` refusal with `error.primary` can redirect the save.
+Check `read_instructions` on candidate connectors. Send the refused call once, only where `store.vault_id` matches `error.primary.vault_id` and `store.read_only` is absent or false. Never guess by name. If none matches, tell the user and write nothing elsewhere.
+Report every other failed write, a failure at the primary included. Never send its content through another memory connector.
+Without a choice or default, check each connector's `store`. If writable connectors show different `store.vault_id` values, ask which to use before writing.
 
 ## Mistakes to avoid
 Do not write before you have looked for the home that fits. Do not save brainstorming as a conclusion, bury raw evidence inside a note, or create a parallel page where an existing note, entity or collection should change. A passing mention gets no note.

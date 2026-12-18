@@ -9,6 +9,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1304,12 +1305,11 @@ def verify_unit_binding(
     for hosted_root in hosted_roots:
         if not hosted_root:
             continue
-        # This command runs before the launcher changes version. Use its existing state validator
-        # in a separate environment so the proof cannot read or change the invoking shell's placement.
+        # A PID alone cannot prove that the launcher is ready. Keep placement on the independent worker.
+        # Release boundary: D5 retires the installed release's exomem import.
         result = subprocess.run(
             [
-                str(python), "-I", "-c",
-                # Release boundary: the proof runs in the installed launcher's interpreter, before the launcher changes version; the D5 removal review flips it.
+                sys.executable, "-I", "-c",
                 "from exomem.state_paths import _hosted_state_root_for, state_store_root; "
                 "_hosted_state_root_for(state_store_root() / 'vault-leaf')",
             ],

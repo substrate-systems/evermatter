@@ -3891,6 +3891,11 @@ class MediaWorker:
         wasted work. The deliberate `evermatter backfill-media` pass writes their sidecars
         (+ OCR + CLIP) — this incremental scan only tops up already-sidecar'd images.
         """
+        from . import serving_vault
+
+        # A missing vector is fresh work, unlike a sidecar that already requests OCR.
+        if serving_vault.frozen(self._vault_root):
+            return 0
         kb = managed_root(self._vault_root)
         if not kb.is_dir():
             return 0

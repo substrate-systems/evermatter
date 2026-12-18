@@ -88,6 +88,9 @@ def test_http_status_mapping() -> None:
     assert cli_ops.http_status_for("MUTATION_LOCK_UNAVAILABLE") == 503
     assert cli_ops.http_status_for("RECORD_RECOVERY_REQUIRED") == 503
     assert cli_ops.http_status_for("INVALID_NOTE") == 400
+    # A read-only vault is the operator's choice, not an outage: a 503 would make clients retry the write.
+    assert cli_ops.http_status_for("VAULT_READ_ONLY") == 400
+    assert cli_ops.http_status_for("CLOUD_CELL_READ_ONLY") == 400
 
 
 @pytest.mark.parametrize(

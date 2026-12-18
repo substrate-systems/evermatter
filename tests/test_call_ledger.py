@@ -15,6 +15,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import ANY
 
 import pytest
 
@@ -1210,9 +1211,9 @@ def test_activation_wrapper_thread_stores_strict_final_flags(
     from evermatter import recall_summary
 
     served = _drive("activate_context", {"turn": "fixture"}, dispatch)
-    # The MCP seam serves the compact projection; the ledger row below must still
-    # describe the packet the leaf assembled.
-    assert served == recall_summary.project(packet, "compact")
+    # The MCP seam serves the compact projection and names the serving vault; the ledger row
+    # below must still describe the packet the leaf assembled.
+    assert served == recall_summary.project(packet, "compact") | {"store": ANY}
     row = _rows(ledger_dir)[0]
     assert row["outcome"] == outcome
     assert row["error_code"] is None
@@ -1237,7 +1238,8 @@ def test_activation_observation_uses_the_final_postfilter(
     async def dispatch(_context):
         return await asyncio.to_thread(wrapper, turn="fixture")
 
-    assert _drive("activate_context", {}, dispatch) == final
+    # The MCP seam adds the `store` block that names the serving vault after the filter.
+    assert _drive("activate_context", {}, dispatch) == final | {"store": ANY}
     row = _rows(ledger_dir)[0]
     assert row["outcome"] == "abstained"
     assert row["activation_result"]["reason"] == "withheld"
@@ -1380,7 +1382,8 @@ def test_observation_capture_and_ledger_failure_do_not_change_the_response(
     async def dispatch(_context):
         return await asyncio.to_thread(wrapper, turn="fixture")
 
-    assert _drive("activate_context", {}, dispatch) == packet
+    # The MCP seam adds the `store` block that names the serving vault; nothing else changes.
+    assert _drive("activate_context", {}, dispatch) == packet | {"store": ANY}
     assert _rows(ledger_dir) == []
 
 

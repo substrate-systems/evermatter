@@ -417,7 +417,7 @@ def test_the_openai_actor_puts_only_its_main_session_behind_the_relay(
 ) -> None:
     servers = []
 
-    async def converse(spec, root, instructions, turns, model, max_turns, record, trace):
+    async def converse(spec, root, instructions, turns, model, max_turns, record, trace, *_, **__):
         servers.append(spec)
         return ["answer"]
 

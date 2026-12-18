@@ -81,7 +81,9 @@ def _backup_result():
 
 
 def _recording_backup(monkeypatch, calls):
-    def run_now(vault):
+    def run_now(vault, *, wait=None):
+        # The migration runs with the worker stopped under its own deadline: it must never wait for another flight.
+        assert wait == 0
         calls.append(("backup", vault))
         return _backup_result()
 
@@ -347,7 +349,7 @@ def test_a_backup_refusal_is_first_and_leaves_file_mode_untouched(vault_root, mo
     """The migration never starts without the product backup's reachable target."""
     init_vault(vault_root)
 
-    def run_now(vault):
+    def run_now(vault, *, wait=None):
         raise vault_backup.BackupError(vault_backup.NOT_CONFIGURED)
 
     monkeypatch.setattr(vault_backup, "run_now", run_now)
@@ -374,7 +376,7 @@ def test_an_incomplete_backup_refuses_and_leaves_file_mode_untouched(vault_root,
     """A backup that did not complete never lets the migration touch the vault."""
     init_vault(vault_root)
 
-    def run_now(vault):
+    def run_now(vault, *, wait=None):
         return {"ran": ["backup"], "backup": entry}
 
     monkeypatch.setattr(vault_backup, "run_now", run_now)
@@ -478,6 +480,28 @@ def test_a_supervised_worker_leaves_the_first_start_migration_to_the_supervisor(
     assert backups
 
 
+def test_a_read_only_vault_start_leaves_it_in_file_mode(vault_root, monkeypatch):
+    """A vault set read-only for a move restarts to drain its work; migrating its storage then would change it
+    mid-move. The migration waits until the mode is lifted."""
+    from evermatter import server_runtime, serving_vault
+
+    init_vault(vault_root)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault_root))
+    monkeypatch.setenv(serving_vault.READ_ONLY_ENV, "1")
+    monkeypatch.setattr(
+        capability,
+        "RELEASED",
+        RELEASED | {capability.VAULT_STORE_FIRST_START_V1},
+    )
+    backups = []
+    _recording_backup(monkeypatch, backups)
+
+    server_runtime._migrate_file_mode_at_first_start(vault_root)
+
+    assert mode.state(vault_root) == mode.FILE_MODE
+    assert backups == []
+
+
 def test_a_cloud_cell_start_leaves_a_file_mode_vault_to_cell_init(vault_root, monkeypatch):
     """Defect: a Cloud cell's serving start ran the first-start migration outside an upgrade hold, and the refusal
     of that migration then stopped the cell from serving. Only cell-init changes a cell's mode, on the hold's key."""
@@ -578,7 +602,7 @@ def test_first_start_refusal_names_the_refusal_and_the_last_file_mode_release(va
         RELEASED | {capability.VAULT_STORE_FIRST_START_V1},
     )
 
-    def run_now(vault):
+    def run_now(vault, *, wait=None):
         raise vault_backup.BackupError(vault_backup.NOT_CONFIGURED)
 
     monkeypatch.setattr(vault_backup, "run_now", run_now)
@@ -645,7 +669,7 @@ def test_the_managed_migrator_command_reports_a_backup_refusal_as_json(vault_roo
 
     init_vault(vault_root)
 
-    def run_now(vault):
+    def run_now(vault, *, wait=None):
         raise vault_backup.BackupError(vault_backup.NOT_CONFIGURED)
 
     monkeypatch.setattr(vault_backup, "run_now", run_now)

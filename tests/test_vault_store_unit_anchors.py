@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -30,12 +31,14 @@ from evermatter import (
     semantic_index,
     semantic_writes,
     served_context,
+    unit_moves,
+    write_intake,
 )
 from evermatter import vault as vault_files
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, runtime
 from evermatter.collection_store.writer import CollectionWriter
-from evermatter.governance import principal
+from evermatter.governance import egress, principal
 from evermatter.vault_store import batch, mode, projector, relationships, unit_anchors, write
 
 
@@ -744,6 +747,117 @@ def test_public_mcp_embeds_an_unanchored_unit_by_reference(stored, monkeypatch):
     assert refused["error"]["code"] == "REFERENCED_UNIT_CHANGED"
     assert "error" not in allowed, allowed
     assert unit_anchors.lookup(stored, before["unit_ref"]).anchor == anchor
+
+
+def test_removing_a_linked_line_names_every_page_whose_link_now_points_nowhere(stored, monkeypatch):  # noqa: F811
+    # An agent that moves a line by removing it and re-adding it elsewhere broke a block link and told nobody.
+    from test_consolidated_tools import _build, _tool
+
+    home = "Knowledge Base/Notes/Observations/Compass.md"
+    night = "Knowledge Base/Notes/Observations/Night route.md"
+    day = "Knowledge Base/Notes/Observations/Day route.md"
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record the navigation rules.", puts=(
+                write.PagePut(home, (
+                    b"---\ntitle: Compass\ntype: insight\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000072\n---\n\n# Compass\n\n"
+                    # The page spells its own title in one link; the map line's link to itself leaves with it.
+                    b"- [rule] Check the compass. ^compass\n- [rule] Carry a spare map, see [[#^map]]. ^map\n"
+                    b"- [rule] Tell someone the route.\n- [rule] Recheck [[Compass#compass]] at each stop.\n"
+                )),
+                # Both fragment forms address the same line, as the shipped authoring guide says.
+                write.PagePut(night, b"# Night route\n\n- [rule] Follow [[Compass#^compass]] after dark.\n"),
+                write.PagePut(day, b"# Day route\n\n- [rule] Follow [[Compass#compass|the compass rule]].\n"),
+            ),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected == 3
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    reason = {"unlinked_reason": "A checklist kept on its own."}
+
+    def remove(position, why):
+        # Each remove changes the page, so the line's reference is read again first.
+        line = _tool(mcp, "read_page", {"page": home, "part": "units"})["units"][position]
+        return _tool(mcp, "edit_note", {
+            "action": "remove_observation", "note": home, "observation": line["unit_ref"], "why": why, **reason,
+        })
+
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        linked = remove(0, "The rule moved to another page.")
+        unlinked = remove(0, "No longer needed.")
+
+        def unreadable(*_args, **_kwargs):
+            raise RuntimeError("lexical catalog is not ready: stale")
+
+        # A link index that cannot answer, as during a parser pass, only costs the report.
+        monkeypatch.setattr("evermatter.vault.find_inbound_wikilinks_many", unreadable)
+        unchecked = remove(0, "Covered elsewhere.")
+    assert "error" not in linked, linked
+    assert linked["links_broken"] == ["Compass", "Day route", "Night route"]
+    assert linked["links_broken_count"] == 3
+    assert "3 pages linked to this line" in linked["user_summary"]
+    assert "observations.move" in linked["next_action"]
+    assert "error" not in unlinked, unlinked
+    assert "links_broken" not in unlinked and "links_unchecked" not in unlinked
+    assert "error" not in unchecked, unchecked
+    assert unchecked["links_unchecked"] is True and "links_broken" not in unchecked
+    assert "could not check which pages link" in unchecked["user_summary"]
+
+
+def test_a_text_edit_that_drops_a_linked_line_names_the_pages_that_link_to_it(stored, monkeypatch):  # noqa: F811
+    # An agent retired a linked line through a text edit and told the owner that no page cited it.
+    from test_consolidated_tools import _build, _tool
+
+    home = "Knowledge Base/Notes/Observations/Compass.md"
+    night = "Knowledge Base/Notes/Observations/Night route.md"
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record the navigation rules.", puts=(
+                write.PagePut(home, (
+                    b"---\ntitle: Compass\ntype: insight\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000074\n---\n\n# Compass\n\n"
+                    b"- [rule] Check the compass. ^compass\n- [rule] Re-check [[#^compass]] at dusk.\n"
+                    b"- [rule] Carry a spare map. ^map\n- [rule] Tell someone the route.\n"
+                )),
+                write.PagePut(night, b"# Night route\n\n- [rule] Follow [[Compass#compass]] with [[Compass#map|the map]].\n"),
+            ),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected == 2
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    compass = {"old_text": "- [rule] Check the compass. ^compass\n", "new_text": ""}
+    recheck = {"old_text": "- [rule] Re-check [[#^compass]] at dusk.\n", "new_text": ""}
+    edit = {
+        "action": "replace_text", "note": home, "why": "The rule moved to another page.",
+        "unlinked_reason": "A checklist kept on its own.",
+    }
+
+    def line(position):
+        # Each edit changes the page, so the line's reference is read again first.
+        return _tool(mcp, "read_page", {"page": home, "part": "units"})["units"][position]["unit_ref"]
+
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        refused = _tool(mcp, "edit_note", {**edit, **compass})
+        # Two pairs take the multi-edit route; the page's own link leaves in the same edit.
+        both = _tool(mcp, "edit_note", {**edit, "edits": [compass, recheck], "retire_units": [line(0)]})
+        retire_map = {**edit, "old_text": "- [rule] Carry a spare map. ^map\n", "new_text": "", "retire_units": [line(0)]}
+        planned = _tool(mcp, "edit_note", {**retire_map, "preview": True})
+        single = _tool(mcp, "edit_note", retire_map)
+    refusal = json.dumps(refused["error"])
+    assert refused["error"]["code"] == "REFERENCED_UNIT_CHANGED", refused
+    # The page's own link stays in that edit, so the refusal names the page as well.
+    assert "Compass, Night route link to" in refusal and "observations.move" in refusal, refusal
+    # A preview names the same page before anything is saved.
+    assert planned["links_broken"] == ["Night route"], planned
+    assert planned["outcome"] == "Night route links to this line, so that link will point nowhere.", planned
+    for retired in (both, single):
+        assert "error" not in retired, retired
+        assert retired["links_broken"] == ["Night route"] and retired["links_broken_count"] == 1, retired
+        assert "Night route linked to this line" in retired["user_summary"], retired
+        assert "observations.move" in retired["next_action"], retired
 
 
 def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, writer, monkeypatch):  # noqa: F811
@@ -1909,26 +2023,413 @@ def test_a_write_replaces_the_stale_record_that_the_anchor_writer_left(served, w
     assert slot.after_fingerprint == semantic_contract.review_content_fingerprint(LIFECYCLE_PAGE_ID, stored_text)
 
 
-def test_an_embed_into_a_profile_follows_the_step_its_refusal_names(served, writer):  # noqa: F811
-    home = "Knowledge Base/Notes/Games log.md"
-    profile = "Knowledge Base/Notes/Profiles/Games.md"
+_GAMES_LOG = "Knowledge Base/Notes/Games log.md"
+_RULES_PAGE = "Knowledge Base/Notes/Profiles/Games.md"
+
+
+def _games_pages(writer, *, rule_on_profile: bool):  # noqa: F811
+    rule = "- [rule] Tactical cooperative play only. ^coop\n"
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the games pages.", puts=(
-        write.PagePut(home, b"---\ntitle: Games log\n---\n\n# Games log\n\n- [rule] Tactical cooperative play only. ^coop\n"),
-        write.PagePut(profile, b"---\ntitle: Games\ntype: profile\nstatus: draft\n---\n\n# Games\n\nShort sessions.\n"),
+        write.PagePut(_GAMES_LOG, f"---\ntitle: Games log\n---\n\n# Games log\n\n{'' if rule_on_profile else rule}".encode()),
+        write.PagePut(_RULES_PAGE, (
+            f"---\ntitle: Games\ntype: profile\nstatus: draft\n---\n\n# Games\n\nShort sessions.\n\n{rule if rule_on_profile else ''}"
+        ).encode()),
+        write.PagePut(ALPHA, b"# Alpha\n\nSee [[Games#^coop|the co-op rule]] and [[Games log#^coop]].\n"),
     )))
+
+
+def test_a_move_into_a_profile_commits_only_the_lines_its_preview_showed(served, writer):  # noqa: F811
+    _games_pages(writer, rule_on_profile=False)
+    with principal.library_scope():
+        [unit] = semantic_index.selected_parent_index_state(served, _GAMES_LOG).document.units
+        move = {"operation": "move", "unit_ref": unit.unit_ref, "reason": "Keep the rule with the profile."}
+        with pytest.raises(Exception, match="PROFILE_PREVIEW_REQUIRED") as refused:
+            commands.op_observe_memory(served, _RULES_PAGE, **move)
+        assert "validate_only=true" in str(refused.value) and "edit_memory" not in str(refused.value)
+        assert "next_action" in str(refused.value)
+        before = stored_body(served, _RULES_PAGE)
+        with pytest.raises(Exception, match="LIFECYCLE_TRANSITION_INVALID_TOKEN"):
+            commands.op_observe_memory(served, _RULES_PAGE, **move, transition_token="")
+        preview = commands.op_observe_memory(served, _RULES_PAGE, **move, validate_only=True)
+        assert stored_body(served, _RULES_PAGE) == before
+        added = {page["path"]: page["added"] for page in preview["pages"]}
+        assert any("Tactical cooperative play only." in line for line in added[_RULES_PAGE])
+        token = preview["transition_token"]
+        unsigned = token.rsplit(".", 1)[0]
+        with pytest.raises(OpError, match="LIFECYCLE_TRANSITION_INVALID_TOKEN"):
+            commands.op_observe_memory(served, _RULES_PAGE, **move, transition_token=unsigned)
+        assert stored_body(served, _RULES_PAGE) == before
+        result = commands.op_observe_memory(served, _RULES_PAGE, **move, transition_token=token)
+    assert b"Tactical cooperative play only." in stored_body(served, _RULES_PAGE)
+    assert b"Tactical cooperative play only." not in stored_body(served, _GAMES_LOG)
+    assert result["unit_ref"] == preview["unit_ref"]
+
+
+def test_profile_embed_preview_binds_the_authenticated_owner_client(served, writer):  # noqa: F811
+    _games_pages(writer, rule_on_profile=False)
+    owner = principal.owner_principal(surface="mcp")
+    reader = replace(owner, client_binding=principal.ClientBinding("local", "reader"))
+    other_client = replace(owner, client_binding=principal.ClientBinding("local", "other-client"))
+    arguments = {
+        "operation": "embed", "unit_ref": context_refs.vault_ref(_GAMES_LOG) + "#coop",
+        "reason": "Quote the rule in the profile.",
+    }
+    before = stored_body(served, _RULES_PAGE)
+    with principal.request_scope(reader):
+        preview = commands.op_observe_memory(served, _RULES_PAGE, validate_only=True, **arguments)
+    with principal.request_scope(other_client), pytest.raises(OpError, match="LIFECYCLE_TRANSITION_INVALID_TOKEN"):
+        commands.op_observe_memory(served, _RULES_PAGE, transition_token=preview["transition_token"], **arguments)
+    assert stored_body(served, _RULES_PAGE) == before
+    record = write_intake.principal_record(reader)
+    assert record is not None
+    with write_intake.replay_scope(record) as replayed, principal.request_scope(replayed):
+        result = commands.op_observe_memory(served, _RULES_PAGE, transition_token=preview["transition_token"], **arguments)
+    assert result["mutated"] is True
+
+
+def test_a_move_out_of_a_profile_keeps_the_unit_and_refuses_a_preview_its_pages_outdated(served, writer):  # noqa: F811
+    _games_pages(writer, rule_on_profile=True)
+    with principal.library_scope():
+        old = context_refs.vault_ref(_RULES_PAGE) + "#coop"
+        move = {"operation": "move", "unit_ref": old, "reason": "Keep rules in the log."}
+        preview = commands.op_observe_memory(served, _GAMES_LOG, **move, validate_only=True)
+        assert ALPHA in {page["path"] for page in preview["pages"]}
+        # The added space changes the removed line even though the rewritten link stays identical.
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Edit the referrer.", puts=(
+            write.PagePut(ALPHA, b"# Alpha\n\nSee [[ Games#^coop|the co-op rule]] and [[Games log#^coop]].\n"),
+        )))
+        with pytest.raises(Exception, match="LIFECYCLE_TRANSITION_MISMATCH"):
+            commands.op_observe_memory(served, _GAMES_LOG, **move, transition_token=preview["transition_token"])
+        preview = commands.op_observe_memory(served, _GAMES_LOG, **move, validate_only=True)
+        commands.op_observe_memory(served, _GAMES_LOG, **move, transition_token=preview["transition_token"])
+        moved = commands.read_memory_stored(served, _RULES_PAGE, unit_ref=old)
+    assert b"Tactical cooperative play only." in stored_body(served, _GAMES_LOG)
+    assert b"Tactical cooperative play only." not in stored_body(served, _RULES_PAGE)
+    assert moved["parent"]["path"] == _GAMES_LOG
+
+
+def test_an_embed_into_a_profile_follows_the_step_its_refusal_names(served, writer):  # noqa: F811
+    _games_pages(writer, rule_on_profile=False)
+    with principal.library_scope():
+        [unit] = semantic_index.selected_parent_index_state(served, _GAMES_LOG).document.units
+        embed = {"operation": "embed", "unit_ref": unit.unit_ref, "reason": "Cite it."}
+        with pytest.raises(Exception, match="PROFILE_PREVIEW_REQUIRED") as refused:
+            commands.op_observe_memory(served, _RULES_PAGE, **embed)
+        assert "validate_only=true" in str(refused.value)
+        preview = commands.op_observe_memory(served, _RULES_PAGE, **embed, validate_only=True)
+        commands.op_observe_memory(served, _RULES_PAGE, **embed, transition_token=preview["transition_token"])
+    assert preview["embed"].encode() in stored_body(served, _RULES_PAGE)
+
+
+@pytest.mark.parametrize("operation", ["move", "embed"])
+def test_a_relocation_cannot_offer_a_token_for_a_readonly_destination(served, writer, operation):  # noqa: F811
+    _games_pages(writer, rule_on_profile=False)
+    with principal.library_scope():
+        [unit] = semantic_index.selected_parent_index_state(served, _GAMES_LOG).document.units
+        access = served / "Knowledge Base/_access.yaml"
+        access.write_text("readonly:\n  - Notes/Profiles/Games.md\n")
+        with pytest.raises(OpError, match="UNIT_PAGE_NOT_WRITABLE"):
+            commands.op_observe_memory(
+                served, _RULES_PAGE, operation=operation, unit_ref=unit.unit_ref,
+                reason="Keep the rule with the profile.", validate_only=True,
+            )
+
+
+def test_a_move_refuses_colliding_referrers_before_issuing_a_token(served, writer):  # noqa: F811
+    _games_pages(writer, rule_on_profile=True)
+    twins = ("Knowledge Base/Notes/Journal.md", "Knowledge Base/Notes/journal.md")
+    incoming = b"# Journal\n\nSee [[Games#^coop]].\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Import the journal files.",
+        puts=tuple(write.PagePut(path, incoming) for path in twins),
+    ))
+    with principal.library_scope(), pytest.raises(OpError, match="batch destinations collide"):
+        commands.op_observe_memory(
+            served, _GAMES_LOG, operation="move", unit_ref=context_refs.vault_ref(_RULES_PAGE) + "#coop",
+            reason="Keep rules in the log.", validate_only=True,
+        )
+    assert all(stored_body(served, path) == incoming for path in twins)
+
+
+@pytest.mark.parametrize(("eol", "tail", "fits"), [
+    (b"\n", b"", True), (b"\r\n", b"\r\n\r\n\r\n", True), (b"\n", b"\n", False),
+], ids=["no-final-newline", "crlf-blank-tail", "over-budget"])
+def test_same_page_profile_embed_previews_both_edits_when_they_fit(served, writer, monkeypatch, eol, tail, fits):  # noqa: F811
+    source = b"---\ntitle: Games\ntype: profile\nstatus: draft\n---\n\n# Games\n\n"
+    source += b"- [rule] Use a timer.\n\nTake a break between matches."
+    source = source.replace(b"\n", eol) + tail
+    if not fits:
+        monkeypatch.setattr(unit_moves, "_PREVIEW_INPUT_CHARS", len(source))
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Save the game rules.", puts=(write.PagePut(_RULES_PAGE, source),),
+    ))
+    with principal.library_scope():
+        [unit] = semantic_index.selected_parent_index_state(served, _RULES_PAGE).document.units
+        preview = commands.op_observe_memory(
+            served, _RULES_PAGE, operation="embed", unit_ref=unit.unit_ref,
+            reason="Quote the rule at the end of the page.", validate_only=True,
+        )
+    assert preview["pages_complete"] is fits
+    if fits:
+        [page] = preview["pages"]
+        assert page["removed"][0] == "- [rule] Use a timer."
+        assert page["added"][0].startswith("- [rule] Use a timer. ^")
+        assert page["added"][-1] == preview["embed"]
+        assert "Take a break between matches." not in (*page["removed"], *page["added"])
+        if not tail:
+            assert page["added"][1:] == ["", preview["embed"]]
+    else:
+        assert preview["pages"] == []
+    guidance = preview["semantic"]["next_action"]
+    assert "When `pages_complete` is false, say that some changes are missing" in guidance
+    assert "only when the owner's latest message explicitly requests this exact change" in guidance
+    assert "the owner confirms the resulting lines from a complete preview" in guidance
+    assert preview["transition_token"] and stored_body(served, _RULES_PAGE) == source
+
+
+def test_an_embed_commits_its_anchor_through_a_detached_projection(served, writer, tmp_path):  # noqa: F811
+    home = "Knowledge Base/Notes/Weather.md"
+    original = (
+        b"---\ntitle: Weather\ntype: insight\nstatus: active\n"
+        b"exomem_id: 00000000-0000-4000-8000-000000000082\n---\n\n"
+        b"# Weather\n\n- [rule] Wait for clear skies.\n"
+    )
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the weather rule.", puts=(
+        write.PagePut(home, original),
+        write.PagePut(_RULES_PAGE, b"---\ntitle: Games\ntype: profile\nstatus: draft\n---\n\n# Games\n"),
+    )))
+    outside = tmp_path / "outside.md"
+    outside.write_bytes(b"Unrelated file.")
+    (served / home).parent.mkdir(parents=True, exist_ok=True)
+    (served / home).symlink_to(outside)
+
     with principal.library_scope():
         [unit] = semantic_index.selected_parent_index_state(served, home).document.units
-        # An embed takes neither validate_only nor transition_token, so its refusal must name a call that does.
-        with pytest.raises(Exception) as refused:
-            commands.op_observe_memory(served, profile, operation="embed", unit_ref=unit.unit_ref, reason="Cite it.")
-        assert "edit_memory" in str(refused.value) and "validate_only=true" in str(refused.value)
-        change = {"kind": "replace_string", "old_string": "Short sessions.\n",
-                  "new_string": "Short sessions.\n\n![[Games log]]\n"}
-        preview = commands.op_edit_memory(
-            served, path=profile, why="cite the rule", operation={**change, "validate_only": True},
+        embed = {"operation": "embed", "unit_ref": unit.unit_ref, "reason": "Cite the weather rule."}
+        preview = commands.op_observe_memory(served, _RULES_PAGE, **embed, validate_only=True)
+        assert stored_body(served, home) == original
+        commands.op_observe_memory(served, _RULES_PAGE, **embed, transition_token=preview["transition_token"])
+
+    anchor = preview["embed"].partition("#^")[2].removesuffix("]]")
+    assert anchor and f" ^{anchor}".encode() in stored_body(served, home)
+    assert preview["embed"].encode() in stored_body(served, _RULES_PAGE)
+    assert outside.read_bytes() == b"Unrelated file."
+
+
+def test_a_relation_that_anchors_a_profile_line_commits_without_a_preview(served, writer):  # noqa: F811
+    """Defect: the profile guard read every page a write plans, so a relation whose target needs an anchor on a
+    profile was refused and sent to a preview that cannot write the anchor."""
+    _games_pages(writer, rule_on_profile=True)
+    insight = "Knowledge Base/Notes/Observations/Lamp report.md"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Add an unanchored rule and a report.", puts=(
+        write.PagePut(_RULES_PAGE, stored_body(served, _RULES_PAGE) + b"\n- [rule] Light the lamp.\n"),
+        write.PagePut(insight, (
+            b"---\ntitle: Lamp report\ntype: insight\nstatus: active\n"
+            b"exomem_id: 00000000-0000-4000-8000-000000000072\n---\n\n# Lamp report\n\n- [rule] Check the wick.\n"
+        )),
+    )))
+    with principal.library_scope():
+        units = semantic_index.selected_parent_index_state(served, _RULES_PAGE).document.units
+        [lamp] = [unit for unit in units if unit.anchor is None]
+        commands.op_observe_memory(
+            served, insight, operation="add", category="rule", content="Keep the lamp lit at dusk.",
+            relations=[{"kind": "supports", "target": f"[[Games#{lamp.unit_ref.partition('#')[2]}]]"}],
+            reason="Link it.", relation_disposition="reviewed_none", relation_review_reason="A report kept on its own.",
         )
-        token = preview["semantic"]["transition_token"]
-        commands.op_edit_memory(
-            served, path=profile, why="cite the rule", operation={**change, "transition_token": token},
-        )
-    assert b"Games log]]" in stored_body(served, profile)
+    assert b"Keep the lamp lit at dusk." in stored_body(served, insight)
+    assert b"Light the lamp. ^" in stored_body(served, _RULES_PAGE)
+
+
+@pytest.mark.parametrize("ceiling", [None, egress.LEVEL_NONE, egress.LEVEL_EXCERPT],
+                         ids=["all-visible", "withheld-referrer", "excerpt-only-referrer"])
+def test_public_mcp_moves_a_unit_out_of_a_profile_through_the_step_its_refusal_names(
+    stored, monkeypatch, ceiling,  # noqa: F811
+):
+    from test_consolidated_tools import _build, _tool
+    from test_governance_egress import write_rule, write_scope
+    from test_vault_store_served import held_elsewhere
+
+    unchanged = "Knowledge Base/Sources/Trail notes.md"
+    unchanged_body = b"# Trail notes\n\nSee [[Games#^coop]].\n"
+    final_phrase = b"faint orange trail marker"
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        _games_pages(writer, rule_on_profile=True)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Save an original referrer.", puts=(write.PagePut(unchanged, unchanged_body),),
+        ))
+        if ceiling == egress.LEVEL_EXCERPT:
+            alpha = b"# Alpha\n\n" + b"An entry in the route diary. " * 200 + b"\n\n"
+            alpha += b"See [[Games#^coop|the co-op rule]] near the " + final_phrase + b".\n"
+            write.commit(writer, write.StoreChange(
+                write.Origin.GOVERNED, "Record a long referrer.", puts=(write.PagePut(ALPHA, alpha),),
+            ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected
+    if ceiling is not None:
+        write_scope(stored, paths=ALPHA.removeprefix("Knowledge Base/"))
+        write_rule(stored, audience="owner", ceiling=ceiling)
+    before = {path: stored_body(stored, path) for path in (_RULES_PAGE, _GAMES_LOG, ALPHA, unchanged)}
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        if ceiling == egress.LEVEL_EXCERPT:
+            excerpt = _tool(mcp, "read_page", {"page": ALPHA})
+            assert excerpt["release_level"] == ceiling
+            assert final_phrase.decode() not in json.dumps(excerpt)
+        [unit] = _tool(mcp, "read_page", {"page": _RULES_PAGE, "part": "units"})["units"]
+        call = {"operation": "observations.move",
+                "arguments": {"path": _GAMES_LOG, "unit_ref": unit["unit_ref"], "reason": "Keep rules in the log."}}
+        refused = _tool(mcp, "manage_memory", call)
+        preview = _tool(mcp, "inspect_memory", call)
+        assert preview["mutated"] is False
+        assert {path: stored_body(stored, path) for path in before} == before
+        shown = {_RULES_PAGE, _GAMES_LOG} if ceiling is not None else {_RULES_PAGE, _GAMES_LOG, ALPHA}
+        assert {page["path"] for page in preview["pages"]} == shown
+        assert preview["unchanged_referrers"] == [unchanged]
+        assert preview["pages_complete"] is (ceiling is None)
+        assert "transition_token" not in preview["semantic"]
+        token = preview["transition_token"]
+        if ceiling is None:
+            with held_elsewhere(stored):
+                while_busy = _tool(mcp, "inspect_memory", call)
+            assert while_busy["pages"] == preview["pages"]
+            token = while_busy["transition_token"]
+        moved = _tool(mcp, "manage_memory", {**call, "arguments": {**call["arguments"], "transition_token": token}})
+        [landed] = _tool(mcp, "read_page", {"page": _GAMES_LOG, "part": "units"})["units"]
+    assert refused["error"]["code"] == "PROFILE_PREVIEW_REQUIRED" and "inspect_memory" in str(refused), refused
+    assert "next_action" in str(refused)
+    # The preview came from the read door, so its next step names the door that commits.
+    assert "manage_memory" in preview["semantic"]["next_action"], preview
+    assert "error" not in moved, moved
+    if ceiling == egress.LEVEL_NONE:
+        assert "Alpha" not in json.dumps(preview)
+        assert "Alpha" not in json.dumps(moved)
+    assert final_phrase.decode() not in json.dumps(preview)
+    links = vault_files.find_body_wikilinks(stored_body(stored, ALPHA).decode())
+    targets = [vault_files.split_wikilink_target(link.group()) for link in links]
+    assert targets and all(page.rsplit("/", 1)[-1] == "Games log" and anchor == "#^coop" for page, anchor in targets)
+    assert stored_body(stored, unchanged) == unchanged_body
+    assert moved["unit_ref"] == landed["unit_ref"]
+    assert unit_anchors.lookup(stored, unit["unit_ref"]).parent_path == _GAMES_LOG
+
+
+def test_public_move_does_not_disclose_a_withheld_referrers_profile_type(stored, monkeypatch):  # noqa: F811
+    from test_consolidated_tools import _build, _tool
+    from test_governance_egress import write_rule, write_scope
+
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        _games_pages(writer, rule_on_profile=False)
+        source = stored_body(stored, _RULES_PAGE) + b"\nSee [[Games log#^coop]].\n"
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Save a profile link.", puts=(write.PagePut(_RULES_PAGE, source),),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected
+    write_scope(stored, paths=_RULES_PAGE.removeprefix("Knowledge Base/"))
+    write_rule(stored, audience="owner", ceiling=egress.LEVEL_NONE)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        [unit] = _tool(mcp, "read_page", {"page": _GAMES_LOG, "part": "units"})["units"]
+        request = {"operation": "observations.move", "arguments": {
+            "path": BETA, "unit_ref": unit["unit_ref"], "reason": "Move the rule to its new note.",
+        }}
+        preview = _tool(mcp, "inspect_memory", request)
+        assert preview["pages_complete"] is False
+        assert _RULES_PAGE not in json.dumps(preview)
+        assert "This changes a profile page" not in json.dumps(preview)
+        assert stored_body(stored, _RULES_PAGE) == source
+        moved = _tool(mcp, "manage_memory", request)
+    assert "error" not in moved, moved
+    assert _RULES_PAGE not in json.dumps(moved)
+    [link] = vault_files.find_body_wikilinks(stored_body(stored, _RULES_PAGE).decode())
+    path, anchor = vault_files.split_wikilink_target(link.group())
+    assert path.rsplit("/", 1)[-1] == "Beta" and anchor == "#^coop"
+
+
+@pytest.mark.parametrize("primary", [None, "source", "destination"],
+                         ids=["scrubbed-line", "source-revoked", "destination-revoked"])
+def test_public_embed_preview_releases_only_admitted_changes(stored, monkeypatch, primary):  # noqa: F811
+    from test_consolidated_tools import _build, _tool
+    from test_governance_egress import write_rule, write_scope
+
+    home = "Knowledge Base/Notes/Weather.md"
+    sample = b"Authorization: Bearer " + b"sk-proj-9dQm2XvKpLzR4wTnBcYeF8aHgJ1sVuNiO0rEyMdA"
+    before = (
+        b"---\ntitle: Weather\ntype: insight\nstatus: active\n"
+        b"exomem_id: 00000000-0000-4000-8000-000000000082\n---\n\n"
+        b"# Weather\n\n- [rule] Wait for clear skies. " + sample + b"\n"
+    )
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        _games_pages(writer, rule_on_profile=False)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record the weather rule.", puts=(write.PagePut(home, before),),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        [unit] = _tool(mcp, "read_page", {"page": home, "part": "units"})["units"]
+        if primary:
+            policy_path = home if primary == "source" else _RULES_PAGE
+            cross_check = egress._withheld_cross_check
+
+            def restrict_at_release(command, root, result, **kwargs):
+                if command == "observe_memory" and "pages" in result:
+                    write_scope(stored, paths=policy_path.removeprefix("Knowledge Base/"))
+                    write_rule(stored, audience="owner", ceiling=egress.LEVEL_EXCERPT)
+                return cross_check(command, root, result, **kwargs)
+
+            monkeypatch.setattr(egress, "_withheld_cross_check", restrict_at_release)
+        preview = _tool(mcp, "inspect_memory", {"operation": "observations.embed", "arguments": {
+            "path": _RULES_PAGE, "unit_ref": unit["unit_ref"], "reason": "Cite the weather rule.",
+        }})
+    assert preview["mutated"] is False and stored_body(stored, home) == before
+    assert preview["pages_complete"] is False
+    assert sample.decode() not in json.dumps(preview)
+    if primary:
+        assert preview["pages"] == []
+        assert not {"transition_token", "semantic", "unit_ref", "embed"}.intersection(preview)
+        # The profile refusal sends the agent to this step, so a preview without one is a dead end.
+        assert "can't be previewed here" in preview["next_action"]
+    else:
+        assert home in {page["path"] for page in preview["pages"]}
+        assert "When `pages_complete` is false, say that some changes are missing" in preview["semantic"]["next_action"]
+        assert "transition_token" not in preview["semantic"]
+        assert preview["transition_token"]
+
+
+def test_relocation_preview_keeps_the_whole_markdown_line_with_a_unicode_separator():
+    path = "Knowledge Base/Notes/Route.md"
+    before = "Bring a light.\u2028See [[Old#^route]]."
+    after = "Bring a light.\u2028See [[New#^route]]."
+
+    referrer, complete = unit_moves.changed_lines([(path, before + "\r\n", after + "\r\n")], referrers=(path,))
+    assert complete and referrer == [{"path": path, "removed": [before], "added": [after]}]
+
+    anchored = before + " ^route"
+    embed = "![[Route#^route]]"
+    same_page, complete = unit_moves.changed_lines(
+        [(path, before, anchored + "\n\n" + embed + "\n")], same_page_append_at=len(anchored),
+    )
+    assert complete and same_page == [{"path": path, "removed": [before], "added": [anchored, "", embed]}]
+
+
+def test_relocation_diff_omits_only_unprovable_rows(monkeypatch):
+    repeated = [f"Line {index % 17}" for index in range(500)]
+    amended = repeated[:]
+    amended[0], amended[-1] = "First new link", "Last new link"
+    old, new = "\n".join(repeated), "\n".join(amended)
+    managed = "<!-- exomem-origin: hidden carrier -->"
+    monkeypatch.setattr(unit_moves, "_PREVIEW_OUTPUT_CHARS", 128)
+    rows, complete = unit_moves.changed_lines((
+        ("Ambiguous.md", old, new),
+        ("Origin.md", managed, managed + "\nNew line"),
+        ("Malformed origin.md", "Before", "<!-- exomem-originX: hidden carrier -->"),
+        ("Large.md", "Before", "A" * 256),
+        ("Referrer.md", old, new),
+    ), referrers={"Referrer.md"})
+    assert complete is False
+    assert rows == [{"path": "Referrer.md", "removed": [repeated[0], repeated[-1]],
+                     "added": ["First new link", "Last new link"]}]

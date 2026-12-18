@@ -332,27 +332,55 @@ def test_a_free_space_stop_parks_the_stage_and_a_later_call_resumes_it(vault: Pa
     assert len(_sources(vault)) == len(FILES)
 
 
-def test_a_read_only_cell_parks_the_stage_for_a_later_check_and_files_it_when_the_mode_ends(vault: Path, monkeypatch) -> None:
-    """A cell that serves read-only for a while must not leave the stage stopped until a person calls or the pod restarts."""
+@pytest.mark.parametrize("setting", ["EVERMATTER_VAULT_READ_ONLY", "EVERMATTER_CLOUD_READ_ONLY"])
+def test_a_read_only_vault_parks_the_stage_for_a_later_check_and_files_it_when_the_mode_ends(
+    vault: Path, monkeypatch, setting: str
+) -> None:
+    """A vault that serves read-only for a while must not leave the stage stopped until a person calls or a restart.
+
+    The parked stage must also show in the read-only `held` count, or a migration would export a vault
+    whose import never filed.
+    """
     import_id = _stage(vault)
     filer = import_filing.Filer(vault)
     filer.register(import_id, principal=_owner(), surface=None)
-    monkeypatch.setenv("EVERMATTER_CLOUD_READ_ONLY", "1")
+    monkeypatch.setenv(setting, "1")
 
     delay = filer.run_once(import_id)
     parked = import_filing.read_view(vault, import_id)
 
     assert delay == import_filing.READ_ONLY_CHECK_SECONDS
-    assert parked["state"] == "parked" and parked["stop"]["code"] == "CLOUD_CELL_READ_ONLY"
+    assert parked["state"] == "parked" and parked["stop"]["code"] == "VAULT_READ_ONLY"
     assert parked["needs"] == [{"need": "read_only"}]
     assert _sources(vault) == []
+    assert import_filing.unfinished_count(vault) == 1
 
-    monkeypatch.delenv("EVERMATTER_CLOUD_READ_ONLY")
-    _drive(filer, import_id)  # the next scheduled check finds the cell writable
+    monkeypatch.delenv(setting)
+    _drive(filer, import_id)  # the next scheduled check finds the vault writable
 
     done = import_filing.read_view(vault, import_id)
     assert done["state"] == "done" and done["stop"] is None and done["needs"] == []
     assert len(_sources(vault)) == len(FILES)
+    assert import_filing.unfinished_count(vault) == 0
+
+
+def test_a_refusal_under_the_older_read_only_code_parks_the_stage_the_same_way(vault: Path, monkeypatch) -> None:
+    """An older cell image refuses with the older code; reading it as a fault would retry for ever or fail the stage."""
+    from evermatter.cli_ops import OpError
+
+    def refused(*_args, **_kwargs):
+        raise OpError("CLOUD_CELL_READ_ONLY", "this Evermatter Cloud cell is serving read-only")
+
+    monkeypatch.setattr(adoption_run, "file", refused)
+    import_id = _stage(vault)
+    filer = import_filing.Filer(vault)
+    filer.register(import_id, principal=_owner(), surface=None)
+
+    delay = filer.run_once(import_id)
+    parked = import_filing.read_view(vault, import_id)
+
+    assert delay == import_filing.READ_ONLY_CHECK_SECONDS
+    assert parked["state"] == "parked" and parked["needs"] == [{"need": "read_only"}]
 
 
 def test_a_stage_whose_calls_move_nothing_waits_longer_and_tries_again_without_asking_for_support(

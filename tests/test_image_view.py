@@ -1217,6 +1217,7 @@ def test_every_tile_call_for_claude_code_fits_its_measured_limits(served, vault)
         )])
         meta = result.structured_content
         grid = meta["tile_grid"]
+        assert json.loads(result.content[0].text)["store"] == meta["store"]
         line = json.dumps({
             "content": [block.model_dump(mode="json", by_alias=True, exclude_none=True) for block in result.content],
             "structuredContent": meta,
@@ -1287,6 +1288,11 @@ def test_readings_in_a_call_s_entries_leave_tiles_out_so_the_whole_reply_stays_w
     exact = sum(image_view.wire_bytes(item.data) for item in items[:3])
     whole, same = commands._fit_reply_text(image_view.Shown(items[:3], []), bare, exact)  # noqa: SLF001
     assert len(whole.images) == 3 and same == bare
+
+    # A third image fits before the two copies of the serving vault are counted.
+    tight = sum(image_view.wire_bytes(item.data) for item in whole.images) + 32
+    fitted, kept = commands._fit_reply_text(whole, bare, tight)
+    assert len(fitted.images) == len(kept) == 2
 
 
 @pytest.mark.parametrize("tile", [[0, 0], [1.5, 0], [[1.5, 0]]])

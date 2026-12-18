@@ -183,9 +183,9 @@ The existing source getter reads stored canonical bytes or current unowned bytes
 
 Stored semantic recall, FTS, unit filters, occurrence binding and selected graph consumers qualify parser inputs before candidate SQL or cached misses.
 Each pinned store snapshot reads the generation records once; cache identity includes the required parser version.
-An incomplete parser pass returns the existing typed warming or unavailable outcome, and semantic aggregates report unknown counts.
-This prevents old parser summaries from becoming falsely authoritative empty answers.
-A wrong refusal temporarily delays semantic readers while the existing background pass finishes.
+During an incomplete parser pass, answer reads leave out the units of parents whose summary predates the parser and mark the answer partial, and semantic aggregates report unknown counts.
+This prevents old parser summaries from becoming falsely authoritative empty answers without refusing recall for the length of the pass (`serve-recall-during-parser-pass`).
+Decision reads that guard a write still refuse until the pass finishes.
 Raw pages, existence, path lists and complete inbound links remain available; ordinary registry lag retains its notice without a refusal.
 Status exposes the completed and required parser versions.
 The stored candidate now applies indexed proposals and exact selected membership to kinds, keys and families before lane caps.

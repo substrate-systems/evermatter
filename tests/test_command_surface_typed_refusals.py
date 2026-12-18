@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from _public_call import public_call
 
-from evermatter import server
+from evermatter import server, serving_vault
 
 
 def test_edit_refusal_over_mcp_carries_its_code(
@@ -46,7 +46,7 @@ def test_edit_refusal_over_mcp_carries_its_code(
     error = result.structured_content["error"]
     assert error["code"] == "STRING_NOT_FOUND"
     assert error["message"].startswith("Not saved:")
-    assert error["message"].endswith(f"Your input is kept as {error['kept']['ref']}.")
+    assert error["message"].endswith(f"Your input is kept as {error['kept']['ref']}. {serving_vault.FAILED_WRITE_RULE}")
 
 
 def test_unknown_filter_field_over_mcp_is_a_refusal_naming_its_path(
@@ -280,7 +280,7 @@ def test_a_busy_store_write_says_nothing_was_saved() -> None:
 
     assert refused["message"] == (
         "Records are busy with other work right now. Try again in about 5 seconds. "
-        "Nothing was saved."
+        "Nothing was saved. " + serving_vault.FAILED_WRITE_RULE
     )
     assert refused["retry"]["after_s"] == 5
 
@@ -290,7 +290,7 @@ def test_a_mutation_busy_refusal_uses_the_producers_wait() -> None:
 
     assert refused["message"] == (
         "Memory is busy with another change right now. Try again in about 3 seconds. "
-        "Nothing was saved."
+        "Nothing was saved. " + serving_vault.FAILED_WRITE_RULE
     )
     assert refused["retry"]["after_s"] == 3
 
@@ -300,7 +300,7 @@ def test_a_retry_after_hint_that_is_not_finite_degrades_to_the_default() -> None
 
     assert refused["message"] == (
         "Memory is busy with another change right now. Try again in about 5 seconds. "
-        "Nothing was saved."
+        "Nothing was saved. " + serving_vault.FAILED_WRITE_RULE
     )
     assert refused["retry"]["after_s"] == 5
 
@@ -320,7 +320,7 @@ def test_a_pending_acknowledgement_says_the_save_is_unknown() -> None:
 
     assert refused["message"] == (
         "The change was sent, but memory has not confirmed it yet. "
-        "Whether it was saved is not known."
+        "Whether it was saved is not known. " + serving_vault.FAILED_WRITE_RULE
     )
 
 
@@ -408,7 +408,7 @@ def test_a_gateway_refusal_to_a_write_command_reports_the_write_fate() -> None:
     ):
         result = command_surface.bind_vault(leaf, object(), command=command)()
 
-    assert result["error"]["message"].endswith("Nothing was saved.")
+    assert result["error"]["message"].endswith(f"Nothing was saved. {serving_vault.FAILED_WRITE_RULE}")
 
 
 def test_a_composed_refusal_keeps_the_producer_remediation_in_diagnostics() -> None:
