@@ -27,7 +27,7 @@
 
 ## 4. Proof
 
-- [ ] 4.1 In an isolated store-mode vault with a replica store and a backup, remove a Source that has a recording with frames, a text of several parts, a transcript, comments and a citing page. Edit the Source several times first, with other saves in between. Run the integrity check of each full-text index after it. After the removal, read, search and query for marked words, and scan every file of the vault and its state for them. In a database file, dump every table and every full-text vocabulary, because unused parts can hold scraps. The plan and the reply hold the fragment notice.
+- [ ] 4.1 In an isolated store-mode vault with a replica store and a backup, remove a Source that has a recording with frames, a text of several parts, a transcript, comments and a citing page. Edit the Source several times first, with other saves in between. After the removal, run the integrity check of each full-text index. Read, search and query for marked words, and scan every file of the vault and its state for them. In a database file, dump every table and every full-text vocabulary, because unused parts can hold scraps. The plan and the reply hold the fragment notice.
 - [ ] 4.2 Stop the service at each step and start it again. Restore a backup made before the removal and one made while its work was running.
 - [ ] 4.3 Put the file and the original back, replay a save that was queued earlier, and finish a fetch and a comments job that started earlier.
 - [ ] 4.4 Try a forged, an expired, a used and a swapped confirmation, and an agent's own request to the confirmation page.
