@@ -1,3 +1,24 @@
+## RENAMED Requirements
+
+- FROM: `### Requirement: A write warns, under the writer's own view, and never refuses for an unresolved value`
+- TO: `### Requirement: A write warns, under the writer's own view, for an unresolved value unless the reference is enforced`
+
+## MODIFIED Requirements
+
+### Requirement: A write warns, under the writer's own view, for an unresolved value unless the reference is enforced
+
+A create, append, update or import that stores a value which does not resolve for the writer SHALL, unless the reference is enforced, commit and return a warning naming the field and value, computed under the writer's admission and field plan. An import SHALL report the count and a bounded list of distinct unresolved values.
+
+#### Scenario: An entry written before its site exists
+
+- **WHEN** an owner appends a diary row whose `site` names a site not yet recorded
+- **THEN** the row commits, and the reply warns that `site` does not resolve
+
+#### Scenario: Withheld and missing sites warn alike
+
+- **WHEN** a writer who cannot read one site appends a row naming it, and its twin appends a row naming a site that does not exist
+- **THEN** both rows commit with the same warning
+
 ## ADDED Requirements
 
 ### Requirement: A reference can refuse unresolved values
