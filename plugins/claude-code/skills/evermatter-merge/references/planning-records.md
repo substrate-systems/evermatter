@@ -41,9 +41,9 @@ Raw Records items do not appear in search.
    `edit_record(collection=..., record=<row id>, changes={...}, why=...)`. Copy the row `id` that `query_records`
    returned into `record`; a record key or a label is not a row id.
 
-Each row under a reply's `rows`, and a `latest` row, of a store collection carries `changed`, when the row last
-changed. No other reply shows an age: not an exact-title match, `subject_records`, a SQL result or a timeline. To see
-such a row's age, query it by the key in its `record_ref` or `ref`:
+Each row under a reply's `rows`, a `latest` row and each row of recall's `records` block carry `changed`, when the
+row last changed, for a store collection. No other reply shows an age: not an exact-title match, `subject_records`, a
+SQL result or a timeline. When such a row has a `record_ref` or `ref`, query it by that key to see its age:
 `filters=[{"column": "record_id", "op": "eq", "value": <key>}]`. `changed_basis: "at_or_before"` marks
 an imported row whose time is only an upper bound. For a collection kept in files, the reply's `row_ages` says once
 that ages are unknown. `date_passed` lists each date field whose value passed since the row last changed. It is a

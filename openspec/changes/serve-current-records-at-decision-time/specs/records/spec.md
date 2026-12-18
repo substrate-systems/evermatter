@@ -49,7 +49,7 @@ A reply with rows of a file collection SHALL state once that their ages are unkn
 
 ### Requirement: A date that passed since a row last changed is stated
 
-A row that carries `changed` SHALL carry a note for each field typed `date` that it shows, when the value is later than the row's last change and earlier than the owner's local today. The note SHALL read "<field> <value> has passed since this row last changed (<last change>)". The rule SHALL read field types and times only, never a field name or a word, and SHALL need no declaration.
+A row under a `query_records` reply's `rows`, and a `latest` row, that carries `changed` SHALL carry a note for each field typed `date` that it shows, when the value is later than the row's last change and earlier than the owner's local today. The note SHALL read "<field> <value> has passed since this row last changed (<last change>)". The rule SHALL read field types and times only, never a field name or a word, and SHALL need no declaration.
 
 #### Scenario: A renewal date passes with no change
 

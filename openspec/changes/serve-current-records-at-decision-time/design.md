@@ -66,7 +66,7 @@ Constraint 2 applies here. The pointer is therefore `next_action`, with the call
 The promise, of an age and of a date-passed note, covers a closed list: the records block's rows, each row under a `query_records` reply's `rows`, and the row of a `latest` aggregate. Two producers mark the query rows: `row_ages.mark_reply` for a flat reply and `row_ages.for_page` for a typed or reference page. A promise for every query path is an open set that no test can cover, so any reply outside the list promises neither, whatever rows it shows. Today these are:
 
 - **An exact-title match.** The lookup finds a row and names it. Its summary says that the matches show no age and that a query of the row by its key does.
-- **The `subject_records` block.** It answers with sums, and its newest rows show which orders the sums count.
+- **The `subject_records` block.** It answers with sums, and it shows at most ten of the newest rows that the sums count.
 - **A SQL result.** It returns the columns that the statement names.
 - **A timeline.** `written_at` dates the value that the span tracks. It does not date the other values that `columns` adds.
 
@@ -85,7 +85,7 @@ The last three say nothing about age in the reply; the guidance says it once for
 A new module, `record_currency`, holds one pure function over a row's values, the field types, the owner's local day (`time_zone_setting`, as the agenda reads it) and the row's `changed`. It needs no declaration. It covers the closed list of decision 4 and reads the values that the reply shows, so a query whose `columns` leave a date field out gets no note for it.
 
 - It reads the owner's today from the real clock, as the rest of the read does. The proof seeds a passed date on the harness side (task 4.1), so no product setting changes.
-- It fires for each readable field typed `date` whose value is later than the row's last change and earlier than the owner's today.
+- It fires for each shown field typed `date` whose value is later than the row's last change and earlier than the owner's today.
 - It states: "<field> <value> has passed since this row last changed (<last change>)".
 - A records-block entry sentence names at most the three most recently changed rows whose note fires, plus a count of the rest.
 - The note is a fact about the row, not a task. No write is needed to clear it.
