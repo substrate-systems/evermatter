@@ -1,0 +1,45 @@
+# Proposal
+
+## Why
+
+A person can save anything to their memory, and today nothing can take it out for good. Deleting a page moves it to Trash and leaves its original file. The one eraser that exists serves service callers. It refuses a store-mode vault, a Source that was never enrolled and a Source that another page cites.
+
+People need to remove what they saved: their own mistakes, and material that someone asks them to take down. Saving whole recordings must wait until that works.
+
+## What Changes
+
+- A new operation removes one Source for good, whatever saved it. The agent prepares it and shows what will go. Only the person confirms it, on the owner's confirmation page or at the vault's own command line.
+- Removal takes the Source's whole correction chain, its copies in Trash, its original file, its derived text and previews, its comments page and its search rows. A file that another page still uses stays.
+- A citation does not block removal. Citing pages stay as written, and the reply lists them.
+- The old reference answers "removed on this date". A returning file, a late queued save and a running fetch cannot bring the content back. A deliberate new save can.
+- The reply names each place as removed, remaining with an end date, or unknown. It says "removed" only when every place in the service is proven empty.
+
+## What stays the same
+
+- Ordinary delete keeps moving a page to Trash.
+- The service-caller eraser and its contract stay as they are, for file-mode vaults.
+- Backups are not rewritten.
+
+## Scope of the first version
+
+It serves a personal server in store mode. A file-mode vault and a Cloud cell refuse with a plain reason. Cloud needs a gateway that can confirm the person's decision, and that is a separate change. Saving text from video links on Cloud stays off until a cell can remove it.
+
+## Reuse
+
+The delete path of the vault store already removes a page row, queues the file's removal and tells each index. The confirmation page and its single-use link already settle kept saves. The table registries already fail a build that adds an unclassified table. This change adds the removal marker, the check at commit, the original's deletion and the list of places.
+
+## Capabilities
+
+### New Capabilities
+
+- `source-removal`: the person's removal of one saved Source, its proof and its protection against return.
+
+### Modified Capabilities
+
+None. `source-removal` states its own exceptions to the store's import of outside files and to queued saves.
+
+## Impact
+
+- Code: the store's commit and schema, the importer, the projector, the original pool, the table and sidecar registries, the queued-save replay, link acquisition, the confirmation page and the command line.
+- Data: two new store tables, in the schema version after the one that adds item dates.
+- `erase-captured-source-in-store` is withdrawn unbuilt. This change replaces its store work, and the rest of it served only enrolled Sources.
