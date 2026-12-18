@@ -67,7 +67,8 @@ log = logging.getLogger(__name__)
 #: 4: a skill page stores its frontmatter name and its authored description, so skill rows rebuild.
 #: 5: a page of a profile note type carries a marker, so profile serving reads no corpus walk.
 #: 6: the owner's self mark (a page field with the identity role) and the page's entity type are indexed, so the owner's page is read without a scan.
-SCHEMA_VERSION = 6
+# Refresh project membership even when the page bytes have not changed.
+SCHEMA_VERSION = 7
 SIDECAR_NAME = ".context-catalogue.sqlite"
 
 # The catalogue's entry kinds. A closed set the schema declares; topics are the

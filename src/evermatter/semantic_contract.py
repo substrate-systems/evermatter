@@ -43,6 +43,7 @@ from . import (
     note_types,
     obsidian_links,
     page_fields,
+    project_membership,
     relation_endpoints,
     relation_options,
     relation_registry,
@@ -1552,19 +1553,6 @@ def _normalize_path(vault_root: Path, path: Path | str) -> str:
     return value
 
 
-def _page_projects(frontmatter: Mapping[Any, Any]) -> tuple[str, ...]:
-    projects: set[str] = set()
-    project = frontmatter.get("project")
-    if project:
-        projects.add(str(project))
-    attached = frontmatter.get("projects")
-    if isinstance(attached, (list, tuple)):
-        projects.update(str(value) for value in attached if str(value))
-    elif attached:
-        projects.add(str(attached))
-    return tuple(sorted(projects))
-
-
 def build_page_state(
     vault_root: Path,
     path: Path | str,
@@ -1918,7 +1906,7 @@ def _parse_page_state(
     source_body_start = len(logical_source) - len(body)
     page_type_value = frontmatter.get("type")
     page_type = str(page_type_value) if page_type_value else None
-    projects = _page_projects(frontmatter)
+    projects = project_membership.page_projects(frontmatter)
     normalized_id = read_identity(frontmatter).id
     registry = relation_registry or globals()["relation_registry"].core_registry()
     language = language_registry or semantic_language_registry.core_registry()

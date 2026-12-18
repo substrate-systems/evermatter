@@ -21,7 +21,7 @@ from test_vault_store_migration import migrate_apply
 from test_vault_store_migration import vault as store_vault  # noqa: F401
 from test_vocabulary_registries import _served
 
-from evermatter import commands, vocabulary_delta
+from evermatter import commands, request_budget, vocabulary_delta
 from evermatter import due_state as due_state_module
 from evermatter.governance.principal import library_scope
 
@@ -82,6 +82,21 @@ def test_another_session_is_told_once_at_the_activation_door_and_a_new_promotion
     again = call("recall_context", {"turn": "which relations exist in this vault?"})
     assert _keys(again.get("vocabulary_delta")) == ["vault.runs"]
     assert "vocabulary_delta" not in call("recall_context", {"turn": "which relations exist in this vault?"})
+
+
+def test_an_expired_activation_leaves_the_notice_for_the_next_call(tmp_path, monkeypatch) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    _promote(call, "vault.hosts")
+    _as(monkeypatch, "session-b")
+    packet = {"budget": {"limit_chars": 2000, "used_chars": 0}}
+    with library_scope(), request_budget.bound_to(0) as budget:
+        vocabulary_delta.for_packet(vault, packet)
+    assert "activation.vocabulary_delta" in budget.skipped
+    assert "vocabulary_delta" not in packet
+    assert packet["budget"]["used_chars"] == 0
+    again = call("recall_context", {"turn": "which relations exist in this vault?"})
+    assert _keys(again["vocabulary_delta"]) == ["vault.hosts"]
 
 
 def test_a_late_vocabulary_notice_cannot_rewind_the_delivery_cursor(tmp_path, monkeypatch) -> None:

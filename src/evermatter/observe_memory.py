@@ -25,6 +25,7 @@ from . import (
     note_types,
     origin_bindings,
     page_ids,
+    project_membership,
     provenance,
     relation_registry,
     request_budget,
@@ -406,7 +407,7 @@ def observe_memory(
         )
         removed_unit = current_unit
     elif op in {"supersede", "assess"}:
-        page_projects = _page_projects(frontmatter)
+        page_projects = project_membership.page_projects(frontmatter)
         page_type = _page_type(frontmatter)
         existing_anchors: set[str | None] = {
             unit.anchor
@@ -615,7 +616,7 @@ def observe_memory(
                 removed_unit = resolved.unit
     else:
         assert content is not None
-        page_projects = _page_projects(frontmatter)
+        page_projects = project_membership.page_projects(frontmatter)
         page_type = _page_type(frontmatter)
         selected_kind = _select_kind(
             language,
@@ -1821,7 +1822,7 @@ def _plan_stored_relationships(
             if fragment is not None and unit is None:
                 raise _relationship_end_missing()
             definition = semantic_contract._registry_resolution(
-                registry, kind, projects=_page_projects(current.frontmatter),
+                registry, kind, projects=project_membership.page_projects(current.frontmatter),
                 page_type=_page_type(current.frontmatter), source_kind=selected_kind,
                 target_kind=unit.kind if unit is not None else None, origin="semantic_relation",
             )
@@ -2606,7 +2607,7 @@ def _page_kinds_remediation(vault_root: Path, rel_path: str, category: str) -> s
     return _rich_kind_remediation(
         _page_language(current),
         category=normalized_category,
-        projects=_page_projects(frontmatter),
+        projects=project_membership.page_projects(frontmatter),
         page_type=_page_type(frontmatter),
     )
 
@@ -2642,19 +2643,6 @@ def _page_language(current: Any) -> semantic_language_registry.SemanticLanguageR
         if current.definitions is not None
         else semantic_language_registry.core_registry()
     )
-
-
-def _page_projects(frontmatter: dict[Any, Any]) -> tuple[str, ...]:
-    projects: set[str] = set()
-    project = frontmatter.get("project")
-    if project:
-        projects.add(str(project))
-    attached = frontmatter.get("projects")
-    if isinstance(attached, (list, tuple)):
-        projects.update(str(value) for value in attached if str(value))
-    elif attached:
-        projects.add(str(attached))
-    return tuple(sorted(projects))
 
 
 def _canonical_tags(values: list[str]) -> tuple[str, ...]:

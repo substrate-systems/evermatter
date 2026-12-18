@@ -48,7 +48,7 @@ from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, preview, runtime, schema
 from evermatter.collection_store.writer import CollectionWriter
-from evermatter.governance import connector_boundary
+from evermatter.governance import connector_boundary, page_admission
 from evermatter.vault_store import (
     derivation,
     derive,
@@ -1170,6 +1170,106 @@ def test_an_overlay_revision_that_is_not_a_number_reads_unknown_until_a_pass_set
 
     assert mode.status(stored)["registry"] == rederive.CURRENT
     assert rederive.settle(stored, writer) == rederive.IDLE
+
+
+def test_an_admission_only_upgrade_restarts_a_pass_before_its_old_cursor(stored, writer, monkeypatch):  # noqa: F811
+    previous = page_admission.FACTS_VERSION - 1
+    parser = semantic_index.PARSER_VERSION
+    with writer.handle.transaction() as tx:
+        tx.execute("UPDATE page_admission SET facts_version = ?", (previous,))
+        rederive._set(tx, rederive.ADMISSION_VERSION, str(previous))
+        rederive._set(tx, rederive.PASS, json.dumps({
+            "target": revision(stored), "after": "zzzz", **rederive._generation(), "admission_version": previous,
+        }))
+
+    assert rederive.pending(writer.connection, stored) == rederive.READY
+    assert rederive.read(writer.connection).parser_version == parser
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 1)
+    assert rederive.settle(stored, writer) == rederive.ADVANCED
+    assert rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.ADMISSION_VERSION) == [(str(previous),)]
+    assert rows(stored, "SELECT 1 FROM page_admission WHERE facts_version = ?", page_admission.FACTS_VERSION)
+
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 32)
+    settle_to_the_end(stored, writer)
+    assert rows(stored, "SELECT DISTINCT facts_version FROM page_admission") == [(page_admission.FACTS_VERSION,)]
+    assert rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.ADMISSION_VERSION) == [
+        (str(page_admission.FACTS_VERSION),),
+    ]
+    assert rederive.settle(stored, writer) == rederive.IDLE
+
+
+def test_project_filters_cannot_return_a_cached_miss_during_a_partial_upgrade(stored, writer, monkeypatch):  # noqa: F811
+    declaration = b'---\ntype: note\nproject: [[" harbour "]]\n---\n\nA harbour note.\n'
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Create two matching notes.",
+        puts=(write.PagePut(ALPHA, declaration), write.PagePut(BETA, declaration)),
+    ))
+    project(writer, stored)
+    with writer.handle.transaction() as tx:
+        tx.execute("UPDATE pages SET projects_json = '[]' WHERE path IN (?, ?)", (ALPHA, BETA))
+        before_beta = tx.execute(
+            "SELECT COUNT(*) FROM (SELECT path FROM store_pages UNION SELECT path FROM pages "
+            "UNION SELECT path FROM identities) WHERE path < ?", (BETA,),
+        ).fetchone()[0]
+
+    def ask():
+        return commands.op_ask_memory(
+            stored, query="", mode="keyword", scope="kb-only", result_level="page",
+            projects=["harbour"], limit=10, graph=False,
+        )["hits"]
+
+    assert ask() == []
+    # A change to the membership rule moves the admission generation, and the parser stays the same.
+    monkeypatch.setattr(page_admission, "FACTS_VERSION", page_admission.FACTS_VERSION + 1)
+    status = mode.status(stored)
+    assert status["admission_version"] == page_admission.FACTS_VERSION - 1
+    assert status["required_admission_version"] == page_admission.FACTS_VERSION
+    assert status["parser_version"] == status["required_parser_version"]
+    with pytest.raises(find_module.RetrievalIndexWarming):
+        ask()
+    # Passage search reads the same stored rows through its own eligibility path.
+    with pytest.raises(find_module.RetrievalIndexWarming):
+        commands.op_ask_memory(
+            stored, query="harbour", scope="kb-only", result_level="passage",
+            projects=["harbour"], limit=10, graph=False,
+        )
+    monkeypatch.setattr(rederive, "BATCH_PAGES", before_beta)
+    assert rederive.settle(stored, writer) == rederive.ADVANCED
+    with pytest.raises(find_module.RetrievalIndexWarming):
+        ask()
+
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 32)
+    settle_to_the_end(stored, writer)
+    assert {hit["path"] for hit in ask()} == {ALPHA, BETA}
+    assert mode.status(stored)["admission_version"] == page_admission.FACTS_VERSION
+
+
+def test_a_parser_pass_leaves_project_filters_answering(stored, writer, monkeypatch):  # noqa: F811
+    """A parser bump does not change the membership rule, so a project search reads through its pass as before.
+
+    The admission generation is the one that gates a project match; refusing on the parser would make
+    every future parser change refuse every project search until its background pass ended.
+    """
+    declaration = b'---\ntype: note\nproject: [[" harbour "]]\n---\n\nA harbour note.\n'
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Create two matching notes.",
+        puts=(write.PagePut(ALPHA, declaration), write.PagePut(BETA, declaration)),
+    ))
+    project(writer, stored)
+
+    def ask(**filters):
+        return commands.op_ask_memory(
+            stored, query="", mode="keyword", scope="kb-only", result_level="page",
+            limit=10, graph=False, **filters,
+        )["hits"]
+
+    monkeypatch.setattr(semantic_index, "PARSER_VERSION", semantic_index.PARSER_VERSION + 1)
+    status = mode.status(stored)
+    assert status["parser_version"] != status["required_parser_version"]
+    assert status["admission_version"] == status["required_admission_version"]
+    # The shortcut and the filter expression read the same membership.
+    assert {hit["path"] for hit in ask(projects=["harbour"])} == {ALPHA, BETA}
+    assert {hit["path"] for hit in ask(filters={"page.project": {"$contains": "harbour"}})} == {ALPHA, BETA}
 
 
 @pytest.mark.parametrize("legacy_cursor", [False, True], ids=["older-parser", "legacy-cursor"])
