@@ -105,7 +105,7 @@ def setting_from(document: object, *, cloud: bool = False) -> Setting:
         raise SettingError(
             f"{SETTING_ENV} column records a site's reservation, which a Cloud cell may not do; "
             "set the column to one whose reservation is link-only")
-    return Setting(column, _overrides(document, "routes", lambda name: name in link_providers.ROUTES),
+    return Setting(column, _overrides(document, "routes", lambda name: name in link_providers.routes()),
                    _overrides(document, "hosts", link_providers.is_host_suffix))
 
 
