@@ -4228,11 +4228,11 @@ def _refuse_a_link_path(
     if manifest.semantic_profile == "planning":
         # A Planning message holds 512 bytes, which a whole query can pass, so this one names the call and no query.
         follows = capabilities.active_call_text("record_memory", {**target, "query": {"version": 1}})
+        where = "the link's name in related" if declaration.many else "the path in where, select or order_by"
         raise collections.CollectionError(
             "INVALID_RECORD_QUERY_FIELD",
-            f"a Planning query does not follow a link, here {declaration.dotted[:64]!r}. A typed Records query on this "
-            f"collection does: {follows}, with the path in where, select or order_by. It has no lifecycle filter of its "
-            "own, so add one to where")
+            f"a plain query does not follow a link, here {declaration.dotted[:64]!r}. A typed Records query on this "
+            f"collection does: {follows}, with {where}. It has no lifecycle filter of its own, so add one to where")
     from .collection_store import derived_query
 
     query, omitted = derived_query.spell(manifest.schema.fields, plain)

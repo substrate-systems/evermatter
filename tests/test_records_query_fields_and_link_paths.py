@@ -193,18 +193,18 @@ def test_a_planning_query_through_a_link_names_the_records_call_that_follows_it(
     root = service.root
     create(root, "Sites", sites_text())
     call(root, "plan_memory", action="create", manifest_path=PLANNING_PATH, why="create",
-         manifest_text=planning_manifest().replace("markdown-items", "sqlite").replace("    parent:\n      type: string\n", "    parent:\n      type: string\n" + SITE_FIELD))
+         manifest_text=planning_manifest().replace("markdown-items", "sqlite").replace("    parent:\n      type: string\n", "    parent:\n      type: string\n" + SITE_FIELD + SITES_SEEN_FIELD))
     append(root, SITES, {"code": "north", "name": "North field"})
     call(root, "plan_memory", action="add", collection=PLANNING_ID, why="plan",
          item={"title": "Fence", "kind": "outcome", "status": "planned", "commitment": "committed", "horizon": "quarter", "site": "north"})
 
     for asked in ({"filters": [{"column": "site.name", "op": "eq", "value": "North field"}]}, {"columns": ["title", "site.name"]},
-                  {"sort_by": "site.name"}):
+                  {"sort_by": "site.name"}, {"columns": ["title", "sites_seen.name"]}):
         with pytest.raises(OpError) as refusal:
             call(root, "plan_memory", action="query", collection=PLANNING_ID, **asked)
         said = refusal.value.message
         assert f"record_memory(action='query', collection='{PLANNING_ID}'" in said and "add one to where" in said
-        assert len(said.encode()) <= 512
+        assert len(said.encode()) <= 512 and ("in related" in said) == ("sites_seen.name" in asked.get("columns", ()))
 
     followed = call(root, "record_memory", action="query", collection=PLANNING_ID, query={
         "version": 1, "select": ["title", "site.name"], "where": {"field": "site.name", "op": "eq", "value": "North field"}})
