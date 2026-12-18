@@ -460,6 +460,10 @@ def test_a_page_of_the_same_name_with_other_bytes_is_never_attached(saves, video
     (source,) = saves.sources()
     assert "discussion:" not in source.read_text(encoding="utf-8")
 
+    video.behave(answers={"text": text_answer(), "comments": comments_answer(7)})
+    saves.save()  # the next step that the failure names works
+    assert "comment 6" in saves.discussion()
+
 
 def test_a_repeat_save_after_failed_comments_reads_them_and_files_no_second_source(saves, video):
     video.behave(answers={"text": text_answer(), "comments": failure("extractor")})

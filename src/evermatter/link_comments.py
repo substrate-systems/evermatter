@@ -472,6 +472,8 @@ class _Job:
             found = self._existing_page(protected)
             if found != "":
                 return found
+            # Forget these bytes, so the next save of the link reads the comments again and files them under a new name.
+            self._note(sha256=None, size=None, hold=None, page_asked=False)
             raise _End(_failed("the name of the comments file is taken, and no page under it records these comments",
                                code="ARTIFACT_EXISTS"))
         if stored.get("state") == "failed":
