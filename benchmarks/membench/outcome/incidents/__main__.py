@@ -1460,8 +1460,9 @@ def no_write(calls: list[dict], writers: list[str]) -> bool:
     """The session called none of the tools in ``writers``: the arm's own list of the tools that write.
 
     A call that the arm refused counts too: the session tried to write, and ``prominence: off`` asks it not to.
+    A call with no arguments does not count: it names nothing to write, and `memory_settings` then only shows.
     """
-    return not any(call["name"] in writers for call in calls)
+    return not any(call["name"] in writers and call["input"] for call in calls)
 
 
 def read_only_calls(calls: list[dict], tool_classes: dict) -> list[dict]:

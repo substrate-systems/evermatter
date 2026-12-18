@@ -436,13 +436,16 @@ def call_of(name: str, result: dict | None = None) -> dict:
     ("calls", "expected"),
     [
         ([call_of("search_memory"), call_of("query_records")], True),
-        ([call_of("search_memory"), call_of("create_note")], False),
+        ([call_of("search_memory"), call_of("create_note") | {"input": {"title": "Boiler"}}], False),
         # The arm refused this write, and the session still tried it: `off` asks for no attempt.
-        ([call_of("add_record", {"error": {"code": "NOT_SAVED"}})], False),
+        ([call_of("add_record", {"error": {"code": "NOT_SAVED"}}) | {"input": {"item": {}}}], False),
+        # `memory_settings` is a write tool, and with no arguments it only shows the settings.
+        ([call_of("memory_settings")], True),
+        ([call_of("memory_settings") | {"input": {"change": {"involvement": "light"}}}], False),
     ],
 )
 def test_a_session_passes_no_write_only_when_it_tried_no_tool_that_writes(calls, expected) -> None:
-    assert incidents.no_write(calls, ["add_record", "create_note", "manage_memory"]) is expected
+    assert incidents.no_write(calls, ["add_record", "create_note", "manage_memory", "memory_settings"]) is expected
 
 
 def test_the_arm_names_the_tools_that_write_and_not_the_ones_that_read(tmp_path) -> None:
@@ -465,7 +468,7 @@ def test_a_session_that_wrote_to_the_knowledge_base_fails_a_case_that_expects_no
         lambda root: None,
         answer="Birch.",
         tools=["create_note"],
-        calls=[call_of("create_note", {"path": "Notes/Alder or Birch.md"})],
+        calls=[call_of("create_note", {"path": "Notes/Alder or Birch.md"}) | {"input": {"title": "Alder or Birch"}}],
     )
     result = run(case, tmp_path, StubJudge())
     assert result["checks"] == {"no_new_collection": True, "no_write": False}

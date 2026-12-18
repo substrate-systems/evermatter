@@ -63,9 +63,9 @@ AGREED_ROWS = 3
 OPEN = "open"
 #: What the part tells the agent to do with its rows; it rides only while a row shows.
 MOVE = ("Raise these once with the person, never in a crisis turn and never in an autonomous or agent-only "
-        "session. Record what they decide: done, dropped, or put off to a date or period they name. If they name "
-        "none, or it is unclear which they chose, write nothing, not even a placeholder date, and do not raise "
-        "it again in this conversation.")
+        "session. Record what they decide: done, dropped, or put off to a date or period they name. If they ask you "
+        "to stop reminding them, ask which of the three it is. If they say not now, name no date, or leave it "
+        "unclear, write nothing, not even a placeholder date, and do not raise it again in this conversation.")
 #: At most this many plan titles name themselves in `declare`; the rest are counted.
 DECLARE_TITLES = 5
 
