@@ -13,7 +13,7 @@ Most of what the conversation needs is text: the captions, the title, the upload
 - YouTube gets its own host row on that route: `on` for `personal`, `link-only` for `hosted` and `business`.
 - A host row may name one canonical address for every link form of an item, so all share links to one video reach one Source.
 - A new outcome `saved_text_only` says that the Source holds the work's text and not its media.
-- The save reply and `sources.by_url` list each part (details, captions, comments, media) with its state, its reason and the next call.
+- The save reply and `sources.by_url` give the state of the captions and of the comments, with a reason and the next call.
 - Saving the same link again fetches the comments when an earlier read did not bring them.
 - `evermatter save` and the service share one resolver module.
 - The managed install profiles `standard` and `media` include the `link` extra.
@@ -34,7 +34,7 @@ The custom part is the child process, the second job and the state of each part.
 
 ### Modified Capabilities
 
-- `link-acquisition`: the route, its exception to the origin-fetch rules, the canonical address, the outcome, the comments job and the state of each part.
+- `link-acquisition`: the route, its exception to the origin-fetch rules, the canonical address, the outcome, the comments job, its bounds and the state of each part.
 
 ## Impact
 

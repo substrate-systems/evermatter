@@ -14,8 +14,8 @@
 
 ## 3. Save
 
-- [ ] 3.1 File the text document with its header and link record, and add the `saved_text_only` outcome.
-- [ ] 3.2 Add the comments job, its lane, the discussion page and the pointer write.
+- [ ] 3.1 File the text document with its header, link record and supplied text, and add the `saved_text_only` outcome. File the details of a video without captions as a `citation-record`.
+- [ ] 3.2 Add the comments job with its four phases, its lane, its cap, the discussion page and the pointer write.
 - [ ] 3.3 Add `parts` to the reply, the acquisition ref and `sources.by_url`, and fetch missing comments on a repeat save.
 
 ## 4. Agent text and follow-ups
@@ -26,7 +26,7 @@
 
 ## 5. Proof
 
-- [ ] 5.1 Test through the MCP tools with a fake resolver: captions, no captions, private, rate limited, time limit, missing yt-dlp, two share links, a restart during the comments job, a repeat save after failed comments, and a page save while comments load.
+- [ ] 5.1 Test through the MCP tools with a fake resolver: captions, only a foreign uploader track, captions over the supplied-text limit, no captions and then captions, an extractor error, a 429, the time limit, missing yt-dlp, two share links, a queued save, a restart in each phase of the comments job, a repeat save after failed comments, and a page save while comments load.
 - [ ] 5.2 Test that a hostile link cannot change the child's address, extractor or environment.
 - [ ] 5.3 Run the real resolver once against a public video before release.
 - [ ] 5.4 After release, save the acceptance video on the live service from its link, its title and a screenshot, and have a fresh agent session answer questions about it, with off-script turns.

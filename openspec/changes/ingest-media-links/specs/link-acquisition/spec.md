@@ -41,10 +41,42 @@ The `media-text` route SHALL be exempt from the rules on the `User-Agent`, `robo
 - **THEN** the service does not fetch the item and reports `refused` with "the site asks not to be fetched"
 
 #### Scenario: A video site asks for a login
-- **WHEN** the site of a `media-text` link answers that the item needs a login
-- **THEN** the service sends no credentials and reports `saved_link_only` with the site's reason
+- **WHEN** the site of a `media-text` link does not give the item without a login
+- **THEN** the service sends no credentials, keeps the link and reports `saved_link_only`
+
+### Requirement: Retries are narrow
+
+The service SHALL retry a fetch only after a connection reset, or after a 429 or 503 whose `Retry-After` is at most 30 seconds. It SHALL retry at most three times. It SHALL NOT retry any other failure. On a personal server, the acquisition thread SHALL run the retries. On Cloud, the broker SHALL run them, as the single-use grant requires. On the `media-text` route the resolver SHALL repeat one request at most three times, inside the time limit of its step.
+
+#### Scenario: A short throttle
+- **WHEN** a site answers 503 with `Retry-After: 5`
+- **THEN** the service waits 5 seconds and fetches again
+
+### Requirement: Fetches are bounded
+
+Each vault SHALL have a small lane for pages and documents up to 25 MiB and a large lane for audio and larger documents, each running one job at a time. A vault SHALL hold at most five open link saves, and a further call SHALL answer busy with a retry hint. The service SHALL enforce the size before and during the transfer. Comments jobs SHALL have their own lane and their own limit.
+
+#### Scenario: A sixth link
+- **WHEN** a vault holds five open link saves and the agent saves another link
+- **THEN** the call answers busy with a retry hint
+
+#### Scenario: A burst of link saves on Cloud
+- **WHEN** a vault's jobs hold both in-flight broker calls and another job is ready to call the broker
+- **THEN** the job waits in its own thread inside the grant's window and calls when one frees, rather than holding another broker slot
+
+#### Scenario: A podcast and a page in one vault on Cloud
+- **WHEN** a vault's podcast download is in progress and the agent saves a page in the same vault
+- **THEN** the page save completes while the download continues
 
 ## ADDED Requirements
+
+### Requirement: Cloud bounds its broker calls
+
+On Cloud a vault SHALL cap its in-flight broker calls at two whatever their kind. A job SHALL take the small or large lane only at the head, for the in-cluster copy.
+
+#### Scenario: A third broker call
+- **WHEN** two broker calls of one vault are in flight and a third job is ready
+- **THEN** the third job waits until one of them ends
 
 ### Requirement: A host row may map every link form to one canonical address
 
@@ -86,59 +118,101 @@ The service SHALL file the captions as one text original with timed lines, below
 - **WHEN** an agent searches for a phrase that the captions hold
 - **THEN** the match names the Source and the time of the phrase
 
-### Requirement: The captions are in the video's own language
+### Requirement: The captions are in the video's own language when it has them
 
-The service SHALL take the uploader's track first, and otherwise the automatic track of the video's original language. It SHALL NOT request a translated track.
+The service SHALL take the uploader's track in the video's language first, then the automatic track of the video's original language, and only then another track of the uploader. It SHALL NOT ask the site to translate a track, and it SHALL NOT take a live-chat replay for captions. The header SHALL say when the track is not in the video's language and when the video states no language.
 
 #### Scenario: A video dubbed into other languages
 - **WHEN** a video in English lists automatic tracks for its English audio and for its dubbed audio
 - **THEN** the service files the English track
 
-### Requirement: A video without readable captions keeps what it has
+#### Scenario: Only translated subtitles from the uploader
+- **WHEN** a video in English has a Spanish track from the uploader and an automatic English track
+- **THEN** the service files the automatic English track
 
-When the video has no captions, the service SHALL file the details and report `saved_link_only`. When the site states that the item is not available, the service SHALL file the link and give the site's words as the reason. When the site limits the rate or does not answer, the service SHALL file nothing and report `failed`.
+### Requirement: A video without captions keeps its details
 
-#### Scenario: A rate limit
-- **WHEN** the site answers the resolver with status 429
-- **THEN** the service files nothing and reports `failed` with the time to try again
+When the video has no captions, the service SHALL file its details as a `citation-record` and report `saved_link_only`. That Source SHALL NOT count as holding the content. A later save of the link SHALL read the video again, and SHALL file the captions when they exist by then. When there are still none, the service SHALL return the earlier Source and give the details in the reply.
 
 #### Scenario: A video without captions
 - **WHEN** a video has no caption track
 - **THEN** the Source holds its title, uploader, date and description
 - **AND** the reply says that the video has no captions
 
+#### Scenario: Captions that arrive later
+- **WHEN** a video was saved without captions and the person saves the link again after the site added them
+- **THEN** the service files a Source with the captions and reports `saved_text_only`
+
+### Requirement: A video that the site does not give is reported without a guess
+
+When the resolver reports a 429, a server error or no network as the cause, the service SHALL file nothing and report `failed`. On any other resolver error it SHALL keep the link and report `saved_link_only`. The reason SHALL say that the site did not give the video, and SHALL NOT state which of private, removed or rate-limited applies. The resolver's message SHALL appear only in diagnostics.
+
+#### Scenario: A rate limit with an HTTP status
+- **WHEN** the resolver fails because the site answered 429
+- **THEN** the service files nothing and reports `failed`
+
+#### Scenario: An answer that the service cannot tell apart
+- **WHEN** the site answers with a bot check inside a normal response
+- **THEN** the service keeps the link, and its reason does not say that the video is private or removed
+
 ### Requirement: Comments follow the save as their own job
 
-After it files a `media-text` Source, the service SHALL read the item's comments in a separate job with its own lane and ref. The job SHALL NOT delay the first reply or a page save. It SHALL file the comments as a discussion page and then write the Source's `discussion` pointer. A restart SHALL continue the job without a second page or a second Source.
-
-#### Scenario: A restart while comments load
-- **WHEN** the service restarts after it filed the discussion page and before it wrote the pointer
-- **THEN** the next start writes the pointer, and one discussion page exists
+After a `media-text` read that returned the video's details, the service SHALL read the comments in a separate job with its own ref. The job SHALL NOT delay the first reply or a page save. It SHALL file the comments as a discussion page and then write the Source's `discussion` pointer. When the Source's save was queued, the job SHALL wait until that write lands.
 
 #### Scenario: A page save while comments load
 - **WHEN** a comments job is running and a person saves a web page
 - **THEN** the page save does not wait for the comments job
 
+#### Scenario: A queued save
+- **WHEN** the save of the Source was queued and lands later
+- **THEN** the comments job then runs and its page reaches that Source
+
+### Requirement: A comments job repeats no finished step
+
+The job SHALL keep the comments it read until it has filed them. A restart SHALL continue from the last finished step. It SHALL NOT read the comments again once it holds them, and it SHALL NOT file a second page. When another Source of the same address already has a discussion page, the job SHALL point the new Source to that page.
+
+#### Scenario: A restart after the read
+- **WHEN** the service restarts after the job read the comments and before it filed them
+- **THEN** the next start files the same comments without another read of the site
+
+#### Scenario: A restart before the pointer
+- **WHEN** the service restarts after it filed the discussion page and before it wrote the pointer
+- **THEN** the next start writes the pointer, and one discussion page exists
+
+### Requirement: Comments jobs are bounded
+
+Each vault SHALL run one comments job at a time, for at most 10 minutes, and SHALL hold at most 20 open. A save above that limit SHALL still succeed and SHALL list `comments` as `not_fetched` with that reason.
+
+#### Scenario: Many links at once
+- **WHEN** 20 comments jobs are open and a person saves another video
+- **THEN** the video's captions are saved
+- **AND** the reply says why its comments were not asked for
+
 ### Requirement: A discussion states how much it holds
 
-The job SHALL keep at most the owner's comment limit, or 1,000 when the owner set none, and at most five replies in each thread. The discussion file SHALL state the limit, the number kept and the count that the site states. It SHALL NOT present the number read as the site's count.
+The job SHALL keep at most the owner's comment limit, or 1,000 when the owner set none, and at most five replies in each thread. The discussion file SHALL state both limits, the number kept and the count that the site states. It SHALL NOT present the number read as the site's count.
 
 #### Scenario: A video with more comments than the limit
 - **WHEN** the site states 5,000 comments and the limit is 1,000
 - **THEN** the discussion file holds at most 1,000 comments and states 5,000
-- **AND** the part reads `partial` with both counts
+- **AND** the `comments` part gives both counts
 
-### Requirement: A reply states each part of a saved item
+### Requirement: A reply states each part of a saved video
 
-The reply of a `media-text` save, its acquisition ref and `sources.by_url` SHALL list the parts `details`, `captions`, `comments` and `media`. Each part SHALL carry one state from `present`, `partial`, `pending`, `failed`, `unavailable` and `not_fetched`. A part that is `failed` or `unavailable` SHALL give its reason, and `failed` SHALL name the next call. A stored part SHALL keep its state after the job record expires. A caller who may not read a part SHALL see it as `not_fetched`.
+The reply of a `media-text` save, its acquisition ref and the `sources.by_url` reply SHALL list the parts `captions` and `comments`. Each SHALL carry one state from `present`, `pending`, `failed`, `unavailable` and `not_fetched`. `present` SHALL mean that the part can be read now. `failed` and `unavailable` SHALL give a reason, and `failed` SHALL name the next call. A stored part SHALL stay `present` after the job record expires. A caller who may not read a part SHALL see it as `not_fetched`.
 
 #### Scenario: The first reply
 - **WHEN** a video with captions is saved and its comments are still loading
-- **THEN** the reply lists `captions` as `present`, `comments` as `pending` and `media` as `not_fetched`
+- **THEN** the reply lists `captions` as `present` and `comments` as `pending`
+- **AND** `read_page` on the Source returns the caption text
+
+#### Scenario: Captions above the supplied-text limit
+- **WHEN** the captions are longer than the service accepts as supplied text
+- **THEN** `captions` reads `pending` until the stored file is extracted, and `present` after that
 
 #### Scenario: An old record
 - **WHEN** the job record of a save has expired and the Source has a discussion page
-- **THEN** `sources.by_url` still lists `comments` as `present` or `partial`
+- **THEN** `sources.by_url` lists `comments` as `present` and says that the counts are in the discussion file
 
 ### Requirement: Saving the link again fetches missing comments
 
