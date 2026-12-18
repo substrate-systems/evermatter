@@ -171,32 +171,48 @@ def _stored_referrer(
 
 
 def visible_referrers(
-    root: Path, path: str, unit: semantic_units.SemanticUnit, *, limit: int,
+    root: Path,
+    path: str,
+    home: semantic_units.SemanticUnitDocument,
+    unit: semantic_units.SemanticUnit,
+    *,
+    home_text: str,
+    limit: int,
 ) -> tuple[list[dict[str, str]], int] | None:
-    """The readable pages linking to `unit` by a block name: up to `limit`, and their count.
+    """The readable pages linking to `unit` on `path`: up to `limit` of them, and their count.
 
-    It asks the vault's inbound-link index, which answers in both file and store mode, so a remove
-    shares the reader that page moves use instead of keeping its own. None when that read fails.
+    Other pages come from the vault's inbound-link index, which answers in file and store mode;
+    the home page's own `[[#fragment]]` links come from its text, as a move rewrites them. Each
+    fragment resolves through the page's own `resolve_fragment`, so every form that addresses the
+    unit counts. None when the read fails.
     """
-    names = {"#^" + name for name in unit.block_names}
-    if unit.anchor:
-        names.add("#^" + unit.anchor)
-    if not names:
+    if not unit.unit_ref:
         return [], 0
+
+    def addresses(fragment: str) -> bool:
+        found = home.resolve_fragment(fragment).unit if fragment else None
+        return found is not None and found.unit_ref == unit.unit_ref
+
     keep = egress.restricted_release_filter(root)
     try:
         inbound = vault.find_inbound_wikilinks_many(
             root, [path], visible=keep, governed=keep is not None,
         )
-        sources = sorted({
+        sources = {
             hit.path for hits in inbound.values() for hit in hits
-            if vault.split_wikilink_target(hit.raw_target)[1] in names
-        })
-        pages = [_titled(root, source) for source in sources[:limit]]
+            if addresses(vault.split_wikilink_target(hit.raw_target)[1].removeprefix("#"))
+        }
+        for start, stop in vault.rewritable_link_ranges(home_text):
+            page, fragment = vault.split_wikilink_target(home_text[start + 2:stop - 2])
+            if not page and addresses(fragment.removeprefix("#")):
+                sources.add(path)
+                break
+        ordered = sorted(sources)
+        pages = [_titled(root, source) for source in ordered[:limit]]
     # The read only reports on a remove: a failure (a parser pass, a busy index) must not stop it.
     except Exception:  # noqa: BLE001
         return None
-    return pages, len(sources)
+    return pages, len(ordered)
 
 
 def _titled(root: Path, path: str) -> dict[str, str]:

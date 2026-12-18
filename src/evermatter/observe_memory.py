@@ -1180,9 +1180,10 @@ def observe_memory(
 
         # Read before the commit, while links to the line still resolve. A deliberate remove stays
         # allowed (deleting a wrong line is common); a refusal would cost each such delete a call.
-        broken_links = (
+        broken_links: tuple[list[dict[str, str]], int] | None = (
             unit_references.visible_referrers(
-                vault_root, editable.rel_path, removed_unit, limit=_MAX_BROKEN_LINK_PAGES,
+                vault_root, editable.rel_path, current.document, removed_unit,
+                home_text=editable.raw_text, limit=_MAX_BROKEN_LINK_PAGES,
             )
             if op == "remove" and removed_unit is not None
             else ([], 0)
