@@ -9,6 +9,11 @@ Each row that `query_records` returns from the queried store collection SHALL ca
 - **WHEN** a row came in through the legacy import and was never written since
 - **THEN** it carries the import checkpoint as `changed` with `changed_basis: "at_or_before"`
 
+#### Scenario: A latest aggregate returns a row
+
+- **WHEN** a query asks for `latest:<field>`, so its one row comes back outside the page
+- **THEN** that row carries `changed` as a page row does, or the reply says once that a file collection's ages are unknown
+
 #### Scenario: A query follows a reference
 
 - **WHEN** a `query_records` call selects a field of a referenced row, or totals rows filtered through a reference

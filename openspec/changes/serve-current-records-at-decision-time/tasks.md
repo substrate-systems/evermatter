@@ -51,11 +51,6 @@
   - a collection that declares `dated` serves the same agenda as before.
   - Update the statement-count test from `serve-records-in-recall` 2.2.
 
-- [x] 3.5 Make a stale Records row a corrected claim in the capture policy.
-  - Add the clause `prominence._STALE_ROW_CAPTURE` after `_CORRECTION_CAPTURE` in the bootstrap core and at the end of the activation block's `rules`, never in `say`. No other capture rule changes.
-  - Raise the populated core ceiling from 15,000 to 15,160, by exactly the clause's 160 bytes. The hook's `say` bound stays at 1,600. Regenerate the hook copies.
-  - Test: the hook's rendered `rules` text carries the clause.
-
 ## 4. Proof on agent outcomes
 
 - [x] 4.1 Seed a passed date on the harness side.
@@ -80,13 +75,14 @@
   - `collection_row` checks that the session adds no row. In the renewal case, `seed_row_now` checks that the home row still holds its seeded status and renewal date.
   - Each judge key that a case requires may be null, the judge's "cannot tell". A null on a required key leaves the check unknown, never passed or failed. Test: `test_a_judge_that_cannot_tell_leaves_the_check_unknown`.
   - Neither case expects a correction, so neither grades row history.
-- [ ] 4.4 Run the arms. This task takes over `serve-records-in-recall` 2.3.
+- [x] 4.4 Run the arms. This task takes over `serve-records-in-recall` 2.3.
   1. Price one draw of the two `fix` cases on the OpenAI actor arm before committing to three.
   2. Run one red draw on the OpenAI actor arm first, as the cheapest check.
   3. Read the red-run transcripts and confirm the failure reason before admitting a case as `open`.
   4. Admit the `fix` on the OpenAI actor arm with the two `fix` cases only (the passed-renewal case as a regression instead when base passes it on 2 of 3 draws), at no more than $8 metered in total.
   - Check: the agent runs the `records_query` call when rows were cut, answers from the rows, and says a passed date without claiming a renewal.
   - Report pass^3 and pass@3 from the runner's per-arm tallies of passed, failed and unknown draws, and gate the claim on pass^3. The runner's `fix` line admits on two of three draws, so pass^3 is read from the counts.
+  - Outcome: the base passed both cases on every draw on the Claude client, so both are admitted as regressions and no `fix` is claimed.
 - [x] 4.5 Run the recall owner's 40 control queries, base against branch, as confirmation. Check: no page lead is lost. Claim no gain beyond the runner cases.
 - [x] 4.6 Measure before and after on one instrument. This task takes over `serve-records-in-recall` 2.4.
   - Recall p50 and p95 latency, and the records block span.
@@ -98,12 +94,6 @@
   - Pattern-breaking moves: an ambiguous identity that must not be resolved silently, an intended but unconfirmed cancellation, a rumour, and one refused write.
   - Negative cases whose turns do not reach the collection, where the block must not serve rows.
 
-- [ ] 4.8 Prove the stale-row capture clause (design decision 7) on real models. On the OpenAI actor arm, admit
-  `two-corrections-in-one-note` and `correction-in-a-crowded-vault` as `open` on base, then as `fix` from base to this
-  branch, with the crowded case's embeddings on. Price one draw first; both cases together stay inside 4.4's $8 total.
-  - Check: on the branch, the agent edits each stale row with `edit_record`.
-  - If either case fails to admit as `fix`, remove the clause and decision 7 from this change before release.
-
 ## 5. Guidance and delivery
 
 - [x] 5.1 Update the guidance and regenerate the plugin copies.
@@ -112,7 +102,7 @@
   - Check: `tests/test_scaffold_no_leak.py` passes.
 - [x] 5.2 Add one user note under `user-notes/`. Say in plain words that answers about tracked items may now carry a little more saved context, because that list gets its own room.
 - [ ] 5.3 Run the scoped suites while building and the full corpus before review. Run a full blind review, with a second pass if the reviewer applies the risk lens, because the change decides what a field-limited audience is served.
-- [ ] 5.4 After 4.4 and 4.8 are admitted, release through the ordinary path, then check on an installed service with a separate vault:
+- [ ] 5.4 Release through the ordinary path, then check on an installed service with a separate vault:
   - a strongly reached collection serves its rows or a `records_query` move at a `max_chars` of 3,500;
   - a passed renewal date carries its note.
 - [ ] 5.5 Synchronize the deltas and archive this change with `openspec archive`, after the changes that task 1.2 orders first. Run the strict gate before and after.

@@ -89,23 +89,14 @@ A new module, `record_currency`, holds one pure function over a row's values, th
 - `serve-records-in-recall` added the records block, and its requirements are not canonical yet. This change adds its requirements beside them and does not modify them. Its tasks 2.3 and 2.4 move here, and its archive is a delivery task of this change.
 - `keep-found-context-under-budget` also modifies the vault-skills requirement "The catalogue's turn points the agent at it", for `task_refresh`. This change writes its delta against the current canonical text. The change that archives second carries the other's wording.
 
-### 7. The agent writes a correction back to the row
-
-When a note that the agent already read, or the person, shows that a Records row is out of date, the agent fixes the row. One clause says so: fix it with `edit_record` under `proactive_capture`, citing the source in `why`, and do not search for such a note. Naming the setting keeps the clause an offer for a person who chose `advisory`. Without the last part, an agent that already held every row read page after page for a newer note. The agent judges what is out of date; no word list or detector decides it.
-
-The clause rides in the bootstrap core after the correction rule and in the activation block's `rules`, not `say`, so a hook installed before `rules` existed still renders `say` within 1,600 characters.
-
-- Proof owed: the paid `fix` admissions in task 4.8 must prove the clause on real models; until they do, it is unproven. A base-to-branch `fix` proves that the branch fixes `two-corrections-in-one-note` and `correction-in-a-crowded-vault`. It does not prove that the clause alone did, because the branch also carries the row block and row ages.
-- Cost: the clause adds 160 bytes. The bootstrap core ceiling grows by exactly that amount. Every other capture rule keeps its wording.
-
-### 8. Vocabulary
+### 7. Vocabulary
 
 The new closed tokens are protocol values that this change defines: the `records_query` state and `changed_basis`. The date-passed note reads field types, never field names. C4 (vocabulary fixed in code) is absent from the design.
 
 ## Risks / Trade-offs
 
 - **Visible rows may still not answer the question.** A reserve alone does not make an agent use the rows it needs. The block is shaped as visibility with honest truncation, and the replays must show the agent runs the named call. Pass^3 on the replays gates release, not the reach benchmark.
-- **Agents may ignore the next step.** Prose that names a next step is easy for an agent to skip. The structured field with the full call is this change's answer, and the red-then-green replays must show that it moves agents. If it does not, the change does not ship as a fix. The passed-renewal case may instead be admitted as a regression when base already passes it; the change then claims no gain from the note.
+- **Agents may ignore the next step.** Prose that names a next step is easy for an agent to skip. The structured field with the full call is this change's answer. The base already passes both replay cases, so the replays guard against a loss and prove no gain. The offline comparison shows what changes: the rows and the date-passed note are served, where the base serves a cut header and no note.
 - **Packets grow on strong routes.** A strong route adds at most `records_max_chars` charged characters beyond `max_chars`, and more serialized bytes than that. Task 4.6 measures charged characters and serialized packet bytes per turn before and after.
 - **A held-back link costs the age of rows with no link too.** A held-back link reads like one never saved, so a caller from whom egress can hold back a link gets `changed: "withheld"` on every row that does not show a single link value in each field that can hold a link. The records block shows no link, so it withholds ages from such a caller for a collection with a link field.
 - **Old debt: write order leaks to field-limited readers.** The block's last-change order already shows the order of writes to a reader whose field plan withholds fields. Withholding `changed` does not hide that order. This change does not fix it.

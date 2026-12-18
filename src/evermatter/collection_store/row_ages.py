@@ -63,8 +63,8 @@ def mark_reply(vault_root, writer, manifest, reply):
     """
     from .. import record_currency
 
-    rows = reply.get("rows") if isinstance(reply, dict) else None
-    if not isinstance(rows, list) or not rows:
+    rows = record_currency.returned_rows(reply)
+    if not rows:
         return reply
     operation = writer._operation
     if operation is not None and not operation.holds_every_field(operation.field_manifest(manifest.collection_id)):

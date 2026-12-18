@@ -455,7 +455,7 @@ def record_memory(
                 output_format=_query_output_format(output_format),
                 agent_history=history,
             ), profile="records")
-            return {**reply, "row_ages": record_currency.UNKNOWN} if reply.get("rows") else reply
+            return {**reply, "row_ages": record_currency.UNKNOWN} if record_currency.returned_rows(reply) else reply
         if action == "history":
             assert collection is not None
             return record_history.read(

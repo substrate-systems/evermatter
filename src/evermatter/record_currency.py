@@ -48,6 +48,17 @@ class Day:
     zone: dt.tzinfo
 
 
+def returned_rows(reply: Any) -> list[Any]:
+    """Every row of the queried collection that a flat reply returns: its page, and the one row that a ``latest``
+    aggregate returns outside the page."""
+    if not isinstance(reply, Mapping):
+        return []
+    rows = reply.get("rows")
+    aggregate = reply.get("aggregate")
+    latest = aggregate.get("row") if isinstance(aggregate, Mapping) else None
+    return [*(rows if isinstance(rows, list) else ()), *([latest] if isinstance(latest, dict) else ())]
+
+
 def _now() -> dt.datetime:
     return dt.datetime.now(dt.UTC)
 

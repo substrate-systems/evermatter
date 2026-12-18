@@ -267,15 +267,6 @@ _CORRECTION_CAPTURE = (
     "proactive_capture."
 )
 
-#: A stale Records row is such a claim: an agent that only says a row is stale leaves it wrong for the next
-#: reader. The core carries it after `_CORRECTION_CAPTURE`; the activation block carries it in `rules`, not
-#: `say`, because a hook installed before `rules` existed renders `say` within 1,600 characters. It says not to
-#: search: without that, an agent holding every row read page after page for a newer note.
-_STALE_ROW_CAPTURE = (
-    "If the person or a note you already read shows a Records row out of date, fix it under "
-    "proactive_capture: edit_record, citing it in why; do not search for one."
-)
-
 #: The durable-baseline doctrine that `balanced` and `maximal` share word for word, and the
 #: activation `capture_policy` block repeats. Product doctrine, not vault data: one source, so
 #: bootstrap and the per-turn carrier cannot state different classes or routes.
@@ -560,8 +551,6 @@ CONTRACTS: dict[str, ProminenceContract] = {
             "mid-thought exploration or tangents; a question the work leaves open is saved as an open question. "
             + _CORRECTION_CAPTURE
             + " "
-            + _STALE_ROW_CAPTURE
-            + " "
             + _BASELINE_CAPTURE
             + " A concise observation or "
             "narrow Entity facet follows proactive_capture. Route stated intent to "
@@ -593,8 +582,6 @@ CONTRACTS: dict[str, ProminenceContract] = {
             "a fact about a central or recurring entity, or a method you actually ran and "
             "how it turned out. "
             + _CORRECTION_CAPTURE
-            + " "
-            + _STALE_ROW_CAPTURE
             + " "
             + _BASELINE_CAPTURE
             + " A concise observation "
@@ -940,7 +927,7 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
         "disposition": disposition,
         "link_acceptance": link_acceptance,
         "say": f"{meaning} {link} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
-        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_DATED_CAPTURE} {_STALE_ROW_CAPTURE}",
+        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_DATED_CAPTURE}",
     }
 
 
