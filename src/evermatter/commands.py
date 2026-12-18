@@ -2945,10 +2945,11 @@ def op_find(
     Args:
         query: Free-text search string. In "hybrid"/"vector" mode it's
             embedded with bge-base for semantic recall. In "keyword" mode
-            pages that hold every word in title or body (any order) come
-            back; when none does, unquoted words rank by BM25. A quoted
-            phrase or a single word stays exact. Empty string always falls
-            back to "most-recent filtered" behaviour regardless of mode.
+            pages that hold every word and every quoted phrase in title or
+            body (any order) come back; when none does, unquoted words rank
+            by BM25. A query with a quoted phrase, a wikilink or a single
+            word stays exact. Empty string always falls back to
+            "most-recent filtered" behaviour regardless of mode.
         types: Filter to these page types (source, research-note, insight, failure, pattern, experiment, production-log, entity).
         projects: Filter to pages whose `project` or `projects:` includes any of these keys.
         tags: Filter to pages whose `tags:` includes any of these (case-insensitive).
@@ -2998,8 +2999,11 @@ def op_find(
             "vault" before concluding absence.
         mode: Ranker. "hybrid" (default) fuses BM25 + local vector
             embeddings via reciprocal rank fusion — best recall on
-            natural-language queries. "keyword" preserves the original
-            case-insensitive substring matching, sorted by `updated:`.
+            natural-language queries. "keyword" returns the pages that
+            hold the query literally (case-insensitive substrings), sorted
+            by `updated:`, and puts the current successor of a superseded
+            match directly before it. When no page holds an unquoted query,
+            the pages come in BM25 order instead.
             "vector" is vector-only (testing aid). BM25 corpus is
             Snowball-stemmed so "regulation" reaches pages with
             "regulator"; a literal keyword match is strict-substring. If the
@@ -3083,10 +3087,10 @@ def op_find(
             shape including `excerpt` and `signals`. "compact" returns the
             SAME ranked hits as token-cheap routing stubs — path, title,
             type, scope, updated, a short `excerpt` when the hit has one,
-            plus lifecycle/media/outside_kb markers when present —
-            omitting `signals`. Use compact for cheap proactive recall,
-            then `get` a chosen page (or rerun with detail="full") when you
-            need the why.
+            plus lifecycle/media/outside_kb markers and `match` when
+            present — omitting `signals`. Use compact for cheap proactive
+            recall, then `get` a chosen page (or rerun with detail="full")
+            when you need the why.
         include_timings: When true (off by default), the return becomes an
             envelope {"hits": [...], "timings": {...}} (with pack=true the
             envelope also carries "pack"). `timings` reports total_ms,
@@ -3111,16 +3115,21 @@ def op_find(
     Returns:
         With pack off (default): a list of {path, type, scope, title, updated,
         excerpt[, outside_kb]
-        [, status][, superseded_by][, signals]}. `outside_kb: true` is
+        [, status][, superseded_by][, match][, signals]}. `outside_kb: true` is
         present only on hits the "kb" auto-widen pulled from beyond
         the managed root (the `path` also shows the sibling folder).
         `status` + `superseded_by` appear only when a hit is NOT plain
         `active` — i.e. a superseded tombstone (or draft) — so you can tell
         it from a live conclusion and follow `superseded_by` to the replacement.
+        `match` appears only on a keyword hit that does not hold the query
+        literally: `{"kind": "partial"}` is a page that BM25 ranked on some
+        of the words, and `{"kind": "successor", "of": <path>}` is the
+        current version of the superseded page that matched.
         In hybrid mode `excerpt` shows the best-matching chunk; in
-        keyword mode it's a snippet anchored to the literal query
-        match. `signals` (hybrid/vector only) carries per-ranker
-        position: {bm25_rank?, vector_rank?, vector_score?, graph_hop?,
+        keyword mode it's a snippet around the first words of the query
+        that the page holds. `signals` carries the position that each
+        ranker gave, also on a keyword hit that BM25 ranked:
+        {bm25_rank?, vector_rank?, vector_score?, graph_hop?,
         graph_in_degree?, rerank_score?}. `graph_in_degree` is the
         number of top-N seeds whose body wikilinks to this hit —
         independent of graph_hop, which only fires for graph-only
@@ -3788,6 +3797,7 @@ def _search_result_from_hit(hit: dict) -> SearchResult:
         updated=hit.get("updated"),
         status=hit.get("status"),
         superseded_by=hit.get("superseded_by"),
+        match=hit.get("match"),
         outside_kb=hit.get("outside_kb"),
         media_type=hit.get("media_type"),
         media_file=hit.get("media_file"),

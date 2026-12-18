@@ -9,6 +9,7 @@ from test_vault_store_migration import build_indexes, migrate_apply, vault  # no
 
 from evermatter import commands
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.ranking_config import DEFAULT_RANKING
 
 OWNER = owner_principal()
 NOTES = "Knowledge Base/Notes/Post"
@@ -23,6 +24,9 @@ NEW_RATE = f"{NOTES}/Pallet rate 2025.md"
 OLD_DEPOT = f"{NOTES}/Depot hours.md"
 PRIVATE_DEPOT = f"{PRIVATE}/Depot hours next.md"
 PRIVATE_QUESTION = f"{PRIVATE}/Question.md"
+PRIVATE_LEASE = f"{PRIVATE}/Lease 2024.md"
+NEW_LEASE = f"{NOTES}/Lease 2025.md"
+SITE_RULES = f"{NOTES}/Site rules.md"
 
 PAGES = {
     COURIER: ("updated: 2025-01-01", "Larkline is the courier that takes our parcels to other countries."),
@@ -43,6 +47,17 @@ PAGES = {
     ),
     PRIVATE_DEPOT: ("updated: 2025-01-21\nstatus: active", "The depot closes at three."),
     PRIVATE_QUESTION: ("updated: 2025-07-01", f"Someone asked: {ASKED_BEFORE}"),
+    PRIVATE_LEASE: (
+        f'updated: 2025-01-22\nstatus: superseded\nsuperseded_by:\n  - "[[{NEW_LEASE[:-3]}]]"',
+        "The garage lease ends in March.",
+    ),
+    NEW_LEASE: ("updated: 2025-01-23\nstatus: active", "The garage is now rented by the month."),
+    SITE_RULES: ("updated: 2025-01-24", "The landlord checks the fence, the gate and the lamps, and sees each permit."),
+    # More withheld pages than one BM25 ranking holds, each a better match than the site rules.
+    **{
+        f"{PRIVATE}/Forklift {number}.md": ("updated: 2025-01-25", "The forklift permit lapses soon.")
+        for number in range(DEFAULT_RANKING.candidate_floor + 1)
+    },
 }
 
 
@@ -76,34 +91,63 @@ def _paths(root, query: str, who: RequestPrincipal = OWNER, **find_args) -> list
     return [hit["path"] for hit in _answer(root, query, who, **find_args)]
 
 
+def _matches(root, query: str, who: RequestPrincipal = OWNER, **find_args) -> list[tuple[str, dict | None]]:
+    return [(hit["path"], hit.get("match")) for hit in _answer(root, query, who, **find_args)]
+
+
 def test_a_plain_question_finds_the_page_that_answers_it_first(post) -> None:
-    """The newer page with the question's common words must not win, and the answer names BM25 as its lane."""
+    """The newer page with the question's common words must not win, and a page that holds only some of the
+    words says so in both hit shapes."""
     hits = _answer(post, QUESTION, limit=5, explain=True)
 
     assert hits[0]["path"] == COURIER
     assert list(hits[0]["ranking_explanation"]["lanes"]) == ["bm25"]
+    assert hits[0]["match"] == {"kind": "partial"}
+    assert _matches(post, QUESTION, limit=1, detail="compact") == [(COURIER, {"kind": "partial"})]
 
 
 def test_a_literal_lookup_keeps_its_matches_and_their_order(post) -> None:
     """An identifier, a quoted phrase and words that a page holds never widen to pages that match in part."""
-    assert _paths(post, "LK-2041", limit=10) == [f"{NOTES}/Claim B.md", f"{NOTES}/Claim A.md"]
-    assert _paths(post, "claim LK-2041", limit=10) == [f"{NOTES}/Claim B.md", f"{NOTES}/Claim A.md"]
+    claims = [(f"{NOTES}/Claim B.md", None), (f"{NOTES}/Claim A.md", None)]
+    assert _matches(post, "LK-2041", limit=10) == claims
+    assert _matches(post, "claim LK-2041", limit=10) == claims
+    assert _matches(post, '"claim LK-2041"', limit=10) == claims
     assert _paths(post, "LK-9999", limit=10) == []
-    assert _paths(post, '"larkline tariff"', limit=10) == []
+    # One page holds both words, in the other order.
+    assert _paths(post, '"tariff pallet"', limit=10) == []
 
 
 def test_a_superseded_page_yields_its_successor_within_a_limit_of_one(post) -> None:
-    """The successor does not hold the query's words, so only the old page's link can bring it in."""
-    assert _paths(post, "pallet tariff", limit=1) == [NEW_RATE]
-    assert _paths(post, "pallet tariff", limit=5) == [NEW_RATE, OLD_RATE]
+    """The successor does not hold the query's words, so only the old page's link can bring it in, and the
+    hit names that page."""
+    successor = (NEW_RATE, {"kind": "successor", "of": OLD_RATE})
+    assert _matches(post, "pallet tariff", limit=1, detail="compact") == [successor]
+    assert _matches(post, "pallet tariff", limit=5) == [successor, (OLD_RATE, None)]
     assert _paths(post, "pallet tariff", limit=1, prefer_active=False) == [OLD_RATE]
 
 
+def test_an_exact_lookup_leads_only_to_a_successor_that_holds_what_was_asked_for(post) -> None:
+    """With room for one page, a successor without the phrase would hide the only page that holds it."""
+    assert _matches(post, '"pallet tariff"', limit=1) == [(OLD_RATE, None)]
+    assert _matches(post, "tariff", limit=1) == [(OLD_RATE, None)]
+    assert _matches(post, "pallet", limit=1) == [(NEW_RATE, None)]
+
+
 def test_a_page_the_caller_may_not_see_neither_answers_nor_holds_an_answer_back(post) -> None:
-    """A withheld successor leaves the old page alone, and a withheld literal match does not stop the
-    question's answer."""
+    """A withheld successor leaves the old page alone, a withheld literal match does not stop the
+    question's answer, and no hit names a withheld page."""
     assert _paths(post, "depot noon", limit=1) == [PRIVATE_DEPOT]
     assert _paths(post, "depot noon", EXTERNAL, limit=5) == [OLD_DEPOT]
 
     assert _paths(post, ASKED_BEFORE, limit=5) == [PRIVATE_QUESTION]
     assert _paths(post, ASKED_BEFORE, EXTERNAL, limit=1) == [PRINTER]
+
+    assert _matches(post, "garage lease march", limit=1) == [
+        (NEW_LEASE, {"kind": "successor", "of": PRIVATE_LEASE})
+    ]
+    assert _matches(post, "garage lease march", EXTERNAL, limit=5) == [(NEW_LEASE, {"kind": "partial"})]
+
+
+def test_withheld_pages_at_the_top_of_the_ranking_do_not_empty_the_answer(post) -> None:
+    """The pages that the caller may not see fill the first ranking, so a single cut would answer nothing."""
+    assert _paths(post, "When does the forklift permit lapse?", EXTERNAL, limit=1) == [SITE_RULES]

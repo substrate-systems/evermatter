@@ -60,6 +60,7 @@ from . import (
 from . import ranking_config as _ranking_config
 from .find_types import (
     LENT_FRAME,
+    LENT_PATH,
     LENT_TEXT,
     FindTimings,
     Hit,
@@ -2951,10 +2952,6 @@ def find(
         ),
         status_basis=status_basis if prefer_active else None,
         release=_release,
-        released_paths=lambda: (
-            admitted_paths if (keep := _release()) is None
-            else snapshot.admitted_paths(walk_scope, keep, page_of=_page_of)
-        ),
     )
 
     # Empty queries always degrade to keyword behavior — there's no signal
@@ -4631,12 +4628,12 @@ def _find_semantic_units(
             if candidate_window_exhausted and pushed_dimensions and limit is not None:
                 return widen()
             return finish([])
-        tokens = query.lower().split()
+        needles = find_results.literal_needles(query.lower())
         ordered = sorted(
             (
                 record
                 for record in records.values()
-                if all(token in record[1].content.lower() for token in tokens)
+                if all(needle in record[1].content.lower() for needle in needles)
             ),
             key=lambda record: (
                 record[0].updated or "0000-00-00",
@@ -7427,13 +7424,11 @@ class _KeywordRecall:
     status_basis: lifecycle_statuses.Basis | None = None
     #: Gives a restricted caller's release, and None for any other caller.
     release: Callable[[], Callable[[str], bool] | None] = lambda: None
-    #: The pages of the scope that the caller may see; None when that is all of them.
-    released_paths: Callable[[], AbstractSet[str] | None] = lambda: None
     #: The steps that shaped the answer, "bm25" and "successor". Either one reads more than the literal
     #: match, so the cache never carries such an answer past a changed page, and a trace names the lane.
     answered_by: set[str] = field(default_factory=set)
-    #: The successors that matched nothing themselves; each stands only for the page that links to it.
-    linked: set[str] = field(default_factory=set)
+    #: The successors that no lane matched, each with the superseded page that it stands for.
+    linked: dict[str, str] = field(default_factory=dict)
 
     def visible(self, rel_path: str) -> bool:
         keep = self.release()
@@ -7485,8 +7480,11 @@ class _KeywordReader:
         if self._view is not None:
             self._view.incomplete = True
 
-    def hit(self, group: KeywordGroup, unmatched: Mapping[str, int | None]) -> Hit | None:
-        """The hit of `group`. `unmatched` holds the BM25 rank, if any, of each group with no literal match."""
+    def hit(
+        self, group: KeywordGroup, ranked: Mapping[str, int], linked: Mapping[str, str]
+    ) -> Hit | None:
+        """The hit of `group`. `ranked` holds the rank of each group that BM25 gave, and `linked` the
+        superseded page of each added successor; neither needs to hold the query literally."""
         if self._view is not None:
             self._view.page_hashes.update(group.hashes)
         page = self._proved(group.path, group.hashes[group.path])
@@ -7496,7 +7494,8 @@ class _KeywordReader:
         if source is None or (source.part_of and not _listed_part(self.vault_root, source)):
             return None
         excerpt = _make_excerpt(source, self.query_norm)
-        if excerpt is None and group.path in unmatched:
+        literal = excerpt is not None
+        if not literal and (group.path in ranked or group.path in linked):
             excerpt = _stem_anchored_excerpt(source, find_policy.question_words(self.query_norm) or self.query_norm)
         if excerpt is None or not self.keeps(page):
             self._lose_evidence()
@@ -7509,7 +7508,13 @@ class _KeywordReader:
             scene_frame_ts=source.frame_ts if child else None,
             part_match=_part_match(self.vault_root, page, source, self.query_norm),
         )
-        hit.bm25_rank = unmatched.get(group.path)
+        hit.bm25_rank = ranked.get(group.path)
+        if not literal:
+            hit.match_kind = "partial" if group.path in ranked else "successor"
+            if group.path not in ranked:
+                # The limit may cut the superseded page itself, so the release step decides its path here.
+                hit.successor_of = linked[group.path]
+                hit.lend_path(hit.successor_of, LENT_PATH)
         # The cache check reads the hit's own page too, at the hash the group proved.
         hit.evidence_sources[page.rel_path] = group.hashes[page.rel_path]
         hit.lend(source)
@@ -7536,16 +7541,16 @@ def _beyond_literal(
     reader: _KeywordReader, groups: list[KeywordGroup], recall: _KeywordRecall, *,
     scope: str, limit: int, eligible_paths: set[str] | None, admitted_paths: AbstractSet[str] | None,
     freshness_key: tuple | None, repair: bool, failed_out: list[str] | None, timings: FindTimings | None,
-) -> tuple[list[KeywordGroup], dict[str, int | None]]:
-    """The groups a keyword search answers with, cut to `limit`, and the BM25 rank, if any, of each group
-    that no literal match gave.
+) -> tuple[list[KeywordGroup], dict[str, int]]:
+    """The groups a keyword search answers with, cut to `limit`, and the rank of each group that BM25 gave.
 
     BM25 ranks the question's content words only when the caller may see no literal match, so a literal
     lookup keeps its result, its order and its cost. The current successor of a superseded page then goes
-    directly ahead of it. Both run before the cut, and only over pages the caller may see: a withheld page
-    neither holds back the BM25 answer nor leads to a successor.
+    directly ahead of it; for an exact lookup, only when it holds the query itself. Both run before the
+    cut, and only over pages the caller may see: a withheld page neither holds back the BM25 answer nor
+    leads to a successor.
     """
-    unmatched: dict[str, int | None] = {}
+    ranked: dict[str, int] = {}
     # A match in a withheld child gives its parent's page nothing that the caller may read.
     if recall.bm25_depth and not any(
         recall.visible(group.path) and recall.visible(group.source_path) for group in groups
@@ -7553,34 +7558,35 @@ def _beyond_literal(
         words = find_policy.question_words(reader.query_norm)
         if words:
             recall.answered_by.add("bm25")
-            released = recall.released_paths()
-            if eligible_paths is not None and released is not None:
-                allowed: AbstractSet[str] | None = eligible_paths & released
-            else:
-                allowed = released if eligible_paths is None else eligible_paths
-            ranked = _bm25_groups(
-                reader, words, depth=recall.bm25_depth, scope=scope, limit=limit, allowed_paths=allowed,
-                admitted_paths=released, freshness_key=freshness_key, repair=repair,
+            answer = _bm25_groups(
+                reader, words, recall, scope=scope, limit=limit, allowed_paths=eligible_paths,
+                admitted_paths=admitted_paths, freshness_key=freshness_key, repair=repair,
                 failed_out=failed_out, timings=timings,
             )
-            unmatched.update({group.path: rank for rank, group in enumerate(ranked, start=1)})
+            ranked.update({group.path: rank for rank, group in enumerate(answer, start=1)})
             # A withheld literal match stays, last, for the notice its policy may allow.
-            groups = [*ranked, *(group for group in groups if group.path not in unmatched)]
+            groups = [*answer, *(group for group in groups if group.path not in ranked)]
     if recall.status_basis is None or not any(
         group.superseded_by and recall.visible(group.path) for group in groups
     ):
-        return groups[:limit], unmatched
+        return groups[:limit], ranked
 
     recall.answered_by.add("successor")
+    matched = {group.path: group for group in groups}
+    exact = find_policy.exact_lookup(reader.query_norm)
 
     def may_answer(page: ParsedPage) -> bool:
         path = page.rel_path
         in_scope = path in eligible_paths if eligible_paths is not None else (
             scope == "vault" or managed_split(path) is not None
         )
-        return in_scope and path.rsplit("/", 1)[-1].lower() not in _NAVIGATION_BASENAMES and reader.keeps(page)
+        # The literal groups may end at the limit, so a successor outside them can still hold the query.
+        asked_for = not exact or path in matched or _make_excerpt(page, reader.query_norm) is not None
+        return (
+            in_scope and asked_for and path.rsplit("/", 1)[-1].lower() not in _NAVIGATION_BASENAMES
+            and reader.keeps(page)
+        )
 
-    matched = {group.path: group for group in groups}
     ordered: dict[str, KeywordGroup] = {}
     for group in groups:
         if len(ordered) >= limit:
@@ -7592,12 +7598,11 @@ def _beyond_literal(
             )
             if successor is not None and successor.rel_path not in ordered and may_answer(successor):
                 if successor.rel_path not in matched:
-                    recall.linked.add(successor.rel_path)
-                    unmatched[successor.rel_path] = None
+                    recall.linked[successor.rel_path] = group.path
                     matched[successor.rel_path] = _page_group(successor, successor)
                 ordered[successor.rel_path] = matched[successor.rel_path]
         ordered.setdefault(group.path, group)
-    return list(ordered.values())[:limit], unmatched
+    return list(ordered.values())[:limit], ranked
 
 
 def _current_successor(
@@ -7630,47 +7635,64 @@ def _current_successor(
 
 
 def _bm25_groups(
-    reader: _KeywordReader, words: str, *, depth: int, scope: str, limit: int,
+    reader: _KeywordReader, words: str, recall: _KeywordRecall, *, scope: str, limit: int,
     allowed_paths: AbstractSet[str] | None, admitted_paths: AbstractSet[str] | None,
     freshness_key: tuple | None, repair: bool, failed_out: list[str] | None, timings: FindTimings | None,
 ) -> list[KeywordGroup]:
-    """The first `limit` pages that BM25 ranks for `words`, each frame or part under its parent's page."""
+    """The first `limit` pages that BM25 ranks for `words`, each frame or part under its parent's page.
+
+    Release is decided for ranked pages only, never for the whole scope. Withheld pages fill places in
+    the ranking, so it runs again at twice the depth until the caller may see `recall.bm25_depth` of its
+    pages, the answer is full or the ranking ends.
+    """
     from . import lexstore
 
     stage = _nested_name(timings, "bm25")
-    try:
-        with _span(timings, stage):
-            ranking = find_candidates.bm25_lane(
-                reader.vault_root, words, k=depth, scope=scope, freshness=freshness_key,
-                allowed_paths=None if allowed_paths is None else set(allowed_paths),
-                admitted_paths=None if admitted_paths is None else set(admitted_paths),
-                repair=repair, timings=timings, stage=stage,
-            )
-    except lexstore.CatalogUnavailable as error:
-        _raise_catalog_outcome(error.readiness, "bm25")
-    except cli_ops.OpError:
-        raise
-    except Exception as error:  # noqa: BLE001 - the literal answer stands, marked as degraded
-        log.warning("BM25 search failed: %s; the keyword search stays literal", error)
-        _record_degradation("bm25")
-        if timings is not None:
-            timings.error(stage, error)
-        if failed_out is not None:
-            failed_out.append("bm25")
-        return []
     groups: dict[str, KeywordGroup] = {}
-    for path in reader.stable([path for path, _score in ranking]):
-        if len(groups) >= limit:
+    judged: set[str] = set()
+    depth, seen = recall.bm25_depth, 0
+    while True:
+        try:
+            with _span(timings, stage):
+                ranking = find_candidates.bm25_lane(
+                    reader.vault_root, words, k=depth, scope=scope, freshness=freshness_key,
+                    allowed_paths=None if allowed_paths is None else set(allowed_paths),
+                    admitted_paths=None if admitted_paths is None else set(admitted_paths),
+                    repair=repair, timings=timings, stage=stage,
+                )
+        except lexstore.CatalogUnavailable as error:
+            _raise_catalog_outcome(error.readiness, "bm25")
+        except cli_ops.OpError:
+            raise
+        except Exception as error:  # noqa: BLE001 - the answer so far stands, marked as degraded
+            log.warning("BM25 search failed: %s; the keyword search answers without it", error)
+            _record_degradation("bm25")
+            if timings is not None:
+                timings.error(stage, error)
+            if failed_out is not None:
+                failed_out.append("bm25")
             break
-        if path.rsplit("/", 1)[-1].lower() in _NAVIGATION_BASENAMES or (source := reader.page(path)) is None:
-            continue
-        parent = reader.page(source.emitted_parent) if source.emitted_parent else None
-        if source.part_of and (parent is None or not _listed_part(reader.vault_root, source)):
-            # A part is its Source's text, never a memory of its own; a leftover is no text of it.
-            continue
-        page = parent or source
-        if page.rel_path not in groups and reader.keeps(page):
-            groups[page.rel_path] = _page_group(page, source)
+        for path in reader.stable([path for path, _score in ranking if path not in judged]):
+            if len(groups) >= limit or seen >= recall.bm25_depth:
+                break
+            judged.add(path)
+            if not recall.visible(path) or (source := reader.page(path)) is None:
+                continue
+            if source.emitted_parent and not recall.visible(source.emitted_parent):
+                continue
+            seen += 1
+            if path.rsplit("/", 1)[-1].lower() in _NAVIGATION_BASENAMES:
+                continue
+            parent = reader.page(source.emitted_parent) if source.emitted_parent else None
+            if source.part_of and (parent is None or not _listed_part(reader.vault_root, source)):
+                # A part is its Source's text, never a memory of its own; a leftover is no text of it.
+                continue
+            page = parent or source
+            if page.rel_path not in groups and reader.keeps(page):
+                groups[page.rel_path] = _page_group(page, source)
+        if len(groups) >= limit or seen >= recall.bm25_depth or len(ranking) < depth:
+            break
+        depth *= 2
     return list(groups.values())
 
 
@@ -7721,7 +7743,7 @@ def _find_managed_keyword(
         if pending is not None and (page := pending.page(group.path)) is not None else group
         for group in result.value or ()
     ]
-    groups, unmatched = _beyond_literal(
+    groups, ranked = _beyond_literal(
         reader, groups, recall, scope=scope, limit=limit, eligible_paths=eligible_paths,
         admitted_paths=admitted_paths, freshness_key=freshness_key, repair=False,
         failed_out=failed_out, timings=timings,
@@ -7729,7 +7751,7 @@ def _find_managed_keyword(
     if select_pages is not None:
         selected_paths = select_pages([group.path for group in groups])
         groups = [group for group in groups if group.path in selected_paths]
-    return [hit for group in groups if (hit := reader.hit(group, unmatched)) is not None]
+    return [hit for group in groups if (hit := reader.hit(group, ranked, recall.linked)) is not None]
 
 
 def _find_keyword(
@@ -7934,7 +7956,7 @@ def _find_keyword(
     hits.sort(key=lambda t: (t[0], t[1].path), reverse=True)
     if not query_norm:
         return [h for _, h in hits[:limit]]
-    groups, unmatched = _beyond_literal(
+    groups, ranked = _beyond_literal(
         reader,
         [
             lexstore.KeywordGroup(
@@ -7945,7 +7967,7 @@ def _find_keyword(
         recall, scope=scope, limit=limit, eligible_paths=eligible_paths, admitted_paths=admitted_paths,
         freshness_key=freshness_key, repair=lexical_repair, failed_out=failed_out, timings=timings,
     )
-    answer = (by_path.get(group.path) or reader.hit(group, unmatched) for group in groups)
+    answer = (by_path.get(group.path) or reader.hit(group, ranked, recall.linked) for group in groups)
     return [hit for hit in answer if hit is not None]
 
 

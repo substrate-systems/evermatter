@@ -16,21 +16,50 @@ When a keyword search's literal match holds no page that the caller may see, the
 
 ### Requirement: Exact lookups and literal answers stay as they are
 
-A quoted phrase, a wikilink and a query of one word SHALL stay exact lookups in keyword search and SHALL return nothing when nothing matches. A query with a visible literal match SHALL keep that match's pages and their order, except for an added successor.
+A query with a quoted phrase, a query with a wikilink and a query of one spaced word SHALL be exact lookups in keyword search. An exact lookup SHALL return only pages that hold it. Text in a script written without spaces SHALL not count as one word. A query with a visible literal match SHALL keep that match's pages and their order, except for an added successor.
 
 #### Scenario: An exact lookup with no match returns nothing
 
 - **WHEN** a caller searches for an identifier or a quoted phrase that no page holds
 - **THEN** keyword search returns no page
 
+#### Scenario: A question in a script without spaces still gets an answer
+
+- **WHEN** a question is written without spaces and no page holds it as a whole
+- **THEN** keyword search ranks pages by BM25, as it does for a question of several words
+
+### Requirement: A keyword hit says when it does not hold the query
+
+A keyword hit that does not hold the query literally SHALL carry `match`, in compact and in full detail. Its `kind` SHALL be `partial` for a page that BM25 ranked, and `successor` for an added successor, whose `of` SHALL name the superseded page that matched. A literal hit SHALL carry no `match`. The field SHALL never name a page that is withheld from the caller.
+
+#### Scenario: A partial match is marked
+
+- **WHEN** keyword search answers a question with a page that holds only some of its words
+- **THEN** the hit carries `match` with the kind `partial`
+
+#### Scenario: A literal match is not marked
+
+- **WHEN** a page holds every needle of the query
+- **THEN** its hit carries no `match`
+
 ### Requirement: Keyword search leads from a superseded page to its current successor
 
-When a keyword search prefers current pages and would return a superseded page, it SHALL place that page's current successor directly before it, ahead of the limit cut, whether or not the successor matches the query. The successor SHALL meet the request's scope and filters. A search that does not prefer current pages SHALL add no successor.
+When a keyword search prefers current pages and would return a superseded page, it SHALL place that page's current successor directly before it, ahead of the limit cut. For an exact lookup, the successor SHALL hold the query itself; for any other query it need not. The successor SHALL meet the request's scope and filters. A search that does not prefer current pages SHALL add no successor.
 
 #### Scenario: The current page wins a result of one
 
-- **WHEN** only a superseded page matches, its current successor does not, and the caller asks for one result
-- **THEN** the result is the successor
+- **WHEN** only a superseded page holds an unquoted query of several words and the caller asks for one result
+- **THEN** the result is the successor, and the literal match falls outside the limit
+
+#### Scenario: An exact lookup keeps the page that holds it
+
+- **WHEN** a superseded page holds a quoted phrase, its successor does not, and the caller asks for one result
+- **THEN** the result is the superseded page
+
+#### Scenario: A page that was split leads to one page
+
+- **WHEN** a superseded page names two successors
+- **THEN** keyword search follows the first one only
 
 ### Requirement: An added successor never reaches past what the caller may see
 
@@ -45,7 +74,13 @@ Keyword search SHALL add no successor when the caller may not see a page on the 
 
 ### Requirement: Keyword Substring Contract Preserved At Scale
 
-The keyword lane's literal match SHALL be a strict case-insensitive substring match: every whitespace token present, in title or body, mid-word matches included. For any query and corpus state, the literal match set of the indexed backend MUST equal that of the reference in-process scan. Needles below the trigram indexable length MUST still honor the contract via a fallback lookup over the stored raw text.
+The keyword lane's literal match SHALL be a strict case-insensitive substring match: every needle present, in title or body, mid-word matches included. A needle is a double-quoted phrase without its quotes, or a whitespace token outside one; a quote inside a word or without a partner is an ordinary character. For any query and corpus state, the indexed backend's literal match set MUST equal the in-process scan's. Needles below the trigram length MUST use the stored raw text.
+
+#### Scenario: A quoted phrase finds the page that holds it
+
+- **WHEN** a caller searches for a phrase in double quotes
+- **THEN** the pages that hold those words together, in that order, are returned
+- **AND** a page that holds the same words apart is not
 
 #### Scenario: Indexed keyword lane matches the reference scan
 

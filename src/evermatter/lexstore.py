@@ -94,6 +94,7 @@ from . import (
     reserved_paths,
     state_paths,
 )
+from .find_results import literal_needles
 from .find_types import ParsedPage, RankingInputs, RankingPage
 from .find_types import emitted_parent as page_emitted_parent
 from .kbdir import managed_join, managed_root, managed_root_rel, managed_split_parts
@@ -5562,7 +5563,7 @@ def search_substring(
     k: int | None = None,
     allowed_paths: set[str] | None = None,
 ) -> list[str] | None:
-    """The keyword lane's match set (every whitespace token a substring of
+    """The keyword lane's match set (every literal needle a substring of
     title or body), ordered `updated` desc then path desc, navigation files
     excluded — exactly `_keyword_match_paths`' contract. None → fall back.
     """
@@ -5570,7 +5571,7 @@ def search_substring(
         return None
     if not query_norm:
         return []
-    tokens = query_norm.split()
+    tokens = literal_needles(query_norm)
     if not tokens:
         return []
     store = get_store(vault_root)
@@ -5594,7 +5595,7 @@ def search_substring_result(
         return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
     if not query_norm:
         return CatalogQueryResult([], CatalogReadiness("available", True, backend()))
-    tokens = query_norm.split()
+    tokens = literal_needles(query_norm)
     if not tokens:
         return CatalogQueryResult([], CatalogReadiness("available", True, backend()))
     return get_store(vault_root).search_substring_result(
@@ -5615,7 +5616,7 @@ def search_substrings_result(
     """
     if not _usable():
         return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
-    tokens = {query: query.split() for query in queries}
+    tokens = {query: literal_needles(query) for query in queries}
     empty = {query: [] for query, words in tokens.items() if not words}
     asked = {query: words for query, words in tokens.items() if words}
     if not asked:
@@ -5677,7 +5678,7 @@ def search_keyword_groups_result(
     return store._serve_from_ready_catalog_result(
         scope, freshness,
         lambda conn: store._keyword_groups_query(
-            conn, query_norm.split(), scope, limit, allowed_paths, pending_rows,
+            conn, literal_needles(query_norm), scope, limit, allowed_paths, pending_rows,
         ),
         "lexical keyword group query failed (%s)",
     )
@@ -5773,7 +5774,7 @@ def search_semantic_units(
     if not _catalog_usable():
         return None
     tokens = bm25_module.tokenize(query, query=True) if query.strip() else []
-    literal_tokens = tuple(query.lower().split()) if literal_all else ()
+    literal_tokens = tuple(literal_needles(query.lower())) if literal_all else ()
     if query.strip() and not tokens and not literal_tokens:
         return []
     if tokens and not literal_tokens and not fts5_available():
@@ -5928,7 +5929,7 @@ def search_semantic_units_result(
     # filtering uses normal-table `instr`, while hybrid/vector callers rank the
     # returned exact candidate set independently.
     tokens: list[str] = []
-    literal_tokens = tuple(query.lower().split()) if literal_all else ()
+    literal_tokens = tuple(literal_needles(query.lower())) if literal_all else ()
     if rank_query and query.strip() and not literal_tokens:
         from . import bm25 as bm25_module
 
@@ -16719,7 +16720,7 @@ class LexicalStore:
                     if stored != checkpoint_state(target):
                         return stale
                 with call_spans.span(call_spans.LEXICAL_QUERY):
-                    tokens = {query: query.split() for query in queries}
+                    tokens = {query: literal_needles(query) for query in queries}
                     # One extra row establishes overflow. All terms share
                     # the allowance, including pages that match several terms.
                     remaining = None if candidate_limit is None else max(0, candidate_limit) + 1

@@ -1197,6 +1197,8 @@ def _wire_hit(
         outside_kb=not inside_kb,
         media_type=fields.get("media_type"),
         status=fields.get("status"),
+        # Keyword mode ranks by BM25 only when no page holds the query literally.
+        match_kind="partial" if keyword and "bm25" in ranks else None,
         snapshot_hash=selection.content_hash,
         decision=decision,
         **passage,

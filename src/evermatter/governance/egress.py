@@ -1054,6 +1054,7 @@ _HIT_FIELDS: frozenset[str] = frozenset(
         "outside_kb",
         "status",
         "superseded_by",
+        "match",
         "matched_units",
         "matched_units_truncated",
         "result_type",
@@ -1647,7 +1648,7 @@ def _strip_withheld_provenance(
             else:
                 out.pop(name, None)
                 out.pop(f"{name}_truncated", None)
-    for name in ("graph", "relation_match", "parent_ref", "relations"):
+    for name in ("graph", "relation_match", "match", "parent_ref", "relations"):
         if name in out and _names_withheld(out[name], withheld_paths):
             out.pop(name, None)
     return out

@@ -1310,13 +1310,14 @@ def test_vector_release_profile_requires_the_exact_measurement_family():
 
 
 def test_keyword_runtime_admits_bm25_candidates_only_without_a_literal_match(tmp_path):
-    """Words that a page holds keep a partial match out; a question that no page holds finds its page."""
+    """Words or a phrase that a page holds keep a partial match out; a question that no page holds finds its
+    page, which says that it matched in part."""
     alpha = _variant("Knowledge Base/alpha.md", "9" * 64, "alpha only")
     beta = _variant("Knowledge Base/beta.md", "a" * 64, "beta only")
     both = _variant("Knowledge Base/both.md", "b" * 64, "alpha then beta")
     runtime = _runtime((_item(alpha), _item(beta), _item(both)))
 
-    def paths(query: str) -> list[str]:
+    def matches(query: str) -> list[tuple[str, dict | None]]:
         result = projection_runtime.find_projected_hits(
             tmp_path,
             runtime,
@@ -1328,10 +1329,12 @@ def test_keyword_runtime_admits_bm25_candidates_only_without_a_literal_match(tmp
             principal=principal.owner_principal(surface="library"),
             purpose=None,
         )
-        return [hit.path for hit in result.hits]
+        return [(hit.path, hit.match) for hit in result.hits]
 
-    assert paths("alpha beta") == [both.item_identity]
-    assert paths("where is the only beta?")[0] == beta.item_identity
+    assert matches("alpha beta") == [(both.item_identity, None)]
+    assert matches('"then beta"') == [(both.item_identity, None)]
+    assert matches('"beta then"') == []
+    assert matches("where is the only beta?")[0] == (beta.item_identity, {"kind": "partial"})
 
 
 def test_keyword_runtime_ignores_rerank_like_the_public_keyword_mode(

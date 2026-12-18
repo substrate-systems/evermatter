@@ -474,19 +474,27 @@ def classify_intent(query: str) -> str:
     return "conceptual"
 
 
-def question_words(query: str) -> str:
-    """The content words that may rank `query` when no page holds it literally; empty for an exact lookup.
+def exact_lookup(query: str) -> bool:
+    """Whether a keyword search for `query` may answer only with pages that hold it.
 
-    A quoted phrase or a wikilink is exact. So is a single spaced word, which is often an identifier:
-    it has no other word to rank on, and its parts alone would match unrelated pages.
+    A wikilink or a quoted phrase is exact. So is a single spaced word, which is often an identifier:
+    it has no other word to rank on, and its parts alone would match unrelated pages. Text in a script
+    written without spaces is not one word, so it stays a question.
     """
-    from . import bm25, working_set_runtime
+    from . import bm25
+    from .find_results import literal_needles
 
-    if classify_intent(query) == "exact":
-        return ""
-    if len(query.split()) < 2 and not any(unit.run for unit in bm25.token_units(query, query=True)):
-        return ""
-    return working_set_runtime.content_words(query)
+    words = query.split()
+    if "[[" in query or literal_needles(query) != words:
+        return True
+    return len(words) < 2 and not any(unit.run for unit in bm25.token_units(query, query=True))
+
+
+def question_words(query: str) -> str:
+    """The content words that may rank `query` when no page holds it literally; empty for an exact lookup."""
+    from . import working_set_runtime
+
+    return "" if exact_lookup(query) else working_set_runtime.content_words(query)
 
 
 def parse_date(value: str | None) -> date | None:
