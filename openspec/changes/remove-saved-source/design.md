@@ -41,7 +41,7 @@ A Source is its whole correction chain and every copy of those pages, also in Tr
 
 The set is the closure over these links, with the retained earlier texts of each page (`compiled_history`). The commit reads it again in its own transaction, Trash included. The schema refuses a pointer field without a value, so `kept_with` gets one when it arrives. Removal reads the shipped entries, also one that a vault has retired. Code branches on these four values and never on a field name. A page that quotes the Source in its own words belongs to the person. It stays as written and the reply names it.
 
-A comments page can be filed and not linked yet. Its job's record names the file before the job files it, and is then the only pointer to the page. So the commit also reads that record while it holds the store. Such a record does not expire, also when its job has failed. No sweep deletes it and no later job writes over it until a Source points to the page or the page is gone.
+A comments page can be filed and not linked yet. Its job's record names the file before the job files it, and is then the only pointer to the page. So the commit also reads that record while it holds the store. Such a record does not expire, also when its job has failed. No sweep deletes it until a Source points to the page or the page is gone. The next comments job of the address links that page first, and only then writes its own name into the record.
 
 A kept page or a comments page can be removed alone. Its Source stays, so that removal writes no key for the saved address and closes no job of it.
 
@@ -80,13 +80,29 @@ A sidecar has no such queue. In one transaction of each sidecar file, the step d
 | each embedding sidecar that serves or is being built | `chunk_lexical_terms`, and `chunk_terms` of an earlier release |
 | the working-set sidecar | `anchor_terms` |
 | the dataset-values sidecar | `value_fields`, `value_compact` |
-| `.lexical.sqlite`, which a migration from file mode leaves | all: the file is deleted whole |
+| `.lexical.sqlite`, which a migration from file mode leaves | all: the file is emptied and stays |
 
-**Files that nothing reads any more.** A migration leaves the file-mode search index, with every page's text of that day. The removal deletes that file whole, with its journal files. A rollback builds it again from the vault's files. The same rule covers the other derived files that a migration, an upgrade or a stopped rebuild leaves:
+**The three files of file mode.** A migration leaves `.lexical.sqlite`, `.graph.sqlite` and `.refs.sqlite` in place, with the page data of that day. The service still asks whether they exist: page references and the listing by file type fail without the search file. So the removal empties each file and keeps it:
 
-- the file-mode graph and reference indexes, `.graph.sqlite` and `.refs.sqlite`;
-- staged and half-built copies of an index, and the folders of a stopped migration;
+1. In one transaction, delete every row of every table that holds page data. Clear the tables that triggers write last, such as the change journal and the graph's saved rows.
+2. In the same transaction, run `optimize` on each full-text index. Without it, `VACUUM` copies the old segments with their words.
+3. Run `VACUUM`. An empty table has no rows to renumber.
+4. Truncate the write-ahead log and read the result. While a reader holds the log, the item stays on the work list.
+
+The schema, the version marks and the other rows of the three `meta` tables stay, with two exceptions:
+
+- The rows that could prove an empty file current go: the `recall_checkpoint:` and `triple:` rows of the search file, and the recall checkpoint of the graph file. Without them, today's readers treat the search file as stale and compare the graph file with the pages themselves. The graph's availability marker stays, because the reply to a save reads it.
+- The graph's handoff record names the paths of the last file-mode save. It goes when it names a removed path. The reply to a save then has no `graph_sync` field, as in a vault that was never in file mode.
+
+A rollback fills the three files as it fills missing ones. The search file's check finds no page and adds every page, and the graph and the references are always rebuilt. A maintenance run can fill the search file earlier, from the pages that are left. The next removal empties it again.
+
+**Files that no check asks for.** The removal deletes these whole, with their journal files:
+
+- staged and half-built copies of an index;
+- the private folder of a migration that stopped, with the staged store in it;
 - an embedding sidecar that no longer serves, and index files under names of earlier releases.
+
+A whole store that was put aside is not one of these. It is a kept copy (D6).
 
 From this release on, every connection that writes the store, a sidecar or a state database also overwrites what it deletes (`secure_delete`), through one shared helper, because the setting holds for one connection only.
 
@@ -101,11 +117,11 @@ Each step can repeat, and its result is written to the marker:
 1. Delete the projected files and the previews. A file whose bytes are not those of the confirmed set is left alone and reported as a returned file.
 2. Delete each original from the pool after the second check of D3. This needs a new removal call there, because today only cache eviction deletes a pool file.
 3. Delete each replica version that no other live binding lists, in each store that can delete. Only filings of the same bytes share a stored version, so the digest check of D3 in the store's own table decides this too. The publication guard is held from that read until the version is gone, also when a store comes back later. A read that cannot answer keeps the version. First retire the Source's own replica rows and queued copies, and the damage record of the version that goes. A copy of the original that is still uploading at the commit is deleted when it ends, or listed as remaining. A check then does not take the missing version for damage and does not copy it back. The `filesystem` store gets a removal call for this. A B2 store has a key without a delete right on purpose, so its copy is a kept copy. While a store that can delete is away, the item stays on the work list and the reply says `remaining`.
-4. Clear each other place that the registries of D6 name, in the way that its entry says, then check it. These are the files that nothing reads any more (D3), the state files and databases, the log directory, which can lie outside the state directory, and what a killed media job left in its temporary folder. A vector, a preview, an encrypted replica object and a packed export hold no readable word, so their check is by key and not by text.
+4. Clear each other place that the registries of D6 name, in the way that its entry says, then check it. These are the three files of file mode and the files that no check asks for (D3), the state files and databases, the log directory, which can lie outside the state directory, and what a killed media job left in its temporary folder. A vector, a preview, an encrypted replica object and a packed export hold no readable word, so their check is by key and not by text.
 5. Close queued, failed and kept saves, upload holds, fetch jobs and comments jobs that carry the Source, and delete their arguments. They are found by reference, by address or by digest, never by words in their text. The record of a link job goes too, because a later job would reuse the page and the bytes that it names. The job's folder is cleared after its child process has ended.
 6. Clear the description of the Source in the activity log and the index page, and delete its held exports.
 7. Clean each sidecar and each full-text index by the rule of D3, then truncate each write-ahead log. Truncation waits for readers, so it has a deadline. When the deadline passes, the item stays on the work list.
-8. Delete the names and paths from the list of work, which then holds only kinds and states. This is last, because step 7 looks for the paths in the queue.
+8. Look again for a staged copy of an index, because a standby can write one while the work runs, and delete it. Then delete the names and paths from the list of work, which then holds only kinds and states. This is last, because step 7 looks for the paths in the queue.
 
 An item that waits for a replica store which is away does not hold up the other steps. It keeps only the store's name and the version's identifier.
 
@@ -137,11 +153,11 @@ The reply comes from registries, not from a list in the operation. The store's t
 
 - `clear`: how removal clears the place and how its absence is checked;
 - `empty`: the place holds nothing that comes from a Source, with the reason. A vector, a face row and a preview come from a Source;
-- `kept`: the place is a kept copy, which removal does not rewrite, with how the owner deletes it. Backups, replicas that cannot be deleted, and copies of the store that a migration, a takeover, a layout change or a rollback left are of this kind.
+- `kept`: the place is a kept copy, which removal does not rewrite, with how the owner deletes it. Backups, replicas that cannot be deleted, and whole stores that a takeover, a layout change or a rollback put aside are of this kind. The staged store of a migration that stopped is not, and goes (D3).
 
 The change is not finished while a place has no entry. A test walks a used vault and fails on a table or a state file that no registry names.
 
-The places include the less obvious ones: face rows, media-job results and speech text, claims, entity evidence, read and query logs, replay receipts, held exports, the folders of link jobs, the file-mode search index `.lexical.sqlite` and the other files that nothing reads any more (D3). The service cannot see a copy outside these places, such as the folder that a rollback exported to. The documentation says so.
+The places include the less obvious ones: face rows, media-job results and speech text, claims, entity evidence, read and query logs, replay receipts, held exports, the folders of link jobs, the graph's handoff files, the three files of file mode and the files that no check asks for (D3). The service cannot see a copy outside these places, such as the folder that a rollback exported to. The documentation says so.
 
 `unknown` therefore has one meaning: a check that should have worked did not.
 

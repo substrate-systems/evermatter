@@ -79,7 +79,7 @@ Removal SHALL take each page that names the Source as the one it is kept with, s
 
 ### Requirement: A filed comments page stays findable
 
-While no Source points to a comments page that a job filed, the record of that job SHALL name the page and SHALL NOT expire. No later job of the address SHALL write over that name.
+While no Source points to a comments page that a job filed, the record of that job SHALL name the page and SHALL NOT expire. The next comments job of the address SHALL link that page before it files its own.
 
 #### Scenario: A job that failed long ago
 - **WHEN** a job filed a comments page and failed before it linked the page, and the owner removes the Source a year later
@@ -234,14 +234,26 @@ A removal SHALL write each full-text index again without the Source, and without
 - **WHEN** a removal took a transcript's text out of a recording's page
 - **THEN** no index holds that text, and search still finds the recording by its own text
 
-### Requirement: An index that nothing reads goes whole
+### Requirement: The files of file mode are emptied and stay
 
-A removal SHALL delete each index file that a migration, an upgrade or a stopped rebuild left and that the service no longer reads, with its journal files. A return to file mode SHALL build the indexes that it needs again from the vault's files.
+A removal SHALL delete all page data from the search, graph and reference files that a migration from file mode left, and SHALL keep the files. They SHALL then hold no page text, also in unused bytes and journal files. Each check that the service, a standby, a rollback or an upgrade makes on them SHALL answer as before. No read SHALL take an emptied file for a current index.
 
 #### Scenario: A vault that was migrated
 - **WHEN** the owner removes a Source from a vault that came from file mode
-- **THEN** the file-mode search index is gone
-- **AND** after a return to file mode, search works and does not find the Source
+- **THEN** the three files exist and hold no page text
+- **AND** page references and the listing by file type still answer
+
+#### Scenario: A return to file mode
+- **WHEN** the owner returns that vault to file mode
+- **THEN** search finds every page that is left and does not find the Source
+
+### Requirement: An index copy that no check asks for goes whole
+
+A removal SHALL delete each staged or half-built index copy, each retired index file and the staged store of a migration that stopped, with their journal files. It SHALL look again for a staged copy at the end of its work. A whole store that was put aside SHALL stay as a kept copy.
+
+#### Scenario: A standby stages a copy during the work
+- **WHEN** a standby writes a staged search index after the removal has cleared the others
+- **THEN** that copy is gone before the removal reports that it is finished
 
 ### Requirement: The service says that scraps can remain
 
