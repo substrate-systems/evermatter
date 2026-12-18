@@ -509,9 +509,13 @@ class _Refused(LinkSaveError):
         reason = reason.removesuffix(agent_refusal.NOTHING_SAVED).strip()
         self.reason = reason[:400].rstrip(".") or "it gave no reason"
         found = detail.get("primary")
-        if isinstance(found, dict) and found.get("label") and found.get("address"):
-            # A read-only vault names the one that takes writes; the person can point the command there.
-            self.reason += f"; {found['label']} at {found['address']} takes saves instead"
+        if isinstance(found, dict):
+            # A read-only vault names the one that takes writes; the person can point the command there. The service's
+            # own rules bound both, here too, so a reply from any service prints one short line, never a terminal control.
+            label = serving_vault.valid_label(found.get("label") if isinstance(found.get("label"), str) else None)
+            address = serving_vault.valid_address(found.get("address") if isinstance(found.get("address"), str) else None)
+            if label and address:
+                self.reason += f"; {label} at {address} takes saves instead"
         # `retry` names a wait only when the same call can succeed later, as for a busy store.
         wait = detail["retry"].get("after_s") if isinstance(detail.get("retry"), dict) else None
         again = f"; run the command again in {wait} seconds" if wait else ""

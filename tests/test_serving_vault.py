@@ -318,6 +318,9 @@ def test_a_service_file_that_cannot_say_the_mode_turns_it_on(
 
     assert str(service_env) in caplog.text
     assert "EVERMATTER_VAULT_READ_ONLY=0" in caplog.text  # the warning names the setting that clears it
+    if broken == "unreadable":
+        # Both spellings hold on an unreadable file, so clearing one alone would leave the vault read-only.
+        assert "EVERMATTER_VAULT_READ_ONLY=0 and EVERMATTER_CLOUD_READ_ONLY=0" in caplog.text
 
 
 def test_a_cli_writer_on_another_vault_ignores_the_service_file(vault: Path, tmp_path: Path, monkeypatch, caplog) -> None:
@@ -825,17 +828,39 @@ def test_a_file_setting_that_holds_the_mode_past_the_environment_is_named(
 
 
 
-@pytest.mark.parametrize("written", ["absolute", "relative"])
+@pytest.mark.parametrize("written", ["absolute", "relative", "unreadable"])
 def test_a_rebound_service_file_keeps_its_mode_on_the_vault_it_now_names(
-    vault: Path, tmp_path: Path, monkeypatch, written: str,
+    vault: Path, tmp_path: Path, monkeypatch, caplog, written: str,
 ) -> None:
     """Defect this prevents: after a rebind, the vault the service serves read-only took CLI writes until an upgrade."""
     service_env = _managed_install(tmp_path, monkeypatch, tmp_path / "old-vault")  # the manifest still names the old one
-    named = str(vault) if written == "absolute" else os.path.relpath(vault)
-    service_env.write_text(f"EVERMATTER_VAULT_PATH={named}\nEVERMATTER_VAULT_READ_ONLY=1\n", encoding="utf-8")
+    if written == "unreadable":
+        service_env.mkdir()
+    else:
+        named = str(vault) if written == "absolute" else os.path.relpath(vault)
+        service_env.write_text(f"EVERMATTER_VAULT_PATH={named}\nEVERMATTER_VAULT_READ_ONLY=1\n", encoding="utf-8")
 
-    # A relative path names no vault: the service never serves one, and this process would resolve it on its own.
-    assert serving_vault.read_only(vault) is (written == "absolute")
+    with caplog.at_level(logging.WARNING, logger="evermatter.serving_vault"):
+        # A relative path resolves against each reader's working directory, so it cannot name the served vault.
+        assert serving_vault.read_only(vault) is (written == "absolute")
+
+    # A file that cannot name its vault is not held, but the operator learns why its mode is not read.
+    assert ("cannot say which vault it serves" in caplog.text) is (written != "absolute")
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="a closed folder needs POSIX permissions and a non-root user")
+def test_a_closed_config_folder_is_reported(vault: Path, tmp_path: Path, monkeypatch, caplog) -> None:
+    """Defect this prevents: a service file in a folder this user cannot open was skipped without a word."""
+    service_env = _managed_install(tmp_path, monkeypatch, vault)
+    service_env.write_text("EVERMATTER_VAULT_READ_ONLY=1\n", encoding="utf-8")
+    service_env.parent.chmod(0o600)
+    try:
+        with caplog.at_level(logging.WARNING, logger="evermatter.serving_vault"):
+            serving_vault.read_only(vault)
+    finally:
+        service_env.parent.chmod(0o700)
+
+    assert str(service_env) in caplog.text and "cannot be checked" in caplog.text
 
 
 def test_the_override_warning_stays_quiet_when_both_spellings_are_on(

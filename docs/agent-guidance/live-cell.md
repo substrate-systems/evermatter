@@ -64,7 +64,8 @@ The old vault serves reads and refuses every new write with the primary's `vault
   switch. Every result's `store.read_only` shows it.
 - On a managed install, a CLI writer on the install's default vault reads a missing setting from
   `service.env`. The manifest names that vault, and so does the file's own vault path after a
-  rebind. A CLI writer on another vault logs a warning and reads its own environment.
+  rebind. `install-service.sh --rebind-vault` also moves the manifest's vault once the service
+  passes its checks. A CLI writer on another vault logs a warning and reads its own environment.
 - On Windows no `service.env` fallback exists. Set the mode in the environment of each CLI writer
   as well as the service's.
 - To roll back, remove the mode setting, or `readOnly` on Cloud, and restart the service.

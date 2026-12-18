@@ -232,6 +232,42 @@ def test_the_manifest_records_the_vault_the_service_serves(tmp_path: Path) -> No
     assert json.loads(_manifest(env).read_text(encoding="utf-8"))["vault_root"] == "/vaults/one"
 
 
+def _rebind(env: dict[str, str], old: str, new: str) -> subprocess.CompletedProcess[str]:
+    return _bash(f'evermatter_rebind_managed_manifest_vault python3 "{old}" "{new}"', env)
+
+
+def test_a_rebind_moves_the_manifest_to_the_new_vault(tmp_path: Path) -> None:
+    # Local CLI commands and intake open the manifest's vault; a stale one writes to the old vault.
+    env = _home(tmp_path)
+    manifest = _manifest(env)
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        json.dumps({"service_target": "http://127.0.0.1:8765", "vault_root": "/vaults/old"}), encoding="utf-8"
+    )
+
+    result = _rebind(env, "/vaults/old", "/vaults/new")
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(manifest.read_text(encoding="utf-8")) == {
+        "service_target": "http://127.0.0.1:8765",
+        "vault_root": "/vaults/new",
+    }
+
+
+def test_a_rebind_leaves_a_manifest_that_names_another_vault(tmp_path: Path) -> None:
+    env = _home(tmp_path)
+    manifest = _manifest(env)
+    manifest.parent.mkdir(parents=True)
+    original = json.dumps({"service_target": "http://127.0.0.1:8765", "vault_root": "/vaults/other"})
+    manifest.write_text(original, encoding="utf-8")
+
+    result = _rebind(env, "/vaults/old", "/vaults/new")
+
+    assert result.returncode == 0, result.stderr
+    assert "does not name /vaults/old" in result.stdout
+    assert manifest.read_text(encoding="utf-8") == original
+
+
 def test_cli_sync_keeps_an_operator_owned_launcher(tmp_path: Path) -> None:
     env = _home(tmp_path)
     bin_dir = tmp_path / "bin"

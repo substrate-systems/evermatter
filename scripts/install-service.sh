@@ -1102,6 +1102,12 @@ fi
 
 TRANSITION_SUCCEEDED=1
 
+if [[ "$EXISTING_SERVICE" == 1 && -n "$PERSISTED_VAULT" && "$PERSISTED_VAULT" != "$VAULT" ]]; then
+    # Only a verified rebind moves the manifest; a failed one above leaves it on the vault still served.
+    evermatter_rebind_managed_manifest_vault "$VENV_PYTHON" "$PERSISTED_VAULT" "$VAULT" \
+        || echo "warning: the managed install manifest still names $PERSISTED_VAULT; run scripts/upgrade.sh to rewrite it" >&2
+fi
+
 echo "Installed and verified '$SERVICE_ID' on $OS at ${BIND_HOST}:${PORT}."
 echo "  mode:       $MODE"
 echo "  package:    $PACKAGE_REQUIREMENT"

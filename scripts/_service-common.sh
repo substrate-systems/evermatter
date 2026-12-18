@@ -1044,6 +1044,46 @@ evermatter_write_owned_managed_manifest() {
         "$python" "$service_version" "$service_profile" "$service_target" "$vault_root"
 }
 
+# After a deliberate vault rebind, move the manifest's vault_root with the service. Local CLI
+# commands and intake open the vault this field names, so a stale value keeps them on the old
+# vault until the next upgrade rewrites the manifest. Only a manifest that names the old vault
+# moves: one that names another vault belongs to another service, and an absent or unreadable
+# manifest is the next upgrade's to write.
+evermatter_rebind_managed_manifest_vault() {
+    local python="$1" old_vault="$2" new_vault="$3" path outcome
+    path="$(evermatter_managed_manifest_path)"
+    [[ -f "$path" ]] || return 0
+    outcome="$("$python" - "$path" "$old_vault" "$new_vault" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+path, old, new = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+try:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+except (OSError, UnicodeError, ValueError):
+    print("unreadable")
+    raise SystemExit(0)
+current = payload.get("vault_root") if isinstance(payload, dict) else None
+if not isinstance(current, str) or (current != old and os.path.realpath(current) != os.path.realpath(old)):
+    print("other")
+    raise SystemExit(0)
+payload["vault_root"] = new
+temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+os.chmod(temporary, 0o600)
+os.replace(temporary, path)
+print("moved")
+PY
+)" || return 1
+    case "$outcome" in
+        moved) echo "Managed install manifest now names the vault $new_vault: $path" ;;
+        other) echo "Managed install manifest left as is: it does not name $old_vault." ;;
+        *) echo "Managed install manifest left as is: it is unreadable; the next upgrade rewrites it." ;;
+    esac
+}
+
 # Verify each PATH-visible console script, not just the first shim.  A stale
 # shadowed command is a split install waiting to reappear after PATH changes.
 evermatter_verify_visible_clis() {
