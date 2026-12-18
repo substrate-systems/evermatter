@@ -27,10 +27,9 @@ from urllib.parse import urlsplit
 
 import jwt
 
-from . import acquisition_fetch
+from . import acquisition_fetch, wire_headers
 from . import acquisition_policy as policy
 from . import client_artifacts as artifacts
-from . import wire_headers
 from .cloud_artifact_transport import (
     ACQUIRE_MAX_BYTES,
     ACQUIRE_OPERATION,
