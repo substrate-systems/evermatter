@@ -39,8 +39,8 @@ None.
 - Code: `vault_skills`, `skill_notes` (new), `note_types` and the core pack's note types, `create_file`, `semantic_writes`, `context_catalogue` (two columns), `skills_context`, `skills_extension`, `skill_block`, `context_task`, `edit`, `edit_operations`, `compiled_history`, `commands`, `public_tools`, `public_surface`, `wire_refusal`, `mutation_terminal`, `vault`, `reserved_paths`, `context_views`, `vault_store.read`, `vault_store.derivation`, `lexstore`, `find_types`, `structured_filters`, `procedure_approval_operation`, `recall_summary`, `read_next_action` and the retrieve hook.
 - Tool surface: `edit_note` gains `revert` and `revision`. The `create_note` and `manage_memory` descriptions name skills. The tool-surface contract and the schema budget change.
 - Stored data, two changes:
-  - The parser version moves from 15 to 16. The first start after the upgrade derives every page again once, and a rollback does so again. Search and recall answer during that pass in store mode, with a notice. The pass derives the skill type and the name-based title for every skill page.
-  - The context catalogue gains the columns `skill_mode` and `skill_when` in place. The migration puts every existing skill row on the catalogue's pending list, so the listing reads `behind` until the next fold re-reads those rows.
+  - The parser version moves from 15 to 16. The first start after the upgrade derives every page again once. Search and recall answer during that pass in store mode, with a notice. A rollback derives every page again too, and refuses store-mode searches until its pass ends. The pass derives the skill type and the name-based title for every skill page.
+  - The context catalogue gains the columns `skill_mode` and `skill_when`. The upgrade rebuilds the catalogue from the pages, because `main` raised its schema version for another change. The listing reads `behind` until that rebuild covers the skills.
   - No vault-wide id backfill runs; a skill gets its id on its next governed write.
 
 ## Limits and costs
@@ -49,6 +49,6 @@ None.
 - **Explicit-only enforcement.** The client is the hard gate only where the client reads the keys natively. That holds for Claude Code's own local skills. It is not verified for skills that the MCP skills extension serves. A search by `types: ['skill']` also finds explicit-only skills, and only the instruction line on a read guards them.
 - **Read gate.** A search excerpt, an exact unit read (`unit_ref`), a graph context read (`inspect_memory` operation `connections.context`) and a skill's reference files still serve a disabled skill's text.
 - **First edit.** The first governed edit of a skill page that has no id records no history, so that edit cannot be reverted. Every skill that `files.create` made before this change lacks an id. Deferred, see the design.
-- **Upgrade window.** After the upgrade, the catalogue migration puts every skill row on the pending list. The recall listing reads `behind` until the next fold. The MCP skills extension leaves pending pages out (`skills_context.live_skills`) and has no `behind` state, so it lists none of those skills until that fold.
+- **Upgrade window.** The recall listing reads `behind` until the rebuilt catalogue covers the skills. The MCP skills extension has no `behind` state, so it lists no skill until then.
 - **Acceptance journey scope.** The journey omits concurrent edits by two live sessions and isolation between accounts and between vaults, which one unit with one owner and one vault cannot play. Both stay open.
 - **Adherence.** Skill text does not enforce that an agent follows a loaded skill. The register cases measure adherence and do not gate a release.

@@ -318,7 +318,7 @@ The MCP skills extension SHALL leave a skill page on the context catalogue's pen
 
 ### Requirement: A link to a skill connects a note
 
-A resolved body link to a live skill SHALL satisfy a note's relation disposition as a connection, as a link to a governed page does. A skill page itself SHALL need no relation, and being linkable SHALL put no relation or status rule on its own saves.
+In addition to the connectable set that the semantic write contract defines, a resolved body link to a skill whose status is live SHALL connect a note, as a link to a governed page does. The invocation keys SHALL NOT change that. A skill page itself SHALL need no relation, and being linkable SHALL put no relation or status rule on its own saves.
 
 #### Scenario: A note links the skill it follows
 
