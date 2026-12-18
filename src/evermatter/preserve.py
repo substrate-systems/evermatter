@@ -410,6 +410,11 @@ def _sidecar_path(artifact: Path, *, protected: bool) -> Path:
     return artifact.with_name(_sidecar_name(artifact.name, protected=protected))
 
 
+def sidecar_page(artifact: Path, *, protected: bool) -> Path:
+    """The page that `preserve` writes beside `artifact`, for a caller that looks for the page of a file it filed."""
+    return _sidecar_path(artifact, protected=protected)
+
+
 def _taken_companion_reason(
     vault_root: Path, folder: Path, filename: str, companion: Path, protected: bool,
 ) -> str:

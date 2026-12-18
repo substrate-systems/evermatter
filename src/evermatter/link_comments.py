@@ -50,7 +50,7 @@ log = logging.getLogger(__name__)
 BYTES = "link-comments"
 #: Comments jobs one vault holds open at a time; a save above it still succeeds and says why it asked for none.
 MAX_OPEN = 20
-#: How long one job waits for its Source, a queued write or the duplicate check before it ends as `failed`.
+#: How long one job waits for its Source, a queued write or a read of its own page before it ends as `failed`.
 WAIT_SECONDS = 3600.0
 #: How often a waiting job asks again.
 POLL_SECONDS = 2.0
@@ -372,10 +372,10 @@ class _Job:
             hold = self.record.get("hold")
             if hold is None or not base._still_held(hold):
                 if self.record.get("page_asked"):
-                    # A call went out under the hold that expired: the page may exist, and only the duplicate check says.
+                    # A call went out under the hold that expired: the page may exist, and only the vault says.
                     found = self._existing_page(protected)
                     if found is None:
-                        self._wait(deadline)  # the check cannot answer yet; the job asks again and holds no lane
+                        self._wait(deadline)  # the page cannot be read yet; the job asks again and holds no lane
                         continue
                     if found:
                         self._note(page=found)
@@ -393,14 +393,30 @@ class _Job:
         return str(self.record["page"])
 
     def _existing_page(self, protected: bool) -> str | None:
-        """The page of these bytes: its path, "" when the check found none, or None while the check cannot answer."""
-        with self._owner():
-            lookup = duplicates.find_duplicate(
-                self.vault_root, sha256=self.record["sha256"], lane=duplicates.EVIDENCE, protected=protected,
-                keeps_original=True, rehash=False)
-        if not lookup.available:
+        """The page of these bytes under the name this job files: its path, "" when none is there, None while it cannot be read.
+
+        The duplicate index cannot answer this: it holds no payload hash for a dataset card (`duplicates.derive_page_payload`
+        reads only `evidence_file` and a companion), so it never names the page of this job. The job reads the page at its
+        own name instead, and takes it only when the page records these bytes, so a file of the same name with other
+        bytes is never attached.
+        """
+        from . import preserve
+        from .vault import parse_frontmatter, read_guarded_text
+
+        settings = sources_by_url.discussion_settings()
+        artifact, protected = preserve.evidence_artifact(
+            self.vault_root, scope=settings["scope"], category=settings["category"], filename=self._name(),
+            raw_protection=protected)
+        page = preserve.sidecar_page(artifact, protected=protected)
+        try:
+            text, _guard = read_guarded_text(self.vault_root, page)
+        except FileNotFoundError:
+            return ""
+        except (OSError, ValueError):
             return None
-        return lookup.hit.path if lookup.hit is not None else ""
+        if parse_frontmatter(text)[0].get("binary_sha256") != self.record["sha256"]:
+            return ""
+        return page.relative_to(self.vault_root).as_posix()
 
     def _hold(self) -> dict[str, Any]:
         from . import held_uploads
@@ -444,12 +460,18 @@ class _Job:
             if write_intake_kept.commit_answer(error) is False:
                 raise _End(_failed("the save of the comments was refused")) from error
             return None
-        return self._page_of_reply(reply)
+        return self._page_of_reply(reply, protected)
 
-    @staticmethod
-    def _page_of_reply(reply: Any) -> str | None:
+    def _page_of_reply(self, reply: Any, protected: bool) -> str | None:
         files = reply.get("files") if isinstance(reply, Mapping) else None
         stored = files[0] if isinstance(files, list) and files and isinstance(files[0], Mapping) else {}
+        if stored.get("state") == "failed" and stored.get("code") == "ARTIFACT_EXISTS":
+            # The name is taken. A call of this job whose answer was lost may have filed the page, so the job reads it.
+            found = self._existing_page(protected)
+            if found != "":
+                return found
+            raise _End(_failed("the name of the comments file is taken, and no page under it records these comments",
+                               code="ARTIFACT_EXISTS"))
         if stored.get("state") == "failed":
             raise _End(_failed("the store did not keep the file of the comments", file=str(stored.get("error") or stored)[:300]))
         page = stored.get("page") or (stored.get("caption") or {}).get("page")

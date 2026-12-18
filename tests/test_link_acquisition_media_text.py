@@ -8,6 +8,7 @@ real stop and start of the acquirer, with the job's record left open by the phas
 # ruff: noqa: F811 - fixtures imported from the upload-handoff module are redefined as test arguments
 from __future__ import annotations
 
+import datetime as dt
 import json
 import threading
 import time
@@ -396,7 +397,11 @@ def test_a_restart_after_the_page_was_filed_and_before_it_was_noted_files_no_sec
     assert _steps(video).count("comments") == 1
 
 
-def test_a_restart_gives_the_job_a_new_hour_to_wait_for_the_duplicate_check(saves, video, monkeypatch):
+def _stopped_after_the_page_was_filed(saves, monkeypatch) -> Path:
+    """Stop the service as the comments job has filed its page and before its record learns it; the page's file.
+
+    The record then carries a hold that has expired, as after a restart an hour later.
+    """
     real = link_comments._Job._file
     stopped: list[str] = []
 
@@ -414,25 +419,46 @@ def test_a_restart_gives_the_job_a_new_hour_to_wait_for_the_duplicate_check(save
     link_acquisition.stop_all(timeout=30)
     record = link_acquisition._read(saves.vault, link_comments.record_id(ADDRESS))
     assert record["page_asked"] and "page" not in record
-    # A job of an earlier version carries the time it opened: two hours ago must not count against this run's wait.
-    link_acquisition._write(saves.vault, record | {"opened_at": time.time() - 7200})
+    past = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+    link_acquisition._write(saves.vault, record | {"hold": record["hold"] | {"expires_at": past}})
     (filed,) = (saves.vault / "Knowledge Base").rglob("*discussion*.md")
+    return filed
+
+
+@pytest.mark.parametrize("first_answer", [None, ""], ids=["cannot_read_the_page", "misses_the_page"])
+def test_a_restart_after_the_hold_expired_finds_the_page_it_filed_and_files_no_second(saves, video, monkeypatch, first_answer):
+    _stopped_after_the_page_was_filed(saves, monkeypatch)
+    forced = 3 if first_answer is None else 1
     asked: list[int] = []
+    real = link_comments._Job._existing_page
 
-    def cannot_answer_at_first(job, protected):
+    def answers_wrongly_at_first(job, protected):
         asked.append(1)
-        return None if len(asked) <= 3 else filed.relative_to(saves.vault).as_posix()  # then the check names the page
+        return first_answer if len(asked) <= forced else real(job, protected)  # then the page itself answers
 
-    monkeypatch.setattr(link_comments._Job, "_existing_page", cannot_answer_at_first)
-    monkeypatch.setattr(link_acquisition, "_still_held", lambda handle: False)  # the hold of the first run has expired
+    monkeypatch.setattr(link_comments._Job, "_existing_page", answers_wrongly_at_first)
 
     link_acquisition.start(saves.vault)
     assert "comment 0" in saves.discussion()
 
     (source,) = saves.sources()
-    assert "discussion:" in source.read_text(encoding="utf-8") and len(asked) > 3
+    assert "discussion:" in source.read_text(encoding="utf-8") and len(asked) > forced
     assert len(list((saves.vault / "Knowledge Base").rglob("*discussion*.md"))) == 1
     assert _steps(video).count("comments") == 1
+
+
+def test_a_page_of_the_same_name_with_other_bytes_is_never_attached(saves, video, monkeypatch):
+    filed = _stopped_after_the_page_was_filed(saves, monkeypatch)
+    text = filed.read_text(encoding="utf-8")
+    recorded = next(line for line in text.splitlines() if line.startswith("binary_sha256:"))
+    filed.write_text(text.replace(recorded, "binary_sha256: " + "0" * 64), encoding="utf-8")
+
+    link_acquisition.start(saves.vault)
+
+    failed = _until(lambda: (lambda c: c if c["state"] == "failed" else None)(saves.parts()["comments"]))
+    assert "taken" in failed["reason"] and failed["next_step"]
+    (source,) = saves.sources()
+    assert "discussion:" not in source.read_text(encoding="utf-8")
 
 
 def test_a_repeat_save_after_failed_comments_reads_them_and_files_no_second_source(saves, video):

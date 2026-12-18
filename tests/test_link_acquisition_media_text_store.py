@@ -10,6 +10,7 @@ the same behaviour are in `test_link_acquisition_media_text`.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import threading
 import time
@@ -232,8 +233,9 @@ def test_a_restart_between_the_source_and_the_pointer_finishes_the_job_on_a_serv
     assert served.steps().count("comments") == 1
 
 
+@pytest.mark.parametrize("hold", ["live", "expired"])
 def test_a_restart_after_the_page_was_filed_and_before_it_was_noted_files_no_second_page_on_a_served_store_vault(
-    served, monkeypatch
+    served, monkeypatch, hold
 ):
     real = link_comments._Job._file
     stopped: list[str] = []
@@ -252,6 +254,10 @@ def test_a_restart_after_the_page_was_filed_and_before_it_was_noted_files_no_sec
     link_acquisition.stop_all(timeout=30)
     assert "page" not in link_acquisition._read(served.vault, link_comments.record_id(ADDRESS))
     assert len(served.discussion_pages()) == 1  # the store holds the page the record does not know yet
+    if hold == "expired":  # the restart comes an hour later: the same page is found by what it records, never filed again
+        record = link_acquisition._read(served.vault, link_comments.record_id(ADDRESS))
+        past = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+        link_acquisition._write(served.vault, record | {"hold": record["hold"] | {"expires_at": past}})
 
     link_acquisition.start(served.vault)
 
