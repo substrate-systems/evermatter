@@ -90,6 +90,35 @@ def test_empty_projection_initialization_copies_preexisting_origin_disposition(t
     }
 
 
+@pytest.mark.parametrize("file_number", [(1 << 64) - 5, (7 << 100) + 5], ids=["64-bit", "128-bit"])
+def test_a_file_number_above_the_sqlite_range_does_not_stop_a_review_write(tmp_path, monkeypatch, file_number):
+    """Windows reports unsigned file numbers that an SQLite INTEGER cannot hold as they are."""
+    from pathlib import Path
+
+    from evermatter import review_state
+
+    real_lstat = Path.lstat
+
+    class LargeFileNumber:
+        def __init__(self, stat):
+            self._stat = stat
+            self.st_ino = file_number
+
+        def __getattr__(self, name):
+            return getattr(self._stat, name)
+
+    def lstat(path):
+        stat = real_lstat(path)
+        return LargeFileNumber(stat) if path.name == review_state.STATE_FILENAME else stat
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    owner = review_state.ReviewStateStore(tmp_path)
+    owner.set_disposition("entity_recurrence", "off", why="intentional: stop suggestions")
+    owner.set_disposition("vocabulary_entity_instances", "normal")
+
+    assert review_state.disposition_for("entity_recurrence", payload=owner.load()) == "off"
+
+
 def test_legacy_projection_requires_rebuild_before_serving_origin_dispositions(tmp_path, monkeypatch):
     from evermatter import deferred_index, review_state
 
