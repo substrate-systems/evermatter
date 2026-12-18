@@ -36,7 +36,7 @@ A personal, hosted or Cloud vault SHALL serve read-only while its operator confi
 
 ### Requirement: Every writer of a managed install reads the same settings
 
-On a managed install, a process whose environment lacks a serving-vault setting SHALL read it from the install's `service.env` through the hooks' loader, when the install manifest names its vault as the default vault. A process on another named vault SHALL log one warning and use its own environment. When the manifest names no vault, the file's mode SHALL still hold and no other setting SHALL be read. In-process CLI writers SHALL therefore refuse new writes as the service does.
+A managed install's process whose environment lacks a serving-vault setting SHALL read it from `service.env`, when its vault is the default vault that the manifest, else the file's `EVERMATTER_VAULT_PATH`, names. A process on another vault SHALL log one warning and use its environment. When neither names a vault, only the file's mode SHALL hold. CLI writers SHALL thus refuse writes as the service does.
 
 #### Scenario: A CLI writer honours the service's mode
 
@@ -48,9 +48,14 @@ On a managed install, a process whose environment lacks a serving-vault setting 
 - **WHEN** the install manifest names another vault as the default, and a CLI command writes to this vault
 - **THEN** the command ignores the settings in `service.env`, logs one warning and reads its own environment
 
-#### Scenario: A manifest that cannot name the vault keeps the mode
+#### Scenario: The file names its vault when the manifest cannot
 
-- **WHEN** the install manifest is missing, cannot be read or names no default vault, and `service.env` turns the mode on or cannot give it
+- **WHEN** the install manifest is missing, cannot be read or names no default vault, and `service.env` sets `EVERMATTER_VAULT_PATH`
+- **THEN** a CLI writer on that vault reads the file's settings, and a CLI writer on another vault ignores them
+
+#### Scenario: A file and manifest that cannot name the vault keep the mode
+
+- **WHEN** the install manifest names no default vault, `service.env` names no vault either, and the file turns the mode on or cannot give it
 - **THEN** a CLI writer whose environment lacks the mode serves read-only, and logs one warning that names the file and how to clear the hold
 - **AND** it reads no other setting from the file
 

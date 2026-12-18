@@ -316,6 +316,7 @@ def test_a_service_file_that_cannot_say_the_mode_turns_it_on(
         assert serving_vault.read_only(vault) is True
 
     assert str(service_env) in caplog.text
+    assert "EVERMATTER_VAULT_READ_ONLY=0" in caplog.text  # the warning names the setting that clears it
 
 
 def test_a_cli_writer_on_another_vault_ignores_the_service_file(vault: Path, tmp_path: Path, monkeypatch, caplog) -> None:
@@ -820,3 +821,44 @@ def test_a_file_setting_that_holds_the_mode_past_the_environment_is_named(
         assert serving_vault.read_only(vault) is True
 
     assert "EVERMATTER_CLOUD_READ_ONLY=0" in caplog.text
+
+
+@pytest.mark.parametrize("named", ["this", "another"])
+def test_a_service_file_names_its_vault_when_the_manifest_cannot(
+    vault: Path, tmp_path: Path, monkeypatch, named: str,
+) -> None:
+    """Defect this prevents: with no manifest, one install's mode froze every vault on the machine."""
+    described = vault if named == "this" else tmp_path / "other-vault"
+    service_env = _managed_install(tmp_path, monkeypatch, vault)
+    service_env.write_text(f"EVERMATTER_VAULT_PATH={described}\nEVERMATTER_VAULT_READ_ONLY=1\n"
+                           "EVERMATTER_VAULT_LABEL=Home notes\n", encoding="utf-8")
+    (tmp_path / "managed-install.json").unlink()
+
+    if named == "this":
+        assert serving_vault.read_only(vault) is True
+        assert serving_vault.label(vault) == "Home notes"  # the file describes this vault, so all of it counts
+    else:
+        assert serving_vault.read_only(vault) is False
+        assert serving_vault.label(vault) is None
+
+
+def test_a_service_folder_link_whose_target_is_gone_turns_the_mode_on(vault: Path, tmp_path: Path, monkeypatch) -> None:
+    """Defect this prevents: a config folder link left dangling hid the file, so a CLI write landed in a frozen vault."""
+    service_env = _managed_install(tmp_path, monkeypatch, vault)
+    service_env.parent.rmdir()
+    service_env.parent.symlink_to(tmp_path / "moved-config")
+
+    assert serving_vault.read_only(vault) is True
+
+
+def test_the_override_warning_stays_quiet_when_both_spellings_are_on(
+    vault: Path, tmp_path: Path, monkeypatch, caplog,
+) -> None:
+    """Defect this prevents: a warning told the operator their own setting did not clear a mode it had turned on."""
+    _managed_install(tmp_path, monkeypatch, vault).write_text("EVERMATTER_CLOUD_READ_ONLY=1\n", encoding="utf-8")
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+
+    with caplog.at_level(logging.WARNING, logger="evermatter.serving_vault"):
+        assert serving_vault.read_only(vault) is True
+
+    assert "does not clear it" not in caplog.text
