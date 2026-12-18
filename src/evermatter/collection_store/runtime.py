@@ -2550,7 +2550,8 @@ class StoreServer:
         take_wait = "intake"
         if unqueued_write and (take_before := write_intake.unqueued_take_deadline(time.monotonic())) is not None:
             # A client write that no intake queues waits for this thread as long as a save waits before the intake
-            # queues it, then answers busy. Its bound starts after admission: a lease handoff keeps its longer wait.
+            # queues it, then answers busy, until a write of its request commits (`unqueued_take_deadline`).
+            # Its bound starts after admission: a lease handoff keeps its longer wait.
             deadline, take_wait = min(deadline, take_before), "take"
         def refuse(error):
             if on_refusal is not None:

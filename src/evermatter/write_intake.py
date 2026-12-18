@@ -902,9 +902,12 @@ def unqueued_take_deadline(now: float) -> float | None:
     ``now``, as an eligible save does before the intake queues it, and then answers busy. Nothing
     lands later for it, so waiting out the mutation timeout behind long store work only delays the
     retry that its caller makes anyway. The intake's own replay and a redeem keep their waits, and a
-    zero intake wait leaves every write as it was.
+    zero intake wait leaves every write as it was. So does a write whose request already committed
+    another write (`writer_lease.request_committed`): a busy answer then would leave the request half applied.
     """
-    if _REPLAY.get() is not None or _REDEEM.get() is not None:
+    from . import writer_lease
+
+    if _REPLAY.get() is not None or _REDEEM.get() is not None or writer_lease.request_committed():
         return None
     wait = intake_wait_seconds()
     return now + wait if wait > 0 else None
