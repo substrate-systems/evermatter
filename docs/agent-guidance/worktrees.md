@@ -62,13 +62,13 @@ you must operate on the primary.
 
 ## Merging main into a task branch
 
-All hand-authored scaffold skill files under `src/evermatter/_scaffold/` carry one shared `skill_contract` stamp line. When both sides changed any skill, every one of those files conflicts on that line. Taking one side's whole file then silently drops the other side's skill text, and every generator check and CI test still passes.
+Each hand-authored `SKILL.md` under `src/evermatter/_scaffold/` carries one shared `skill_contract` stamp line. When both sides changed any skill, every one of those files conflicts on that line. Taking one side's whole file then silently drops the other side's skill text, and every generator check and CI test still passes.
 
-1. Resolve a wholly generated file (a bundle zip, anything under `plugins/cloud/generated/` or `plugins/claude-code/`) to either side.
+1. Resolve a wholly generated file to either side: a bundle zip, anything under `plugins/cloud/generated/` or `plugins/claude-code/`, `tests/fixtures/mcp_*tool_schemas.json`, `src/evermatter/tool_surface_contract.json` and `docs/capabilities.md`.
 2. Resolve every hand-authored file hunk by hunk, never by taking one side's whole file.
-3. Run every generator: `scripts/refresh-skill-contract.py`, `scripts/dump-tool-schemas.py`, `scripts/cloud-plugin.py build`, `evermatter package-skills --plugin-root plugins/claude-code` and `scripts/generate-capabilities.py`.
+3. Run every generator: `scripts/refresh-skill-contract.py`, `scripts/dump-tool-schemas.py`, `scripts/cloud-plugin.py build`, `uv run evermatter package-skills --plugin-root plugins/claude-code` and `scripts/generate-capabilities.py`.
 4. Stage every file the generators changed, then commit the merge.
-5. With `git status --porcelain` empty, run the generator checks and `tests/test_connector_guardrails.py`.
+5. With `git status --porcelain` empty, run the generator checks, `tests/test_connector_guardrails.py` and `tests/test_plugin_sync.py`.
 6. Run `git show --remerge-diff HEAD -- . ':!plugins/cloud/generated' ':!plugins/claude-code' ':!*.zip'`, and confirm that each removed line was meant to go.
 
 Step 5 needs a clean tree because a check reads the working tree, not the commit. Step 6 is the only check that sees text dropped outside a conflict.
