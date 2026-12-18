@@ -271,6 +271,7 @@ def test_a_run_refuses_before_any_session_when_its_judge_cannot_answer(tmp_path,
     arm = tmp_path / "arm"
     (arm / "src" / "evermatter").mkdir(parents=True)
     (arm / "plugins" / "claude-code").mkdir(parents=True)
+    (arm / "pyproject.toml").write_text("[project]\ndependencies = []\n", encoding="utf-8")
     argv = ["--admit", "state", "--arm", f"main={arm}", "--case", "refused-write-surfaces",
             "--run-root", str(tmp_path / "run")]
     with pytest.raises(SystemExit, match="judge cannot answer, so no session ran: judge exited with 1"):

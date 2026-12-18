@@ -233,13 +233,13 @@ def test_bound_direct_record_query_uses_the_store_without_file_authority(paired)
 
 def _query_parity_projection(result):
     projected = deepcopy(result)
-    for key in ("snapshot", "continuation", "generated_at", "source_versions", "source_hashes"):
+    # A store row knows when it last changed; a file collection's reply says once, in `row_ages`, that it does not.
+    for key in ("snapshot", "continuation", "generated_at", "source_versions", "source_hashes", "row_ages"):
         projected.pop(key, None)
     for row in projected.get("rows", []):
         # The row `id` embeds the item version, which differs between the two modes.
         row.pop("item_version", None)
         row.pop("id", None)
-        # A store row knows when it last changed; a file row's age is unknown by design.
         for slot in (*record_currency.CHANGED_SLOTS, *record_currency.BASIS_SLOTS, *record_currency.NOTE_SLOTS):
             row.pop(slot, None)
     if isinstance(projected.get("aggregate"), dict):
