@@ -2360,6 +2360,8 @@ def _with_readable_columns(
     """
     if query.get("expand_children") or query.get("expand_child") is not None:
         return collections.CollectionError(error.code, error.reason)
+    if "follow_link" in error.details:
+        return error  # The field is readable; the reply hands over the call that follows its link.
     names = collections.listed_within(record_formats.query_columns(readable))
     return collections.CollectionError(error.code, f"{error.reason}; readable columns: {names}")
 

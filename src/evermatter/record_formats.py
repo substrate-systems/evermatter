@@ -31,7 +31,7 @@ from . import (
 from . import structured_collections as collections
 from .collection_profiles import profile_for
 from .governance import egress
-from .query_compat import DEFAULT_DATE_COLUMN
+from .query_compat import DEFAULT_DATE_COLUMN, DEFAULT_OP
 
 _MARKER = re.compile(rb"<!--\s*exomem-record-id:\s*([0-9a-fA-F-]{36})\s*-->")
 _HEADING = re.compile(rb"^(#{1,6})\s+(.+?)\s*(?:\r?\n|$)")
@@ -3242,6 +3242,7 @@ def query_collection(
         sort_by=sort_by,
         aggregate=aggregate,
         date_column=date_column,
+        descending=bool(descending),
     )
     if project_values is not None:
         filters = _emitted_link_filters(manifest, filters)
@@ -4154,8 +4155,9 @@ def _validate_query_projection_fields(
     sort_by: str | None,
     aggregate: str | None,
     date_column: str | None,
+    descending: bool = False,
 ) -> None:
-    """Refuse undeclared fields before canonical rows enter query machinery."""
+    """Refuse undeclared fields, and a path through a declared reference, before canonical rows enter query machinery."""
     allowed = collections._saved_view_selected_fields(
         set(query_columns(manifest)),
         collections._saved_view_child_shapes(manifest.storage, manifest.child_tables),
@@ -4181,6 +4183,61 @@ def _validate_query_projection_fields(
                 "INVALID_RECORD_QUERY_FIELD",
                 f"query field {shown[:64]!r} is not available in the safe projection",
             )
+    # After every name passed, so a withheld name still reads as an absent one whichever argument holds it.
+    for raw in requested:
+        if type(raw) is str and "." in raw:
+            _refuse_a_link_path(manifest, raw, filters, columns, sort_by, descending)
+
+
+#: The longest hand-over call that the refusal writes into its message; a longer one is only in `details`.
+_HAND_OVER_MESSAGE_BYTES = 400
+
+
+def _refuse_a_link_path(
+    manifest: collections.CollectionManifest, raw: str, filters: list[dict] | None,
+    columns: list[str] | None, sort_by: str | None, descending: bool,
+) -> None:
+    """Refuse a plain filter, sort or column that names a path through a declared reference.
+
+    Only a path that starts with a declared reference's own name is refused; any other dotted path meets the
+    checks it always met. The plain query reads the row alone, so it cannot follow the link; it fails after it
+    has started, as a busy store. The typed v1 query follows it, so the refusal hands over that call, built
+    from the caller's own filters.
+    """
+    declaration = next((found for found in collections.declared_references(manifest.schema)
+                        if raw.startswith(f"{found.dotted}.")), None)
+    if declaration is None:
+        return
+    # A system column such as the row version is no field of the typed query: the plain query adds it on its own.
+    selected = [name for name in columns or () if type(name) is str and ("." in name or name in manifest.schema.fields)]
+    query: dict[str, Any] = {"version": 1}
+    if declaration.many:
+        # The typed query refuses a path through a link that holds several values; `related` opens it.
+        selected = [name for name in selected if "." not in name]
+        how = "a link that holds several values opens through related, not a path"
+    else:
+        how = "a plain filter, sort or column does not follow a link"
+    if selected:
+        query["select"] = selected
+    if declaration.many:
+        query["related"] = [declaration.dotted]
+    else:
+        conditions = [{"field": item["column"], "op": item.get("op", DEFAULT_OP),
+                       **({"value": item["value"]} if "value" in item else {})}
+                      for item in filters or () if isinstance(item, Mapping) and type(item.get("column")) is str]
+        if conditions:
+            query["where"] = conditions[0] if len(conditions) == 1 else {"all": conditions}
+        if type(sort_by) is str:
+            query["order_by"] = [{"field": sort_by, "direction": "desc" if descending else "asc"}]
+    example = json.dumps(query, ensure_ascii=False, separators=(", ", ": "))
+    if len(example.encode("utf-8")) > _HAND_OVER_MESSAGE_BYTES:
+        example = '{"version": 1, "select": [...], "where": {"field": "<path>", "op": "eq", "value": ...}}'
+    message = (f"query field {raw[:64]!r} goes through the link {declaration.dotted!r} to another collection, and {how}. "
+               f"Send the same collection with options={{\"query\": {example}}} instead.")
+    if not declaration.key and not declaration.many:
+        message += (f" When the path ends in the linked collection's key field, filtering {declaration.dotted!r} "
+                    "itself with the same value returns the same rows.")
+    raise collections.CollectionError("INVALID_RECORD_QUERY_FIELD", message, {"follow_link": {"options": {"query": query}}})
 
 
 def _enforce_selected_child_cap(

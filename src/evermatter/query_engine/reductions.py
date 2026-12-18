@@ -369,7 +369,9 @@ def scan_parts(
                 f"{layout.items} i LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id", decode_typed, 2)
 
     if not allow_row_fallback:
-        raise RecordVisitLimit
+        # No cheap route reads these fields: one has no stored column, such as a field a later revise added.
+        # That is a fact about the plan, not a busy store, so the ordinary snapshot read answers instead.
+        raise QueryError("QUERY_UNAVAILABLE", "the fast route has no column for one of the fields")
 
     if layout is None:
         # The scan restricts i.collection_id to this admission. Reuse its proof for the bounded blob read.
