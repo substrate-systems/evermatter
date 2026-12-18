@@ -42,17 +42,28 @@ The set is the closure over these links. Code branches on these three values and
 
 ### D3. One commit is the point of no return
 
-While a governed deletion or recovery is open on one of the paths, the confirmation refuses with that reason and the link stays usable. Otherwise one store commit:
+The marker and the keys live in a small database of their own beside the store, listed in the sidecar registry. A return to file mode rebuilds the vault from its files and leaves this database alone, and the next migration reads it. Two files have no common commit, so the order decides:
 
-- writes the marker: the reference, the date, the state `purging` and the list of work left;
-- writes the keys that block a return: each path, and a digest of each page's bytes, of each original that no other page uses, and of the saved address;
-- deletes the page rows, the binary records, the held bodies, and the rows that outlive a page by design, which are unit anchors, relationships with their history, identities and earlier paths;
-- keeps the Source's sensitivity class under its retired name, without text, because pages that cite it may be protected by it;
-- queues the removal of each projected file and writes the ordinary audit rows.
+1. **Prepare.** Write the marker with the state `prepared`, the reference, the date and the list of work, and the keys that block a return. The keys are digests: of each case-folded path, of each page's bytes, of each original that no other page uses, and of the saved address. A `prepared` marker blocks nothing.
+2. **Commit.** One store commit deletes the canonical rows: the pages, the binary records, the held bodies, and the stored relationships with their history. Its audit rows carry the marker's identity in their reason. It also queues one purge intent for each deleted page, and an audited projection intent for each page that stays and had a relationship to the Source.
+3. **Settle.** The marker becomes `purging`.
+
+The audit rows decide after a stop. A `prepared` marker whose identity they hold becomes `purging`. Any other is deleted, and nothing was removed. The person's link is spent only by the commit. A return to file mode and a migration settle every `prepared` marker first.
+
+The purge intent clears the unit anchors, the identity rows and the earlier paths, which outlive an ordinary delete by design. So the commit grows with the pages of the set and not with their units or links. It keeps the Source's sensitivity class under its retired name, without text, because pages that cite it may be protected by it. An anchor that a relationship wrote into a page that stays is that page's own text, and it stays.
+
+A removal of many pages can hold the store longer than an ordinary write. It is a rare act that the person confirmed, so the bar for governed write holds leaves it out by name.
+
+While a governed deletion or recovery is open on one of the paths, the confirmation refuses with that reason and the link stays usable. The recovery's own guard answers that question.
 
 An original's bytes go only when no other binary record in the store holds the same digest. The commit reads that from the store's own table, because the derived media ledger can answer "unknown". The file is deleted later, so the work step reads the table again just before it deletes. It holds the guard that a filing of the same bytes also takes from that read until the file is gone. A person who saves the same file again in between keeps it.
 
-**Freed space.** Backups copy free pages too, so a deleted row is not enough. Every connection that writes the store, a sidecar or a state database turns on `secure_delete`, through one shared helper, because the setting holds for one connection only. That setting does not reach a full-text index: its old segments keep the deleted words. The first removal in a vault therefore sets the `secure-delete` option on each full-text table, optimizes it, and rewrites each database file once with `VACUUM`, which also clears what earlier edits left. Later removals need no rewrite. A build of SQLite without that option optimizes the full-text tables after every removal instead. The rewrite runs on the store thread as part of the work list and needs free disk of up to twice the file's size. Without that space, the place reads `unknown` with this reason.
+**Freed space.** Backups copy free pages too, so a deleted row is not enough. Every connection that writes the store, a sidecar or a state database turns on `secure_delete`, through one shared helper, because the setting holds for one connection only. That setting does not reach a full-text index: its old segments keep the deleted words. The first removal in a vault therefore clears each database file once, which also clears what earlier edits left:
+
+- The full-text index is rebuilt from the store into a new file and swapped in, by the rebuild that exists. The new tables have the `secure-delete` option. `VACUUM` is wrong here: it may renumber rows without an integer key, and the full-text tables point to pages by that number, so search would name the wrong pages.
+- Every other database is rewritten with `VACUUM`, when each table that another one points to by row number has an integer primary key. The registries of D6 state this for each file, and the walk test checks it. A file that fails the check is rebuilt, or its place reads `unknown`.
+
+Later removals need neither. A build of SQLite without the option optimizes the full-text tables after every removal instead. The store's own rewrite runs where the store's writer runs and holds the writer lease. Saves wait in the queue for busy stores. It needs free disk of up to twice the file's size. Without that space, the place reads `unknown` with this reason.
 
 ### D4. The work after the commit finishes by itself
 
@@ -64,30 +75,30 @@ Each step can repeat, and its result is written to the marker:
 4. Clear each other place that the registries of D6 name, in the way that its entry says, then check it. These are the sidecar indexes and the state files and databases.
 5. Close queued, failed and kept saves, upload holds, fetch jobs and comments jobs that carry the Source, and delete their arguments. They are found by reference, by address or by digest, never by words in their text.
 6. Clear the description of the Source in the activity log and the index page, and delete its held exports.
-7. Do the rewrite of D3 when this is the vault's first removal, then truncate each write-ahead log.
+7. Clear the database files as D3 says when this is the vault's first removal, then truncate each write-ahead log. Truncation waits for readers, so it has a deadline. When the deadline passes, the item stays on the work list.
 
 Then the marker's state becomes `removed`, and the list of work, which holds names, is deleted.
 
-A crash before the commit leaves nothing changed. After it, the next start reads `purging` and goes on.
+A crash before the commit leaves nothing changed. After it, the next start goes on with the work.
 
 ### D5. Nothing brings it back
 
 Content enters a store-mode vault through five doors, and each one asks the same function about the keys, through an index:
 
-- the store commit, for pages and binary records;
+- the store commit, for pages and for binary records, also when an outside new or renamed file is imported as a record change;
 - the record of a held outside edit, which the projector and the importer write in their own transactions;
 - the migration into store mode, also after a rollback;
 - the pool's hydration of an original from a replica;
 - the fetch of an address.
 
-None of them looks anything up when the vault has no marker. The marker and key tables survive a rollback to file mode, and the next migration reads them.
+None of them looks anything up when the vault has no marker. The keys hold for a path in any letter case, as the store's paths do.
 
 - **A file that returns** matches by bytes, or by path with the Source's own reference inside. The importer does not adopt it. The marker records that a file returned, and the person chooses to delete it or to keep it as new. Another file at the same path is an ordinary file.
 - **A queued save that was accepted before the removal** is refused at replay, by the time when it was accepted.
 - **A fetch or comments job that started before the removal** is refused the same way.
 - **A new save after the removal** succeeds and retires the keys that it matches. The person may change their mind.
 
-A service that does not know the marker must not write to the store, so the change raises the store's schema version.
+A release from before this change does not read the keys. After a downgrade, a file that returns is adopted as today. The release notes say so. Raising the store's schema version would prevent it, at the cost of blocking every downgrade.
 
 ### D6. The list of places
 
@@ -133,6 +144,6 @@ A caller who is not the owner gets the ordinary not-found answer for the old ref
 - **A place nobody listed.** The walk test and a byte scan of the whole state directory in the proof are the guard.
 - **Larger commits.** Each door gets one indexed lookup, only in a vault that has a marker.
 - **A replica store that never comes back.** The removal would stay open. The owner can give that replica up, and it then counts as a kept copy with no end date.
-- **The rewrite changes row numbers.** SQLite may renumber rows in a table without a key. The proof compares search results before and after it.
+- **A file that points to rows by number.** A rewrite would silently break it. The registry states it and the walk test checks it, and the proof compares search results before and after.
 - **The first removal is slow.** It rewrites each database file once, and saves wait while the store's own file is rewritten. The plan says so before the person confirms.
 - **A replica store without delete.** The copy stays until the person deletes it there. The reply names it.

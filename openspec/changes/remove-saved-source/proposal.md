@@ -39,10 +39,10 @@ The delete path of the vault store already removes a page row, queues the file's
 - `original-replica-custody`: the filesystem store can delete one replica, for a removal only.
 - `busy-write-intake`: a removal deletes the arguments of a failed save that carries the Source.
 
-The store's rule for files that return is in the active change `make-vault-store-canonical`. `source-removal` states the exception, and a task here adds a sentence to that change, after its owner has reviewed it.
+- `canonical-vault-store`: an outside file of a removed Source is not adopted, and a removal stays out of the bar for write holds. This delta is written when `make-vault-store-canonical` has been archived, because it must modify the canonical text. The store code merges after that.
 
 ## Impact
 
 - Code: the store's commit and schema, the importer, the projector, the original pool, the table and sidecar registries, the queued-save replay, link acquisition and the confirmation page.
-- Data: two new store tables, in the next free schema version when this change merges.
+- Data: one small database beside the store for the markers and keys. The store's schema does not change.
 - `erase-captured-source-in-store` is withdrawn unbuilt. This change replaces its store work, and the rest of it served only enrolled Sources.

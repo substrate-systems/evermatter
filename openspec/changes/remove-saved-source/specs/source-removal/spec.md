@@ -95,11 +95,15 @@ In each store that can delete, the service SHALL delete a replica version of a r
 
 ### Requirement: One commit removes, and the rest finishes by itself
 
-One store commit SHALL remove the Source's pages and write a marker that holds the reference, the date and the work left, and no content. A stop before that commit SHALL leave everything as it was. After it, the service SHALL finish the remaining work without another call, also after a restart.
+One store commit SHALL remove the Source's pages. A marker outside the store SHALL hold the reference, the date, the work left and digests, and no content and no readable path after the work ends. The commit's audit rows SHALL decide whether a marker counts. A stop before that commit SHALL leave everything as it was. After it, the service SHALL finish the remaining work without another call, also after a restart.
 
 #### Scenario: A stop during the work
 - **WHEN** the service stops after the commit and before the original is deleted
 - **THEN** the Source cannot be read or found at the next start, and the service deletes the original
+
+#### Scenario: A stop between the marker and the commit
+- **WHEN** the service stops after it wrote the marker and before the commit
+- **THEN** the next start deletes the marker, the Source is unchanged, and nothing is blocked
 
 #### Scenario: A stop before the commit
 - **WHEN** the service stops after the person confirmed and before the commit
@@ -132,6 +136,10 @@ The store SHALL refuse a page or an original of a removed Source that comes from
 #### Scenario: A comments job that was running
 - **WHEN** a comments job of the Source ends after the removal
 - **THEN** no discussion page is filed
+
+#### Scenario: The same path in other letters
+- **WHEN** the removed Source's file returns at its path in another letter case
+- **THEN** the service does not add it to the store
 
 #### Scenario: Another file at the same path
 - **WHEN** a person puts a different file at the removed Source's path
@@ -180,6 +188,10 @@ The service SHALL overwrite the space that a removal or an earlier edit freed in
 #### Scenario: An older wording of the Source
 - **WHEN** the Source's page was edited before the removal and the old wording is still in freed space
 - **THEN** after the removal a byte search finds neither wording
+
+#### Scenario: Search after the first removal
+- **WHEN** the first removal in a vault has rebuilt and rewritten its files
+- **THEN** each search gives the same pages as before, without the removed Source
 
 #### Scenario: A scan of the files
 - **WHEN** a removal has finished
