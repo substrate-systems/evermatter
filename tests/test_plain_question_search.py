@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import pytest
 from test_derived_identifier_egress import _call
-from test_find_release_borrowed import EXTERNAL, OWNER, RULE_ID, SCOPE_ID, _drop_caches
+from test_find_release_borrowed import EXTERNAL, RULE_ID, SCOPE_ID, _drop_caches
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 
 from evermatter import commands
-from evermatter.governance.principal import RequestPrincipal, request_scope
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
+OWNER = owner_principal()
 NOTES = "Knowledge Base/Notes/Post"
 PRIVATE = f"{NOTES}/Private"
 QUESTION = "Which courier do we use for parcels abroad?"
@@ -104,7 +105,7 @@ def test_a_page_the_caller_may_not_see_neither_answers_nor_holds_an_answer_back(
     does not stop the question's answer."""
     assert _paths(post, "depot noon", limit=1) == [PRIVATE_DEPOT]
     assert _paths(post, "depot noon", EXTERNAL, limit=5) == [OLD_DEPOT]
-    served = str(_call(post, EXTERNAL, "search_memory", query="depot noon", mode="keyword", limit=5))
+    served = str(_call(post, EXTERNAL, "ask_memory", query="depot noon", mode="keyword", limit=5))
     assert OLD_DEPOT in served
     assert PRIVATE not in served
 
