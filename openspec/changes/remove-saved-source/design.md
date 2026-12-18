@@ -42,17 +42,18 @@ The set is the closure over these links. Code branches on these three values and
 
 ### D3. One commit is the point of no return
 
-The marker and the keys are tables in the store's own file, so one commit covers the deletion and its record. There is no state in between. They are created by the store's idempotent statements, as `store_path_keys` is, so the schema version does not change. They are not listed among the objects that a return to file mode drops, so they outlive it, as the audit rows do, and the next migration finds them in the same file. A backup copies them together with the pages that they speak about. The copy of the Records part of the store leaves them empty, like the other store-mode tables. A store that is rebuilt from that copy alone has therefore lost its keys, and a file that returns after that is adopted. The documentation of that repair says so.
+The marker and the keys are tables in the store's own file, so one commit covers the deletion and its record. There is no state in between. They are created by the store's idempotent statements, as `store_path_keys` is, so the schema version does not change. They belong to the store-mode tables that a return to file mode keeps, as the audit rows do, so the next migration finds them in the same file. A backup copies them together with the pages that they speak about. The copy of the Records part of the store leaves them empty, like the other store-mode tables. A store that is rebuilt from that copy alone has therefore lost its keys, and a file that returns after that is adopted. The same holds for a portable export made before the removal, when it is imported. The documentation of both says so.
 
 The commit:
 
 - deletes the canonical rows: the pages, the binary records, the held bodies, and the stored relationships with their history;
+- deletes what outlives an ordinary delete by design: the unit anchors, the identity rows and the earlier paths of each page. No new page can hold the path yet, so the path decides;
 - writes the marker: the reference, the date, the state `purging` and the list of work;
 - writes the keys that block a return, as digests: of each case-folded path, of each page's bytes, of each original that no other page uses, and of the saved address;
 - queues the ordinary work for a deleted page, and an audited projection for each page that stays and had a relationship to the Source;
 - keeps the Source's sensitivity class under its retired name, without text, because pages that cite it may be protected by it.
 
-The commit grows with the pages of the set and not with their units or links. The unit anchors, the identity rows and the earlier paths outlive an ordinary delete by design. A step of D4 clears them by the Source's own references, so a new page at the same path keeps its rows. An anchor that a relationship wrote into a page that stays is that page's own text, and it stays. The citing page's stored text does not change. Its projected file loses the relationship line, and the plan lists each such page.
+The number of statements grows with the pages of the set and not with their units or links, because one statement for each table and page clears the rows. An anchor that a relationship wrote into a page that stays is that page's own text, and it stays. The citing page's stored text does not change. Its projected file loses the relationship line, and the plan lists each such page.
 
 A removal of many pages can hold the store longer than an ordinary write. It is a rare act that the person confirmed, so the bar for governed write holds leaves it out by name.
 
@@ -60,28 +61,32 @@ While a governed deletion or recovery is open on one of the paths, the confirmat
 
 An original's bytes go only when no other binary record in the store holds the same digest. The commit reads that from the store's own table, because the derived media ledger can answer "unknown". The file is deleted later, so the work step reads the table again just before it deletes. It holds the guard that a filing of the same bytes also takes from that read until the file is gone. A person who saves the same file again in between keeps it.
 
-**Freed space.** Backups copy free pages too, so a deleted row is not enough. Three things clear it, in the store's file and in each other database that the registries of D6 name:
+**Freed space.** Backups copy free pages too, so a deleted row is not enough. From this release on, every connection that writes the store, a sidecar or a state database overwrites what it deletes (`secure_delete`), through one shared helper, because the setting holds for one connection only. A removal then merges the full-text indexes in small steps until one segment is left, because an old segment keeps deleted words. Other saves run between the steps.
 
-- Every connection that writes turns on `secure_delete`, through one shared helper, because the setting holds for one connection only. Deleted content is then overwritten.
-- Each full-text table gets the `secure-delete` option, which takes deleted words out of the index at once. Words that earlier edits deleted can remain in its old segments, so the first removal merges them, with the extension's merge command in steps. A build of SQLite without the option merges after every removal.
-- Each removal overwrites the free pages that earlier edits or an older release left. It writes blank rows in small transactions until no free page is left, and then drops them.
+This clears a Source that was first saved after overwriting began. It does not clear an older one. Wordings that earlier releases deleted can lie anywhere in the file, also inside pages that are still in use, and nothing can find them. The store therefore records when overwriting began. For a Source that was saved before that date, the places "leftover fragments in the database" and "backups" read `unknown`, with that reason and no end date. The plan says this before the person confirms. The store revision decides which Source is older, not a clock. No read and no search can reach a fragment.
 
-No file is rewritten with `VACUUM`. Pages and their full-text rows are joined by row number, SQLite may renumber such rows in a rewrite, and the store's file cannot be rebuilt from itself. The steps above keep every row number, need no second copy on disk and let other saves run in between.
+Left out, each after a scratch run:
 
-A scratch database showed old wordings of a page in free pages, in old full-text segments and inside pages still in use. These steps cleared all of them and kept every row number. An edit long ago can in theory have left a fragment in a page that the removal does not touch. The byte scan in the proof looks for that case. If it finds one, the remedy is to write the rows of that table again in place, which also keeps the row numbers.
+- `VACUUM` once. Pages and their full-text rows are joined by row number, and SQLite may renumber such rows. The store's file cannot be rebuilt from itself.
+- The `secure-delete` option of FTS5. It left an index that failed its integrity check, on SQLite 3.45.1 and 3.53.1.
+- Blank rows over the free pages. They do not reach pages still in use.
+
+A one-time cleaning that would settle the older Sources is a change of its own.
 
 ### D4. The work after the commit finishes by itself
 
 Each step can repeat, and its result is written to the marker:
 
-1. Clear the unit anchors, the identity rows and the earlier paths by the Source's references. Delete the projected files and the previews. A file whose bytes are not those of the confirmed set is left alone and reported as a returned file.
+1. Delete the projected files and the previews. A file whose bytes are not those of the confirmed set is left alone and reported as a returned file.
 2. Delete each original from the pool after the second check of D3. This needs a new removal call there, because today only cache eviction deletes a pool file.
 3. Delete each replica version that no other live binding lists, in each store that can delete. Only filings of the same bytes share a stored version, so the digest check of D3 in the store's own table decides this too. The publication guard is held from that read until the version is gone, also when a store comes back later. A read that cannot answer keeps the version. First retire the Source's own replica rows and queued copies, and the damage record of the version that goes. A copy of the original that is still uploading at the commit is deleted when it ends, or listed as remaining. A check then does not take the missing version for damage and does not copy it back. The `filesystem` store gets a removal call for this. A B2 store has a key without a delete right on purpose, so its copy is a kept copy. While a store that can delete is away, the item stays on the work list and the reply says `remaining`.
 4. Clear each other place that the registries of D6 name, in the way that its entry says, then check it. These are the sidecar indexes and the state files and databases.
 5. Close queued, failed and kept saves, upload holds, fetch jobs and comments jobs that carry the Source, and delete their arguments. They are found by reference, by address or by digest, never by words in their text.
 6. Clear the description of the Source in the activity log and the index page, and delete its held exports.
 7. Delete the names and paths from the list of work, which then holds only kinds and states.
-8. Overwrite the freed space as D3 says, then truncate each write-ahead log. Truncation waits for readers, so it has a deadline. When the deadline passes, the item stays on the work list.
+8. Merge the full-text indexes as D3 says, then truncate each write-ahead log. Truncation waits for readers, so it has a deadline. When the deadline passes, the item stays on the work list.
+
+An item that waits for a replica store which is away does not hold up the other steps. It keeps only the store's name and the version's identifier.
 
 Then the marker's state becomes `removed`. A crash before the commit leaves nothing changed. After it, the next start goes on with the work.
 
@@ -148,5 +153,7 @@ A caller who is not the owner gets the ordinary not-found answer for the old ref
 - **A place nobody listed.** The walk test and a byte scan of the whole state directory in the proof are the guard.
 - **Larger commits.** Each door gets one indexed lookup, only in a vault that has a marker.
 - **A replica store that never comes back.** The removal would stay open. The owner can give that replica up, and it then counts as a kept copy with no end date.
-- **The first removal takes longer.** It merges the old segments of each full-text index. The work runs in steps, and the reply says `purging` until it ends.
+- **Merging an index takes time.** It rewrites the whole full-text index in steps, and the reply says `purging` until it ends.
+- **An older release writes in between.** It does not overwrite what it deletes. The release notes say that a removal after a downgrade can leave fragments.
+- **A repair that replaces the file.** The index repair of file mode builds a new file. A test proves that it never runs on the store's file.
 - **A replica store without delete.** The copy stays until the person deletes it there. The reply names it.

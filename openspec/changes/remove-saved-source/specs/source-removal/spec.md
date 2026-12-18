@@ -187,16 +187,20 @@ The reply SHALL give each place one state from `removed`, `remaining` and `unkno
 
 ### Requirement: Freed space holds no removed text
 
-The service SHALL overwrite the space that a removal or an earlier edit freed in the store, in each sidecar index with its full-text tables and in each state database, before it reports the place as `removed`. A backup made after the removal SHALL hold no text of the Source outside a kept copy that the reply lists.
+Every connection that writes the store, a sidecar or a state database SHALL overwrite what it deletes, and the store SHALL record when this began. After the removal of a Source first saved later than that, the service SHALL clear the full-text indexes of its words before it reports those places as `removed`. For an older Source it SHALL report leftover fragments in the database and in backups as `unknown`, with the reason.
 
 #### Scenario: An older wording of the Source
-- **WHEN** the Source's page was edited before the removal and the old wording is still in freed space
-- **THEN** after the removal a byte search finds neither wording
+- **WHEN** a Source saved after overwriting began was edited before its removal
+- **THEN** after the removal a byte search finds no wording of it
 
-#### Scenario: Search after the first removal
-- **WHEN** the first removal in a vault has cleared the freed space
-- **THEN** each search gives the same pages as before, without the removed Source
+#### Scenario: A Source from before this release
+- **WHEN** the owner removes a Source that was saved before overwriting began
+- **THEN** no read or search finds it, and the reply says that fragments of its text may remain in the database file and its backups
+
+#### Scenario: Search after a removal
+- **WHEN** a removal has cleared the full-text indexes
+- **THEN** each search gives the same pages as before, without the removed Source, and each index passes its integrity check
 
 #### Scenario: A scan of the files
-- **WHEN** a removal has finished
+- **WHEN** the removal of a Source saved after overwriting began has finished
 - **THEN** a byte search of the vault, the state directory and the original pool, without the kept copies that the reply lists, finds no text that only the Source held
