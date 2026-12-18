@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from functools import partial
@@ -313,30 +313,29 @@ class BoundReference:
         """
         return self._readable(self.session.lookup_values(self.collection_id, target.row_id, fields))
 
-    def read_many(self, targets: Sequence[Target], fields: Sequence[str]) -> dict[Target, dict]:
-        """What `read` gives for each of ``targets``, from one statement instead of one for each row.
+    def read_many(self, targets: Sequence[Target], fields: Sequence[str]) -> Iterator[tuple[Target, dict]]:
+        """Each of ``targets`` with what `read` gives for it, from one statement instead of one for each row.
 
         A filter through a link reads every row it resolves to, and a statement a row ran out of the
-        interactive time at a few thousand rows.
+        interactive time at a few thousand rows. Rows come one by one, so the caller can stop at its bound.
         """
         if not targets:
-            return {}
+            return
         from . import reductions
 
         by_row = {target.row_id: target for target in targets}
         sql, decode = reductions._scan_sql(
             self.session, self.collection_id, self._target.layout,
             "i.row_id IN (SELECT value FROM json_each(?))", tuple(sorted(fields)), with_row_id=True)
-        found = {}
         self.session.check()
-        for raw in self.session.connection.execute(sql, (self.collection_id, json.dumps(list(by_row)))):
-            try:
-                row_id, values = decode(raw)
-            except (typed_storage.TypedStorageError, ValueError, TypeError) as error:
-                raise QueryError("QUERY_UNAVAILABLE") from error
-            found[by_row[row_id]] = self._readable(values)
+        with closing(self.session.connection.execute(sql, (self.collection_id, json.dumps(list(by_row))))) as rows:
+            for raw in rows:
+                try:
+                    row_id, values = decode(raw)
+                except (typed_storage.TypedStorageError, ValueError, TypeError) as error:
+                    raise QueryError("QUERY_UNAVAILABLE") from error
+                yield by_row[row_id], self._readable(values)
         self.session.check()
-        return found
 
     def _readable(self, values: dict) -> dict:
         """``values`` of a target row without the links to pages that the caller may not read."""

@@ -3244,7 +3244,8 @@ def query_collection(
         date_column=date_column,
         plain={"filters": filters, "columns": columns, "sort_by": sort_by, "descending": descending,
                "limit": limit, "date_from": date_from, "date_to": date_to, "date_column": date_column,
-               "aggregate": aggregate, "expand_children": expand_children, "expand_child": expand_child},
+               "aggregate": aggregate, "expand_children": expand_children, "expand_child": expand_child,
+               "output_format": output_format},
     )
     if project_values is not None:
         filters = _emitted_link_filters(manifest, filters)
@@ -4195,8 +4196,11 @@ def _validate_query_projection_fields(
             _refuse_a_link_path(manifest, raw, plain)
 
 
-#: The longest hand-over call that the refusal writes into its message; a longer one is only in `details`.
-_HAND_OVER_MESSAGE_BYTES = 400
+#: The plain query arguments that cannot stand beside a typed query, so a hand-over to one clears them.
+# nosemgrep: ep-word-set -- the query's argument names, fixed by the tool schema
+_PLAIN_ONLY = ("filters", "columns", "sort_by", "descending", "limit", "continuation", "aggregate", "date_from",
+               "date_to", "date_column", "expand_children", "expand_child", "output_format", "view", "detail",
+               "include_agent_history", "lifecycle")
 
 
 def _refuse_a_link_path(
@@ -4206,8 +4210,8 @@ def _refuse_a_link_path(
 
     Only a path that starts with a declared reference's own name is refused; any other dotted path meets the
     checks it always met. The plain query reads the row alone, so it cannot follow the link; it fails after it
-    has started, as a busy store. The typed v1 query follows it, so the refusal hands over that call, built
-    from all of the caller's arguments, and names each part that the call leaves out.
+    has started, as a busy store. The typed v1 query follows it, so the refusal's retry is that call, built from
+    all of the caller's arguments, and the message names each part that the call leaves out.
     """
     references = collections.declared_references(manifest.schema)
 
@@ -4245,27 +4249,31 @@ def _refuse_a_link_path(
     omitted += [f"the filter on {name}" for _, name in named if not carried(name)]
     if kept := [leaf for leaf, name in named if carried(name)]:
         query["where"] = kept[0] if len(kept) == 1 else {"all": kept}
-    if "order_by" in query and not carried(query["order_by"][0]["field"]):
-        omitted.append(f"the sort by {query.pop('order_by')[0]['field']}")
+    if "order_by" in query:
+        [order] = query["order_by"]
+        if not carried(order["field"]):
+            omitted.append(f"the sort by {query.pop('order_by')[0]['field']}")
+        elif not declaration.many and (spec := manifest.schema.fields.get(order["field"])) is not None:
+            # The plain sort puts an empty cell after every number and before every text, and reverses that.
+            number = spec.type in ("integer", "number")
+            order["nulls"] = "first" if number == (order["direction"] == "desc") else "last"
     if declaration.many:
         query["related"] = [declaration.dotted]
         how = "a link that holds several values opens through related, not a path"
     else:
         how = "a plain filter, sort or column does not follow a link"
-    example = json.dumps(query, ensure_ascii=False, separators=(", ", ": "))
-    if len(example.encode("utf-8")) > _HAND_OVER_MESSAGE_BYTES:
-        example = '{"version": 1, "select": [...], "where": {"field": "<path>", "op": "eq", "value": ...}}'
-    message = (f"{through}, and {how}. Send the same collection with only options={{\"query\": {example}}} instead. "
-               "Columns and paging go inside that query; the next page is \"page\": {\"after\": the reply's next_cursor}.")
+    message = (f"{through}, and {how}. The typed query in the retry follows it: send the same collection with that query "
+               "alone. Columns and paging go inside it; the next page is \"page\": {\"after\": the reply's next_cursor}.")
     if omitted:
-        message += (f" That query leaves out {', '.join(omitted)}, so its answer is not the whole question; "
-                    "a typed query counts and groups with aggregates and group_by.")
+        message += f" That query leaves out {', '.join(omitted)}, so its answer is not the whole question."
+        if "aggregate" in omitted:
+            message += " A typed query counts and groups with aggregates and group_by."
     if not declaration.key and not declaration.many:
         message += (f" When the path ends in the linked collection's key field, filtering {declaration.dotted!r} "
                     "itself with the same value returns the same rows.")
     raise collections.CollectionError(
         "INVALID_RECORD_QUERY_FIELD", message,
-        {"follow_link": {"options": {"query": query}, **({"leaves_out": omitted} if omitted else {})}})
+        {"retry_with": {**dict.fromkeys(_PLAIN_ONLY), "query": query}})
 
 
 def _enforce_selected_child_cap(

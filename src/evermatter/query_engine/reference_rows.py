@@ -160,12 +160,12 @@ class _Execution:
         fields = self._needed.get(bound)
         if fields:
             fresh = [target for target in targets if (bound, target) not in self.reads]
-            for target, values in bound.read_many(fresh, fields).items():
+            for target, values in bound.read_many(fresh, fields):
                 self.reads[bound, target] = values
                 self.retain(wire_bytes(values) + _ROW_BYTES)
         if bound in self._related_bounds:
             fresh = [target for target in targets if (bound, target) not in self.shown]
-            for target, values in bound.read_many(fresh, sorted(bound.manifest.schema.fields)).items():
+            for target, values in bound.read_many(fresh, sorted(bound.manifest.schema.fields)):
                 self.shown[bound, target] = cursors._hash(values)
                 self.retain(_ROW_BYTES)
 

@@ -50,7 +50,6 @@ def spell(fields, arguments: Mapping[str, Any]) -> tuple[dict[str, Any], list[st
     something the typed query does not.
     """
     from ..query_engine import legacy
-    from ..query_engine.validation import LIMITS
 
     # An argument left at its default asks nothing the typed answer lacks, so only a set one counts.
     unspelled = sorted(name for name, value in arguments.items() if name not in _SPELLED
@@ -61,8 +60,7 @@ def spell(fields, arguments: Mapping[str, Any]) -> tuple[dict[str, Any], list[st
     # Without a date column the legacy query ignores the bounds with a warning, which a typed answer cannot carry.
     if shaped.warnings:
         unspelled.append("date_from/date_to without a date column")
-    # A typed page holds fewer rows than the legacy cap; its cursor reads the rest.
-    query: dict[str, Any] = {"version": 1, "page": {"limit": min(shaped.limit, LIMITS["row_page"])}}
+    query: dict[str, Any] = {"version": 1, "page": {"limit": shaped.limit}}
     if arguments.get("continuation") is not None:
         query["page"]["after"] = arguments["continuation"]
     leaves = [_leaf(predicate) for predicate in json.loads(shaped.filters_json)]

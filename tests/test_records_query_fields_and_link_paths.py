@@ -20,6 +20,7 @@ from test_collection_store_service import call
 from test_collection_store_service import service as service
 from test_collection_store_writer import manifest_path
 
+from evermatter import agent_refusal, cli_ops
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import runtime
 
@@ -107,7 +108,7 @@ def test_a_plain_filter_through_a_declared_link_hands_over_the_query_that_follow
     # A single-field link holds the key itself, so the message says that filtering the link field gives the rows.
     assert "filtering 'site' itself with the same value" in refusal.value.message
 
-    handed = refusal.value.details["follow_link"]["options"]["query"]
+    handed = refusal.value.details["retry_with"]["query"]
     assert handed == {"version": 1, "page": {"limit": 50}, "select": ["title", "site.code"],
                       "where": {"field": "site.code", "op": "eq", "value": "north"}}
     followed = call(root, "record_memory", action="query", collection=DIARY, query=handed)
@@ -129,26 +130,34 @@ def test_the_handed_over_query_asks_the_whole_question_or_names_what_it_leaves_o
                              "sites_seen": [site]})
 
     def handed(**arguments):
+        """The rows that the agent's own retry gives, and the message that came with it."""
+        called = {"action": "query", "collection": DIARY, **arguments}
         with pytest.raises(OpError) as refusal:
-            call(root, "record_memory", action="query", collection=DIARY, **arguments)
-        link = refusal.value.details["follow_link"]
-        for name in link.get("leaves_out", ()):
-            assert name in refusal.value.message
-        return (call(root, "record_memory", action="query", collection=DIARY, query=link["options"]["query"]),
-                link.get("leaves_out", []))
+            call(root, "record_memory", **called)
+        reply = agent_refusal.reply(cli_ops.public_refusal(refusal.value), refusal.value, command="record_memory",
+                                    called=called, parameters=(), write=False, full=False, envelope={})["error"]
+        changes = reply["retry"]["arguments"]
+        merged = {name: value for name, value in {**called, **changes}.items() if value is not None}
+        return call(root, "record_memory", **merged), reply["message"]
 
     north = {"column": "site.code", "op": "in", "value": "north"}
     for bounds, expected in (({"date_from": "2026-02-01"}, ["late", "later"]),
                              ({"date_from": "2026-02-01", "date_to": "2026-02-28"}, ["late"]),
                              ({"date_from": "2026-02-01T00:00:00+00:00", "date_column": "at"}, ["late", "later"])):
-        reply, left_out = handed(columns=["title"], filters=[north], limit=50, **bounds)
-        assert (titles(reply), left_out) == (expected, [])
+        reply, said = handed(columns=["title"], filters=[north], limit=50, **bounds)
+        assert titles(reply) == expected and "leaves out" not in said
     # A negation also takes the rows without the field, as the plain query does.
-    reply, left_out = handed(columns=["title"], filters=[{"column": "site.code", "op": "ne", "value": "north"}])
-    assert (titles(reply), left_out) == (["other"], [])
+    reply, said = handed(columns=["title"], filters=[{"column": "site.code", "op": "ne", "value": "north"}])
+    assert titles(reply) == ["other"] and "leaves out" not in said
+    # A long question keeps every part: the retry holds the whole query whatever its length.
+    reply, said = handed(
+        columns=["title", "date", "at", "site.code", "site.name"], sort_by="date", descending=True, limit=2,
+        date_from="2026-01-01", date_to="2026-12-31", filters=[
+            north, {"column": "title", "op": "in", "value": ["early", "late", "later", *(f"none-{i:03}" for i in range(80))]}])
+    assert [row["title"] for row in reply["rows"]] == ["later", "late"] and "leaves out" not in said
     # The typed query holds no plain aggregate, so the refusal names it.
-    assert handed(filters=[north], aggregate="count")[1] == ["aggregate"]
+    assert "leaves out aggregate" in handed(filters=[north], aggregate="count")[1]
     # A link with several values opens through related; the other filter stays, and the path is named.
-    reply, left_out = handed(columns=["title", "sites_seen.name"],
-                             filters=[{"column": "site", "op": "eq", "value": "south"}])
-    assert (titles(reply), left_out) == (["other"], ["column sites_seen.name"])
+    reply, said = handed(columns=["title", "sites_seen.name"],
+                         filters=[{"column": "site", "op": "eq", "value": "south"}])
+    assert titles(reply) == ["other"] and "leaves out column sites_seen.name" in said
