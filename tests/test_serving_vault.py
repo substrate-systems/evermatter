@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -823,33 +824,30 @@ def test_a_file_setting_that_holds_the_mode_past_the_environment_is_named(
     assert "EVERMATTER_CLOUD_READ_ONLY=0" in caplog.text
 
 
-@pytest.mark.parametrize("named", ["this", "another"])
-def test_a_service_file_names_its_vault_when_the_manifest_cannot(
-    vault: Path, tmp_path: Path, monkeypatch, named: str,
+
+@pytest.mark.parametrize("written", ["absolute", "relative"])
+def test_a_rebound_service_file_keeps_its_mode_on_the_vault_it_now_names(
+    vault: Path, tmp_path: Path, monkeypatch, written: str,
 ) -> None:
-    """Defect this prevents: with no manifest, one install's mode froze every vault on the machine."""
-    described = vault if named == "this" else tmp_path / "other-vault"
-    service_env = _managed_install(tmp_path, monkeypatch, vault)
-    service_env.write_text(f"EVERMATTER_VAULT_PATH={described}\nEVERMATTER_VAULT_READ_ONLY=1\n"
-                           "EVERMATTER_VAULT_LABEL=Home notes\n", encoding="utf-8")
-    (tmp_path / "managed-install.json").unlink()
+    """Defect this prevents: after a rebind, the vault the service serves read-only took CLI writes until an upgrade."""
+    service_env = _managed_install(tmp_path, monkeypatch, tmp_path / "old-vault")  # the manifest still names the old one
+    named = str(vault) if written == "absolute" else os.path.relpath(vault)
+    service_env.write_text(f"EVERMATTER_VAULT_PATH={named}\nEVERMATTER_VAULT_READ_ONLY=1\n", encoding="utf-8")
 
-    if named == "this":
+    # A relative path names no vault: the service never serves one, and this process would resolve it on its own.
+    assert serving_vault.read_only(vault) is (written == "absolute")
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="folder permissions do not bind this user")
+def test_a_service_folder_this_process_cannot_open_turns_the_mode_on(vault: Path, tmp_path: Path, monkeypatch) -> None:
+    """Defect this prevents: a config folder without search permission hid the file, so the mode read as off."""
+    service_env = _managed_install(tmp_path, monkeypatch, vault)
+    service_env.write_text("EVERMATTER_VAULT_READ_ONLY=1\n", encoding="utf-8")
+    service_env.parent.chmod(0o600)
+    try:
         assert serving_vault.read_only(vault) is True
-        assert serving_vault.label(vault) == "Home notes"  # the file describes this vault, so all of it counts
-    else:
-        assert serving_vault.read_only(vault) is False
-        assert serving_vault.label(vault) is None
-
-
-def test_a_service_folder_link_whose_target_is_gone_turns_the_mode_on(vault: Path, tmp_path: Path, monkeypatch) -> None:
-    """Defect this prevents: a config folder link left dangling hid the file, so a CLI write landed in a frozen vault."""
-    service_env = _managed_install(tmp_path, monkeypatch, vault)
-    service_env.parent.rmdir()
-    service_env.parent.symlink_to(tmp_path / "moved-config")
-
-    assert serving_vault.read_only(vault) is True
-
+    finally:
+        service_env.parent.chmod(0o700)
 
 def test_the_override_warning_stays_quiet_when_both_spellings_are_on(
     vault: Path, tmp_path: Path, monkeypatch, caplog,

@@ -35,7 +35,7 @@ PRIMARY_LABEL_ENV = "EVERMATTER_PRIMARY_VAULT_LABEL"
 PRIMARY_ADDRESS_ENV = "EVERMATTER_PRIMARY_VAULT_ADDRESS"
 PRIMARY_ID_ENV = "EVERMATTER_PRIMARY_VAULT_ID"
 READ_ONLY_ENV = "EVERMATTER_VAULT_READ_ONLY"
-#: The vault a managed service serves; `service.env` records it beside the mode.
+#: The vault a managed service serves, as `service.env` records it beside the mode.
 VAULT_PATH_ENV = "EVERMATTER_VAULT_PATH"
 #: The mode's two names: the older one predates other deployment kinds and keeps working.
 READ_ONLY_ENVS = (READ_ONLY_ENV, cloud_cell.CLOUD_READ_ONLY_ENV)
@@ -152,7 +152,7 @@ class _Fallback:
         self.unnamed = unnamed
 
 
-#: Keyed by the resolved vault, so two spellings of one vault share one read of the file.
+#: Keyed by the vault as the caller spelled it, so a call reads the cache without resolving a path.
 _FALLBACKS: dict[str, _Fallback] = {}
 _FALLBACK_LOCK = threading.Lock()
 _NO_FALLBACK = _Fallback({}, {})
@@ -167,15 +167,15 @@ def _resolved(path: Path | str) -> Path | None:
 
 def _fallback(vault_root: Path | str | None) -> _Fallback:
     """The `service.env` values for `vault_root`, when this process may read them; read once per process."""
-    vault = None if vault_root is None else _resolved(vault_root)
-    if vault is None:
+    if vault_root is None:
         return _NO_FALLBACK
-    key = os.fspath(vault)
+    key = os.fspath(vault_root)
     with _FALLBACK_LOCK:
         cached = _FALLBACKS.get(key)
     if cached is not None:
         return cached
-    found = _read_fallback(vault)
+    vault = _resolved(vault_root)
+    found = _NO_FALLBACK if vault is None else _read_fallback(vault)
     with _FALLBACK_LOCK:
         _FALLBACKS.setdefault(key, found)
         return _FALLBACKS[key]
@@ -187,17 +187,29 @@ def _lookup(name: str, path: Path) -> tuple[str, str]:
 
     status, value = service_env_lookup(name, path)
     if status == "absent" and not os.path.exists(path):
-        # Only `os.path.lexists` admitted the file, so it is a dangling link: a mode it held may be on.
+        # Only `_service_file_there` admitted it: a dangling link or a folder this process cannot open. A mode may be on.
         return "unreadable", ""
     return status, value
 
 
-def _link_gone(path: Path) -> bool:
-    """Whether `path`, or the nearest folder above it that is there, is a link whose target is gone."""
-    for candidate in (path, *path.parents):
-        if os.path.lexists(candidate):
-            return os.path.islink(candidate) and not os.path.exists(candidate)
-    return False
+def _service_file_there(path: Path) -> bool:
+    """Whether `service.env` may hold a mode: it is there, a link to it lost its target, or its folder refuses a look."""
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        # A link whose target is gone hides a mode the file may turn on; `_lookup` reads it as unreadable.
+        return os.path.lexists(path)
+    except OSError:
+        return True  # A folder this process cannot open hides the file too, and `_lookup` reads it as unreadable.
+    return True
+
+
+def _rebound_to(vault: Path, path: Path) -> bool:
+    """Whether the file's own vault path names `vault`: a rebind rewrites the file before the next upgrade
+    rewrites the manifest, so until then the file describes the vault the service serves."""
+    status, value = _lookup(VAULT_PATH_ENV, path)
+    # A relative path names no vault: the service never serves one, and it would resolve against this process.
+    return status == "set" and Path(value.strip()).is_absolute() and _resolved(value.strip()) == vault
 
 
 def _read_fallback(vault: Path) -> _Fallback:
@@ -206,22 +218,15 @@ def _read_fallback(vault: Path) -> _Fallback:
 
     # Windows has no `service.env` path: a CLI process there reads its own environment only.
     path = service_env_path()
-    # A link to the file, or to a folder above it, whose target is gone hides a mode the file may turn on.
-    if path is None or not (os.path.exists(path) or _link_gone(path)):
+    if path is None or not _service_file_there(path):
         return _NO_FALLBACK
-    described = managed_vault_root()
-    if described is None:
-        # The manifest names no vault; the file's own vault path names the vault it describes.
-        status, value = _lookup(VAULT_PATH_ENV, path)
-        if status == "set" and value.strip():
-            described = value.strip()
-    if described is None:
-        # Neither names a vault, so the file may describe this one. Only its mode is read, and a mode it turns on,
-        # or cannot give, holds: refusing a write on another vault costs less than taking one on a moving vault.
+    managed = managed_vault_root()
+    if managed is None:
+        # The manifest names no vault, so the file may describe this one. Only its mode is read, and a mode it turns
+        # on, or cannot give, holds: refusing a write on another vault costs less than taking one on a moving vault.
         # `{name}` stays a placeholder, replaced as text (a path may hold braces): the warning names the setting that clears the hold.
-        hold = (f"neither the install manifest nor {path} names a vault, so the file may describe this one and its "
-                f"read-only mode holds; restore the manifest's vault_root or the file's {VAULT_PATH_ENV}, "
-                "or set {name}=0 in this process's environment")
+        hold = (f"the install manifest names no vault, so {path} may describe this one and its read-only mode holds; "
+                "restore the manifest's vault_root, or set {name}=0 in this process's environment")
         modes: dict[str, str] = {}
         unknown: dict[str, str] = {}
         for name in READ_ONLY_ENVS:
@@ -231,8 +236,8 @@ def _read_fallback(vault: Path) -> _Fallback:
             elif status in ("unreadable", "conflict"):
                 unknown[name] = f"{path} cannot say {name} ({status}); {hold.replace('{name}', name)}"
         return _Fallback(modes, unknown, unnamed=hold)
-    if _resolved(described) != vault:
-        # The file describes the managed install's default vault, which the manifest or the file names.
+    if _resolved(managed) != vault and not _rebound_to(vault, path):
+        # The file describes the managed install's default vault, which the manifest names without reading it.
         if not any(os.environ.get(name, "").strip() for name in READ_ONLY_ENVS):
             _warn_once("service.env", str(path), f"{path} belongs to another vault; this process reads only its own environment")
         return _NO_FALLBACK
