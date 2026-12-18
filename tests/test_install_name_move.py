@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import shutil
@@ -328,6 +327,7 @@ def test_a_managed_install_moves_with_its_unit_name_and_release_record_and_back(
 def test_a_managed_move_waits_for_an_open_transition_or_a_running_upgrade(
     linux_env: dict[str, Path], blocker: str, advice: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    fcntl = pytest.importorskip("fcntl")  # POSIX-only; a module-scope import breaks collection on Windows
     original = _managed_linux_layout(linux_env)
     runtime = original["runtime"]
     held = None
