@@ -1,7 +1,7 @@
 """The hook names the repositories a session worked in, and shows a repository's goals when a tool call enters it.
 
-A session works through shell commands: it `cd`s into another worktree, and its lanes work in others. The
-hook reads where from each client's own transcript record format (never from command text), sends the
+A session works through shell commands and `cd`s into another worktree. The hook reads where it worked
+from each client's own transcript record format (never from command text), sends the
 repository keys as `repositories`, and in native activation shows the new repository's goals in the result
 of the tool call that entered it. Transcripts here are shaped from real Claude Code and Codex records, and
 the repositories are invented. Every transport seam is the credential module's own opener, patched.
