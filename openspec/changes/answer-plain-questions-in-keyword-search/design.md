@@ -17,6 +17,7 @@ Keyword mode has two uses. A caller looks up an exact name, identifier or phrase
 5. **A hit that is not literal says so.** `match` is on the hit itself, because the default result carries no ranking evidence and a restricted caller never gets it. A literal hit carries nothing new. An explanation also names the lane `bm25`.
 6. **One function splits a query into needles.** The literal match, its excerpt, the index and the governed projection all use it, so a phrase means the same in each. A phrase opens only where a word starts. A quotation mark inside a word, such as an inch mark or a `key="value"` pair, stays a character, and a query of one such word keeps its match.
 7. **Release is decided for ranked pages only.** For a restricted caller, the search ranks to the normal depth and drops the withheld pages. It doubles the depth while the caller sees too few pages and the ranking was full. Deciding the whole scope first would cost a decision for every page.
+8. **A cut recall with no lead points at search, not at another recall.** The causes that fire the limits decide this, on the final reply, because a late block can still be cut or refused. A second recall can run out of time at the same place, and `search_memory` is a shorter call. The agent picks the names, because the server does not read which words are names. A cut recall that found a lead keeps `task_refresh`.
 
 ## Risks / Trade-offs
 

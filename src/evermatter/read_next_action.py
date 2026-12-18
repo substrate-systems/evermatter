@@ -33,6 +33,7 @@ def templates(activate: str, read: str, search: str) -> dict[str, str]:
         # packet already says which blocks the budget cut. The MCP door's `say` names both (`_follow_up`).
         "task_refresh": f"Recall ran out of time before it finished its context. Call {activate} again with the same turn and `trigger` set to `task_refresh`.",
         "refresh_cut": f"Recall ran out of time again. Use {search} for what you need instead of recalling again.",
+        "unfinished": f"Recall did not finish searching and found no lead. Use {search} with the names in the message as the query before you say what memory holds.",
         "related": f"Related pages (not loaded). Use {read} to read a relevant ref before relying on it.",
         "search_miss": "Empty recall means not found in that query/scope. Try related terms or scope='vault'. Raw Records/Planning remain excluded; inspect/query collections.",
     }
@@ -292,9 +293,11 @@ def move(
     packet: Mapping[str, Any], *, search: bool = False, trigger: str | None = None, turn: str = "",
 ) -> dict[str, Any] | None:
     selected = state(packet, search=search, trigger=trigger)
-    if selected is None:
-        return None
-    command = {activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory"}.get(selected)
+    return None if selected is None else _move_for(selected, packet, turn)
+
+
+def _move_for(selected: str, packet: Mapping[str, Any], turn: str) -> dict[str, Any] | None:
+    command = {activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory", "unfinished": "search_memory"}.get(selected)
     if command is not None and not _callable(command):
         return None
     if selected == "media_view":
@@ -405,5 +408,29 @@ def attach(packet: dict[str, Any], *, search: bool = False, trigger: str | None 
                     raise ValueError("no room for the reserved next action")
                 budget["used_chars"] = used + len(action["say"])
             packet["next_action"] = action
+    except Exception:  # noqa: BLE001 - an optional move never fails the read
+        packet.setdefault("diagnostics", []).append("next_action_unavailable")
+
+
+def attach_unfinished(packet: dict[str, Any]) -> None:
+    """Point a recall that did not finish and found no lead at search, in place of the move its blocks chose.
+
+    The recall reply calls this on its final packet: a block can be cut or refused after `attach` ran. A method reset
+    stays first, as it does before a refresh.
+    """
+    earlier = packet.get("next_action") or {}
+    if earlier.get("state") == "method_reset":
+        return
+    try:
+        action = _move_for("unfinished", packet, "")
+        if action is None:
+            return
+        budget = packet.get("budget")
+        if budget is not None:
+            used = budget.get("used_chars", 0) + len(action["say"]) - len(earlier.get("say", ""))
+            if used > budget["limit_chars"]:
+                raise ValueError("no room for the move of an unfinished recall")
+            packet["budget"] = {**budget, "used_chars": used}
+        packet["next_action"] = action
     except Exception:  # noqa: BLE001 - an optional move never fails the read
         packet.setdefault("diagnostics", []).append("next_action_unavailable")

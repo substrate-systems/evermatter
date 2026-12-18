@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from fastmcp import Client
 from test_activate_context_maps import _activate
+from test_activate_context_surface import _surface_server
 from test_activate_context_turn_slice import SLED_TURN, _structured
 from test_activation_log import _rows
 from test_activation_log import activation_log as activation_log  # noqa: F401 (the pytest fixture)
@@ -345,6 +348,33 @@ def test_a_refresh_the_budget_cut_again_points_at_search_and_not_at_another_refr
     assert again["state"] == "refresh_cut" and again["tool"] == _tool("search_memory")
     assert again["args"] == {"query": "Cargo Sled"}
     assert "recall again" in again["say"]
+
+
+def test_a_cut_recall_without_a_lead_does_not_tell_the_agent_that_nothing_matches(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Agents repeat the first sentence, so a search that the deadline cut reached the person as "memory has nothing"."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    _lead_linking_to_a_long_page(vault, POSITION)
+    _ready(vault)
+    mcp = _surface_server(monkeypatch)
+
+    def recall() -> dict:
+        async def call() -> dict:
+            async with Client(mcp) as client:
+                # Only a page's body answers this, so no name match gives the cut recall a lead.
+                return (await client.call_tool("recall_context", {"turn": "How slowly should celadon cool?"})).structured_content
+
+        return asyncio.run(call())
+
+    assert recall()["user_summary"].startswith("Memory found")
+    _starve(monkeypatch, "working_set.task_context")
+    reply = recall()
+
+    assert recall_summary._LIMIT_OUT_OF_TIME in reply["limits"]
+    assert reply["user_summary"].startswith("Memory did not finish searching, so it cannot say whether it holds this")
+    assert "Nothing" not in reply["user_summary"] and "search_memory" in reply["user_summary"]
+    assert reply["next_action"]["tool"] == "search_memory" and "recall_context" not in reply["next_action"]["say"]
 
 
 def test_a_method_reset_outranks_the_refresh(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

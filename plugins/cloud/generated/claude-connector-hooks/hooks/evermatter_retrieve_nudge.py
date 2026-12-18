@@ -273,7 +273,9 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
  'task_read': 'Use `read_page` to open a read ref from the task context before relying on it. Read '
               'its scope and exclusions before applying it within existing authority.',
  'task_refresh': 'Recall ran out of time before it finished its context. Call `recall_context` '
-                 'again with the same turn and `trigger` set to `task_refresh`.'}
+                 'again with the same turn and `trigger` set to `task_refresh`.',
+ 'unfinished': 'Recall did not finish searching and found no lead. Use `search_memory` with the '
+               'names in the message as the query before you say what memory holds.'}
 KIND_SKILL = 'skill'
 
 

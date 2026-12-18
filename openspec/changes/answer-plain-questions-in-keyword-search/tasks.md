@@ -7,6 +7,7 @@
 - [x] 1.5 Add no successor to an exact lookup unless the successor holds the query.
 - [x] 1.6 Mark a hit that does not hold the query, in both detail levels and for a restricted caller.
 - [x] 1.7 Decide release for ranked pages only, at a depth that doubles while too few are visible.
+- [x] 1.8 Say that a cut recall with no lead did not finish, and point its next step at search.
 
 ## 2. Texts
 

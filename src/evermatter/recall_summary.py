@@ -24,6 +24,7 @@ from typing import Any
 _SUMMARY_LEADS = "Memory found <n> leads for this message, including <titles>."
 _SUMMARY_LEAD_ONE = "Memory found one lead for this message: <titles>."
 _SUMMARY_NONE = "Nothing in the part of memory that was searched matches this message."
+_SUMMARY_UNFINISHED = "Memory did not finish searching, so it cannot say whether it holds this; see limits. Call search_memory with the names in the message before you answer."
 _SUMMARY_INCOMPLETE = "Memory could not search everything; see limits."
 _SUMMARY_HELD = "What you hold from your earlier recall in this conversation still applies."
 
@@ -288,7 +289,8 @@ def _agenda_plans(packet: Mapping[str, Any]) -> set[str] | None:
     return None
 
 
-def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]:
+def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[frozenset[str], list[str]]:
+    """Every cause that fired, and the sentences of those that fit the cap."""
     from .vault_store.read import PARSER_PASS_LANE
 
     entries = _missing_entries(packet)
@@ -413,14 +415,30 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]
         else:
             break
         kept.append(cause)
-    return [sentences[cause] for cause in kept]
+    return frozenset(cause for cause in fired if fired[cause]), [sentences[cause] for cause in kept]
 
 
-def _user_summary(packet: Mapping[str, Any], limits: list[str], *, empty_turn: bool) -> str:
-    abstention = packet.get("abstention")
-    if packet.get("abstained") or isinstance(abstention, Mapping):
+def _abstained(packet: Mapping[str, Any]) -> bool:
+    return bool(packet.get("abstained")) or isinstance(packet.get("abstention"), Mapping)
+
+
+def _found_nothing_unfinished(packet: Mapping[str, Any], fired: frozenset[str], *, empty_turn: bool) -> bool:
+    """Whether recall served and left nothing for this message because it did not search all it should have."""
+    return (
+        ("out_of_time" in fired or "unavailable" in fired)
+        and not (empty_turn or _abstained(packet) or _leads(packet) or _any_unchanged(packet))
+    )
+
+
+def _user_summary(
+    packet: Mapping[str, Any], fired: frozenset[str], limits: list[str], *, empty_turn: bool, unfinished: bool,
+) -> str:
+    if _abstained(packet):
         # The agenda does not depend on the search, so a recall that abstained still says what the day holds.
-        return _abstained_summary(abstention, limits, empty_turn=empty_turn) + _agenda_line(packet)
+        return _abstained_summary(packet.get("abstention"), fired, empty_turn=empty_turn) + _agenda_line(packet)
+    if unfinished:
+        # Agents repeat the first sentence, so a search that was cut must not open with "nothing matches".
+        return _SUMMARY_UNFINISHED + _agenda_line(packet)
 
     leads = _leads(packet)
     if leads:
@@ -443,8 +461,8 @@ def _user_summary(packet: Mapping[str, Any], limits: list[str], *, empty_turn: b
     return summary + _agenda_line(packet)
 
 
-def _abstained_summary(abstention: Any, limits: list[str], *, empty_turn: bool) -> str:
-    if _LIMIT_OUT_OF_TIME in limits:
+def _abstained_summary(abstention: Any, fired: frozenset[str], *, empty_turn: bool) -> str:
+    if "out_of_time" in fired:
         return _ABSTAINED["out_of_time"]
     reason = str((abstention or {}).get("reason") or "")
     if reason == "unresolved" and empty_turn:
@@ -472,12 +490,18 @@ def _any_unchanged(packet: Mapping[str, Any]) -> bool:
 
 
 def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
-    """Set `user_summary` and `limits` on the final packet, on every door."""
-    from . import serving_vault
+    """Set `user_summary` and `limits` on the final packet, on every door.
+
+    Here the packet shows every cause, so here its `next_action` is brought in line with a search that did not finish.
+    """
+    from . import read_next_action, serving_vault
     from .vault_store.read import PARSER_PASS_LANE, PARSER_PASS_SUMMARY
 
-    limits = _limits(packet, empty_turn=empty_turn)
-    summary = _user_summary(packet, limits, empty_turn=empty_turn)
+    fired, limits = _limits(packet, empty_turn=empty_turn)
+    unfinished = _found_nothing_unfinished(packet, fired, empty_turn=empty_turn)
+    summary = _user_summary(packet, fired, limits, empty_turn=empty_turn, unfinished=unfinished)
+    if unfinished:
+        read_next_action.attach_unfinished(packet)
     if PARSER_PASS_LANE in (packet.get("degraded") or ()):
         summary = f"{PARSER_PASS_SUMMARY} {summary}"
     # Which vault answered, read at render time; a read-only vault says so, so the person knows where a save would go.
