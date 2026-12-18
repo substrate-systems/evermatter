@@ -1,0 +1,32 @@
+# Tasks
+
+## 1. Address and row
+
+- [ ] 1.1 Bring `canonical_url`, `id_from` and `id_shape` into `link_providers.py` from the Cloud captions branch, and use the canonical address for the duplicate lookup, the open-job join and the link record.
+- [ ] 1.2 Add the `media-text` route, the `resolver` attribute and the YouTube row. Refuse a `media-text` row that is `on` outside `personal`.
+- [ ] 1.3 Make cellctl read the route set from the package instead of its own copy.
+
+## 2. Resolver
+
+- [ ] 2.1 Move the shared yt-dlp code out of `link_save.py` into `link_resolver.py`, with no change to `evermatter save`.
+- [ ] 2.2 Add the child with its limits, its environment, the caption choice and the two steps.
+- [ ] 2.3 Add the `link` extra to the managed `standard` and `media` profiles.
+
+## 3. Save
+
+- [ ] 3.1 File the text document with its header and link record, and add the `saved_text_only` outcome.
+- [ ] 3.2 Add the comments job, its lane, the discussion page and the pointer write.
+- [ ] 3.3 Add `parts` to the reply, the acquisition ref and `sources.by_url`, and fetch missing comments on a repeat save.
+
+## 4. Agent text and follow-ups
+
+- [ ] 4.1 Update the shipped skill and tool text, then regenerate the plugins and the capabilities page.
+- [ ] 4.2 Fix the open documentation and generator follow-ups of the media-reading work, and archive `regenerate-the-pending-connector-digest`.
+- [ ] 4.3 Add the user note.
+
+## 5. Proof
+
+- [ ] 5.1 Test through the MCP tools with a fake resolver: captions, no captions, private, rate limited, time limit, missing yt-dlp, two share links, a restart during the comments job, a repeat save after failed comments, and a page save while comments load.
+- [ ] 5.2 Test that a hostile link cannot change the child's address, extractor or environment.
+- [ ] 5.3 Run the real resolver once against a public video before release.
+- [ ] 5.4 After release, save the acceptance video on the live service from its link, its title and a screenshot, and have a fresh agent session answer questions about it, with off-script turns.
