@@ -173,6 +173,7 @@ from . import relation_barrier as relation_barrier_module
 from . import relation_census as relation_census_module
 from . import relation_queue as relation_queue_module
 from . import relation_registry as relation_registry_module
+from . import relation_review as relation_review_module
 from . import relation_vocabulary as relation_vocabulary_module
 from . import replace as replace_module
 from . import request_budget as request_budget_module
@@ -5651,7 +5652,7 @@ def op_replace(
             )
             if _replacement_predecessor_hash(vault_root, old_path) != predecessor_hash:
                 raise ValueError(
-                    "DRAFT_HASH_MISMATCH: predecessor changed during fresh replacement validation"
+                    f"DRAFT_HASH_MISMATCH: predecessor changed during fresh replacement validation; {relation_review_module.STALE_DRAFT_NEXT_STEP}"
                 )
             if isinstance(fresh, vocabulary_resolution.VocabularyPreparation):
                 return fresh.as_dict()
@@ -5663,13 +5664,13 @@ def op_replace(
             )
             if draft_hash != expected_hash:
                 raise ValueError(
-                    "DRAFT_HASH_MISMATCH: replacement predecessor or draft requires fresh validation"
+                    f"DRAFT_HASH_MISMATCH: replacement predecessor or draft requires fresh validation; {relation_review_module.STALE_DRAFT_NEXT_STEP}"
                 )
             effective_draft_hash = base_hash
             if relation_review_hash is not None:
                 if relation_review_hash != draft_hash:
                     raise ValueError(
-                        "DRAFT_HASH_MISMATCH: relation review does not match replacement preview"
+                        f"DRAFT_HASH_MISMATCH: relation review does not match replacement preview; {relation_review_module.STALE_DRAFT_NEXT_STEP}"
                     )
                 effective_relation_review_hash = base_hash
 

@@ -393,9 +393,7 @@ def create_file(
         except semantic_writes.SemanticWriteError as error:
             raise CreateFileError(error.code, error.reason) from error
         if draft_hash is not None and preflight.draft_hash != draft_hash:
-            raise CreateFileError(
-                "DRAFT_HASH_MISMATCH", "draft requires fresh validation"
-            )
+            raise CreateFileError("DRAFT_HASH_MISMATCH", relation_review.STALE_DRAFT_REASON)
         if validate_only:
             return preflight
         auxiliary: list[PlannedWrite] = []
