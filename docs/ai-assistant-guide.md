@@ -141,7 +141,7 @@ Agent behavior:
 3. Repeat the save's one-line summary, which names the vault in parentheses.
 
 ```text
-Saved <title>. (<vault name>)
+Saved -> <title> (<vault name>)
 ```
 
 ### Find what I concluded
