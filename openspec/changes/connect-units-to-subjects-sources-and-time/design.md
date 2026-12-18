@@ -60,7 +60,7 @@ A unit's subjects come from its own text and its own relations:
 - **No inferred semantics.** A `wikilink` subject is not a typed relation. "Compact observations SHALL NOT acquire inferred typed relations" still holds: the row records which unit holds the link, and nothing more.
 - **Existing edges keep their meaning.** The page-level `links_to` edge and the one-per-page `mentions` edge keep their rows and their readers.
 
-### D2. One derived table that carries currency
+### D2. One derived table of subjects
 
 ```
 graph_unit_subjects(
@@ -87,7 +87,7 @@ INDEX (subject_key, source_path, src_key)
 
 **Why not widen `graph_unit_links`.** Every reader of it assumes the target is a unit: the incoming-reference preflight, `REFERENCED_UNIT_CHANGED` and fragment resolution.
 
-**Why not reuse `graph_edges` for relations.** Its unit-sourced rows carry no unit currency, and they name an anonymous unit by no key.
+**Why not reuse `graph_edges` for relations.** Its unit-sourced rows name an anonymous unit by no key, so one indexed read could not return the unit.
 
 ### D3. A subject is found through its page and its names
 
@@ -111,14 +111,13 @@ A plain-text name before its page exists yields no row. A mention needs an Entit
 
 `units_concerning(subject, *, caller, limit=50, after=None)` returns one entry per unit.
 
-**Currency.** For each returned unit, the read asks the working set's own currency contract and returns its verdict unchanged. That contract is `working_set_currency.state`, with the supersession annotation (`annotate`, `same_page_supersessions`). It covers lifecycle status ordering, `until` with its precision and `check_by`. The verdict is:
+**Currency.** For each returned unit, the read asks the working set's own currency sources and returns their answers unchanged. It defines no currency rule of its own. Each answer comes from one place:
 
-- `history`: true or false;
-- the reason the contract gives;
-- the review date;
-- `superseded_by`, when it applies.
+- `lifecycle`: the unit's lifecycle class (`live`, `pending`, `superseded`, `retired` or `abandoned`), as `lifecycle_statuses` gives it for the page's status, after `working_set_currency.annotate` marks a unit that another unit on its page supersedes;
+- `history` and the review date: `working_set_currency.state` for that item;
+- `superseded_by`: `working_set_currency.same_page_supersessions`, which, like the working set, sees supersession on the same page only.
 
-A unit is history on exactly the paths where the working set treats it as history. This read defines no currency rule of its own.
+`history: false` does not mean current. A planned or draft unit is `pending`, and a dropped unit is `abandoned`; a consumer reads `lifecycle` to tell them from `live` material. When `annotate` raises `CurrencyUnavailable`, the read returns no currency for that page's entries and reports `unavailable` with the reason. It never defaults to `history: false`.
 
 **Order and paging.**
 
@@ -236,7 +235,7 @@ Then:
 1. `read_page(Company page, part="about")` returns the first unit once the Company page is created.
 2. `read_page(Person page, part="about")` returns both units after the Person page is created, as two entries, the first listing two origins if it also names the person.
 3. Adding an alias finds a unit written with the alias.
-4. Each entry's currency verdict equals `working_set_currency.state` and its supersession annotation for the same unit, on every path. The paths are a same-page supersede, `supersede_note` on the unrelated note, archiving it, abandoning it, a draft page and a planned page, a unit with `until: 2026-12` read on 2026-12-18 and on 2027-01-01, and a successor on another note.
+4. Each entry's `lifecycle`, `history`, review date and `superseded_by` equal what the working set's sources give for the same unit, on every path. A unit on a planned page reads `lifecycle: pending` with `history: false`, never as `live`. A missing recall checkpoint reads `unavailable`. The paths are a same-page supersede, `supersede_note` on the unrelated note, archiving it, abandoning it, a draft page and a planned page, a unit with `until: 2026-12` read on 2026-12-18 and on 2027-01-01, and a successor on another note.
 5. A restricted caller sees no trace of a withheld unit, in entries, cursors or refusals.
 
 **Other tests, one per realistic failure.**

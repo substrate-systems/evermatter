@@ -3,7 +3,7 @@
 - [ ] 1.1 Add `graph_unit_subjects` and both indexes, with no currency columns. Delete its rows wherever a page's `graph_unit_links` rows are deleted. Register it in the store guard, governed views and the table registry (D2).
 - [ ] 1.2 Derive `wikilink` and `relation:<kind>` subject rows for each unit, keyed as D2 says. Keep the page-level `links_to` edge unchanged (D1).
 - [ ] 1.3 Make the name-mention walk emit one subject row per unit and Entity, without the page-level exclusions. Keep the one-per-page `mentions` edge unchanged (D1).
-- [ ] 1.4 Add `units_concerning`. Resolve the key set, merge one bounded index scan per key, and merge each unit's origins into one entry. Return the working set's currency verdict for each returned unit. Apply egress before paging within the read budget, and report the coverage states (D3, D4).
+- [ ] 1.4 Add `units_concerning`. Resolve the key set, merge one bounded index scan per key, and merge each unit's origins into one entry. Return the working set's lifecycle class, history flag, review date and same-page successor for each returned unit, and `unavailable` when currency cannot be read. Apply egress before paging within the read budget, and report the coverage states (D3, D4).
 - [ ] 1.5 Serve the read as `read_page(part="about")`, with each unit's source at its grain and the vault's mode in diagnostics (D4, D6, D7).
 
 ## 2. References and writes

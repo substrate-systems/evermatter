@@ -19,7 +19,7 @@ Time has the same shape. A recall lead loses the currency its note declares, and
 - **Subjects.** Each `[[link]]` inside a unit's text, each typed relation from a rich unit to a page, and each Entity name the unit's text names become subjects of that unit. Each is recorded at unit grain, labelled by origin. The page-level `links_to` and `mentions` edges keep their meaning.
 - **`graph_unit_subjects`.** A new derived table holds those subjects, indexed by subject. The table holds nothing about currency. A link to a thing that has no page is kept by name, so a page created later finds it.
 - **`units_concerning(subject)`.** One indexed read returns every unit that concerns a page, through its title and aliases, whichever note holds the unit:
-  - each unit carries the working set's own currency verdict for it, with its successor when superseded;
+  - each unit carries the working set's own currency answers for it: its lifecycle class (live, pending, superseded, retired or abandoned), whether it is history, and its successor when superseded;
   - each unit carries its dates and its source, at the grain it exists;
   - a withheld unit is absent without a trace;
   - partial coverage is stated.
