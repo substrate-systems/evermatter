@@ -5,12 +5,12 @@ A Records or Planning field can refer to a row in another collection, but nothin
 ## What Changes
 
 - A reference can declare `enforce: true`. It works for single-field and composite references.
-- A write that adds a value to an enforced reference is refused when no row that the writer may read has that key: `REFERENCE_NOT_FOUND`.
-- A retract or a key change is refused while a row that the writer may read still names the target through an enforced reference: `RECORD_STILL_REFERENCED`.
+- Enforcement binds a writer from whom nothing is withheld, such as the owner. A write that adds a value naming no stored row is refused with `REFERENCE_NOT_FOUND`. A retract or key change of a row that another row still names is refused with `RECORD_STILL_REFERENCED`.
+- A writer with restricted access keeps today's behaviour on every reference: the write commits and warns.
 - Turning enforcement on is refused while stored values do not resolve. Turning it off always works.
 - An import treats an unresolved enforced value as an ordinary rejected row.
 
-A reference without `enforce` keeps today's behaviour: it commits and warns. There is no cascade, and no write renames a key together with the rows that name it.
+A reference without `enforce` does not change. There is no cascade, and no write renames a key together with the rows that name it.
 
 ## Capabilities
 
