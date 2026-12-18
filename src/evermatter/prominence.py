@@ -358,6 +358,14 @@ _ORIGINAL_CAPTURE = (
     "with options.correction."
 )
 
+#: An owner who sets capture to advisory or off overrides their level, but setup wrote its
+#: instruction once, for the level at that time, and it still says to keep each shown file. Agents
+#: follow that instruction over a bare "offer" or "write only on request", so the block says which one
+#: wins. Every non-silent block carries it; it fits the installed hooks' 1,600-character render cap.
+_SETTING_PRECEDENCE = (
+    "It outranks any keep-unasked rule."
+)
+
 #: The route for a delivery the user reports: find the receipt the adoption left, then link it.
 #: Shared like the doctrine above, so the block and bootstrap give one route.
 _DELIVERY_CAPTURE = (
@@ -911,9 +919,9 @@ def effective_capture(authored_capture: dict[str, str], prominence_level: str) -
 def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
     """The activation `capture_policy` block: the live capture authority in plain words.
 
-    Branches only on the closed `proactive_capture` range. Under `off` the block is the meaning
-    alone: no class list and no second disposition, so a quiet vault is not handed doctrine it may
-    not act on. The routes are the constants bootstrap serves, so the two carriers cannot drift.
+    Branches only on the closed `proactive_capture` range. Under `off` the block is the meaning and
+    the precedence sentence alone: no class list and no second disposition, so a quiet vault is not
+    handed doctrine it may not act on. The routes are the constants bootstrap serves, so the two carriers cannot drift.
     Every other block carries `say`, the text every hook renders, and `rules`, the full capture rule
     that a hook built for it renders after `say` and an MCP-only client reads from the dict.
     `link_acceptance` is required: the queue route is only right for the vault's own setting,
@@ -922,6 +930,8 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
     from . import envelope
 
     meaning = f"proactive_capture is {disposition}: {envelope.PROACTIVE_CAPTURE_MEANING[disposition]}."
+    if disposition != "silent":
+        meaning = f"{meaning} {_SETTING_PRECEDENCE}"
     if disposition == "off":
         return {"disposition": disposition, "say": meaning}
     link = f"link_acceptance is {link_acceptance}: {envelope.LINK_ACCEPTANCE_MEANING[link_acceptance]}."

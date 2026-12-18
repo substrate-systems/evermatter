@@ -531,11 +531,16 @@ def _carried(root, directory, *, supersede=False, deadline=None, verified=None, 
         def check():
             _check_deadline(deadline)
             staging_check()
-        with preflight.scanned(root, _scratch(root), pending, deadline=deadline) as (audit, blocked), \
-                legacy_import.presentation_context(root, conn=reader, ownership_proof=ownership_proof,
-                                                   manifests=pending) as presentation:
-            if audit is None:
-                return None, AUDIT_UNREADABLE, []
+        with ExitStack() as reading:
+            if pending:
+                # With no collection to compare, the audit history decides nothing: an unreadable one refuses
+                # no carry, as it refused no empty staging (`_stage_once`).
+                audit, _blocked = reading.enter_context(
+                    preflight.scanned(root, _scratch(root), pending, deadline=deadline))
+                if audit is None:
+                    return None, AUDIT_UNREADABLE, []
+                presentation = reading.enter_context(legacy_import.presentation_context(
+                    root, conn=reader, ownership_proof=ownership_proof, manifests=pending))
             for manifest in pending:
                 check()
                 try:
@@ -1220,7 +1225,8 @@ def _cutover(session, manager, fence_client, *, deadline, create_empty) -> dict:
                         if rechecked is None:
                             if deadline is not None:
                                 return _abandoned(coordinator, DEADLINE if _expired(deadline) else why, rechanged)
-                            raise CollectionStoreError("COLLECTION_STORE_BUSY", "the migration inputs changed at the final comparison")
+                            raise CollectionStoreError("COLLECTION_STORE_BUSY", "the migration inputs changed at the final comparison: "
+                                                       + ", ".join([why, *rechanged]))
                     with _migration_scope(root, deadline):
                         staging_check()
                         if staged_file.version() != proved_version:

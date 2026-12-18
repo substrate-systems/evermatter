@@ -58,6 +58,21 @@ def test_a_records_read_waits_out_a_brief_store_lock_as_it_opens(tmp_path):
             unlock.join()
 
 
+@pytest.mark.parametrize(("setting", "wall_ms"), [
+    (None, 5000), ("12000", 12000), ("0", 5000), ("1.5", 5000), ("600000", 5000), ("soon", 5000),
+], ids=["default", "override", "zero", "fraction", "over the ceiling", "not a number"])
+def test_the_operator_sets_the_query_wall_bound_and_a_bad_value_keeps_the_default(monkeypatch, setting, wall_ms):
+    """A query waiting behind background threads ends at this bound, so an ignored or misread setting
+    either cuts long queries short or lets a stuck read hold its reader slot past the caller."""
+    if setting is None:
+        monkeypatch.delenv(runtime.WALL_BACKSTOP_ENV, raising=False)
+    else:
+        monkeypatch.setenv(runtime.WALL_BACKSTOP_ENV, setting)
+
+    assert runtime.Deadline(1).wall_ms == wall_ms  # a CPU budget longer than the bound would set the wall itself
+    assert reader_gate.default_lifetime() == wall_ms / 1000
+
+
 def test_subjects_do_not_read_rows_before_manifest_admission(store):
     """A denied manifest must not first materialize all its row identities."""
     create(store)
@@ -86,9 +101,8 @@ def test_admission_identity_scan_uses_index_without_external_sort(store):
     with request_scope(_external()), runtime.read_session(store.root, store.handle.path) as session:
         session.connection.set_trace_callback(statements.append)
         assert session.admit(CID).visible_count == 1
-    scans = [sql for sql in statements if sql.startswith(
-        "SELECT row_id,item_key,row_version,payload_hash,view_path,governance_json "
-    )]
+    # Every row scan selects the subject columns first; the columns after them vary with lineage reading.
+    scans = [sql for sql in statements if sql.startswith(f"SELECT {governance._ROW_COLUMNS}")]
     assert scans
     for sql in scans:
         plan = [row[3] for row in store.connection.execute("EXPLAIN QUERY PLAN " + sql)]

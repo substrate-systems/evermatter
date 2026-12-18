@@ -64,7 +64,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import call_spans
+from . import call_spans, thread_cpu
 
 #: Version 2 adds the content-free `access` and `item_count`. A version 1 row
 #: lacks both; every reader treats them as unknown there, and `verify` re-hashes
@@ -315,10 +315,13 @@ _FACTS_TTL_SECONDS = 300.0
 
 
 def _sweep_facts_locked(now: float) -> None:
+    from . import call_spans
+
+    # A call still running keeps its facts however long it has run, as its spans are kept.
     for token in [
         token
         for token, entry in _call_facts.items()
-        if now - float(entry["at"]) > _FACTS_TTL_SECONDS
+        if now - float(entry["at"]) > _FACTS_TTL_SECONDS and not call_spans.is_in_flight(token)
     ]:
         _call_facts.pop(token, None)
 
@@ -342,7 +345,10 @@ def _note_call_fact(record: Callable[[dict[str, Any]], None]) -> None:
             record(
                 _call_facts.setdefault(
                     token,
-                    {"at": now, "paths": [], "withheld": set(), "access": None, "released": None},
+                    {
+                        "at": now, "paths": [], "withheld": set(), "access": None, "released": None,
+                        "cpu_sample": None,
+                    },
                 )
             )
     except Exception:  # noqa: BLE001 - the ledger must never break a call
@@ -391,9 +397,16 @@ def note_released_items(count: int | None) -> None:
     _note_call_fact(lambda entry: entry.update(released=None if count is None else int(count)))
 
 
+def note_cpu_sample(sample: Mapping[str, Any]) -> None:
+    """Record the thread CPU sample of this call's slow command (`thread_cpu`)."""
+    _note_call_fact(lambda entry: entry.update(cpu_sample=sample))
+
+
 def pop_call_facts(token: str | None) -> dict[str, Any]:
     """Pop this call's facts. Unconditional, like the span pop."""
-    empty: dict[str, Any] = {"paths": [], "withheld": set(), "access": None, "released": None}
+    empty: dict[str, Any] = {
+        "paths": [], "withheld": set(), "access": None, "released": None, "cpu_sample": None,
+    }
     if token is None:
         return empty
     with _facts_lock:
@@ -457,10 +470,13 @@ def build_row(
     protocol_version: str | None = None,
     client_capabilities: Sequence[str] | None = None,
     client_extensions: Sequence[str] | None = None,
+    cpu_sample: Mapping[str, Any] | None = None,
+    refusal_holder: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble one complete, self-hashing ledger row."""
     from .cloud_cell import canonical_app_id
     from .privacy_log import (
+        content_private_logging_enabled,
         log_client_extensions,
         log_client_label,
         log_client_version,
@@ -574,6 +590,14 @@ def build_row(
             row["client_extensions_truncated"] = len(declared) - _MAX_EXTENSIONS
         if withheld:
             row["client_extensions_other"] = withheld
+    sample = _clip_cpu_sample(cpu_sample)
+    if sample is not None and not content_private_logging_enabled():
+        # Thread names are runtime text, so a hosted or cloud row never carries them.
+        row["cpu_sample"] = sample
+    if (holder := _clip_refusal_holder(refusal_holder)) is not None:
+        # What held the store when a busy refusal fired. Absent on every other row, so a row from
+        # before this field keeps the shape it was hashed with.
+        row["refusal_holder"] = holder
     from .activation_result import project_block
 
     observation = project_block(activation_result)
@@ -657,8 +681,8 @@ def _clip_span_fields(fields: object) -> dict[str, int]:
         return {}
     shaped: dict[str, int] = {}
     for key in sorted(str(name) for name in fields):
-        measurements = len(shaped.keys() - call_spans.CPU_FIELDS)
-        if key not in call_spans.CPU_FIELDS and measurements >= _MAX_SPAN_FIELDS:
+        measurements = len(shaped.keys() - call_spans.METADATA_FIELDS)
+        if key not in call_spans.METADATA_FIELDS and measurements >= _MAX_SPAN_FIELDS:
             continue
         if not _SPAN_FIELD_KEY.match(key):
             continue
@@ -666,6 +690,48 @@ def _clip_span_fields(fields: object) -> dict[str, int]:
             shaped[key] = int(fields[key])
         except (KeyError, TypeError, ValueError):
             continue
+    return shaped
+
+
+_SAMPLE_COVERAGE = (thread_cpu.COMPLETE, thread_cpu.PARTIAL, thread_cpu.UNAVAILABLE)
+
+
+def _clip_cpu_sample(sample: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Normalize a thread CPU sample into a bounded, canonical shape.
+
+    Keeps closed keys and numbers only; a label is clipped, and a count that is not a whole number
+    is dropped rather than read as zero. A malformed sample reads as `unavailable`, never as a
+    measured zero. The sample is hash-chained like every field, so the row applies the producer's
+    thread and label bounds again to whatever it is given.
+    """
+    if not isinstance(sample, Mapping):
+        return None
+
+    def count(key: str, source: Mapping[str, Any] = sample) -> int | None:
+        value = source.get(key)
+        whole = isinstance(value, int) and not isinstance(value, bool)
+        return value if whole and value >= 0 else None
+
+    coverage = sample.get("coverage")
+    shaped: dict[str, Any] = {
+        "source": _clip(sample.get("source")),
+        "coverage": coverage if coverage in _SAMPLE_COVERAGE else thread_cpu.UNAVAILABLE,
+    }
+    for key in ("window_ms", "resolution_ms", "command_cpu_ms", "process_cpu_ms",
+                "omitted_threads", "residual_cpu_ms"):
+        if (value := count(key)) is not None:
+            shaped[key] = value
+    threads = []
+    for entry in (sample.get("threads") or [])[:thread_cpu.MAX_OTHER_THREADS]:
+        if not isinstance(entry, Mapping) or (cpu := count("cpu_ms", entry)) is None:
+            continue
+        label = str(entry.get("label", ""))[:thread_cpu.LABEL_CHARS]
+        item: dict[str, Any] = {"label": label, "cpu_ms": cpu}
+        if entry.get("shared") is True:
+            item["shared"] = True
+        threads.append(item)
+    if "threads" in sample:
+        shaped["threads"] = threads
     return shaped
 
 
@@ -702,6 +768,39 @@ def _clip_budget(budget: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "remaining_ms": remaining_ms,
         "skipped": stages("skipped"),
         "truncated": stages("truncated"),
+    }
+
+
+def _clip_refusal_holder(holder: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The holder of a busy refusal (`mutation_journal.refusal_holder`), rebuilt key by key.
+
+    Like `_clip_budget`, a row is hashed, so an unexpected key from a caller cannot reach it.
+    A label is a name of a store turn, a call site or a lock operation, never a path or an argument.
+    """
+    if not holder:
+        return None
+
+    def label(key: str) -> str | None:
+        value = holder.get(key)
+        return _clip(value) if isinstance(value, str) and value else None
+
+    def number(key: str) -> float | int | None:
+        value = holder.get(key)
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    def count(key: str) -> int | None:
+        value = holder.get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    return {
+        "source": label("source"),
+        "holder_kind": label("holder_kind"),
+        "operation": label("operation"),
+        "held_ms": number("held_ms"),
+        **({"command": label("command")} if "command" in holder else {}),
+        **({"queued_requests": count("queued_requests")} if "queued_requests" in holder else {}),
+        **({"wait": label("wait")} if "wait" in holder else {}),
+        **({"cause": label("cause")} if "cause" in holder else {}),
     }
 
 
@@ -817,6 +916,7 @@ def record_call(
     protocol_version: str | None = None,
     client_capabilities: Sequence[str] | None = None,
     client_extensions: Sequence[str] | None = None,
+    refusal_holder: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Append exactly one ledger row. Never raises into the call path.
 
@@ -866,6 +966,8 @@ def record_call(
                 protocol_version=protocol_version,
                 client_capabilities=client_capabilities,
                 client_extensions=client_extensions,
+                cpu_sample=facts["cpu_sample"],
+                refusal_holder=refusal_holder,
             )
             append_row(row, path=path)
             _state.update(sequence=row["sequence"], prev_hash=row["row_hash"])

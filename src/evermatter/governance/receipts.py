@@ -185,6 +185,17 @@ def _evict_idle_receipt_connections_locked() -> None:
             pass
 
 
+def _drop_receipt_connection_locked(path: Path, entry: _ReceiptConnectionEntry) -> None:
+    """Uncache a stale entry; one still in use closes when its last user releases it."""
+    if _RECEIPT_CONNECTIONS.get(path) is entry:
+        _RECEIPT_CONNECTIONS.pop(path, None)
+    if entry.users == 0:
+        try:
+            entry.connection.close()
+        except sqlite3.Error:
+            pass
+
+
 def _close_receipt_connections() -> None:
     """Quiesce cached receipt handles before a managed vault replacement.
 
@@ -1279,20 +1290,12 @@ def _receipt_connection(
             except (OSError, sqlite3.Error) as exc:
                 if check is not None:
                     store._stop_contended_read(exc, check.budget.deadline)
-                _RECEIPT_CONNECTIONS.pop(path, None)
-                try:
-                    entry.connection.close()
-                except sqlite3.Error:
-                    pass
+                _drop_receipt_connection_locked(path, entry)
                 entry = None
             else:
                 # A connection opened in rollback mode is not reused, so the next open negotiates WAL again.
                 if current_state != entry.state or not store.reusable_state(current_state):
-                    _RECEIPT_CONNECTIONS.pop(path, None)
-                    try:
-                        entry.connection.close()
-                    except sqlite3.Error:
-                        pass
+                    _drop_receipt_connection_locked(path, entry)
                     entry = None
         if entry is None:
             connection = store.open_connection(
@@ -1328,17 +1331,14 @@ def _receipt_connection(
                 entry.connection.rollback()
     except BaseException:
         with _RECEIPT_CONNECTIONS_CONDITION:
-            if _RECEIPT_CONNECTIONS.get(path) is entry:
-                _RECEIPT_CONNECTIONS.pop(path, None)
-                try:
-                    entry.connection.close()
-                except sqlite3.Error:
-                    pass
+            # This caller still counts as a user, so `finally` closes the connection once every user has released it.
+            _drop_receipt_connection_locked(path, entry)
         raise
     finally:
         with _RECEIPT_CONNECTIONS_CONDITION:
-            if _RECEIPT_CONNECTIONS.get(path) is entry:
-                entry.users -= 1
+            entry.users -= 1
+            if entry.users == 0 and _RECEIPT_CONNECTIONS.get(path) is not entry:
+                _drop_receipt_connection_locked(path, entry)
             _RECEIPT_ACTIVE_CONNECTIONS -= 1
             _evict_idle_receipt_connections_locked()
             _RECEIPT_CONNECTIONS_CONDITION.notify_all()
@@ -1839,6 +1839,7 @@ def label_digest(vault_root: Path, label: str) -> str:
 
 
 _HEADING_PREVIEW_SECRET = "heading_preview_hmac"
+_RELOCATION_PREVIEW_SECRET = "relocation_preview_hmac"
 
 
 def heading_preview_digest(vault_root: Path, binding: bytes) -> str:
@@ -1863,6 +1864,60 @@ def heading_preview_matches(vault_root: Path, binding: bytes, digest: str) -> bo
     )
 
 
+def _insert_receipt_secret(connection: sqlite3.Connection, name: str) -> None:
+    connection.execute(
+        "INSERT INTO receipt_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
+        (name, os.urandom(32)),
+    )
+    connection.commit()
+
+
+def _relocation_credentials(connection: sqlite3.Connection) -> tuple[bytes, str] | None:
+    row = connection.execute(
+        "SELECT value, (SELECT instance_id FROM receipt_instance WHERE singleton=1) "
+        "FROM receipt_secrets WHERE name=?", (_RELOCATION_PREVIEW_SECRET,),
+    ).fetchone()
+    if row is None:
+        return None
+    key, instance_id = row
+    if not isinstance(key, bytes) or len(key) != 32 or not _hex32(instance_id):
+        raise ReceiptError("relocation preview signing identity is damaged")
+    return key, instance_id
+
+
+def relocation_preview_digest(vault_root: Path, binding: bytes, *, issue: bool) -> str | None:
+    """Authenticate a relocation proof without waiting for the receipt writer once its key exists."""
+    check = _disclosure_checkpoint()
+    assert check is not None
+    try:
+        with closing(store.open_receipt_read_connection(vault_root, deadline=check.budget.deadline)) as connection:
+            credentials = _relocation_credentials(connection)
+    except FileNotFoundError:
+        # A store being created also reports FileNotFoundError. Only an absent path permits initialization.
+        try:
+            store.sidecar_path(vault_root).lstat()
+        except FileNotFoundError:
+            credentials = None
+        else:
+            raise ReceiptError("receipt store is not ready") from None
+
+    if credentials is None and issue:
+        with _admitted_receipt_writer(vault_root, durable=True, check=check) as connection:
+            credentials = _relocation_credentials(connection)
+            if credentials is None:
+                _instance_id(connection)
+                # First-use instance creation commits its bootstrap transaction.
+                _admit_disclosure_write(connection, check)
+                _insert_receipt_secret(connection, _RELOCATION_PREVIEW_SECRET)
+                credentials = _relocation_credentials(connection)
+                if credentials is None:
+                    raise ReceiptError("relocation preview signing key initialization failed")
+    if credentials is None:
+        return None
+    key, instance_id = credentials
+    return hmac.new(key, binding + b"\0" + instance_id.encode("ascii"), hashlib.sha256).hexdigest()
+
+
 def _local_receipt_mac(vault_root: Path, name: str, message: bytes) -> str:
     check = _disclosure_checkpoint()
     with _receipt_lock(vault_root):
@@ -1874,12 +1929,7 @@ def _local_receipt_mac(vault_root: Path, name: str, message: bytes) -> str:
                 if row is None:
                     if check is not None:
                         _admit_disclosure_write(conn, check)
-                    conn.execute(
-                        "INSERT INTO receipt_secrets (name, value) VALUES (?, ?) "
-                        "ON CONFLICT(name) DO NOTHING",
-                        (name, os.urandom(32)),
-                    )
-                    conn.commit()
+                    _insert_receipt_secret(conn, name)
                     row = conn.execute(
                         "SELECT value FROM receipt_secrets WHERE name = ?", (name,),
                     ).fetchone()

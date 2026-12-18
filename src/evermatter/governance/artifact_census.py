@@ -42,10 +42,10 @@ from .. import (
     context_refs,
     foreground_priority,
     held_fs,
+    listing_cache,
     obsidian_links,
     originals,
     request_budget,
-    vault,
 )
 from ..kbdir import (
     managed_join,
@@ -194,103 +194,10 @@ def literal_alias_spans(
     return spans
 
 
-#: A directory stamped this close to a walk may change again within the same
-#: timestamp tick, unseen. Its listing is used once and read again on the next
-#: walk. The margin covers coarse filesystem timestamps and the small backward
-#: steps of a virtualized clock.
-_CENSUS_RACY_NS = vault.GENERATION_RACY_WINDOW_NS
-#: Censuses kept per process, one per vault, least recently used first out.
-#: A process serves one vault; tests and tools that open several stay bounded.
-_CENSUS_LIMIT = 8
-
-_Stamp = tuple[int, int, int, int]
-
-
-def _directory_stamp(directory: str) -> _Stamp:
-    """Change detection for one directory's entries.
-
-    Creating, removing or renaming an entry changes the directory's
-    modification time. The change time is in the stamp too, because a tool
-    that restores an old modification time cannot restore it.
-    """
-    status = os.stat(directory)
-    return (status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns)
-
-
-@dataclass(frozen=True, slots=True)
-class _Listing:
-    """One directory's file and subdirectory names, as of `stamp`.
-
-    `stamp` is `None` when the listing must be read again on the next walk:
-    the directory changed too recently to trust its stamp, or it was
-    unreadable.
-    """
-
-    stamp: _Stamp | None
-    files: tuple[str, ...]
-    directories: tuple[str, ...]
-
-
-def _list_directory(path: str, racy_after: int) -> _Listing:
-    # The stamp comes first: a change made while the entries are read moves it.
-    try:
-        stamp: _Stamp | None = _directory_stamp(path)
-        files: list[str] = []
-        directories: list[str] = []
-        with os.scandir(path) as entries:
-            for entry in entries:
-                request_budget.checkpoint()
-                try:
-                    # Like the former `rglob("*")`: a symlinked directory is not walked.
-                    if entry.is_dir(follow_symlinks=False):
-                        directories.append(entry.name)
-                    elif entry.is_file():
-                        files.append(entry.name)
-                except OSError:
-                    continue
-    except OSError:
-        return _Listing(None, (), ())
-    if stamp is not None and max(stamp[2:]) >= racy_after:
-        stamp = None
-    return _Listing(stamp, tuple(sorted(files)), tuple(sorted(directories)))
-
-
-def _walk_listings(
-    root: str,
-    previous: Mapping[str, _Listing],
-    racy_after: int,
-    *,
-    relist: Collection[str] = (),
-    between: Callable[[], object] | None = None,
-    start: str = "",
-) -> dict[str, _Listing]:
-    """List every directory under `root`, or under its relative `start`, reading again only those that changed.
-
-    A directory in `relist` is read again whatever its stamp says. `between`
-    runs before each directory, so a background owner can yield to requests.
-    """
-    listings: dict[str, _Listing] = {}
-    pending = [start]
-    while pending:
-        request_budget.checkpoint()
-        relative = pending.pop()
-        if between is not None:
-            between()
-        path = os.path.join(root, relative) if relative else root
-        listing = None if relative in relist else previous.get(relative)
-        if listing is not None and listing.stamp is not None:
-            try:
-                if _directory_stamp(path) != listing.stamp:
-                    listing = None
-            except OSError:
-                listing = None
-        else:
-            listing = None
-        if listing is None:
-            listing = _list_directory(path, racy_after)
-        listings[relative] = listing
-        pending.extend(f"{relative}/{name}" if relative else name for name in listing.directories)
-    return listings
+#: Censuses kept per process, one per vault, least recently used first out: the listing cache's limit.
+_CENSUS_LIMIT = listing_cache._CENSUS_LIMIT
+#: The full kind of listing (`listing_cache`), which the census and `vault_listing` keep.
+_Listing = listing_cache._Listing
 
 
 @dataclass(frozen=True, slots=True)
@@ -457,10 +364,10 @@ def _walk_census(
     key = _vault_key(vault_root)
     with _CENSUS_LOCK:
         previous = _CENSUSES.get(key)
-    racy_after = time.time_ns() - _CENSUS_RACY_NS
+    racy_after = time.time_ns() - listing_cache._CENSUS_RACY_NS
     if not os.path.isdir(vault_root):
         return ArtifactCensus.empty()
-    listings = _walk_listings(
+    listings = listing_cache._walk_listings(
         str(vault_root),
         {} if forget or previous is None else previous.listings,
         racy_after,
@@ -535,10 +442,10 @@ def vault_listing(vault_root: Path, directory: str | None = None) -> VaultListin
     key = (_vault_key(vault_root), directory)
     with _CENSUS_LOCK:
         previous = _LISTINGS.get(key, {})
-    racy_after = time.time_ns() - _CENSUS_RACY_NS
+    racy_after = time.time_ns() - listing_cache._CENSUS_RACY_NS
     if not os.path.isdir(os.path.join(vault_root, directory)):
         return VaultListing(MappingProxyType({}))
-    listings = MappingProxyType(_walk_listings(str(vault_root), previous, racy_after, start=directory))
+    listings = MappingProxyType(listing_cache._walk_listings(str(vault_root), previous, racy_after, start=directory))
     with _CENSUS_LOCK:
         _LISTINGS.pop(key, None)
         _LISTINGS[key] = listings

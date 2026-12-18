@@ -186,7 +186,14 @@ def test_interrupted_marker_publication_retains_compatibility_and_resumes(vault,
 
 def test_independent_dataset_filings_resolve_one_object_for_queries_and_range_reads(vault, monkeypatch) -> None:
     """Retiring logical binaries must preserve each exact companion, dataset answer and retained download."""
-    from evermatter import artifact_recovery, commands, media_store, originals, preserve, writer_lease
+    from evermatter import (
+        artifact_recovery,
+        commands,
+        media_store,
+        originals,
+        preserve,
+        writer_lease,
+    )
     from evermatter.governance.principal import library_scope, local_owner_principal
 
     content = b"item,value\nsample,7\n"
@@ -220,7 +227,11 @@ def test_independent_dataset_filings_resolve_one_object_for_queries_and_range_re
             assert media_store.read_original_bytes(vault, item.path).data == content
             assert (vault / item.sidecar_path).read_bytes() == sidecars[item.path]
     assert len(list((original_pool.pool_root(vault) / "sha256").rglob("*.blob"))) == 1
-    from evermatter.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
+    from evermatter.vault import (
+        parse_frontmatter,
+        render_frontmatter_document,
+        serialize_frontmatter,
+    )
 
     fields, body, _marker = parse_frontmatter(sidecars[protected.path].decode(), custody=True)
     fields["binary_sha256"] = "0" * 64
@@ -233,9 +244,7 @@ def test_independent_dataset_filings_resolve_one_object_for_queries_and_range_re
 
 def test_frame_sampling_reads_the_pooled_stream_and_keeps_the_logical_video_path(vault, monkeypatch) -> None:
     """A frame decoder must receive retained original bytes after the filing's binary path is retired."""
-    from test_video_frames import _img, _patch_decode
-
-    from evermatter import embeddings, preserve, video_frames
+    from evermatter import preserve, video_frames
     from evermatter.governance.principal import library_scope
 
     content = b"synthetic video container"
@@ -248,18 +257,16 @@ def test_frame_sampling_reads_the_pooled_stream_and_keeps_the_logical_video_path
                                held_fs.Chunks(lambda: [content])) as prepared:
         prepared.publish()
         (vault / saved.path).unlink()
-    _patch_decode(monkeypatch, duration=20.0)
 
-    def decode(stream, timestamps):
+    def decode(stream, path, **kwargs):
         stream.seek(0)
         assert stream.read() == content
-        return [_img(index) for index, _timestamp in enumerate(timestamps)]
+        return video_frames.FramesResult(path, 20.0, [video_frames.Frame(1.0, b"\xff\xd8fake")], 1, 0, 2, None)
 
-    monkeypatch.setattr(embeddings, "_decode_frames_at", decode)
+    monkeypatch.setattr(video_frames, "sample_stream", decode)
     result = video_frames.get_frames(vault, saved.path, max_frames=2)
     assert result.path == saved.path
-    assert len(result.frames) == 2
-    assert all(frame.jpeg == b"\xff\xd8fake" for frame in result.frames)
+    assert [frame.jpeg for frame in result.frames] == [b"\xff\xd8fake"]
 
 
 def test_identical_captures_in_a_pooled_archive_share_one_original_and_keep_their_own_filings(

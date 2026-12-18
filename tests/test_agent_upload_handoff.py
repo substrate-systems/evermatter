@@ -749,6 +749,84 @@ def test_source_title_correction_keeps_the_original_speaker_choice(upload_env, s
     assert preserve.diarize_pin((vault / corrected["page"]).read_text()) is (override is True)
 
 
+def test_source_title_correction_keeps_a_declaration_of_tracks_that_cannot_be_read(upload_env, source_schema):
+    from evermatter import commands, preserve
+    from evermatter.vault import content_hash
+
+    vault, who, *_ = upload_env
+    data = b"source audio bytes"
+    ticket = _prepare(upload_env, data, lane="source")
+    uploaded = _post(upload_env, ticket, data, filename="recording.wav", lane="source")
+    assert uploaded.status_code == 201, uploaded.text
+    with principal.request_scope(who):
+        [stored] = commands.op_capture_source(
+            vault, source_schema=source_schema, title="Recording", source_kind="session", files=[uploaded.json()["file"]],
+        )["files"]
+        page = vault / stored["page"]
+        mistyped = 'speech_tracks: [{"name": "Host", "stream": "one"}]'
+        page.write_text(page.read_text("utf-8").replace("---\n", f"---\n{mistyped}\n", 1), "utf-8")
+        [corrected] = commands.op_capture_source(
+            vault, source_schema=source_schema, title="Corrected recording",
+            correction={"supersedes": stored["ref"], "expected_hash": content_hash(page.read_text("utf-8")), "reason": "Correct the title."},
+        )["files"]
+
+    assert corrected["outcome"] == "stored"
+    assert preserve.speech_tracks_pin((vault / corrected["page"]).read_text("utf-8")) == [{"name": "Host", "stream": "one"}]
+
+
+def test_source_title_correction_keeps_the_pinned_language(upload_env, source_schema):
+    from evermatter import commands, preserve
+    from evermatter.vault import content_hash
+
+    vault, who, *_ = upload_env
+    data = b"source audio bytes"
+    ticket = _prepare(upload_env, data, lane="source")
+    uploaded = _post(upload_env, ticket, data, filename="recording.wav", lane="source")
+    assert uploaded.status_code == 201, uploaded.text
+    with principal.request_scope(who):
+        [stored] = commands.op_capture_source(
+            vault, source_schema=source_schema, title="Recording", source_kind="session", files=[uploaded.json()["file"]],
+        )["files"]
+        page = vault / stored["page"]
+        # The pin that a reprocess in a chosen language leaves on the page of its recording.
+        page.write_text(page.read_text("utf-8").replace("---\n", "---\nasr_language_requested: et\n", 1), "utf-8")
+        [corrected] = commands.op_capture_source(
+            vault, source_schema=source_schema, title="Corrected recording",
+            correction={"supersedes": stored["ref"], "expected_hash": content_hash(page.read_text("utf-8")), "reason": "Correct the title."},
+        )["files"]
+
+    assert corrected["outcome"] == "stored"
+    assert preserve.asr_language_pin((vault / corrected["page"]).read_text("utf-8")) == ("et", False)
+
+
+@pytest.mark.parametrize("older_pin", [None, "de"])
+def test_source_title_correction_keeps_the_language_of_a_queued_request(upload_env, source_schema, older_pin):
+    from evermatter import commands, preserve
+    from evermatter.vault import content_hash
+
+    vault, who, *_ = upload_env
+    data = b"source audio bytes"
+    ticket = _prepare(upload_env, data, lane="source")
+    uploaded = _post(upload_env, ticket, data, filename="recording.wav", lane="source")
+    assert uploaded.status_code == 201, uploaded.text
+    with principal.request_scope(who):
+        [stored] = commands.op_capture_source(
+            vault, source_schema=source_schema, title="Recording", source_kind="session", files=[uploaded.json()["file"]],
+        )["files"]
+        page = vault / stored["page"]
+        if older_pin is not None:
+            page.write_text(page.read_text("utf-8").replace("---\n", f"---\nasr_language_requested: {older_pin}\n", 1), "utf-8")
+        # The newer request, still queued when the Source is corrected.
+        commands.op_process_media(vault, path=stored["stored_path"], language="et")
+        [corrected] = commands.op_capture_source(
+            vault, source_schema=source_schema, title="Corrected recording",
+            correction={"supersedes": stored["ref"], "expected_hash": content_hash(page.read_text("utf-8")), "reason": "Correct the title."},
+        )["files"]
+
+    assert corrected["outcome"] == "stored"
+    assert preserve.asr_language_pin((vault / corrected["page"]).read_text("utf-8")) == ("et", False)
+
+
 def test_non_speech_source_correction_does_not_depend_on_the_media_ledger(upload_env, source_schema):
     from evermatter import commands, media_jobs
     from evermatter.vault import content_hash
@@ -1295,7 +1373,7 @@ def test_a_read_only_cloud_cell_refuses_cancellation_before_deleting_bytes(uploa
     with principal.request_scope(who):
         with pytest.raises(OpError) as refused:
             writer_lease.invoke_command(command, vault, operation="cancel", uploads=[held["file"]["download_url"]])
-        assert refused.value.code == "CLOUD_CELL_READ_ONLY"
+        assert refused.value.code == "VAULT_READ_ONLY"
         claimed = held_uploads.redeem(vault, held["file"]["download_url"], lane="source")
         assert claimed.path.read_bytes() == b"exact original\n"
         assert held_uploads.restore(vault, claimed)

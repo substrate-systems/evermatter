@@ -88,6 +88,7 @@ def test_help_discovers_product_commands_without_importing_heavy_stacks(tmp_path
     assert "evermatter bootstrap --help" in result.stdout
     assert "evermatter bootstrap --profile compact --json" in result.stdout
     assert "evermatter <command> --help" in result.stdout
+    assert "evermatter agenda" in result.stdout
     _assert_no_heavy_modules(modules)
 
 

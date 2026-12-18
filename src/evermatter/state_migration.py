@@ -55,6 +55,12 @@ VAULT_STORE_COMPATIBILITY_ID = "vault-store-v1"
 # These IDs name the closed original-storage and private-upload formats.
 SHARED_ORIGINALS_COMPATIBILITY_ID = "shared-originals-v1"
 HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID = "held-upload-cancellation-v1"
+#: A vault whose pages hold a readings block (`media_readings`): an earlier release would search the block's
+#: JSON, retracted text included, and its reconcile would fold the block into searchable notes.
+MEDIA_READINGS_COMPATIBILITY_ID = "media-readings-v1"
+#: A vault whose governance policy declares a read view (a `serves_view` scope). A release without it
+#: cannot compile that field, so it must refuse the vault before it serves the blocked policy floor.
+READ_VIEWS_COMPATIBILITY_ID = "read-views-v1"
 # The manifest key a new vault's creator sets; the first service start with launcher support activates the
 # shared layout and removes it. Releases that predate it ignore the key, as they ignore any unknown key.
 _SHARED_ORIGINALS_INTENT = "shared_originals_intent"
@@ -63,7 +69,7 @@ _SHARED_ORIGINALS_INTENT = "shared_originals_intent"
 _OPTIONAL_COMPATIBILITY_IDS = _COLLECTION_STORE_COMPATIBILITY_IDS | frozenset({
     "raw-protection-v1", CONNECTOR_BOUNDARY_COMPATIBILITY_ID, COLLECTIONS_SQLITE_ONLY_COMPATIBILITY_ID,
     VAULT_STORE_COMPATIBILITY_ID, SHARED_ORIGINALS_COMPATIBILITY_ID,
-    HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID,
+    HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID, MEDIA_READINGS_COMPATIBILITY_ID, READ_VIEWS_COMPATIBILITY_ID,
 })
 
 
@@ -275,7 +281,8 @@ def supported_state_compatibility_ids() -> tuple[str, ...]:
         "raw-protection-v1", "collections-store-v1", COLLECTION_MARKER_COMPATIBILITY_ID,
         CONNECTOR_BOUNDARY_COMPATIBILITY_ID, COLLECTIONS_SQLITE_ONLY_COMPATIBILITY_ID,
         VAULT_STORE_COMPATIBILITY_ID, SHARED_ORIGINALS_COMPATIBILITY_ID,
-        HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID, *store_schema.compatibility_ids(),
+        HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID, MEDIA_READINGS_COMPATIBILITY_ID, READ_VIEWS_COMPATIBILITY_ID,
+        *store_schema.compatibility_ids(),
     )
 
 
@@ -505,6 +512,30 @@ def record_held_upload_cancellation_compatibility(
     A serving caller passes `lock_timeout` and gets `TimeoutError` under contention.
     """
     ids = frozenset({HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID})
+    _record_optional(vault_root, authority_check, add=ids if active else frozenset(),
+                     drop=frozenset() if active else ids, lock_timeout=lock_timeout)
+
+
+def record_media_readings_compatibility(vault_root: Path, *, lock_timeout: float) -> None:
+    """Enroll before the first page that holds a readings block is written.
+
+    The format excludes no live process, so the writer's own authority suffices; a serving caller passes
+    `lock_timeout` and gets `TimeoutError` under contention. No release retires it: the blocks stay.
+    """
+    _record_optional(vault_root, lambda: True, add=frozenset({MEDIA_READINGS_COMPATIBILITY_ID}),
+                     lock_timeout=lock_timeout)
+
+
+def record_read_views_compatibility(
+    vault_root: Path, *, authority_check: Callable[[], bool], active: bool,
+    lock_timeout: float | None = None,
+) -> None:
+    """Record the read-view floor before a policy with a `serves_view` scope commits, or drop it after none is left.
+
+    Refuses with `StateMigrationOfflineRequired` while a governance rollback or adoption is pending, and
+    with `TimeoutError` when a serving caller's `lock_timeout` runs out.
+    """
+    ids = frozenset({READ_VIEWS_COMPATIBILITY_ID})
     _record_optional(vault_root, authority_check, add=ids if active else frozenset(),
                      drop=frozenset() if active else ids, lock_timeout=lock_timeout)
 

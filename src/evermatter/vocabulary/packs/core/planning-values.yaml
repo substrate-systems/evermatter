@@ -38,9 +38,12 @@ entries:
   priority.medium: {}
   priority.low: {}
   priority.none: {}
-  commitment.uncommitted: {}
-  commitment.considering: {}
-  commitment.committed: {}
+  commitment.uncommitted:
+    attributes: {agreed: false}
+  commitment.considering:
+    attributes: {agreed: false}
+  commitment.committed:
+    attributes: {agreed: true}
   horizon.inbox: {}
   horizon.week: {}
   horizon.month: {}

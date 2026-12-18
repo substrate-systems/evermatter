@@ -31,6 +31,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import logging
 import os
 import re
 from collections.abc import Callable, Iterable, Iterator
@@ -39,6 +40,9 @@ from pathlib import Path
 from typing import Any
 
 from . import access, held_fs, kbdir, maintenance_jobs, request_budget, vault
+from .cli_ops import OpError
+
+log = logging.getLogger(__name__)
 
 MODE = "path-variants"
 #: The splits, moves and other rows one answer lists; the counts cover all of them, and a job's
@@ -243,7 +247,13 @@ def _candidates(root: Path, view: Any, folder: str, projection: _Projection) -> 
             if pair is not None:
                 page, original = pair
                 if rel == page and ownership.is_markdown(original) and original not in present:
-                    hidden.append({"path": rel, "code": "MISSING_ORIGINAL", "reason": f"restore {original} before merging"})
+                    if vault.folder_entries(root, view, original) is not None or (root / original).is_symlink():
+                        # The move refuses a folder or a link at the original's path as it does here: no
+                        # restore can clear it, and a link to a folder is no folder to `folder_entries`.
+                        code, reason = "MOVE_FAILED", f"{original} is not one ordinary file; make it one before merging"
+                    else:
+                        code, reason = "MISSING_ORIGINAL", f"restore {original} before merging"
+                    hidden.append({"path": rel, "code": code, "reason": reason})
                     continue
                 sibling = original if rel == page else page
                 if sibling > rel and sibling in present:
@@ -416,20 +426,38 @@ def apply(vault_root: Path, *, plan_id: str, why: str) -> dict[str, Any]:
     moved: list[dict] = []
     skipped: list[dict] = []
     total = len(plan["moves"])
+    stopped: dict | None = None
+
+    def skip(unit: dict, outcome: dict) -> None:
+        skipped.append(outcome)
+        maintenance_jobs.record_planned(
+            [(file["from"], f"{outcome['code']}: {outcome['reason']}") for file in _members(unit)],
+            kind=maintenance_jobs.SKIPPED_PAGE,
+        )
+
     for index, unit in enumerate(plan["moves"]):
         maintenance_jobs.checkpoint("moving", done=index, total=total)
-        outcome = _move(root, unit)
+        try:
+            outcome = _move(root, unit)
+        except maintenance_jobs.HoldUnavailable as busy:
+            # The vault stayed busy for the whole wait, so the units left would each wait as long: end with
+            # what moved and name every unit not attempted. Raised past the moves, the busy refusal would end the
+            # job with its committed moves unreported (an uncertain terminal). The folder clean-up that follows the
+            # moves is not attempted either, which empty removed and kept folder lists alone would not say.
+            stopped = {"code": busy.code, "reason": f"{busy.message}; folder clean-up was not attempted"}
+            for left in plan["moves"][index:]:
+                skip(left, _skipped(left, busy.code, f"not attempted: {busy.message}"))
+            break
         if "to" in outcome:
             moved.append(outcome)
             maintenance_jobs.record_paths([file["to"] for file in _members(outcome)], committed=True)
         else:
-            skipped.append(outcome)
-            maintenance_jobs.record_planned(
-                [(file["from"], f"{outcome['code']}: {outcome['reason']}") for file in _members(unit)],
-                kind=maintenance_jobs.SKIPPED_PAGE,
-            )
+            skip(unit, outcome)
     maintenance_jobs.checkpoint("folders", done=total, total=total)
-    removed, kept, stopped = _remove_emptied(root, plan["folders"], plan_id, why)
+    removed: list[str] = []
+    kept: list[dict] = []
+    if stopped is None:
+        removed, kept, stopped = _remove_emptied(root, plan["folders"], plan_id, why)
     complete = not skipped and not kept and stopped is None
     outcome = {
         "outcome": "committed" if complete and (moved or removed) else "partial" if moved or removed else "unchanged",
@@ -509,7 +537,11 @@ def _remove_emptied(
                 vault.batch_atomic_write(list(_removal_log(root, plan_id, removed, why).writes), vault_root=root)
         return None
 
-    stopped = maintenance_jobs.in_hold(root, "path_variants_commit", remove)
+    try:
+        stopped = maintenance_jobs.in_hold(root, "path_variants_commit", remove)
+    except maintenance_jobs.HoldUnavailable as busy:
+        # Nothing was removed; the moves are committed and the next preview lists these folders again.
+        stopped = {"code": busy.code, "reason": busy.message}
     return removed, kept, stopped
 
 
@@ -556,8 +588,21 @@ def _previewed(root: Path, unit: dict) -> dict:
         result = move_file(
             root, old_path=unit["from"], new_path=unit["to"], update_wikilinks=True, preview=True
         )
-    except MoveFileError as error:
-        return {**unit, "code": error.code, "reason": error.reason}
+    except (MoveFileError, OpError) as error:
+        # A preview writes nothing, so a refusal skips only this unit; a programming error is neither and
+        # keeps its traceback. A derived store that lags (DERIVED_BEHIND) is one such refusal; a job's stop
+        # (JobStop, BulkCancelled) is a BaseException and still ends the job.
+        if isinstance(error, OpError) and error.code == "MUTATION_BUSY":
+            # The vault stayed busy for the whole wait of the preview, as for a commit hold that never began: the
+            # units left would each wait as long, so `apply` ends with what moved and names them not attempted.
+            raise maintenance_jobs.HoldUnavailable(
+                error.code, error.message, error.remediation, details=error.details
+            ) from error
+        # Names the refusal without the page text its reason may carry; the unit's row has the reason.
+        log.warning("path-variants preview skipped a unit: code=%s error=%s", error.code, type(error).__name__)
+        if isinstance(error, MoveFileError):
+            return {**unit, **error.as_dict()}
+        return {**unit, "code": error.code, "reason": error.message}
     refused = [row for row in result.referrers if row.get("outcome") == "refused"]
     if refused or result.preview_digest is None:
         first = refused[0] if refused else {"code": "MOVE_REFUSED", "cause": "the move cannot commit"}
@@ -573,7 +618,7 @@ def _move(root: Path, unit: dict) -> dict:
     for _attempt in (1, 2):
         previewed = _previewed(root, unit)
         if "digest" not in previewed:
-            return _skipped(unit, previewed["code"], previewed["reason"])
+            return _skipped(unit, previewed["code"], previewed["reason"], previewed.get("diagnostics", ""))
         try:
             # The hold waits out another writer's turn instead of failing the move.
             result = maintenance_jobs.in_hold(
@@ -593,7 +638,7 @@ def _move(root: Path, unit: dict) -> dict:
             if error.code == PREVIEW_REQUIRED:
                 # A page this move rewrites changed between its preview and its commit.
                 continue
-            return _skipped(unit, error.code, error.reason)
+            return _skipped(unit, error.code, error.reason, error.diagnostics)
         moved = {"from": result.old_path, "to": result.new_path}
         if result.paired_original is not None:
             original, destination = result.paired_original
@@ -602,9 +647,11 @@ def _move(root: Path, unit: dict) -> dict:
     return _skipped(unit, PREVIEW_REQUIRED, "its referrers kept changing; preview again")
 
 
-def _skipped(unit: dict, code: str, reason: str) -> dict:
+def _skipped(unit: dict, code: str, reason: str, diagnostics: str = "") -> dict:
     """A unit that did not move, and why: a capture names its original beside its note."""
     row = {"path": unit["from"], "code": code, "reason": reason}
+    if diagnostics:
+        row["diagnostics"] = diagnostics
     if "original" in unit:
         row["original"] = unit["original"]["from"]
     return row

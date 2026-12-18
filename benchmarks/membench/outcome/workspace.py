@@ -9,13 +9,59 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_RUN_ROOT = "/var/tmp/exomem-outcome-evals"
 RUN_ROOT = Path(os.environ.get("EVERMATTER_OUTCOME_ROOT", DEFAULT_RUN_ROOT))
 LOCKFILE = Path(__file__).with_name("LOCKFILE.json")
+
+
+#: The disk, in GiB, that a run may still write under the run root. Most runs write well under it; the
+#: margin covers the larger ones.
+RUN_DISK_GIB = 1.0
+#: The memory, in GiB, that a run declares: the host's default bounded run.
+RUN_MEMORY_GIB = 2.0
+#: How long the host's admission may take before the run starts without its verdict.
+ADMIT_SECONDS = 60
+
+
+def admit_disk(root: Path = RUN_ROOT, gib: float = RUN_DISK_GIB) -> None:
+    """Refuse to start a run that would leave the run root's disk below the host's critical band.
+
+    The host's own admission, ``harness resources admit --disk ROOT=GIB``, holds the bands. It also checks
+    the memory that a default bounded run declares. A refusal ends the command with the host's reasons
+    before the run writes anything. A host without that command has no bands, so the run starts. An unknown
+    or late verdict starts the run with a warning: the bands guard a shared disk, and a missing reading is
+    no evidence that it is full."""
+    harness = shutil.which("harness")
+    if harness is None:
+        return
+    argv = [harness, "resources", "admit", "--json", "--allowance", f"{RUN_MEMORY_GIB:g}"]
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv
+            [*argv, "--disk", f"{root}={gib:g}"],
+            capture_output=True,
+            text=True,
+            timeout=ADMIT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"disk admission gave no verdict ({error}); the run starts", file=sys.stderr)
+        return
+    try:
+        reasons = "; ".join(json.loads(done.stdout).get("reasons") or [])
+    except (ValueError, AttributeError):
+        reasons = ""
+    reasons = reasons or done.stderr.strip() or f"exit {done.returncode}"
+    if done.returncode == 1:
+        raise SystemExit(
+            f"The host refused this run: {reasons}. Free disk under {root} or memory, then run it again."
+        )
+    if done.returncode != 0:
+        print(f"disk admission is unknown ({reasons}); the run starts", file=sys.stderr)
 
 
 @dataclass(frozen=True)

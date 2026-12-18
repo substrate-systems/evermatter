@@ -59,7 +59,7 @@ from . import (
     find as find_module,
 )
 from .cli_ops import target_unavailable
-from .kbdir import managed_form, managed_relative, managed_split
+from .kbdir import is_in_managed_root, managed_form, managed_relative, managed_split
 from .mutation_timings import MutationTimings, mutation_timing_span
 from .vault_store import read
 
@@ -1203,11 +1203,20 @@ class ExistingPreflight:
     weak_relations: tuple[relation_barrier.WeakEdge, ...] = ()
     weak_relation_count: int = 0
 
+    def primary_write(self, root: Path) -> vault.PlannedWrite:
+        return vault.PlannedWrite(root / self.path, self.after_source, guard=self.primary_guard)
+
+    def require_contract(self) -> None:
+        if self.contract_result.should_block:
+            raise _contract_blocked(self.contract_result)
+
     @property
     def before_hash(self) -> str:
         return vault.content_hash(self.exact_before_source)
 
-    def as_dict(self) -> dict[str, Any]:
+    def as_dict(self, profile_step: str | None = None, commit: tuple[str, str] | None = None) -> dict[str, Any]:
+        """The preview fields; `profile_step` replaces the profile step, and `commit` is `(proof, call)` for a
+        caller that commits with another argument than `review`."""
         value = {
             "applicability": self.applicability,
             "operation": self.operation,
@@ -1225,7 +1234,9 @@ class ExistingPreflight:
             value["draft_token"] = self.transition_token
         if fields := relation_review.ReviewFieldCheck(ignored=self.ignored_review_fields).as_dict():
             value["relation_review_fields"] = fields
-        if next_action := _review_next_action(self.profile, self.weak_relations):
+        if next_action := _review_next_action(
+            self.profile, self.weak_relations, profile_step or PROFILE_PREVIEW_NEXT_ACTION, commit,
+        ):
             value["next_action"] = next_action
             # An in-place change's proof is its transition token alone, so the token is its `review_token`.
             value["review_token"] = self.transition_token
@@ -1940,12 +1951,29 @@ def _existing_applicability(
 
 PROFILE_PREVIEW_REQUIRED = "PROFILE_PREVIEW_REQUIRED"
 # The proof shows the preview happened, not that the owner agreed, so the preview says when its proof may be used.
-PROFILE_PREVIEW_NEXT_ACTION = (
-    "This changes a profile page. Show the owner the resulting lines. Send the same call with `review` set to this "
-    "preview's `review_token` only after the owner confirms these exact lines, or when the owner's latest message "
-    "asked for this profile change. A preference the owner only states is not that request: use it in your answer "
-    "and offer the line."
-)
+def profile_preview_next_action(
+    proof: str = "`review` set to this preview's `review_token`", call: str = "the same call", *,
+    relocation: bool = False,
+) -> str:
+    """What a profile preview tells the agent; `call` names the call that commits and `proof` the argument it takes."""
+    if relocation:
+        # The terminal release check can still reduce the preview after this instruction is built.
+        return (
+            "This changes a profile page. When `pages_complete` is true, show the owner the resulting lines. "
+            "When `pages_complete` is false, say that some changes are missing. "
+            f"Send {call} with {proof} only when the owner's latest message explicitly requests this exact change, "
+            "or after the owner confirms the resulting lines from a complete preview. "
+            "If the owner only states a preference, use it in your answer and offer the line."
+        )
+    return (
+        f"This changes a profile page. Show the owner the resulting lines. Send {call} with {proof} only after the owner "
+        "confirms these exact lines, "
+        "or when the owner's latest message asked for this profile change. A "
+        "preference the owner only states is not that request: use it in your answer and offer the line."
+    )
+
+
+PROFILE_PREVIEW_NEXT_ACTION = profile_preview_next_action()
 
 
 def creation_review(draft_id: str | None, draft_hash: str | None, draft_token: str) -> str:
@@ -1999,11 +2027,14 @@ def _contract_blocked(
     )
 
 
-def _review_next_action(profile: bool, weak: Sequence[relation_barrier.WeakEdge]) -> str | None:
+def _review_next_action(
+    profile: bool, weak: Sequence[relation_barrier.WeakEdge], profile_step: str = PROFILE_PREVIEW_NEXT_ACTION,
+    commit: tuple[str, str] | None = None,
+) -> str | None:
     """What a preview tells the agent to do before a commit: the profile step, the weak-relation step, or both."""
-    steps = [PROFILE_PREVIEW_NEXT_ACTION] if profile else []
+    steps = [profile_step] if profile else []
     if weak:
-        steps.append(relation_barrier.weak_preview_next_action(weak))
+        steps.append(relation_barrier.weak_preview_next_action(weak, *(commit or ())))
     return " ".join(steps) or None
 
 
@@ -2030,40 +2061,105 @@ def _weak_review(reviewable: bool, *, validate_only: bool, reviewed: bool) -> re
     return "skip" if reviewed else "refuse"
 
 
-def _is_profile(vault_root: Path, *page_types: object) -> bool:
-    types = note_types.Basis(vault_root).reading()
+def _is_profile(vault_root: Path, *page_types: object, basis: note_types.Basis | None = None) -> bool:
+    types = (basis or note_types.Basis(vault_root)).reading()
     return any(types.selects(semantic_contract.normalized_compiled_type(value), note_types.profile) for value in page_types)
 
 
-def require_profile_preview(vault_root: Path, *page_types: object, previewed: bool) -> None:
+#: What the caller sends to preview and then commit a profile change, by the step its operation takes. The rule is
+#: one; each tool shape spells its own arguments (the public tools preview with `preview=true` and commit with
+#: `review`; a grouped command previews with `validate_only` or an observation's `operation="validate"`, and
+#: commits with the proof its preview returned, which each operation names its own way).
+_PROFILE_PREVIEW_STEPS = {
+    ("public", "edit"): (
+        "preview this exact change first (preview=true), show the owner the resulting lines, then send the same "
+        "call with `review` set to the preview's `review_token`. To remove a line, preview an edit_note change "
+        "that deletes it."
+    ),
+    ("grouped", "edit"): (
+        "preview this exact change first (validate_only=true), show the owner the resulting lines, then send the "
+        "same call with `transition_token` set to the preview's `transition_token`. To remove a line, preview a "
+        "change that deletes it."
+    ),
+    ("grouped", "observe"): (
+        'preview this exact observation first (operation="validate"), show the owner the resulting lines, '
+        "then send the same call with `transition_token` set to the preview's `transition_token`."
+    ),
+    # A supersede or an assess previews with `validate_only`; `operation="validate"` would preview another change.
+    ("grouped", "observe_claim"): (
+        "preview this exact observation first (validate_only=true), show the owner the resulting lines, "
+        "then send the same call with `transition_token` set to the preview's `transition_token`."
+    ),
+    ("grouped", "relocate"): (
+        "preview this exact call first (validate_only=true). Follow the preview's `next_action` for when to commit."
+    ),
+    # The read door previews an embed or a move under the same operation name that the write door commits.
+    ("public", "relocate"): (
+        "preview it first by sending the same operation and arguments to inspect_memory. "
+        "Follow the preview's `next_action` for when to commit."
+    ),
+    # An insert or a remove has no preview of its own.
+    ("grouped", "observe_other"): (
+        "this observation has no preview of its own: preview the same change as an edit_memory change "
+        "(validate_only=true), show the owner the resulting lines, then send that edit_memory call with "
+        "`transition_token` set to the preview's `transition_token`."
+    ),
+    ("grouped", "create"): (
+        "preview this exact note first (validate_only=true), show the owner the resulting lines, then send the "
+        "same call with `draft_id`, `draft_hash` and `draft_token` set to the preview's."
+    ),
+    ("grouped", "overwrite"): (
+        "preview this exact file first (validate_only=true), show the owner the resulting lines, then send the "
+        "same call with `draft_token` set to the preview's `draft_token`."
+    ),
+    ("grouped", "append"): (
+        "preview this exact append first (validate_only=true), show the owner the resulting lines, then send the "
+        "same call with `semantic_transition_token` set to the preview's `transition_token`."
+    ),
+}
+# A public creation and a public observation preview and commit as a public edit does, so they share its step.
+_PUBLIC_STEP = _PROFILE_PREVIEW_STEPS[("public", "edit")]
+#: The step of a governed write, by the operation its preflight runs; an observation names its own (`profile_step`).
+_PREFLIGHT_STEPS = {"observe": "observe", "tier2_overwrite": "overwrite", "tier2_append": "append"}
+
+
+def _profile_preview_step(step: str) -> str:
+    return _PROFILE_PREVIEW_STEPS.get((capabilities.current_tool_shape(), step), _PUBLIC_STEP)
+
+
+def require_profile_preview(
+    vault_root: Path,
+    *page_types: object,
+    previewed: bool,
+    basis: note_types.Basis | None = None,
+    step: str = "edit",
+) -> None:
     """Refuse a commit that creates or changes a profile page without the proof of its preview.
 
     `previewed` is whether the write carries what its own preview returned: the transition token
     for an in-place change (bound to the exact before and after bytes), the draft hash for a
-    creation. Every governed write path calls this one check.
+    creation. Every governed write path calls this one check; `step` is the preview step the caller
+    takes (a key of `_PROFILE_PREVIEW_STEPS`), so the refusal names the arguments that caller sends.
     """
     # A one-call profile rewrite the owner never saw is what this stops; a wrong firing costs the agent one preview call.
-    if not previewed and _is_profile(vault_root, *page_types):
+    if not previewed and _is_profile(vault_root, *page_types, basis=basis):
         raise SemanticWriteError(
             PROFILE_PREVIEW_REQUIRED,
-            "a profile page changes only from a reviewed preview: preview this exact change first "
-            "(preview=true), show the owner the resulting lines, then send the same call with `review` "
-            "set to the preview's `review_token`. To remove a line, preview an edit_note change that "
-            "deletes it.",
+            f"a profile page changes only from a reviewed preview: {_profile_preview_step(step)}",
         )
 
 
 PROFILE_SUPERSESSION_REFUSED = "PROFILE_SUPERSESSION_REFUSED"
 
 
-def refuse_profile_supersession(vault_root: Path, *page_types: object) -> None:
+def refuse_profile_supersession(vault_root: Path, *page_types: object, basis: note_types.Basis | None = None) -> None:
     """Refuse a page supersession whose predecessor or successor is a profile, at its first call.
 
     Only the page types matter, so a preview is refused as early as a commit.
     """
     # Stops a successor that loses its domain and becomes the global profile; a wrong firing costs the agent one
     # different call, and the agent pays it.
-    if _is_profile(vault_root, *page_types):
+    if _is_profile(vault_root, *page_types, basis=basis):
         raise SemanticWriteError(
             PROFILE_SUPERSESSION_REFUSED,
             "a profile is not superseded by another page. To change a profile, preview an edit_note change "
@@ -2206,13 +2302,16 @@ def preflight_existing(
     relationship_plan: unit_edges.StoredPlan | None = None,
     retire_units: tuple[str, ...] = (),
     accepted_relation: tuple[str, str] | None = None,
+    profile_step: str | None = None,
+    profile_pages: tuple[str, ...] = (),
 ) -> ExistingPreflight:
     """Evaluate an existing-page transition without mutating any shared state.
 
     `timings` is a pure instrument: pass a `MutationTimings` to collect
     per-stage spans, or omit it and nothing about the behaviour or the
     returned payload changes. `accepted_relation` is internal: only the relation
-    queue's accept step sets it, never a wire parameter.
+    queue's accept step sets it, never a wire parameter. `profile_pages` names the pages of
+    `relationship_plan` that gain relocated content, which the profile guard checks as it checks `path`.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     with (
@@ -2236,6 +2335,8 @@ def preflight_existing(
             relationship_plan=relationship_plan,
             retire_units=retire_units,
             accepted_relation=accepted_relation,
+            profile_step=profile_step,
+            profile_pages=profile_pages,
         )
     if validate_only and preflight.contract_result.should_block and semantic_contract.spells_unlinked_reason():
         # A typed tool's preview refuses what its commit refuses, naming the tool's own retry arguments, so it never
@@ -2274,6 +2375,8 @@ def _preflight_existing(
     relationship_plan: unit_edges.StoredPlan | None = None,
     retire_units: tuple[str, ...] = (),
     accepted_relation: tuple[str, str] | None = None,
+    profile_step: str | None = None,
+    profile_pages: tuple[str, ...] = (),
 ) -> ExistingPreflight:
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     relation_disposition = relation_review.normalize_relation_disposition(relation_disposition)
@@ -2294,6 +2397,10 @@ def _preflight_existing(
     # phantom casing. Everything below is built from `root / path`, so a
     # re-spell stays self-consistent, and a canonical input is a no-op.
     path = vault.canonical_vault_rel(root, path)
+    from .governance import connector_boundary
+
+    # Under a read view the resulting page must stay in the view's scope (read views design D6).
+    connector_boundary.require_in_view(root, path, content=after_source.encode("utf-8"))
     with mutation_timing_span(timings, "preflight.entry_identity"):
         entry_generation = _entry_commit_generation(root)
         entry_identity = semantic_contract.entry_store_identity(root)
@@ -2303,6 +2410,17 @@ def _preflight_existing(
     # Evaluate the logical text so CRLF alone never looks like semantic drift.
     # The PathGuard and the transition token bind the exact bytes instead.
     before_source = exact_before_source.replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        # The identity census reads a managed page whose frontmatter does not parse as holding no identity, so a
+        # write must not keep or make one there. A write that repairs it passes.
+        if is_in_managed_root(path):
+            vault.parse_frontmatter(after_source, strict=True)
+    except vault.FrontmatterError as error:
+        raise SemanticWriteError(
+            error.code,
+            f"the frontmatter of {path} does not parse: {error.reason}. "
+            "Fix that line in the page's frontmatter, then retry.",
+        ) from error
     lineage_change = page_lineage.changed_field(before_source, after_source)
     if lineage_change is not None:
         raise SemanticWriteError(
@@ -2408,6 +2526,7 @@ def _preflight_existing(
             origin_inputs = _prepare_origin_inputs(
                 root, path, after_source, before_source=before_source
             )
+        planned_types: list[object] = []
         if relationship_plan is not None and relationship_plan.writes:
             pages = {}
             for planned in relationship_plan.writes:
@@ -2429,6 +2548,8 @@ def _preflight_existing(
         if relationship_plan is not None and relationship_plan.writes:
             for rel, proposed in pages.items():
                 prior = before_corpus.pages.get(rel)
+                if rel in profile_pages:
+                    planned_types += (proposed.page_type, prior.page_type if prior is not None else None)
                 unit_names.append((rel, prior.document if prior is not None else None, proposed.document))
                 if prior is not None:
                     unit_references.require_kept(
@@ -2438,11 +2559,15 @@ def _preflight_existing(
             unit_references.require_available_names(root, unit_names)
             unit_references.require_kept(
                 root, path, before.document, after.document, kept=(*retire_units, *moved),
-                relocated_ids=relocated,
+                relocated_ids=relocated, after_source=after_source,
             )
     with mutation_timing_span(timings, "preflight.contracts"):
         if not validate_only:
-            require_profile_preview(root, before.page_type, after.page_type, previewed=transition_token is not None)
+            # The planner names the primary pages that gain relocated content.
+            require_profile_preview(
+                root, before.page_type, after.page_type, *planned_types, previewed=transition_token is not None,
+                step=profile_step or _PREFLIGHT_STEPS.get(operation, "edit"),
+            )
         before_contracts = memory_schema.resolve_contracts(
             loaded_contracts,
             projects=before.projects,
@@ -2481,7 +2606,8 @@ def _preflight_existing(
             )
 
     relationship_digest = relationship_plan.digest if relationship_plan is not None else None
-    token = transition_token or _existing_transition_token(
+    # A supplied empty token must reach the decoder. Minting its replacement would skip preview.
+    token = transition_token if transition_token is not None else _existing_transition_token(
         operation=operation,
         path=path,
         before_hash=raw_before_hash,
@@ -2679,7 +2805,7 @@ def _preflight_existing(
         closure_plan,
         origin_inputs,
         provenance_server_at=provenance_server_at,
-        profile=_is_profile(root, before.page_type, after.page_type),
+        profile=_is_profile(root, before.page_type, after.page_type, *planned_types),
         ignored_review_fields=ignored_review_fields,
         relationship_plan=relationship_plan,
         retire_units=retire_units,
@@ -2912,11 +3038,7 @@ def _commit_existing_locked(
             )
         writes.extend(relationship_plan.writes)
         relationship_guards = relationship_plan.guards
-    primary_write = vault.PlannedWrite(
-            root / preflight.path,
-            preflight.after_source,
-            guard=preflight.primary_guard,
-        )
+    primary_write = preflight.primary_write(root)
     writes.append(primary_write)
     origin_guards = _origin_commit_guards(root, preflight.origin_inputs, writes)
     from .governance import catalog_publication, graph_producer
@@ -3750,8 +3872,7 @@ def _commit_existing(
 ) -> ExistingCommit:
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     root = Path(vault_root)
-    if preflight.contract_result.should_block:
-        raise _contract_blocked(preflight.contract_result)
+    preflight.require_contract()
 
     try:
         closure_plan = preflight.source_closure_plan or source_closure.prepare_source_closure(
@@ -3816,8 +3937,7 @@ def _commit_existing(
             preflight = _revalidate_existing_preflight(
                 root, preflight, status_basis=status_basis, timings=timings
             )
-        if preflight.contract_result.should_block:
-            raise _contract_blocked(preflight.contract_result)
+        preflight.require_contract()
     with _timed_boundary(
         timings,
         active_manager().mutation_guard(
@@ -3860,8 +3980,7 @@ def _commit_existing(
                 preflight = _revalidate_existing_preflight(
                     root, preflight, status_basis=status_basis, timings=timings
                 )
-            if preflight.contract_result.should_block:
-                raise _contract_blocked(preflight.contract_result)
+            preflight.require_contract()
         elif timings is not None and not revalidated_early:
             timings.skipped("commit.revalidate")
 
@@ -5956,6 +6075,10 @@ def _preflight_creation(
         vault.parse_frontmatter(source, strict=True)
     except vault.FrontmatterError as error:
         raise SemanticWriteError(error.code, "draft frontmatter is invalid") from error
+    from .governance import connector_boundary
+
+    # Under a read view the new page must lie in the view's scope (read views design D6).
+    connector_boundary.require_in_view(root, path, content=source.encode("utf-8"))
     lineage_change = page_lineage.changed_field(None, source)
     if lineage_change is not None:
         raise SemanticWriteError(

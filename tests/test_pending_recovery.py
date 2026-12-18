@@ -460,6 +460,31 @@ def test_a_pass_that_ends_early_still_backs_off_a_batch_its_recovery_could_not_p
     )
 
 
+def test_a_batch_recovery_keeps_finding_stranded_backs_off_beyond_two_minutes(
+    tmp_path: Path,
+) -> None:
+    """A batch that cannot converge was retried every two minutes without end, each repair
+    rerunning the writer fan-out and taking the vault boundary beside the person's saves."""
+    page = delta._page(title="Stuck", body="body", updated="2026-01-01")
+    path = "Knowledge Base/Notes/stuck.md"
+    delta._write(tmp_path, path, page)
+    receipt = delta._prepare(
+        tmp_path,
+        batch_id="stranded-for-days",
+        generation="generation-stuck",
+        paths=(delta._batch_path(path, before=None, after=page),),
+    )
+    now = 1000.0
+    for _ in range(12):
+        derived_receipts.finish_recovery(
+            tmp_path, receipt.batch_id, "stranded", converge_current=None, now=now
+        )
+    wait = derived_receipts.component_status(
+        tmp_path, receipt, derived_receipts.DerivedComponent.LEXSTORE
+    ).next_attempt_at - now
+    assert 120.0 < wait <= 3600.0
+
+
 @pytest.mark.usefixtures("managed_runtime")
 @pytest.mark.parametrize("hidden_count", [1, 513])
 def test_restricted_recall_discloses_no_hidden_pending_coverage(

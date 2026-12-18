@@ -154,7 +154,7 @@ _SESSION_ACTION_RULES: Mapping[str, CredentialRule] = {
 }
 #: Row 4 of the credential matrix, as a whole command: an owner-only operation that a session
 #: credential may accompany but never replaces owner authorization for.
-_OWNER_ONLY_COMMANDS = frozenset({"approve_procedure", "manage_faces", "manage_packs"})  # nosemgrep: ep-word-set -- closed names of registered commands.
+_OWNER_ONLY_COMMANDS = frozenset({"approve_procedure", "manage_faces", "manage_packs", "read_agenda"})  # nosemgrep: ep-word-set -- closed names of registered commands.
 _OPTIONAL_COMMANDS = frozenset(
     {
         "activate_context",
@@ -177,6 +177,10 @@ _OPTIONAL_COMMANDS = frozenset(
         "inspect_source_url",
         "inspect_capture_erasure_policy",
         "erase_captured_source",
+        "read_guarded_note",
+        "create_guarded_note",
+        "supersede_guarded_note",
+        "set_guarded_note_status",
         "compile_source",
         "connect_memory",
         "configure_memory",

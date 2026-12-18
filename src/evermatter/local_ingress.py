@@ -39,17 +39,13 @@ from .service_ingress import (
     INGRESS_PROOF_HEADER,
     INGRESS_STAMP_HEADER,
     INTERNAL_HEADER_PREFIXES,
+    LOCAL_INGRESS_SCOPE_KEY,
     local_refusal,
 )
+from .session_settings import LOCAL_AUDIENCE, LOCAL_ISSUER, LOCAL_SCOPES  # noqa: F401 - callers read them from here
 
 logger = logging.getLogger(__name__)
 
-#: The local door's issuer and audience. Neither can be a public base URL, so
-#: the public authority refuses every local session and vice versa.
-# Protocol strings that stay `exomem` (D0): issued tokens and registered clients carry them.
-LOCAL_ISSUER = "urn:exomem:local-ingress"
-LOCAL_AUDIENCE = "urn:exomem:local-ingress/mcp"
-LOCAL_SCOPES = ("exomem:read", "exomem:write")
 
 
 class LocalIngressAccessToken(AccessToken):
@@ -307,6 +303,7 @@ class LocalIngressMiddleware:
             return
         path = str(scope.get("path") or "")
         if path == "/health" or path.startswith("/health/"):
+            scope[LOCAL_INGRESS_SCOPE_KEY] = True
             await self.app(scope, receive, send)
             return
 

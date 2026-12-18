@@ -494,7 +494,6 @@ def test_incremental_statistics_equal_a_full_rebuild_after_an_add_an_edit_and_a_
     assert dict(statistics.document_frequency) == dict(oracle.document_frequency)
     assert "zeta" not in statistics.document_frequency
     assert statistics.idf_floor == oracle.idf_floor
-    assert dict(postings.lengths) == {path: len(text.split()) for path, text in later.items()}
     assert retained is not None and set(retained.pages) == set(later)
     # A page the later corpus shares with the base is the base's entry, not read again.
     assert retained.pages["b.md"] is base.pages["b.md"]
@@ -503,10 +502,10 @@ def test_incremental_statistics_equal_a_full_rebuild_after_an_add_an_edit_and_a_
     words = sorted({word for text in later.values() for word in text.split()})
     counted = postings.counted_from_page_terms(words, statistics.document_frequency)
     assert counted is not None
-    assert {word: dict(pages) for word, pages in counted.items()} == {
-        word: {path: text.split().count(word) for path, text in later.items() if word in text.split()}
-        for word in words
-    }
+    assert list(postings._candidate_counts(list(later), counted)) == [
+        (path, len(text.split()), {word: text.split().count(word) for word in set(text.split())})
+        for path, text in later.items()
+    ]
 
 
 def test_a_corpus_past_the_word_bound_keeps_no_base_and_its_figures_stay_exact(
@@ -628,7 +627,11 @@ def test_a_corpus_past_the_base_bound_keeps_no_base_and_its_figures_stay_exact(m
     assert list(statistics.document_frequency.items()) == list(oracle.document_frequency.items())
     assert statistics.idf_floor.hex() == oracle.idf_floor.hex()
     assert statistics.average_length.hex() == oracle.average_length.hex()
-    assert dict(postings.lengths) == {path: len(text.split()) for path, text in later.items()}
+    documents = {path: text.split() for path, text in later.items()}
+    query = ["alpha", "beta"]
+    counted = postings.counted(documents.items(), query, statistics.document_frequency)
+    assert counted is not None
+    assert postings.score(statistics, list(later), counted, query, 4) == oracle.score(documents, query, 4)
 
 
 @pytest.mark.parametrize("repeats", [256, 65_536])

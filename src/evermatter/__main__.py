@@ -15,6 +15,7 @@ Subcommands:
 - `tui` — launch the interactive terminal UI over the same product commands
   (requires the optional `tui` extra; needs an interactive terminal)
 - `doctor` — read-only local install/setup preflight
+- `agenda` — print the owner's whole agenda from the running service as one JSON object; reads no vault
 - `auth sessions|revoke` — durable MCP session administration
 - `governance-schema status|plan-migration|stage-migration|commit-migration|restore-migration-backup|downmigrate` — offline schema control
 - `cell-init` — idempotent Evermatter Cloud cell init-container entrypoint: vault
@@ -45,21 +46,26 @@ Subcommands:
 
 from __future__ import annotations
 
-import argparse
-import asyncio
-import importlib.util
-import json
-import math
-import os
-import re
-import sys
 import time
-from collections.abc import Callable
-from dataclasses import replace
-from pathlib import Path
 
-from . import env_compat, semantic_authoring
-from .kbdir import Layout, managed_join, managed_root_label, managed_root_rel
+#: When this process reached the package's own code: `evermatter agenda` counts its deadline from here, so the
+#: imports below are inside it (`agenda_client`). The imports after this clock are why E402 is waived on them.
+STARTED = time.monotonic()
+
+import argparse  # noqa: E402
+import asyncio  # noqa: E402
+import importlib.util  # noqa: E402
+import json  # noqa: E402
+import math  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import sys  # noqa: E402
+from collections.abc import Callable  # noqa: E402
+from dataclasses import replace  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from . import env_compat, semantic_authoring  # noqa: E402
+from .kbdir import Layout, managed_join, managed_root_label, managed_root_rel  # noqa: E402
 
 
 def _module_available(name: str) -> bool:
@@ -129,6 +135,12 @@ def main(argv: list[str] | None = None) -> int:
 
 def _main(argv: list[str] | None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ["agenda"]:
+        # Ahead of the lean commands: `_run_command` imports vault code, and this command opens no vault. It reads
+        # no placement setting either, so a placement conflict does not stop it.
+        from . import agenda_client
+
+        return agenda_client.run(raw[1:], started=STARTED)
     if raw[:1] and raw[0] in _LEAN_COMMANDS:
         env_compat.refuse_process_conflicts()
         return _run_command(raw[0], raw[1:])
@@ -399,24 +411,6 @@ def _session_metadata(
 _LOCAL_CLIENT_LABEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}", re.ASCII)
 
 
-def _local_owner_identity():
-    """The owner identity a local session is issued for.
-
-    The configured sign-in account, so the allowed-account recheck applies to
-    local sessions exactly as it does to remote ones.
-    """
-    from .auth_sessions import SessionIdentity
-
-    raw_id = os.environ.get("EVERMATTER_GITHUB_USER_ID", "").strip()
-    login = os.environ.get("EVERMATTER_GITHUB_USERNAME", "").strip()
-    if not raw_id.isascii() or not raw_id.isdigit() or not login:
-        raise ValueError(
-            "issue-local needs EVERMATTER_GITHUB_USER_ID and EVERMATTER_GITHUB_USERNAME "
-            "(the owner identity)"
-        )
-    return SessionIdentity(github_user_id=int(raw_id), github_login=login)
-
-
 def _write_private_token(path: Path, bearer: str) -> None:
     """Create `path` exclusively, owner-only, and write the bearer to it."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -452,8 +446,9 @@ def _issue_local_main(args: argparse.Namespace) -> int:
     env_compat.promote_legacy()
     try:
         from .server_auth import build_local_session_authority
+        from .session_settings import local_owner_identity
 
-        identity = _local_owner_identity()
+        identity = local_owner_identity()
         authority = build_local_session_authority()
     except (SessionStoreUnavailable, OSError):
         print(
@@ -1410,7 +1405,9 @@ def _serve_main(argv: list[str]) -> int:
             "Inspect the bootstrap arguments:\n"
             "  evermatter bootstrap --help\n\n"
             "Inspect any product command's arguments:\n"
-            "  evermatter <command> --help"
+            "  evermatter <command> --help\n\n"
+            "Print the owner's whole agenda from the running service, as one JSON object for a script:\n"
+            "  evermatter agenda"
         ),
     )
     parser.add_argument(
@@ -1864,6 +1861,7 @@ def _mode_main(argv: list[str]) -> int:
         )
         policy = mode_mod.resolved()
         policy["idle_cpu_cache_release"] = mode_mod.idle_cpu_cache_release()
+        policy["preload_reranker"] = mode_mod.preload_reranker()
         policy["source"] = source
         policy["config_path"] = str(mode_mod.config_path())
         if args.json:
@@ -1871,6 +1869,7 @@ def _mode_main(argv: list[str]) -> int:
         else:
             print(f"mode: {policy['mode']}  (source: {source})")
             print(f"  preload_models:          {policy['preload_models']}")
+            print(f"  preload_reranker:        {policy['preload_reranker']}")
             print(f"  preload_cpu_caches:      {policy['preload_cpu_caches']}")
             print(f"  retain_cpu_caches:       {policy['retain_cpu_caches']}")
             print(f"  idle_cpu_cache_release:  {policy['idle_cpu_cache_release']}")
@@ -2092,7 +2091,7 @@ def _install_info_main(argv: list[str]) -> int:
 def _doctor_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="evermatter doctor",
-        description="Read-only local setup preflight for Evermatter installs.",
+        description="Check an Evermatter install, or remove a retained replica at the owner's request.",
     )
     parser.add_argument(
         "--vault",
@@ -2106,6 +2105,10 @@ def _doctor_main(argv: list[str]) -> int:
         help="capability profile to validate (default: infer from EVERMATTER_PROFILE, else lean)",
     )
     parser.add_argument("--json", action="store_true", help="emit stable JSON")
+    parser.add_argument(
+        "--remove-retained-replica", action="store_true",
+        help="remove the verified replica from the previous layout with the service stopped",
+    )
     parser.add_argument(
         "--probe",
         action="store_true",
@@ -2124,6 +2127,25 @@ def _doctor_main(argv: list[str]) -> int:
     from . import env_compat
 
     env_compat.promote_legacy()
+    if args.remove_retained_replica:
+        from .cli_ops import OpError
+        from .collection_store.connection import CollectionStoreError
+        from .governance.principal import library_scope
+        from .held_fs import HeldFsError
+        from .relayout.operation import remove_replica_route
+
+        target = args.vault or os.environ.get("EVERMATTER_VAULT_PATH")
+        if not target:
+            print("doctor: set --vault or EVERMATTER_VAULT_PATH", file=sys.stderr)
+            return 2
+        try:
+            with library_scope():
+                result = remove_replica_route(Path(target))
+        except (CollectionStoreError, HeldFsError, OpError, OSError) as error:
+            print(error, file=sys.stderr)
+            return 1
+        print(json.dumps(result) if args.json else result["outcome"])
+        return 0
     from . import doctor as doctor_module
 
     report = doctor_module.doctor(
@@ -3099,15 +3121,20 @@ def _store_mode_main(argv: list[str]) -> int:
     release.add_argument("--why", help="reason for the release (required with --apply)")
     relayout = subcommands.add_parser(
         "relayout",
-        help="plan the move of the managed folder's content to the vault root; the plan reads "
-        "the vault and writes nothing",
+        help="plan, apply, verify or revert a vault layout move",
     )
+    relayout_action = relayout.add_mutually_exclusive_group(required=True)
+    relayout_action.add_argument("--plan", action="store_true", help="print the move without writing")
+    relayout_action.add_argument("--apply", action="store_true", help="move to root or resume a committed move with the service stopped")
+    relayout_action.add_argument("--verify", action="store_true", help="compare the committed move with its backup and fresh derived rows")
+    relayout_action.add_argument("--revert", action="store_true", help="return to nested with the service stopped")
     relayout.add_argument(
-        "--plan",
-        action="store_true",
-        required=True,
-        help="print the plan: outcome, counts, alternatives and samples of each listing",
+        "--backup", type=Path,
+        help="separate SQLite backup from before the move. To revert an interrupted apply, give an unused backup filename",
     )
+    relayout.add_argument("--why", help="reason recorded in the audit trail")
+    relayout.add_argument("--target", type=Layout, choices=tuple(Layout), help="plan this layout (default: root)")
+    relayout.add_argument("--preview-digest", help="approve the preview's exact changes to append-only pages")
     relayout.add_argument(
         "--full", action="store_true", help="list every entry instead of the first 20 of each listing"
     )
@@ -3125,6 +3152,22 @@ def _store_mode_main(argv: list[str]) -> int:
     if applying and not (args.why or "").strip():
         print(f"store-mode {args.command}: --apply needs a non-blank --why", file=sys.stderr)
         return 2
+    if args.command == "relayout":
+        if args.revert and not (args.why or "").strip():
+            print("store-mode relayout: --revert needs a non-blank --why", file=sys.stderr)
+            return 2
+        if args.verify and args.backup is None:
+            print("store-mode relayout: --verify needs the source --backup", file=sys.stderr)
+            return 2
+        if args.full and not args.plan:
+            print("store-mode relayout: --full needs --plan", file=sys.stderr)
+            return 2
+        if args.target is not None and not args.plan:
+            print("store-mode relayout: --target needs --plan", file=sys.stderr)
+            return 2
+        if args.preview_digest is not None and not (args.apply or args.revert):
+            print("store-mode relayout: --preview-digest needs --apply or --revert", file=sys.stderr)
+            return 2
     if args.command == "rollback" and applying and args.export_to is None:
         print("store-mode rollback: --apply needs --export-to", file=sys.stderr)
         return 2
@@ -3142,6 +3185,7 @@ def _store_mode_main(argv: list[str]) -> int:
     from .cli_ops import OpError
     from .collection_store.connection import CollectionStoreError
     from .governance.principal import library_scope
+    from .held_fs import HeldFsError
     from .vault_store import migrate as store_migrate
     from .vault_store import mode as store_mode
     from .vault_store import release as store_release
@@ -3164,7 +3208,18 @@ def _store_mode_main(argv: list[str]) -> int:
                     else store_release.dry_run(root)
                 )
             elif args.command == "relayout":
-                result = relayout.render(relayout.plan(root), full=args.full)
+                from . import layout
+                from .relayout import operation
+
+                if args.plan:
+                    result = relayout.render(relayout.plan(root, args.target or layout.Layout.ROOT), full=args.full)
+                elif args.verify:
+                    result = operation.verify_route(root, args.backup)
+                else:
+                    target = layout.Layout.NESTED if args.revert else layout.Layout.ROOT
+                    result = operation.apply_route(
+                        root, target, backup=args.backup, reason=args.why, preview_digest=args.preview_digest,
+                    )
             elif applying:
                 result = store_rollback.apply_route(
                     root, export_to=args.export_to, why=args.why,
@@ -3176,6 +3231,7 @@ def _store_mode_main(argv: list[str]) -> int:
         print(json.dumps(result, sort_keys=args.command not in ("release", "relayout")))
     except (
         CollectionStoreError,
+        HeldFsError,
         OpError,
         OSError,
         state_migration.StateMigrationManifestError,
@@ -4159,6 +4215,8 @@ def _package_skills_main(argv: list[str]) -> int:
     print("Upload these in the client's settings:")
     print("  claude.ai  -> Settings > Capabilities > Skills > upload")
     print("  ChatGPT    -> Settings > Skills > upload")
+    if report["former_names"]:
+        print(f"If you uploaded a skill under an earlier name, remove it there: {', '.join(report['former_names'])}")
     print("Claude Code and Codex do not need these - run `evermatter install-skill`.")
     return 0
 

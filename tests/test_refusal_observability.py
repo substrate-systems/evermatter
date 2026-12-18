@@ -133,7 +133,7 @@ def test_the_catalog_outcome_site_is_named() -> None:
     readiness = type("R", (), {"status": "stale"})()
 
     with pytest.raises(find_module.RetrievalIndexWarming) as caught:
-        find_module._raise_catalog_outcome(readiness)
+        find_module._raise_catalog_outcome(readiness, "keyword")
 
     assert caught.value.details["site"] == "catalog_outcome"
 
@@ -293,11 +293,11 @@ def test_every_declared_site_is_actually_used() -> None:
     A name nobody raises is dead documentation that will drift; a raise that
     uses a name outside the vocabulary escapes the closed set.
     """
-    # Reference resolution raises the same public refusal from its owning
-    # module; checking only find.py would call that live site dead code.
+    # Reference resolution and page naming raise the same public refusal from
+    # their owning modules; checking only find.py would call those live sites dead code.
     source = "\n".join(
         path.read_text(encoding="utf-8")
-        for path in (SOURCE, SOURCE.with_name("memory_refs.py"))
+        for path in (SOURCE, SOURCE.with_name("memory_refs.py"), SOURCE.with_name("page_names.py"))
     )
     used = set(re.findall(r'site="([a-z0-9_]+)"', source))
     declared = set(find_module.RETRIEVAL_WARMING_SITES)

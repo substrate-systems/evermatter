@@ -182,8 +182,10 @@ class PriorClaims:
     def _reservations(self) -> dict[str, tuple[str, ...]]:
         if self._reserved is None:
             reserved: dict[str, list[str]] = {}
-            for key, paths in self._by_key.items():
-                reserved.setdefault(reservation_key(key), []).extend(paths)
+            # From the raw prior paths, through the one function that `reserving` looks up with: the `_by_key`
+            # keys have lost one case-sensitive `.md` already, so a second strip made `X.md.md` reserve `X.md`.
+            for prior, path, _stem in self._rows:
+                reserved.setdefault(reservation_key(prior), []).append(path)
             self._reserved = {key: tuple(dict.fromkeys(value)) for key, value in reserved.items()}
         return self._reserved
 

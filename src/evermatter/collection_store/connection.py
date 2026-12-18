@@ -51,8 +51,9 @@ UNSUPPORTED_WRITERS = (
 )
 
 
-# Only shipped caller names belong in the log. This module carries the call rather than opening it.
-_TRANSACTION_PLUMBING = frozenset({__name__})
+# Only shipped caller names belong in the log. This module carries the call rather than opening it, and the
+# runtime's borrowed-writer proxy (`_Borrowed.__enter__`) stands between every borrowed transaction and its caller.
+_TRANSACTION_PLUMBING = frozenset({__name__, f"{__package__}.runtime"})
 
 
 def _transaction_owner() -> str | None:
@@ -134,12 +135,18 @@ def busy(message: str, *, admission: str | None = None, lead: str | None = None)
 BASIS_MOVED = "COLLECTION_STORE_BASIS_MOVED"
 
 
-def settling_busy():
-    """The refusal of a read that waited for a writer takeover's settlement until its own deadline:
-    for the drain of the reads beside the writer, or at the reader gate that an adoption closed
-    (design D15). Retryable, nothing committed."""
-    return busy("the store was settling a writer takeover until this read's deadline; "
-                "send the same read again")
+#: What a drain of the reads beside the writer makes way for, as a read that it holds past its deadline hears it:
+#: a writer takeover's settlement (design D15), a collection create, or a collection import's hold or finish.
+TAKEOVER_SETTLEMENT = "settling a writer takeover"
+CREATE_DRAIN = "making way for a collection create"
+IMPORT_DRAIN = "making way for a collection import"
+
+
+def settling_busy(cause: str = TAKEOVER_SETTLEMENT):
+    """The refusal of a read that waited until its own deadline for a drain of the reads beside the
+    writer, or at the reader gate that an adoption closed (design D15). ``cause`` names what the
+    drain made way for, so the read is told the real cause. Retryable, nothing committed."""
+    return busy(f"the store was {cause} until this read's deadline; send the same read again")
 
 
 #: What the caller of a refused store read does next, by code. The query route's refusals

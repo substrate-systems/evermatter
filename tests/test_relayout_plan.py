@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import shutil
+import traceback
 import unicodedata
 from pathlib import Path
 
@@ -34,7 +35,9 @@ from relayout_fixture import (
 )
 
 from evermatter import __main__ as cli
-from evermatter import obsidian_links
+from evermatter import layout, obsidian_links
+from evermatter.cli_ops import OpError
+from evermatter.relayout import inventory, plan, preflight, repoint
 
 LINK_LAB = f"{KB}/Notes/Procedures/link-lab.md"
 SCAN_A = f"{KB}/Evidence/Pricing/a/Scan.md"
@@ -99,6 +102,21 @@ def tree_state(root: Path) -> dict[str, tuple[str | None, int | None]]:
 # --------------------------------------------------------------------------- #
 # The report as a whole
 # --------------------------------------------------------------------------- #
+
+
+def test_root_inventory_keeps_the_former_wrapper_and_other_outside_folders_outside(tmp_path):
+    record = tmp_path / "_Schema" / layout.RECORD_NAME
+    record.parent.mkdir()
+    record.write_text(layout.record_text(layout.Layout.ROOT, ("Reference",)), encoding="utf-8")
+    for relative in ("Insights/Brief.md", f"{KB}/Leftover.md", "Reference/Manual.md"):
+        path = tmp_path / relative
+        path.parent.mkdir()
+        path.write_text("# Text\n", encoding="utf-8")
+
+    with inventory.open_inventory(tmp_path) as viewed:
+        assert {file.path for file in viewed.managed if file.markdown} == {"Insights/Brief.md"}
+        assert viewed.outside[KB].markdown == [f"{KB}/Leftover.md"]
+        assert viewed.outside["Reference"].markdown == ["Reference/Manual.md"]
 
 
 def test_a_fence_behind_repeated_byte_order_marks_is_not_valid_metadata_in_the_facts():
@@ -192,6 +210,15 @@ def test_a_long_listing_shows_twenty_entries_and_says_how_many_exist(vault, caps
     assert (full["showing"], len(full["items"])) == (full["of"], full["of"])
     assert (short["showing"], short["of"], len(short["items"])) == (20, full["of"], 20)
     assert short["items"] == full["items"][:20]
+
+
+def test_offline_apply_names_inactive_store_mode(vault, capsys):
+    before = tree_state(vault)
+
+    assert cli.main(["store-mode", "relayout", "--vault", str(vault), "--apply", "--why", "Move the vault"]) == 1
+
+    assert "VAULT_STORE_NOT_ACTIVE: Activate store mode before relayout." in capsys.readouterr().err
+    assert tree_state(vault) == before
 
 
 def test_relayout_without_the_plan_flag_is_refused_before_it_reads_the_vault(vault, capsys):
@@ -304,6 +331,18 @@ def test_a_page_named_after_the_file_beside_it_keeps_its_name_whatever_its_title
         assert move_of(report, f"{REEL}.frames/{name}")["new_path"] == f"{folder}/{name}"
 
 
+@pytest.mark.parametrize("sidecar", ["manual.md.md", "manual-notes.md"])
+def test_the_plan_keeps_a_titled_markdown_original_with_its_sidecar(vault, capsys, sidecar):
+    folder = f"{KB}/Sources/Articles"
+    (vault / folder / "manual.md").write_text("---\ntype: source\ntitle: Assembly manual\n---\n", encoding="utf-8")
+    (vault / folder / sidecar).write_text("---\ntype: source\ntitle: Manual notes\n---\n", encoding="utf-8")
+
+    report = full_report(capsys, vault)
+
+    assert move_of(report, f"{folder}/manual.md")["new_path"] == "Sources/Articles/manual.md"
+    assert move_of(report, f"{folder}/{sidecar}")["new_path"] == f"Sources/Articles/{sidecar}"
+
+
 def test_a_page_in_a_notes_folder_that_no_type_owns_keeps_its_path_and_is_reported(vault, capsys):
     report = full_report(capsys, vault)
 
@@ -311,6 +350,22 @@ def test_a_page_in_a_notes_folder_that_no_type_owns_keeps_its_path_and_is_report
         move_of(report, f"{KB}/Notes/Misc stuff/Idea.md")["new_path"] == "Notes/Misc stuff/Idea.md"
     )
     assert items(report["unregistered_notes_folders"]) == [{"folder": "Misc stuff", "files": 1}]
+
+
+def test_a_page_directly_in_notes_moves_to_the_root_and_the_notes_hub_is_named(vault, capsys):
+    """A root vault has no Notes level; the nested hub would take the top index's name there, so the plan names it."""
+    notes = vault / KB / "Notes"
+    (notes / "Loose thought.md").write_text("---\ntype: insight\ntitle: Loose thought\n---\nOutside its area.\n")
+    (notes / "Untyped jotting.md").write_text("A note with no type.\n")
+    (notes / "index.md").write_text("# Notes — Index\n")
+    report = full_report(capsys, vault)
+
+    assert move_of(report, f"{KB}/Notes/Loose thought.md")["new_path"] == "Loose thought.md"
+    assert move_of(report, f"{KB}/Notes/Untyped jotting.md")["new_path"] == "Untyped jotting.md"
+    assert move_of(report, f"{KB}/Notes/index.md")["new_path"] == "Notes/index.md"
+    assert items(report["kept_in_notes"]["pages"]) == [f"{KB}/Notes/index.md"]
+    assert items(report["moved_from_notes"]["pages"]) == [f"{KB}/Notes/Loose thought.md", f"{KB}/Notes/Untyped jotting.md"]
+    assert "generated navigation pages that keep a Notes folder at the vault root: 1" in report["outcome"]
 
 
 def test_the_obsidian_config_location_is_reported_for_each_place_it_can_be(tmp_path, capsys):
@@ -364,6 +419,123 @@ def test_each_link_to_a_moved_page_gets_the_shortest_text_that_stays_unique(vaul
     assert report["counts"]["links_with_full_path_text"] == 4
 
 
+def test_planned_link_spans_repoint_live_links_and_keep_literal_occurrences(vault):
+    raw = (
+        f"---\r\nsource: '[[{LIVE_PAGE}]]' # Example [[{LIVE_PAGE}]]\r\n---\r\n\r\n"
+        f"Read [[{LIVE_PAGE}]]. Use `[[{LIVE_PAGE}]]` in the example.\r\n"
+    ).encode()
+    (vault / LINK_LAB).write_bytes(raw)
+    draft = plan(vault)
+    rewritten = repoint.page_bytes(
+        LINK_LAB, raw, links=[edit for edit in draft.links.edits if edit.page == LINK_LAB], pointers=(),
+    )
+
+    assert rewritten == (
+        f"---\r\nsource: '[[Insights/Why churn rose]]' # Example [[{LIVE_PAGE}]]\r\n---\r\n\r\n"
+        f"Read [[Insights/Why churn rose]]. Use `[[{LIVE_PAGE}]]` in the example.\r\n"
+    ).encode()
+
+
+def test_a_rewritten_frontmatter_value_reads_back_as_planned_whatever_its_quoting(vault):
+    """A file name beyond the basic character range, or a new name with a quote, once left a page YAML could not read."""
+    from evermatter import vault as vault_module
+
+    pdf = f"{KB}/Evidence/Pricing/a/\N{PAGE FACING UP} scan.pdf"
+    (vault / f"{KB}/Evidence/Pricing/a/scan.pdf").rename(vault / pdf)
+    evidence = (vault / SCAN_A).read_text(encoding="utf-8")
+    (vault / SCAN_A).write_text(evidence.replace(f"{KB}/Evidence/Pricing/a/scan.pdf", pdf), encoding="utf-8")
+    (vault / f"{KB}/Notes/Insights/dont-panic.md").write_text(
+        "---\ntype: insight\ntitle: Don't panic\n---\n\nStay calm.\n", encoding="utf-8",
+    )
+    link = f"[[{KB}/Notes/Insights/dont-panic]]"
+    raw = f"---\nsingle: '{link}'\ndouble: \"see {link}\"\nplain: see {link}\n---\n\nBody.\n".encode()
+    (vault / LINK_LAB).write_bytes(raw)
+
+    draft = plan(vault)
+    assert draft.pointers.failures == []
+    for page, data in ((LINK_LAB, raw), (SCAN_A, (vault / SCAN_A).read_bytes())):
+        rewritten = repoint.page_bytes(
+            page, data,
+            links=[edit for edit in draft.links.edits if edit.page == page],
+            pointers=[edit for edit in draft.pointers.edits if edit.page == page],
+        )
+        fields, _, _ = vault_module.parse_frontmatter(rewritten.decode("utf-8"), strict=True)
+        if page == LINK_LAB:
+            new = next(edit.new for edit in draft.links.edits if edit.page == page)
+            assert "'" in new
+            assert fields == {"single": f"[[{new}]]", "double": f"see [[{new}]]", "plain": f"see [[{new}]]"}
+        else:
+            assert fields["evidence_file"] == "Evidence/Pricing/a/\N{PAGE FACING UP} scan.pdf"
+
+
+def test_a_plain_frontmatter_value_that_a_new_name_would_change_asks_for_quotes(vault):
+    """A plain value cannot escape, and re-quoting it would leave the revert no anchor, so the owner quotes it."""
+    raw = f"---\nplain: see [[{KB}/Scratch]] today\n---\n\nBody.\n".encode()
+    edit = repoint.LinkEdit(LINK_LAB, "frontmatter", f"{KB}/Scratch", "Plan: Q3", raw.index(b"[[") + 2)
+
+    with pytest.raises(OpError) as refused:
+        repoint.page_bytes(LINK_LAB, raw, links=[edit], pointers=())
+    assert refused.value.code == "RELAYOUT_FRONTMATTER"
+    assert "`plain`" in refused.value.message and "double quotes" in refused.value.message
+
+
+def test_a_page_whose_frontmatter_does_not_read_fails_the_plan_and_names_the_fix(vault, capsys):
+    (vault / f"{KB}/Notes/Insights/dont-panic.md").write_text(
+        "---\ntype: insight\ntitle: Don't panic\n---\n\nStay calm.\n", encoding="utf-8",
+    )
+    (vault / LINK_LAB).write_text(
+        f"---\ntitle: Link lab\ntitle: Again\nrelated: \"[[{KB}/Notes/Insights/dont-panic]]\"\n---\n\nBody.\n",
+        encoding="utf-8",
+    )
+
+    report = full_report(capsys, vault)
+
+    [failure] = [note for note in report["diagnostics"]["pointer_failures"] if note["page"] == LINK_LAB]
+    assert failure["field"] == "frontmatter"
+    assert "frontmatter does not read" in failure["reason"] and "repeated key" in failure["reason"]
+
+
+def test_a_page_with_an_impossible_date_refuses_the_plan_by_name():
+    """The lenient reader turns an impossible date into empty front matter; the plan must stop and name the page."""
+    from evermatter.relayout import facts
+
+    page = b"---\ntitle: Scan\nevidence_file: Evidence/scan.pdf\nupdated: 2026-02-30\n---\n\nBody.\n"
+    with pytest.raises(OpError) as refused:
+        facts.read_fact("Notes/scan.md", page)
+    assert refused.value.code == "RELAYOUT_FRONTMATTER" and "Notes/scan.md" in str(refused.value)
+
+
+def test_a_refused_value_is_not_quoted_in_the_plan_error():
+    """A constructor error quotes the value it refused, and a tagged value can be a credential."""
+    from evermatter.relayout import facts
+
+    page = b"---\ntitle: Scan\napi_key: !!int sk-example-not-a-number\n---\n\nBody.\n"
+    with pytest.raises(OpError) as refused:
+        facts.read_fact("Notes/scan.md", page)
+    # A logged traceback prints every chained cause, so the refusal must not carry the quoting error either.
+    assert "sk-example" not in "".join(traceback.format_exception(refused.value))
+
+
+def test_a_quoted_link_is_resolved_by_what_it_reads_as(vault):
+    """`''` in a single-quoted value is one apostrophe, so the link names the page and moves with it."""
+    from evermatter import vault as vault_module
+
+    (vault / f"{KB}/Notes/Insights/Don't panic.md").write_text(
+        "---\ntype: insight\ntitle: Don't panic\n---\n\nStay calm.\n", encoding="utf-8",
+    )
+    raw = f"---\nrelated: '[[{KB}/Notes/Insights/Don''t panic]]'\n---\n\nBody.\n".encode()
+    (vault / LINK_LAB).write_bytes(raw)
+
+    draft = plan(vault)
+    [edit] = [edit for edit in draft.links.edits if edit.page == LINK_LAB]
+    rewritten = repoint.page_bytes(LINK_LAB, raw, links=[edit], pointers=())
+
+    assert edit.old == f"{KB}/Notes/Insights/Don''t panic"
+    fields, _, _ = vault_module.parse_frontmatter(rewritten.decode("utf-8"), strict=True)
+    assert fields["related"] == f"[[{edit.new}]]"
+    assert "Don't panic" in edit.new
+
+
 def test_links_to_a_markdown_original_and_to_its_md_md_page_each_keep_naming_their_own_file(
     vault, capsys
 ):
@@ -402,7 +574,7 @@ def test_a_planned_link_text_that_misses_its_page_is_reported_with_what_the_rule
     report = full_report(capsys, vault)
 
     failures = report["diagnostics"]["link_self_check_failures"]
-    assert len(failures) == 2
+    assert len(failures) == 3
     assert failures[0] == {
         "page": SCAN_A,
         "text": LIVE_PAGE,
@@ -412,7 +584,18 @@ def test_a_planned_link_text_that_misses_its_page_is_reported_with_what_the_rule
         "rule_result": "ambiguous",
         "matches": ["Insights/Why churn rose.md", "_trash/Notes/Insights/Why churn rose.md"],
     }
-    assert "planned links that failed the self-check: 2" in report["outcome"]
+    assert "planned links that failed the self-check: 3" in report["outcome"]
+
+
+def test_a_managed_wikilink_keeps_its_unmanaged_target_when_a_new_name_would_steal_it(vault, capsys):
+    (vault / KB / "Notes/Insights/new.md").write_text(
+        "---\ntype: insight\ntitle: Pricing benchmarks\n---\n\nA different page.\n", encoding="utf-8",
+    )
+
+    report = full_report(capsys, vault)
+
+    repointed = [edit for edit in items(report["link_edits"]) if edit["old"] == "Pricing benchmarks"]
+    assert [(edit["page"], edit["new"]) for edit in repointed] == [(LINK_LAB, "Reference/Pricing benchmarks")]
 
 
 def test_embeds_of_a_moved_image_are_resolved_and_the_path_form_is_rewritten(vault, capsys):
@@ -489,6 +672,26 @@ def test_edits_in_an_append_only_area_are_counted_apart(vault, capsys):
 # --------------------------------------------------------------------------- #
 # Pointer fields
 # --------------------------------------------------------------------------- #
+
+
+def test_collection_source_and_template_paths_drop_their_wrapper_prefix(vault, capsys):
+    manifest = f"{KB}/Records/Maintenance/_collection.md"
+    source = f"{KB}/Records/Maintenance/Entries"
+    path = vault / manifest
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fixture = Path(__file__).parent / "fixtures/records/vehicle-maintenance/_collection.md"
+    template = f"{source}/Template.md"
+    data = fixture.read_text(encoding="utf-8").replace("source: Events", f"source: {source}")
+    data = data.replace("storage:\n", f"templates:\n  - path: {template}\nstorage:\n")
+    path.write_text(data, encoding="utf-8")
+
+    report = full_report(capsys, vault)
+
+    assert [item for item in items(report["pointer_edits"]) if item["page"] == manifest] == [
+        {"page": manifest, "field": "storage.source", "old": source, "new": "Records/Maintenance/Entries"},
+        {"page": manifest, "field": "templates.0.path", "old": template, "new": "Records/Maintenance/Entries/Template.md"},
+    ]
+    assert path.read_text(encoding="utf-8") == data
 
 
 def test_pointer_fields_follow_their_files_and_ingested_into_follows_its_page(vault, capsys):
@@ -572,7 +775,7 @@ def test_links_from_outside_the_managed_folder_are_listed_with_those_that_would_
         (LIVE_PAGE, "Insights/Why churn rose.md", True),
         # The trashed page keeps the live page's name, so the bare name is ambiguous after the move.
         ("Why churn rose", "Insights/Why churn rose.md", True),
-        ("Pricing experiments", "Research/Pricing/Pricing experiments.md", False),
+        ("Pricing experiments", "Research/Pricing experiments.md", False),
     ]
     assert report["counts"]["outside_links_that_break"] == 2
 
@@ -586,18 +789,58 @@ def test_a_new_top_level_name_that_an_outside_folder_already_holds_is_reported(v
     assert "Needs attention" in report["outcome"]
 
 
+def test_an_outside_folder_cannot_take_the_name_of_an_empty_registered_area(vault, capsys):
+    (vault / "Patterns").mkdir()
+
+    report = full_report(capsys, vault)
+
+    assert {"name": "Patterns", "outside_entry": "Patterns", "files": 0} in items(report["top_level_collisions"])
+
+
+def test_a_file_cannot_take_the_destination_of_a_parent_folder(vault, capsys):
+    (vault / "Insights").rename(vault / "Outside notes")
+    file = f"{KB}/procedures"
+    (vault / file).write_bytes(b"A regular file with no extension.")
+
+    report = full_report(capsys, vault)
+
+    blocked = {item["current_path"]: item["also"] for item in items(report["unmappable"])}
+    assert blocked[file] == [LINK_LAB]
+    assert blocked[LINK_LAB] == [file]
+    with pytest.raises(OpError, match="Resolve the placement of") as refused:
+        preflight.require_plan(plan(vault))
+    assert refused.value.code == "RELAYOUT_UNMAPPABLE"
+
+
+def test_an_append_only_ingested_link_needs_a_unique_target_identity(vault, capsys):
+    source = f"{KB}/Evidence/Pricing/legacy-note.md"
+    (vault / source).write_text(
+        f"---\ningested_into: ['[[{KB}/Scratch]]']\n---\n\nArchived evidence.\n", encoding="utf-8",
+    )
+
+    report = full_report(capsys, vault)
+
+    assert {
+        "page": source, "field": "ingested_into", "reason": "target needs a unique memory id", "value": f"[[{KB}/Scratch]]",
+    } in report["diagnostics"]["pointer_failures"]
+
+
 # --------------------------------------------------------------------------- #
 # What each owner choice would change
 # --------------------------------------------------------------------------- #
 
 
-def test_the_alternatives_count_what_each_owner_choice_would_change(vault, capsys):
-    alternatives = full_report(capsys, vault)["alternatives"]
+def test_the_report_keeps_alternatives_for_names_and_uses_flat_placement(vault, capsys):
+    report = full_report(capsys, vault)
+    alternatives = report["alternatives"]
 
-    assert items(alternatives["o1_flatten"]["extra_pages_moved"]) == [
-        f"{KB}/Notes/Productions/Video/launch-clip.md",
-        f"{KB}/Notes/Research/Pricing/pricing-experiments.md",
-    ]
+    assert "o1_flatten" not in alternatives
+    for area, partition, name in (
+        ("Productions", "Video", "launch-clip"),
+        ("Research", "Pricing", "pricing-experiments"),
+    ):
+        move = move_of(report, f"{KB}/Notes/{area}/{partition}/{name}.md")
+        assert Path(move["new_path"]).parent.as_posix() == area
     per_folder = alternatives["o3_per_folder"]
     assert (per_folder["suffixed_names_vault_wide"], per_folder["suffixed_names_per_folder"]) == (
         2,
@@ -605,3 +848,20 @@ def test_the_alternatives_count_what_each_owner_choice_would_change(vault, capsy
     )
     drift = alternatives["o5_drift"]
     assert (drift["derived_pages"], drift["name_differs_from_title"]) == (11, 6)
+
+
+def test_the_plan_moves_sources_to_their_kind_and_reports_fixed_name_collisions(vault, capsys):
+    kind = f"{KB}/Sources/Articles"
+    first, second = f"{kind}/Assembly", f"{kind}/Inspection"
+    for folder in (first, second):
+        (vault / folder).mkdir()
+        (vault / folder / "schematic.png").write_bytes(b"image")
+    (vault / first / "index.md").write_text("# Assembly\n", encoding="utf-8")
+    (vault / first / "manual.md").write_text("---\ntype: source\ntitle: Assembly manual\n---\n", encoding="utf-8")
+
+    report = full_report(capsys, vault)
+
+    assert move_of(report, f"{first}/index.md")["new_path"] == "Sources/Articles/index.md"
+    assert move_of(report, f"{first}/manual.md")["new_path"] == "Sources/Articles/Assembly manual.md"
+    unmappable = {entry["current_path"] for entry in items(report["unmappable"])}
+    assert {f"{first}/schematic.png", f"{second}/schematic.png"} <= unmappable

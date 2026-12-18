@@ -187,6 +187,11 @@ ITEM_KEEP = frozenset(
 )
 
 METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract", "skill"})
+#: A task lead also keeps the connections the allowance already charged it with (`context_task.item_line`), so an
+#: agent reading the compact reply sees a fact another page records about the lead, and the count it left out.
+CANDIDATE_ITEM_KEEP = ITEM_KEEP | frozenset({"links", "links_omitted", "links_truncated"})
+#: The fields of a kept link: what the hook's own line shows (title, read handle, reason) and the ended-relation mark.
+LINK_KEEP = frozenset({"title", "target_ref", "why", "history"})
 DUE_ITEM_KEEP = frozenset({"id", "category", "ref", "fingerprint", "due_since", "anchor"})
 
 #: Kept top-level keys that carry a flat list of items, reduced to ITEM_KEEP in
@@ -284,6 +289,8 @@ def _agenda_plans(packet: Mapping[str, Any]) -> set[str] | None:
 
 
 def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]:
+    from .vault_store.read import PARSER_PASS_LANE
+
     entries = _missing_entries(packet)
     reasons = {str(e.get("reason") or "") for e in entries}
 
@@ -332,11 +339,16 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]
     )
 
     map_block = packet.get("map")
+    lag = packet.get("lag")
+    parser_pass = PARSER_PASS_LANE in (packet.get("degraded") or ())
+    # The parser warning already describes incomplete coverage of stored pages. Only other lag describes recent saves.
+    recent_writes_pending = lag and (
+        not parser_pass or isinstance(lag, Mapping) and (lag.get("derived_pending") or lag.get("derived_failed"))
+    )
     fired["stale"] = bool(
         (isinstance(generation, Mapping) and generation.get("index_stale"))
         or (isinstance(map_block, Mapping) and map_block.get("stale"))
-        # The store-registry lag notice means recent saves are not searchable yet.
-        or packet.get("lag")
+        or recent_writes_pending
     )
 
     slice_items = _items(packet.get("turn_slice"))
@@ -461,8 +473,15 @@ def _any_unchanged(packet: Mapping[str, Any]) -> bool:
 
 def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
     """Set `user_summary` and `limits` on the final packet, on every door."""
+    from . import serving_vault
+    from .vault_store.read import PARSER_PASS_LANE, PARSER_PASS_SUMMARY
+
     limits = _limits(packet, empty_turn=empty_turn)
-    packet["user_summary"] = _user_summary(packet, limits, empty_turn=empty_turn)
+    summary = _user_summary(packet, limits, empty_turn=empty_turn)
+    if PARSER_PASS_LANE in (packet.get("degraded") or ()):
+        summary = f"{PARSER_PASS_SUMMARY} {summary}"
+    # Which vault answered, read at render time; a read-only vault says so, so the person knows where a save would go.
+    packet["user_summary"] = f"{summary} {serving_vault.summary_suffix(mark_read_only=True)}" if summary else summary
     if limits:
         packet["limits"] = limits
 
@@ -491,6 +510,37 @@ def _reduce_list(block: Mapping[str, Any], key: str, keep: frozenset[str]) -> An
     return [_reduce_item(item, keep) for item in value]
 
 
+def _reduce_candidate(item: Any) -> Any:
+    reduced = _reduce_item(item, CANDIDATE_ITEM_KEEP)
+    if isinstance(reduced, dict) and isinstance(reduced.get("links"), list):
+        reduced["links"] = [_reduce_item(link, LINK_KEEP) for link in reduced["links"]]
+    return reduced
+
+
+def _dropped_candidate_fields(item: Any) -> dict[str, Any]:
+    dropped = _dropped_item_fields(item, CANDIDATE_ITEM_KEEP)
+    links = item.get("links") if isinstance(item, Mapping) else None
+    # The compact reply serves each link's kept fields, so only the trimmed ones go here, link by link:
+    # repeating the whole list would carry every `why` twice. `_restore_item` puts them back.
+    trimmed = [_dropped_item_fields(link, LINK_KEEP) for link in links] if isinstance(links, list) else []
+    if any(trimmed):
+        dropped["links"] = trimmed
+    return dropped
+
+
+def _restore_item(item: Any, extra: Any) -> Any:
+    """An item with its dropped fields merged back; a candidate's per-link dropped fields merge link by link."""
+    if not isinstance(item, Mapping) or not isinstance(extra, Mapping):
+        return item
+    restored = {**item, **extra}
+    if isinstance(item.get("links"), list) and isinstance(extra.get("links"), list):
+        restored["links"] = [
+            {**link, **more} if isinstance(link, Mapping) and isinstance(more, Mapping) else link
+            for link, more in zip(item["links"], extra["links"], strict=False)
+        ]
+    return restored
+
+
 def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
     """The kept face of a served block, or None for an empty, unavailable or unchanged one."""
     if not isinstance(block, Mapping):
@@ -504,6 +554,8 @@ def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
         if key in out:
             out[key] = _reduce_list(block, key, ITEM_KEEP)
     if name == "task_context":
+        if isinstance(out.get("candidates"), list):
+            out["candidates"] = [_reduce_candidate(item) for item in block["candidates"]]
         methods = block.get("methods")
         if isinstance(methods, Mapping):
             out["methods"] = {
@@ -523,7 +575,10 @@ def _block_diagnostics(name: str, block: Any) -> dict[str, Any] | None:
         value = block.get(key)
         if not isinstance(value, list):
             continue
-        dropped = [_dropped_item_fields(item, ITEM_KEEP) for item in value]
+        if (name, key) == ("task_context", "candidates"):
+            dropped = [_dropped_candidate_fields(item) for item in value]
+        else:
+            dropped = [_dropped_item_fields(item, ITEM_KEEP) for item in value]
         if any(dropped):
             items[key] = dropped
     if name == "task_context":
@@ -672,8 +727,6 @@ def expand(reply: Mapping[str, Any]) -> dict[str, Any]:
                 continue
             items = merged.get(list_name)
             if isinstance(items, list) and isinstance(dropped, list):
-                merged[list_name] = [
-                    {**item, **extra} for item, extra in zip(items, dropped, strict=False)
-                ]
+                merged[list_name] = [_restore_item(item, extra) for item, extra in zip(items, dropped, strict=False)]
         packet[name] = merged
     return packet

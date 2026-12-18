@@ -73,7 +73,7 @@ def _wheel(
 
 
 #: A fake release interpreter's answer to staging's lock-file question: this release carries none.
-_NO_RELEASE_LOCK = "case \"$3\" in *_release_lock*) echo null; exit 0;; esac\n"
+_NO_RELEASE_LOCK = "case \"$2\" in */install_info.py) echo; exit 0;; esac\n"
 
 
 def _operator(tmp_path: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -268,6 +268,7 @@ def test_upgrade_stages_immutable_release_before_sending_target(tmp_path: Path) 
     assert target["state_descriptors"] == ["claims-store"]
     assert requests[1]["decline_store_migration"] is True
     assert json.loads(result.stdout)["active"] == {**target, "stop_reservation_protocol": 1}
+    assert "resolved at staging" in result.stderr
     assert "pip install" in trace.read_text(encoding="utf-8")
     assert str(tmp_path / "launcher") not in trace.read_text(encoding="utf-8").splitlines()[-1]
 
@@ -1081,6 +1082,209 @@ def test_a_release_with_a_lock_file_stages_its_locked_dependencies(
     assert dependencies == {
         "profile": "lean", "source": "release lock", "lock_sha256": hashlib.sha256(lock).hexdigest(),
     }
+
+
+def test_mirror_install_uses_the_hashed_export_instead_of_direct_downloads(tmp_path, monkeypatch, capsys):
+    from evermatter import service_upgrade
+
+    mirror = tmp_path / "mirror"
+    dependency = _wheel(mirror / "fixture_dep-1-py3-none-any.whl", name="fixture-dep", version="1")
+    digest = hashlib.sha256(dependency.read_bytes()).hexdigest()
+    lock = f"fixture-dep==1 --hash=sha256:{digest}\n".encode()
+    wheel = _wheel(
+        tmp_path / "exomem-9.9.9-py3-none-any.whl",
+        files={
+            "evermatter/_release_lock/pylock.lean.toml": b"unusable direct lock",
+            "evermatter/_release_lock/pylock.lean.txt": lock,
+        },
+    )
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.setenv("UV_DEFAULT_INDEX", mirror.as_uri())
+    monkeypatch.setenv("UV_NO_INDEX", "1")
+    monkeypatch.setenv("UV_FIND_LINKS", str(mirror))
+
+    target = service_upgrade.stage(tmp_path / "managed", sys.executable, "lean", "", wheel, "a" * 40)
+
+    assert hashlib.sha256(lock).hexdigest() in capsys.readouterr().err
+    subprocess.run(
+        [target["python"], "-I", "-c", "from importlib.metadata import version; assert version('fixture-dep') == '1'"],
+        check=True,
+    )
+
+
+@pytest.mark.parametrize("kind", ["path", "relative", "namespace", "finder"])
+def test_rollback_refuses_a_wheel_that_imports_from_outside_the_copy(tmp_path: Path, kind: str) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "dependency.py").write_text("value = 1")
+    files = {"external.pth": os.fsencode(source) + b"\n"}
+    if kind == "relative":
+        files = {"external.pth": b"../../../../source\n"}
+    if kind == "finder":
+        files = {
+            "external.pth": b"import bridge\n",
+            "bridge.py": (
+                "import sys, importlib.util\n"
+                "class Finder:\n"
+                "    def find_spec(self, name, path, target=None):\n"
+                "        if name == 'dependency':\n"
+                f"            return importlib.util.spec_from_file_location(name, {str(source / 'dependency.py')!r})\n"
+                "sys.meta_path.append(Finder())\n"
+            ).encode(),
+        }
+    if kind == "namespace":
+        files = {
+            "external.pth": b"import bridge\n",
+            "bridge.py": (
+                "import sys, types\n"
+                "pkg = sys.modules['sample_namespace'] = types.ModuleType('sample_namespace')\n"
+                f"pkg.__path__ = [{str(source)!r}]\n"
+            ).encode(),
+        }
+    wheel = _wheel(tmp_path / "exomem-9.9.9-py3-none-any.whl", files=files)
+    python = tmp_path / "launcher/bin/python"
+    scratch = tmp_path / "runtime/scratch"
+    scratch.mkdir(parents=True)
+    subprocess.run(["uv", "venv", "--python", sys.executable, python.parents[1]], check=True)
+    subprocess.run(["uv", "pip", "install", "--offline", "--python", python, wheel], check=True)
+    statement = "from sample_namespace import dependency" if kind == "namespace" else "import dependency"
+    subprocess.run([python, "-I", "-B", "-c", statement], check=True)
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", ROOT / "scripts/launcher_rollback.py", "prepare", python,
+         scratch / "image", "record", "reserve", "unattended.XXXXXX"], capture_output=True, text=True,
+    )
+    message = "unsupported package finder" if kind == "finder" else "external package"
+    assert result.returncode and message in result.stderr
+
+
+def test_rollback_restores_the_installed_set_after_its_mirror_disappears(tmp_path: Path) -> None:
+    """A same-version replacement survives a pin-based reinstall even when the freeze matches."""
+    mirror = tmp_path / "mirror"
+    wheels = tmp_path / "wheels"
+    _wheel(mirror / "exomem-9.9.9-py3-none-any.whl", files={"evermatter/build": b"original"})
+    _wheel(mirror / "local_dep-2-py3-none-any.whl", name="local-dep", version="2",
+           files={"resume_module.py": b"value = 7\n"})
+    _wheel(wheels / "fixture_dep-1-py3-none-any.whl", name="fixture-dep", version="1")
+    replacement = _wheel(tmp_path / "incoming/exomem-9.9.9-py3-none-any.whl",
+                         files={"evermatter/build": b"replacement"})
+    launcher = tmp_path / "launcher/bin/python"
+    runtime = tmp_path / "runtime"
+    scratch = runtime / "scratch"
+    scratch.mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("UV_")}
+    env.update(
+        UV_CACHE_DIR=str(tmp_path / "cache"), UV_CONFIG_FILE=str(mirror / "uv.toml"), UV_NO_INDEX="1",
+        VENV_PYTHON=str(launcher), ACTIVE_PYTHON=sys.executable, SCRIPT_DIR=str(ROOT / "scripts"),
+        RUNTIME_DIR=str(runtime), UNATT_SCRATCH=str(scratch), UNATT_ROLLBACK_VERSION="9.9.9",
+        ROLLBACK_SET=str(runtime / "unattended-rollback.txt"), PROFILE="lean",
+    )
+
+    def run(*args: str | Path) -> str:
+        return subprocess.check_output(args, cwd=tmp_path, env=env, text=True, timeout=30)
+
+    def rollback(script: str) -> str:
+        return run("bash", "-ec", 'set -o pipefail; source "$SCRIPT_DIR/_service-common.sh"; '
+                   'source "$SCRIPT_DIR/_unattended-upgrade.sh"; ' + script)
+
+    (mirror / "uv.toml").write_text("offline = true\n")
+    run("uv", "venv", "--python", sys.executable, launcher.parents[1])
+    run("uv", "pip", "install", "--python", launcher, "--find-links", mirror, "--find-links", wheels,
+        "exomem", "local-dep", "fixture-dep")
+    original = run("uv", "pip", "freeze", "--python", launcher)
+    env["UNATT_IMAGE"] = rollback(
+        'unattended_prepare_rollback; unattended_image publish "$UNATT_SCRATCH" "$RUNTIME_DIR"; echo "$UNATT_IMAGE"'
+    ).strip()
+    run("uv", "pip", "install", "--python", launcher, "--reinstall", "--exact", replacement)
+    build = next(launcher.parents[1].glob("lib/python*/site-packages/evermatter/build"))
+    assert build.read_bytes() == b"replacement"
+    extra = launcher.with_name("forward-extra")
+    extra.touch()
+    for folder in (mirror, wheels, replacement.parent, tmp_path / "cache"):
+        shutil.rmtree(folder)
+    env["PROFILE"] = "standard"
+    # Interrupt the run between directory exchange and the receipt. Resume must never swap back.
+    rollback('unattended_image restore "$RUNTIME_DIR" "$UNATT_IMAGE"')
+    assert rollback('unattended_image check "$RUNTIME_DIR" "$UNATT_IMAGE"').strip() == "restored"
+    # Even initializing the forward cache now fails.
+    (tmp_path / "cache").touch()
+    rollback("unattended_install_rollback")
+    del env["UV_CONFIG_FILE"]
+    (tmp_path / "cache").unlink()
+    assert run("uv", "pip", "freeze", "--python", launcher) == original
+    assert build.read_bytes() == b"original" and not extra.exists()
+    # An interrupted first start can leave new bytecode next to unchanged installed sources.
+    run(launcher, "-I", "-c", "import resume_module")
+    [cache] = build.parents[1].glob("__pycache__/resume_module.*.pyc")
+    interrupted = cache.with_name(cache.name + ".123")
+    interrupted.write_bytes(b"partial")
+    assert rollback('unattended_image check "$RUNTIME_DIR" "$UNATT_IMAGE"').strip() == "restored"
+    assert not cache.exists() and not interrupted.exists()
+    run(launcher, "-I", "-B", "-c", "import resume_module; assert resume_module.value == 7")
+
+
+def test_a_mirror_set_only_in_uv_toml_installs_the_hashed_export(tmp_path, monkeypatch, capsys):
+    """An operator may configure the mirror in uv.toml alone, with no index variable set. Fails when staging
+    then picks the lock that downloads from public URLs, which a mirror-only network cannot reach."""
+    from evermatter import service_upgrade
+
+    mirror = tmp_path / "mirror"
+    dependency = _wheel(mirror / "fixture_dep-1-py3-none-any.whl", name="fixture-dep", version="1")
+    digest = hashlib.sha256(dependency.read_bytes()).hexdigest()
+    lock = f"fixture-dep==1 --hash=sha256:{digest}\n".encode()
+    wheel = _wheel(
+        tmp_path / "exomem-9.9.9-py3-none-any.whl",
+        files={
+            "evermatter/_release_lock/pylock.lean.toml": b"unusable direct lock",
+            "evermatter/_release_lock/pylock.lean.txt": lock,
+        },
+    )
+    config = tmp_path / "config"
+    (config / "uv").mkdir(parents=True)
+    (config / "uv" / "uv.toml").write_text(f"no-index = true\nfind-links = [{str(mirror)!r}]\n", encoding="utf-8")
+    for name in ("UV_DEFAULT_INDEX", "UV_INDEX", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_NO_INDEX", "UV_FIND_LINKS",
+                 "UV_CONFIG_FILE", "UV_NO_CONFIG"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.chdir(tmp_path)
+
+    target = service_upgrade.stage(tmp_path / "managed", sys.executable, "lean", "", wheel, "a" * 40)
+
+    assert hashlib.sha256(lock).hexdigest() in capsys.readouterr().err
+    subprocess.run(
+        [target["python"], "-I", "-c", "from importlib.metadata import version; assert version('fixture-dep') == '1'"],
+        check=True,
+    )
+
+
+def test_an_extra_source_that_cannot_serve_every_pin_keeps_the_direct_lock(tmp_path, monkeypatch, capsys):
+    """PyPI may stay the default while the operator adds an extra index or find-links that serves only some
+    packages. The hashed export carries no index, so it cannot reach the pinned CUDA torch. Fails when any
+    non-PyPI source alone selects the export, which breaks installs that worked with the direct lock."""
+    from evermatter import service_upgrade
+
+    direct = b'lock-version = "1.0"\ncreated-by = "test"\nrequires-python = ">=3.11"\npackages = []\n'
+    unservable = b"fixture-unserved==1 --hash=sha256:" + b"0" * 64 + b"\n"
+    wheel = _wheel(
+        tmp_path / "exomem-9.9.9-py3-none-any.whl",
+        files={
+            "evermatter/_release_lock/pylock.lean.toml": direct,
+            "evermatter/_release_lock/pylock.lean.txt": unservable,
+        },
+    )
+    partial_mirror = tmp_path / "partial-mirror"
+    partial_mirror.mkdir()
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.setenv("UV_NO_INDEX", "1")
+    monkeypatch.setenv("UV_FIND_LINKS", str(partial_mirror))
+
+    target = service_upgrade.stage(tmp_path / "managed", sys.executable, "lean", "", wheel, "a" * 40)
+
+    dependencies = json.loads((Path(target["python"]).parents[2] / "dependencies.json").read_text(encoding="utf-8"))
+    assert dependencies["lock_sha256"] == hashlib.sha256(direct).hexdigest()
+    assert "does not resolve through the configured package sources" in capsys.readouterr().err, (
+        "a mirror-only host must learn why the direct lock was chosen"
+    )
 
 
 def test_wheel_install_refuses_a_different_recorded_wheel_path(tmp_path: Path) -> None:

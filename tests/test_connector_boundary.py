@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from fastmcp.server import dependencies
 
+from evermatter import serving_vault
 from evermatter.auth_sessions import SessionAuthority, SessionIdentity
 from evermatter.governance import egress, policy, principal
 from evermatter.session_oauth import EvermatterSessionOAuthProxy
@@ -86,6 +87,15 @@ def configured_boundary(vault, tmp_path, monkeypatch):
         return principal.resolve_mcp_principal()
 
     return config, authenticate
+
+
+def test_a_ceiling_refuses_a_snapshot_stand_in_rather_than_denying_nothing(vault):
+    """A stand-in snapshot (a test fake, a wrong value) that the ceiling reads as no snapshot, so it admits every page."""
+    from evermatter.governance import connector_boundary
+
+    stand_in = SimpleNamespace(denied_scopes=lambda _who: frozenset({"private-scope"}))
+    with pytest.raises(TypeError, match="Snapshot"):
+        connector_boundary.ceiling(vault, principal.owner_principal(surface="mcp"), current=stand_in)
 
 
 def test_a_scoped_owner_cannot_read_or_manage_whole_vault_packs(configured_boundary, vault):
@@ -167,6 +177,35 @@ def test_same_owner_clients_have_different_nonbypassable_content(configured_boun
     assert keep is not None and keep(PUBLIC) and not keep(PRIVATE)
     assert egress.owner_only_aggregate(vault, principal=limited) == {
         "available": False, "reason": "audience_restricted"}
+
+
+def test_an_owner_local_background_worker_reads_what_the_owner_reads(configured_boundary, vault, monkeypatch):
+    """A background worker starts a thread with no principal bound, and under an armed boundary an unbound caller
+    reads as the default connector context, so a drain would build over fewer pages than the owner holds."""
+    from evermatter import derived_drain
+
+    seen: list[bool] = []
+    probed = threading.Event()
+
+    def probe(*_args, **_options) -> int:
+        seen.append(egress.quick_page_visible(vault, PRIVATE))
+        probed.set()
+        return 0
+
+    monkeypatch.setattr(derived_drain, "drain_once", probe)
+    assert not egress.quick_page_visible(vault, PRIVATE, principal=principal.owner_principal(surface="rest"))
+    drain = derived_drain.DerivedDrain(
+        vault,
+        dispatch=lambda _root, _status: True,
+        observe_current_generation=lambda _root: "generation-1",
+        visibility_publisher=lambda _root, _receipt: True,
+        retire_visibility=lambda _root, _batches: (),
+    ).start()
+    try:
+        assert probed.wait(10), "the drain never ran a pass"
+    finally:
+        drain.stop(timeout=5)
+    assert seen[0] is True
 
 
 @pytest.mark.parametrize("surface", ["rest", "transfer"])
@@ -734,7 +773,8 @@ def test_mcp_tool_result_withheld_after_origin_session_ends_says_what_to_do(conf
     assert "done" not in json.dumps(result.structured_content)
     if writes:
         assert refusal["message"].endswith("Check memory for the change before you send the request again. "
-                                           "Whether it was saved is not known.")
+                                           "Whether it was saved is not known. "
+                                           + serving_vault.FAILED_WRITE_RULE)
     else:
         assert refusal["message"].endswith("Send the request again. Nothing was read or changed.")
 

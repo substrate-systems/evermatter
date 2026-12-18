@@ -706,6 +706,11 @@ def _keyframe_at(container, stream, seconds: float, *, exact: bool):
     raise ValueError(f"no frame at or before {seconds:g} s")
 
 
+def fallback_frame_count(cap: int) -> int:
+    """How many first frames a video of unknown duration reads in place of sampled keyframes."""
+    return max(MIN_VIDEO_KEYFRAMES, min(CLIP_VIDEO_FRAMES, cap))
+
+
 def _sample_video_keyframes(
     path: Path | BinaryIO, *, max_edge: int | None = None,
     hashes: list[int | None] | None = None,
@@ -753,7 +758,7 @@ def _sample_video_keyframes(
                     continue
         if not frames:  # unknown duration or all seeks failed → first-N sequential
             container.seek(0)
-            fallback = max(MIN_VIDEO_KEYFRAMES, min(CLIP_VIDEO_FRAMES, cap))
+            fallback = fallback_frame_count(cap)
             for i, frame in enumerate(container.decode(stream)):
                 at = _seconds(stream, frame.pts)
                 ts = float(i) if at is None else at

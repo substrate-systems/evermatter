@@ -618,6 +618,21 @@ def _unbind_managed_root():
 
 
 @pytest.fixture(autouse=True)
+def _no_listing_cache_guard():
+    """No test leaves a listing cache guard or its entries for the next test.
+
+    A test that starts a server process's activation makes this process a server process of
+    the listing cache for its vault (`listing_cache.serve`), which is module state.
+    """
+    from evermatter import listing_cache
+
+    listing_cache.clear()
+    yield
+    listing_cache.settle()
+    listing_cache.clear()
+
+
+@pytest.fixture(autouse=True)
 def _fixture_vaults_are_nested(monkeypatch):
     """`init_vault` makes a `nested` vault in a test unless the test names its layout.
 
@@ -1156,6 +1171,8 @@ _VAULT_WALKING_THREAD_NAMES = frozenset(
         "exomem-graph-proof",
         # A Records query's link index warm (`find.schedule_link_index_warm`).
         "exomem-link-index-warm",
+        # The title resolver build that a budgeted page lookup waits for (`find.await_query_resolver_build`).
+        "exomem-query-resolver-warm",
         # Not a vault walk by design, but its readiness probe can reach one
         # (`available()` -> `_disk_vault_freshness`), and it stops only when
         # its runtime stops it: one still alive here leaked from its test.
@@ -1301,6 +1318,7 @@ def _disable_embeddings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
         # Model residency policy derives from these; an ambient value would otherwise
         # move `mode.resolved()`, `status.models`, and the reaper's decision.
         "EVERMATTER_PRELOAD_MODELS",
+        "EVERMATTER_PRELOAD_RERANKER",
         "EVERMATTER_RELEASE_GPU_WHEN_IDLE",
         "EVERMATTER_MODEL_OFFLINE",
         # An ambient owner binding would turn remote-principal fixtures into

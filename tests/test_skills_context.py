@@ -22,20 +22,23 @@ from test_working_set_withheld_twins import _withhold
 
 from evermatter import (
     activation_conventions,
+    call_spans,
     commands,
     context_catalogue,
     context_views,
+    find_corpus,
     lexstore,
     memory_refs,
     query_log,
     served_context,
     skills_context,
     state_migration,
+    vault,
     vault_skills,
     working_set_runtime,
 )
 from evermatter._hooks import evermatter_retrieve_nudge as hook
-from evermatter.governance import principal
+from evermatter.governance import lifecycle, principal
 from evermatter.writer_lease import invoke_command
 
 KB = "Knowledge Base"
@@ -264,6 +267,32 @@ def test_a_catalogue_from_before_skills_rebuilds_and_lists_them(skills_vault):
         rebuilt.close()
 
     assert listed == {"alpha", "mid", "zeta"}
+
+
+def test_catalogue_update_rechecks_the_same_page_bytes_after_a_fold_basis_upgrade(skills_vault, monkeypatch):
+    _write(skills_vault, ZETA, (
+        "---\nname: zeta\ndescription: Check merged settings.\n"
+        "defaults: &defaults {mode: normal, label: example}\n"
+        "settings: {<<: *defaults, mark: checked}\n---\n\n# Check\n"
+    ))
+    _refresh(skills_vault)
+    catalogue = context_catalogue.ContextCatalogue(skills_vault)
+    try:
+        assert catalogue.built()
+        assert {entry.skill for entry in catalogue.entries_by_id(catalogue.skill_ids())} == {"alpha", "mid", "zeta"}
+
+        monkeypatch.setattr(context_catalogue, "FOLD_BASIS", context_catalogue.FOLD_BASIS + 1)
+        monkeypatch.setattr(vault, "_YAML_MERGE_PAIRS", 3)
+        find_corpus.CACHE.clear()
+        lexstore.ensure_fresh(skills_vault)
+
+        assert not catalogue.built()
+        catalogue.update()
+
+        assert catalogue.built()
+        assert {entry.skill for entry in catalogue.entries_by_id(catalogue.skill_ids())} == {"alpha", "mid"}
+    finally:
+        catalogue.close()
 
 
 def _set_budgets(root: Path, **budgets: int) -> None:
@@ -734,3 +763,116 @@ def test_a_catalogue_skill_read_after_a_recall_shows_as_opened_in_the_owner_read
     assert catalogue["offers_unrecorded"] == 0
     assert skills[ZETA]["offered"] == 1 and skills[ZETA]["opened"] == {"state": "observed", "count": 1}
     assert skills[ALPHA]["opened"]["count"] == 0
+
+
+OTHER = f"{KB}/Notes/Restricted/other.md"
+
+
+@pytest.fixture
+def governed_skills_vault(skills_vault):
+    """A vault whose policy withholds one skill from an external caller, so the owner's listing is decided page by
+    page and its verdicts can be held, and a deletion of that skill is a governed one that writes a tombstone."""
+    _withhold(skills_vault, OTHER, MID, ceiling=0)
+    _reset_caches()
+    skills_context._HELD.clear()
+    return skills_vault
+
+
+def _listing(root: Path, caller=None) -> tuple[dict, dict[str, int]]:
+    """The skills block of one activation, and how many units its release decided live and served held."""
+    handle = call_spans.MCP_CALL_TOKEN.set("held-verdicts")
+    try:
+        block = _activate(root, caller)["skills"]
+    finally:
+        call_spans.MCP_CALL_TOKEN.reset(handle)
+    spans = {span["name"]: span.get("fields", {}).get("units", 0) for span in call_spans.pop_call_spans("held-verdicts")}
+    return block, {"held": spans.get("recall.working_set.skills_held", 0), "live": spans.get("recall.working_set.skills_live", 0)}
+
+
+def test_the_owners_second_listing_serves_every_skill_from_its_kept_verdicts_and_is_the_same_block(governed_skills_vault):
+    first, first_units = _listing(governed_skills_vault)
+    second, second_units = _listing(governed_skills_vault)
+
+    assert first_units == {"held": 0, "live": 3}
+    assert second_units == {"held": 3, "live": 0}
+    assert second == first
+
+
+def test_a_tombstone_after_a_held_verdict_drops_the_skill_without_a_catalogue_refresh(governed_skills_vault):
+    """A held verdict is permissive; it must never outlive the tombstone that withholds the page."""
+    root = governed_skills_vault
+    first, _ = _listing(root)
+    assert _names(first) == ["alpha", "mid", "zeta"]
+
+    lifecycle.begin_deletion(root, source_rel=MID, trash_rel=f"{KB}/_trash/mid.md")
+    after, units = _listing(root)
+
+    assert _names(after) == ["alpha", "zeta"]
+    assert units["held"] == 0 and units["live"] == 3
+
+
+def test_an_edited_skill_page_is_decided_live_and_the_others_stay_held(governed_skills_vault):
+    root = governed_skills_vault
+    _listing(root)
+
+    _skill(root, MID, "mid", "Use when planning a passage.", "Other steps, a different size.\n")
+    edited, units = _listing(root)
+    again, again_units = _listing(root)
+
+    assert _names(edited) == ["alpha", "mid", "zeta"]
+    assert units == {"held": 2, "live": 1}
+    assert again_units == {"held": 3, "live": 0}
+
+
+def test_a_changed_policy_decides_every_skill_again(governed_skills_vault):
+    root = governed_skills_vault
+    _listing(root)
+
+    _withhold(root, OTHER, MID, f"{KB}/Notes/Restricted/another.md", ceiling=0)
+    _reset_caches()
+    _, units = _listing(root)
+
+    assert units == {"held": 0, "live": 3}
+
+
+def test_a_restricted_caller_never_reuses_the_owners_held_verdicts(governed_skills_vault):
+    root = governed_skills_vault
+    owner, _ = _listing(root)
+    _, owner_units = _listing(root)
+
+    restricted, restricted_units = _listing(root, caller=_external())
+    _, again_units = _listing(root, caller=_external())
+
+    assert _names(owner) == ["alpha", "mid", "zeta"] and owner_units["held"] == 3
+    assert _names(restricted) == ["alpha", "zeta"]
+    assert restricted_units == again_units == {"held": 0, "live": 0}
+
+
+def test_a_records_collection_is_decided_live_on_every_listing_and_the_skills_stay_held(governed_skills_vault):
+    """A collection's verdict reads the store's rows beside its page, so it is never held."""
+    root = governed_skills_vault
+    _collection(root, "Depot Stock", "Depot stock", DEPOT_BODY)
+    _refresh(root)
+    _listing(root)
+
+    block, units = _listing(root)
+
+    assert _names(block) == ["alpha", "mid", "zeta", "Depot stock"]
+    assert units == {"held": 3, "live": 1}
+
+
+def test_a_skill_page_made_unreadable_after_a_held_verdict_is_dropped_on_that_listing_like_without_the_holder(governed_skills_vault):
+    """The size and the mtime of an unreadable page do not move, so only a live read proves the held verdict still holds."""
+    root = governed_skills_vault
+    first, _ = _listing(root)
+    _listing(root)
+    page = root / MID
+    page.chmod(0)
+    try:
+        block, units = _listing(root)
+    finally:
+        page.chmod(0o644)
+
+    assert block["state"] == "ready" and _names(block) == ["alpha", "zeta"]
+    assert block["generation"] != first["generation"]  # a caller holding the old generation is told, not answered "unchanged"
+    assert units == {"held": 2, "live": 1}

@@ -960,7 +960,7 @@ wheels = [
 
 [[package]]
 name = "evermatter"
-version = "0.242.0" # x-release-please-version
+version = "0.248.0" # x-release-please-version
 source = { editable = "." }
 dependencies = [
     { name = "aiofile" },
@@ -1127,7 +1127,7 @@ requires-dist = [
     { name = "evermatter", extras = ["image-codecs"], marker = "extra == 'embeddings'" },
     { name = "evermatter", extras = ["image-codecs"], marker = "extra == 'frame-codecs'" },
     { name = "evermatter", extras = ["media-cpu"], marker = "extra == 'media'" },
-    { name = "faster-whisper", marker = "extra == 'media'", specifier = ">=1.1" },
+    { name = "faster-whisper", marker = "extra == 'media'", specifier = ">=1.2,<2" },
     { name = "fastmcp", specifier = "==4.0.3" },
     { name = "filelock", specifier = ">=3.29,<4" },
     { name = "fsspec", extras = ["http"], specifier = "==2026.4.0" },
@@ -1179,7 +1179,7 @@ requires-dist = [
     { name = "sse-starlette", specifier = ">=3.4,<4" },
     { name = "striprtf", marker = "extra == 'media-cpu'", specifier = ">=0.0.33" },
     { name = "textual", marker = "extra == 'tui'", specifier = ">=5.0" },
-    { name = "tokenizers", marker = "extra == 'embeddings-onnx'", specifier = ">=0.20" },
+    { name = "tokenizers", marker = "extra == 'embeddings-onnx'", specifier = ">=0.20,<1" },
     { name = "torch", marker = "(sys_platform == 'linux' and extra == 'embeddings') or (sys_platform == 'win32' and extra == 'embeddings')", specifier = ">=2.12", index = "https://download.pytorch.org/whl/cu132" },
     { name = "torch", marker = "(sys_platform == 'linux' and extra == 'nli') or (sys_platform == 'win32' and extra == 'nli')", specifier = ">=2.12", index = "https://download.pytorch.org/whl/cu132" },
     { name = "torch", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'embeddings'", specifier = ">=2.12" },
@@ -1205,7 +1205,7 @@ dev = [
     { name = "scipy", specifier = ">=1.17.1,<2" },
     { name = "tiktoken", specifier = ">=0.7" },
     { name = "time-machine", specifier = ">=3.6,<4" },
-    { name = "tokenizers", specifier = ">=0.20" },
+    { name = "tokenizers", specifier = ">=0.20,<1" },
 ]
 recall-benchmark = [
     { name = "evermatter", extras = ["embeddings-onnx"] },

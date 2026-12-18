@@ -175,6 +175,8 @@ managed_post_switch() {
     served="$(printf '%s' "$result" | "$VENV_PYTHON" -c \
         'import json,sys; s=json.load(sys.stdin); assert s.get("ok") and s.get("phase")=="ready"; print(s["active"]["version"])')" \
         || die "managed service did not report a verified active release"
+    # Only the promoted worker can report the pass caused by this upgrade.
+    ! unattended_active || unattended_report_parser_pass
     port="$(evermatter_service_port "$UNIT_FILE")"
     if [[ "$CLI_SYNC" == "always" ]] || { [[ "$CLI_SYNC" == "auto" ]] && evermatter_uv_tool_name >/dev/null; }; then
         cli_required=1
@@ -232,9 +234,18 @@ import json, sys
 status = json.load(sys.stdin)
 phase = status.get("phase")
 pending = status.get("pending") or {}
-if phase == "ready":
+last = status.get("last_transition") or {}
+waited = (last.get("handoff") or {}).get("background_work") if not last.get("ok") else None
+if phase == "ready" and isinstance(waited, dict):
+    # The supervisor held background work back for its whole wait and changed nothing.
+    print("deferred")
+    names = [name for name in waited.get("holders") or [] if isinstance(name, str)]
+    seconds = waited.get("waited_s")
+    print("the serving worker kept background work{} running for {}; the current worker is still serving".format(
+        " (" + ", ".join(names) + ")" if names else "",
+        f"{seconds}s" if isinstance(seconds, (int, float)) else "an unmeasured time"))
+elif phase == "ready":
     print("serving")
-    last = status.get("last_transition") or {}
     drain = (last.get("handoff") or {}).get("drain") or {} if not last.get("ok") else {}
     holders = [holder for holder in drain.get("holders") or [] if isinstance(holder, dict)]
     held = ""
@@ -281,6 +292,10 @@ else:
     else
         state=unknown
         advice="could not read --status; inspect it with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status"
+    fi
+    if [[ "$state" == deferred ]]; then
+        ! unattended_active || unattended_defer "$advice" serving
+        state=serving
     fi
     if unattended_active; then
         unattended_outcome "$state" "$advice"
@@ -356,7 +371,11 @@ if evermatter_service_is_managed "$UNIT_FILE"; then
     VENV_PYTHON="$(evermatter_service_python "$UNIT_FILE" || true)"
     [[ -n "$VENV_PYTHON" && -x "$VENV_PYTHON" ]] \
         || die "could not resolve the managed launcher interpreter from $UNIT_FILE"
-    RUNTIME_DIR="$(evermatter_managed_runtime_dir "$UNIT_FILE" "$VENV_PYTHON")"
+    UNATT_HELPER="$VENV_PYTHON"
+    if [[ "$RESUME_STOPPED_TRANSITION" == 1 ]]; then
+        UNATT_HELPER=unattended_bootstrap_python
+    fi
+    RUNTIME_DIR="$(evermatter_managed_runtime_dir "$UNIT_FILE" "$UNATT_HELPER")"
     [[ -n "$RUNTIME_DIR" ]] || die "could not resolve the managed runtime directory from $UNIT_FILE"
     managed_hold_unit_names
     if [[ "$RESUME" == 1 ]]; then
@@ -367,6 +386,7 @@ if evermatter_service_is_managed "$UNIT_FILE"; then
     if [[ "$UNATTENDED" == 1 || "$REFRESH_LAUNCHER" == 1 ]]; then
         [[ "$RESUME_STOPPED_TRANSITION" == 1 ]] || unattended_refuse_after_stop
         [[ "${EVERMATTER_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit "${ORIGINAL_ARGS[@]}"
+        unattended_load_index_settings
         unattended_run
         [[ "$UNATT_STOP_SUPERSEDED" == 0 ]] || exit 0
         # `--refresh-launcher` alone refreshes and stages nothing: after a worker rollback, a handoff here would

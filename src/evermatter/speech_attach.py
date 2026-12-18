@@ -274,11 +274,13 @@ class Source:
     content: str
 
 
-def resolve(vault: Path, path: str) -> Source:
+def resolve(
+    vault: Path, path: str, *, engine: str = media_engines.SPEECH, what: str = "an audio or video recording",
+) -> Source:
     """The Source of the recording at `path`, the original's path or its Source page's.
 
-    Refuses a path outside the knowledge base, one that is no audio or video recording, one that
-    `_access.yaml` does not let a write reach, and a recording with no original and Source page.
+    Refuses a path outside the knowledge base, one whose media `engine` does not read (`what` names that media),
+    one that `_access.yaml` does not let a write reach, and a recording with no original and Source page.
     """
     from . import access
     from .kbdir import managed_root, managed_root_label
@@ -289,8 +291,8 @@ def resolve(vault: Path, path: str) -> Source:
     except ValueError as error:
         raise refuse("MEDIA_PATH_OUTSIDE_KB", f"media path must be inside {managed_root_label()}: {path}") from error
     media_type = media_processing.classify_media(binary)
-    if media_engines.engine_for(media_type) != media_engines.SPEECH:
-        raise refuse("ATTACH_NOT_MEDIA", f"{binary.name!r} is not an audio or video recording")
+    if media_engines.engine_for(media_type) != engine:
+        raise refuse("ATTACH_NOT_MEDIA", f"{binary.name!r} is not {what}")
     relative = binary.relative_to(vault).as_posix()
     if access.access_tier(vault, relative) in {access.TIER_EXCLUDED, access.TIER_READONLY}:
         raise refuse("MEDIA_PATH_ACCESS_DENIED", f"media path is not writable under _access.yaml: {relative}")

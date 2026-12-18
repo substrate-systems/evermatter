@@ -58,6 +58,7 @@ from . import (
     request_budget,
     reserved_paths,
     save_answer,
+    serving_vault,
     state_paths,
     write_intake_access,
 )
@@ -97,14 +98,16 @@ ACCEPTED_REFUSALS = frozenset({  # nosemgrep: ep-word-set -- closed public error
 #: later. An outcome-unknown or acknowledgement-pending replay resolves on a
 #: same-identity retry, which the idempotency store answers.
 #: `MUTATION_OUTCOME_UNKNOWN` is not here: the idempotency store keeps it for good, so it is final.
-RETRY_REFUSALS = ACCEPTED_REFUSALS | {  # nosemgrep: ep-word-set -- closed public error codes of the mutation protocol.
+#: Retry outcomes whose work may still commit after the replay ends; their requeue marks the
+#: identity as reaching its commit, so a reclaim reuses it instead of replaying under a fresh one.
+UNCERTAIN_REFUSALS = frozenset({  # nosemgrep: ep-word-set -- closed public error codes of the mutation protocol.
     "MUTATION_ACKNOWLEDGEMENT_PENDING",
     # Committed, terminal not persisted: its own remediation is a same-identity retry.
     "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN",
-}
-#: Retry outcomes whose work may still commit after the replay ends; their requeue marks the
-#: identity as reaching its commit, so a reclaim reuses it instead of replaying under a fresh one.
-UNCERTAIN_REFUSALS = frozenset(RETRY_REFUSALS - ACCEPTED_REFUSALS)
+})
+#: A read-only refusal comes before any work, so it is certain and never fails a row: the row waits for a
+#: process without the mode. The guard serves a replay, so this covers only a refusal from below the guard.
+RETRY_REFUSALS = ACCEPTED_REFUSALS | UNCERTAIN_REFUSALS | serving_vault.READ_ONLY_CODES
 #: An applied save whose reply names rows or files it did not apply: the save fails, with its arguments.
 INCOMPLETE_SAVE = "SAVE_INCOMPLETE"
 #: The login behind a save no longer vouches for it: the save fails, with its arguments.
@@ -4694,6 +4697,8 @@ def with_unsettled_writes(vault_root: Path, result: Any, *, scopes: tuple[str, .
     who = effective_principal()
     if who is not None and who.verified_authorization_session is not None:
         return result
+    if who is not None and who.read_view is not None:
+        return result  # The block names saves that the view does not hold.
     scopes = scopes or _unsettled_scopes(who)
     if not scopes:
         return result
@@ -4988,6 +4993,33 @@ def declaration_mark(vault_root: Path, *, seconds: float, guard_sensitive: bool 
     last, *first_open = row
     marker = min((int(seq) for seq in first_open if seq is not None), default=int(last) + 1)
     return None if guard_sensitive and marker <= last else marker
+
+
+def page_created_since(vault_root: Path, marker: int, *, seconds: float) -> bool | None:
+    """Whether a save at or after `marker`, in whatever state it is now, may have made a page appear; None where unknown.
+
+    `marker` is `declaration_mark`'s. The saves from it to the last one assigned are read, at most
+    `_DECLARATION_SCAN_ROWS`, and one counts unless its command declares `creates_no_page`. A missing `seq` in
+    that run is a save that was withdrawn, pruned or moved, so the answer is unknown, as for
+    `declaration_pages_changed_since`.
+    """
+    rows = _declaration_query(
+        vault_root, seconds,
+        "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'intake'), 0), i.seq, i.command "
+        "FROM (SELECT 1) LEFT JOIN intake i ON i.seq >= ? ORDER BY i.seq LIMIT ?",
+        (marker, _DECLARATION_SCAN_ROWS + 1), empty=(), all_rows=True,
+    )
+    if rows is None:
+        return None
+    if not rows:  # no store was ever written, so nothing was accepted
+        return False
+    last = rows[0][0]
+    saves = [(seq, name) for _last, seq, name in rows if seq is not None]
+    if len(saves) > _DECLARATION_SCAN_ROWS or [seq for seq, _name in saves] != list(range(marker, last + 1)):
+        return None
+    return any(
+        (command := command_named(name)) is None or not command.creates_no_page for _seq, name in saves
+    )
 
 
 def declaration_changed_since(
@@ -5400,6 +5432,33 @@ def _counts(conn: sqlite3.Connection, scopes: write_intake_access.Scopes) -> dic
     for row in rows:
         counts[row["state"]] = counts.get(row["state"], 0) + row["n"]
     return counts
+
+
+#: How long the read-only drain count may wait for the intake store; it runs off the result path.
+_DRAIN_COUNT_SECONDS = 2.0
+
+
+def drain_counts(vault_root: Path) -> tuple[int, int] | None:
+    """Open saves that the drainer will land, and kept saves that wait for a person; None when unreadable.
+
+    The serving-vault block reports them while the vault serves read-only. A vault whose intake
+    was never created holds neither.
+    """
+    from .write_intake_kept import KEPT_STATES
+
+    states = (*_OPEN_STATES, *KEPT_STATES)
+    rows = _declaration_query(
+        vault_root, _DRAIN_COUNT_SECONDS,
+        f"SELECT state, COUNT(*) FROM intake WHERE state IN ({', '.join('?' for _ in states)}) GROUP BY state",  # noqa: S608
+        states, empty=(), all_rows=True,
+    )
+    if rows is None:
+        return None
+    counts = {str(state): int(count) for state, count in rows}
+    return (
+        sum(counts.get(state, 0) for state in _OPEN_STATES),
+        sum(counts.get(state, 0) for state in KEPT_STATES),
+    )
 
 
 #: A list continuation names the segment of the last listed save: open in arrival order, or failed newest first.

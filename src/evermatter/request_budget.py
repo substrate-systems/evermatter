@@ -42,12 +42,9 @@ MCP_REQUEST_BUDGET_SECONDS = 50.0
 #: Kept back from the deadline for serializing and delivering a terminal, so a
 #: committed write is reported rather than raced.
 DELIVERY_RESERVE_SECONDS = 5.0
-#: Warm cross-encoder over the rerank candidate prefix.
+#: Warm cross-encoder over the rerank candidate prefix. A budgeted search never loads a cold reranker inside
+#: itself (`bounded_rerank.admit`), so there is no cold reserve: a load costs more than any reserve could cover.
 RERANK_RESERVE_SECONDS = 8.0
-#: The reranker singleton is reaped after 15 idle minutes and reloaded
-#: synchronously inside the next request, so a cold rerank is a model load plus
-#: the scoring — a different order of cost, and the reserve has to say so.
-RERANK_COLD_RESERVE_SECONDS = 25.0
 #: Deep context pack assembly.
 PACK_RESERVE_SECONDS = 10.0
 #: Graph neighbourhood enrichment inside the pack.
@@ -296,6 +293,13 @@ class RequestBudget:
 def current() -> RequestBudget | None:
     """The in-flight call's budget, or None off the MCP dispatch path."""
     return _BUDGET.get()
+
+
+def delivery_deadline() -> float:
+    """The monotonic time a media read must finish by: the call's deadline (else a fresh budget) less the delivery reserve."""
+    budget = current()
+    deadline = budget.deadline if budget is not None else time.monotonic() + budget_seconds()
+    return deadline - DELIVERY_RESERVE_SECONDS
 
 
 def set_current(budget: RequestBudget | None):
@@ -593,11 +597,12 @@ class BlockingCallTimeout(TimeoutError):
 
 def bounded_blocking_call(
     operation: Callable[[], _Result], *, remaining: Callable[[], float], slots: _BlockingSlots, wait_for_slot: bool = True,
-    slot_seconds: float | None = None,
+    slot_seconds: float | None = None, thread_name: str | None = None,
 ) -> _Result:
     """Limit the caller's wait and keep a slot until blocking I/O actually ends.
 
-    `slot_seconds` bounds the wait for a slot when it is shorter than the remaining time.
+    `slot_seconds` bounds the wait for a slot when it is shorter than the remaining time. `thread_name` names
+    the worker thread, so a thread sample can tell whose work it is.
     """
     seconds = remaining()
     wait = (seconds if slot_seconds is None else min(seconds, slot_seconds)) if wait_for_slot else 0
@@ -618,7 +623,7 @@ def bounded_blocking_call(
         result.put(value)
 
     try:
-        threading.Thread(target=run, daemon=True).start()
+        threading.Thread(target=run, name=thread_name, daemon=True).start()
     except BaseException:
         slots.release()
         raise
@@ -635,6 +640,20 @@ def bounded_blocking_call(
 
 def current_checkpoint() -> ReadCheckpoint | None:
     return _READ_CHECKPOINT.get()
+
+
+def nearest_checkpoint() -> ReadCheckpoint | None:
+    """The read checkpoint for the nearest deadline in force, or None when no budget is bound.
+
+    The bound checkpoint when it ends no later than the current budget; otherwise one for that budget,
+    child of the bound one so it keeps that one's store and disclosure bounds. A checkpoint bound
+    outside `leaving` or `bound_to` would let reads run into the reserve the inner budget keeps.
+    """
+    check = current_checkpoint()
+    budget = current()
+    if budget is None or (check is not None and check.budget.deadline <= budget.deadline):
+        return check
+    return ReadCheckpoint(budget, parent=check)
 
 
 def checkpoint_for_queue() -> ReadCheckpoint | None:
@@ -672,19 +691,38 @@ def checking(check: ReadCheckpoint | None) -> Iterator[None]:
         _READ_CHECKPOINT.reset(token)
 
 
+_lock_waits = threading.local()
+
+
+def lock_wait_seconds() -> float:
+    """This thread's total time spent acquiring locks through `locked`, for a caller that keeps lock waits out of a cost."""
+    return getattr(_lock_waits, "seconds", 0.0)
+
+
+def _acquire(lock, timeout: float = -1) -> bool:
+    began = time.monotonic()
+    try:
+        return lock.acquire(timeout=timeout)
+    finally:
+        _lock_waits.seconds = lock_wait_seconds() + time.monotonic() - began
+
+
 @contextmanager
 def locked(lock) -> Iterator[None]:
     """Bound audited lock acquisition without cancelling a foreign owner."""
     check = current_checkpoint()
     if check is None:
-        with lock:
+        _acquire(lock)
+        try:
             yield
+        finally:
+            lock.release()
         return
     check()
     from . import foreground_priority
 
     with foreground_priority.awaiting_bulk():
-        acquired = lock.acquire(timeout=check.remaining())
+        acquired = _acquire(lock, check.remaining())
     if not acquired:
         raise ReadBudgetExhausted()
     try:

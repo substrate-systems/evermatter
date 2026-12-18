@@ -82,6 +82,8 @@ class InFlight:
     declares: bool
     #: The target it names (collection, row), as the operation entry's custody reads it; empty when unknown.
     row: tuple[Any, ...]
+    #: Whether it may make a page appear (`Command.creates_no_page` unset); True when that was not decided.
+    creates_page: bool = True
 
 
 @dataclass(eq=False)
@@ -191,7 +193,7 @@ def entry_for(command: Any, leaf: Mapping[str, Any]) -> InFlight | None:
         if custody is None:
             return None
         declares = write_intake.may_change_declaration(command, leaf)
-        return InFlight(declares, custody.target_values(leaf))
+        return InFlight(declares, custody.target_values(leaf), not command.creates_no_page)
     except Exception:  # noqa: BLE001 - unreadable arguments may change anything
         return InFlight(True, ())
 

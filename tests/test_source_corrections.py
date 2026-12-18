@@ -59,6 +59,7 @@ def test_editing_a_transcribed_recording_points_transcript_correction_at_reproce
     assert caught.value.code == "APPEND_ONLY"
     reason = caught.value.reason
     assert f'manage_memory(operation="media.reprocess", arguments={{"path": "{relative}"' in reason
+    assert '"languages": [' in reason
     assert '"multilingual": true' in reason
     assert '"tracks"' in reason
     assert reason.index("media.reprocess") < reason.index("save_source")

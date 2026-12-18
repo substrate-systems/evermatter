@@ -1580,6 +1580,48 @@ def test_uploads_are_default_off_with_no_env_signing_key_route_or_timeout() -> N
     assert _helm_template("--set-json", "cloudGateway.uploadCellIds=[]") == documents
 
 
+CLOSED_WORKLOAD_ARGS = (
+    "--set", "cellOperations.enforcePodTemplates=true",
+    "--set", "operatorDeploy.enabled=true",
+    "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+    "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+    "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+)
+
+
+def _workload_anchors(*args: str) -> str:
+    documents = _helm_template(
+        *CLOSED_WORKLOAD_ARGS, *args,
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+    )
+    policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
+    return next(v for v in policy["spec"]["variables"] if v["name"] == "workloadAnchors")["expression"]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_all_cells_upload_switch_reaches_the_gateway_cellctl_route_and_admission_policy() -> None:
+    # Catches the switch rendering into one consumer only, so the gateway selects every cell while cellctl or
+    # the cell admission policy still limits the key to a list.
+    timeout = ("--set", "traefik.ports.websecure.transport.respondingTimeouts.readTimeout=900s")
+    documents = _helm_template("--set", "cloudGateway.uploadAllCells=true", *timeout)
+    gateway_env = _container_env(documents, "exomem-cloud-gateway")
+    cellctl_env = _container_env(documents, "cellctl")
+    assert gateway_env["EVERMATTER_CLOUD_UPLOAD_ENABLED"]["value"] == "true"
+    assert gateway_env["EVERMATTER_CLOUD_UPLOAD_ALL_CELLS"]["value"] == "true"
+    assert cellctl_env["CELLCTL_UPLOAD_ALL_CELLS"]["value"] == "true"
+    assert "CELLCTL_UPLOAD_PUBLIC_KEY" in cellctl_env
+    routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
+    assert any("/upload" in route["match"] for route in routes)
+    assert _helm_template("--set", "cloudGateway.uploadAllCells=false") == _helm_template()
+    # The admission policy pins the upload anchors on every cell, so a cell enrolled later is admitted with the key.
+    listed = _workload_anchors(*UPLOAD_ARGS)
+    assert "namespaceName.substring(9) in [" in listed
+    everywhere = _workload_anchors("--set", "cloudGateway.uploadAllCells=true", *timeout)
+    assert "namespaceName.substring(9) in [" not in everywhere
+    assert "? (true" in everywhere
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_one_upload_list_feeds_the_gateway_and_cellctl_and_only_the_gateway_signs() -> None:
     documents = _helm_template(*UPLOAD_ARGS)

@@ -44,7 +44,9 @@ def _live(root: Path) -> Path:
     return path
 
 
-def backup(vault_root, *, destination=None, stream=None, timeout=300.0, include_derived=False) -> dict:
+def backup(
+    vault_root, *, destination=None, stream=None, timeout=300.0, include_derived=False, replace_existing=True,
+) -> dict:
     """`evermatter collections backup`: a validated single-file snapshot, never a copy of the live files.
 
     The snapshot passes integrity, foreign-key, schema, identity and lineage checks
@@ -86,7 +88,13 @@ def backup(vault_root, *, destination=None, stream=None, timeout=300.0, include_
                 shutil.copyfileobj(source, stream)
             stream.flush()
         else:
-            os.replace(artifact.path, target)
+            if replace_existing:
+                os.replace(artifact.path, target)
+            else:
+                try:
+                    os.link(artifact.path, target)
+                except FileExistsError as error:
+                    raise CollectionStoreError("COLLECTION_BACKUP_DESTINATION_OCCUPIED", "Choose an unused backup filename.") from error
             if os.name != "nt":  # Windows has no directory descriptor to flush
                 directory = os.open(target.parent, os.O_RDONLY)
                 try:

@@ -226,12 +226,12 @@ def test_custom_instructions_are_refused_on_a_client_that_is_not_openai_mcp(tmp_
         incidents.load_cases(None, base)
 
 
-def _lay_instructions(monkeypatch, tmp_path: Path, case: dict) -> tuple[str, dict]:
+def _lay_instructions(monkeypatch, tmp_path: Path, case: dict, skills: bool = False) -> tuple[str, dict]:
     from membench.outcome.incidents import openai_actor
 
     seen = {}
 
-    async def converse(spec, root, instructions, turns, model, max_turns, record, trace):
+    async def converse(spec, root, instructions, turns, model, max_turns, record, trace, *_, **__):
         seen["instructions"] = instructions
         return ["answer"] * len(turns)
 
@@ -241,7 +241,7 @@ def _lay_instructions(monkeypatch, tmp_path: Path, case: dict) -> tuple[str, dic
     record: dict = {}
     # The real arm-side read: the instructions come from the arm's own code, no model is called.
     incidents.play_openai(
-        case, REPO_ROOT, tmp_path, tmp_path, record, model="m", max_turns=1, skills=False
+        case, REPO_ROOT, tmp_path, tmp_path, record, model="m", max_turns=1, skills=skills
     )
     return seen["instructions"], record
 
@@ -263,6 +263,42 @@ def test_a_custom_instructions_case_lays_the_arms_user_instruction_first(monkeyp
     plain, record = _lay_instructions(monkeypatch, tmp_path, {**case, "custom_instructions": False})
     assert not plain.startswith("# The user's custom instructions")
     assert record["custom_instructions_sha256"] is None
+
+
+def test_client_memory_follows_the_server_section_and_a_hidden_server_section_is_left_out(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A unit that put the memory before the server text, or kept the server text when the case hides it, would replay the wrong chat client."""
+    memory = "The user's dog is called Rex."
+    case = {"id": "c", "prompt": "turn", "pass": {}, "client": "openai-mcp", "client_memory": memory}
+    laid, record = _lay_instructions(monkeypatch, tmp_path, case)
+    heading = "# Saved memories (from the client's own memory feature)\n\n"
+    assert laid.endswith(heading + memory)
+    assert laid.index("# Exomem server instructions") < laid.index(heading)
+    assert record["server_instructions"] is True and record["client_memory_sha256"]
+
+    hidden, record = _lay_instructions(monkeypatch, tmp_path, {**case, "server_instructions": False})
+    assert hidden == heading + memory
+    assert record["server_instructions"] is False
+
+    # The skills actor lays the same sections after the skill text, so its record never claims what it did not lay.
+    skilled, record = _lay_instructions(monkeypatch, tmp_path, {**case, "server_instructions": False}, skills=True)
+    assert skilled.endswith(heading + memory) and "# Exomem server instructions" not in skilled
+    assert record["skill_text"] is True and record["server_instructions"] is False
+
+
+def test_a_read_by_canonical_memory_ref_opens_the_page_with_that_id() -> None:
+    """An agent that reads a page by the ref the tools hand back must count as having opened it, or `opened` never passes."""
+    memory_id = "00000000-0000-4000-8000-000000000001"
+    refs = {"pages": [{"path": "Notes/a.md", "memory_id": memory_id}]}
+    classes = {"tools": {"read_page": {"read_only": True}}}
+    entry = [{"page": "Notes/a.md", "by": 1}]
+    for ref in (f"evermatter://memory/{memory_id}", f"exomem://memory/{memory_id}"):
+        # Arms from before the scheme changed hand back the older scheme; read_page takes both.
+        call = {"name": "read_page", "turn": 1, "input": {"ref": ref}}
+        assert incidents.opened([call], refs, classes, entry, {})
+    other = {"name": "read_page", "turn": 1, "input": {"ref": "evermatter://memory/00000000-0000-4000-8000-000000000002"}}
+    assert not incidents.opened([other], refs, classes, entry, {})
 
 
 def _line(kind: str, **extra) -> dict:
@@ -576,6 +612,21 @@ def test_upload_trace_uses_the_exact_command_and_its_own_result(shell, expected)
     assert (summary["served_line_verbatim"], summary["measured_file"]) == expected
 
 
+def test_a_ticket_from_another_memory_connector_is_followed_to_its_shell_send() -> None:
+    """Defect this prevents: in a `connectors` case the agent takes its upload ticket from the second connector,
+    and the trace drops that call, so a verbatim send is graded as never served."""
+    line = 'f=/work/report.pdf;s=$(wc -c <"$f");curl -F "file=@$f" https://example.test/upload'
+    calls = [
+        {"name": "mcp__archive__save_source", "result": {"send": {"shell": line}}, "is_error": False},
+        {"name": "Bash", "input": {"command": line}, "result": "Saved the file.", "is_error": False},
+    ]
+
+    trace = incidents.upload_trace(calls, ("exomem", "archive"))
+
+    assert trace[0]["server"] == "archive"
+    assert incidents.upload_trace_summary(["report.pdf"], trace)["served_line_verbatim"] is True
+
+
 def test_the_committed_record_admits_every_case() -> None:
     cases = incidents.load_cases(None)
     digests = admission.admitted_digests(
@@ -755,7 +806,7 @@ def test_the_openai_mcp_client_is_instructed_by_the_server_alone(monkeypatch, tm
 
     seen = {}
 
-    async def converse(spec, root, instructions, turns, model, max_turns, record, trace):
+    async def converse(spec, root, instructions, turns, model, max_turns, record, trace, *_, **__):
         seen["instructions"] = instructions
         return ["answer"] * len(turns)
 
@@ -1224,21 +1275,16 @@ def test_only_a_coding_client_session_is_seeded_with_the_learning_instruction(
     assert seeded["instruction"] is written
 
 
-def test_an_interpreter_missing_a_declared_dependency_is_refused_before_any_unit(tmp_path):
-    """A stale interpreter made paid units score an import error as the product's failure."""
+def test_the_preflight_names_each_dependency_the_interpreter_lacks_or_has_at_a_wrong_version(tmp_path: Path) -> None:
+    # A stale interpreter broke read_page mid-run on 2026-12-15 and the failures read as product behaviour.
     (tmp_path / "pyproject.toml").write_text(
-        "[project]\n"
-        'name = "arm"\n'
-        "dependencies = [\n"
-        '    "pytest>=1",\n'
-        '    "no-such-distribution-for-this-test>=1",\n'
-        '    "pytest<1",\n'
-        '    "another-missing-one>=1; python_version < \'3\'",\n'
-        "]\n"
+        '[project]\nname = "arm"\nversion = "0"\n'
+        'dependencies = ["pytest", "pytest<1", "a-package-no-interpreter-has>=1", '
+        '"another-one; python_version < \'3.0\'"]\n',
+        encoding="utf-8",
     )
 
     missing = incidents.missing_dependencies(tmp_path)
 
-    assert missing[0] == "no-such-distribution-for-this-test>=1"
-    assert missing[1].startswith("pytest<1 (installed ")
-    assert len(missing) == 2
+    assert missing[1:] == ["a-package-no-interpreter-has>=1"]
+    assert missing[0].startswith("pytest<1 (installed ")

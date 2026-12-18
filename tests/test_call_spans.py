@@ -121,6 +121,34 @@ def test_span_counts_how_often_its_thread_waited_for_a_lock(token) -> None:
     assert call_spans.pop_call_spans(token)[0]["fields"]["thread_waits"] >= 1
 
 
+def test_a_stage_that_runs_past_the_call_deadline_says_for_how_long(token) -> None:
+    """A budget-limited call that still overran could not say which stage kept running."""
+    from evermatter import request_budget
+
+    budget = request_budget.RequestBudget(seconds=0.3)
+    handle = request_budget.set_current(budget)
+    try:
+        call_spans.mark("phase.leaf_start")
+        with call_spans.span("phase.in_time"):
+            pass
+        with call_spans.span("phase.overran"):
+            before_deadline = budget.deadline - time.monotonic()
+            time.sleep(before_deadline + 0.1)
+        # The command's own interval is closed from a mark, the way `command.leaf` is.
+        call_spans.record_span_since("phase.leaf", "phase.leaf_start")
+    finally:
+        request_budget.reset_current(handle)
+
+    rows = {row["name"]: row for row in call_spans.pop_call_spans(token)}
+    assert call_spans.PAST_DEADLINE_MS not in rows["phase.in_time"].get("fields", {})
+    overran = rows["phase.overran"]
+    past = overran["fields"][call_spans.PAST_DEADLINE_MS]
+    # Only the part after the deadline counts, never the whole span.
+    assert before_deadline > 0.1
+    assert 90 <= past <= overran["ms"] - before_deadline * 1000 + 1
+    assert rows["phase.leaf"]["fields"][call_spans.PAST_DEADLINE_MS] >= past
+
+
 def test_span_separates_other_threads_cpu_from_its_own(token, monkeypatch) -> None:
     """Wall far above thread CPU is contention when other threads burned the CPU."""
     thread_ticks = iter((1_000_000, 1_500_000))
@@ -355,6 +383,61 @@ def test_a_missed_pop_cannot_leak_indefinitely() -> None:
     assert len(call_spans._SPANS) <= call_spans.MAX_CALLS
 
 
+def _record_for(call: str, name: str) -> None:
+    """Record one span for `call`, as a concurrent request does; each record runs the sweep."""
+    handle = call_spans.MCP_CALL_TOKEN.set(call)
+    try:
+        call_spans.record_span(name, 1.0)
+    finally:
+        call_spans.MCP_CALL_TOKEN.reset(handle)
+
+
+def test_a_call_in_flight_keeps_its_spans_however_long_one_stage_is_quiet(
+    token, monkeypatch
+) -> None:
+    """Defect this guards: the sweep dropped a call once its first span was older than the TTL, so a
+    read that waited minutes inside one stage lost every span from before the wait, and its ledger
+    row named none of them. Another call's record ran that sweep."""
+    monkeypatch.setattr(call_spans, "_TTL_SECONDS", 0.0)
+
+    # The middleware pops the call's spans before the call leaves `in_flight`, as here.
+    with call_spans.in_flight(token):
+        call_spans.record_span("before.wait", 5.0)
+        time.sleep(0.01)
+        _record_for("another-call", "other.phase")
+        call_spans.record_span("after.wait", 1.0)
+        spans = call_spans.pop_call_spans(token)
+
+    assert {span["name"] for span in spans} == {"before.wait", "after.wait"}
+
+
+def test_a_call_in_flight_keeps_its_ledger_facts_past_the_ttl(token, monkeypatch) -> None:
+    """Defect this guards: the ledger's per-call facts (committed paths, access) were swept from the
+    call's first fact, so a call that ran past the TTL wrote a row without them."""
+    from evermatter import call_ledger
+
+    monkeypatch.setattr(call_ledger, "_FACTS_TTL_SECONDS", 0.0)
+    with call_spans.in_flight(token):
+        call_ledger.note_call_access(read_only=True)
+        time.sleep(0.01)
+        facts = call_ledger.pop_call_facts(token)
+
+    assert facts["access"] == "read"
+
+
+def test_a_call_that_closed_without_a_pop_is_still_swept(monkeypatch) -> None:
+    """Defect this guards: a call that `in_flight` never released kept its spans until eviction,
+    so every path that misses its pop would hold memory for the process's life."""
+    monkeypatch.setattr(call_spans, "_TTL_SECONDS", 0.0)
+    with call_spans.in_flight("abandoned"):
+        _record_for("abandoned", "phase")
+    time.sleep(0.01)
+
+    _record_for("another-call", "other.phase")
+
+    assert call_spans.pop_call_spans("abandoned") == []
+
+
 def test_instrumentation_never_raises_into_the_call(token) -> None:
     """A timer that can fail the call it measures is worse than no timer."""
     call_spans.record_span("phase", float("nan"))
@@ -582,6 +665,7 @@ _DOCUMENTED_SPAN_NAMES = frozenset(
         "preflight.validity_token",
         # A page creation's own stages, and the blocks every write attaches
         # after its commit, recorded directly rather than by the collector.
+        "page_names.resolver",
         "writer.resolver_snapshot",
         "preflight.creation",
         "commit.source_closure",
@@ -597,6 +681,11 @@ _DOCUMENTED_SPAN_NAMES = frozenset(
         "post_commit.capture_sweep",
         "post_commit.entity_candidate",
         "post_commit.undeclared_referents",
+        "command.write_advice",
+        "write_advice.vocabulary_carrier",
+        "write_advice.tag_advisory",
+        "write_advice.topic_carrier",
+        "write_advice.vocabulary_take",
         "post_commit.promotions",
         "terminal_persist.graph_sync_progress",
         "advisory.default_sweep",

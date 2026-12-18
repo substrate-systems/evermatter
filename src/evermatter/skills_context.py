@@ -96,6 +96,12 @@ def served_unit(item: Mapping[str, Any], path: str) -> dict[str, Any]:
     return working_set._served_unit(line)  # noqa: SLF001 - exactly the existing unit admission shape
 
 
+#: Units the owner's held verdicts keep: one entry per listed skill, a few hundred bytes each, so a few megabytes at most. A
+#: vault with more skills than this decides the surplus live on each request, and the least recently used are dropped first.
+_HELD_MAX = 4096
+_HELD = egress.HeldVerdicts(_HELD_MAX, span="recall.working_set.skills")
+
+
 @dataclass(frozen=True, slots=True)
 class _Candidate:
     """One visible catalogue item: what is served, and the page it is read from."""
@@ -103,6 +109,8 @@ class _Candidate:
     item: dict[str, Any]
     path: str
     topics: tuple[str, ...]
+    #: The catalogue's signature of the page the entry was read from: one input of a held release verdict.
+    signature: str = ""
 
 
 def _records_manifest_paths(root: Path) -> list[str]:
@@ -212,18 +220,23 @@ def compile_listing(
     candidates = [
         _Candidate(
             {"kind": vault_skills.KIND_SKILL, "name": entry.skill, "summary": vault_skills.summary(entry.description, summary_chars), "ref": entry.ref or entry.path},
-            entry.path, entry.topics,
+            entry.path, entry.topics, entry.source_signature,
         )
         for entry in skills
         if entry.skill not in native
     ] + [
         _Candidate(
             {"kind": vault_skills.KIND_COLLECTION, "name": entry.title, "summary": vault_skills.summary(entry.description, summary_chars), "ref": entry.ref or entry.path},
-            entry.path, entry.topics,
+            entry.path, entry.topics, entry.source_signature,
         )
         for entry in sorted(collections, key=lambda entry: (entry.title, entry.path))
     ]
-    verdicts = egress.classify_units(root, [served_unit(c.item, c.path) for c in candidates], purpose=caller.purpose)
+    # The listing reads no turn data, so an owner's kept verdicts hold from one request to the next while every input
+    # of them does (`egress.HeldVerdicts`). A restricted caller decides each unit live. Terminal egress (`guard_block`)
+    # never opts in: the guard decides the served units afresh, and a Records manifest or a unit that links another
+    # page is never held, because its verdict reads more than its own page.
+    held = None if caller.restricted else egress.HeldUnits(_HELD, [c.signature for c in candidates])
+    verdicts = egress.classify_units(root, [served_unit(c.item, c.path) for c in candidates], purpose=caller.purpose, held=held)
     admitted = [candidate for candidate, verdict in zip(candidates, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
     block = _empty()
     served: list[dict[str, Any]] = []

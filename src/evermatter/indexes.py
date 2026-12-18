@@ -1807,9 +1807,10 @@ def released_listing(
     )
 
     frame = _scaffold_listing(kind, vault_root)
+    editor_uses_wrapper = kbdir.bound().layout is kbdir.Layout.NESTED and obsidian_uses_kb_root(vault_root)
     rebuild = _released_item(
         vault_root, withholds=withholds, released_path=released_path, folders=shown_folders | hidden_folders,
-        hidden_folders=hidden_folders,
+        hidden_folders=hidden_folders, editor_uses_wrapper=editor_uses_wrapper,
     )
 
     def _rewrite(logical: str) -> str:
@@ -1823,7 +1824,9 @@ def released_listing(
 
     # A `root` vault's short link is the shortest text that no other file shares, withheld files included, so its
     # length would tell the reader that a withheld page has the same name. The full path names the page alone.
-    return render_wikilinks_for_vault(_rewritten_in_place(text, _rewrite), vault_root, shorten=False)
+    return render_wikilinks_for_vault(
+        _rewritten_in_place(text, _rewrite), vault_root, shorten=False, editor_uses_wrapper=editor_uses_wrapper,
+    )
 
 
 def _holding(folders: Mapping[Path, Mapping[str, int]]) -> dict[Path, dict[str, int]]:
@@ -1984,6 +1987,7 @@ def _released_item(
     released_path: Callable[[tuple[str, ...]], str | None],
     folders: set[str],
     hidden_folders: set[str],
+    editor_uses_wrapper: bool,
 ) -> Callable[[str], str | None]:
     """A stored list item as a restricted reader may read it, or None: its leading date and its page names, each
     written as the path that ``released_path`` resolved it to.
@@ -1992,8 +1996,6 @@ def _released_item(
     path in backticks), and every name must be a page that the reader may read. An item that names a counted folder
     (``folders``) is refused: its text carries the owner's count of the folder's pages, withheld ones included, as
     `adopt` writes it (`copied 2 selected file(s)`)."""
-    kb_relative = kbdir.bound().layout is kbdir.Layout.NESTED and obsidian_uses_kb_root(vault_root)
-
     def literal(name: str) -> str | None:
         # Backticks inside a name can pair with another label in the listing's own renderer.
         if "`" in name:
@@ -2002,15 +2004,14 @@ def _released_item(
         return code if markdown_regions.inline_code(code) == (name,) else None
 
     def linked_label(path: str) -> str | None:
-        target = obsidian_links.page_text(path)
-        if obsidian_links.names_attachment(target):
-            # A Markdown companion and its original can both exist. Keep the extension even if the original is absent.
-            target = path
+        target = obsidian_links.literal_page_text(path)
         # A delimiter can change this link or join it to a second label in the same item.
         if not obsidian_links.LINK_FILENAME_DELIMITERS.isdisjoint(target):
             return literal(path)
-        displayed = render_wikilink_target(target, vault_root, shorten=False)
-        canonical = managed_join(displayed) if kb_relative else displayed
+        displayed = render_wikilink_target(
+            target, vault_root, shorten=False, editor_uses_wrapper=editor_uses_wrapper,
+        )
+        canonical = managed_join(displayed) if editor_uses_wrapper else displayed
         if (
             canonical == target and displayed == displayed.strip()
             and released_path((f"[[{displayed}]]",)) == path

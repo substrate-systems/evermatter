@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pathspec
 
+from . import install_names
 from .cli_progress import files_phrase, human_bytes
 
 # A .gitignore larger than this is not a rules file; reading it whole could exhaust memory.
@@ -28,9 +29,6 @@ _READ_FLAGS = (
 )
 # Windows marks a hidden file with an attribute, not a leading dot; the mask is 0 elsewhere.
 _HIDDEN_ATTRIBUTE = getattr(stat, "FILE_ATTRIBUTE_HIDDEN", 0)
-# The reparse tag of a junction, fixed by the Windows headers. `stat` defines it on Windows only, and
-# the fallback below must work the same on any platform that reports a tag.
-_MOUNT_POINT_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
 
 
 class Reason(enum.StrEnum):
@@ -159,8 +157,8 @@ def _is_junction(path: str) -> bool:
         return bool(isjunction(path))
     # Python 3.11 has no `os.path.isjunction`; on Windows it tests the same reparse tag that 3.12 does.
     try:
-        return os.lstat(path).st_reparse_tag == _MOUNT_POINT_TAG
-    except (OSError, AttributeError):  # no tag on a platform that has no junctions
+        return install_names.is_junction(os.lstat(path))
+    except OSError:
         return False
 
 

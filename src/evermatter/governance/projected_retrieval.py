@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from numbers import Real
 from types import MappingProxyType
 
-from .. import bm25, transcript_passages
+from .. import bm25, request_budget, transcript_passages
 from . import projection_store, projections, transcript_banks
 
 _HEX = frozenset("0123456789abcdef")
@@ -1290,6 +1290,9 @@ class ProjectedReranker:
         try:
             raw_scores = scorer(query, passages)
             scores = tuple(raw_scores)  # type: ignore[arg-type]
+        except request_budget.BlockingCallTimeout:
+            # A budget or busy-slot outcome, which the caller reports as such; not a scorer failure.
+            raise
         except Exception as error:
             raise ProjectedLaneUnavailable("projected rerank scorer failed") from error
         if len(scores) != len(variants):

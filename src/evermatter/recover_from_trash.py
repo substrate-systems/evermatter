@@ -25,6 +25,7 @@ import io
 import itertools
 import logging
 import time
+import uuid
 from collections.abc import Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -61,6 +62,7 @@ from .vault import (
     content_hash,
     in_append_only_tree,
     in_curated_tree,
+    kept_name_refusal,
     parse_frontmatter,
     plan_log_entry,
     read_guarded_text,
@@ -216,6 +218,8 @@ def _recover_from_trash_local(
         allow_curated=allow_curated,
         fold=_fold,
         page=trash_kind == "file" and entry_rel is None,
+        folder=trash_kind == "directory",
+        identity=_page_identity(None if trash_file_snapshot is None else trash_file_snapshot.data),
     )
     if entry_rel is not None:
         restored_original, restore_rel = _addressed_restore(vault_root, meta, entry_rel, restore_rel)
@@ -1054,13 +1058,16 @@ def _restore_destination(
     allow_curated: bool,
     fold: bool,
     page: bool = False,
+    folder: bool = False,
+    identity: str | None = None,
 ) -> tuple[Path, str, str | None]:
     """Where a recovery puts the entry, with the curated tree it lands in, after every path rule.
 
     ``page`` is a lone Markdown page. In a `root` vault, where a page's name is unique across the vault,
     a page that returns to the sidecar's own path takes ` (2)`, ` (3)` and so on when another page holds
-    its name, by the rule that names a new page. A `restore_path` the caller gave is their choice of name
-    and keeps `DEST_EXISTS`.
+    its name, by the rule that names a new page. A restricted caller's page takes the suffix from its
+    `identity` instead, as a restricted create does. A `restore_path` the caller gave is their choice of
+    name and keeps `DEST_EXISTS`. ``folder`` says that the entry is a folder.
     """
     chosen = restore_path is not None and bool(str(restore_path).strip())
     if restore_path is None or not str(restore_path).strip():
@@ -1116,6 +1123,13 @@ def _restore_destination(
                 f"append-only. Sources/Evidence can't receive recovered files."
             ),
         )
+    # A chosen name is a new name, so it meets the writers' rule. The sidecar's own path, chosen or not, and a fold's
+    # undo put a page back where it was and keep its name. The classifier above answers that such a name is ordinary.
+    if (
+        chosen and not fold and restore_rel != meta.get("original_path")
+        and (kept := kept_name_refusal(restore_rel, action=None, leaf_is_folder=folder)) is not None
+    ):
+        raise RecoverError(code="UNSAFE_PATH", reason=kept)
     curated = in_curated_tree(restore_rel)
     if curated and not allow_curated:
         raise RecoverError(
@@ -1126,24 +1140,43 @@ def _restore_destination(
             ),
         )
     if page and not chosen and restore_rel.lower().endswith(".md") and layout.of(vault_root) is layout.Layout.ROOT:
-        restore_abs, restore_rel = _vault_unique_page(vault_root, restore_abs, restore_rel)
+        restore_abs, restore_rel = _vault_unique_page(vault_root, restore_abs, restore_rel, identity)
     return restore_abs, restore_rel, curated
 
 
-def _vault_unique_page(vault_root: Path, restore_abs: Path, restore_rel: str) -> tuple[Path, str]:
-    """The destination of a restored page in a `root` vault: its own path, or the next name no page holds."""
+def _vault_unique_page(
+    vault_root: Path, restore_abs: Path, restore_rel: str, identity: str | None
+) -> tuple[Path, str]:
+    """The destination of a restored page in a `root` vault: its own path, or the next name no page holds.
+
+    A page without an identity takes a fresh one for its suffix, so a restricted caller's name still
+    depends on no other page.
+    """
     from . import title_occupancy
 
     resolver = title_occupancy.page_index_source(vault_root) or (lambda: None)
     stem = restore_abs.name[: -len(".md")]
+    suffix = title_occupancy.restricted_name_suffix(vault_root, identity or uuid.uuid4().hex)
     unique = unique_vault_path(
         restore_abs.parent,
         stem,
-        restore_abs.name[len(stem) :],
+        suffix + restore_abs.name[len(stem) :],
         vault_root=vault_root,
         name_held=title_occupancy.name_holder(vault_root, resolver),
     )
     return unique, unique.relative_to(vault_root).as_posix()
+
+
+def _page_identity(data: bytes | None) -> str | None:
+    """The memory id a trashed page carries, or None when it has none or cannot be read."""
+    from . import memory_refs
+
+    if data is None:
+        return None
+    try:
+        return memory_refs.identity_from_markdown(data.decode("utf-8"))
+    except ValueError:  # undecodable bytes or unreadable frontmatter: no identity to name the page by
+        return None
 
 
 def _destination_exists(restore_rel: str) -> RecoverError:
@@ -1324,6 +1357,8 @@ def _recover_in_store(
             allow_curated=allow_curated,
             fold=fold,
             page=trash_kind == "file" and entry_rel is None,
+            folder=trash_kind == "directory",
+            identity=_page_identity(stored.get(trash_rel)) if trash_kind == "file" else None,
         )
         if entry_rel is not None:
             restored_original, restore_rel = _addressed_restore(root, meta, entry_rel, restore_rel)

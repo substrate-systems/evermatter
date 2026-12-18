@@ -26,6 +26,7 @@ from . import (
     state_paths,
 )
 from .derived_receipts import DerivedComponentStatus, RecoveryOutcome
+from .governance.principal import owner_local_thread
 
 if TYPE_CHECKING:
     from .mutation_lock import VaultMutationCoordinator
@@ -571,6 +572,8 @@ class _Pass:
         busy = False
         for batch_id, outcome in self.recovery:
             if outcome == "repair" and (busy or not repair):
+                # A deferred repair backs off as a failed one does: the backoff yields the
+                # boundary to saves, so it counts every pass that left the batch stranded.
                 outcome = "stranded"
             try:
                 derived_receipts.finish_recovery(
@@ -933,7 +936,7 @@ class DerivedDrain:
             self._wake.set()
             self._cadence = DrainCadence()
             self._thread = threading.Thread(
-                target=self._run,
+                target=owner_local_thread(self._run),
                 name="exomem-derived-drain",
                 daemon=True,
             )
@@ -946,6 +949,9 @@ class DerivedDrain:
 
     def _run(self) -> None:
         interval = IDLE_POLL_SECONDS
+        # The stranded-batch wait doubles in its own variable: doubling the shared wait met the
+        # idle and busy values on the way and restarted the backoff before it reached its cap.
+        backoff = 0.0
         try:
             while not self._stop.is_set():
                 self._wake.wait(timeout=interval)
@@ -996,15 +1002,13 @@ class DerivedDrain:
                     interval = 0.0
                     continue
                 if pending and processed:
+                    backoff = 0.0
                     interval = RETRY_SECONDS
                 elif pending:
-                    interval = min(
-                        MAX_RETRY_SECONDS,
-                        RETRY_SECONDS
-                        if interval >= IDLE_POLL_SECONDS
-                        else interval * 2,
-                    )
+                    backoff = min(MAX_RETRY_SECONDS, backoff * 2) if backoff else RETRY_SECONDS
+                    interval = backoff
                 else:
+                    backoff = 0.0
                     interval = IDLE_POLL_SECONDS
         finally:
             with _LOCK:

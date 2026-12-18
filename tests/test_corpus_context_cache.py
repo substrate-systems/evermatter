@@ -1245,60 +1245,40 @@ def test_kill_switch_disables_cache(vault: Path, monkeypatch: pytest.MonkeyPatch
 # --- #561: a vanishing sidecar temporary must not void the whole census ----
 
 
-class _VanishedEntry:
-    """A listing entry whose file disappeared before anything stat'ed it.
+def _vanish_on_listing(monkeypatch: pytest.MonkeyPatch, name: str) -> dict[str, int]:
+    """Make *name* vanish after a listing named it: the walk's `lstat` of it finds no file.
 
-    Deleting the file for real does not stage the race portably: on Windows
-    `DirEntry.stat()` answers from the data `scandir` already returned, so the
-    stat succeeds on a file that is gone. Standing in for the entry exercises
-    the window on every platform, and counts whether the walk stats at all --
-    which is what #528's fix, and now #561's, actually changed.
+    Deleting the file for real does not stage the race: the walk would not list it. Counts how often a listing
+    returned *name* and how often the walk stat'ed it -- which is what #528's fix, and now #561's, changed.
     """
-
-    def __init__(self, entry: os.DirEntry) -> None:
-        self._entry = entry
-        self.stat_calls = 0
-
-    @property
-    def name(self) -> str:
-        return self._entry.name
-
-    @property
-    def path(self) -> str:
-        return self._entry.path
-
-    def is_symlink(self) -> bool:
-        return self._entry.is_symlink()
-
-    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
-        return self._entry.is_dir(follow_symlinks=follow_symlinks)
-
-    def is_file(self, *, follow_symlinks: bool = True) -> bool:
-        return self._entry.is_file(follow_symlinks=follow_symlinks)
-
-    def stat(self, *, follow_symlinks: bool = True):
-        self.stat_calls += 1
-        raise FileNotFoundError(2, "No such file or directory", self._entry.path)
-
-
-def _vanish_on_listing(monkeypatch: pytest.MonkeyPatch, name: str) -> list[_VanishedEntry]:
-    """Replace *name* in every listing with an entry that cannot be stat'ed."""
+    seen = {"listed": 0, "stats": 0}
     real_scandir = os.scandir
-    swapped: list[_VanishedEntry] = []
+    real_lstat = os.lstat
 
-    def scandir_with_a_vanished_entry(path):
-        entries = []
-        for entry in real_scandir(path):
-            if entry.name == name:
-                stand_in = _VanishedEntry(entry)
-                swapped.append(stand_in)
-                entries.append(stand_in)
-            else:
-                entries.append(entry)
-        return entries
+    class Listing:
+        def __init__(self, path):
+            with real_scandir(path) as listing:
+                self.entries = list(listing)
+            seen["listed"] += sum(entry.name == name for entry in self.entries)
 
-    monkeypatch.setattr(semantic_contract.os, "scandir", scandir_with_a_vanished_entry)
-    return swapped
+        def __enter__(self):
+            return iter(self.entries)
+
+        def __exit__(self, *_exc):
+            return False
+
+        def __iter__(self):
+            return iter(self.entries)
+
+    def lstat(path, *args, **kwargs):
+        if os.path.basename(os.fsdecode(path)) == name:
+            seen["stats"] += 1
+            raise FileNotFoundError(2, "No such file or directory", os.fsdecode(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", Listing)
+    monkeypatch.setattr(os, "lstat", lstat)
+    return seen
 
 
 def test_census_never_stats_a_sidecar_temporary_at_all(
@@ -1313,12 +1293,12 @@ def test_census_never_stats_a_sidecar_temporary_at_all(
     that changed.
     """
     (vault / "Knowledge Base" / ".embeddings.sqlite-wal").write_bytes(b"transient")
-    swapped = _vanish_on_listing(monkeypatch, ".embeddings.sqlite-wal")
+    seen = _vanish_on_listing(monkeypatch, ".embeddings.sqlite-wal")
 
     census = semantic_contract._corpus_census(vault)
 
-    assert swapped, "the fixture never saw the sidecar in a listing"
-    assert all(entry.stat_calls == 0 for entry in swapped)
+    assert seen["listed"], "the fixture never saw the sidecar in a listing"
+    assert seen["stats"] == 0
     assert census is not None
     assert not any(entry[0].endswith("-wal") for entry in census)
 
@@ -1776,3 +1756,46 @@ def test_an_owner_with_an_invalid_overlay_refuses_after_an_unbound_call(vault: P
         semantic_contract.canonical_compiled_destination(
             semantic_contract.build_corpus_context(vault).pages[_MEETING_REL]
         )
+
+
+def test_a_restricted_build_cuts_its_corpus_from_the_owners_memo_by_the_delta(vault: Path) -> None:
+    """A restricted caller keeps each page it may not see at its raw state, whose registry hashes are the
+    structural parse's, while the owner's memo holds that page enriched under the vault's overlay. A delta that
+    declines a page with another hash derives the caller's whole corpus on every save.
+
+    With a relation overlay saved, the delta from the memo to a corpus holding one page raw takes that page as
+    withheld, and its corpus holds the pages and facts that a build of the same states gives.
+    """
+    from evermatter import commands
+    from evermatter.governance.principal import library_scope
+
+    (vault / _PAGE_REL).write_text(
+        _page(title="One", body="- vault.hosts [[Knowledge Base/Notes/Insights/two]]\n"), encoding="utf-8"
+    )
+    with library_scope():
+        inspected = commands.op_schema_memory(vault, subject="relations", operation="inspect")
+        commands.op_schema_memory(
+            vault, subject="relations", operation="save",
+            proposal={"upsert": {"vault.hosts": {"parent": "relates_to", "description": "A venue hosts an event."}}},
+            expected_hash=inspected["content_hash"], why="a vault relation",
+        )
+        owners = semantic_contract.build_corpus_context_with_census(vault)[0]
+    raw = _shared_context(vault).pages[_PAGE_REL]
+    assert raw.relation_registry_hash != owners.pages[_PAGE_REL].relation_registry_hash, "the overlay moves the hash"
+    pages = {**owners.pages, _PAGE_REL: raw}
+    census = owners.identity_census
+
+    def delta(withheld: frozenset[str]):
+        return semantic_contract._context_with_page_delta(
+            owners, pages, (_PAGE_REL,), registry=owners.registry, identity_census=census,
+            writer_visibility=owners.writer_visibility, withheld=withheld,
+        )
+
+    assert delta(frozenset()) is None, "a page with another hash is a delta that cannot be proven local"
+    patched = delta(frozenset({_PAGE_REL}))
+    assert patched is not None
+    built = semantic_contract._context_from_state_map(
+        vault, pages, owners.registry, census, writer_visibility=owners.writer_visibility
+    )
+    assert patched.relation_facts == built.relation_facts
+    assert patched.as_dict() == built.as_dict()

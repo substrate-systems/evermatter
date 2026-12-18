@@ -101,9 +101,14 @@ add its entry in the same pull request:
 
 Each entry names the first release on the far side (`version`), its `scope`
 (`platform` or `cell`), its `kind` (`one-way` or `operator-step`), the runbook
-section that states the step, and a one-line summary. Copy the file to
-`infra/helm/platform/files/upgrade-barriers-v1.json`; the chart test keeps the two
-equal. `tests/test_upgrade_barriers.py` checks the schema and that each runbook
+section that states the step, and a one-line summary. Copy the file to two places:
+
+- `infra/helm/platform/files/upgrade-barriers-v1.json`, which `cellctl` reads; the
+  chart test in `infra/cellctl/tests/test_platform_chart_headers.py` keeps it equal;
+- `src/evermatter/_contracts/upgrade-barriers-v1.json`, which cell discovery reports
+  as `upgrade_barrier`; `tests/test_upgrade_barriers.py` keeps it equal.
+
+`tests/test_upgrade_barriers.py` also checks the schema and that each runbook
 section exists. No tool detects a one-way change, so the author decides.
 
 Review checklist: for a change to cell state, keys, secrets or the control

@@ -46,6 +46,8 @@ class _Engine:
         self.fail_with: Exception | None = None
         self.during_run = lambda: None
         monkeypatch.setattr(extract, "extract_text", self)
+        # The engine that a request's language set is checked against; this one detects per window.
+        monkeypatch.setenv("EVERMATTER_ASR_BACKEND", "faster-whisper")
 
     def __call__(
         self, path, *, media_type=None, vault_root=None, timestamps=False, language=None,
@@ -65,6 +67,14 @@ class _Engine:
                 speech_seconds=40.0, duration_seconds=61.5, policy="fw-policy-2",
             )
             return extract.ExtractResult(f"{RIGHT} (several)", "audio", "faster-whisper:test+timed", asr=facts)
+        if language is not None and "," in language:  # a set of languages: the first code speaks most
+            first, *rest = language.split(",")
+            facts = AsrFacts(
+                language=first, language_source="requested", language_requested=language, language_mode="multilingual",
+                languages={first: 30.0, **dict.fromkeys(rest, 10.0)}, language_rule="lead", voting_windows=4,
+                decoding="batched", speech_seconds=40.0, duration_seconds=61.5, policy="fw-policy-3",
+            )
+            return extract.ExtractResult(f"{RIGHT} ({language})", "audio", "faster-whisper:test+timed", asr=facts)
         if language is None:
             facts = AsrFacts(
                 language="en", language_probability=0.35, language_source="detected", language_mode="single",
@@ -218,6 +228,22 @@ def test_a_language_hint_is_pinned_until_a_later_request_replaces_it(
     assert len(prior_extraction.links_of(sidecar.read_text(encoding="utf-8"))) == 3
 
 
+def test_a_recording_whose_bytes_change_is_read_again_in_its_pinned_language(
+    vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = _Engine(monkeypatch)
+    binary, sidecar, worker = _completed(vault, "rec.mp3")
+    media_processing.reprocess_media(vault, binary, language="et")
+    _run_to_idle(vault, worker)
+
+    binary.write_bytes(b"THE SAME TALK, RE-EXPORTED")
+    media_processing.reconcile_media(vault, binary)
+    assert preserve.asr_language_pin(sidecar.read_text(encoding="utf-8")) == ("et", False)
+    _run_to_idle(vault, worker)
+
+    assert engine.languages == [None, "et", "et"]
+
+
 def test_an_explicit_diarization_choice_persists_for_later_reprocessing(
     vault, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -256,6 +282,114 @@ def test_the_multilingual_mode_is_pinned_until_a_later_language_replaces_it(
     facts = _frontmatter(sidecar)
     assert (engine.languages[-1], engine.multilingual[-1]) == ("fi", False)
     assert (facts["asr_language_mode"], facts["asr_language_requested"]) == ("single", "fi")
+
+
+def test_a_set_of_languages_is_pinned_with_its_seconds_until_a_later_language_replaces_it(
+    vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = _Engine(monkeypatch)
+    binary, sidecar, worker = _completed(vault, "rec.mp3")
+    path = binary.relative_to(vault).as_posix()
+
+    commands.op_process_media(vault, path=path, operation="reprocess", languages=["no", "en"])
+    _run_to_idle(vault, worker)
+    facts = _frontmatter(sidecar)
+    # `no` is Norwegian here; written bare, a YAML reader would take it for a boolean.
+    assert facts["asr_languages"] == {"no": 30.0, "en": 10.0}
+    assert (facts["asr_language_rule"], facts["asr_voting_windows"]) == ("lead", 4)
+    assert (facts["asr_language"], facts["asr_language_mode"], facts["asr_language_requested"]) == (
+        "no", "multilingual", "no,en"
+    )
+
+    media_processing.reprocess_media(vault, binary)  # no declaration: the pinned set carries over
+    _run_to_idle(vault, worker)
+    assert (engine.languages, engine.multilingual) == ([None, "no,en", "no,en"], [False, False, False])
+
+    media_processing.reprocess_media(vault, binary, language="fi")
+    _run_to_idle(vault, worker)
+    facts = _frontmatter(sidecar)
+    assert (facts["asr_language_mode"], facts["asr_language_requested"]) == ("single", "fi")
+    assert not {"asr_languages", "asr_language_rule", "asr_voting_windows"} & set(facts)  # nothing of the set stays
+
+
+@pytest.mark.parametrize(
+    ("language", "multilingual", "languages", "declared"),
+    [
+        (None, False, ["et", "en"], ("et,en", "multilingual")),
+        ("et,en", False, None, ("et,en", "multilingual")),  # the stored form is accepted again as it is
+        (None, False, [" EN", "et", "en"], ("en,et", "multilingual")),
+        (None, False, ["et"], ("et", "single")),  # a set of one code is a language
+        (" ET, et", False, None, ("et", "single")),
+        (None, True, None, (None, "multilingual")),
+        (None, False, [], (None, None)),
+    ],
+)
+def test_a_set_of_languages_is_stored_as_its_codes_and_a_set_of_one_is_a_language(
+    language, multilingual, languages, declared
+) -> None:
+    assert media_processing.declared_language(language, multilingual, languages) == declared
+    stored, mode = declared
+    assert media_processing.declared_language(stored, stored is None and mode == "multilingual") == declared
+
+
+@pytest.mark.parametrize(
+    ("arguments", "code"),
+    [
+        ({"languages": ["et", "en"], "language": "et"}, "LANGUAGE_MODE_CONFLICT"),
+        ({"languages": ["et", "en"], "multilingual": True}, "LANGUAGE_MODE_CONFLICT"),
+        ({"language": "et,en"}, "INVALID_LANGUAGE"),  # a set is declared as `languages`, never as a list in `language`
+        ({"languages": ["et", "e1"]}, "INVALID_LANGUAGE"),
+    ],
+)
+def test_a_set_that_gives_two_declarations_or_a_bad_code_is_refused_before_any_work(
+    vault, monkeypatch: pytest.MonkeyPatch, arguments: dict, code: str
+) -> None:
+    from evermatter.cli_ops import OpError
+
+    engine = _Engine(monkeypatch)
+    binary, _sidecar, _worker = _completed(vault, "rec.mp3")
+
+    with pytest.raises(OpError) as refused:
+        commands.op_process_media(vault, path=binary.relative_to(vault).as_posix(), operation="reprocess", **arguments)
+
+    assert refused.value.code == code
+    assert media_jobs.status(vault)["jobs"] == [] and engine.languages == [None]
+
+
+@pytest.mark.parametrize("backend", ["onnx", "mlx"])
+def test_an_engine_that_reads_one_language_per_file_refuses_a_set_before_any_work(
+    vault, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    """Catches a set accepted on a Cloud or Mac host and then failing as a queued job."""
+    from evermatter.cli_ops import OpError
+
+    engine = _Engine(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_ASR_BACKEND", backend)
+    binary, _sidecar, _worker = _completed(vault, "rec.mp3")
+    path = binary.relative_to(vault).as_posix()
+
+    with pytest.raises(OpError) as refused:
+        commands.op_process_media(vault, path=path, operation="reprocess", languages=["et", "en"])
+
+    assert refused.value.code == "LANGUAGES_UNSUPPORTED" and "faster-whisper engine" in refused.value.message
+    assert media_jobs.status(vault)["jobs"] == [] and engine.languages == [None]
+    commands.op_process_media(vault, path=path, operation="reprocess", language="et")  # one language still works
+    assert len(media_jobs.status(vault)["jobs"]) == 1
+
+
+def test_a_set_a_request_declared_pins_on_the_sidecar(vault) -> None:
+    stub = preserve.preserve_bytes(
+        vault, scope="Rental", category="audio", filename="rec.mp3", data=b"FAKEBYTES"
+    )
+    before = (vault / stub.sidecar_path).read_text(encoding="utf-8")
+    requested = AsrFacts(
+        language="et", language_source="requested", language_requested="et,en", language_mode="multilingual",
+        languages={"et": 30.0, "en": 10.0}, policy="fw-policy-3",
+    )
+
+    from_request = preserve.render_sidecar_extraction(before, text="[0:01] one", engine="test", asr=requested)
+
+    assert preserve.asr_language_pin(from_request) == ("et,en", False)
 
 
 def test_an_extraction_that_reports_no_speech_facts_keeps_the_pinned_mode(vault) -> None:

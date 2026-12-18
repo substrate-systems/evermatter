@@ -30,6 +30,7 @@ import functools
 import hashlib
 import json
 import logging
+import operator
 import os
 import re
 import sqlite3
@@ -1065,53 +1066,68 @@ def _kb_walk_member(skip_folders: frozenset[str]) -> Callable[[str], bool]:
     A page that the store holds may have no file yet, so only its path can say whether the walk
     would list it. The managed root is read once, for a loop over a corpus.
     """
+    from . import reserved_paths
+
     under = managed_splitter()
+    reserved = find_corpus.reserved_test(reserved_paths)
 
     def admits(rel: str) -> bool:
         below = under(rel)
+        if below is None or not rel.lower().endswith(".md"):
+            return False
+        parts = below.split("/")
         return (
-            below is not None
-            and rel.lower().endswith(".md")
-            and not any(_skipped_name(part, skip_folders) for part in below.split("/"))
+            not find_corpus.is_sync_conflict_copy(parts[-1])
+            and not any(_skipped_name(part, skip_folders) for part in parts)
+            and not reserved(below)
         )
 
     return admits
+
+
+def _kb_walk_rule(skip_folders: frozenset[str], reserved_paths) -> find_corpus.EntryRule:
+    """`_walk_kb`'s entry rule: its own name rule, with the shared reserved and kind tests of `find_corpus.walk_md`."""
+
+    def name(folder: find_corpus.WalkFolder, entry_name: str, directory: bool) -> bool:
+        # The managed root's own entries: in a `root` vault, the ones that sit outside it (`kbdir`'s rule).
+        if _skipped_name(entry_name, skip_folders) or (folder.top and outside_managed_root(entry_name)):
+            return False
+        return directory or find_corpus.walk_name_admits(entry_name, directory=False)
+
+    return find_corpus.EntryRule(name, find_corpus.walk_kind, find_corpus.reserved_test(reserved_paths))
 
 
 def _walk_kb(
     vault_root: Path,
     *,
     skip_folders: frozenset[str] = _SKIP_DIR_NAMES,
-    skip: Callable[[Path], bool] | None = None,
+    skip: Callable[[str], bool] | None = None,
 ):
     """Walk the KB tree, skipping dot-directories and `skip_folders` (the
     vault's effective `anchors.skip_folders` convention — case-sensitive,
     exactly as this walk always compared its own skip list).
 
-    `skip` is asked about each Markdown-named entry before the walk tests it, as
+    It leaves out what `find_corpus.walk_md` leaves out by kind and by the reserved registry: a
+    link, a junction, a file with another hard link and a reserved path, and also a sync conflict
+    copy. It takes each folder's entries by name and walks from a stack, and that order reaches
+    its readers: an anchor keeps its first links in walk order.
+
+    `skip` is asked about each Markdown-named entry, by its path string, before the walk tests it, as
     `find_corpus.walk_md`'s is: the store lists the pages it holds, and their files are left alone."""
+    from . import reserved_paths
+
     root = managed_root(Path(vault_root))
     if not root.is_dir():
         return
-    stack = [root]
-    while stack:
-        directory = stack.pop()
-        try:
-            entries = sorted(directory.iterdir(), key=lambda item: item.name)
-        except OSError:
-            continue
-        top = directory is root
-        for entry in entries:
-            name = entry.name
-            # The managed root's own entries: in a `root` vault, the ones that sit outside it (`kbdir`'s rule).
-            if _skipped_name(name, skip_folders) or (top and outside_managed_root(name)):
-                continue
-            if skip is not None and entry.suffix.lower() == ".md" and skip(entry):
-                continue
-            if entry.is_dir():
-                stack.append(entry)
-            elif entry.suffix.lower() == ".md":
-                yield entry
+    for entry, _info in find_corpus.walk_tree(
+        root,
+        _kb_walk_rule(skip_folders, reserved_paths),
+        skip=skip,
+        # By name, as `sorted` orders the names.
+        sort_key=operator.attrgetter("name"),
+        stacked=True,
+    ):
+        yield Path(entry.path)
 
 
 def _source_signature(path: Path, stored: freshness.FileSignature | None = None) -> str:

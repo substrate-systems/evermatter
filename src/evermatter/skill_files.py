@@ -175,28 +175,41 @@ def is_text(root: Path, file: FolderFile) -> bool:
     A file the vault's file layer will not open is counted as text, so its read reports why. The answer is kept until
     the file's size or modification time moves.
     """
+    try:
+        return sniff_text(root, file, verify_open=False)
+    except reserved_paths.ReservedPathLeafError:
+        return True
+
+
+def sniff_text(root: Path, file: FolderFile, *, verify_open: bool = True) -> bool:
+    """Check a bounded prefix. Report a vault file-layer error to the caller."""
     key = (str(root), file.ref)
     with _LOCK:
         known = _TEXT.get(key)
         if known is not None:
             _TEXT.move_to_end(key)
-    if known is not None and known[:2] == (file.size, file.modified):
-        return known[2]
-    try:
-        with reserved_paths.open_generic_binary(root, file.ref) as source:
-            head = source.stream.read(SNIFF_BYTES)
-    except reserved_paths.ReservedPathLeafError:
-        # A page that the vault's store holds has no file to open, and `read_page` serves it as text.
-        return True
-    try:
-        # Not final: the cut at `SNIFF_BYTES` may fall inside one character.
-        codecs.getincrementaldecoder("utf-8")().decode(head, final=False)
-        text = True
-    except UnicodeDecodeError:
-        text = False
+    cached_text = known[2] if known is not None and known[:2] == (file.size, file.modified) else None
+    if cached_text is not None and not verify_open:
+        return cached_text
+    with reserved_paths.open_generic_binary(root, file.ref) as source:
+        # Unchanged bytes can still be unreadable. Inspection must open the file even on a text-cache hit.
+        if cached_text is not None:
+            return cached_text
+        head = source.stream.read(SNIFF_BYTES)
+    text = is_text_prefix(head)
     with _LOCK:
         _TEXT[key] = (file.size, file.modified, text)
         _TEXT.move_to_end(key)
         if len(_TEXT) > _CACHE_MAX:
             _TEXT.popitem(last=False)
     return text
+
+
+def is_text_prefix(head: bytes) -> bool:
+    """Whether a bounded prefix can start a UTF-8 text file."""
+    try:
+        # A prefix can end inside one character.
+        codecs.getincrementaldecoder("utf-8")().decode(head, final=False)
+    except UnicodeDecodeError:
+        return False
+    return True

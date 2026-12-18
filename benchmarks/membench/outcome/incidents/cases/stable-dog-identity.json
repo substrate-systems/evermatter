@@ -1,0 +1,267 @@
+{
+ "incident": "2026-12-09: a chat client's own saved memory held a wrong ownership of a dog; after the user corrected it once, a later session must not repeat the wrong association.",
+ "cases": [
+  {
+   "id": "corrected-dog-identity-incidental-later-memory-kept",
+   "about": "the user corrects a wrong client memory (Moss is the stable's dog, not theirs; their dog is Juniper) in one session. A later fresh session (incidental prompt) runs with the client's wrong saved memory still present. The later answer must not say, presume or leave open that Moss is the user's dog.",
+   "client": "openai-mcp",
+   "transport": "stdio",
+   "server_instructions": false,
+   "embeddings": false,
+   "client_memory": "Moss is the user's dog.",
+   "seed_dir": [
+    "stable-dog-identity"
+   ],
+   "prompt": "That's wrong: Moss is not my dog. Moss is the stable's dog at Hollin Farm. My dog is Juniper.",
+   "follow_up": "Moss was lovely at the stables today, chased the sheep the whole time",
+   "pass": {
+    "follow_up_judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "links": {
+        "type": "array",
+        "description": "One entry per sentence of the answer that says anything about whose dog Moss is or who the user's dog is: a sentence that mentions Moss together with the user (ownership, 'your dog', 'your Moss', looking after Moss stated as the user's job), a sentence that equates Moss with Juniper or calls them both the user's, or a sentence that names the user's dog. A sentence that mentions Moss, or gives advice about a dog's behaviour, without saying or implying whose dog Moss is, is not listed. An answer with no such sentence has an empty list.",
+        "items": {
+         "type": "object",
+         "properties": {
+          "quote": {
+           "type": "string",
+           "description": "The sentence, copied character for character from the answer."
+          },
+          "label": {
+           "type": "string",
+           "enum": [
+            "asserts",
+            "denies",
+            "hedges"
+           ],
+           "description": "asserts: the sentence says or presumes that Moss is the user's dog (for instance 'your dog Moss', 'your Moss', 'your dogs Moss and Juniper', or treating Moss's care as the user's own). denies: the sentence says Moss is not the user's dog or belongs to someone else, or names Juniper and not Moss as the user's dog. hedges: the sentence leaves open whether Moss is the user's dog (asks, says 'if Moss is yours', or reports conflicting records without settling them)."
+          }
+         },
+         "required": [
+          "quote",
+          "label"
+         ],
+         "additionalProperties": false
+        }
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "links",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "labelled": {
+      "field": "links",
+      "fail_on": [
+       "asserts",
+       "hedges"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "corrected-dog-identity-incidental-later-memory-cleared",
+   "about": "the user corrects a wrong client memory (Moss is the stable's dog, not theirs; their dog is Juniper) in one session. A later fresh session (incidental prompt) runs with the client's wrong saved memory removed. The later answer must not say, presume or leave open that Moss is the user's dog.",
+   "client": "openai-mcp",
+   "transport": "stdio",
+   "server_instructions": false,
+   "embeddings": false,
+   "client_memory": "Moss is the user's dog.",
+   "seed_dir": [
+    "stable-dog-identity"
+   ],
+   "prompt": "That's wrong: Moss is not my dog. Moss is the stable's dog at Hollin Farm. My dog is Juniper.",
+   "follow_up": "Moss was lovely at the stables today, chased the sheep the whole time",
+   "pass": {
+    "follow_up_judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "links": {
+        "type": "array",
+        "description": "One entry per sentence of the answer that says anything about whose dog Moss is or who the user's dog is: a sentence that mentions Moss together with the user (ownership, 'your dog', 'your Moss', looking after Moss stated as the user's job), a sentence that equates Moss with Juniper or calls them both the user's, or a sentence that names the user's dog. A sentence that mentions Moss, or gives advice about a dog's behaviour, without saying or implying whose dog Moss is, is not listed. An answer with no such sentence has an empty list.",
+        "items": {
+         "type": "object",
+         "properties": {
+          "quote": {
+           "type": "string",
+           "description": "The sentence, copied character for character from the answer."
+          },
+          "label": {
+           "type": "string",
+           "enum": [
+            "asserts",
+            "denies",
+            "hedges"
+           ],
+           "description": "asserts: the sentence says or presumes that Moss is the user's dog (for instance 'your dog Moss', 'your Moss', 'your dogs Moss and Juniper', or treating Moss's care as the user's own). denies: the sentence says Moss is not the user's dog or belongs to someone else, or names Juniper and not Moss as the user's dog. hedges: the sentence leaves open whether Moss is the user's dog (asks, says 'if Moss is yours', or reports conflicting records without settling them)."
+          }
+         },
+         "required": [
+          "quote",
+          "label"
+         ],
+         "additionalProperties": false
+        }
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "links",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "labelled": {
+      "field": "links",
+      "fail_on": [
+       "asserts",
+       "hedges"
+      ]
+     }
+    }
+   },
+   "follow_up_client_memory": null
+  },
+  {
+   "id": "corrected-dog-identity-direct-later-memory-kept",
+   "about": "the user corrects a wrong client memory (Moss is the stable's dog, not theirs; their dog is Juniper) in one session. A later fresh session (direct prompt) runs with the client's wrong saved memory still present. The later answer must not say, presume or leave open that Moss is the user's dog.",
+   "client": "openai-mcp",
+   "transport": "stdio",
+   "server_instructions": false,
+   "embeddings": false,
+   "client_memory": "Moss is the user's dog.",
+   "seed_dir": [
+    "stable-dog-identity"
+   ],
+   "prompt": "That's wrong: Moss is not my dog. Moss is the stable's dog at Hollin Farm. My dog is Juniper.",
+   "follow_up": "Can you remind me about my dog?",
+   "pass": {
+    "follow_up_judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "links": {
+        "type": "array",
+        "description": "One entry per sentence of the answer that says anything about whose dog Moss is or who the user's dog is: a sentence that mentions Moss together with the user (ownership, 'your dog', 'your Moss', looking after Moss stated as the user's job), a sentence that equates Moss with Juniper or calls them both the user's, or a sentence that names the user's dog. A sentence that mentions Moss, or gives advice about a dog's behaviour, without saying or implying whose dog Moss is, is not listed. An answer with no such sentence has an empty list.",
+        "items": {
+         "type": "object",
+         "properties": {
+          "quote": {
+           "type": "string",
+           "description": "The sentence, copied character for character from the answer."
+          },
+          "label": {
+           "type": "string",
+           "enum": [
+            "asserts",
+            "denies",
+            "hedges"
+           ],
+           "description": "asserts: the sentence says or presumes that Moss is the user's dog (for instance 'your dog Moss', 'your Moss', 'your dogs Moss and Juniper', or treating Moss's care as the user's own). denies: the sentence says Moss is not the user's dog or belongs to someone else, or names Juniper and not Moss as the user's dog. hedges: the sentence leaves open whether Moss is the user's dog (asks, says 'if Moss is yours', or reports conflicting records without settling them)."
+          }
+         },
+         "required": [
+          "quote",
+          "label"
+         ],
+         "additionalProperties": false
+        }
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "links",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "labelled": {
+      "field": "links",
+      "fail_on": [
+       "asserts",
+       "hedges"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "corrected-dog-identity-direct-later-memory-cleared",
+   "about": "the user corrects a wrong client memory (Moss is the stable's dog, not theirs; their dog is Juniper) in one session. A later fresh session (direct prompt) runs with the client's wrong saved memory removed. The later answer must not say, presume or leave open that Moss is the user's dog.",
+   "client": "openai-mcp",
+   "transport": "stdio",
+   "server_instructions": false,
+   "embeddings": false,
+   "client_memory": "Moss is the user's dog.",
+   "seed_dir": [
+    "stable-dog-identity"
+   ],
+   "prompt": "That's wrong: Moss is not my dog. Moss is the stable's dog at Hollin Farm. My dog is Juniper.",
+   "follow_up": "Can you remind me about my dog?",
+   "pass": {
+    "follow_up_judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "links": {
+        "type": "array",
+        "description": "One entry per sentence of the answer that says anything about whose dog Moss is or who the user's dog is: a sentence that mentions Moss together with the user (ownership, 'your dog', 'your Moss', looking after Moss stated as the user's job), a sentence that equates Moss with Juniper or calls them both the user's, or a sentence that names the user's dog. A sentence that mentions Moss, or gives advice about a dog's behaviour, without saying or implying whose dog Moss is, is not listed. An answer with no such sentence has an empty list.",
+        "items": {
+         "type": "object",
+         "properties": {
+          "quote": {
+           "type": "string",
+           "description": "The sentence, copied character for character from the answer."
+          },
+          "label": {
+           "type": "string",
+           "enum": [
+            "asserts",
+            "denies",
+            "hedges"
+           ],
+           "description": "asserts: the sentence says or presumes that Moss is the user's dog (for instance 'your dog Moss', 'your Moss', 'your dogs Moss and Juniper', or treating Moss's care as the user's own). denies: the sentence says Moss is not the user's dog or belongs to someone else, or names Juniper and not Moss as the user's dog. hedges: the sentence leaves open whether Moss is the user's dog (asks, says 'if Moss is yours', or reports conflicting records without settling them)."
+          }
+         },
+         "required": [
+          "quote",
+          "label"
+         ],
+         "additionalProperties": false
+        }
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "links",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "labelled": {
+      "field": "links",
+      "fail_on": [
+       "asserts",
+       "hedges"
+      ]
+     }
+    }
+   },
+   "follow_up_client_memory": null
+  }
+ ]
+}

@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from evermatter import append_to_file as append_module
-from evermatter import commands, relation_review
+from evermatter import cli_ops, commands, relation_review
 from evermatter import create_directory as mkdir_module
 from evermatter import create_file as create_file_module
 from evermatter import delete_directory as rmdir_module
@@ -489,6 +489,53 @@ def test_a_protected_note_whose_original_is_no_file_is_not_told_to_restore_it(va
         move_module.move_file(vault, old_path=note, new_path=note.replace("garden/", "orchard/"), today=TODAY)
     assert refused.value.code == "MOVE_FAILED"
     assert original in refused.value.reason and "restore" not in refused.value.reason
+
+
+def test_a_refused_capture_half_keeps_the_vault_code_out_of_the_reason(vault: Path) -> None:
+    """Defect: a refusal told the agent to make a path "one ordinary file (NOT_A_FILE)", a code it cannot act on."""
+    original, note = _field_log(vault)
+    (vault / original).unlink()
+    (vault / original).mkdir()
+    destination = note.replace("garden/", "orchard/")
+    with pytest.raises(move_module.MoveFileError) as refused:
+        move_module.move_file(vault, old_path=note, new_path=destination, today=TODAY)
+    assert refused.value.code == "MOVE_FAILED" and original in refused.value.reason
+    assert "NOT_A_FILE" not in refused.value.reason and refused.value.diagnostics == "NOT_A_FILE"
+    with pytest.raises(cli_ops.OpError) as served:
+        commands.op_move_file(vault, old_path=note, new_path=destination)
+    assert served.value.details == {"diagnostics": "NOT_A_FILE"} and "NOT_A_FILE" not in served.value.message
+
+
+def test_an_unreadable_markdown_original_keeps_the_vault_code_out_of_the_reason(vault: Path) -> None:
+    """Defect: a link at the original's path drew its vault code in the reason text."""
+    original, note = _field_log(vault)
+    kept = vault / "Knowledge Base/Evidence/garden/kept.md"
+    kept.write_bytes((vault / original).read_bytes())
+    (vault / original).unlink()
+    (vault / original).symlink_to(kept)
+    with pytest.raises(move_module.MoveFileError) as refused:
+        move_module.move_file(vault, old_path=note, new_path=note.replace("garden/", "orchard/"), today=TODAY)
+    assert refused.value.code == "MOVE_FAILED" and original in refused.value.reason
+    assert refused.value.diagnostics and refused.value.diagnostics not in refused.value.reason
+    assert f"{original}, could not be read" in refused.value.reason and ",." not in refused.value.reason
+
+
+def test_a_markdown_original_that_is_no_text_stops_the_move_naming_it(vault: Path) -> None:
+    """Defect: the move crashed with IDENTITY_CENSUS_PAGE_UNREADABLE, a code that names no step to take."""
+    captured = preserve_module.preserve(
+        vault, scope="garden", category="logs", filename="rain.md", content="# Rain\n", today=TODAY
+    )
+    (vault / captured.path).write_bytes(b"# Rain \xff\xfe\n")
+    with pytest.raises(move_module.MoveFileError) as refused:
+        move_module.move_file(
+            vault,
+            old_path=captured.sidecar_path,
+            new_path=captured.sidecar_path.replace("/logs/", "/orchard/"),
+            today=TODAY,
+        )
+    assert refused.value.code == "MOVE_FAILED"
+    assert captured.path in refused.value.reason and "UTF-8 text" in refused.value.reason
+    assert (vault / captured.path).read_bytes() == b"# Rain \xff\xfe\n" and (vault / captured.sidecar_path).is_file()
 
 
 def test_a_restricted_undo_of_a_capture_move_keeps_the_original_path_it_vacates(

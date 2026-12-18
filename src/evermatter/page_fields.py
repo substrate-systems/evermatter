@@ -55,8 +55,9 @@ WRITER_RECLASSIFY = "reclassify"
 WRITER_CUSTODY = "custody"
 WRITER_CLOSURE = "closure"
 WRITER_CLASSIFY = "classify"
+WRITER_RELAYOUT = "relayout"
 # nosemgrep: ep-word-set -- The closed attribute values that the registry schema fixes, not vocabulary.
-WRITERS = frozenset({WRITER_RECLASSIFY, WRITER_CUSTODY, WRITER_CLOSURE, WRITER_CLASSIFY})
+WRITERS = frozenset({WRITER_RECLASSIFY, WRITER_CUSTODY, WRITER_CLOSURE, WRITER_CLASSIFY, WRITER_RELAYOUT})
 #: The closed `carries` value of a field whose values are project keys: a value it gains registers
 #: that key, and a relocation rewrites it.
 CARRIES_PROJECT_KEY = "project-key"

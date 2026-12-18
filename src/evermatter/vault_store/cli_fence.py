@@ -7,8 +7,9 @@ replaced. Each subcommand declares here what it touches, and each declared handl
 vault it resolved, at the point where it resolves it. The declaration lives here, not in ``__main__``, because
 the handlers that resolve a vault sit in other modules, and the lean ``cell-media-*`` routes must not load the CLI.
 
-A ``STORE`` entry serves a store-mode vault itself. A ``RETIRED`` entry refuses one for good, because the
-service has its own route for the job. A ``PAGES`` entry is unfinished: it refuses a store-mode vault because the
+A ``STORE`` entry serves a store-mode vault itself. A ``RETIRED`` entry refuses one for good, and its refusal says
+why: the service has its own route for the job, store mode has no such job, or no store-mode route exists yet and
+the owner rolls the vault back. A ``PAGES`` entry is unfinished: it refuses a store-mode vault because the
 command works outside the service, and another task of the change owns its store route. A refusing entry names
 the command or tool the owner can use.
 
@@ -45,7 +46,7 @@ class VaultAccess(enum.Enum):
     #: ``require`` still refuses an unreadable manifest, a displaced or unreadable store claim, and a file-mode
     #: vault whose store another root holds.
     STORE = "store"
-    #: Refuses a store-mode vault for good: the service has its own route for the job, which the remedy names.
+    #: Refuses a store-mode vault for good, for the reason that its declaration gives, and names what to do instead.
     RETIRED = "retired"
 
 
@@ -54,6 +55,8 @@ class Declaration:
     access: VaultAccess
     #: What the owner of a store-mode vault does instead, in a sentence that the refusal repeats. ``PAGES`` and ``RETIRED`` only.
     remedy: str = ""
+    #: ``RETIRED`` only: why the command never runs on a store-mode vault, as the clause after "because".
+    reason: str = ""
     #: ``STORE`` only: the command reads collection ownership, which needs the writer-lease environment.
     lease: bool = False
     #: ``NONE`` and ``SELF_FENCED`` only: the handler reads or writes the vault's managed pages, projections or
@@ -71,20 +74,23 @@ _STORE_WITH_LEASE = Declaration(VaultAccess.STORE, lease=True)
 _ROLLBACK = "Run `evermatter store-mode rollback` to return the pages to files, then run this command again."
 
 
-_GOVERNANCE_SCHEMA_KEPT = (
-    "Store mode keeps no governance catalog, so no governance migration applies to a store-mode vault. "
-    "Run `evermatter governance-schema status` to see the schema the vault holds."
+#: The reason of a command whose job the service does on a store-mode vault.
+_SERVICE_DOES_IT = "the service does its job there"
+
+
+def _retired(remedy: str, reason: str = _SERVICE_DOES_IT) -> Declaration:
+    """A command that never runs on a store-mode vault. Its refusal gives ``reason`` and names ``remedy``.
+
+    The reason is per entry because the refusal must say truthfully why: only an entry whose job the service does
+    says that the service does it (design D15, step 1, item 5).
+    """
+    return Declaration(VaultAccess.RETIRED, remedy, reason=reason)
+
+
+_GOVERNANCE_SCHEMA_KEPT = _retired(
+    "Run `evermatter governance-schema status` to see the schema the vault holds.",
+    "store mode keeps no governance catalog, so no governance migration applies to it",
 )
-
-
-def _pages(remedy: str = _ROLLBACK) -> Declaration:
-    """A command that works on pages outside the service. Without a service tool for its job, the owner rolls back."""
-    return Declaration(VaultAccess.PAGES, remedy)
-
-
-def _retired(remedy: str) -> Declaration:
-    """A command whose job the service does on a store-mode vault, so the command never runs there."""
-    return Declaration(VaultAccess.RETIRED, remedy)
 
 
 # A family of subcommands declares each one as "<command> <subcommand>". The key is the CLI's own parser name.
@@ -161,9 +167,9 @@ ACCESS: dict[str, Declaration] = {
     "governance-schema status": _NONE,
     # Walks the vault's Markdown to build the catalogue of governance schema 4. Store mode admits no such catalog
     # (design D8), so the migration has no job on a store-mode vault.
-    "governance-schema plan-migration": _retired(_GOVERNANCE_SCHEMA_KEPT),
-    "governance-schema stage-migration": _retired(_GOVERNANCE_SCHEMA_KEPT),
-    "governance-schema commit-migration": _retired(_GOVERNANCE_SCHEMA_KEPT),
+    "governance-schema plan-migration": _GOVERNANCE_SCHEMA_KEPT,
+    "governance-schema stage-migration": _GOVERNANCE_SCHEMA_KEPT,
+    "governance-schema commit-migration": _GOVERNANCE_SCHEMA_KEPT,
     # Restore and downmigrate rewrite the governance store from its own backup, not from pages.
     "governance-schema restore-migration-backup": _NONE,
     "governance-schema downmigrate": _NONE,
@@ -176,7 +182,11 @@ ACCESS: dict[str, Declaration] = {
         "Call `manage_memory` with the same operation to apply it.",
     ),
     "collections create": _retired("Call `manage_memory` with operation `records.create` to create the collection."),
-    "collections rollback": _pages(),
+    # It turns a vault's summary collections off. No service route does that on a store-mode vault yet, and a store
+    # route is later work, so it names the full rollback.
+    "collections rollback": _retired(
+        _ROLLBACK, "no store-mode route turns a vault's summary collections off yet"
+    ),
     # The service imports a file collection into a store-mode vault's collection store itself.
     "collections migrate": _retired(
         f"Call `inspect_memory` with operation `{IMPORT_OPERATION}` to preview the import. "
@@ -286,7 +296,7 @@ def require(command: str, vault_root: Path) -> None:
         raise StoreFenceRefusal(
             REFUSED,
             f"`evermatter {command}` does not run on a vault that keeps its pages in the collection store, "
-            f"because the service does its job there. {declared.remedy}",
+            f"because {declared.reason}. {declared.remedy}",
         )
     raise StoreFenceRefusal(
         REFUSED,

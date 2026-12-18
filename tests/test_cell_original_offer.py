@@ -14,6 +14,7 @@ from evermatter import (
     archive_members,
     cell_backup,
     cell_original_offer,
+    kbdir,
     original_fixity,
     original_pool,
     reserved_paths,
@@ -77,11 +78,18 @@ def _folder(vault: Path) -> Path:
     return original_fixity.kept_path(vault, DIGEST).parent
 
 
-def test_the_pool_object_is_kept_when_the_snapshot_file_at_the_path_is_damaged(archive, capsys):
-    _write(archive, original_pool.object_path(archive, DIGEST).relative_to(archive).as_posix(), PAYLOAD)
-    _write(archive, ORIGINAL, DAMAGED)
+@pytest.mark.parametrize("stored_layout", tuple(kbdir.Layout))
+def test_the_pool_object_is_kept_when_the_snapshot_file_at_the_path_is_damaged(archive, capsys, stored_layout):
+    relative = ORIGINAL if stored_layout is kbdir.Layout.NESTED else kbdir.managed_relative(
+        ORIGINAL, layout=kbdir.Layout.NESTED,
+    )
+    pool_object = original_pool.object_path(archive, DIGEST, layout=stored_layout)
+    _write(archive, pool_object.relative_to(archive).as_posix(), PAYLOAD)
+    _write(archive, relative, DAMAGED)
+    snapshot = _snapshot(archive)
+    archive.rename(archive.with_name("unmounted-vault"))  # The Job mounts host state only.
 
-    status = _offer(archive, _snapshot(archive))
+    status = _offer(archive, snapshot, path=relative)
 
     assert status == 0
     assert capsys.readouterr().out.strip() == cell_original_offer.READY_LINE

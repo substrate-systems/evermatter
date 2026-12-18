@@ -616,11 +616,14 @@ TRANSITION_BEGAN=0
 TRANSITION_SUCCEEDED=0
 PROCESS_ENV_FILE=""
 SERVICE_ENV_STAGING_FILE=""
+RELEASE_LOCK_SCRATCH=""
+RELEASE_LOCK=""
 cleanup() {
     local status=$?
     trap - EXIT
     [[ -z "$PROCESS_ENV_FILE" ]] || rm -f "$PROCESS_ENV_FILE"
     [[ -z "$SERVICE_ENV_STAGING_FILE" ]] || rm -f "$SERVICE_ENV_STAGING_FILE"
+    [[ -z "$RELEASE_LOCK_SCRATCH" ]] || rm -rf -- "$RELEASE_LOCK_SCRATCH"
     if [[ "$TRANSITION_BEGAN" == 1 && "$TRANSITION_SUCCEEDED" == 0 ]]; then
         local observed proof_ok=1
         observed="$(evermatter_service_worker_pid "$SERVICE_ID")"
@@ -655,6 +658,15 @@ cleanup() {
     exit "$status"
 }
 trap cleanup EXIT
+
+# A seamless release reads the lock its artifact carries while the old service still serves, so the
+# stopped unit waits on no probe, and a release whose lock cannot be read never stops the service.
+if [[ "$MODE" == "release" && "$SEAMLESS" == 1 ]]; then
+    RELEASE_LOCK_SCRATCH="$(mktemp -d)"
+    RELEASE_LOCK="$(evermatter_release_lock_probe \
+        "$VENV_PYTHON" "$PROFILE" "$PACKAGE_REQUIREMENT" "$RELEASE_LOCK_SCRATCH")" \
+        || die "could not read the dependency lock of $PACKAGE_REQUIREMENT"
+fi
 
 # --- STATE-ROOT MAIN TRANSITION: stop/prove/install/migrate/doctor/start -------
 if [[ "$EXISTING_SERVICE" == 1 && "$RESUMING" == 0 ]]; then
@@ -704,10 +716,12 @@ evermatter_export_setting EVERMATTER_STATE_ROOT "$MANAGED_STATE_ROOT"
 
 if [[ "$MODE" == "release" ]]; then
     echo "Installing $PACKAGE_REQUIREMENT into the release service venv..."
-    uv pip install --upgrade --python "$VENV_PYTHON" "$PACKAGE_REQUIREMENT" --compile-bytecode
     if [[ "$SEAMLESS" == 1 ]]; then
+        evermatter_install_release "$VENV_PYTHON" "$PACKAGE_REQUIREMENT" "$RELEASE_LOCK" --upgrade
         "$VENV_PYTHON" -c 'import exomem.service_manager' \
             || die "installed release does not provide the managed service launcher"
+    else
+        uv pip install --upgrade --python "$VENV_PYTHON" "$PACKAGE_REQUIREMENT" --compile-bytecode
     fi
 fi
 if [[ "$EXISTING_SERVICE" == 1 ]]; then
@@ -1087,6 +1101,11 @@ if [[ "$EXISTING_SERVICE" == 1 ]]; then
 fi
 
 TRANSITION_SUCCEEDED=1
+
+# Only a verified service moves the manifest: a run that failed above left the service stopped, and its resume lands here.
+# RENDERED_VAULT, not VAULT: it is the value service.env carries and doctor checked; the shell's read of the dotenv can differ.
+evermatter_sync_managed_manifest_vault "$VENV_PYTHON" "$RENDERED_VAULT" "http://127.0.0.1:${PORT}" \
+    || echo "warning: could not check that the managed install manifest names $RENDERED_VAULT; run scripts/upgrade.sh to rewrite it" >&2
 
 echo "Installed and verified '$SERVICE_ID' on $OS at ${BIND_HOST}:${PORT}."
 echo "  mode:       $MODE"

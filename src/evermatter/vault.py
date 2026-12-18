@@ -43,6 +43,7 @@ from slugify import slugify as _slugify
 from . import (
     call_ledger,
     call_spans,
+    directory_listing,
     freshness,
     held_fs,
     kbdir,
@@ -71,7 +72,6 @@ from .kbdir import (
     managed_split,
     managed_split_parts,
     managed_splitter,
-    managed_state,
 )
 from .log_events import log_event
 
@@ -743,6 +743,70 @@ def sanitize_title_filename(title: str, max_length: int = SLUG_MAX_LENGTH) -> st
     return collapsed
 
 
+def safe_name_parts(name: str) -> tuple[str, str]:
+    """The stem and suffix that the new-note rule (`sanitize_title_filename`) makes of an existing file name.
+
+    It reads the file name, not the page title: the stem goes through the rule and the suffix stays. The stem
+    is "" when the rule leaves no character of it.
+    """
+    folded = unicodedata.normalize("NFKC", name)
+    suffix = PurePosixPath(folded).suffix
+    # A suffix that the rule would change, such as the lone dot of `Phase 1.`, is part of the stem.
+    if suffix and sanitize_title_filename(suffix) != suffix:
+        suffix = ""
+    return sanitize_title_filename(folded[: len(folded) - len(suffix)]), suffix
+
+
+def safe_file_name(name: str) -> str:
+    """`safe_name_parts` joined into one file name, or "" when no stem is left."""
+    stem, suffix = safe_name_parts(name)
+    return f"{stem}{suffix}" if stem else ""
+
+
+def kept_name_refusal(path: str, *, action: str | None, leaf_is_folder: bool = False) -> str | None:
+    """Why a write door cannot use `path`, and what to do, when a name in it is one that only an existing file
+    may hold (`reserved_paths.kept_as_written`); None for any other path.
+
+    `action` says what the door does to an existing page ("deleted"); None for a door that may create the file.
+    `leaf_is_folder` says that `path` names a folder, which a door creates or acts on. Evermatter renames only
+    pages, so a folder of such a name is renamed on disk.
+    """
+    parts = path.replace("\\", "/").split("/")
+    index = next((index for index, part in enumerate(parts) if reserved_paths.kept_as_written(part)), None)
+    if index is None:
+        return None
+    kept = parts[index]
+    safe = safe_file_name(kept)
+    if index < len(parts) - 1:
+        return (
+            f"the folder {kept} holds a character, such as a full-width colon, that a new name may not hold; "
+            "Evermatter cannot rename a folder, so rename it on disk or move its pages to another folder"
+        )
+    if leaf_is_folder and action is not None:
+        return (
+            f"the folder {kept} holds a character, such as a full-width colon, that today's file names may not "
+            f"hold, so it cannot be {action} under that name; Evermatter cannot rename a folder, so rename it on "
+            "disk, then retry"
+        )
+    if leaf_is_folder:
+        use = f": use {safe}" if safe else ""
+        return (
+            f"{kept} holds a character, such as a full-width colon, that a new folder name may not hold{use}; "
+            "rename a folder that already has this name on disk"
+        )
+    rename = f"rename it {safe}" if safe else "give it a new name"
+    if action is not None:
+        return (
+            f"{kept} holds a character, such as a full-width colon, that today's file names may not hold, so it "
+            f"cannot be {action} under that name; move it onto its own path to {rename}, then retry"
+        )
+    use = f": use {safe}" if safe else ""
+    return (
+        f"{kept} holds a character, such as a full-width colon, that a new file name may not hold{use}; if a page "
+        f"already has this name, move it onto its own path to {rename} first"
+    )
+
+
 #: A filename holds at most this many UTF-8 bytes, extension and collision suffix included.
 #: ext4 and APFS allow 255 bytes per name; the margin keeps room for a temporary name beside it.
 MAX_FILENAME_BYTES = 200
@@ -1189,13 +1253,14 @@ def unique_vault_path(
     name_held: Callable[[str], bool],
     title_held: Callable[[str], bool] | None = None,
 ) -> Path:
-    """The path for a derived name in a `root` vault: a name no owned page holds anywhere in the vault.
+    """The path for a derived name in a `root` vault, or a rename's safe name: a name no page holds anywhere in the vault.
 
-    Only a `root` vault calls this, for a name derived under `title` style, whether `stem` is the plain
-    name or the plain name with a number a plan froze. On a collision it appends ` (2)`, ` (3)` and so
+    A `root` vault calls this for a name derived under `title` style, whether `stem` is the plain
+    name or the plain name with a number a plan froze; a rename's safe name calls it in any vault
+    (`title_occupancy.TitleCheck`). On a collision it appends ` (2)`, ` (3)` and so
     on, taking the lowest number that no page holds. The number counts toward the 200-byte cap, so the
-    title part shrinks first (`fit_filename`). `name_held` says whether any owned page in the vault has
-    a file name, under `vault_name_key`. The folder rules of `unique_path` still apply: a file on the
+    title part shrinks first (`fit_filename`). `name_held` says whether a page elsewhere in the vault has
+    a file name (`TitleCheck.name_held`). The folder rules of `unique_path` still apply: a file on the
     folder's listing, a name that a live page's lineage claims (`prior_claims`), and `title_held`, which
     says whether a stem is another live page's title.
     """
@@ -3096,12 +3161,11 @@ class _BatchWorkspace:
             self.recheck_identity()
             return
         self.recheck_identity()
-        iterator = None
-        try:
-            descriptor_relative = os.scandir in getattr(os, "supports_fd", set())
-            iterator = os.scandir(self.descriptor if descriptor_relative else self.path)
+        descriptor_relative = os.scandir in getattr(os, "supports_fd", set())
+        listing = directory_listing.scan(self.descriptor) if descriptor_relative else os.scandir(self.path)
+        with listing as entries:
             seen: set[str] = set()
-            for entry in iterator:
+            for entry in entries:
                 name = entry.name
                 artifact = self.artifacts.get(name)
                 if artifact is None:
@@ -3115,12 +3179,9 @@ class _BatchWorkspace:
                 ):
                     raise PathGuardError("PATH_GUARD_CHANGED", "batch stage changed")
                 seen.add(name)
-            if seen != self.artifacts.keys():
-                raise PathGuardError("PATH_GUARD_CHANGED", "batch workspace census changed")
-            self.recheck_identity()
-        finally:
-            if iterator is not None:
-                iterator.close()
+        if seen != self.artifacts.keys():
+            raise PathGuardError("PATH_GUARD_CHANGED", "batch workspace census changed")
+        self.recheck_identity()
 
     def create_artifact(
         self, name: str, content: bytes, *, custody: _ArtifactCustody | None = None, allocation_vault: Path | None = None,
@@ -4609,11 +4670,11 @@ def read_disk_bytes_without_pinning(path: Path) -> bytes:
 
 def _is_registered_internal_state_artifact(relative: str) -> bool:
     """Whether one full vault-relative entry is private Evermatter state."""
-    return _classified_reserved(relative, managed_state(), id(reserved_paths._REGISTRY))
+    return _classified_reserved(relative, reserved_paths.classification_state(), id(reserved_paths._REGISTRY))
 
 
 @functools.lru_cache(maxsize=65_536)
-def _classified_reserved(relative: str, _managed: tuple[str, tuple[str, ...]], _registry_id: int) -> bool:
+def _classified_reserved(relative: str, _managed: tuple[str, tuple[str, ...], str], _registry_id: int) -> bool:
     """Memoised on the whole input the classifier reads, so a changed registry or
     managed root (its name or its unmanaged entries) is a different key rather than a stale answer.
 
@@ -4695,17 +4756,13 @@ def _scan_batch_residue_children(
     descriptor_relative: bool,
 ) -> tuple[tuple[str, PathIdentity], ...]:
     """Return one bounded, validated observation of residue children."""
-    iterator = None
     child_names: list[str] = []
-    try:
-        iterator = os.scandir(workspace_descriptor if descriptor_relative else workspace_path)
-        for child in iterator:
+    listing = directory_listing.scan(workspace_descriptor) if descriptor_relative else os.scandir(workspace_path)
+    with listing as entries:
+        for child in entries:
             child_names.append(child.name)
             if len(child_names) > _BATCH_RESIDUE_CHILD_LIMIT:
                 raise _batch_residue_error("BATCH_RESIDUE_LIMIT")
-    finally:
-        if iterator is not None:
-            iterator.close()
 
     observations: list[tuple[str, PathIdentity]] = []
     for child_name in sorted(child_names):
@@ -7726,17 +7783,26 @@ class _PlanByPath(Mapping[str, PlannedWrite]):
     admitted write.
     """
 
-    def __init__(self, vault_resolved: Path, plan: tuple[PlannedWrite, ...]) -> None:
+    def __init__(
+        self, vault_resolved: Path, plan: tuple[PlannedWrite, ...], stored_pages: Mapping[Path, str],
+    ) -> None:
         self._vault_resolved = vault_resolved
         self._plan = plan
+        self._stored_pages = stored_pages
         self._by_path: dict[str, PlannedWrite] | None = None
+
+    def relative(self, path: Path) -> str:
+        # A page's Markdown projection can lag or point elsewhere. Only file targets follow it.
+        if path in self._stored_pages:
+            return self._stored_pages[path]
+        return path.resolve().relative_to(self._vault_resolved).as_posix()
 
     def _resolved(self) -> dict[str, PlannedWrite]:
         if self._by_path is None:
             by_path = {}
             for write in self._plan:
                 try:
-                    by_path[write.path.resolve().relative_to(self._vault_resolved).as_posix()] = write
+                    by_path[self.relative(write.path)] = write
                 except (ValueError, OSError):
                     continue  # The ordinary target check owns external-state and invalid paths.
             self._by_path = by_path
@@ -7761,6 +7827,7 @@ def _validate_batch_write_access(
     defer_registry: bool = False,
     granted_paths: frozenset[str] = frozenset(),
     planned_images: tuple[Any, ...] | None = None,
+    stored_pages: Mapping[Path, str] | None = None,
 ) -> None:
     """Fail closed when any planned target is outside or newly write-protected.
 
@@ -7803,7 +7870,7 @@ def _validate_batch_write_access(
         if registry_primary is not None and "registry-history" in roles.values()
         else set()
     )
-    proposed_by_path = _PlanByPath(vault_resolved, full_plan)
+    proposed_by_path = _PlanByPath(vault_resolved, full_plan, stored_pages or {})
     for write in writes:
         for target in (write.path, *write.ensure_directories):
             if _batch_state_target(vault_root, target):
@@ -7811,7 +7878,7 @@ def _validate_batch_write_access(
                 # placement authority is the state seam, not `_access.yaml`.
                 continue
             try:
-                rel = target.resolve().relative_to(vault_resolved).as_posix()
+                rel = proposed_by_path.relative(target)
             except (ValueError, OSError) as error:
                 # No host path: callers copy this text into replies an agent reads.
                 raise target_unavailable() from error
@@ -8913,7 +8980,7 @@ def resolver_path_check(
     return check
 
 
-def in_append_only_tree(rel_path: str) -> str | None:
+def in_append_only_tree(rel_path: str, *, layout: Layout | None = None) -> str | None:
     """Return the canonical subpath name ("Sources" or "Evidence") if matched.
 
     Matches both `<managed root>/Sources/...` and bare `Sources/...` —
@@ -8922,7 +8989,7 @@ def in_append_only_tree(rel_path: str) -> str | None:
     parts = rel_path.replace("\\", "/").split("/")
     if not parts:
         return None
-    below = managed_split_parts(parts, key=str.casefold)
+    below = managed_split_parts(parts, key=str.casefold, layout=layout)
     head = below[0] if below else parts[0]
     # Case-insensitive match returning the CANONICAL name: on a case-insensitive
     # filesystem (Windows/macOS) an uppercase `SOURCES/` aliases the real
@@ -8950,7 +9017,95 @@ class _DuplicateYamlKey(yaml.YAMLError):
     pass
 
 
-class _UniqueKeySafeLoader(_YAML_SAFE_LOADER):
+class FrontmatterWorkLimit(yaml.YAMLError):
+    """The YAML header exceeds a limit on the work required to read it."""
+
+
+# One extension list sends up to 50 headers. Bound each header's input and expansion before constructing it.
+_SKILL_FRONTMATTER_BYTES = 64 * 1024
+#: The characters a served skill header writes as a six-character `\uXXXX` escape so every YAML reader reads them back.
+SKILL_HEADER_UNSAFE = "\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff"
+# JSON also escapes a quote, a backslash and each control character; six characters is the longest of those escapes.
+_SKILL_HEADER_ESCAPED = re.compile(f'["\\\\\x00-\x1f{SKILL_HEADER_UNSAFE}]')
+_SKILL_FRONTMATTER_DEPTH = 64
+# PyYAML builds a list of pairs before it resolves overrides. Bound the total pairs copied by merges in one load.
+_YAML_MERGE_PAIRS = 64 * 1024
+_YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+def _merge_pairs(root: yaml.MappingNode, limit: int) -> int:
+    """Count the pairs of a merge without building its flattened list."""
+    active: set[yaml.MappingNode] = set()
+
+    @functools.cache
+    def count(node: yaml.MappingNode) -> int:
+        if node in active:
+            raise FrontmatterWorkLimit("frontmatter contains a cyclic YAML merge")
+        active.add(node)
+        pairs = len(node.value)
+        for key, value in node.value:
+            if key.tag != _YAML_MERGE_TAG:
+                continue
+            targets = value.value if isinstance(value, yaml.SequenceNode) else (value,)
+            for target in targets:
+                if isinstance(target, yaml.MappingNode):
+                    pairs += count(target)
+                if pairs > limit:
+                    raise FrontmatterWorkLimit("frontmatter exceeds its YAML merge limit")
+        active.remove(node)
+        return pairs
+
+    return count(root)
+
+
+class _BoundedMergeSafeLoader(_YAML_SAFE_LOADER):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self._merge_pairs_left = _YAML_MERGE_PAIRS
+
+    def flatten_mapping(self, node):
+        if any(key.tag == _YAML_MERGE_TAG for key, _value in node.value):
+            self._merge_pairs_left -= _merge_pairs(node, self._merge_pairs_left)
+            if self._merge_pairs_left < 0:
+                raise FrontmatterWorkLimit("frontmatter exceeds its YAML merge limit")
+        super().flatten_mapping(node)
+
+
+def _check_skill_yaml_tree(root: yaml.Node) -> None:
+    """Check the composed graph before YAML merge and transport expansion copy its nodes."""
+    active: set[yaml.Node] = set()
+
+    @functools.cache
+    def weight(node: yaml.Node) -> tuple[int, int]:
+        if node in active or len(active) >= _SKILL_FRONTMATTER_DEPTH:
+            raise FrontmatterWorkLimit("skill frontmatter exceeds its nesting limit or contains a cyclic alias")
+        active.add(node)
+        size, depth = 8, 1
+        if isinstance(node, yaml.ScalarNode):
+            # Charge each character about as the served header writes it, plus the structure of each occurrence. An
+            # integer written in hex serves in decimal, slightly longer, so the budget is close, not exact.
+            escaped = len(_SKILL_HEADER_ESCAPED.findall(node.value))
+            size += len(node.value.encode("utf-8", "surrogatepass")) + 5 * escaped
+            children = ()
+        elif isinstance(node, yaml.MappingNode):
+            children = (child for pair in node.value for child in pair)
+        else:
+            children = node.value
+        for child in children:
+            child_size, child_depth = weight(child)
+            size += child_size
+            depth = max(depth, 1 + child_depth)
+            if size > _SKILL_FRONTMATTER_BYTES or depth > _SKILL_FRONTMATTER_DEPTH:
+                raise FrontmatterWorkLimit("skill frontmatter exceeds its size or nesting limit")
+        if size > _SKILL_FRONTMATTER_BYTES:
+            raise FrontmatterWorkLimit("skill frontmatter exceeds its size limit")
+        active.remove(node)
+        return size, depth
+
+    weight(root)
+
+
+class _UniqueKeySafeLoader(_BoundedMergeSafeLoader):
     pass
 
 
@@ -8972,7 +9127,7 @@ def _construct_unique_mapping(
                 key_node.start_mark,
             ) from error
         if duplicate:
-            raise _DuplicateYamlKey("duplicate mapping key")
+            raise _DuplicateYamlKey("duplicate mapping key", key_node.start_mark)
         seen.add(key)
         result[key] = loader.construct_object(value_node, deep=deep)
     return result
@@ -8984,6 +9139,51 @@ _UniqueKeySafeLoader.add_constructor(
 )
 
 
+class _UniqueAuthoredKeySafeLoader(_BoundedMergeSafeLoader):
+    """Check a bounded skill header while keeping the YAML merge-key precedence."""
+
+    def __init__(self, stream):
+        if len(stream) > _SKILL_FRONTMATTER_BYTES or len(stream.encode("utf-8")) > _SKILL_FRONTMATTER_BYTES:
+            raise FrontmatterWorkLimit("skill frontmatter exceeds its size limit")
+        super().__init__(stream)
+        self._checked_mappings: set[yaml.MappingNode] = set()
+
+    def get_single_node(self):
+        node = super().get_single_node()
+        if node is not None:
+            _check_skill_yaml_tree(node)
+        return node
+
+    def flatten_mapping(self, node):
+        merged = False
+        if node not in self._checked_mappings:
+            # PyYAML flattens an anchor in place. Check it before that merge creates valid overrides.
+            self._checked_mappings.add(node)
+            seen = set()
+            for key_node, _ in node.value:
+                if key_node.tag == _YAML_MERGE_TAG:
+                    key = (key_node.tag,)
+                    merged = True
+                elif key_node.tag == "tag:yaml.org,2002:value":
+                    key = key_node.value
+                else:
+                    key = self.construct_object(key_node)
+                try:
+                    if key in seen:
+                        raise _DuplicateYamlKey("duplicate mapping key", key_node.start_mark)
+                    seen.add(key)
+                except TypeError as error:
+                    raise yaml.YAMLError("unhashable mapping key") from error
+        super().flatten_mapping(node)
+        if merged:
+            tags = {}
+            for key_node, _ in node.value:
+                key = self.construct_object(key_node)
+                # An override can replace the same key, but Python also equates keys of different YAML types.
+                if tags.setdefault(key, key_node.tag) != key_node.tag:
+                    raise _DuplicateYamlKey("merged keys have different YAML types", key_node.start_mark)
+
+
 @dataclass
 class FrontmatterError(ValueError):
     code: str
@@ -8993,19 +9193,49 @@ class FrontmatterError(ValueError):
         ValueError.__init__(self, f"{self.code}: {self.reason}")
 
 
-# PyYAML's safe constructors reject a malformed scalar (`!!bool invalid`, `2026-99-99`) with these
-# exceptions, not a YAMLError, so `parse_frontmatter` raises them in every mode. FrontmatterError is a ValueError.
-MALFORMED_FRONTMATTER_ERRORS = (ValueError, KeyError, AttributeError)
+# PyYAML's safe constructors raise these errors for bad values such as `2026-02-30` or `!!bool maybe`.
+MALFORMED_FRONTMATTER_ERRORS = (ValueError, KeyError, AttributeError, OverflowError)
+# Catch the loader's index error for an empty tagged integer or recursion error for deeply nested construction here.
+FRONTMATTER_PARSE_ERRORS = (yaml.YAMLError, *MALFORMED_FRONTMATTER_ERRORS, IndexError, RecursionError)
 
 
 def yaml_safe_load(text: str):
     """`yaml.safe_load` via libyaml when available (hot-path frontmatter seam).
 
-    SAFETY: `_YAML_SAFE_LOADER` is CSafeLoader or SafeLoader — both the safe
+    SAFETY: `_BoundedMergeSafeLoader` extends CSafeLoader or SafeLoader, both the safe
     schema; `!!python/*` tags raise ConstructorError instead of constructing.
     Pinned by tests/test_yaml_loader_safety.py — do not widen the loader.
     """
-    return yaml.load(text, Loader=_YAML_SAFE_LOADER)  # noqa: S506 — safe schema, see above
+    # YAML spells an implicit merge as << and starts each explicit tag with !, so this test is exact, and pages
+    # without either skip the merge check on this hot path.
+    loader = _BoundedMergeSafeLoader if "<<" in text or "!" in text else _YAML_SAFE_LOADER
+    return _acyclic(yaml.load(text, Loader=loader), text)  # noqa: S506 — safe schema, see above
+
+
+def _acyclic(value: Any, text: str) -> Any:
+    """Refuse a value that holds an alias to a collection containing it: every reader that walks it would never end."""
+    # YAML spells every alias with * and the anchor it names with &, so text without both cannot hold a cycle.
+    if "*" not in text or "&" not in text:
+        return value
+    on_path: set[int] = set()
+    done: set[int] = set()
+    stack: list[tuple[Any, bool]] = [(value, False)]
+    while stack:
+        node, leaving = stack.pop()
+        if leaving:
+            on_path.discard(id(node))
+            done.add(id(node))
+            continue
+        # SafeLoader builds !!omap and !!pairs as lists of tuples, so a cycle can pass through a tuple.
+        if not isinstance(node, (dict, list, tuple)) or id(node) in done:
+            continue
+        if id(node) in on_path:
+            raise yaml.constructor.ConstructorError(None, None, "found a YAML alias that contains itself")
+        on_path.add(id(node))
+        stack.append((node, True))
+        # Mapping keys are hashable scalars, so only values can close a cycle.
+        stack.extend((child, False) for child in (node.values() if isinstance(node, dict) else node))
+    return value
 
 
 def yaml_safe_dump_for_parse(value: Any) -> str:
@@ -9076,7 +9306,12 @@ def frontmatter_line_break(text: str, match: re.Match[str]) -> str:
 
 
 def parse_frontmatter(
-    text: str, *, strict: bool = False, custody: bool = False
+    text: str,
+    *,
+    strict: bool = False,
+    custody: bool = False,
+    skill_header: bool = False,
+    reject_invalid_values: bool = False,
 ) -> tuple[dict[str, Any], str, str | None]:
     """Split a markdown file into (frontmatter_dict, body, frontmatter_text).
 
@@ -9087,6 +9322,11 @@ def parse_frontmatter(
     also refuses an opening fence with no closing fence, which could hide governed fields.
     Ordinary strict readers treat such a document as a
     plain note, so one stray note never blocks a vault-wide write.
+
+    `skill_header` selects the bounded skill reader in strict mode: it caps size and nesting and checks authored
+    keys before YAML merges apply. `reject_invalid_values` makes text that YAML cannot parse or construct, or that
+    nests too deep, a FrontmatterError instead of an empty mapping, for admission readers. A root that is not a
+    mapping still reads as empty, as in a lenient read.
     """
     strict = strict or custody
     m = _FM_PATTERN.match(text)
@@ -9105,29 +9345,59 @@ def parse_frontmatter(
         body = body[1:]
     try:
         if strict:
-            fm = yaml.load(  # noqa: S506 - custom loader retains SafeLoader schema
-                fm_text, Loader=_UniqueKeySafeLoader
-            )
+            loader = _UniqueAuthoredKeySafeLoader if skill_header and not custody else _UniqueKeySafeLoader
+            fm = _acyclic(yaml.load(fm_text, Loader=loader), fm_text)  # noqa: S506 - custom loader retains SafeLoader schema
         else:
             fm = yaml_safe_load(fm_text)
-        fm = fm or {}
-        if not isinstance(fm, dict):
-            if strict:
-                raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter root must be a mapping")
-            fm = {}
+    except FrontmatterWorkLimit as error:
+        if strict or reject_invalid_values:
+            raise FrontmatterError("FRONTMATTER_WORK_LIMIT", str(error)) from error
+        fm = {}
     except _DuplicateYamlKey as error:
         if strict:
             raise FrontmatterError(
-                "DUPLICATE_FRONTMATTER_KEY", "frontmatter contains a duplicate key"
+                "DUPLICATE_FRONTMATTER_KEY",
+                f"frontmatter contains a duplicate key{_frontmatter_line(error.args[1])}",
             ) from error
         fm = {}
     except yaml.YAMLError as error:
-        if strict:
+        if strict or reject_invalid_values:
             raise FrontmatterError(
-                "INVALID_FRONTMATTER", "frontmatter is not valid safe YAML"
+                "INVALID_FRONTMATTER",
+                f"frontmatter is not valid safe YAML{_frontmatter_line(getattr(error, 'problem_mark', None))}",
             ) from error
         fm = {}
+    except RecursionError as error:
+        # Depth depends on the caller's stack as well as the text, so a custody or strict caller must not read it
+        # as malformed text: a custody caller would drop a retirement witness instead of failing.
+        if strict:
+            raise
+        if reject_invalid_values:
+            raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter nests deeper than the reader follows") from error
+        fm = {}
+    except FRONTMATTER_PARSE_ERRORS:
+        if strict or reject_invalid_values:
+            # A constructor error quotes the value it refused, which can be a credential, so the reason names only the
+            # kind, and the refusal drops the error as its cause so no traceback prints the value either.
+            raise FrontmatterError(
+                "INVALID_FRONTMATTER",
+                "frontmatter holds a value its YAML type cannot hold, such as an impossible date",
+            ) from None
+        fm = {}
+    fm = fm or {}
+    if not isinstance(fm, dict):
+        if strict:
+            raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter root must be a mapping")
+        fm = {}
     return fm, body, fm_text
+
+
+def _frontmatter_line(mark: yaml.Mark | None) -> str:
+    """The file line that a YAML error inside the frontmatter block points at, so a refusal names what to fix."""
+    if mark is None:
+        return ""
+    # The block starts on the line after the opening fence; the mark counts from 0.
+    return f" at line {mark.line + 2}"
 
 
 def serialize_frontmatter(fm: dict[str, Any]) -> str:
@@ -9207,35 +9477,66 @@ def yaml_flow_list(values: Iterable[Any]) -> str:
     return "[" + ", ".join(yaml_scalar(value) for value in values) + "]"
 
 
+def is_markdown_name(name: str) -> bool:
+    """Whether a file name has the `.md` suffix in any letter case, as `Path(name).suffix` reads it: a name that is
+    only the suffix has none. A walk asks it of every listed name, so it builds no Path. A file extension is a
+    closed set that the format fixes."""
+    return len(name) > 3 and name[-3:].lower() == ".md"
+
+
+def _vault_walk_name(folder, name: str, directory: bool) -> bool:
+    """`walk_vault_md`'s name rule: a folder that no scan skips, or a Markdown file that is no sync conflict copy."""
+    if directory:
+        return not in_excluded_scan_dir(folder.below + name)
+    # Markdown extensions and Obsidian sync-conflict names are scanner protocol.
+    return is_markdown_name(name) and ".sync-conflict-" not in name
+
+
+def _vault_walk_kind(_entry, info: os.stat_result) -> str | None:
+    """`walk_vault_md`'s kind test: it leaves out every link and reparse point, and a file with another hard link."""
+    if stat.S_ISLNK(info.st_mode) or _is_reparse(info):
+        return None
+    if stat.S_ISDIR(info.st_mode):
+        return "dir"
+    return "md" if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 else None
+
+
+def _reserved_in_vault(rel: str) -> bool:
+    return reserved_paths.classify_logical(rel).blocked
+
+
+@functools.cache
+def _vault_walk_rule():
+    """`walk_vault_md`'s entry rule (`find_corpus.walk_tree`), built once: `find_corpus` imports this module."""
+    from .find_corpus import EntryRule
+
+    return EntryRule(_vault_walk_name, _vault_walk_kind, _reserved_in_vault)
+
+
 def _walk_vault_md_entry(
     vault_root: Path, child: Path, *, on_unreadable: Callable[[Path], None] | None = None,
 ) -> str | None:
-    """Return the scanner protocol's "dir", "md", or None for one entry."""
+    """Return the scanner protocol's "dir", "md", or None for one entry, by `walk_vault_md`'s own rule."""
+    from .find_corpus import WalkEntry, judge_entry
+
     try:
         relative = relative_posix(child, vault_root)
     except ValueError:
         return None
-    if reserved_paths.classify_logical(relative).blocked:
+    # No listing says what kind of entry a lone path is, so it is judged as one that may be a folder.
+    entry = WalkEntry(os.fspath(child), child.name, relative, "/" not in relative, True)
+    return judge_entry(_vault_walk_rule(), entry, _unreadable_entry(on_unreadable))[0]
+
+
+def _unreadable_entry(on_unreadable: Callable[[Path], None] | None) -> Callable[[object, OSError], None] | None:
+    """A walker's stat error handler that hands `walk_vault_md`'s `on_unreadable` the entry's path."""
+    if on_unreadable is None:
         return None
-    try:
-        info = child.lstat()
-    except OSError:
-        if on_unreadable is not None:
-            on_unreadable(child)
-        return None
-    if stat.S_ISLNK(info.st_mode) or _is_reparse(info):
-        return None
-    if stat.S_ISDIR(info.st_mode):
-        return None if in_excluded_scan_dir(relative) else "dir"
-    # Markdown extensions and Obsidian sync-conflict names are scanner protocol.
-    if (
-        stat.S_ISREG(info.st_mode)
-        and info.st_nlink == 1
-        and child.suffix.lower() == ".md"
-        and ".sync-conflict-" not in child.name
-    ):
-        return "md"
-    return None
+
+    def report(entry, _error: OSError) -> None:
+        on_unreadable(Path(entry.path))
+
+    return report
 
 
 def walk_vault_md_admits(
@@ -9247,56 +9548,48 @@ def walk_vault_md_admits(
     return walk_entry_admits(vault_root, path, listings, _walk_vault_md_entry)
 
 
-def relative_posix(path: Path, anchor: Path) -> str:
+def relative_posix(path: Path | str, anchor: Path) -> str:
     """`path.relative_to(anchor).as_posix()`, cheaply for a path a walk built under `anchor`.
 
     `relative_to` builds every parent of `path` to test containment, which dominates
     a whole-vault walk. A walk's child spells its anchor exactly, so slicing the
-    string gives the same answer; any other path takes `relative_to` itself.
+    string gives the same answer; any other path takes `relative_to` itself. A walk's
+    `skip` hears the path as a string (`find_corpus.walk_tree`).
     """
     text, base = str(path), str(anchor)
     if base and not base.endswith(os.sep) and text.startswith(base + os.sep):
         relative = text[len(base) + 1 :]
         return relative if os.sep == "/" else relative.replace(os.sep, "/")
-    return path.relative_to(anchor).as_posix()
+    return Path(path).relative_to(anchor).as_posix()
 
 
 def walk_vault_md(
-    vault_root: Path, *, skip: Callable[[Path], bool] | None = None,
+    vault_root: Path, *, skip: Callable[[str], bool] | None = None,
     on_unreadable: Callable[[Path], None] | None = None,
 ):
     """Yield every .md path under vault_root, skipping config/cruft dirs.
 
     Walks the FULL vault, not just <managed root>/. Used by Tier 2 inbound-
     wikilink scans and move/delete safety checks. ``skip`` is asked about each
-    Markdown-named entry before the walk stats it, and an entry that it takes is
-    dropped unstatted. The optional error callback receives unreadable entries and directories.
+    Markdown-named entry, by its path string, before the walk stats it, and an entry
+    that it takes is dropped unstatted. The optional error callback receives unreadable entries and directories.
     """
 
     from . import foreground_priority
+    from .find_corpus import walk_tree
 
-    def walk(d: Path):
-        foreground_priority.check_cancelled()
-        try:
-            children = list(d.iterdir())
-        except OSError:
-            if on_unreadable is not None:
-                on_unreadable(d)
-            return
-        for child in children:
-            foreground_priority.check_cancelled()
-            if skip is not None and child.suffix.lower() == ".md" and skip(child):
-                continue
-            kind = _walk_vault_md_entry(vault_root, child, on_unreadable=on_unreadable)
-            if kind == "dir":
-                yield from walk(child)
-            elif kind == "md":
-                # Skip Obsidian sync-conflict duplicates — they aren't real
-                # notes; indexing/scanning them pollutes search and wikilink
-                # resolution.
-                yield child
+    def unreadable_folder(directory: str, _error: OSError) -> None:
+        on_unreadable(Path(directory))
 
-    yield from walk(vault_root)
+    for entry, _info in walk_tree(
+        Path(vault_root),
+        _vault_walk_rule(),
+        skip=skip,
+        checkpoint=foreground_priority.check_cancelled,
+        on_list_error=None if on_unreadable is None else unreadable_folder,
+        on_stat_error=_unreadable_entry(on_unreadable),
+    ):
+        yield Path(entry.path)
 
 
 def walk_vault_md_with_subtree(vault_root: Path, subtree: Path):
@@ -9972,6 +10265,12 @@ def _inbound_target_forms(target_rel_path: str) -> tuple[str, str, str, str]:
     target = target_rel_path.replace("\\", "/").removesuffix(".md")
     full = managed_form(target)
     return target, full, managed_relative(full), target.rsplit("/", 1)[-1]
+
+
+def page_link_names(target_rel_path: str) -> tuple[str, str, str]:
+    """The names a wikilink can give this page: its full path, its path inside the managed tree, its basename."""
+    _target, full, stripped, basename = _inbound_target_forms(target_rel_path)
+    return full, stripped, basename
 
 
 def _inbound_candidate_keys(
@@ -11196,7 +11495,7 @@ class WikilinkResolver:
         return resolver
 
     def _build(self) -> None:
-        from . import find_corpus
+        from . import find_corpus, runtime_resources
         from .vault_store import ownership, read
 
         root = self.vault_root
@@ -11211,21 +11510,34 @@ class WikilinkResolver:
             if isinstance(corpus, find_corpus.StoreCorpus)
             else contextlib.nullcontext()
         ) as view:
+            listed = []
             for md in sorted(corpus, key=lambda item: item.as_posix()):
-                request_budget.checkpoint()
                 try:
                     # The path's own spelling: the walk yields no link, and a stored page's file may
                     # be one, which `resolve()` would follow to another page.
                     rel = relative_posix(md, root)
                 except ValueError:
                     continue
-                if view is not None and ownership.classify(rel) is ownership.Ownership.PAGE:
-                    page = view.page(rel)
-                    if page is None:
-                        continue  # deleted since the corpus was listed
-                    self._add_entry(rel, *_keyed_title(display_title_from_bytes(page.body, rel)))
-                else:
-                    self._add_entry(rel, *_keyed_title(self.read_title(md)))
+                listed.append((md, rel, view is not None and ownership.classify(rel) is ownership.Ownership.PAGE))
+            # The bodies are read a window at a time in listing order: a query for each page hands the
+            # interpreter lock to every other thread once a page, and a large vault then waits on them.
+            with (
+                view.prefetch(
+                    [rel for _md, rel, stored in listed if stored],
+                    max_bytes=runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES,
+                )
+                if view is not None
+                else contextlib.nullcontext()
+            ):
+                for md, rel, stored in listed:
+                    request_budget.checkpoint()
+                    if stored:
+                        page = view.page(rel)
+                        if page is None:
+                            continue  # deleted since the corpus was listed
+                        self._add_entry(rel, *_keyed_title(display_title_from_bytes(page.body, rel)))
+                    else:
+                        self._add_entry(rel, *_keyed_title(self.read_title(md)))
 
     @classmethod
     def from_maps(
@@ -11571,27 +11883,33 @@ def _names_a_page(target: str) -> bool:
 
 
 def render_wikilink_target(
-    target: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool = True
+    target: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool | None = None,
+    editor_uses_wrapper: bool | None = None,
 ) -> str:
     """Render a canonical target for the detected Obsidian vault root.
 
-    A `root` vault gets the shortest text that names the page alone (`WikilinkResolver.short_link`); a
-    `nested` vault keeps its vault-rooted or KB-relative form. `resolver` is the writer's own, which holds the
-    pages it is about to write; a `root` vault without it reads the process-shared resolver. ``shorten=False``
-    keeps a `root` vault's full path: the short form counts every file, so text for a reader who may not see
-    them all must not use it.
+    The default in a `root` vault is a full path for a restricted writer and the shortest unique text for an
+    unrestricted writer. A caller with a settled view can pass its decision in `shorten`. A `nested` vault
+    keeps its vault-rooted or KB-relative form. `resolver` supplies the writer's own pending pages when set.
     """
     if kbdir.bound().layout is Layout.ROOT:
-        if not shorten or not _names_a_page(target):
+        if shorten is False or not _names_a_page(target):
             return target
         page, separator, anchor = target.partition("#")
+        if shorten is None:
+            from .governance import egress
+
+            if egress.caller_restricted(vault_root):
+                return obsidian_links.literal_page_text(page + obsidian_links.MARKDOWN_SUFFIX) + separator + anchor
         if resolver is None:
             from . import find
 
             resolver = find.shared_resolver(vault_root)
         short = resolver.short_link(page)
         return target if short is None else short + separator + anchor
-    if obsidian_uses_kb_root(vault_root) and managed_split(target) is not None:
+    if editor_uses_wrapper is None:
+        editor_uses_wrapper = obsidian_uses_kb_root(vault_root)
+    if editor_uses_wrapper and managed_split(target) is not None:
         return managed_relative(target)
     return target
 
@@ -11610,7 +11928,8 @@ def written_link_target(
 
 
 def render_wikilinks_for_vault(
-    text: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool = True
+    text: str, vault_root: Path, *, resolver: WikilinkResolver | None = None, shorten: bool | None = None,
+    editor_uses_wrapper: bool | None = None,
 ) -> str:
     """Render canonical wikilinks in generated Markdown for this vault root.
 
@@ -11619,21 +11938,34 @@ def render_wikilinks_for_vault(
     directory itself, and to its shortest unique text in a `root` vault, where the shared resolver is read once
     for the text, and only when a link names a page.
     """
+    rooted = kbdir.bound().layout is Layout.ROOT
+    if rooted:
+        if shorten is None:
+            from .governance import egress
+
+            shorten = not egress.caller_restricted(vault_root)
+        if not shorten:
+            return text
+    matches = _rewritable_wikilinks(text)
+    if matches and not rooted and editor_uses_wrapper is None:
+        editor_uses_wrapper = obsidian_uses_kb_root(vault_root)
     new_text = text
-    for match in reversed(_rewritable_wikilinks(text)):
+    for match in reversed(matches):
         full = match.group(0)
         inner = full[2:-2]
         target, separator, alias = inner.partition("|")
         if (
             shorten
             and resolver is None
-            and kbdir.bound().layout is Layout.ROOT
+            and rooted
             and _names_a_page(target.strip())
         ):
             from . import find
 
             resolver = find.shared_resolver(vault_root)
-        rendered = render_wikilink_target(target.strip(), vault_root, resolver=resolver, shorten=shorten)
+        rendered = render_wikilink_target(
+            target.strip(), vault_root, resolver=resolver, shorten=shorten, editor_uses_wrapper=editor_uses_wrapper,
+        )
         if rendered == target.strip():
             continue
         replacement = f"[[{rendered}|{alias}]]" if separator else f"[[{rendered}]]"
@@ -11651,9 +11983,12 @@ def writer_link_visibility(vault_root: Path) -> Callable[[str], bool] | None:
     absent, and an ambiguity names only visible pages.
     """
     from .governance import egress
+    from .governance.principal import effective_principal
 
     # A bound store hands every caller a release filter, the owner's too; "restricted" is the question this answers.
-    if not egress.caller_restricted(vault_root):
+    # The explicit principal keeps a caller that no surface bound restricted: without it, no armed connector
+    # boundary reads that caller as unrestricted.
+    if not egress.caller_restricted(vault_root, principal=effective_principal()):
         return None
     return egress.visible_page_filter(vault_root)
 

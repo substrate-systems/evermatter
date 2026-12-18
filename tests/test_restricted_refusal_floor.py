@@ -160,6 +160,7 @@ def _door_arguments(name: str, target: str) -> dict:
         "connect_memory": {"operation": "suggest-links", "path": target},
         "compile_source": {"sources": [target]},
         "query_dataset": {"path": target},
+        "read_guarded_note": {"path": target},
     }[name]
 
 
@@ -181,6 +182,11 @@ def _door_arguments(name: str, target: str) -> dict:
             "query_dataset",
             "Knowledge Base/Notes/Hidden/withheld-example.csv",
             "Knowledge Base/Notes/Hidden/missing-example.csv",
+        ),
+        (
+            "read_guarded_note",
+            "Knowledge Base/Notes/Hidden/withheld-example.md",
+            "Knowledge Base/Notes/Hidden/missing-example.md",
         ),
     ],
 )

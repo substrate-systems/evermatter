@@ -15,13 +15,13 @@ from types import SimpleNamespace
 
 import pytest
 from duplicate_fixtures import index, source_filing
-from test_agent_upload_handoff import upload_env  # noqa: F401 - the fixture is used by name
-from test_link_save import _FailsFirstSave, _transport_stream, service  # noqa: F401 - the fixture is used by name
-
-from exomem import link_providers, state_paths
 from exomem.__main__ import _save_main
 from exomem.governance import raw_protection
 from exomem.vault import parse_frontmatter
+from test_agent_upload_handoff import upload_env  # noqa: F401 - the fixture is used by name
+from test_link_save import _FailsFirstSave, _transport_stream, service  # noqa: F401 - the fixture is used by name
+
+from exomem import link_providers, link_save, state_paths
 
 pytest.importorskip("av")
 yt_dlp = pytest.importorskip("yt_dlp")
@@ -660,7 +660,100 @@ def test_comments_over_the_largest_file_the_service_keeps_are_not_kept_and_the_m
     first = out.splitlines()[0]
     assert first.startswith("Saved: clip.mp4 is kept with its link;") and "The comments were not kept:" in first
     assert "the service refused their file. This file is" in first and "EVERMATTER_UPLOAD_SESSION_MAX_BYTES" in first
+    assert "Nothing was saved" not in first and ".." not in first
     assert _evidence_pages(vault) == [] and "discussion" not in _front(vault, out)
+
+
+class _RefusesMediaTicket(_Calls):
+    """A service that answers the media's ticket request with a refusal body, as a busy store does."""
+
+    def __init__(self, client, error) -> None:
+        super().__init__(client)
+        self.error = error
+
+    async def call_tool(self, name, arguments, **options):
+        if self.error is not None and name == "upload_files" and arguments["lane"] == "source":
+            self.calls.append((name, arguments))
+            return SimpleNamespace(structured_content={"error": self.error}, is_error=False, content=[])
+        return await super().call_tool(name, arguments, **options)
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (
+            {"code": "MEDIA_STORE_BUSY", "message": "The media store is busy. Nothing was saved.", "retry": {"after_s": 30}},
+            "The media store is busy; run the command again in 30 seconds",
+        ),
+        ({"code": "REFUSED"}, "it gave no reason"),
+    ],
+)
+def test_a_refused_media_upload_names_the_services_reason_and_the_next_run_saves(service, capsys, tmp_path, error, said):
+    # Failure caught: a refusal kept as an upload ticket and reported as a failed transfer, which hides the one thing to fix.
+    index(service[0])
+    device = _device(tmp_path, info=_info())
+    client = _RefusesMediaTicket(service[1], error)
+
+    code, out, err = _save(service, capsys, LINK, *device, client=client)
+
+    assert code != 0 and said in out + err and "None" not in out + err
+    assert "SAVE_REFUSED" in out + err and "UPLOAD_FAILED" not in out + err
+    assert client.names.count("upload_files") == 1 and "save_source" not in client.names
+
+    client.error = None
+    code, out, err = _save(service, capsys, LINK, *device, client=client)
+    assert code == 0 and out.startswith("Saved:"), err
+
+
+def test_a_save_the_service_refuses_names_the_services_reason(service, capsys, tmp_path):
+    # Failure caught: a refused save reported as unconfirmed with "run the command again", which can never succeed.
+    vault = service[0]
+    index(vault)
+
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=_info()), "--kind", "con")
+
+    assert code != 0 and "source_kind 'con' is not usable" in out + err, out + err
+    assert "did not confirm" not in out + err and "Saved:" not in out
+
+
+def test_the_first_line_states_the_sites_comment_count_beside_the_comments_kept(service, capsys, tmp_path, monkeypatch):
+    # Failure caught: a first line that compares the kept comments only with the metadata, so the person cannot see how
+    # many the site states.
+    index(service[0])
+    monkeypatch.setenv("EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS", "2")
+    info = _info(comment_count=1500, comments=_comments(3))
+
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=info))
+
+    assert code == 0, err
+    assert out.splitlines()[0] == "Saved: clip.mp4 is kept with its link and 2 of 3 comments (the site states 1500); nothing was downloaded."
+    assert "the site's total is unknown" not in out
+
+    del info["comment_count"]
+    other = "https://video.example/watch?v=def456"
+    code, out, err = _save(
+        service, capsys, other, *_device(tmp_path, info={**info, "id": "def456", "webpage_url": other}, media=MEDIA + b"!")
+    )
+    assert code == 0, err
+    assert "and 2 of 3 comments (the site's total is unknown);" in out.splitlines()[0]
+
+    # Failure caught: a file cut by the bytes one query reads, with a first line that does not say so.
+    monkeypatch.setattr(link_save.query_data, "MAX_FILE_BYTES", 50)  # below one comment, so the bound stops the file
+    third = "https://video.example/watch?v=ghi789"
+    code, out, err = _save(
+        service, capsys, third, *_device(tmp_path, info={**info, "id": "ghi789", "webpage_url": third}, media=MEDIA + b"!!")
+    )
+    assert code == 0, err
+    assert "; the rest would make the file too large to read back" in out.splitlines()[0]
+
+    # Failure caught: the downloader's default output (a count, no comments) saved with no word that none were kept.
+    fourth = "https://video.example/watch?v=jkl012"
+    code, out, err = _save(
+        service, capsys, fourth,
+        *_device(tmp_path, info=_info(comment_count=1500, id="jkl012", webpage_url=fourth), media=MEDIA + b"!!!"),
+    )
+    assert code == 0, err
+    assert "The metadata holds none of the 1500 comments the site states, so this post is saved without them" in out.splitlines()[0]
 
 
 def test_the_comments_are_read_back_from_the_discussion_file_with_the_record_path_the_guidance_names(
@@ -713,7 +806,7 @@ def test_nothing_but_the_record_and_the_reduced_comments_leaves_the_device(servi
 
     assert code == 0, err
     first, *rest = out.splitlines()
-    assert first == "Saved: clip.mp4 is kept with its link and 3 comments; nothing was downloaded."
+    assert first == "Saved: clip.mp4 is kept with its link and 3 comments (the site states 12); nothing was downloaded."
     assert "Diagnostics:" in rest and "dataset.query" in out
     everything = [out, err, caplog.text, json.dumps(calls.calls)]
     for root in (vault, state_paths.state_store_root()):

@@ -8,6 +8,7 @@ import asyncio
 import dataclasses
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 from contextlib import closing
@@ -122,6 +123,34 @@ def test_a_skill_whose_frontmatter_keys_read_as_dates_is_listed_and_leaves_the_o
     assert _entry(trip_vault, "plan-a-trip")["frontmatter"]["history"] == {"2026-03-14": "created"}
 
 
+def test_a_skill_whose_frontmatter_holds_a_date_that_does_not_exist_drops_alone_and_the_lexical_refresh_still_runs(trip_vault):
+    # PyYAML refuses `2026-02-30` with a ValueError, not a YAMLError: it failed the lexical refresh and the whole list.
+    _write(trip_vault, f"{TRIP}/SKILL.md", f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\nupdated: 2026-02-30\n---\n\n# Plan a trip\n")
+    _refresh(trip_vault)  # runs the lexical refresh
+
+    names = [entry["frontmatter"]["name"] for entry in _list(trip_vault)["skills"]]
+
+    assert "plan-a-trip" not in names and "book-a-hotel" in names
+
+
+@pytest.mark.parametrize("failure", [RecursionError, OverflowError], ids=["nesting", "overflow"])
+def test_lexical_refresh_keeps_the_other_skills_after_a_loader_failure(trip_vault, monkeypatch, failure):
+    load = yaml.load
+    header = f"name: plan-a-trip\ndescription: {DESCRIPTION}\n"
+    _write(trip_vault, f"{TRIP}/SKILL.md", f"---\n{header}---\n\n# Updated trip plan\n")
+
+    def load_with_constructor_error(text, Loader):
+        if text.rstrip() == header.rstrip():
+            raise failure("the YAML constructor could not read this value")
+        return load(text, Loader)
+
+    monkeypatch.setattr(yaml, "load", load_with_constructor_error)
+    _refresh(trip_vault)
+
+    names = {entry["frontmatter"]["name"] for entry in _list(trip_vault)["skills"]}
+    assert "book-a-hotel" in names and "plan-a-trip" not in names
+
+
 def test_a_served_skill_page_ends_with_the_follow_text_and_names_the_linked_skill_from_this_server(trip_vault):
     page = _bytes(trip_vault, "skill://plan-a-trip/SKILL.md").decode()
 
@@ -228,17 +257,72 @@ def test_a_credential_in_a_skill_file_is_scrubbed_and_the_digest_covers_the_scru
     assert resource["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def test_a_skill_whose_frontmatter_spells_a_credential_only_once_decoded_is_withheld(trip_vault):
+def test_a_replacement_with_the_same_size_and_mtime_gets_a_new_digest(trip_vault):
+    uri = "skill://plan-a-trip/scripts/book.py"
+    script = trip_vault / TRIP / "scripts/book.py"
+    script.write_bytes(b"print('old')\n")
+    before = next(resource for resource in _entry(trip_vault, "plan-a-trip")["resources"] if resource["uri"] == uri)
+
+    original = script.stat()
+    replacement = script.with_name("replacement.py")
+    replacement.write_bytes(b"print('new')\n")
+    os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+    replacement.replace(script)
+
+    data = _bytes(trip_vault, uri)
+    after = next(resource for resource in _entry(trip_vault, "plan-a-trip")["resources"] if resource["uri"] == uri)
+    assert data == b"print('new')\n"
+    assert after["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+    assert after["digest"] != before["digest"]
+
+
+def test_a_yaml_merge_keeps_the_explicit_override_in_the_list_and_served_page(trip_vault):
+    _write(
+        trip_vault, f"{TRIP}/SKILL.md",
+        "---\nname: plan-a-trip\ndescription: Help plan travel.\n"
+        "defaults: &defaults {timeout: 10}\nsettings: {<<: *defaults, timeout: 20}\n---\n\n# Trip\n",
+    )
+    _refresh(trip_vault)
+
+    entry = _entry(trip_vault, "plan-a-trip")
+    data = _bytes(trip_vault, "skill://plan-a-trip/SKILL.md").decode()
+    frontmatter = yaml.safe_load(data.split("---\n")[1])
+
+    assert entry["frontmatter"]["settings"] == frontmatter["settings"] == {"timeout": 20}
+
+
+@pytest.mark.parametrize(
+    ("line", "secret"),
+    [
+        (f'token: "\\x41{KEY[1:]}"', KEY),  # a key the scrubber finds in the served head, written decoded
+        ('password: "\\x68unter2hunter2hunter2"', "hunter2hunter2hunter2"),  # found only beside a bare key
+    ],
+)
+def test_a_skill_whose_frontmatter_spells_a_credential_only_once_decoded_is_withheld(trip_vault, line, secret):
     # The scrubber reads the page as written; the served front matter is written from the decoded values.
-    _write(trip_vault, f"{TRIP}/SKILL.md", f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\n"
-           f'token: "\\x41{KEY[1:]}"\n---\n\n# Plan a trip\n')
+    _write(trip_vault, f"{TRIP}/SKILL.md", f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\n{line}\n---\n\n# Plan a trip\n")
     _refresh(trip_vault)
 
     listed = _list(trip_vault)
 
     names = [entry["frontmatter"]["name"] for entry in listed["skills"]]
     assert "plan-a-trip" not in names and "book-a-hotel" in names
-    assert KEY not in json.dumps(listed)
+    assert secret not in json.dumps(listed)
+
+
+def test_a_skill_with_a_frontmatter_key_past_yamls_key_limit_is_withheld_and_one_at_the_limit_is_served(trip_vault):
+    # YAML refuses an implicit key longer than 1,024 characters as written, its quotes included: a page served with
+    # one was listed, and no reader could load it.
+    at_limit, past_limit = "k" * 1022, "k" * 1023
+    _write(trip_vault, f"{TRIP}/SKILL.md", f"---\nname: plan-a-trip\ndescription: {DESCRIPTION}\n{at_limit}: 1\n---\n\n# Plan a trip\n")
+    _write(trip_vault, HOTEL, f"---\nname: book-a-hotel\ndescription: Use when a room is needed.\nnotes:\n  {past_limit}: 1\n---\n\n# Book\n")
+    _refresh(trip_vault)
+
+    names = [entry["frontmatter"]["name"] for entry in _list(trip_vault)["skills"]]
+    page = _bytes(trip_vault, "skill://plan-a-trip/SKILL.md").decode()
+
+    assert "plan-a-trip" in names and "book-a-hotel" not in names
+    assert yaml.safe_load(page.split("---\n")[1])[at_limit] == 1
 
 
 def test_a_file_whose_name_needs_escaping_is_read_by_the_uri_its_manifest_gives(trip_vault):

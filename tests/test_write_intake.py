@@ -42,6 +42,7 @@ from test_planning_mutation import _manifest as planning_manifest
 from evermatter import (
     auth_sessions,
     call_ledger,
+    capabilities,
     cli_ops,
     client_artifacts,
     cloud_cell,
@@ -50,6 +51,7 @@ from evermatter import (
     episode_capture,
     mutation_journal,
     observe_memory,
+    page_names,
     relation_options,
     relation_registry,
     request_budget,
@@ -919,7 +921,7 @@ def test_a_replay_after_a_stop_that_followed_the_commit_writes_nothing_new(
         monkeypatch.setattr(writer.idempotency, "clock", lambda: now + writer_lease._EXPLICIT_RETRY_TTL_SECONDS + 1)
     if terminal == "blocked-before-dispatch":
         def blocked(*_args, **_kwargs):
-            raise OpError("CLOUD_CELL_READ_ONLY", "the cell cannot write", details={"committed": False})
+            raise OpError("DISPATCH_BLOCKED", "the call cannot run", details={"committed": False})
 
         monkeypatch.setattr(writer_lease, "invoke_command", blocked)
     if terminal == "unreadable-terminal":
@@ -2789,6 +2791,7 @@ _ADD_TO_THE_FLAG_PAGE = {
     "path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint", "content": "Keep each step small",
 }
 _NOTE = {"content": "# Rollout\n\nRoll out in steps.\n", "title": "Rollout", "suggestions": False}
+_SUCCESSOR = {"old_path": _FLAG_PAGE, "content": "# Rollout\n\nRoll out in steps.\n", "title": "Rollout"}
 _A_RECORD_UUID = "6f1c3d52-8f0a-4b8e-9d57-2a0c6a1e4b11"
 
 
@@ -2840,6 +2843,10 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
     ("remember", {**_NOTE, "summary": "s" * 1025}, "INVALID_NOTE"),
     ("remember", {**_NOTE, "summary": "s" * 1025, "sources": ["_Governance/control.md"]}, "RESERVED_PATH"),
     ("remember", {**_NOTE, "note_type": "entity"}, "INVALID_NOTE"),
+    ("remember", {**_NOTE, "note_type": "experiment"}, "INVALID_NOTE"),
+    ("remember", {**_NOTE, "note_type": "profile", "status": "draft", "topics": ["games"]}, "PROFILE_PREVIEW_REQUIRED"),
+    ("replace_memory", {**_SUCCESSOR, "note_type": "experiment"}, "INVALID_NOTE"),
+    ("replace_memory", {**_SUCCESSOR, "note_type": "profile", "status": "draft"}, "PROFILE_SUPERSESSION_REFUSED"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "assess", "verdict": "confirmed"}, "INVALID_OBSERVE_INPUT"),
     ("observe_memory", {"path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint"},
      "INVALID_OBSERVE_INPUT"),
@@ -2867,7 +2874,8 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}, "INVALID_COLLECTION_PATH"),
 ], ids=[
     "note-with-an-overlong-summary", "note-with-a-reserved-source", "note-of-an-unsupported-type",
-    "assess-without-a-target", "observation-without-content",
+    "experiment-without-its-fields", "profile-without-its-preview", "successor-experiment-without-its-fields",
+    "profile-successor", "assess-without-a-target", "observation-without-content",
     "observation-compact-verdict-before-disposition", "reserved-observation-path", "observation-outside-the-kb",
     "observation-of-blank-text", "observation-across-two-lines", "observation-split-by-a-line-separator",
     "observation-split-into-a-second-unit",
@@ -6269,6 +6277,7 @@ def test_stateless_reads_only_disclose_explicit_owned_pending_receipts(vault, ma
     assert result["pending_write_refs"] == []
     # A settled save is gone from the waiting list, so the read must name the receipt route, not a dead end.
     assert write_intake.MODE in result["user_summary"]
+    assert "cannot confirm" in result["user_summary"]
 
 
 def test_another_login_sees_only_a_count_of_failed_saves(
@@ -8509,3 +8518,160 @@ def test_a_reclaimed_refusal_does_not_wait_on_the_queue_while_it_holds_the_idemp
         write_intake._apply(vault, claim_head(vault))
     assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applied"
     assert len(_pages_titled(vault, "Queued save 39")) == 1
+
+
+
+@pytest.mark.parametrize(("typed", "says"), [
+    ("Gradual percentage rollouts beat big-bang feature release",
+     ["Gradual percentage rollout beats big-bang feature releases", _FLAG_PAGE, "Send the call again with one of them"]),
+    ("Zebra migration ledger", ["no close title was found", capabilities.active_tools_text("find"),
+                                capabilities.active_tools_text("remember")]),
+], ids=["a-near-title", "no-near-title"])
+def test_an_observation_of_an_unknown_note_behind_the_queue_is_refused_naming_what_to_change(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch, typed: str, says: list[str],
+) -> None:
+    """Defect: an observation whose note title had a typo queued behind another observation and failed NOT_FOUND only
+    at its replay. No queued observation can create the note, so the call gets the commit's code, plus the closest
+    titles to send instead (or how to find or create the note)."""
+    _writer, holder = managers
+    call = {**_ADD_TO_THE_FLAG_PAGE, "path": typed}
+    _warm_the_corpus(vault)
+    with pytest.raises((ValueError, OpError)) as committed:
+        _send(_command("observe_memory"), vault, call)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(_command("observe_memory"), vault, call, scope="principal:session-b")
+        assert _code_and_message(refused.value)[0] == _code_and_message(committed.value)[0] == "NOT_FOUND"
+        for text in says:
+            assert text in str(refused.value)
+        assert getattr(refused.value, "kept", None) is not None
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_the_closest_titles_come_nearest_first_and_a_large_vault_keeps_its_resemblances_within_the_budget() -> None:
+    """Defect: titles that contain the value came in alphabetical order, so the nearest title could be left out; the
+    scan over every title took seconds on a large vault, past the call's budget; and a title-count cap then dropped
+    every misspelling's suggestion on a vault above the cap."""
+    held = ["a rollout plan for the flag review board", "rollout plan", "rollout plans", "rollout plam", "unrelated page"]
+    assert page_names._titles_nearest("rollout plan", held) == ([  # noqa: SLF001
+        "rollout plan", "rollout plans", "a rollout plan for the flag review board", "rollout plam",
+    ], True)
+    large = [f"filler title {number}" for number in range(6_000)]
+    assert page_names._titles_nearest("filler titel 1", large)[0][0] == "filler title 1"  # noqa: SLF001
+    # A spent budget still names the titles that contain the value, no resemblance, and says the scan stopped.
+    assert page_names._titles_nearest("filler titel 1", large, budget_s=0) == ([], False)  # noqa: SLF001
+    assert page_names._titles_nearest("filler title 1", large, budget_s=0)[0][0] == "filler title 1"  # noqa: SLF001
+
+
+def test_a_public_tool_names_the_closest_titles_without_their_paths(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the refusal listed storage paths, which the public tool shape names no page by."""
+    _writer, holder = managers
+    public = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True, product_commands=(), tool_shape="public",
+    )
+    call = {**_ADD_TO_THE_FLAG_PAGE, "path": "Gradual percentage rollouts beat big-bang feature release"}
+    _warm_the_corpus(vault)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with capabilities.active_surface(public), pytest.raises((ValueError, OpError)) as refused:
+            _send(_command("observe_memory"), vault, call, scope="principal:session-b")
+        assert "Gradual percentage rollout beats big-bang feature releases" in str(refused.value)
+        assert _FLAG_PAGE not in str(refused.value)
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+_PROFILE_PAGE = "Knowledge Base/Notes/Profiles/games.md"
+
+
+def _write_the_profile_page(vault: Path) -> None:
+    (vault / _PROFILE_PAGE).parent.mkdir(parents=True, exist_ok=True)
+    (vault / _PROFILE_PAGE).write_text(
+        "---\ntitle: games\ntype: profile\nstatus: draft\ntopics: [games]\n---\n\n# games\n\n"
+        "- [rule] Tactical cooperative play only. ^coop\n\n## Relations\n",
+        encoding="utf-8",
+    )
+
+
+def test_an_observation_of_a_profile_page_needs_its_preview_before_it_queues(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a line added to a profile page queued behind another save and failed PROFILE_PREVIEW_REQUIRED only at
+    its replay. Without the preview's transition token the call gets the commit's refusal; with it the save queues."""
+    _writer, holder = managers
+    _write_the_profile_page(vault)
+    line = {"path": _PROFILE_PAGE, "operation": "add", "category": "rule", "content": "Prefer short sessions."}
+    with pytest.raises((ValueError, OpError)) as committed:
+        _send(_command("observe_memory"), vault, line)
+    token = commands.op_observe_memory(vault, **{**line, "operation": "validate"})["semantic"]["transition_token"]
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(_command("observe_memory"), vault, line, scope="principal:session-b")
+        assert _code_and_message(refused.value) == _code_and_message(committed.value)
+        assert _code_and_message(refused.value)[0] == "PROFILE_PREVIEW_REQUIRED"
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+        reviewed = _send(_command("observe_memory"), vault, {**line, "transition_token": token},
+                         scope="principal:session-b")
+        assert reviewed["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    _wait_for_state(vault, reviewed["queued_write"]["ref"], "applied")
+    assert "Prefer short sessions." in (vault / _PROFILE_PAGE).read_text(encoding="utf-8")
+
+
+def test_a_replacement_of_an_unknown_note_behind_the_queue_is_refused_naming_the_closest_titles(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: superseding a note whose title had a typo queued behind an observation and failed OLD_NOT_FOUND only at
+    its replay. No queued observation can create the note, so the call gets the commit's code and the closest titles."""
+    _writer, holder = managers
+    call = {**_SUCCESSOR, "old_path": "Gradual percentage rollouts beat big-bang feature release"}
+    _warm_the_corpus(vault)
+    with pytest.raises((ValueError, OpError)) as committed:
+        _send(_command("replace_memory"), vault, call)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(_command("replace_memory"), vault, call, scope="principal:session-b")
+        assert _code_and_message(refused.value)[0] == _code_and_message(committed.value)[0] == "OLD_NOT_FOUND"
+        for text in ["Gradual percentage rollout beats big-bang feature releases", _FLAG_PAGE, "Send the call again"]:
+            assert text in str(refused.value)
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_replacement_of_a_profile_page_is_refused_before_it_queues(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: superseding a profile page queued behind another save and failed PROFILE_SUPERSESSION_REFUSED only at its
+    replay. The refusal needs the predecessor's type, so it reads the page the call names; any other predecessor queues."""
+    _writer, holder = managers
+    _write_the_profile_page(vault)
+    call = {**_SUCCESSOR, "old_path": _PROFILE_PAGE}
+    valid = {**_SUCCESSOR, "content": "# Rollout\n\n## Observations\n\n- [operating constraint] Keep retries bounded\n"}
+    with pytest.raises((ValueError, OpError)) as committed:
+        _send(_command("replace_memory"), vault, call)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(_command("replace_memory"), vault, call, scope="principal:session-b")
+        assert _code_and_message(refused.value) == _code_and_message(committed.value)
+        assert _code_and_message(refused.value)[0] == "PROFILE_SUPERSESSION_REFUSED"
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+        ordinary = _send(_command("replace_memory"), vault, valid, scope="principal:session-b")
+        assert ordinary["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    _wait_for_state(vault, ordinary["queued_write"]["ref"], "applied")

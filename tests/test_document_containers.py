@@ -819,6 +819,25 @@ def test_relocated_payload_original_keeps_parent_restriction(vault, monkeypatch)
                 commands.op_fetch(vault, id=alias + ".md")
 
 
+def test_relayout_plan_counts_validated_container_payload_under_the_same_scope(vault):
+    from evermatter import layout, relayout
+
+    archived = _capture(vault, container_bytes([("appendix.pdf", b"pdf")]))
+    child, = archived.document_container["payloads"]
+    scopes = vault / "Knowledge Base/_Governance/scopes"
+    scopes.mkdir(parents=True, exist_ok=True)
+    (scopes / "container.yaml").write_text(
+        f'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\npaths: ["{archived.path}"]\n',
+    )
+    layout.bind(vault)
+    draft = relayout.plan(vault)
+
+    assert child in draft.moved
+    scope, = draft.disclosure.scopes
+    assert scope.before == scope.after == 3
+    assert draft.disclosure.unevaluated_governed() == 0
+
+
 def test_supplied_provenance_is_checked_before_invalid_path_is_ignored(vault):
     from evermatter import document_containers
     from evermatter.governance import egress

@@ -11,6 +11,7 @@ import uuid
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import ANY
 
 import pytest
 from _kept_refusal import without_kept_row
@@ -20,7 +21,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware.middleware import MiddlewareContext
 from mcp.types import CallToolRequest, CallToolRequestParams
 
-from evermatter import capabilities, command_surface, writer_lease
+from evermatter import capabilities, command_surface, serving_vault, writer_lease
 from evermatter import server as server_module
 from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
@@ -660,7 +661,7 @@ def test_bound_validate_only_edit_bypasses_live_mutation_boundary(
                 "new_string": "After",
                 "validate_only": True,
             }
-        ) == {"validate_only": True}
+        ) == {"validate_only": True, "store": ANY}
     finally:
         release.set()
         holder.join(timeout=_HOLD_SECONDS)
@@ -1043,8 +1044,8 @@ def test_explicit_mcp_keys_are_isolated_by_verified_principal_and_vault(tmp_path
     for root, audience in ((tmp_path / "one", "first"), (tmp_path / "one", "second"), (tmp_path / "two", "first")):
         bound = command_surface.bind_vault(leaf, root, command=command)
         with principal_module.request_scope(principal_module.RequestPrincipal(audience_id=audience, surface="mcp")):
-            assert bound(content="Text") == {"content": "Text"}
-            assert bound(content="Text") == {"content": "Text", "replayed": True}
+            assert bound(content="Text") == {"content": "Text", "store": ANY}
+            assert bound(content="Text") == {"content": "Text", "replayed": True, "store": ANY}
     assert len(calls) == 3
 
 
@@ -1372,7 +1373,7 @@ def test_mcp_write_maintenance_returns_terminal_operator_refusal(
     full = bound(**_EXPORT_APPLY, response_detail="full")
 
     assert result["error"]["code"] == "MAINTENANCE_REQUIRES_CLI"
-    assert result["error"]["message"].endswith("Nothing was saved.")
+    assert result["error"]["message"].endswith(f"Nothing was saved. {serving_vault.FAILED_WRITE_RULE}")
     assert "retry" not in result["error"]
     refusal = full["diagnostics"]["error"]
     assert (refusal["status"], refusal["committed"]) == ("terminal", False)
@@ -1556,7 +1557,9 @@ def test_bound_mcp_tool_returns_public_operation_error_as_failure_content(
     full = bound(response_detail="full")
 
     assert result["error"]["code"] == "MUTATION_BUSY"
-    assert result["error"]["message"].endswith("Try again in about 1 seconds. Nothing was saved.")
+    assert result["error"]["message"].endswith(
+        f"Try again in about 1 seconds. Nothing was saved. {serving_vault.FAILED_WRITE_RULE}"
+    )
     assert result["error"]["retry"] == {"tool": "mutate", "after_s": 1}
     assert full["diagnostics"]["error"] == public_error.as_public_dict()
 
@@ -1587,7 +1590,7 @@ def test_bound_mcp_legacy_review_refusal_explains_confirmed_backfill(
     # With no structured retry, the message carries the first sentence of the fix.
     message = result["error"]["message"]
     assert message.startswith(f"{refusal.reason.capitalize()}. Preview maintain_memory(mode='backfill-ids')")
-    assert message.endswith(" Nothing was saved.")
+    assert message.endswith(f" Nothing was saved. {serving_vault.FAILED_WRITE_RULE}")
     remediation = full["diagnostics"]["error"]["remediation"]
     assert "maintain_memory(mode='backfill-ids')" in remediation
     assert "confirm" in remediation
@@ -1776,7 +1779,7 @@ def test_fastmcp_busy_is_normal_tool_content_but_unexpected_fault_is_native(
         assert error["code"] == "MUTATION_BUSY"
         assert error["message"] == (
             "Memory is busy with another change right now. Try again in about 1 seconds. "
-            "Nothing was saved."
+            "Nothing was saved. " + serving_vault.FAILED_WRITE_RULE
         )
         assert error["retry"] == {"tool": "mutate", "after_s": 1}
         assert "req-fastmcp" not in error["message"]
@@ -1861,10 +1864,10 @@ def test_bound_process_media_status_skips_mutation_retry_scope(
 
     monkeypatch.setattr("evermatter.writer_lease.invoke_command", fake_invoke)
 
-    assert bound(operation="status") == {"operation": "status"}
+    assert bound(operation="status") == {"operation": "status", "store": ANY}
     assert calls[-1]["implicit_idempotency_scope"] is None
     assert scopes == []
-    assert bound(operation="process") == {"operation": "process"}
+    assert bound(operation="process") == {"operation": "process", "store": ANY}
     assert calls[-1]["implicit_idempotency_scope"] == "bearer:abc"
     assert scopes == ["requested"]
 
@@ -1893,7 +1896,7 @@ def test_bound_mcp_committed_failure_replays_sanitized_without_second_leaf_call(
     manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path))
     monkeypatch.setattr(writer_lease, "get_manager", lambda: manager)
     monkeypatch.setattr(command_surface, "mcp_retry_scope", lambda: "session:one")
-    bound = command_surface.bind_vault(leaf, object(), command=command)
+    bound = command_surface.bind_vault(leaf, tmp_path, command=command)
 
     first = bound()
     replay = bound()
@@ -2233,11 +2236,11 @@ def test_store_filter_refusal_after_a_write_leaf_reports_an_unknown_outcome(
         assert result["error"]["retry"] == {"tool": "probe_write", "after_s": 5}
         return
     # The write ran, so the message must not claim nothing was saved.
-    assert result["error"]["message"].endswith("Whether it was saved is not known.")
+    assert result["error"]["message"].endswith(f"Whether it was saved is not known. {serving_vault.FAILED_WRITE_RULE}")
     assert "retry" not in result["error"]
     retried = command_surface.bind_vault(leaf, vault, command=command)(value=7)
     assert runs == 1
-    assert retried == {"value": 7, "replayed": True}
+    assert retried == {"value": 7, "replayed": True, "store": ANY}
 
 
 def test_stale_history_after_a_write_does_not_reexecute_the_leaf(tmp_path, monkeypatch):
@@ -2275,10 +2278,10 @@ def test_stale_history_after_a_write_does_not_reexecute_the_leaf(tmp_path, monke
     result = bound(value=7, response_detail="full")
     assert written.read_text() == "done" and runs == 1
     assert result["error"]["code"] == "MUTATION_ACKNOWLEDGEMENT_PENDING"
-    assert result["error"]["message"].endswith("Whether it was saved is not known.")
+    assert result["error"]["message"].endswith(f"Whether it was saved is not known. {serving_vault.FAILED_WRITE_RULE}")
     assert result["diagnostics"]["error"]["committed"] is None
     assert result["diagnostics"]["error"]["post_leaf_refusal"] == "COLLECTION_NOT_FOUND"
-    assert bound(value=7) == {"value": 7, "replayed": True}
+    assert bound(value=7) == {"value": 7, "replayed": True, "store": ANY}
     assert runs == 1
 
 

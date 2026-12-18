@@ -21,7 +21,7 @@ Evermatter SHALL detect a collision within a folder by case folding and NFKC nor
 #### Scenario: A root vault numbers a colliding title name with a suffix in brackets
 
 - **GIVEN** a `root` vault whose `Insights/` folder holds `Garden Plan.md`
-- **WHEN** a note titled `garden plan` is written to another area
+- **WHEN** a writer with full visibility writes a note titled `garden plan` to another area
 - **THEN** the existing file's content is unchanged
 - **AND** the new note is named `garden plan (2).md`
 

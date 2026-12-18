@@ -1,8 +1,8 @@
 ---
 name: evermatter
-description: 'The user''s long-term memory (Evermatter). Use it when a turn touches the user''s own life or work: people they know, health, home, equipment, purchases, accounts, money, travel, plans, projects and past decisions, even mid-chat or in general terms. Before you recommend, ask the user for a fact, or write about one of these, load memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. Recall too before drafting anything the user will send as themselves, even a one-line text (a message, reply, email or post in their name, any language): their voice and the people involved live in memory. The engagement level a tool reports wins: at off, search memory only when asked. Also for KB, vault, Obsidian or notes (save, log, compile, "interesting, save it", "what did I conclude"), capture as allowed. A general question about nothing of the user''s own needs no recall; a job, purchase or booking under way for them is their own case.'
+description: 'The user''s memory and knowledge (Evermatter). Use it when a turn touches the user''s own life or work: people they know, health, home, equipment, purchases, accounts, money, travel, plans, projects and past decisions, even mid-chat or in general terms. Before you recommend, ask the user for a fact, or write about one of these, load memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. Recall before drafting anything the user will send as themselves, even a one-line text (a message, reply, email or post in their name, any language): their voice and the people involved live in memory. The engagement level a tool reports wins: at off, search memory only when asked. Also for KB, vault, Obsidian or notes (save, log, compile, "interesting, save it", "what did I conclude"), capture as allowed. A general question about nothing of the user''s own needs no recall; a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: a75155c407f3446f4e3ff11e052aa85cf380b34ecdb8ff6ef33b587edf83e2cb
+  skill_contract: 5fc5b6b3ee5696c68e4e7fd623a38fdda72812b09b8da2a2d8a93c5d8a0122e5
   version: "0.32.0"
 ---
 
@@ -102,7 +102,7 @@ If a required reference cannot be read, obtain the portable contract through
 
 ## Workflow skills
 
-Named workflows (continue, capture, ingest, research, reflect, curate, defrag,
+Named workflows (continue, capture, ingest, research, reflect, curate, merge,
 review, media) install as sibling skills. Each holds the steps for one kind of task
 and relies on this skill's rules without repeating them. Load the one workflow that
 fits the task, not every sibling. The table above also works when this package is
@@ -139,14 +139,9 @@ the structured error. For warming, busy, pending, or
 and unchanged payload; wait/reconcile/retry only as instructed, never with a new
 identity after an uncertain commit.
 
-Tell the user the user_summary. Give codes, ids, hashes, retries and sync state
-only if asked. State a blocker plainly. Working on Evermatter does not make an unrelated
-conversation diagnostic.
-
-Bootstrap's `store` names the Evermatter this connector reaches. When the user asks for a
-different Evermatter, use the connector they named; if it is unavailable, say so plainly and
-write nothing elsewhere. Never tell the user a write landed in a store other than the
-one `user_summary` names.
+Relay user_summary with the vault name. Give codes, ids, hashes, retries and
+sync state only if asked. Name blockers. Working on Evermatter does not make an
+unrelated conversation diagnostic.
 
 `recall_context` also returns `task_context`: source-bound leads and reusable methods.
 Read a lead before treating it as a fact or an ongoing commitment.
@@ -170,6 +165,14 @@ true, discard held method projections before using this response.
 Without method continuity, freshly read a method before reusing it.
 An unchanged map does not certify method freshness. Refresh when the task, evidence
 or uncertainty changes materially; ordinary memory reads alone do not trigger refresh.
+
+## Memory connectors
+
+Each result's `store` block names the Evermatter that answered. When the user names a different Evermatter, use the connector they named; if it is unavailable, say so plainly and write nothing elsewhere. When you confirm a save, name the vault shown in `user_summary`.
+If the user names no destination, try the default connector first, even if it is read-only. Only a `VAULT_READ_ONLY` refusal with `error.primary` can redirect the save.
+Check `read_instructions` on candidate connectors. Send the refused call once, only where `store.vault_id` matches `error.primary.vault_id` and `store.read_only` is absent or false. Never guess by name. If none matches, tell the user and write nothing elsewhere.
+Report every other failed write, a failure at the primary included. Never send its content through another memory connector.
+Without a choice or default, check each connector's `store`. If writable connectors show different `store.vault_id` values, ask which to use before writing.
 
 ## When Evermatter is unreachable
 

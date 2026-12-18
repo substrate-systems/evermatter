@@ -32,6 +32,7 @@ from . import (
     source_result_attribution,
     table_calls,
 )
+from .asr_facts import LANGUAGE_MODE_MULTILINGUAL
 from .cli_ops import OpError
 from .mutation_terminal import as_reused, unapplied_parts
 from .preserve import (
@@ -41,7 +42,6 @@ from .preserve import (
     DESTINATION_ACCEPTED_FORM,
     DuplicateArtifact,
     PreserveError,
-    declared_speech_tracks,
     destination_segment_refusal,
     diarize_pin,
     disclose_retained_speaker_choice,
@@ -2343,7 +2343,7 @@ def _commit_staged_sources(
                         )
                     if duplicate is None:
                         transcript, transcript_warnings = _redacted_transcript(transcripts, index)
-                        diarize, tracks = artifact.diarize, artifact.tracks
+                        diarize, tracks, language_pin = artifact.diarize, artifact.tracks, None
                         if (
                             correction_speech_original is not None
                             and media_jobs.job_store_path(vault_root).is_file()
@@ -2355,6 +2355,9 @@ def _commit_staged_sources(
                                 diarize = pending.diarize
                             if pending is not None and pending.do_ocr and pending.tracks is not None:
                                 tracks = pending.tracks
+                            multilingual = pending is not None and pending.language_mode == LANGUAGE_MODE_MULTILINGUAL
+                            if pending is not None and pending.do_ocr and (pending.language is not None or multilingual):
+                                language_pin = (pending.language, multilingual)
                         result = add_module.add(
                             vault_root,
                             source_schema,
@@ -2366,6 +2369,10 @@ def _commit_staged_sources(
                                 content_type=artifact.content_type,
                                 diarize=diarize,
                                 tracks=tracks,
+                                language_pin=language_pin,
+                                reused_page=(
+                                    source_fields["correction"].old_source if correction_speech_original is not None else None
+                                ),
                             ),
                             identity_check=identity.frontmatter() if identity is not None else None,
                             import_capture=import_capture,
@@ -2558,7 +2565,6 @@ def capture_source_correction(
         "stored-original", staged_path, size, digest.hexdigest(),
         str(metadata["original_content_type"]) if metadata.get("original_content_type") else None, str(filename),
         diarize=diarize_pin(plan.old_source),
-        tracks=declared_speech_tracks(plan.old_source),
     )
     original_path = vault_root.resolve() / stored
     speech_original = (

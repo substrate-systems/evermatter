@@ -407,6 +407,8 @@ def owned_field_route(vault_root: Path, field: str) -> str | None:
             f"`{field}` changes only through {call}, which checks the classes against the registry "
             "and never moves the file or touches any other byte."
         )
+    if writer == page_fields.WRITER_RELAYOUT:
+        return f"`{field}` changes only through the offline relayout, which checks the paths it moves."
     return (
         f"`{field}` is the back-reference that a compiled page's `sources:` citation writes; "
         "edit the citing page instead."

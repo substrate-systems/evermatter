@@ -77,15 +77,16 @@ Write each step's test first where the step changes logic that branches.
 
 - [ ] 5.1 Before release, run a routine create with the candidate on a disposable store of production size under host load. Repeat with the released package. Compare all bounds from the Records load target before and after the write change, on the same generated fixtures. Measure the request's whole hold and the cutover's hold under the vault boundary, each split into its parts. Measure the head report's time after the request leaves the boundary, and check that the vault boundary has no holder during it. Measure the copy time, snapshot lifetime, log growth rate, read latency and stop hold. Run the documented vault save load and its derived writes alongside Records writes during the copy. Record simultaneous vaults, combined log growth, stage space and the available space above the deployment reserve per volume. Check the observed peak and the sum at the copy ceiling against that budget. Keep the numbers in private evidence.
       Verify: both disk estimates fit before release, other writes commit during the copy, and the copy finishes well within the ceiling. The record states whether each hold stayed below the mutation timeout. The public record states only these outcomes.
-      Still needed beyond the Records drill's create cell: the chain walks split out of the request's hold, the cutover's hold split into its parts (fence read, replica hash, manifest discovery, projection scan), stage space, and the free space per volume. Measure these on the disposable store before ticking 5.1.
+      Still needed: a run in which a copy publishes, with the cutover's hold split into its parts (fence read, replica hash, manifest discovery, projection scan).
 - [ ] 5.2 Change the ceiling if the copy did not finish well within it. If a hold did not stay below the mutation timeout, open the follow-up that the design's Risks section names.
       Verify: the ceiling's value and basis are in the code comment, and any follow-up exists.
+      Follow-up: the replica's boundary steps, the swap included, now run between two store-thread turns. Each step holds the store thread, closes the gate to new store checkouts, drains the borrowers and mutations in flight within half of one mutation timeout, then takes the boundary. A refused swap step, the first or one after a hash outside the boundary, keeps the finished copy and tries again. Tests: `test_the_replica_publishes_while_the_store_thread_is_never_idle`, `test_a_refused_swap_keeps_its_copy_and_publishes_it_once_the_store_drains` (`tests/test_collection_store_service.py`).
 
 ## 6. Record the deferred work
 
-- [ ] 6.1 Open a follow-up for the release, stop and export flushes: copy outside the boundary first, then hold the boundary only to swap when the head has not moved. Attach the stop flush's measurement from 5.1 as private evidence.
+- [x] 6.1 Open a follow-up for the release, stop and export flushes: copy outside the boundary first, then hold the boundary only to swap when the head has not moved. Attach the stop flush's measurement from 5.1 as private evidence.
       Verify: the follow-up exists and names this change.
-      Opened as #4093.
+      Opened as #4093. The stop flush's measurement from the first 5.1 run is in private evidence.
 - [x] 6.2 Open a follow-up to route the served import's finish through the coverage check and cutover of this change. Include its own crash analysis for the late held files.
       Verify: the follow-up exists and names this change.
       Opened as #4094.

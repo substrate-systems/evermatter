@@ -138,10 +138,10 @@ Agent behavior:
 
 1. Recognize a durable project conclusion.
 2. Save a concise compiled note.
-3. Report the path.
+3. Repeat the save's one-line summary, which names the vault in parentheses.
 
 ```text
-Saved -> Knowledge Base/Notes/Research/Evermatter/<title>.md
+Saved -> <title> (<vault name>)
 ```
 
 ### Find what I concluded
@@ -557,7 +557,11 @@ Resource mode is separate from search knobs:
 | --- | --- |
 | `quiet` | Low-resource CPU mode; avoid warm-up and release models when idle |
 | `normal` | CPU-first default; keyword/BM25 recall is ready first |
-| `performance` | Explicit opt-in for GPU-capable steady-state work; models preload at startup and stay resident, so no request pays a model load |
+| `performance` | Models preload at startup and stay resident. Outside macOS, the reranker loads on first use by default. |
+
+When `EVERMATTER_PRELOAD_MODELS=1` or performance mode enables preload, set `EVERMATTER_PRELOAD_RERANKER=1` to include the reranker at startup.
+Set it to `0` to load the reranker on first use, including on macOS.
+The first search that requests reranking can then take longer.
 
 Do not interpret a slow diagnostic search with rerank enabled as "Evermatter is
 slow" without checking timings, resource mode, cache state, and whether a model

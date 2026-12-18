@@ -73,12 +73,16 @@ from .cli_ops import OpError
 from .find_types import ParsedPage
 from .graph_released import Released
 from .kbdir import (
+    Managed,
     managed_form,
     managed_join,
     managed_relative,
     managed_root,
     managed_split,
     managed_splitter,
+)
+from .kbdir import (
+    bound as bound_managed_root,
 )
 
 log = logging.getLogger(__name__)
@@ -2574,7 +2578,7 @@ def _source_signature(path: Path, source: str) -> GraphSourceSignature:
     )
 
 
-def _dependency_lookup_keys(raw_target: str) -> set[str]:
+def _dependency_lookup_keys(raw_target: str, *, managed: Managed | None = None) -> set[str]:
     """Conservative normalized lookup keys for one authored body wikilink."""
     target = raw_target.strip()
     if target.startswith("[[") and target.endswith("]]"):
@@ -2583,14 +2587,20 @@ def _dependency_lookup_keys(raw_target: str) -> set[str]:
     target = target.removesuffix(".md").strip().strip("/")
     if not target:
         return set()
+    selected = bound_managed_root() if managed is None else managed
     keys = {target.casefold(), vault_module.title_key(target)}
-    if managed_split(target) is not None:
-        keys.add(managed_relative(target).casefold())
+    if managed_split(target, layout=selected.layout, unmanaged=selected.unmanaged) is not None:
+        keys.add(managed_relative(target, layout=selected.layout).casefold())
     else:
-        keys.add(managed_join(target).casefold())
+        keys.add(managed_join(target, layout=selected.layout).casefold())
     if "/" not in target:
         keys.add(target.casefold())
     return keys
+
+
+def dependency_lookup_keys(raw_target: str) -> set[str]:
+    """The conservative lookup keys of one authored target, as the dependency index keys it."""
+    return _dependency_lookup_keys(raw_target)
 
 
 def name_mention_dependency_key(name: str) -> str:
@@ -6202,6 +6212,7 @@ class EpistemicGraphIndex:
         )
         published: dict[str, int] | None = None
         paid_marker: tuple[int, int] | None = None
+        paid_receipts: list[deferred_index.DeferredReceipt] = []
         while attempts < REBUILD_PUBLICATION_ATTEMPTS:
             foreground_priority.check_cancelled()
             attempts += 1
@@ -6213,6 +6224,8 @@ class EpistemicGraphIndex:
             marker = deferred_index.graph_full_rebuild_details(self.vault_root)
             self._check_graph_rebuild_destination(marker)
             covered_marker = marker.token if marker is not None else None
+            # The same holds for the notes queued one by one, read at the same moment.
+            queued = deferred_index.snapshot_graph(self.vault_root)
             prepared_recall = freshness.prepare_recall_publication(self.vault_root, "vault")
             if prepared_recall is None:
                 self._reconcile_recall_publication()
@@ -6455,6 +6468,8 @@ class EpistemicGraphIndex:
                         # the replacement.
                         published = report
                         paid_marker = covered_marker
+                        # A behind publication is not current, so its queue is still owed.
+                        paid_receipts = [] if report.get("behind") else queued
                         break
                     finally:
                         _release_publication_hold(publication_hold)
@@ -6487,6 +6502,8 @@ class EpistemicGraphIndex:
                     live, self.vault_root, state_root=self._mutation_coordinator.state_root
                 )
         if published is not None:
+            # Before the marker, whose retirement wakes the drain.
+            self._clear_rebuilt_graph_receipts(paid_receipts)
             _retire_covered_full_marker(self.vault_root, paid_marker)
             self._forget_rebuilt_graph_failures()
             if not published.get("behind"):
@@ -7767,6 +7784,31 @@ class EpistemicGraphIndex:
                     )
             finally:
                 conn.close()
+
+    def _clear_rebuilt_graph_receipts(self, receipts: list[deferred_index.DeferredReceipt]) -> None:
+        """Clear the queued notes that a just-published whole-vault pass derived.
+
+        The receipts were read before the pass, and its ticket proved that the
+        vault did not move until the replacement, so the new rows hold what each
+        receipt asked for. Without this the drain derives every queued note a
+        second time, a bounded batch at a time: after a large import that takes
+        longer than the rebuild. A receipt renewed since has another revision and
+        stays, and so does one whose page has no rows: the per-path repair is what
+        records why. Never raises: a kept receipt costs a repeat, never the repair.
+        """
+        if not receipts:
+            return
+        try:
+            conn = self._connect_existing(readonly=True)
+            try:
+                derived = {row[0] for row in conn.execute("SELECT DISTINCT path FROM graph_nodes")}
+            finally:
+                conn.close()
+            deferred_index.clear_graph_receipts(
+                self.vault_root, [receipt for receipt in receipts if receipt.rel_path in derived]
+            )
+        except Exception:  # noqa: BLE001 - queued work stays durable and repeatable
+            log.warning("graph publication could not clear the receipts it covers", exc_info=True)
 
     def _forget_rebuilt_graph_failures(self) -> None:
         """Forget the failures of pages a just-published whole-vault pass derived.
@@ -10609,7 +10651,7 @@ class EpistemicGraphIndex:
                 with conn:
                     changed = 0
                     for path in paths:
-                        file_key = f"file:{path}"
+                        file_key = file_node_key(path)
                         conn.execute("DELETE FROM graph_unit_links WHERE source_path = ?", (path,))
                         changed += conn.execute(
                             "DELETE FROM graph_edges WHERE source_path = ? "
@@ -11067,9 +11109,10 @@ class EpistemicGraphIndex:
                         conn, required_version=rederive.UNIT_LINKS_OWNER_VERSION,
                     ):
                         return None
-                    store_read.require_current_parser(conn)
+                    # A missing referrer can clear an edit. Display reports lag on refusal.
                     view = GraphView(
-                        self.vault_root, conn, keep=keep, resolver=resolver, check=check,
+                        self.vault_root, conn, keep=keep, resolver=resolver,
+                        check=check, exact=True,
                     )
                     return read(view)
                 except GraphSnapshotUnavailable:
@@ -11936,6 +11979,7 @@ class EpistemicGraphIndex:
                     from .vault_store import read as store_read
 
                     registry = store_read.derived_registry(conn)
+                    # A total or membership needs every edge. Report unknown during a pass.
                     if registry is not None and registry.parser_behind:
                         return UnitEdgeResult(status="warming", reason=store_read.DERIVED_BEHIND)
                 if expected_meta is not None:
@@ -13122,31 +13166,57 @@ def _query_meaning(
     instance; an unanchored one uses public. Lookup success never selects.
     None means the selected definitions are unavailable to this caller.
     """
+    from .vault_store import read as store_read
     from .vocabulary import instances
 
-    anchor: str | None = None
+    def meaning(anchor: str) -> tuple[str, Mapping[str, Any] | None] | None:
+        if not view.allowed(anchor):
+            return None
+        parent = view.parent(anchor)
+        definitions = parent.definitions if parent is not None else None
+        if anchor in view.parents.awaiting_parser:
+            if not path:
+                # An old unit hint can precede a current parent with a different vocabulary.
+                return None
+            # The admitted page's own fields select its instance without interpreting old units.
+            snapshot = store_read.snapshot_for_connection(view.conn)
+            meta = snapshot.page_meta(anchor) if snapshot is not None else None
+            if meta is not None:
+                fields = json.loads(meta.frontmatter_json or "{}")
+            elif anchor not in view.interrupted:
+                # Published collection manifests can be indexed outside store_pages.
+                summary = view._summaries([anchor]).get(anchor, {})
+                stored_fields = summary.get("frontmatter_yaml")
+                fields = (
+                    vault_module.yaml_safe_load(stored_fields)
+                    if isinstance(stored_fields, str) else None
+                )
+            else:
+                fields = None
+            if isinstance(fields, Mapping):
+                definitions = view.interpretations.definitions(anchor, fields)
+        if definitions is not None:
+            return definitions.instance_id, definitions.snapshots
+        if parent is not None or _node_by_key(view.conn, _file_key(anchor)) is not None:
+            return instances.PUBLIC_INSTANCE, None
+        return None
+
     if registry_scope is None and path:
-        anchor = _page_rel(path)
+        selected_anchor = meaning(_page_rel(path))
+        if selected_anchor is not None:
+            return selected_anchor
     elif registry_scope is None and unit_ref:
         candidates, _overflow = view.unit_parent_candidates(unit_ref)
         anchored = False
         for candidate in candidates:
-            if not view.allowed(candidate):
+            selected_anchor = meaning(candidate)
+            if selected_anchor is None:
                 continue
-            parent = view.parent(candidate)
-            if parent is not None and parent.definitions is not None:
-                return parent.definitions.instance_id, parent.definitions.snapshots
-            anchored |= (
-                parent is not None or _node_by_key(view.conn, _file_key(candidate)) is not None
-            )
+            if selected_anchor[1] is not None:
+                return selected_anchor
+            anchored = True
         if anchored:
             return instances.PUBLIC_INSTANCE, None
-    if anchor is not None and view.allowed(anchor):
-        parent = view.parent(anchor)
-        if parent is not None and parent.definitions is not None:
-            return parent.definitions.instance_id, parent.definitions.snapshots
-        if parent is not None or _node_by_key(view.conn, _file_key(anchor)) is not None:
-            return str(registry_scope or instances.PUBLIC_INSTANCE), None
     selected = view.interpretations.snapshots(registry_scope)
     return (
         str(registry_scope or instances.PUBLIC_INSTANCE),
@@ -13354,7 +13424,9 @@ def stored_family_edges(
 
     if conn is None:
         raise find_module.RetrievalIndexWarming(site="relation_graph")
-    store_read.require_current_parser(conn)
+    # A missing answer can make a settled question look open. Display handles unknown edges.
+    if store_read.parser_withheld(conn, exact=True):
+        raise find_module.RetrievalIndexWarming(site="relation_graph")
     generation = store_read.derived_registry(conn)
     # A partial projection can turn a negative predicate into a false complete
     # answer; only its dependent read waits.
@@ -16531,6 +16603,11 @@ def _body_wikilink_observations(
     return out
 
 
+def frontmatter_links(value: Any) -> list[str]:
+    """The link targets that a frontmatter value names, as the graph reads a bound field."""
+    return _frontmatter_links(value)
+
+
 def _frontmatter_links(value: Any) -> list[str]:
     out: list[str] = []
     if value is None:
@@ -16751,8 +16828,18 @@ def _target_kind(
     return "file" if exists(_page_rel(target)) else "unresolved"
 
 
+def file_node_key(path: str) -> str:
+    """The key of a file at its canonical vault-relative path, independent of the bound layout."""
+    return f"file:{path}"
+
+
 def _file_key(rel_path: str) -> str:
-    return f"file:{_page_rel(rel_path)}"
+    return file_node_key(_page_rel(rel_path))
+
+
+def page_file_key(rel_path: str) -> str:
+    """The graph key of the page at `rel_path`, as an edge's source or target names it."""
+    return _file_key(rel_path)
 
 
 def _name_mentions_page(
@@ -16808,6 +16895,14 @@ def _hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
 
+def _edge_key(
+    src_key: str, dst_key: str, raw_relation: str, origin: str, source_path: str,
+    source_anchor: str | None,
+) -> str:
+    material = "\n".join((src_key, dst_key, raw_relation, origin, source_path, source_anchor or ""))
+    return f"edge:{_hash(material)}"
+
+
 def _edge(
     src_key: str,
     dst_key: str,
@@ -16839,10 +16934,7 @@ def _edge(
         origin=resolver_origin,
     )
     canonical = resolution.canonical
-    key_material = "\n".join(
-        [src_key, dst_key, raw_relation, origin, source_path, source_anchor or ""]
-    )
-    edge_key = f"edge:{_hash(key_material)}"
+    edge_key = _edge_key(src_key, dst_key, raw_relation, origin, source_path, source_anchor)
     return GraphEdge(
         edge_key,
         src_key,
@@ -17223,6 +17315,9 @@ def _current_unit_status(
     if len(paths) > 1:
         return "ambiguous", paths, seeds, drift_counts, False
     if not paths:
+        if view.parents.parser_pass:
+            # The old parser may have recorded the unit under another parent reference.
+            return "stale", [], [], {**drift_counts, "parser_pass": 1}, False
         return "missing", [], [], drift_counts, False
     return "found", paths, seeds, drift_counts, False
 
@@ -17311,6 +17406,9 @@ def _current_unit_parent_paths(
     current_seeds: list[dict[str, Any]] = []
     drift_counts: dict[str, int] = {}
     for rel in candidates:
+        if view.parents.parser_pass and view.parent(rel) is None:
+            # A reference from an earlier parser cannot seed an exact match.
+            continue
         resolved = _current_page_unit(
             view.vault_root,
             rel,
@@ -17692,9 +17790,15 @@ class GraphView:
         preparation_limit: int | None = None,
         parent_records: semantic_index.StoredParentRecords | None = None,
         governed: bool = False,
+        exact: bool = False,
     ) -> None:
+        from .vault_store import read as store_read
+
         self.vault_root = Path(vault_root)
         self.conn = conn
+        if exact:
+            # A write can rely on an empty iterator without ever visiting a parent or edge.
+            store_read.require_current_parser(conn, exact=True)
         self.parent_records = parent_records
         self.keep = keep
         self.seed_keep = seed_keep if seed_keep is not None else keep
@@ -17723,6 +17827,7 @@ class GraphView:
             allowed_many=admitted_many,
             interpretations=self.interpretations,
             admitted=admitted,
+            parser_pass=store_read.parser_pass_serving(conn),
         )
         self._nodes: dict[str, dict[str, Any] | None] = {}
         self.reads_placeholders = reads_placeholders
@@ -17743,12 +17848,13 @@ class GraphView:
         self._family_target_proofs: dict[tuple[str, str], vault_module.WikilinkMatches] = {}
 
     def _require_current_parser(self) -> None:
+        """Only answers can serve through a pass. Exact views check at construction."""
         from .vault_store import read as store_read
 
         store_read.require_current_parser(self.conn)
 
     def _summaries(self, paths: list[str]) -> dict[str, Mapping[str, Any]]:
-        self._require_current_parser()
+        self._require_current_parser()  # Answer reads can skip stale summaries.
         if self.source_limit is not None:
             return self._bounded_summaries(paths)
         summaries: dict[str, Mapping[str, Any]] = {}
@@ -17874,7 +17980,7 @@ class GraphView:
 
     def parent(self, rel_path: str) -> semantic_index.SelectedParent | None:
         """The admitted page's selected interpretation, or None when unavailable."""
-        self._require_current_parser()
+        self._require_current_parser()  # A stale parent contributes no unit.
         self.preflight([rel_path])
         if rel_path in self.interrupted:
             return None
@@ -18012,7 +18118,7 @@ class GraphView:
 
     def unit_parent_candidates(self, unit_ref: str) -> tuple[list[str], bool]:
         """Admit indexed parents before interpretation, diagnostics, or the cap."""
-        self._require_current_parser()
+        self._require_current_parser()  # An empty lookup during the pass is inconclusive.
         parent_ref, separator, _fragment = str(unit_ref or "").rpartition("#")
         if not separator or not parent_ref:
             return [], False
@@ -18217,7 +18323,10 @@ class GraphView:
         `exomem_edge_behaves(EDGE_COLUMNS, behaviour)` returns 1 or 0 for whether the served
         relation has that behaviour, and NULL on the same candidates.
         """
-        self._require_current_parser()
+        # Edge counts and `proven_empty_for_write` need a complete graph.
+        from .vault_store import read as store_read
+
+        store_read.require_current_parser(self.conn, exact=True)
         # SQLite asks for a row's relation and status back to back; keeping only
         # the last row serves both without holding one object per edge.
         last: list[Any] = [None, None]
@@ -18249,7 +18358,7 @@ class GraphView:
     def node(self, key: str) -> dict[str, Any] | None:
         # These prefixes are the graph's closed node-key protocol for semantic occurrences.
         if key.startswith(("unit:", "block:")):
-            self._require_current_parser()
+            self._require_current_parser()  # An answer can omit a stale node.
         if key not in self._nodes:
             path = self.node_path(key) if self.source_limit is not None else None
             if path is not None:
@@ -18362,7 +18471,7 @@ class GraphView:
 
     def _land(self, row: dict[str, Any]) -> dict[str, Any]:
         """Land a fragment on the unit the target page's own interpretation names."""
-        self._require_current_parser()
+        self._require_current_parser()  # A stale target cannot identify a unit.
         metadata = dict(row.get("metadata") or {})
         if "alias_anchor" in metadata:
             return self._land_alias(row, metadata)

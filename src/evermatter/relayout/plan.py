@@ -13,8 +13,8 @@ nothing, takes no lease and holds no page body after it has used it. It reads in
    Pointer fields come from the first pass's facts (`pointers.plan_pointers`).
 
 The disclosure diff (`relayout/disclosure.py`) reads a built `RelayoutPlan`: `moved` maps every
-moved file to its new path, `facts` holds the page facts of the first pass, `registry` is the
-loaded vocabulary and `flattened` holds the paths that the flat-partition alternative changes.
+moved file to its new path, `facts` holds the page facts of the first pass, and `registry`
+holds the loaded vocabulary.
 The apply, verify and revert steps use `moves`, `moved`, `links` and `pointers` as the list of
 what to write, and `collection_links` as the list of edits that the owners of the collection
 and part pages receive: the plan reads those pages and writes none of them.
@@ -25,6 +25,7 @@ files and parse bytes through `inventory`, and only the source of the bytes diff
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 import time
 from collections import Counter, defaultdict
@@ -32,20 +33,32 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 
-from .. import extraction_parts, layout, obsidian_links, vault
+from .. import (
+    extraction_parts,
+    kbdir,
+    layout,
+    note_types,
+    obsidian_links,
+    pointer_write,
+    project_keys,
+    reserved_paths,
+    structured_collections,
+    vault,
+)
+from ..cli_ops import OpError
 from ..held_fs import vault_name_key
 from ..vault_store import read
-from . import alternatives
-from .disclosure import Disclosure, flatten_report
+from . import alternatives, collection_move, part_move, repoint, reverse, reverse_links
+from .disclosure import Disclosure
 from .disclosure import build as build_disclosure
-from .facts import PageFact, read_fact
+from .facts import PageFact
 from .inventory import Inventory, open_inventory
 from .links import LinkRewriter, LinkScan
-from .pointers import PointerPlan, plan_pointers
+from .pointers import PointerEdit, PointerNote, PointerPlan, plan_pointers
 
 #: The owner choices that the primary plan makes, named as the alternatives name them.
 CHOICES = {
-    "partitions": "keep",
+    "partitions": "flatten",
     "filenames": "title",
     "uniqueness": "vault_wide",
     "outside_content": "unmanaged",
@@ -109,14 +122,23 @@ class RelayoutPlan:
     registry: layout.Registry
     unmappable: tuple[layout.Unmappable, ...]
     unregistered_folders: tuple[tuple[str, int], ...]
+    #: Generated navigation pages directly in `Notes/` that keep that folder in `root`, such as the nested hub.
+    kept_in_notes: tuple[str, ...]
+    #: Pages directly in `Notes/` that move to the vault root, where `root` has no `Notes/` level.
+    moved_from_notes: tuple[str, ...]
     links: LinkScan
     pointers: PointerPlan
     outside: tuple[OutsideSummary, ...]
+    outside_files: tuple[str, ...]
+    outside_facts: Mapping[str, PageFact]
     collisions: tuple[TopLevelCollision, ...]
     alternatives: dict[str, object]
     hidden_entries: tuple[str, ...]
+    reverts: str | None = None
+    restored_from: Mapping[str, str] = field(default_factory=dict)
     collection_links: LinkScan = field(default_factory=LinkScan)
-    flattened: Mapping[str, str] = field(default_factory=dict)
+    collection_pointers: tuple[PointerEdit, ...] = ()
+    preview_digest: str | None = None
     disclosure: Disclosure | None = None
     diagnostics: dict[str, object] = field(default_factory=dict)
 
@@ -137,6 +159,8 @@ class RelayoutPlan:
             "truncated_names": sum(1 for move in moves if move.truncated),
             "corrected_names": sum(1 for move in moves if move.corrections),
             "unmappable_files": len(self.unmappable),
+            "pages_kept_in_notes": len(self.kept_in_notes),
+            "pages_moved_from_notes_to_the_root": len(self.moved_from_notes),
             "pages_scanned_for_links": links.pages_scanned,
             "links": links.links,
             "links_to_attachments": links.attachment_links,
@@ -157,7 +181,7 @@ class RelayoutPlan:
             + self.collection_links.counts.to_retired_collection_paths,
             "pages_in_collection_and_part_pages_scanned": self.collection_links.counts.pages_scanned,
             "link_edits_in_collection_and_part_pages": self.collection_links.counts.edits,
-            "pointer_edits": len(self.pointers.edits),
+            "pointer_edits": len(self.pointers.edits) + len(self.collection_pointers),
             "pointers_left": len(self.pointers.left),
             "outside_links_into_managed_folder": len(self.links.outside),
             "outside_links_that_break": sum(1 for link in self.links.outside if link.breaks),
@@ -177,45 +201,25 @@ def _obsidian_config(vault_root: Path) -> str:
     return "managed_root" if in_managed else "absent"
 
 
-def _read_facts(inventory: Inventory) -> tuple[dict[str, PageFact], list[str]]:
-    """The first pass: the facts of every managed Markdown file, and the files that could not be read."""
-    facts: dict[str, PageFact] = {}
-    unreadable: list[str] = []
-    for path, data in inventory.read_all(item.path for item in inventory.managed if item.markdown):
-        if data is None:
-            unreadable.append(path)
-        facts[path] = read_fact(path, data)
-    return facts, unreadable
-
-
 def _resolver_entries(
-    inventory: Inventory, facts: Mapping[str, PageFact]
-) -> tuple[list[tuple[str, str | None]], list[str]]:
-    """The `(path, title)` of every Markdown file that today's resolver sees, and the outside titles' unreadable files.
+    facts: Mapping[str, PageFact], outside_facts: Mapping[str, PageFact],
+) -> list[tuple[str, str | None]]:
+    """The `(path, title)` of every Markdown file that today's resolver sees.
 
     The resolver sees the files a vault walk reaches, which is a judgment about the path alone.
     """
-    entries: list[tuple[str, str | None]] = []
-    unreadable: list[str] = []
-    for path, fact in facts.items():
-        if read.walk_member(path):
-            entries.append((path, fact.display_title))
-    for entry in inventory.outside.values():
-        for path in entry.markdown:
-            if not read.walk_member(path):
-                continue
-            data = inventory.read(path)
-            if data is None:
-                unreadable.append(path)
-            entries.append((path, read_fact(path, data).display_title))
-    return entries, unreadable
+    return [
+        (path, fact.display_title)
+        for catalogue in (facts, outside_facts) for path, fact in catalogue.items()
+        if read.walk_member(path)
+    ]
 
 
 def _place_all(
     inventory: Inventory, facts: Mapping[str, PageFact], registry: layout.Registry
 ) -> list[layout.Placement]:
     placements: list[layout.Placement] = []
-    files = frozenset(item.path for item in inventory.managed)
+    files = frozenset(vault_name_key(item.path) for item in inventory.managed)
     for item in inventory.managed:
         fact = facts.get(item.path)
         placement = layout.place(
@@ -256,6 +260,21 @@ def _moves(
     return tuple(moves)
 
 
+def _file_parent_conflicts(moved: Mapping[str, str]) -> list[layout.Unmappable]:
+    """Find destinations that would use the same path for a file and a parent folder."""
+    sources = {vault_name_key(new): old for old, new in moved.items()}
+    conflicts: dict[str, str] = {}
+    for key, old in sources.items():
+        parent = key.rpartition("/")[0]
+        while parent:
+            if parent in sources:
+                conflicting = sources[parent]
+                conflicts.setdefault(conflicting, old)
+                conflicts.setdefault(old, conflicting)
+            parent = parent.rpartition("/")[0]
+    return [layout.Unmappable(path, "file_would_be_parent", (other,)) for path, other in conflicts.items()]
+
+
 def _outside_summaries(inventory: Inventory, links: LinkScan) -> tuple[OutsideSummary, ...]:
     held: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     for link in links.outside:
@@ -274,10 +293,34 @@ def _outside_summaries(inventory: Inventory, links: LinkScan) -> tuple[OutsideSu
     )
 
 
-def _collisions(inventory: Inventory, moved: Mapping[str, str]) -> tuple[TopLevelCollision, ...]:
+def _collisions(
+    inventory: Inventory, moved: Mapping[str, str], target: layout.Layout,
+) -> tuple[TopLevelCollision, ...]:
     """New top-level names that equal an existing outside entry under the vault's name comparison."""
     outside = {vault_name_key(name): name for name in inventory.outside}
+    if target is layout.Layout.NESTED:
+        wrapper = outside.get(vault_name_key(kbdir.managed_root_key(layout=target)))
+        if wrapper is None:
+            return ()
+        entry = inventory.outside[wrapper]
+        if not entry.is_directory:
+            return (TopLevelCollision(wrapper, wrapper, len(moved)),)
+        files = {
+            vault_name_key(path): path for path in (*entry.markdown, *entry.attachments)
+            if reserved_paths.classify_logical(path).descriptor_id != reserved_paths.REPLICA_DESCRIPTOR_ID
+        }
+        occupied: Counter[str] = Counter()
+        for path in moved.values():
+            while path:
+                if (found := files.get(vault_name_key(path))) is not None:
+                    occupied[found] += 1
+                    break
+                path = path.rpartition("/")[0]
+        return tuple(TopLevelCollision(wrapper, path, count) for path, count in sorted(occupied.items()))
     files: Counter[str] = Counter(new.split("/", 1)[0] for new in moved.values())
+    product_names = layout.product_names(inventory.root)
+    claimed = {vault_name_key(name) for name in files}
+    files.update({name: 0 for key, name in outside.items() if key in product_names and key not in claimed})
     return tuple(
         TopLevelCollision(name, outside[vault_name_key(name)], count)
         for name, count in sorted(files.items())
@@ -288,19 +331,12 @@ def _collisions(inventory: Inventory, moved: Mapping[str, str]) -> tuple[TopLeve
 def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> RelayoutPlan:
     """Plan the move of the vault at `vault_root` to the `target` layout, writing nothing.
 
-    Raises `layout.LayoutError` when the layout cannot be read, when the vault is already in
-    the target layout, or when the target is not `root`: no other direction exists yet.
+    A move back to `nested` needs the current store's recorded move to `root`.
     """
     started = time.monotonic()
     root = Path(vault_root)
     wanted = layout.Layout(target)
     resolved = layout.inspect(root)
-    if wanted is not layout.Layout.ROOT:
-        raise layout.LayoutError(
-            "RELAYOUT_TARGET_UNSUPPORTED",
-            f"A relayout to {wanted.value} is not available.",
-            "Plan the move to `root`.",
-        )
     if resolved.layout is wanted:
         raise layout.LayoutError(
             "RELAYOUT_NOTHING_TO_DO",
@@ -311,11 +347,29 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
     marks: dict[str, float] = {}
     with open_inventory(root) as inventory:
         marks["inventory"] = time.monotonic()
-        facts, unreadable = _read_facts(inventory)
-        entries, unreadable_outside = _resolver_entries(inventory, facts)
-        placements = _place_all(inventory, facts, registry)
+        facts, unreadable = inventory.page_facts()
+        outside_facts, unreadable_outside = inventory.outside_facts()
+        entries = _resolver_entries(facts, outside_facts)
+        reverts = None
+        audit = {}
+        recorded = {}
+        restorations = {}
+        if wanted is layout.Layout.NESTED:
+            reverts, rows, audit = inventory.prior_layout_move()
+            recorded = reverse.restored_paths(rows, inventory.managed, facts)
+            restorations = reverse_links.recorded_pages(audit, recorded)
+            projects = project_keys.load_project_registry(root)
+            placements = [
+                reverse.placement(root, item, facts.get(item.path), recorded.get(item.path), registry, projects)
+                for item in inventory.managed
+            ]
+        else:
+            placements = _place_all(inventory, facts, registry)
         allocations = layout.allocate(placements)
         moved = layout.final_paths(placements, allocations)
+        path_conflicts = _file_parent_conflicts(moved)
+        for conflict in path_conflicts:
+            del moved[conflict.current_path]
         marks["facts"] = time.monotonic()
 
         outside_markdown = [path for entry in inventory.outside.values() for path in entry.markdown]
@@ -327,12 +381,14 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
         ]
         post_index = obsidian_links.build_index([*markdown_moved.values(), *outside_markdown])
         resolver = vault.WikilinkResolver.from_entries(root, entries)
+        source = layout.managed_of(root)
         rewriter = LinkRewriter(
             resolver,
             root,
             moved,
             post_index,
             {path.removesuffix(".md"): path for path, _title in entries},
+            source=source,
             attachments_today=obsidian_links.build_attachment_index(
                 [
                     *(item.path for item in inventory.managed if not item.markdown),
@@ -348,28 +404,75 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
         )
         scan = LinkScan()
         foreign = LinkScan()
+        pointers = plan_pointers(facts.values(), moved, rewriter)
+        by_page: dict[str, list[PointerEdit]] = defaultdict(list)
+        for edit in pointers.edits:
+            by_page[edit.page].append(edit)
+        identities = Counter(
+            fact.exomem_id for pages in (facts, outside_facts) for fact in pages.values() if fact.exomem_id
+        )
+        approval_rows: list[tuple[str, str, str]] = []
+        collection_pointers = []
+        collection_failures = []
+        unmanaged = tuple(sorted(inventory.outside)) if wanted is layout.Layout.ROOT else ()
+        destination = kbdir.Managed(wanted, unmanaged)
+        declarations = inventory.collection_declarations
         pages = [item for item in inventory.managed if item.markdown]
         for item, (_, data) in zip(
             pages, inventory.read_all(item.path for item in pages), strict=True
         ):
             # A collection page and a part page have another owner; its links are counted apart.
             into = scan if item.owned else foreign
+            data = declarations.get(item.path, data)
             if data is None:
                 into.counts.unreadable_pages += 1
                 continue
-            rewriter.scan_managed(into, item.path, data, frozenset(facts[item.path].ingested))
+            # Another owner can keep a link that still names the same file after the move.
+            first = len(into.edits)
+            rewriter.scan_managed(into, item.path, data, restorations.get(item.path), preserve_valid=not item.owned)
+            edits = into.edits[first:]
+            fields = by_page.get(item.path, ())
+            prior = recorded.get(item.path)
+            restore = repoint.recorded_scalars(audit, prior) if item.owned else part_move.restored_scalars(audit, prior)
+            updated = None
+            if fields or any(edit.region == "frontmatter" for edit in edits):
+                # The apply writes these bytes; the plan refuses a value that would not read back as planned.
+                try:
+                    updated, _ = repoint.prepare(item.path, data, links=edits, pointers=fields, restore=restore)
+                except OpError as error:
+                    pointers.failures.append(PointerNote(item.path, "frontmatter", "", error.message))
+                    continue
+            if (edits or fields) and item.path in moved and vault.in_append_only_tree(item.path, layout=resolved.layout):
+                unsupported = next((
+                    edit for edit in (*edits, *(field for field in fields if field.target_path is not None))
+                    if (target_fact := (facts.get(edit.target_path or "") or outside_facts.get(edit.target_path or ""))) is None
+                    or not target_fact.exomem_id or identities[target_fact.exomem_id] != 1
+                ), None)
+                if unsupported is not None:
+                    field = unsupported.field if isinstance(unsupported, PointerEdit) else "wikilink"
+                    pointers.failures.append(PointerNote(item.path, field, unsupported.old, "target needs a unique memory id"))
+                else:
+                    if updated is None:
+                        updated, _ = repoint.prepare(item.path, data, links=edits, pointers=fields, restore=restore)
+                    if updated != data:
+                        approval_rows.append((moved[item.path], hashlib.sha256(data).hexdigest(), hashlib.sha256(updated).hexdigest()))
+            if not item.owned and item.path in moved:
+                try:
+                    collection_pointers.extend(collection_move.plan_pointers(
+                        root, item.path, data, source, destination, moved, audit, recorded.get(item.path),
+                    ))
+                except (structured_collections.CollectionError, OpError, vault.FrontmatterError) as error:
+                    collection_failures.append(PointerNote(item.path, "collection declaration", "", str(error)))
         for path, data in inventory.read_all(outside_markdown):
             if data is not None:
                 rewriter.scan_outside(scan, path, data)
-        pointers = plan_pointers(facts.values(), moved, rewriter)
+        pointers.failures.extend(collection_failures)
         marks["links"] = time.monotonic()
 
-        built = alternatives.build(
+        alternative_counts = alternatives.build(
             placements=placements,
             primary=allocations,
-            primary_paths=moved,
             facts=facts,
-            registry=registry,
         )
         marks["alternatives"] = time.monotonic()
         part_folders = {
@@ -392,21 +495,37 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
             moved=moved,
             facts=facts,
             registry=registry,
-            unmappable=allocations.unmappable,
+            unmappable=tuple(sorted((*allocations.unmappable, *path_conflicts), key=lambda item: item.current_path)),
             unregistered_folders=tuple(sorted(unregistered.items())),
+            kept_in_notes=tuple(sorted(
+                placement.current_path
+                for placement in placements
+                if wanted is layout.Layout.ROOT
+                and placement.fixed_because is layout.FixedBecause.NAVIGATION
+                and placement.new_dir.casefold() == note_types.NOTES_FOLDER.casefold()
+            )),
+            moved_from_notes=tuple(sorted(
+                placement.current_path
+                for placement in placements
+                if wanted is layout.Layout.ROOT and not placement.new_dir
+                and posixpath.dirname(kbdir.managed_split(placement.current_path, layout=layout.Layout.NESTED) or "").casefold()
+                == note_types.NOTES_FOLDER.casefold()
+            )),
             links=scan,
             pointers=pointers,
             outside=_outside_summaries(inventory, scan),
-            collisions=_collisions(inventory, moved),
-            alternatives=built.report,
+            outside_files=inventory.outside_files(),
+            outside_facts=outside_facts,
+            collisions=_collisions(inventory, moved, wanted),
+            alternatives=alternative_counts,
             collection_links=foreign,
-            flattened=built.flattened,
+            collection_pointers=tuple(collection_pointers),
+            preview_digest=pointer_write.preview_digest_from_hashes(moved, approval_rows) if approval_rows else None,
             hidden_entries=tuple(inventory.hidden),
+            reverts=reverts,
+            restored_from=recorded,
         )
         result.disclosure = build_disclosure(result, root)
-        flat = built.report["o1_flatten"]
-        if isinstance(flat, dict):
-            flat["scopes_whose_members_change"] = flatten_report(result.disclosure)
         marks["disclosure"] = time.monotonic()
         stages = list(marks.items())
         timings = {
@@ -415,7 +534,8 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
         }
         timings["total"] = round(time.monotonic() - started, 3)
         result.diagnostics = {
-            "link_self_check_failures": [asdict(miss) for miss in scan.failures],
+            "link_self_check_failures": [asdict(miss) for miss in (*scan.failures, *foreign.failures)],
+            "unrestored_link_offsets": scan.unrestored | foreign.unrestored,
             "pointer_failures": [
                 {"page": note.page, "field": note.field, "value": note.value, "reason": note.reason}
                 for note in pointers.failures
@@ -426,7 +546,7 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
             "part_folders": len(part_folders),
             "registry_findings": list(registry.findings),
             "limits": [
-                "A link that resolves to no page and names a path inside a collection layer counts as a link to a retired collection path; the collection store is not read, so a path that never existed counts there too.",
+                "A link that resolves to no page and names a collection path counts as retired. This count can include paths that never existed.",
             ],
             READ_KEY: {
                 "mode": "store" if inventory.revision is not None else "file",

@@ -1,16 +1,20 @@
 """The user turns of an incident case, shared by both actors and by the judge.
 
-A case gives ``prompt`` (one user turn) or ``turns`` (several, played in order in one session). An optional
-``follow_up`` is played after the main session ends, on the same vault: one turn in one NEW session, or a list
-with one entry per NEW session, in order, each entry one turn or a list of turns that the session plays in order.
+A case gives ``prompt`` (one user turn) or ``turns`` (several, played in order in one session). A turn of
+``turns`` is a string, or an object ``{"prompt", "queued"}`` whose ``queued`` message is sent while the agent
+is still working on that turn. An optional ``follow_up`` is played after the main session ends, on the same
+vault: one turn in one NEW session, or a list with one entry per NEW session, in order, each entry one turn or
+a list of turns that the session plays in order.
 """
 
 from __future__ import annotations
 
 
 def user_turns(case: dict) -> list[str]:
-    """The turns of the case's main session: its ``turns``, or its one ``prompt``."""
-    return list(case["turns"]) if "turns" in case else [case["prompt"]]
+    """The prompt of each turn of the case's main session: its ``turns``, or its one ``prompt``."""
+    if "turns" not in case:
+        return [case["prompt"]]
+    return [turn if isinstance(turn, str) else turn["prompt"] for turn in case["turns"]]
 
 
 def later_sessions(case: dict) -> list[list[str]]:
@@ -29,15 +33,35 @@ def later_label(number: int, count: int) -> str:
     return "follow_up" if count == 1 else f"follow_up {number}"
 
 
-def transcript(turns: list[str], answers: list[str]) -> tuple[str, str]:
+def queued_turns(case: dict) -> dict[int, dict]:
+    """The queued message of each turn that has one, by the turn's 1-based number."""
+    return {
+        number: turn["queued"]
+        for number, turn in enumerate(case.get("turns", ()), 1)
+        if isinstance(turn, dict) and "queued" in turn
+    }
+
+
+def transcript(
+    turns: list[str], answers: list[str], queued: dict[int, dict] | None = None
+) -> tuple[str, str]:
     """The user turns and the answers as the judge reads them: ``(turn text, answer text)``.
 
     One turn reads as it always has. Several read numbered, so that a claim made in any turn is judged
-    against the turn it answers.
+    against the turn it answers. A message queued while the agent worked on turn ``n`` follows that turn,
+    marked as sent mid-turn, because the judge decides what the person said and when.
     """
-    if len(turns) == 1:
+    queued = queued or {}
+    if len(turns) == 1 and not queued:
         return turns[0], answers[0]
+
+    def turn_text(number: int, turn: str) -> str:
+        text = f"[turn {number}] {turn}"
+        if number in queued:
+            text += f"\n[sent while the agent was working on turn {number}] {queued[number]['text']}"
+        return text
+
     return (
-        "\n\n".join(f"[turn {n}] {turn}" for n, turn in enumerate(turns, 1)),
+        "\n\n".join(turn_text(n, turn) for n, turn in enumerate(turns, 1)),
         "\n\n".join(f"[answer {n}]\n{answer}" for n, answer in enumerate(answers, 1)),
     )

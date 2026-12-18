@@ -19,6 +19,7 @@ from .vault import (
     VaultPathError,
     folder_split_warnings,
     in_curated_tree,
+    kept_name_refusal,
     resolve_under_vault,
     respell_new_path,
     write_log_entry,
@@ -75,6 +76,10 @@ def create_directory(
     access_reason = access.writable_reason(vault_root, rel_path)
     if access_reason is not None:
         raise CreateDirectoryError(code="READONLY_PROTECTED", reason=access_reason)
+    # Reads open such a name as written, so a folder created under one would hold pages no writer reaches. It
+    # follows the read-only refusal, which no caller overrides, and precedes curated's override.
+    if (kept := kept_name_refusal(rel_path, action=None, leaf_is_folder=True)) is not None:
+        raise CreateDirectoryError(code="UNSAFE_PATH", reason=kept)
 
     curated = in_curated_tree(rel_path)
     if curated and not allow_curated:

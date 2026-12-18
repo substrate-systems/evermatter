@@ -12,8 +12,13 @@ import pytest
 from test_connector_boundary import (
     configured_boundary as configured_boundary,  # noqa: F401, PLC0414
 )
+from test_managed_collections_migration import (
+    coordinator_url as coordinator_url,  # noqa: F401, PLC0414
+)
 from test_private_vocabulary_instances import SCOPE, private_instances  # noqa: F401
 from test_recent_promotions import _as
+from test_vault_store_migration import migrate_apply
+from test_vault_store_migration import vault as store_vault  # noqa: F401
 from test_vocabulary_registries import _served
 
 from evermatter import commands, vocabulary_delta
@@ -392,3 +397,97 @@ def test_a_caller_whose_declared_purpose_withholds_the_history_is_not_served_row
     assert "vocabulary_delta" not in packet_for("marketing", "marketing-first")
     assert _keys(packet_for(None, "no-purpose").get("vocabulary_delta")) == ["vault.hosts"]
     assert "vocabulary_delta" not in packet_for("marketing", "marketing-after")
+
+
+def test_an_unchanged_vault_reads_no_registry_again_and_a_promotion_is_read_at_the_next_activation(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches the owner's admission pass loading every registry on every activation, and a kept pass hiding a save.
+
+    The pass is kept under every input it reads, so an activation over an unchanged vault loads no registry, and
+    a registry save moves the overlay's identity, so the next activation reads it and owes the new entry.
+    """
+    from test_recent_promotions import _save_relation
+
+    from evermatter.vocabulary import registry
+
+    loads: list[str] = []
+    real_load = registry.load
+
+    def counted_load(spec, *args, **kwargs):
+        loads.append(spec.name)
+        return real_load(spec, *args, **kwargs)
+
+    monkeypatch.setattr(registry, "load", counted_load)
+
+    def activate() -> list[str]:
+        packet = {"budget": {"limit_chars": 4000, "used_chars": 0}}
+        with library_scope():
+            vocabulary_delta.for_packet(vault, packet)
+        return _keys(packet.get("vocabulary_delta"))
+
+    _as(monkeypatch, "session-a")
+    _save_relation(vault, "vault.hosts", parent="relates_to")
+    _as(monkeypatch, "session-b")
+    assert activate() == ["vault.hosts"]
+
+    loads.clear()
+    assert activate() == []
+    assert activate() == []
+    assert loads == [], "an unchanged vault must not load its registries again"
+
+    _as(monkeypatch, "session-a")
+    _save_relation(vault, "vault.runs", parent="relates_to")
+    _as(monkeypatch, "session-b")
+    loads.clear()
+    assert activate() == ["vault.runs"]
+    assert "relations" in loads
+
+
+def test_a_stored_commit_to_an_overlay_moves_the_kept_owner_pass(
+    store_vault: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    """Catches a kept owner pass that misses a stored overlay commit, which no file stat sees.
+
+    In store mode the overlay's file is only a projection, here never written, so the key must move with the
+    stored page itself, or the owner keeps the old vocabulary until the process restarts.
+    """
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.vault_store import write
+    from evermatter.vocabulary import registry, registry_specs
+
+    root = store_vault
+    assert migrate_apply(root) == 0
+    loads: list[str] = []
+    real_load = registry.load
+
+    def counted_load(spec, *args, **kwargs):
+        loads.append(spec.name)
+        return real_load(spec, *args, **kwargs)
+
+    monkeypatch.setattr(registry, "load", counted_load)
+
+    def activate() -> None:
+        packet = {"budget": {"limit_chars": 4000, "used_chars": 0}}
+        with library_scope():
+            vocabulary_delta.for_packet(root, packet)
+
+    _as(monkeypatch, "session-b")
+    activate()
+    assert "relations" in loads
+    loads.clear()
+    activate()
+    activate()
+    assert loads == [], "an unchanged stored vault must keep the owner's pass"
+
+    overlay = registry_specs()["relations"].overlay(root).relative_to(root).as_posix()
+    body = b"schema_version: 1\nextensions:\n  x.moors: {parent: relates_to, description: Ties a vessel to}\n"
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
+        write.commit(CollectionWriter(root, handle), write.StoreChange(
+            write.Origin.GOVERNED, "test", puts=(write.PagePut(overlay, body),),
+        ))
+    assert not (root / overlay).exists() or (root / overlay).read_bytes() != body, "the commit must not reach the file"
+    loads.clear()
+    activate()
+    assert "relations" in loads, "a stored overlay commit must move the key"

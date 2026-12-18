@@ -49,6 +49,7 @@ from . import (
     trash_metadata,
 )
 from .cli_ops import OpError
+from .governance.principal import owner_local_thread
 from .import_stage import Identity
 
 log = logging.getLogger(__name__)
@@ -1836,7 +1837,8 @@ def start(vault_root: Path) -> threading.Thread | None:
                 raise RuntimeError("original fixity is stopping")
             return _thread
         _stop.clear()
-        thread = threading.Thread(target=_run, args=(Path(vault_root).resolve(),), name="exomem-original-fixity",
+        thread = threading.Thread(target=owner_local_thread(_run), args=(Path(vault_root).resolve(),),
+                                  name="exomem-original-fixity",
                                   daemon=True)
         _thread = thread
         thread.start()
@@ -1863,8 +1865,15 @@ def _run(vault: Path) -> None:
         clear_staging(vault)
     except Exception:  # noqa: BLE001 - a leftover temporary costs disk space, never a verification
         log.warning("original fixity: leftover staged copies stayed", exc_info=True)
+    from . import serving_vault
+
     walked_at: float | None = None
     while not _stop.is_set():
+        if serving_vault.read_only(vault):
+            # A pass may restore an original into the vault, so a read-only vault defers every pass until a
+            # process without the mode runs it (name-the-serving-vault D12).
+            _stop.wait(pass_seconds())
+            continue
         try:
             with foreground_priority.bulk(stop=_stop):
                 if walked_at is None or time.time() - walked_at >= walk_seconds():

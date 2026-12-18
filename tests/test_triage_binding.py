@@ -18,6 +18,7 @@ from evermatter import (
     mutation_lock,
     review_ids,
     review_state,
+    serving_vault,
     writer_lease,
 )
 from evermatter.cli_ops import OpError
@@ -203,7 +204,7 @@ def test_busy_refusal_keeps_holder_age_and_caller_wait_in_diagnostics(wait_field
     message = reply["error"]["message"]
     assert message == (
         "Memory is busy with another change right now. Try again in about 5 seconds. "
-        "Nothing was saved."
+        "Nothing was saved. " + serving_vault.FAILED_WRITE_RULE
     )
     assert reply["error"]["diagnostics"] == {
         "holder_operation": "triage_memory", "holder_age_seconds": 120.1, "caller_wait_seconds": 4.3,
@@ -219,9 +220,53 @@ def test_busy_refusal_omits_unknown_holder_diagnostics() -> None:
     )
     assert reply["error"]["message"] == (
         "Memory is busy with another change right now. Try again in about 5 seconds. "
-        "Nothing was saved."
+        "Nothing was saved. " + serving_vault.FAILED_WRITE_RULE
     )
     assert reply["error"]["diagnostics"] == {"caller_wait_seconds": 0.0}
+
+
+def test_a_busy_store_refusal_names_its_holder_in_diagnostics_and_not_in_the_message() -> None:
+    refusal = {
+        "code": "COLLECTION_STORE_BUSY", "status": "retryable", "committed": False,
+        "store_thread": {
+            "alive": True, "queued_requests": 2, "stack_status": "captured", "frames": [],
+            "occupant": {"execution": "unit", "site": "maintenance_jobs:store_unit:1684",
+                         "command": "edit_memory", "held_ms": 41234.56},
+        },
+    }
+    reply = agent_refusal.reply(
+        refusal, None, command="triage_memory", called={}, parameters=(),
+        write=True, full=False, envelope=refusal,
+    )
+    assert reply["error"]["message"] == (
+        "Records are busy with other work right now. Try again in about 5 seconds. "
+        "Nothing was saved. " + serving_vault.FAILED_WRITE_RULE
+    )
+    assert reply["error"]["diagnostics"] == {
+        "holder_operation": "maintenance_jobs:store_unit:1684", "holder_kind": "unit", "holder_command": "edit_memory",
+        "queued_requests": 2, "holder_age_seconds": 41.2,
+    }
+
+
+def test_a_busy_refusal_wrapped_from_the_store_still_names_the_store_thread_holder() -> None:
+    # The maintenance job re-raises the store's busy as a lock busy with no holder: the cause chain keeps it.
+    from evermatter.cli_ops import OpError
+
+    store = OpError("COLLECTION_STORE_BUSY", "busy", details={"store_thread": {
+        "queued_requests": 1, "occupant": {"execution": "unit", "site": "maintenance_jobs:store_unit:1684",
+                                           "command": None, "held_ms": 2000.0},
+    }})
+    wrapper = OpError("MUTATION_BUSY", "busy", details={"status": "retryable", "committed": False})
+    wrapper.__cause__ = store
+    reply = agent_refusal.reply(
+        wrapper.as_public_dict(), wrapper, command="triage_memory", called={}, parameters=(),
+        write=True, full=False, envelope={},
+    )
+    diagnostics = {k: v for k, v in reply["error"]["diagnostics"].items() if not k.startswith("producer_")}
+    assert diagnostics == {
+        "holder_operation": "maintenance_jobs:store_unit:1684", "holder_kind": "unit",
+        "queued_requests": 1, "holder_age_seconds": 2.0,
+    }
 
 
 def test_busy_refusal_omits_the_placeholder_for_another_process_holder() -> None:

@@ -47,6 +47,22 @@ bash scripts/upgrade.sh --profile standard
 bash scripts/upgrade.sh --package-version 0.80.0 --cli-sync always
 ```
 
+### Which dependency versions the service installs
+
+The installed launcher runs the upgrade. An older launcher can still resolve newer dependencies even when the worker package contains a lock.
+Once the worker serves a release with lock support, refresh the launcher with `--refresh-launcher`.
+An unattended upgrade also refreshes it when a trigger fires.
+The next staging run reports the profile, dependency source and lock digest on standard error and saves them in `dependencies.json` beside the release.
+A release without a lock resolves dependencies from its package metadata.
+
+The managed Linux installer, launcher refresh and rehearsal use the same profile locks.
+Configure a package mirror as uv reads it: in `uv.toml`, or with `UV_DEFAULT_INDEX`, `UV_INDEX` or find-links.
+When uv reports a source other than PyPI and every pin of the release's hashed requirements export resolves through it, the install uses that export.
+Otherwise it uses the lock with direct download URLs, which older releases also carry.
+The mirror must serve the pinned wheels, including the CUDA build for profiles that use PyTorch.
+For GPU work on Linux, check that the driver supports the CUDA version of the wheel.
+The Linux lock selects the CUDA build of torch that `pyproject.toml` pins.
+
 For a personal candidate that has not been published, the staging module also
 accepts a local wheel directly. Supply the full source commit that produced the
 wheel; staging copies the artifact into its owner-only release directory and
@@ -286,11 +302,15 @@ exits 1.
    launcher. Otherwise the run stops nothing and the report names the step to take.
 4. The unit's main process is the only listener on its port.
 5. No full lexical repair is running.
-6. The serving release resolves as a launcher install (`uv pip install --dry-run`).
-7. The launcher's frozen package set installs from the local uv cache with `uv pip install
-   --offline` into a throwaway venv under the run's scratch directory, which the script then
-   deletes. The venv needs disk for the launcher's packages. A failure here means the
-   rollback would not work, so the run does not stop the unit.
+6. The launcher can install the serving release and its profile dependencies (`uv pip install --dry-run`).
+7. The script saves a private copy of the launcher in the managed runtime. It verifies
+   the files, interpreter, version and package list offline. The launcher needs a dedicated
+   virtual environment on the runtime filesystem and a writable parent directory.
+   Install wheels that keep their code inside that environment. Editable packages and external
+   import paths prevent the refresh. The script supports the standard import hooks from uv and setuptools.
+   Replace packages that install other import hooks before retrying. Allow space for a full copy and ongoing writes.
+   The script checks space before copying and reserves room for recovery records before shutdown.
+   If a check fails, the unit keeps running.
 8. A new vault backup completes with no findings. The script uses the active worker's
    interpreter and reads `EVERMATTER_VAULT_PATH` and `EVERMATTER_STATE_ROOT` from `service.env`.
    It also reads `EVERMATTER_VAULT_BACKUP_CONFIG` there and falls back to the invoking
@@ -324,9 +344,48 @@ the lexical repair, then for a settle window, and records the warm state as `unk
 The window, `EVERMATTER_UNATTENDED_SETTLE`, has a floor value that no measurement set. Size it
 from a rehearsal on a large vault before you rely on it.
 
-When the launcher install fails, the script reinstalls the frozen set with `uv pip install
---offline`, starts the unit and verifies it. The report names the failed install and the
-version restored. A failed reinstall leaves the unit stopped. A failed start or check
+When the launcher install fails, the script restores the old launcher offline, starts the
+unit and verifies it. The report names the failed install and the restored version.
+A failed reinstall leaves the unit stopped.
+
+Keep both `launcher-rollback` and `unattended-rollback.txt` in the private runtime until
+recovery finishes. The resume command below verifies the saved copy and completes an
+interrupted exchange at the original launcher path. Before restarting a stopped rollback,
+the script checks the restored files and package list again.
+It reads settings through the active worker before loading launcher packages. If a failed start changed the
+bytecode cache, the script clears the caches that Python can rebuild from verified source files.
+If recovery reports a changed copy,
+restore the original copy and record before you resume. The restore works even if the package index, mirror settings and shared cache disappear.
+If a reboot starts the restored launcher, resume verifies it in place and reports the failed install.
+The next fresh refresh discards abandoned copies only after verifying ownership.
+
+The script removes the copy and its record only when the launcher's installed files match a
+digest that the record keeps. The record keeps the digest of the saved copy. When the
+refreshed launcher serves and passes its checks, the script adds that launcher's digest to
+the record. Bytecode that Python writes or clears does not count as a change. The script marks
+the receipt before it removes the copy, so resume can finish after a crash at that point.
+
+A reboot or crash can leave a launcher serving that matches no recorded digest while the
+receipt records no install. No run then removes the copy, the record or the receipt, and the
+report names a failed refresh and the resume command. That resume stops the serving
+replacement through the protected stop, restores the saved copy, then starts and verifies
+the unit. The report then names the restored version. If the script cannot prepare the
+protected stop, the replacement keeps serving and the report repeats the resume command.
+
+A reboot can also land after the receipt records the forward install and before the script
+adds the launcher's digest. Resume then checks the serving launcher's readiness and package
+list against the receipt. When both match, resume adds the digest, removes the copy and
+reports the refresh as completed. A changed package list fails the resume and keeps the copy
+and the receipt.
+
+A fresh refresh that finds a copy and record with no receipt and no recorded stop removes
+both, because nothing can restore from them. When the launcher matches no digest in the
+record, the report's `detail` says so.
+
+Only older transitions with a freeze alone need the shared cache. Resume uses the recorded
+cache path when present and reinstalls that package list offline.
+
+A failed start or check
 stops the proved replacement through protected grace. The report says `stopped` after
 exit proof and shows `serving` or `unknown` when the run cannot prove a safe stop.
 
@@ -369,14 +428,27 @@ job must read them.
   <name>-unattended-upgrade-<service id>.service` shows it, and its journal holds the run's
   output. The report's `run_unit` names it.
 - The report, `unattended-install.json` in the managed runtime directory, is an owner-only
-  file (0600) in an owner-only directory. It names the outcome (`running`, `completed` or
-  `failed`), the step that the run reached or failed at, the state of the unit (`unchanged`,
+  file (0600) in an owner-only directory. It names the outcome (`running`, `completed`,
+  `deferred` or `failed`), the step that the run reached or failed at, the state of the unit (`unchanged`,
   `serving`, `serving_new_release`, `stopped` or `unknown`), the next step and the warm
   state. A later successful run replaces the failure report. A run that finds a bound
   recovery receipt preserves the earlier report and gives the explicit resume command.
 - `evermatter doctor` shows the report as `upgrade.unattended`: `fail` while a run has left
   the service stopped or could not confirm that it runs, `warn` for a refusal that changed
   nothing, a failure after the switch or a run that never wrote its end, `pass` otherwise.
+
+### A busy service defers the run
+
+Before a stop, the stopper holds new background work back and waits up to 60 s for the
+running units to end. If the work still runs after the wait, the stopper lets it resume
+and changes nothing. An unattended run then ends with exit status 75, and its report
+says `deferred` with `unit_state` `unchanged` or `serving`. The run is not broken: the
+next scheduled run retries, systemd records the transient unit as succeeded, and
+`evermatter doctor` reports `pass`. The report's `deferred_since` keeps the start of a
+run of deferrals. After 24 hours of deferrals, doctor reports `warn`: run the install at
+a quiet time. A failed handoff
+names the work that held the stop, where the worker can name it, under
+`last_transition.handoff.background_work` in `--status`.
 
 A report with `unit_state: stopped` means the service is down. Read the journal of the
 service id named in the report, then follow `next_step`.
@@ -567,6 +639,7 @@ EVERMATTER_DISABLE_CLIP=1
 HF_HUB_OFFLINE=1
 HF_HOME=LIVE_VALUE
 EVERMATTER_PRELOAD_MODELS=LIVE_VALUE
+EVERMATTER_PRELOAD_RERANKER=LIVE_VALUE
 EVERMATTER_STANDBY_WARM_SECONDS=LIVE_VALUE
 EVERMATTER_COLD_START_SECONDS=LIVE_VALUE
 EVERMATTER_LOCAL_PORT=LOCAL_PORT

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from . import artifact_lifecycle, held_fs, originals, reserved_paths, state_migration
-from .kbdir import managed_join, managed_root
+from .kbdir import Layout, managed_join, managed_root
 
 log = logging.getLogger(__name__)
 
@@ -23,8 +23,8 @@ _MARKER_BYTES = (json.dumps({"schema": 1, "format": state_migration.SHARED_ORIGI
                           separators=(",", ":")) + "\n").encode()
 
 
-def pool_root(vault: Path) -> Path:
-    return managed_root(Path(vault)) / reserved_paths.ORIGINAL_POOL_DIRNAME
+def pool_root(vault: Path, *, layout: Layout | None = None) -> Path:
+    return managed_root(Path(vault), layout=layout) / reserved_paths.ORIGINAL_POOL_DIRNAME
 
 
 def _object_relative(digest: str) -> PurePosixPath:
@@ -33,8 +33,8 @@ def _object_relative(digest: str) -> PurePosixPath:
     return PurePosixPath("sha256") / digest[:2] / f"{digest}.blob"
 
 
-def object_path(vault: Path, digest: str) -> Path:
-    return pool_root(vault) / _object_relative(digest)
+def object_path(vault: Path, digest: str, *, layout: Layout | None = None) -> Path:
+    return pool_root(vault, layout=layout) / _object_relative(digest)
 
 
 def is_canonical_member(path: str) -> bool:

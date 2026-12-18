@@ -69,6 +69,12 @@ def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
         return
     if not capability.vault_store_first_start_enabled() or mode.store_mode_active(vault_root):
         return
+    from . import serving_vault
+
+    if serving_vault.read_only(vault_root):
+        # A vault set read-only for a move restarts to drain its work; a migration then would change it mid-move.
+        log.warning("this vault serves read-only, so its first start leaves it file mode until the mode is lifted")
+        return
     if os.environ.get(STORE_MIGRATION_OWNER_ENV) == "supervisor":
         # The supervisor that started this worker runs the migration after verifying it; ingress stays paused until then.
         log.warning("the managed upgrade owns this vault's store migration; first start leaves it file mode")
@@ -76,8 +82,8 @@ def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
     try:
         plan = default_migration.migration_plan(vault_root)
         log.warning(
-            "migrating the vault to store mode before serving; estimated %.1f seconds for the migration "
-            "step alone, from a planning rate (the backup and the starts are not included)",
+            "migrating the vault to store mode before serving; estimated %.1f seconds of downtime, "
+            "an estimate that is not a measurement of this vault (a slow backup target adds to it)",
             plan["downtime"]["expected_seconds"],
         )
         default_migration.migrate_by_default(vault_root, why="first start after file mode retired")
@@ -359,6 +365,7 @@ class LocalRuntimeActivation:
         if self._shutdown.is_set():
             self._stop_background_workers()
             return
+        self._start_component("listing cache", _serve_listing_cache)
         self._start_component("vault projector", self._start_vault_projector)
         if self._shutdown.is_set():
             self._stop_background_workers()
@@ -1754,3 +1761,16 @@ def _create_file_watcher(vault_root: Path) -> Any | None:
     except Exception as exc:  # noqa: BLE001 - watcher must not break startup
         log.warning("file watcher unavailable; core service continuing: %s", exc)
         return None
+
+
+def _serve_listing_cache(vault_root: Path) -> None:
+    """Make this process a server process of the listing cache for a store-mode vault (`listing_cache.serve`).
+
+    The HTTP runtime and each stdio server activate here, so each probes and compares on its own; a CLI command
+    never does, and its reads take no cache.
+    """
+    from . import listing_cache
+    from .vault_store import mode
+
+    if mode.store_mode_for_reads(vault_root):
+        listing_cache.serve(vault_root)

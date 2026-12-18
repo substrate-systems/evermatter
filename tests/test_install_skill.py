@@ -23,7 +23,7 @@ EXPECTED_WORKFLOW_SKILLS = [
     "evermatter-research",
     "evermatter-reflect",
     "evermatter-curate",
-    "evermatter-defrag",
+    "evermatter-merge",
     "evermatter-review",
     "evermatter-media",
 ]
@@ -249,6 +249,19 @@ def test_install_moves_an_edited_old_skill_to_a_backup_with_its_content_intact(
         "exomem": str(backups / "exomem"),
         "exomem-capture": str(backups / "exomem-capture"),
     }
+
+
+@pytest.mark.parametrize("old", ["evermatter-defrag", "exomem-defrag"])
+def test_install_moves_a_workflow_skill_left_under_its_earlier_name(tmp_path: Path, old: str) -> None:
+    # Left in place, the old folder loads beside evermatter-merge and both answer the same request.
+    skills = tmp_path / "skills"
+    folder = _old_skill(skills, old, f"---\nname: {old}\n---\n")
+
+    report = install_module.install_skill(skills / "evermatter")
+
+    assert not folder.exists()
+    assert (skills / "evermatter-merge" / "SKILL.md").is_file()
+    assert [move["skill"] for move in report["retired"]] == [old]
 
 
 def test_install_keeps_a_folder_whose_frontmatter_name_is_not_ours(tmp_path: Path) -> None:

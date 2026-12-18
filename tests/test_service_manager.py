@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -317,6 +318,17 @@ def test_the_owner_marker_reaches_the_real_child_environment(tmp_path):
 
     runtime.store_migration_owner = False
     assert "EVERMATTER_STORE_MIGRATION_OWNER" not in runtime._owned_child_environment(None)
+
+
+def test_an_owned_child_caps_heap_arenas_unless_the_deployment_sets_its_own(tmp_path, monkeypatch):
+    module = _manager()
+    runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+
+    monkeypatch.delenv("MALLOC_ARENA_MAX", raising=False)
+    assert runtime._owned_child_environment(None)["MALLOC_ARENA_MAX"] == "2"
+
+    monkeypatch.setenv("MALLOC_ARENA_MAX", "4")
+    assert runtime._owned_child_environment(None)["MALLOC_ARENA_MAX"] == "4"
 
 
 def test_declining_the_migration_is_refused_before_a_drain_when_file_mode_is_retired(tmp_path):
@@ -1662,6 +1674,7 @@ def test_managed_background_work_keeps_the_serving_worker_attached(tmp_path):
         runtime.pid = worker.pid
         target["stop_reservation_protocol"] = stop.PROTOCOL
         manager.records.accept(target)
+        manager.stop_drain_timeout = 0.3
         work = stop.try_lock(directory, worker.lock, exclusive=False)
         assert work is not None
         try:
@@ -1670,9 +1683,194 @@ def test_managed_background_work_keeps_the_serving_worker_attached(tmp_path):
             os.close(work)
 
         assert not result["ok"] and "background work" in result["error"]
-        assert runtime.events == ["inspect"] and "detach" not in ingress.events
-        assert manager.phase == "ready" and ingress.events[-1] == ("resume", None)
+        assert 0.3 <= result["handoff"]["background_work"]["waited_s"] < 5
+        assert runtime.events == ["inspect"] and "pause" not in ingress.events
+        assert manager.phase == "ready"
         assert manager.records.pending() is None and stop.read_intent(directory) is None
+        assert not (directory / stop.STOP_WANTED_NAME).exists()
+
+    asyncio.run(scenario())
+
+
+def test_a_handoff_wins_the_stop_while_background_work_claims_without_a_break(tmp_path):
+    """Units that overlap keep a shared claim on the stop lock at every instant. Fails when the handoff needs
+    one moment with no claim at all, which a busy vault never gives, and so refuses every install."""
+    stop = _manager().managed_stop
+    finished = threading.Event()
+    units = []
+
+    def background_work(reservation):
+        # Each unit claims the next before it releases its own, as concurrent jobs do.
+        held = None
+        while not finished.is_set():
+            permit = reservation.claim()
+            if held is not None:
+                held.close()
+                units.append(1)
+            held = permit
+            time.sleep(0.02)
+        if held is not None:
+            held.close()
+
+    async def scenario():
+        manager, ingress, runtime, target = _supervisor(tmp_path)
+        directory = manager.records.directory
+        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME, repair_key="")
+        runtime.pid = worker.pid
+        target["stop_reservation_protocol"] = stop.PROTOCOL
+        manager.records.accept(target)
+        manager.stop_drain_timeout = 10
+        reservation = stop.WorkerReservation(directory, worker, stop.boot_identity(), stop.control_group(worker.pid))
+        jobs = [threading.Thread(target=background_work, args=(reservation,)) for _ in range(2)]
+        for job in jobs:
+            job.start()
+        try:
+            while len(units) < 4:
+                await asyncio.sleep(0.01)
+            started = time.monotonic()
+            result = await manager.upgrade(target)
+            waited = time.monotonic() - started
+        finally:
+            finished.set()
+            for job in jobs:
+                job.join()
+
+        assert result["ok"], result
+        assert runtime.events.count("stop") == 1
+        assert waited < manager.stop_drain_timeout
+        assert not (directory / stop.STOP_WANTED_NAME).exists()
+
+    asyncio.run(scenario())
+
+
+class _BusyThenQuietIngress(_Ingress):
+    """One old request until `quiet_at`, then none; `on_wait` runs on each check while it is old."""
+
+    def __init__(self, quiet_at, on_wait=lambda: None):
+        super().__init__()
+        self.quiet_at, self.on_wait = quiet_at, on_wait
+
+    def oldest_age(self):
+        if time.monotonic() < self.quiet_at:
+            self.on_wait()
+            return 3600.0
+        return None
+
+
+def _serving_stop_supervisor(tmp_path, stop):
+    manager, ingress, runtime, target = _supervisor(tmp_path)
+    directory = manager.records.directory
+    worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME, repair_key="")
+    runtime.pid = worker.pid
+    target["stop_reservation_protocol"] = stop.PROTOCOL
+    manager.records.accept(target)
+    return manager, runtime, target, worker
+
+
+def test_a_long_ingress_wait_leaves_background_work_its_whole_budget(tmp_path):
+    """Fails when time spent waiting for quiet ingress counts against the background-work budget: the stop then
+    gives a running unit one poll, refuses, and blames background work for a wait that ingress caused."""
+    stop = _manager().managed_stop
+
+    async def scenario():
+        manager, runtime, target, worker = _serving_stop_supervisor(tmp_path, stop)
+        manager.stop_drain_timeout = 1.0
+        started = time.monotonic()
+        manager.ingress = _BusyThenQuietIngress(started + 1.5)
+        unit = stop.try_lock(manager.records.directory, worker.lock, exclusive=False)
+        assert unit is not None
+        # The unit ends after ingress goes quiet, well inside its own budget.
+        threading.Timer(1.8, os.close, [unit]).start()
+        result = await manager.upgrade(target)
+
+        assert result["ok"], result
+        assert runtime.events.count("stop") == 1
+
+    asyncio.run(scenario())
+
+
+def test_background_work_claims_while_the_handoff_waits_for_quiet_ingress(tmp_path):
+    """Fails when the stop holds background work out for the whole wait for quiet ingress, which can last the
+    patience window, rather than only from the pause to the stop."""
+    stop = _manager().managed_stop
+    claims = {"waiting": [], "paused": []}
+
+    async def scenario():
+        manager, runtime, target, worker = _serving_stop_supervisor(tmp_path, stop)
+        reservation = stop.WorkerReservation(
+            manager.records.directory, worker, stop.boot_identity(), stop.control_group(worker.pid),
+        )
+
+        def claim(phase):
+            permit = reservation.claim()
+            claims[phase].append(permit is not None)
+            if permit is not None:
+                permit.close()
+
+        ingress = _BusyThenQuietIngress(time.monotonic() + 0.3, on_wait=lambda: claim("waiting"))
+        pause = ingress.pause
+
+        def pause_and_claim():
+            pause()
+            claim("paused")
+
+        ingress.pause = pause_and_claim
+        manager.ingress = ingress
+        result = await manager.upgrade(target)
+
+        assert result["ok"], result
+        assert claims["waiting"] and all(claims["waiting"]), "background work runs while ingress is busy"
+        assert claims["paused"] == [False], "the stop holds background work out from the pause"
+
+    asyncio.run(scenario())
+
+
+def test_a_reservation_that_fails_after_taking_the_drained_lock_closes_it_once(tmp_path, monkeypatch):
+    """The reservation owns the lock that the drain hands it and closes it when it fails. Fails when the supervisor
+    closes the same descriptor again, which raises EBADF over the real error or closes another thread's file."""
+    stop = _manager().managed_stop
+    drained, closes = [], []
+    poll, real_close = stop.StopDrain.poll, os.close
+
+    def recording_poll(self):
+        descriptor = poll(self)
+        if descriptor is not None:
+            drained.append(descriptor)
+        return descriptor
+
+    def recording_close(descriptor):
+        closes.append(descriptor)
+        real_close(descriptor)
+
+    def worker_changed(*_args, **_kwargs):
+        raise ValueError("the serving worker changed before stop reservation")
+
+    monkeypatch.setattr(stop.StopDrain, "poll", recording_poll)
+    monkeypatch.setattr(stop, "_prepare_stop", worker_changed)
+
+    async def scenario():
+        manager, ingress, runtime, target = _supervisor(tmp_path)
+        directory = manager.records.directory
+        worker = stop.register_worker(directory / stop.WORKER_SOCKET_NAME, repair_key="")
+        runtime.pid = worker.pid
+        target["stop_reservation_protocol"] = stop.PROTOCOL
+        manager.records.accept(target)
+        reserve = manager._reserve_serving_stop
+
+        def recording_reserve(*args, **kwargs):
+            monkeypatch.setattr(os, "close", recording_close)
+            try:
+                return reserve(*args, **kwargs)
+            finally:
+                monkeypatch.setattr(os, "close", real_close)
+
+        monkeypatch.setattr(manager, "_reserve_serving_stop", recording_reserve)
+        result = await manager.upgrade(target)
+
+        assert not result["ok"] and manager.phase == "ready"
+        assert ingress.events[-1] == ("resume", None)
+        assert drained and closes.count(drained[-1]) == 1
+        assert stop.read_intent(directory) is None
 
     asyncio.run(scenario())
 

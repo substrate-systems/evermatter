@@ -22,8 +22,12 @@ from . import availability, mode, ownership
 from . import migrate as vault_migrate
 
 # A planning rate, not a measurement: the per-page cost of design D15's reference migration with both
-# verifications, rounded up. Task 10.3 replaces it with the measured managed-upgrade figure.
+# verifications, rounded up. Task 10.3's managed upgrade of a generated vault stayed below it.
 _PLANNING_SECONDS_PER_PAGE = 0.02
+# A planning allowance, not a measurement: the stop, the process start, the store's creation and the restart
+# that every upgrade pays whatever the vault's size. Task 10.3's managed upgrade (2026-12-14) showed that they
+# dominate a small vault's downtime, which the per-page rate alone put near zero.
+_FIXED_SECONDS = 30.0
 LOCK_FILENAME = "vault-store-default-migration.lock"
 MIGRATION_IN_PROGRESS = "VAULT_STORE_MIGRATION_IN_PROGRESS"
 BACKUP_INCOMPLETE = "VAULT_STORE_MIGRATION_BACKUP_INCOMPLETE"
@@ -35,10 +39,11 @@ def _page_count(vault_root: Path) -> int:
 
 
 def expected_downtime_seconds(pages: int) -> float:
-    """The upfront estimate for a vault of ``pages`` pages, from the planning rate."""
+    """The upfront estimate for a vault of ``pages`` pages: the fixed cost of any upgrade, plus the planning
+    rate for each page."""
     if pages < 0:
         raise ValueError("pages must be nonnegative")
-    return round(max(1.0, _PLANNING_SECONDS_PER_PAGE * pages), 1)
+    return round(_FIXED_SECONDS + _PLANNING_SECONDS_PER_PAGE * pages, 1)
 
 
 def downtime_estimate(vault_root: Path) -> dict:
@@ -53,9 +58,9 @@ def downtime_estimate(vault_root: Path) -> dict:
         "downtime": {
             "expected_seconds": expected_downtime_seconds(pages),
             "basis": (
-                f"an estimate from a planning rate of {_PLANNING_SECONDS_PER_PAGE} s a page, scaled by "
-                "page count, not a measurement; it covers the migration step only, not the backup or "
-                "the service starts"
+                f"an estimate, not a measurement of this vault: a planning allowance of {_FIXED_SECONDS:g} s "
+                "for the stop, the process start, the store's creation and the restart, plus a planning rate "
+                f"of {_PLANNING_SECONDS_PER_PAGE} s a page, scaled by page count; a slow backup target adds to it"
             ),
         },
     }
@@ -185,7 +190,8 @@ def migrate_by_default(vault_root: Path, *, why: str) -> dict:
         if mode.store_mode_active(root):
             return _already_store(root)
         plan = migration_plan(root)
-        backup = vault_backup.run_now(root)
+        # The migration runs with the worker stopped under its own deadline, so it never waits for another flight.
+        backup = vault_backup.run_now(root, wait=0)
         entry = backup.get("backup") if isinstance(backup, dict) else None
         if isinstance(entry, dict):
             state = entry.get("state")

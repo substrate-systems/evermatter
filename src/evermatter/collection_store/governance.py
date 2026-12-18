@@ -14,10 +14,10 @@ import threading
 import time
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
-from itertools import chain, islice, zip_longest
+from itertools import chain, islice, product, zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -94,9 +94,12 @@ def manifest_metadata(
         "tags": sorted(set(page.tags)),
         "classes": sorted({str(value).lower() for value in (data.get("classes") or [])}),
     }
-    if vault_root is not None and data.get(SENSITIVITY):
+    if vault_root is not None:
         try:
-            sensitivity_classes.validated(vault_root, data[SENSITIVITY], carried)
+            sensitivity_classes.require_owner_removal(
+                vault_root, carried, data.get(SENSITIVITY) or (), item="the collection's class floor")
+            if data.get(SENSITIVITY):
+                sensitivity_classes.validated(vault_root, data[SENSITIVITY], carried)
         except sensitivity_classes.SensitivityError as error:
             raise collections.CollectionError(error.code, error.reason) from error
     return _json(_with_sensitivity(metadata, data.get(SENSITIVITY) or []))
@@ -124,13 +127,16 @@ def require_registered(
 ) -> None:
     """Refuse a row that names a `sensitivity` class the registry does not hold. A revision does not call this:
     a stored row keeps a class that the registry has since retired. An update passes the stored row as `before`,
-    so it keeps a deprecated class the row already carries and cannot add one."""
-    if own := _own_classes(schema, values):
-        try:
-            sensitivity_classes.validated(
-                vault_root, own, _own_classes(schema, before) if before is not None else ())
-        except sensitivity_classes.SensitivityError as error:
-            raise collections.CollectionError(error.code, error.reason) from error
+    so it keeps a deprecated class the row already carries and cannot add one, and under a class policy only the
+    owner drops one (`sensitivity_classes.require_owner_removal`)."""
+    own = _own_classes(schema, values)
+    carried = _own_classes(schema, before) if before is not None else []
+    try:
+        sensitivity_classes.require_owner_removal(vault_root, carried, own, item="this record")
+        if own:
+            sensitivity_classes.validated(vault_root, own, carried)
+    except sensitivity_classes.SensitivityError as error:
+        raise collections.CollectionError(error.code, error.reason) from error
 
 
 def classification(
@@ -245,6 +251,8 @@ class CanonicalGrantBasis:
         from dataclasses import asdict
 
         payload = asdict(self)
+        # A session binds sensitivity through scope membership. Keep the v1 digest for existing grants.
+        del payload["subject"]["sensitivity"]
         if not self.quarantined:
             del payload["quarantined"]  # Existing non-quarantined grants retain their original fingerprints.
         # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
@@ -258,6 +266,8 @@ class CanonicalSubject:
     collection_id: str
     row_id: int | str | None
     basis: CanonicalGrantBasis
+    #: The projection shows earlier versions, which need the history companion's proof as well.
+    history: bool = False
 
 
 def content_available(path, identity, access_rules, access_blocked, tombstones):
@@ -313,7 +323,7 @@ def policy_path_changes(operation, cid, path) -> tuple[str, ...]:
             "COLLECTION_CONVERSION_DISCLOSURE_UNKNOWN",
             "the governance policy cannot be read, so the rows' disclosure cannot be compared")
     changes = set()
-    for subject in iter_subjects(operation.conn, cid, operation.logical_vault_id, include_held=False):
+    for subject in operation.iter_subjects(cid, include_held=False):
         current = subject.basis.subject.path
         if subject.row_id is None or current == path:
             continue
@@ -412,6 +422,76 @@ _METADATA_SEAL = object()
 
 class _StaleQueryHistoryProjection(collections.CollectionError):
     """Authentic query metadata needs a fresh read; direct callers keep the existing refusal."""
+
+
+class RowRefusal(collections.CollectionError):
+    """A restricted write's collection is refused only by row lineage, for a cause that the writer may name.
+
+    It keeps the content-free refusal for every caller that reads it as one, such as the projection sweep; a write's
+    caller gets `outcome()` instead (design D4). The manifest passed its release check first, so the cause names
+    nothing that the caller could not already read.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("COLLECTION_NOT_FOUND", "collection was not found")
+
+    def outcome(self) -> Exception:
+        """The error that a write's caller gets in place of this refusal; each cause defines its own."""
+        raise NotImplementedError
+
+
+class RowsUnproven(RowRefusal):
+    """Rows whose sensitivity lineage the store has yet to prove: the row tick proves them, so the write retries."""
+
+    def __init__(self, waits_on: str) -> None:
+        super().__init__()
+        self.waits_on = waits_on
+
+    def outcome(self) -> Exception:
+        return connection.busy(
+            f"the store is still deciding which rows of this collection inherit a sensitivity class ({self.waits_on}); "
+            "send the same write again in a moment"
+        )
+
+
+class RowsUnassessed(RowRefusal):
+    """Rows whose proven classes are unknown: no tick changes them, so a retry never helps."""
+
+    CODE = "ROW_SOURCES_UNKNOWN"
+    REASON = ("rows in this collection come from sources whose sensitivity the store cannot assess, so their classes "
+              "are unknown and a caller with sensitivity limits cannot write here")
+    REPAIR = ("ask the owner to run this write, or to fix or retract the unreadable items, or to assess the names "
+              "of removed ones, that memory settings lists under sensitivity_lineage")
+
+    def outcome(self) -> Exception:
+        return collections.CollectionError(
+            self.CODE, f"{self.REASON}; {self.REPAIR}", {"at": "collection", "repair": self.REPAIR, "retryable": False},
+        )
+
+
+class RowsExceedProof(RowRefusal):
+    """A write that owes a lineage proof for more rows than one write may prove, so its debt never outlives it."""
+
+    def outcome(self) -> Exception:
+        return collections.CollectionError(
+            "RESTRICTED_WRITE_TOO_LARGE",
+            "this change touches more rows than a caller with sensitivity limits can prove in one write, and a retry "
+            "would fail the same way; the owner can run it",
+            {"at": "collection", "repair": "ask the owner to run this write", "retryable": False},
+        )
+
+
+@contextmanager
+def row_refusal_outcomes() -> Iterator[None]:
+    """Give a write's caller the outcome of a refusal that only row lineage causes.
+
+    A write path wraps its own release check in this. `require_collection` keeps the refusal, because the projection
+    sweep reads it as one collection's to skip.
+    """
+    try:
+        yield
+    except RowRefusal as error:
+        raise error.outcome() from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -658,12 +738,24 @@ def _seal_metadata_projection(value, evidence):
 
 
 def subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, identity=None,
-             view_path=None) -> tuple[CanonicalSubject, ...]:
-    return tuple(iter_subjects(conn, cid, logical_vault_id, identity=identity, view_path=view_path))
+             view_path=None, include_sensitivity=False) -> tuple[CanonicalSubject, ...]:
+    return tuple(iter_subjects(conn, cid, logical_vault_id, identity=identity, view_path=view_path,
+                               include_sensitivity=include_sensitivity))
 
 
-#: The ``items`` columns that a row's subject is built from (`_row_subject`), in its order.
+#: The ``items`` columns that a row's subject is built from (`_row_subject`), in its order, before its classes.
 _ROW_COLUMNS = "row_id,item_key,row_version,payload_hash,view_path,governance_json"
+
+
+def _row_columns(conn: sqlite3.Connection, *, include_sensitivity: bool, history: bool = False) -> str:
+    """Keep the subject shape while only a class policy reads effective sensitivity."""
+    if not include_sensitivity:
+        return f"{_ROW_COLUMNS},NULL"
+    from ..vault_store import sensitivity_lineage
+
+    if not sensitivity_lineage.owner_tables_present(conn):
+        return f"{_ROW_COLUMNS},NULL"
+    return f"{_ROW_COLUMNS},{sensitivity_lineage.row_classes_sql('row_id', 'row_version', history=history)}"
 
 #: The held subject includes the quarantine of corrections to a summary view.
 _HELD_SUBJECT_COLUMNS = (
@@ -674,22 +766,34 @@ _HELD_SUBJECT_COLUMNS = (
 )
 
 
-def _row_subject(cid: str, contract, row) -> CanonicalSubject:
+def _row_subject(cid: str, contract, row, *, history: bool = False) -> CanonicalSubject:
     """The subject of one row, from its collection's `subject_factory` ``contract`` and its `_ROW_COLUMNS`."""
+    from ..vault_store import sensitivity_lineage
+
     manifest_meta, declared, make = contract[4:7]
-    row_id, key, row_version, payload, view_path, raw_metadata = row
+    row_id, key, row_version, payload, view_path, raw_metadata, classes = row
     # Projects are inherited from the exact current manifest contract.
     if _metadata(raw_metadata)["projects"] != manifest_meta["projects"]:
         raise ValueError("canonical row project differs from its manifest")
     return make(row_prefix(declared.item_type, cid) + key, row_id, _row_policy_path(contract, view_path),
-                declared.item_type, raw_metadata, row_version, payload, "row")
+                declared.item_type, raw_metadata, row_version, payload, "row",
+                classes=None if classes is None else sensitivity_lineage.decoded(classes), history=history)
 
 
 def _row_policy_path(contract, view_path: str) -> str:
     """The path that places a row in policy: its manifest's for a summary, its log's, or its own view's."""
+    shared = shared_row_path(contract)
+    return view_path if shared is None else shared
+
+
+def shared_row_path(contract) -> str | None:
+    """The one page that shows, and places in policy, every row of a summary or a log: its manifest's for a summary,
+    its log's for a log. None for an items-mode collection, whose rows each have a view of their own.
+
+    `contract` starts with the collection's manifest path, source path, layout and view mode."""
     path, source_path, _layout, view_mode = contract[:4]
     if _items_folder(contract) is not None:
-        return view_path
+        return None
     return path if view_mode == "summary" else source_path
 
 
@@ -769,16 +873,22 @@ def _subject_contract(cid, logical_vault_id, store_id, row):
     # Summary rows have no view file; ordinary declared row policy still governs them.
     audience = declared.default_audience
 
-    def make(ref, row_id, policy_path, item_type, raw_metadata, row_version, payload, domain, quarantined=False):
+    def make(ref, row_id, policy_path, item_type, raw_metadata, row_version, payload, domain, quarantined=False,
+             classes=None, *, history=False):
         meta = _metadata(raw_metadata)
+        if domain in ("manifest", "held"):
+            # A manifest cites nothing, so its own floor is all it holds. A held candidate is no lineage item: its
+            # own classes bound it, and `held_targets` meets it with the lineage of the row it would change. A row's
+            # classes come from stored lineage (`classes`); None leaves them unproven, which a class policy withholds.
+            classes = tuple(meta.get(SENSITIVITY, ()))
         subject = membership.MetadataSubject(
             policy_path, (ref,), tuple(meta["projects"]), tuple(meta["tags"]),
-            (item_type.lower(),), tuple(meta["classes"]),
+            (item_type.lower(),), tuple(meta["classes"]), sensitivity=classes,
         )
         basis = CanonicalGrantBasis(logical_vault_id, store_id, ref, row_version, payload,
                                     subject, audience, version, content_hash,
                                     name, type_version, declaration_hash, domain, bool(quarantined))
-        return CanonicalSubject(cid, row_id, basis)
+        return CanonicalSubject(cid, row_id, basis, history=history)
 
     return path, source_path, layout, view_mode, manifest_meta, declared, make, metadata, version, content_hash
 
@@ -822,14 +932,16 @@ def _subject_batches(cursor, batch_size, record_visits):
 
 def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, identity=None,
                   view_path=None, row_key=None, row_ids=None, item_keys=None, held_ids=None, include_held=True,
-                  batch_size=128, query_order=False, retained=False, record_visits=None) -> Iterator[CanonicalSubject]:
+                  batch_size=128, query_order=False, retained=False, record_visits=None,
+                  include_sensitivity=False) -> Iterator[CanonicalSubject]:
     """Stream canonical metadata; a row key, a set of row ids or a set of item keys selects no manifest or held candidate.
 
     ``row_ids`` and ``item_keys`` select the rows of a set from one statement, so a reader that decides
     many known rows reads their subjects once instead of once a row.
     ``held_ids`` selects only the named held candidates.
     ``retained`` also yields a retracted row, which only a reader that judges that row's history or holds
-    may ask for; every other caller sees the current rows of the ``items`` view.
+    may ask for; every other caller sees the current rows of the ``items`` view. A class policy asks for
+    ``include_sensitivity``, which includes past classes for reads of retained rows.
     """
     if type(batch_size) is not int or not 1 <= batch_size <= 128:
         raise ValueError("canonical subject batches must contain 1 to 128 rows")
@@ -864,14 +976,15 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         # Admission needs no result ordering; item keys follow the existing index
         # without a sorter whose spill files escape the private TEMP-table quota.
         item_order = "item_key" if query_order else "row_id"
+        columns = _row_columns(conn, include_sensitivity=include_sensitivity, history=retained)
         with closing(conn.execute(
-            f"SELECT {_ROW_COLUMNS} " + ("FROM item_rows" if retained else "FROM items")
+            f"SELECT {columns} " + ("FROM item_rows" if retained else "FROM items")
             + " WHERE collection_id=?" + item_filter + " ORDER BY " + item_order,
             (cid, *item_args),
         )) as cursor:
             for batch in _subject_batches(cursor, batch_size, record_visits):
                 for row in batch:
-                    yield _row_subject(cid, contract, row)
+                    yield _row_subject(cid, contract, row, history=retained)
     if not include_held or row_key is not None or row_ids is not None or item_keys is not None:
         return
     # Legacy summary corrections have no persisted floor; canonical source ownership supplies the same held basis.
@@ -965,7 +1078,7 @@ def _held_target_input(candidate_json: str) -> tuple[str | None, bool] | None:
         return None
 
 
-def _queued_retained_targets(conn, cid, logical_vault_id, keys, whole_log, record_visits):
+def _queued_retained_targets(conn, cid, logical_vault_id, keys, whole_log, record_visits, *, include_sensitivity):
     """Load retained target rows once and keep a malformed row local to its key."""
     if not keys and not whole_log:
         return {}, ()
@@ -980,17 +1093,18 @@ def _queued_retained_targets(conn, cid, logical_vault_id, keys, whole_log, recor
     by_key = {}
     whole = []
     complete = True
+    columns = _row_columns(conn, include_sensitivity=include_sensitivity, history=True)
     for batch in batches:
         condition = " AND item_key IN (" + ",".join("?" for _ in batch) + ")" if batch else ""
         with closing(conn.execute(
-            f"SELECT {_ROW_COLUMNS} FROM item_rows WHERE collection_id=?" + condition,
+            f"SELECT {columns} FROM item_rows WHERE collection_id=?" + condition,
             (cid, *batch),
         )) as cursor:
             for rows in _subject_batches(cursor, batch_size, record_visits):
                 for row in rows:
                     key = row[1]
                     try:
-                        subject = _row_subject(cid, contract, row)
+                        subject = _row_subject(cid, contract, row, history=True)
                     except ValueError:
                         subject = None
                         complete = False
@@ -1001,7 +1115,7 @@ def _queued_retained_targets(conn, cid, logical_vault_id, keys, whole_log, recor
     return by_key, tuple(whole) if complete else None
 
 
-def held_targets(conn: sqlite3.Connection, hold: CanonicalSubject) -> tuple[CanonicalSubject, ...]:
+def held_targets(conn: sqlite3.Connection, hold: CanonicalSubject, *, include_sensitivity) -> tuple[CanonicalSubject, ...]:
     """The items a hold would change or show: its one item, every row for a whole log view,
     or none when it proposes a new item.
 
@@ -1016,11 +1130,13 @@ def held_targets(conn: sqlite3.Connection, hold: CanonicalSubject) -> tuple[Cano
     key = None if row is None else held_item_key(row[0])
     if key is not None:
         return tuple(islice(iter_subjects(conn, hold.collection_id, hold.basis.logical_vault_id, row_key=key,
-                                          retained=True, record_visits=record_visits), 1))
+                                          retained=True, record_visits=record_visits,
+                                          include_sensitivity=include_sensitivity), 1))
     if row is not None and held_shows_every_row(row[0]):
         return tuple(subject for subject in iter_subjects(conn, hold.collection_id, hold.basis.logical_vault_id,
                                                           include_held=False, retained=True,
-                                                          record_visits=record_visits)
+                                                          record_visits=record_visits,
+                                                          include_sensitivity=include_sensitivity)
                      if subject.basis.domain == "row")
     return ()
 
@@ -1057,16 +1173,24 @@ class _CollectionState:
 _EVERY = object()
 
 
-def _store_stamp(conn):
+def _store_stamp(conn, *, include_sensitivity):
     """Which store a snapshot reads and at which recorded commit, comparable across connections.
 
     ``PRAGMA data_version`` is not: it counts another connection's commits as each connection saw them.
     """
     from .schema import META_INSTANCE_ID, META_LINEAGE, META_SCHEMA_VERSION, META_STORE_ID
 
+    pattern = "key IN (?, ?, ?, ?)"
+    keys = (META_STORE_ID, META_INSTANCE_ID, META_LINEAGE, META_SCHEMA_VERSION)
+    if include_sensitivity:
+        from ..vault_store import sensitivity_lineage
+
+        # Classes can spread to items that the transaction head leaves unchanged.
+        rows_stamps = sensitivity_lineage.ROWS_STAMP
+        pattern += " OR key = ? OR (key > ? AND key < ?)"
+        keys += (sensitivity_lineage.PAGES_STAMP, rows_stamps, rows_stamps[:-1] + chr(ord(rows_stamps[-1]) + 1))
     meta = conn.execute(
-        "SELECT key, value FROM store_meta WHERE key IN (?, ?, ?, ?) ORDER BY key",
-        (META_STORE_ID, META_INSTANCE_ID, META_LINEAGE, META_SCHEMA_VERSION),
+        f"SELECT key, value FROM store_meta WHERE {pattern} ORDER BY key", keys,
     ).fetchall()
     # The header's schema cookie moves with any DDL, an unrecorded one included, which the recorded version misses.
     cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
@@ -1180,32 +1304,31 @@ class KeptView:
 
     def reset(self):
         """Forget what was read of the store: the release cache saw this connection move (`ReleaseCache.check`)."""
-        self._stamp = None
+        self._stamps = {}
         self._history, self._moved = {}, {}
 
-    def _current(self):
+    def _current(self, include_sensitivity):
         # Outside a read transaction each statement reads its own commit, so no decision names one.
         if not self.conn.in_transaction:
             return None
-        if self._stamp is None:
-            self._stamp = _store_stamp(self.conn)
-        return self._stamp
+        if include_sensitivity not in self._stamps:
+            self._stamps[include_sensitivity] = _store_stamp(self.conn, include_sensitivity=include_sensitivity)
+        return self._stamps[include_sensitivity]
 
-    def get(self, key):
-        if self._current() is None:
+    def get(self, key, *, include_sensitivity):
+        if (stamp := self._current(include_sensitivity)) is None:
             return None
         entry = self.kept.get(key, self.clock)
-        if entry is None or not self._reads(entry[3], entry[1]):
+        if entry is None or not self._reads(stamp, entry[3], entry[1]):
             return None
         return entry[0], entry[1]
 
-    def keep(self, key, decision, owner):
-        if (stamp := self._current()) is not None:
+    def keep(self, key, decision, owner, *, include_sensitivity):
+        if (stamp := self._current(include_sensitivity)) is not None:
             self.kept.keep(key, decision, owner, self.clock, stamp)
 
-    def _reads(self, stamp, owner):
+    def _reads(self, current, stamp, owner):
         """Whether this snapshot reads the store state, as ``owner``'s decision reads it, that ``stamp`` names."""
-        current = self._current()
         if current[0] != stamp[0]:
             return False
         if current[1] == stamp[1]:
@@ -1271,7 +1394,9 @@ class ReleaseCache:
         #: why the kept decisions were last dropped, and a digest of the key inputs they were kept under
         #: (equal inputs give equal digests within one process only).
         self.view_decisions = self.view_hits = 0
-        self.last_drop = self.kept_key_digest = None
+        self.last_drop = self.last_whole_drop = self.kept_key_digest = None
+        #: `last_drop` is one slot that a later drop of a single collection's views overwrites; this one keeps the
+        #: reason of the last drop that cleared every kept decision, which the admission log shows beside it.
         #: The code that opened the transaction in progress (`begin`), which `last_drop` names for a write that
         #: nothing accounted, so the log shows which job left it.
         self.owner = None
@@ -1299,7 +1424,7 @@ class ReleaseCache:
             stamp = self._stamp()
             if stamp[0] != self.accounted or stamp[1:] != self.observed[1:] or self.unmanaged:
                 self.unmanaged = True
-                self.last_drop = self._moved(stamp, f"in {self.owner or 'an unnamed transaction'}")
+                self.last_drop = self.last_whole_drop = self._moved(stamp, f"in {self.owner or 'an unnamed transaction'}")
                 self.clear()
         else:
             changed = self._stamp() != self.observed
@@ -1307,7 +1432,7 @@ class ReleaseCache:
                 # total_changes does not rewind on ROLLBACK. An unknown transaction
                 # stays non-reusable until its owner leaves that transaction.
                 self.unmanaged = self.conn.in_transaction and (changed or self.unmanaged)
-                self.last_drop = self._moved(self._stamp(), "outside a managed transaction")
+                self.last_drop = self.last_whole_drop = self._moved(self._stamp(), "outside a managed transaction")
                 self.clear()
 
     def _moved(self, stamp, where):
@@ -1460,10 +1585,15 @@ class ReleaseCache:
         self.check()
         if not self.unmanaged and self.conn.total_changes == self.accounted:
             # Only a cached state takes committed deltas; an uncached collection needs none.
-            self.prepared = {cid: {identity: next(iter(subjects(self.conn, cid, "unbound", identity=identity)), None)
-                                  for identity in identities if identity is not None}
-                             for cid, identities in self.pending.items()
-                             if None not in identities and (cid in self.replacements or cid in self.states)}
+            for key in product(self.pending, (False, True)):
+                cid, include_sensitivity = key
+                identities = self.pending[cid]
+                if None not in identities and (key in self.replacements or key in self.states):
+                    self.prepared[key] = {
+                        identity: next(iter_subjects(self.conn, cid, "unbound", identity=identity,
+                                                     include_sensitivity=include_sensitivity), None)
+                        for identity in identities
+                    }
         self.prepared_stamp = self._stamp()
 
     def committing(self):
@@ -1496,7 +1626,7 @@ class ReleaseCache:
             self.projections.clear()
             reason = ("rollback" if not committed else "unrecorded write" if not recorded
                       else "write that names no collection")
-            self.last_drop = f"{reason} in {self.owner or 'an unnamed transaction'}"
+            self.last_drop = self.last_whole_drop = f"{reason} in {self.owner or 'an unnamed transaction'}"
         elif dropped is not None:
             self._drop_views(dropped, "collection write" if self.pending else "view write")
         # The shared decisions drop by this one rule. Ahead of the bookkeeping below: a `finish` that raises
@@ -1507,24 +1637,25 @@ class ReleaseCache:
         elif self.kept is not None and dropped is not None:
             self.kept.drop(dropped)
         if recorded:
-            for cid, identities in self.pending.items():
-                state = self.replacements.get(cid) or self.states.get(cid)
+            for key in product(self.pending, (False, True)):
+                cid = key[0]
+                state = self.replacements.get(key) or self.states.get(key)
                 if state is None:
                     continue
-                if None in identities:
+                if None in self.pending[cid]:
                     self.inspections.discard(cid)
-                    self.states.pop(cid, None)
-                    if cid in self.replacements:
-                        self._remember_state(cid, state)
+                    self.states.pop(key, None)
+                    if key in self.replacements:
+                        self._remember_state(key, state)
                 else:
-                    for identity, current in self.prepared.get(cid, {}).items():
+                    for identity, current in self.prepared.get(key, {}).items():
                         if state.complete:
                             previous = state.subjects.get(identity)
                             if previous is not None and isinstance(previous.row_id, int):
-                                key = collections._portable_path_key(previous.basis.subject.path)
-                                state.occupied_path_keys[key] -= 1
-                                if not state.occupied_path_keys[key]:
-                                    del state.occupied_path_keys[key]
+                                path_key = collections._portable_path_key(previous.basis.subject.path)
+                                state.occupied_path_keys[path_key] -= 1
+                                if not state.occupied_path_keys[path_key]:
+                                    del state.occupied_path_keys[path_key]
                             if current is not None:
                                 state.subjects[identity] = current
                                 if isinstance(current.row_id, int):
@@ -1534,8 +1665,8 @@ class ReleaseCache:
                         elif current is not None and isinstance(current.row_id, int):
                             # Items are never deleted and keep their view path, so a
                             # shed state only needs each new row's path key.
-                            key = collections._portable_path_key(current.basis.subject.path)
-                            state.occupied_path_keys[key] = state.occupied_path_keys[key] or 1
+                            path_key = collections._portable_path_key(current.basis.subject.path)
+                            state.occupied_path_keys[path_key] = state.occupied_path_keys[path_key] or 1
                         for _denied, dirty in state.summaries.values():
                             dirty[identity] = current
             self._evict()
@@ -1593,11 +1724,11 @@ class ReleaseCache:
         if kept is not None:
             kept.drop(_EVERY)
 
-    def shared_decision(self, key):
+    def shared_decision(self, key, *, include_sensitivity):
         """A decision that another request of this writer tenure kept at this reader's store state, else None."""
         if self.shared is None:
             return None
-        return self.shared.get(key)
+        return self.shared.get(key, include_sensitivity=include_sensitivity)
 
     @staticmethod
     def _remember(cache, key, value, maximum):
@@ -1607,10 +1738,10 @@ class ReleaseCache:
             cache.popitem(last=False)
         return value
 
-    def _remember_state(self, cid, state):
-        self.states[cid] = state
-        self.states.move_to_end(cid)
-        self._evict(keep=cid)
+    def _remember_state(self, key, state):
+        self.states[key] = state
+        self.states.move_to_end(key)
+        self._evict(keep=key)
 
     def _evict(self, keep=None):
         """Shed least-recent row subjects before whole states, never a state's release summaries.
@@ -1620,18 +1751,18 @@ class ReleaseCache:
         The caller still holding ``keep`` sees it whole until the next boundary.
         """
         total = sum(len(state.subjects) for state in self.states.values())
-        for cid, state in self.states.items():
+        for key, state in self.states.items():
             if total <= _MAX_CACHED_SUBJECTS:
                 break
-            if cid == keep or not state.complete:
+            if key == keep or not state.complete:
                 continue
             total -= len(state.subjects) - 1
             state.subjects = {state.epoch[0]: state.subjects[state.epoch[0]]}
             state.complete = False
-            self.inspections.discard(cid)
+            self.inspections.discard(key[0])
         while len(self.states) > _MAX_CACHED_STATES:
             evicted, _ = self.states.popitem(last=False)
-            self.inspections.discard(evicted)
+            self.inspections.discard(evicted[0])
 
     def epoch(self, cid):
         row = self.conn.execute(
@@ -1646,23 +1777,29 @@ class ReleaseCache:
             raise ValueError("canonical subject is unavailable")
         return row
 
-    def state(self, cid, *, full=False, record_visits=None):
+    def state(self, cid, *, full=False, record_visits=None, include_sensitivity=False):
         """The collection's release state; ``full`` callers also need every row subject."""
         self.check()
         epoch = self.epoch(cid)
-        current = self.replacements.get(cid) or self.states.get(cid)
+        key = (cid, include_sensitivity)
+        if include_sensitivity:
+            from ..vault_store import sensitivity_lineage
+
+            epoch += (sensitivity_lineage.stamp(self.conn, sensitivity_lineage.ROWS_STAMP + cid),)
+        current = self.replacements.get(key) or self.states.get(key)
         if full and current is not None and not current.complete:
             # Streaming recomputation of shed subjects replaces the shed state.
-            self.states.pop(cid, None)
+            self.states.pop(key, None)
             current = None
         unexplained = self.pending is not None and self.unmanaged
         if current is None or current.epoch != epoch or unexplained:
             self.inspections.discard(cid)
             if record_visits is None:
-                stream = subjects(self.conn, cid, "unbound")
+                stream = subjects(self.conn, cid, "unbound", include_sensitivity=include_sensitivity)
             else:
                 stream = chain(
-                    iter_subjects(self.conn, cid, "unbound", include_held=False, record_visits=record_visits),
+                    iter_subjects(self.conn, cid, "unbound", include_held=False, record_visits=record_visits,
+                                  include_sensitivity=include_sensitivity),
                     _queued_held_subjects(self.conn, cid, "unbound", record_visits),
                 )
             entries = {s.basis.identity: s for s in stream}
@@ -1674,21 +1811,22 @@ class ReleaseCache:
                 return current
             if self.pending is not None and (self.pending or self.unmanaged
                                             or self.conn.total_changes != self.observed[0]):
-                self.replacements[cid] = current
+                self.replacements[key] = current
             else:
-                self._remember_state(cid, current)
+                self._remember_state(key, current)
         elif record_visits is not None:
             deadline, limit = record_visits
             deadline.charge_record_visits(len(current.subjects) - 1, limit)  # Exclude the manifest.
         return current
 
-    def overlay(self, cid):
-        if self.pending is None or cid in self.replacements:
+    def overlay(self, cid, *, include_sensitivity):
+        if self.pending is None or (cid, include_sensitivity) in self.replacements:
             return {}
-        return {identity: next(iter(subjects(self.conn, cid, "unbound", identity=identity)), None)
+        return {identity: next(iter_subjects(self.conn, cid, "unbound", identity=identity,
+                                             include_sensitivity=include_sensitivity), None)
                 for identity in self.pending.get(cid, ()) if identity is not None}
 
-    def point(self, identity):
+    def point(self, identity, *, include_sensitivity=False):
         if (rest := context_refs.parse_ref(identity)) is not None:
             pieces = rest.split("/")
             if len(pieces) != 3:
@@ -1700,7 +1838,8 @@ class ReleaseCache:
         if found is None:
             return None
         # Resolve current identity, including proposed content, never a previous grant basis.
-        return next(iter(subjects(self.conn, found[0], "unbound", identity=identity)), None)
+        return next(iter_subjects(self.conn, found[0], "unbound", identity=identity,
+                                  include_sensitivity=include_sensitivity), None)
 
     def scopes(self, subject, candidate):
         key = (candidate.fingerprint, _bound(subject, "unbound").basis)
@@ -1725,6 +1864,8 @@ class OperationAuthorization:
         self.access_fingerprint, self.access, self.access_blocked = access_state or access._policy_state(root)
         self.context = self.who.verified_authorization_session
         self.purpose = self.who.purpose
+        #: The lineage gate of this operation's snapshot, read at its first row decision under a class policy.
+        self._lineage = None
         self.authority = None
         self.grants = {}
         self.catalogs = {}
@@ -1752,12 +1893,18 @@ class OperationAuthorization:
         )
         if isinstance(self.context, authorization_session_lifecycle.AuthorizationSessionContext):
             try:
-                self.authority = store.open_authorization_session_connection(root)
-                self.authority.execute("BEGIN")
+                # A read waits for the store's lock only within its deadline, never past it as the write opener's
+                # busy timeout would. With a deadline, that opener has begun the read transaction itself.
+                self.authority = (store.open_authorization_session_connection(root) if mutation
+                                  else store.open_authorization_session_read_connection(root))
+                if not self.authority.in_transaction:
+                    self.authority.execute("BEGIN")
                 if self.purpose is None:
                     self.purpose = authority.active_session_purpose(
                         self.authority, context=self.context, audience=self.who.audience_id, now=self.now,
                     )
+                # On the transaction that the grant reads below use, so the release compares what this decided with.
+                policy.note_session_decision(self.authority, self.context, self.who.audience_id, self.now)
             except (authorization_session_lifecycle.AuthorizationSessionUnavailable,
                     FileNotFoundError, OSError, sqlite3.Error, store.UnsupportedGovernanceSchema):
                 self.failed = True
@@ -1770,6 +1917,40 @@ class OperationAuthorization:
                 self.authority.rollback()
             self.authority.close()
             self.authority = None
+
+    @property
+    def include_sensitivity(self) -> bool:
+        return bool(self.policy.class_scope_ids)
+
+    @property
+    def withholds_unproven_classes(self) -> bool:
+        """Whether a row whose classes the store cannot prove is withheld from this caller, as `_subject_decision`
+        decides: under a class policy, a caller from whom anything is withheld."""
+        return self.include_sensitivity and egress.caller_restricted(self.root, principal=self.who)
+
+    def require_identified_sources(self, sources: Iterable[Any]) -> None:
+        """Refuse a write whose rows would cite a Source with no memory identity, when this caller may not hold them.
+
+        Such a row's source facts are incomplete, so its classes are unknown and the write would end as the
+        content-free "collection was not found". The caller already holds the file, so this refusal discloses nothing.
+        """
+        from .. import record_source_custody
+
+        if all(record_source_custody.facts(explicit=source).complete for source in sources):
+            return
+        if not self.withholds_unproven_classes:
+            return
+        raise collections.CollectionError(
+            "SOURCE_IDENTITY_REQUIRED",
+            "the source file has no memory identity, so its rows cannot be checked against this caller's "
+            "sensitivity limits; the owner can run this write, or the file can be saved as a Source first",
+            {"at": "source", "repair": "ask the owner to run this write, or save the file as a Source first",
+             "retryable": False},
+        )
+
+    def iter_subjects(self, cid, **selection) -> Iterator[CanonicalSubject]:
+        return iter_subjects(self.conn, cid, self.logical_vault_id, include_sensitivity=self.include_sensitivity,
+                             **selection)
 
     def field_plan(self, manifest):
         from .field_admission import resolve
@@ -1843,8 +2024,8 @@ class OperationAuthorization:
 
     def canonical_subjects(self, cid: str) -> tuple[CanonicalSubject, ...]:
         """Immutable unbound bases; only named grants need a session binding."""
-        state = self.cache.state(cid, full=True)
-        overlay = self.cache.overlay(cid)
+        state = self.cache.state(cid, full=True, include_sensitivity=self.include_sensitivity)
+        overlay = self.cache.overlay(cid, include_sensitivity=self.include_sensitivity)
         current = state.subjects
         if overlay:
             current = dict(current)
@@ -1860,7 +2041,7 @@ class OperationAuthorization:
         if identity in self.points:
             subject = self.points[identity]
         else:
-            subject = self.cache.point(identity)
+            subject = self.cache.point(identity, include_sensitivity=self.include_sensitivity)
             subject = _bound(subject, self.logical_vault_id) if subject else None
             if getattr(self.cache, "retain_points", True):
                 self.points[identity] = subject
@@ -1935,18 +2116,18 @@ class OperationAuthorization:
         if decision.level == 0 or subject.basis.domain != "held":
             return decision
         try:
-            targets = held_targets(self.conn, subject)
+            targets = held_targets(self.conn, subject, include_sensitivity=self.include_sensitivity)
         except ValueError:
             targets = None
         return self._finish_held_decision(decision, targets, session=session, mutation=mutation)
 
-    def _base_decision(self, subject, *, session=True, mutation=None):
+    def _base_decision(self, subject, *, session=True, mutation=None, lineage=True):
         if subject.basis.domain == "held" and isinstance(subject.row_id, str):
             connection.track_release_held(self.conn, subject.collection_id, subject.row_id)
         if subject.basis.quarantined and not (raw_protection.is_owner(self.who)
                                                and raw_protection.has_unrestricted_access(self.root, self.who)):
             return Decision(0)
-        return self._subject_decision(subject, session=session, mutation=mutation)
+        return self._subject_decision(subject, session=session, mutation=mutation, lineage=lineage)
 
     def _finish_held_decision(self, decision, targets, *, session=True, mutation=None, check=None):
         if targets is None:
@@ -1997,7 +2178,8 @@ class OperationAuthorization:
                 keys.add(key)
             else:
                 whole_log |= shows_log
-        by_key, whole = _queued_retained_targets(self.conn, cid, self.logical_vault_id, keys, whole_log, record_visits)
+        by_key, whole = _queued_retained_targets(self.conn, cid, self.logical_vault_id, keys, whole_log, record_visits,
+                                                 include_sensitivity=self.include_sensitivity)
         whole_checked = False
         for subject in visible:
             view = loaded.get(subject.row_id, (None, False))
@@ -2018,13 +2200,16 @@ class OperationAuthorization:
             decisions[identity] = decision, proved and before == self.undecided
         return decisions
 
-    def _subject_decision(self, subject: CanonicalSubject, *, session=True, mutation: bool | None = None) -> Decision:
+    def _subject_decision(self, subject: CanonicalSubject, *, session=True, mutation: bool | None = None,
+                          lineage=True) -> Decision:
         basis = subject.basis
         path = basis.subject.path
         mutation = self.mutation if mutation is None else mutation
         if self.failed or self.policy.blocked or (not self.who.resolved and not self.policy.empty) or self.access_blocked:
             return Decision(0)
         active = self.grants.get(basis.identity, ()) if session else ()
+        if lineage and basis.domain == "row" and self.include_sensitivity and not self._lineage_serves(subject):
+            return Decision(0)
         try:
             inputs = path_inputs(self, subject, path, mutation=mutation)
             if not inputs.shown or (mutation and inputs.write_withheld):
@@ -2038,10 +2223,79 @@ class OperationAuthorization:
                            for grant in active if member in grant.membership]
             return self._scopes_decision(basis, inputs.scopes, mutation=mutation, capture=inputs.capture,
                                          key=lambda: self._decision_key(subject), granted=granted)
+        except membership.ClassesUnproven:
+            # Before UNDECIDED, which holds its base class.
+            if basis.subject.sensitivity != () and not egress.caller_restricted(self.root, principal=self.who):
+                # Nothing is withheld from this caller, so classes that the store cannot prove decide nothing: the
+                # owner reads and writes a row whose lineage is pending or unreadable as before.
+                unclassified = replace(basis.subject, sensitivity=())
+                return self._subject_decision(replace(subject, basis=replace(basis, subject=unclassified)),
+                                              session=session, mutation=mutation)
+            # Withheld for this operation only, as UNDECIDED: the row tick proves the classes soon.
+            self.undecided += 1
+            return Decision(0)
         except connector_boundary.UNDECIDED:
             # Withheld for this operation only: the input may read again on the next one.
             self.undecided += 1
             return Decision(0)
+
+    def _lineage_serves(self, subject: CanonicalSubject) -> bool:
+        """Whether stored lineage decides the row for this operation: not while a pending change may grow it.
+
+        A filtering read refuses with the retry outcome while the vault's lineage is unsettled; a write withholds.
+        """
+        gate = self._lineage_gate()
+        if self.mutation and gate.overlay.unsettled is not None:
+            return not gate.filtering
+        return gate.serves_row(subject.row_id, history=subject.history)
+
+    def _lineage_gate(self):
+        from ..vault_store import sensitivity_lineage
+
+        if self._lineage is None:
+            self._lineage = sensitivity_lineage.gate(self.conn, self.root)
+        return self._lineage
+
+    def _refuse_rows(self, cid, state, overlay, refused) -> None:
+        """Refuse a write that rows of `cid` refuse. When row lineage alone refuses each of them, the refusal names
+        that cause: `RowsUnassessed` when a row's classes are unknown, since no retry helps then, else `RowsUnproven`.
+        Any other refusal is content-free.
+
+        A store without lineage tables waits like one whose lineage is unsettled: a class policy compiles only in
+        store mode, where the owner pass creates them, and a filtering read retries there too.
+        """
+        if not (refused and self.mutation and self.include_sensitivity):
+            self.refuse()
+        causes = set()
+        for identity in refused:
+            cause = self._lineage_cause(self._subject(cid, state, overlay, identity))
+            if cause is None:
+                self.refuse()
+            causes.add(cause)
+        if RowsUnassessed in causes:
+            raise RowsUnassessed()
+        raise RowsUnproven(self._lineage_gate().overlay.unsettled or "its rows wait for their lineage proof")
+
+    def _lineage_cause(self, subject) -> type[RowRefusal] | None:
+        """Why only row lineage refuses the row, or None when the classes it holds now would withhold it anyway.
+
+        `RowsUnassessed`: its proven classes are unknown, and no recheck changes that. `RowsUnproven`: the store has
+        yet to prove its classes, or a pending change may grow them. The proven classes stay the floor while a change
+        is pending, since only a recheck shrinks them: a row that a proven class withholds refuses with the
+        content-free outcome inside an unsettled window as outside it.
+        """
+        if subject is None or subject.basis.domain != "row":
+            return None
+        proven = subject.basis.subject.sensitivity
+        if proven is not None and sensitivity_classes.UNKNOWN in proven:
+            cause, held = RowsUnassessed, tuple(name for name in proven if name != sensitivity_classes.UNKNOWN)
+        elif proven is not None and self._lineage_serves(subject):
+            return None
+        else:
+            cause, held = RowsUnproven, proven or ()
+        floor = replace(subject.basis.subject, sensitivity=held)
+        subject = replace(subject, basis=replace(subject.basis, subject=floor))
+        return cause if self._base_decision(subject, session=False, lineage=False).level >= 6 else None
 
     def _scopes_decision(self, basis, scope_ids, *, mutation=False, capture=None, key=None,
                          granted=None) -> Decision:
@@ -2072,9 +2326,10 @@ class OperationAuthorization:
 
         # A `root` vault reads a governance path selector through its registered areas, which no policy file holds.
         policy_identity = layout.fold_selector_identity(self.policy.fingerprint)
+        lineage = self._lineage_gate() if self.include_sensitivity else None
         return (policy_identity, self.who.audience_id, self.who.resolved, self.purpose,
                 self.access_fingerprint, self.access_blocked, tuple(sorted(self.tombstones)), self.mutation,
-                connector_boundary.cache_identity(self.root, self.who, self.policy))
+                connector_boundary.cache_identity(self.root, self.who, self.policy), lineage)
 
     def uniform_release(self) -> bool:
         """No row-varying policy, grant, exclusion, tombstone or session: one decision per path and audience."""
@@ -2147,8 +2402,9 @@ class OperationAuthorization:
         ``row_metadata`` is this collection's answer from `collections_declaring_row_metadata`.
         """
         if (manifest.view_mode != "summary" or manifest.derived or manifest.storage.strategy != collections.SQLITE_STORAGE
-                or self.context is not None or self.failed or self.policy.blocked or self.mutation):
-            return False  # A write reads its capture membership as a whole, so only a read is proved here.
+                or self.context is not None or self.failed or self.policy.blocked or self.mutation
+                or self.include_sensitivity):
+            return False  # A write checks capture membership, and a class policy needs each row's lineage.
         path, _source, _layout, mode, metadata, declaration, make = contract[:7]
         if mode != "summary" or path != manifest.path:
             return False
@@ -2243,7 +2499,7 @@ class OperationAuthorization:
                                       (cid,)).fetchone()
             uniform_rows_complete = first is None
             if first is not None:
-                sample = next(iter(subjects(self.conn, cid, self.logical_vault_id, identity=prefix + first[0])))
+                sample = next(self.iter_subjects(cid, identity=prefix + first[0]))
                 uniform_rows_complete = self.decision(sample).level >= 6
         elif not named and self._released_in_any_scopes(cid, prefix, varying):
             uniform_rows_complete = True
@@ -2276,8 +2532,7 @@ class OperationAuthorization:
             released = rows if selection.uniform_rows_complete else 0
         else:
             released = visited = 0
-            with closing(iter_subjects(self.conn, cid, self.logical_vault_id, identity=None, view_path=None,
-                                       include_held=False)) as stream:
+            with closing(self.iter_subjects(cid, include_held=False)) as stream:
                 for subject in stream:
                     if subject.row_id is None:
                         continue
@@ -2329,6 +2584,11 @@ class OperationAuthorization:
         if selecting - varying and (cid in self.collections_declaring_row_metadata((cid,))
                                     if row_metadata is None else row_metadata):
             varying |= selecting
+        # A stored row inherits classes through its links and sources, which no declared field shows. A derived
+        # collection's rows cite nothing and hold the manifest's floor, so its class scopes place every row alike.
+        if self.policy.class_scope_ids and not self.conn.execute(
+                "SELECT derived FROM collections WHERE collection_id=?", (cid,)).fetchone()[0]:
+            varying |= self.policy.class_scope_ids
         return tuple(sorted(varying))
 
     def _released_in_any_scopes(self, cid: str, prefix: str, varying: tuple[str, ...]) -> bool:
@@ -2343,13 +2603,14 @@ class OperationAuthorization:
         every row is. A rule that names a row for another audience then costs this reader no row
         decision. A write reads its capture membership as a whole, so only a read is decided this way.
         """
-        if self.mutation:
+        if self.mutation or self.include_sensitivity:
+            # A class policy needs each row's proof even when every scope would release it.
             return False
         first = self.conn.execute("SELECT item_key FROM items WHERE collection_id=? ORDER BY row_id LIMIT 1",
                                   (cid,)).fetchone()
         if first is None:
             return True
-        sample = next(iter(subjects(self.conn, cid, self.logical_vault_id, identity=prefix + first[0])))
+        sample = next(self.iter_subjects(cid, identity=prefix + first[0]))
         return self.decision(sample).level >= 6 and self._every_placement_released(sample, varying)
 
     def _every_placement_released(self, sample, varying: tuple[str, ...]) -> bool:
@@ -2358,7 +2619,11 @@ class OperationAuthorization:
         Callers decide only reads: a write reads its capture membership as a whole.
         """
         residual = self.policy.residual_scope_id
-        alone = sorted({*self.cache.scopes(sample, self.policy), *varying, *((residual,) if residual else ())})
+        try:
+            placed = self.cache.scopes(sample, self.policy)
+        except membership.MembershipUnresolved:
+            return False  # an unproven sample proves nothing about the rows; each is decided by itself
+        alone = sorted({*placed, *varying, *((residual,) if residual else ())})
         return all(self._scopes_released(sample.basis, scope_ids)
                    for scope_ids in ((), *((scope_id,) for scope_id in alone)))
 
@@ -2381,6 +2646,8 @@ class OperationAuthorization:
         withheld, and so is each row equal to it. A session grant binds a row's own version, so a row that
         one names is decided alone.
         """
+        from ..vault_store.sensitivity_lineage import row_key
+
         self._load_grants()
         contract = subject_factory(self.conn, cid, self.logical_vault_id)
         prefix = row_prefix(contract[5].item_type, cid)
@@ -2390,15 +2657,25 @@ class OperationAuthorization:
         # A write also reads the path's write floor and capture folder, so it keeps each file apart.
         folder = None if self.mutation else _items_folder(contract)
         tests = () if folder is None else self._path_tests(folder)
+        columns = _row_columns(self.conn, include_sensitivity=self.include_sensitivity)
+        withheld = frozenset()
+        if self.include_sensitivity:
+            gate = self._lineage_gate()
+            if gate.filtering:
+                withheld = gate.overlay.withheld
         alike: dict[tuple, list[tuple]] = {}
         with closing(self.conn.execute(
-                f"SELECT {_ROW_COLUMNS} FROM items WHERE collection_id=? AND row_id IN (SELECT value FROM json_each(?))",
+                f"SELECT {columns} FROM items WHERE collection_id=? "
+                "AND row_id IN (SELECT value FROM json_each(?))",
                 (cid, json.dumps(sorted(set(row_ids)))))) as cursor:
             for row in cursor:
                 ref = prefix + row[1]
                 path = _row_policy_path(contract, row[4])
                 place = tuple(test(path) for test in tests) if folder is not None and _below(folder, path) else path
-                inputs = (place, row[5],
+                # The row's proven classes (`row[6]`) are an input too: rows equal in metadata may inherit apart.
+                # The overlay can withhold one row while its peers still hold the same stored classes.
+                pending = bool(withheld) and row_key(row[0]) in withheld
+                inputs = (place, row[5], row[6], pending,
                           tuple(index for index, refs in enumerate(lists) if context_refs.stored(ref) in refs),
                           marked and lifecycle.is_tombstoned_in(self.tombstones, ref),
                           row[0] if ref in self.grants else None)
@@ -2424,7 +2701,8 @@ class OperationAuthorization:
         or lie outside its folder, or whose rows carry more than MAX_FILTER_METADATA metadata values,
         answers None, and so does a write.
         """
-        if self.mutation:
+        if self.mutation or self.policy.class_scope_ids:
+            # A class scope reads a row's inherited classes, which rows equal in `governance_json` need not share.
             return None
         self._load_grants()
         contract = subject_factory(self.conn, cid, self.logical_vault_id)
@@ -2562,11 +2840,13 @@ class OperationAuthorization:
         """Reuse base policy work, then overlay this operation's fresh grants."""
         if record_visits is None:
             record_visits = _queued_record_visits()
-        state = self.cache.state(cid, full=full, record_visits=record_visits)
+        state = self.cache.state(cid, full=full, record_visits=record_visits,
+                                 include_sensitivity=self.include_sensitivity)
         self._load_grants()
         dependency = self._release_dependency()
         if dependency not in state.summaries and not state.complete:
-            state = self.cache.state(cid, full=True, record_visits=record_visits)
+            state = self.cache.state(cid, full=True, record_visits=record_visits,
+                                     include_sensitivity=self.include_sensitivity)
         manifest = _bound(state.subjects[state.epoch[0]], self.logical_vault_id)
         manifest_decision = self.decision(manifest)
         if manifest_decision.level < 6:
@@ -2619,13 +2899,14 @@ class OperationAuthorization:
             if proved:  # Else it stays dirty, so the next selection decides it again.
                 del dirty[identity]
         connection.track_release_held(self.conn, cid)
-        return state, denied, self.cache.overlay(cid), manifest, manifest_decision
+        overlay = self.cache.overlay(cid, include_sensitivity=self.include_sensitivity)
+        return state, denied, overlay, manifest, manifest_decision
 
     def _subject(self, cid, state, overlay, identity):
         """A grant-named subject of this collection, from the overlay, the state or the store."""
         if identity in overlay or identity in state.subjects or state.complete:
             return overlay.get(identity, state.subjects.get(identity))
-        subject = self.cache.point(identity)
+        subject = self.cache.point(identity, include_sensitivity=self.include_sensitivity)
         return subject if subject is not None and subject.collection_id == cid else None
 
     def holds_every_field(self, manifest) -> bool:
@@ -2652,6 +2933,8 @@ class OperationAuthorization:
             self.refuse()
 
     def require_collection(self, cid: str, *, complete: bool = True, refresh=False) -> tuple[CanonicalSubject, ...]:
+        if refresh:
+            self._lineage = None  # The publication may have derived rows since the operation's first proof.
         if complete and self.mutation:
             self.require_complete_fields(cid)
         try:
@@ -2682,22 +2965,32 @@ class OperationAuthorization:
             try:
                 state, denied, overlay, _manifest, _decision = self._release_selection(cid)
                 count = len(denied)
+                refused = set(denied)  # the rows that `count` counts, for the cause of a refusal
                 for identity, subject in overlay.items():
                     count -= identity in denied
+                    refused.discard(identity)
                     if subject is not None and self.decision(subject, session=False).level < 6:
                         count += 1
+                        refused.add(identity)
                 # Session authority is fresh and can alter only its named subjects.
                 for identity in self.grants:
                     subject = self._subject(cid, state, overlay, identity)
                     if subject is None or subject.row_id is None:
                         continue
                     subject = _bound(subject, self.logical_vault_id)
-                    count += ((self.decision(subject).level < 6)
-                              - (self.decision(subject, session=False).level < 6))
+                    granted, base = self.decision(subject).level < 6, self.decision(subject, session=False).level < 6
+                    count += granted - base
+                    if granted and not base:
+                        refused.add(identity)
+                    elif base and not granted:
+                        refused.discard(identity)
                 if count:
-                    # A row's refusal never names its cause, so it shows nothing of a row this caller may not read.
-                    self.refuse()
+                    # The refusal names no row and no class. Only one whose rows all wait for their lineage proof says
+                    # that much, so the writer can give the retry outcome (design D4).
+                    self._refuse_rows(cid, state, overlay, refused)
                 return ()
+            except RowRefusal:
+                raise
             except collections.CollectionError as error:
                 if error.code == CONNECTOR_LIMITED:  # The manifest, which `_release_selection` withholds.
                     raise
@@ -3085,7 +3378,7 @@ class OperationAuthorization:
             self.refuse()
 
     def visible_snapshot(self, cid: str, allowed: tuple[CanonicalSubject, ...]) -> str:
-        state = self.cache.state(cid, full=True)
+        state = self.cache.state(cid, full=True, include_sensitivity=self.include_sensitivity)
         manifest = _bound(state.subjects[state.epoch[0]], self.logical_vault_id)
         if not connector_boundary.unrestricted(self.root, self.who):
             # Hidden SQL allocations and store history cannot change a limited
@@ -3099,7 +3392,7 @@ class OperationAuthorization:
                        for subject in allowed if subject.row_id is not None),
             ]).encode()).hexdigest()
         current_count = len(state.subjects) - 1
-        for identity, subject in self.cache.overlay(cid).items():
+        for identity, subject in self.cache.overlay(cid, include_sensitivity=self.include_sensitivity).items():
             current_count += (subject is not None) - (identity in state.subjects)
         if self.policy.empty and len(allowed) == current_count:
             generation, audit_head = self.conn.execute(
@@ -3167,7 +3460,7 @@ class OperationAuthorization:
                 return ()
             return tuple(subject for subject in self.catalog(cid) if subject.row_id is None
                          or isinstance(subject.row_id, int))
-        catalog = subjects(self.conn, cid, self.logical_vault_id, view_path=path)
+        catalog = tuple(self.iter_subjects(cid, view_path=path))
         row_ids = {subject.row_id for subject in catalog if subject.row_id is not None}
         if not row_ids:
             return ()
@@ -3215,7 +3508,9 @@ class OperationAuthorization:
             cache.view_hits += 1
             call_spans.measure(call_spans.VIEWS_KEPT)
             return kept[0]
-        if key is not None and served and (shared := cache.shared_decision(key)) is not None:
+        if key is not None and served and (
+            shared := cache.shared_decision(key, include_sensitivity=self.include_sensitivity)
+        ) is not None:
             cache._remember(cache.projections, key, (shared[0], cache._stamp()[1:], shared[1]), _MAX_CACHED_SUBJECTS)
             cache.view_hits += 1
             call_spans.measure(call_spans.VIEWS_KEPT)
@@ -3244,7 +3539,7 @@ class OperationAuthorization:
             if cache.shared is not None:
                 # Every reader of the tenure is handed this one object, on its own thread: nothing may write
                 # to it, its `options` and `option_values` dicts included.
-                cache.shared.keep(key, decision, value[2])
+                cache.shared.keep(key, decision, value[2], include_sensitivity=self.include_sensitivity)
         return decision
 
     def _kept_projection_key(self, path, digest):
@@ -3276,7 +3571,9 @@ class OperationAuthorization:
                 # The decision itself meets the same input and refuses as before; only keeping stops here.
                 return None
             self._kept_inputs = inputs
-        return path, None if digest is None else digest.digest(), self._kept_inputs
+        # The writer can spread classes on the same connection in a collection-free transaction.
+        local_revision = self.conn.total_changes if self.include_sensitivity and self.cache.shared is None else None
+        return path, None if digest is None else digest.digest(), self._kept_inputs, local_revision
 
     def _projection_decision(self, path, content, digest, manifest_for):
         """`(decision, keepable)`: keepable when the decision read only the store and its key's inputs."""
@@ -3394,8 +3691,8 @@ class OperationAuthorization:
         if context is None:
             # Read before the render, so a commit that lands in between can only make a later lookup miss.
             stamp = cache._stamp()
-        # The release inputs that the context read once stand for the files a history page renders from.
-        proof = (stamp, None if context is None else context.inputs)
+        # A history render depends on the context's own policy and pending lineage.
+        proof = (stamp, None if context is None else (context.inputs, context.lineage_epoch))
         # A relationship label reads vault files through this operation, and a history page rendered
         # without its decision's context names no release inputs. Neither is kept. Nor is any proof made
         # mid-write or past an unseen write of this connection.
@@ -3567,7 +3864,14 @@ class OperationAuthorization:
                 scope_ids = membership.evaluate_metadata(metadata, self.policy)
             else:
                 # A caller's proof must name the bytes classified here, or the caller would use other bytes.
-                scope_ids, placed = egress.file_scopes(self.root, path, self.policy)
+                try:
+                    scope_ids, placed = egress.file_scopes(self.root, path, self.policy)
+                except membership.ClassesUnproven:
+                    if egress.caller_restricted(self.root, principal=self.who):
+                        raise
+                    # As `egress` decides it: classes that the store cannot prove decide nothing for a caller from
+                    # whom nothing is withheld, so the owner binds a Source whose lineage is pending or unknown.
+                    scope_ids, placed = frozenset(), None
                 if placed is not None:
                     proved = content_sha256() if callable(content_sha256) else content_sha256
                     if proved is not None and proved != placed:
@@ -3660,7 +3964,7 @@ class OperationAuthorization:
                 return False
             inputs = path_inputs(self, subject, subject.basis.subject.path, mutation=True)
             return (not inputs.write_withheld
-                    and not connector_boundary.capture_refuses(inputs.scopes, inputs.capture)
+                    and not connector_boundary.capture_refuses(inputs.scopes, inputs.capture, compiled=self.policy)
                     and connector_boundary.ceiling_refuses(self.root, self.who, inputs.scopes))
         except (*connector_boundary.UNDECIDED, ValueError, TypeError, sqlite3.Error,
                 authorization_session_lifecycle.AuthorizationSessionUnavailable):
@@ -3781,9 +4085,7 @@ class OperationAuthorization:
                     check()
                     batch = [dict(zip(names, row, strict=True)) for row in batch]
                     if batch_subjects:
-                        with closing(iter_subjects(
-                            self.conn, cid, self.logical_vault_id, row_ids=[row["row_id"] for row in batch],
-                        )) as subjects:
+                        with closing(self.iter_subjects(cid, row_ids=[row["row_id"] for row in batch])) as subjects:
                             allowed = {subject.row_id for subject in subjects if self.decision(subject).level >= 6}
                         batch = [row for row in batch if row["row_id"] in allowed]
                     elif not uniform:
@@ -3799,8 +4101,7 @@ class OperationAuthorization:
         return rows, snapshot, held
 
     def _summary_row_released(self, release: SummaryRelease, row: Mapping[str, Any]) -> bool:
-        found = subjects(self.conn, release.manifest.collection_id, self.logical_vault_id,
-                         identity=release.row_prefix + row["item_key"])
+        found = tuple(self.iter_subjects(release.manifest.collection_id, identity=release.row_prefix + row["item_key"]))
         return bool(found) and self.decision(found[0]).level >= 6
 
 
@@ -3835,7 +4136,7 @@ def resolve_bound_membership(root: Path, identity: str, candidate: policy.Policy
         writer._require_operation_context()
         cache = writer.handle.release_cache
         cache.check()
-        subject = cache.point(identity)
+        subject = cache.point(identity, include_sensitivity=bool(candidate.class_scope_ids))
         if subject is not None:
             subject = _bound(subject, logical_vault_id)
             return authority.SessionMembership(identity, subject.basis.fingerprint,

@@ -20,12 +20,14 @@ coordinator. Without the flag, doctor performs zero network calls.
 
 from __future__ import annotations
 
+import calendar
 import importlib
 import importlib.util
 import json
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -100,6 +102,8 @@ _DEFERRED_BACKLOG_FAIL_TOTAL = 300
 #: abandoned rebuilds with nothing reaping them.
 _REBUILD_TEMP_ORPHAN_FAIL_COUNT = 5
 _REBUILD_TEMP_ORPHAN_FAIL_BYTES = 50 * 1024 * 1024
+# Unattended installs that keep deferring this long mean the service is never idle long enough to update.
+_UNATTENDED_DEFERRAL_WARN_HOURS = 24
 
 #: Age (by mtime) above which a matching rebuild-temp file is treated as an
 #: orphan candidate rather than a legitimate in-flight rebuild. Below this
@@ -669,7 +673,7 @@ def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> li
     facts = dict(found)
     outcome = facts.pop("outcome")
     remedy = facts.pop("remedy")
-    return [
+    checks = [
         _check(
             "vault.layout",
             "pass" if layout_report.settled(found) else "warn",
@@ -678,6 +682,33 @@ def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> li
             details=facts,
         )
     ]
+    if found["record"] is not None:
+        from .collection_store import replica
+        from .kbdir import Layout
+
+        alternate = Layout.NESTED if found["layout"] == Layout.ROOT else Layout.ROOT
+        path = replica.replica_path(vault_root, layout=alternate)
+        name = path.relative_to(vault_root).as_posix()
+        try:
+            regular = stat.S_ISREG(path.lstat().st_mode)
+        except FileNotFoundError:
+            return checks
+        except OSError:
+            checks.append(_check(
+                "vault.layout_replica", "warn", f"Could not inspect the collection replica path at {name}.",
+                "Check whether the service user can read that path, then run doctor again.",
+                details={"path": name, "state": "unknown"},
+            ))
+        else:
+            outcome = (f"A file remains at {name}, the collection replica path for the {alternate.value} layout." if regular
+                       else f"The collection replica path at {name} is occupied by a non-regular entry.")
+            checks.append(_check(
+                "vault.layout_replica", "pass" if regular else "warn", outcome,
+                "With the service stopped, use `evermatter doctor --remove-retained-replica` to remove a verified copy."
+                if regular else None,
+                details={"path": name, "state": "present" if regular else "unknown"},
+            ))
+    return checks
 
 
 def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:
@@ -1459,6 +1490,61 @@ def _check_store_case_twins(vault_root: Path | None) -> DoctorCheck | None:
         + (f", and {more} more." if more > 0 else "."),
         figure["fix"],
         details=figure,
+    )
+
+
+def _check_sensitivity_lineage(vault_root: Path | None) -> DoctorCheck | None:
+    """Compare stored sensitivity lineage with a fresh derivation; None when no policy scope reads a class.
+
+    A fresh derivation reads every stored page, so only a vault whose policy selects by class pays for it.
+    """
+    if vault_root is None or not vault_root.is_dir():
+        return None
+    from .governance import policy
+    from .vault_store import mode, sensitivity_lineage
+
+    try:
+        if not policy.load(vault_root).class_scope_ids:
+            return None
+        in_store_mode, unreadable = mode.store_mode_or_unreadable(vault_root)
+        if unreadable is not None or not in_store_mode:
+            return None  # the vault store checks in this report name an unreadable store
+        found = sensitivity_lineage.compare_with_fresh(vault_root)
+    except (OSError, sqlite3.Error, RuntimeError, ValueError) as error:
+        return _check(
+            "governance.sensitivity", "warn",
+            f"Stored sensitivity lineage could not be compared with a fresh derivation "
+            f"({getattr(error, 'code', type(error).__name__)}).",
+            "Fix the store failure that the vault store checks in this report name, then run doctor again.",
+        )
+    if found["state"] == "absent":
+        return _check(
+            "governance.sensitivity", "warn",
+            "The store keeps no sensitivity lineage yet, so connectors under the policy's class scopes are refused.",
+            "Restart the service on this build; the store derives lineage when it starts.",
+        )
+    if found["missing_count"]:
+        shown = "; ".join(f"{entry['item']} ({', '.join(entry['classes'])})" for entry in found["missing"])
+        return _check(
+            "governance.sensitivity", "fail",
+            f"{found['missing_count']} item(s) lack a sensitivity class that a fresh derivation gives them: {shown}.",
+            "Report this as a defect with this check's details: a filtered connector may read these items.",
+            details=found,
+        )
+    if found["extra_count"] and not found["changes_waiting"]:
+        return _check(
+            "governance.sensitivity", "warn",
+            f"{found['extra_count']} item(s) hold a sensitivity class that a fresh derivation does not give them, "
+            "and no recheck is waiting to remove it.",
+            "Report this as a defect. These items are withheld more than they need to be; nothing is disclosed.",
+            details=found,
+        )
+    waiting = f"; {found['behind']} item(s) wait for the store thread" if found["behind"] else ""
+    return _check(
+        "governance.sensitivity", "pass",
+        f"Stored sensitivity lineage holds every class that a fresh derivation gives {found['compared']} "
+        f"item(s){waiting}.",
+        details=found,
     )
 
 
@@ -3315,13 +3401,15 @@ def _check_ocr_second_reader() -> list[DoctorCheck]:
         )
         for name in diagnosis.unshipped
     ]
+    # The value that keeps only the scripts that run; `off` when none does.
+    runnable_value = ",".join(diagnosis.runnable) or "off"
     remedies = {
         "extra": f"Install the `{ocr_second_reader.EXTRA}` extra of the Evermatter package (a managed service gets it with the `media` profile), then restart.",
         "version": f"Install the `{ocr_second_reader.EXTRA}` extra, which pins the RapidOCR version the entry was measured on, then restart.",
         "model-file": f"Reinstall the `{ocr_second_reader.EXTRA}` extra so the RapidOCR wheel's model files are the pinned ones.",
         "artifact": (
             "Run `evermatter warm` to fetch the served artifact now; otherwise the reader fetches it for the first picture "
-            f"that needs it. If this host cannot reach the served-model release, set {variable} to name only the scripts that run."
+            f"that needs it. If this host cannot reach the served-model release, set {variable} to `{runnable_value}`."
         ),
         "always-read": f"Set {always} to installed Tesseract models, because the second reader reads after that pass.",
         "cloud": f"Remove {variable} from the cell's environment.",
@@ -4391,6 +4479,30 @@ def _check_unattended_upgrade() -> DoctorCheck:
             f"the last unattended install {refreshed}completed",
             details=report,
         )
+    if report.get("outcome") == "deferred":
+        # scripts/_unattended-upgrade.sh writes `deferred` for a run that waited for a busy service and changed nothing,
+        # with `deferred_since` from the first deferral in a row.
+        since = report.get("deferred_since")
+        try:
+            hours = (time.time() - calendar.timegm(time.strptime(since, "%Y-%m-%dT%H:%M:%SZ"))) / 3600
+        except (TypeError, ValueError):
+            hours = None
+        if hours is not None and hours >= _UNATTENDED_DEFERRAL_WARN_HOURS:
+            return _check(
+                "upgrade.unattended",
+                "warn",
+                f"the unattended install has deferred since {since} ({hours:.0f} h) because background work did not "
+                "pause within the wait; the service stays on its current release",
+                "Run `bash scripts/upgrade.sh --unattended` at a quiet time; the report's detail names the work "
+                "that held it.",
+                details=report,
+            )
+        return _check(
+            "upgrade.unattended",
+            "pass",
+            "the last unattended install waited for the busy service and changed nothing; the next run retries",
+            details=report,
+        )
     step = report.get("step") or "an unnamed step"
     if report.get("outcome") == "running":
         message = (
@@ -4716,6 +4828,9 @@ def _doctor_report(
     store_case_twins = _check_store_case_twins(vault_root)
     if store_case_twins is not None:
         checks.append(store_case_twins)
+    sensitivity_lineage = _check_sensitivity_lineage(vault_root)
+    if sensitivity_lineage is not None:
+        checks.append(sensitivity_lineage)
     runtime_processes = _check_runtime_processes()
     if runtime_processes is not None:
         checks.append(runtime_processes)

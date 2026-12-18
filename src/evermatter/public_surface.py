@@ -74,6 +74,8 @@ _AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed area names o
     "inspect_source_url": "sources",
     "inspect_capture_erasure_policy": "sources",
     "reserve_source_capture": "sources", "settle_source_capture": "sources", "erase_captured_source": "sources",
+    "read_guarded_note": "notes", "create_guarded_note": "notes", "supersede_guarded_note": "notes",
+    "set_guarded_note_status": "notes",
 }
 def command_area(command: str) -> str | None:
     """The area that prefixes `command`'s door operations, or None for a command with no door operations."""
@@ -94,6 +96,7 @@ _KIND_NAMES: dict[tuple[str, str], str] = {  # nosemgrep: ep-word-dict -- the cl
     ("manage_memory_file", "propose-reclassification"): "reclassify",
     ("manage_memory_file", "validate-create"): "create", ("manage_memory_file", "validate-append"): "append",
     ("manage_memory_file", "validate-move"): "move", ("manage_memory_file", "validate-classify"): "classify",
+    ("observe_memory", "validate-move"): "move", ("observe_memory", "validate-embed"): "embed",
     ("adopt_vault", "scan-only"): "scan",
     ("maintain_memory", "collections-store"): "collections", ("maintain_memory", "collections-cutover"): "cutover",
     ("maintain_memory", "maintenance-job"): "job", ("maintain_memory", "maintenance-job-cancel"): "cancel_job",

@@ -241,7 +241,7 @@ def test_agent_handoff_cli_upload_and_capture_keep_exact_bytes_for_one_login(cel
     descriptor = _run(app, prepare)
     assert set(descriptor) == {"token", "upload_url", "ttl_seconds", "hold", "lane", "expected_sha256",
                                "max_bytes", "handoff_status", "committed", "outcome", "if_transfer_fails", "next",
-                               "filename"}
+                               "filename", "store"}
     assert descriptor["upload_url"] == UPLOAD_URL and descriptor["committed"] is False
     assert 0 < descriptor["ttl_seconds"] <= 900
     (tmp_path / "handoff.json").write_text(json.dumps(descriptor))
@@ -410,6 +410,8 @@ def test_receiver_refuses_before_claiming_the_ticket(cell, monkeypatch, refusal)
 
     refused, accepted = _run(app, scenario)
     assert refused.status_code == (503 if refusal == "read_only" else 401)
+    if refusal == "read_only":
+        assert refused.json()["code"] == "VAULT_READ_ONLY"
     assert accepted.status_code == 201
 
 

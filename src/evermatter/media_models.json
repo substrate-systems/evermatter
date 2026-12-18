@@ -128,8 +128,8 @@
       "logprob_threshold": -1.0
     },
     "faster_whisper": {
-      "revision": "fw-policy-2",
-      "source": "faster-whisper 1.2.x; WhisperModel.transcribe on CPU and BatchedInferencePipeline.transcribe on CUDA; the library's default VadOptions, so language is detected on speech and a quiet opening does not decide it; options (sequential) and batched.options are tuned separately on purpose, because the two pipelines accept different options and a CUDA run that runs out of memory before its first segment falls back to options",
+      "revision": "fw-policy-3",
+      "source": "faster-whisper 1.2.x; WhisperModel.transcribe on CPU and BatchedInferencePipeline.transcribe on CUDA; the library's default VadOptions, so language is detected on speech and a quiet opening does not decide it; options (sequential) and batched.options are tuned separately on purpose, because the two pipelines accept different options and a CUDA run that runs out of memory before its first segment falls back to options; declared_set applies to a recording that declares two or more languages: its windows come from the library's VAD with max_speech_duration_s set to window_seconds, so speech splits at a pause, and are read through WhisperModel.encode and the ctranslate2 Whisper.detect_language, and decoded as clips; its values are this deployment's choice (a switch needs a lead of switch_margin over every other language of the set: a lower margin writes false lines in the other language into a one-language recording, a higher one misses real switches; max_gap_seconds keeps silence out of a clip, which is decoded with voice-activity detection off), and max_run_seconds may not exceed chunk_seconds, because the engine reads at most one window of that length per clip; detection_batch applies on CUDA and detection_batch_cpu on the CPU, which encodes one window at a time as today's CPU decode does",
       "options": {
         "vad_filter": true,
         "condition_on_previous_text": false,
@@ -147,6 +147,15 @@
           "language_detection_segments": 3,
           "language_detection_threshold": 0.5
         }
+      },
+      "declared_set": {
+        "window_seconds": 10,
+        "detection_batch": 16,
+        "detection_batch_cpu": 1,
+        "min_vote_seconds": 3,
+        "switch_margin": 0.8,
+        "max_gap_seconds": 2,
+        "max_run_seconds": 30
       }
     },
     "tracks": {

@@ -69,6 +69,9 @@ VAULT_STORE_READ_SCHEMA_VERSION = 16
 #: would refuse 0.119.0 and 0.120.0, which read it; the launcher's schema check covers 11.
 FIRST_GUARDED_SCHEMA_VERSION = 12
 
+# Effects and row versions can name this transaction before its event is recorded.
+NEXT_TXN_ID_SQL = "SELECT COALESCE(MAX(txn_id), 0) + 1 FROM txns"
+
 META_SCHEMA_VERSION = "schema_version"
 META_STORE_ID = "store_id"
 META_INSTANCE_ID = "instance_id"
@@ -372,6 +375,8 @@ _CONFLICT_KEYS = {
                             ("collection_id", "generation", "field_ordinal", "format_json")),
     "version_effective": (("row_id", "row_version"),),
     "timeline_points": (("row_id", "field_path", "txn_id"),),
+    # The sensitivity lineage's assessment log (`sensitivity_lineage.ASSESSMENTS`), outside the owner object.
+    "sensitivity_assessments": (("seq",),),
 }
 
 
@@ -1605,12 +1610,11 @@ HELD_BY_COLLECTION_INDEX = (
     "CREATE INDEX IF NOT EXISTS held_candidates_by_collection ON held_candidates(collection_id, held_id)")
 
 
-#: The case key of each stored page and binary path (design D15 step 1). A side table that is not a revision:
-#: no column joins the page or binary tables, so a release without it reads and writes them as before, and
-#: its next start's fill (`vault_store.path_keys.fill`) catches up. The index serves the case check's seeks.
+#: The path and Markdown name keys live apart from the canonical page and binary tables.
+#: An older release can write those tables. The next writer fills the keys it left out.
 STORE_PATH_KEYS = (
     "CREATE TABLE IF NOT EXISTS store_path_keys("
-    "path TEXT PRIMARY KEY, path_key TEXT NOT NULL) STRICT, WITHOUT ROWID",
+    "path TEXT PRIMARY KEY, path_key TEXT NOT NULL, name_key TEXT) STRICT, WITHOUT ROWID",
     "CREATE INDEX IF NOT EXISTS store_path_keys_by_key ON store_path_keys(path_key, path)",
 )
 

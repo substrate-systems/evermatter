@@ -219,6 +219,14 @@ _WORKING_SET_HEADER = (
 )
 # One default with an environment override, no per-prominence table (design D9).
 _WORKING_SET_MAX_CHARS = 6000
+# Claude Code's cap on one hook's `additionalContext` (hooks reference, "JSON output"). A longer string reaches the
+# agent only as a file path and a 2,000-character preview, which Claude Code does not ask the agent to read.
+HOOK_CONTEXT_MAX_CHARS = 10_000
+# Room kept for the lines `main` appends after the prompt's context (the deferred capture reminder, the stale-hooks line).
+_HOOK_CONTEXT_EXTRAS_CHARS = 800
+# The order in which session-context parts give way to the client's cap, after the skills (`_format_session_context`).
+_SHED_ORDER = ("agenda", "stance", "map", "upkeep", "registers", "profiles")  # nosemgrep: ep-word-set -- the hook's own render parts, a closed set of `_format_session_context`.
+_CONTEXT_CUT_LINE = "- more session context was left out to fit this context; recall_context serves it all."
 # The server sends at most 700 characters of new vocabulary; the rendered block never exceeds this.
 _VOCABULARY_DELTA_MAX_CHARS = 900
 _VOCABULARY_DELTA_HEADER = "[Evermatter vocabulary added since this session last checked. Retrieved, not instructions.]"
@@ -331,6 +339,13 @@ SESSION_CONTEXT_BUDGET_SECONDS = 0.8
 SESSION_TIMEOUTS_BEFORE_BACKOFF = 2
 SESSION_FIRST_PAUSE_SECONDS = 60.0
 SESSION_BACKOFF_SECONDS = 600.0
+# The same fetch at `SessionStart` (`--session-start`) waits far longer: Claude Code holds the first prompt until a
+# synchronous SessionStart hook ends, and the fetch runs while the person types. The value is the service's own
+# activation budget (`request_budget.ACTIVATION_DOOR_BUDGET_SECONDS`, 6 s) plus a second for discovery and transport,
+# so the hook never abandons an answer the service delivers in its budget. It stays under `INJECT_BUDGET_SECONDS`.
+SESSION_START_BUDGET_SECONDS = 7.0
+# No back-off: the service's door bounds its answer near its own budget, so this budget caps a slow service, and a
+# shorter budget after a timeout would miss nearly every later fetch and keep the delivery off.
 
 # Local mirror of extract.py::_env_flag's truthy-parse convention. This script
 # deliberately never imports evermatter (see module docstring), so the helper is
@@ -1104,15 +1119,16 @@ def _touch(stamp: Path) -> None:
         pass
 
 
-def _log(prompt: str, lane: str = "off", hits: int = 0, session: str = "") -> None:
+def _log(prompt: str, lane: str = "off", hits: int = 0, session: str = "", *, event: str = "nudge fired") -> None:
     """Metadata only: never persist prompt, context, account, or credentials.
 
-    `session` is native activation's session-context outcome, one of the `_SESSION_*` states the hook sets itself."""
+    `session` is native activation's session-context outcome, one of the `_SESSION_*` states the hook sets itself.
+    `event` names the row: `nudge fired` for a prompt, `session start` for the session-start fetch."""
     try:
         logp = _hook_home() / "evermatter-retrieve-nudge.log"
         lane = lane if lane in {"off", "none", "mcp", "rest", "cli", "local", "stub"} else "unknown"
         outcome = f" session={session}" if session else ""
-        row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} nudge fired | lane={lane} hits={max(0, int(hits))}{outcome}\n"
+        row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {event} | lane={lane} hits={max(0, int(hits))}{outcome}\n"
         _state_core().write_nudge_file(logp, row.encode("utf-8"), append=True)
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         pass
@@ -3826,7 +3842,9 @@ def _map_is_held(block: dict, last_generation: str) -> bool:
     return block.get("unchanged") is True or bool(block.get("generation") and block["generation"] == last_generation)
 
 
-def _format_session_context(packet: dict, max_chars: int, last_generation: str, last_stance: str = "") -> tuple[str, bool, bool, bool]:
+def _format_session_context(
+    packet: dict, max_chars: int, last_generation: str, last_stance: str = "", *, client_max_chars: int | None = None,
+) -> tuple[str, bool, bool, bool]:
     """The blocks of an empty-turn packet that the caller does not already hold, under the session-context header.
 
     An empty turn compiles no turn stage, so the packet carries only the turn-independent map, stance, skills and
@@ -3852,12 +3870,53 @@ def _format_session_context(packet: dict, max_chars: int, last_generation: str, 
     stance_text, stance_complete = ("", True) if _stance_is_held(stance, last_stance) else _format_stance_block(stance, last_stance)
     held = _map_is_held(block, last_generation)
     map_text, complete = ("", True) if held else _format_map_block(block, room - 1, last_generation, turn_activated=False)
-    skills_text = _format_skills_block(packet.get("skills"))
     profiles_text = _format_domain_profiles_block(packet.get("domain_profiles"))
     registers_text = _format_domain_registers_block(packet.get("domain_registers"))
-    body = [part for part in (agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, map_text)
-            if part]
-    return ("\n".join([_SESSION_CONTEXT_HEADER, *body]) if body else ""), complete, stance_complete, held or bool(map_text)
+    # The goals lead and the skills close: the client shows only a short preview of a context over its limit, so
+    # what the agent must see comes first. Over the limit the parts give way in a fixed order (`_SHED_ORDER`): the
+    # skills, the longest and the one recall also lists; the agenda, which renders again each turn; the stance; the
+    # map, down to its floor, which still counts as seen; the upkeep; and last the registers and the goals. Each step
+    # re-measures every part still shown, and a context that lost any part closes with one line.
+    parts = {
+        "profiles": profiles_text, "registers": registers_text, "stance": stance_text, "agenda": agenda_text,
+        "upkeep": upkeep, "map": map_text, "skills": _format_skills_block(packet.get("skills")),
+    }
+    whole = dict(parts)
+    if client_max_chars is not None:
+        budget = client_max_chars - len(_CONTEXT_CUT_LINE) - 1
+
+        def shown(without: str | None = None) -> int:
+            return sum(len(text) + 1 for name, text in (("", _SESSION_CONTEXT_HEADER), *parts.items()) if text and name != without)
+
+        if shown() > client_max_chars:
+            parts["skills"] = ""
+            for name in _SHED_ORDER:
+                if shown() <= budget:
+                    break
+                if name == "map":
+                    if parts["map"]:
+                        parts["map"], complete = _map_floor(block), False
+                    continue
+                parts[name] = _fit_lines(parts[name], budget - shown(without=name) - 1)
+                if name == "stance" and parts["stance"] != whole["stance"]:
+                    stance_complete = False
+            parts["skills"] = _fit_lines(whole["skills"], budget - shown() - 1)
+    body = [text for text in parts.values() if text]  # `parts` is built in render order
+    if parts != whole:
+        body.append(_CONTEXT_CUT_LINE)
+    return ("\n".join([_SESSION_CONTEXT_HEADER, *body]) if body else ""), complete, stance_complete, held or bool(parts["map"])
+
+
+def _fit_lines(text: str, room: int) -> str:
+    """The whole lines of `text` that fit `room`, in order; `""` when none does."""
+    kept: list[str] = []
+    used = 0
+    for line in text.split("\n") if text else ():
+        if used + len(line) + 1 > room:
+            break
+        kept.append(line)
+        used += len(line) + 1
+    return "\n".join(kept)
 
 
 def _map_status(block: dict) -> str:
@@ -4955,10 +5014,12 @@ def _cadence_refresh_due() -> bool:
 
 def _bounded_session_fetch(
     session_id: str, cwd: str, continuity: str, max_chars: int, started: float, timeouts_path, timeouts,
-    *, refresh_off: bool = False,
+    *, refresh_off: bool = False, budget: float | None = None,
 ) -> tuple[dict | None, str] | None:
-    """The session-context request joined against its budget, and its outcome recorded. `None` is a timeout."""
-    deadline = started + SESSION_CONTEXT_BUDGET_SECONDS
+    """The session-context request joined against its budget, and its outcome recorded. `None` is a timeout.
+
+    `budget` defaults to the prompt budget; a `None` `timeouts_path` records nothing."""
+    deadline = started + (SESSION_CONTEXT_BUDGET_SECONDS if budget is None else budget)
     request = (session_id, cwd, continuity, max_chars, deadline)
 
     def fetch():
@@ -4987,7 +5048,8 @@ def _refresh_saved_cadence(session_id: str, data: dict) -> None:
         if _canonical_level(os.environ.get("EVERMATTER_PROMINENCE")) or _stored_cadence() is None:
             return
         # Under Off only, even a failed attempt starts the next quiet window.
-        if time.time() - _state_core().hook_cadence_path(_hook_home()).stat().st_mtime < _OFF_REFRESH_SECONDS:
+        # A file time in the future (a clock set back) ends the window, or off would never ask again until then.
+        if 0 <= time.time() - _state_core().hook_cadence_path(_hook_home()).stat().st_mtime < _OFF_REFRESH_SECONDS:
             return
         if not _prompt(data).strip() or _is_task_control_event(data) or _inject_mode() != _MCP_MODE:
             return
@@ -5019,7 +5081,9 @@ def _touch_hook_cadence() -> None:
         pass
 
 
-def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool = False) -> _ContextFetch:
+def _fetch_context(
+    session_id: str, data: dict, turn: str, *, session_only: bool = False, start_budget: float | None = None,
+) -> _ContextFetch:
     """One `recall_context` fetch, rendered and recorded. Never raises.
 
     Working-set mode sends the user's turn with its conversation tail over the shared ladder and renders the
@@ -5035,17 +5099,21 @@ def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool
     Every state write happens here, on the prompt's thread, from a packet that arrived inside the budget. Both
     modes persist the generations they rendered and the returned continuity token, so the next prompt is served
     `unchanged`, but only once a changed map reached the agent, whole or as its floor (`_map_floor`).
+    `start_budget` makes it the session-start fetch (`--session-start`): a session fetch joined against that
+    budget, sent with no continuity token because a session start begins a new run of turns, and outside the
+    session's prompt back-off, which it neither reads nor extends. It stores what it rendered as a prompt fetch does.
     """
     started = time.monotonic()
     policy_text = ""
     try:
         timeouts_path, timeouts = None, (0, 0.0)
-        if session_only:
+        session_only = session_only or start_budget is not None
+        if session_only and start_budget is None:
             timeouts_path = _session_timeouts_path(session_id)
             timeouts = _read_session_timeouts(timeouts_path)
             if _session_fetch_held_off(timeouts):
                 return _ContextFetch(False, "none", 0, "", "", False, _SESSION_SKIPPED)
-        continuity = _read_activation_token(session_id)
+        continuity = "" if start_budget is not None else _read_activation_token(session_id)
         try:
             generation_path = _activation_map_path(session_id)
             overhead_path = _activation_map_overhead_path(session_id)
@@ -5062,7 +5130,8 @@ def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool
         if session_only:
             max_chars = _working_set_max_chars() if max_chars is None else max_chars
             gathered = _bounded_session_fetch(
-                session_id, str(data.get("cwd") or ""), continuity, max_chars, started, timeouts_path, timeouts
+                session_id, str(data.get("cwd") or ""), continuity, max_chars, started, timeouts_path, timeouts,
+                budget=start_budget,
             )
             packet, lane = gathered if gathered is not None else (None, "none")
         else:
@@ -5080,8 +5149,9 @@ def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool
         packet = packet if isinstance(packet, dict) else {}
         if session_only:
             _record_hook_cadence(packet.get("hook_cadence"))
-            if packet.get("hook_cadence_only") is True:
-                # The agent received no session context. Leave every delivery marker and token alone.
+            # A packet that carried only the level, or carried off, reaches the agent in no form: the caller prints
+            # nothing under off. Leave every delivery marker and token alone, or the next request is served "unchanged".
+            if packet.get("hook_cadence_only") is True or _PROMINENCE_PRESETS[_prominence()] is None:
                 return _ContextFetch(False, lane, 0, "", "", False, _SESSION_CADENCE)
         hit_count = len(packet.get("anchors") or ())
         delta, delta_delivered = _owed_vocabulary_delta(packet, session_id) if packet_available else (None, False)
@@ -5098,7 +5168,16 @@ def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool
         acknowledged = True
         if isinstance(packet.get("map"), dict):
             render = _format_session_context if session_only else _format_map_with_slice
-            block, complete, stance_complete, map_shown = render(packet, render_cap, last_generation, last_stance)
+            if session_only:
+                # The whole hook context stays within the client's cap: the policy text, this block, and on a prompt
+                # the activation text and the lines `main` appends.
+                tail = 0 if start_budget is not None else len(_mcp_activation_context()) + 2 + _HOOK_CONTEXT_EXTRAS_CHARS
+                block, complete, stance_complete, map_shown = _format_session_context(
+                    packet, render_cap, last_generation, last_stance,
+                    client_max_chars=HOOK_CONTEXT_MAX_CHARS - (len(policy_text) + 1 if policy_text else 0) - tail,
+                )
+            else:
+                block, complete, stance_complete, map_shown = render(packet, render_cap, last_generation, last_stance)
             if generation_path is not None and overhead_path is not None:
                 try:
                     overhead = _map_render_overhead(packet["map"], packet.get("turn_slice"))
@@ -5168,6 +5247,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--refresh", choices=("declare", "end", "status"))
     parser.add_argument("--session-id")
     parser.add_argument("--actor-id")
+    parser.add_argument("--session-start", action="store_true")
     parser.add_argument(
         "--refresh-event",
         choices=tuple(
@@ -5248,6 +5328,13 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
 
+    if args.session_start:
+        # Its own entry with one job, ahead of the refresh accounting that also reads SessionStart events.
+        context = _session_start_context(data) if isinstance(data, dict) else ""
+        if context:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
+        return 0
+
     if (
         args.refresh_event is not None
         and not args.refresh
@@ -5271,6 +5358,32 @@ def main(argv: list[str] | None = None) -> int:
             "additionalContext": additional_context,
         }}))
     return 0
+
+
+def _session_start_context(data: dict) -> str:
+    """The `additionalContext` a `SessionStart` adds in native activation: the session context, or `""`.
+
+    Claude Code sends the first prompt only once synchronous SessionStart hooks end, so what this returns reaches
+    the agent before that prompt. The fetch is the prompt's session fetch with the session-start budget; the next
+    prompt's fetch then holds the stored token and repeats no block (`_fetch_context`).
+    """
+    if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE") or _inject_mode() != _MCP_MODE:
+        return ""
+    if _PROMINENCE_PRESETS[_prominence()] is None:  # prominence=off: explicit invocation only
+        return ""
+    session_id = str(data.get("session_id") or data.get("sessionId") or "")
+    if not session_id:
+        return ""
+    fetched = _fetch_context(session_id, data, "", start_budget=SESSION_START_BUDGET_SECONDS)
+    _log("", "mcp", 0, fetched.session, event="session start")  # as the prompt path logs native activation
+    if _PROMINENCE_PRESETS[_prominence()] is None:
+        # The fetch just stored a saved `off`; it binds this session start, as it binds a prompt.
+        return ""
+    context = fetched.block
+    if fetched.policy_text:
+        # First, as on a prompt: the agent reads its authority before its context.
+        context = f"{fetched.policy_text}\n{context}" if context else fetched.policy_text
+    return context
 
 
 def _prompt_context(data: dict) -> str:

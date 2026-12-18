@@ -39,6 +39,7 @@ from evermatter import (
     memory_refs,
     procedure_approval,
     procedure_approval_operation,
+    serving_vault,
     writer_lease,
 )
 from evermatter import server as server_module
@@ -226,7 +227,8 @@ def test_a_stale_version_is_refused_and_names_the_fix(vault, mcp) -> None:
     # No `retry` can name the fix, so the message carries it between the cause and the fate.
     assert refused["error"]["message"] == (
         "The page changed since it was read. "
-        "Read the page again, then approve its current content_hash. Nothing was saved."
+        "Read the page again, then approve its current content_hash. Nothing was saved. "
+        + serving_vault.FAILED_WRITE_RULE
     )
     assert "retry" not in refused["error"]
     assert not ref_directory(vault).exists()

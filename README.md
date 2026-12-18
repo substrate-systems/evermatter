@@ -7,7 +7,7 @@
 [![CI](https://github.com/substrate-systems/evermatter/actions/workflows/ci.yml/badge.svg)](https://github.com/substrate-systems/evermatter/actions/workflows/ci.yml)
 [![License: FSL-1.1-ALv2](https://img.shields.io/badge/license-FSL--1.1--ALv2-blue.svg)](LICENSE)
 
-Durable memory with sources, proof, history, and review for MCP-capable agents.
+Durable memory and knowledge with sources, proof, history, and review for MCP-capable agents.
 
 Evermatter turns an owned Markdown/Obsidian vault into a local knowledge substrate
 for Codex, Claude Code, Cursor, chatbots, CLI agents, and any client that can
@@ -118,7 +118,8 @@ After you update the package, an install made before the rename keeps working un
 hooks, permission rules and managed instruction block still match. Those two commands
 install the `evermatter` skills. They move each old `exomem` skill folder, with your
 edits, to `exomem-retired-skills` beside the client's `skills` folder, where the client
-does not load it.
+does not load it. When a later release renames a skill, `evermatter install-skill --force`
+moves the old copy the same way.
 
 To rename the server key and the instruction block too, run:
 
@@ -245,7 +246,7 @@ same compact operating contract through MCP, including when to search, when to
 save, workflow-skill discovery, upload guidance, and performance profiles. It
 also teaches the authoring loop: search first, draft the typed note, run
 `suggest_links`, write with the right tool, inspect warnings/suggestions, then
-report the path.
+repeat the save's summary, which names the vault.
 
 How eagerly it does that is tunable: four prominence levels (`off` / `light` /
 `balanced` / `maximal`), set with `evermatter prominence <level>` or pasted into a web

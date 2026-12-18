@@ -542,9 +542,8 @@ def _scan(
             view = None
             names: Sequence[str] = ()
             if stored:
-                budget = scope.enter_context(request_budget.bound_to(None))
-                check = request_budget.current_checkpoint() or request_budget.ReadCheckpoint(budget)
-                scope.enter_context(request_budget.checking(check))
+                scope.enter_context(request_budget.bound_to(None))
+                scope.enter_context(request_budget.checking(request_budget.nearest_checkpoint()))
                 view = scope.enter_context(store_read.snapshot(root))
             else:
                 names = registry_history.kept_names(root, directory, suffix=".json") or []

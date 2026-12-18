@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
+import os
 import socket
 import threading
 from contextlib import asynccontextmanager
@@ -447,15 +448,22 @@ def test_cell_local_control_starts_only_the_reviewed_plan_for_its_writable_cell(
             unreadable_governed.write_bytes(b"\xff")
             inaccessible = vault / "Unavailable"
             inaccessible.mkdir()
-            iterdir = Path.iterdir
+            iterdir, scandir = Path.iterdir, os.scandir
 
             def restricted_iterdir(path):
                 if path == inaccessible:
                     raise PermissionError(path)
                 return iterdir(path)
 
+            def restricted_scandir(path="."):
+                if str(path) == str(inaccessible):
+                    raise PermissionError(path)
+                return scandir(path)
+
+            # A folder that cannot be read refuses every way to list it; the vault walk lists with `os.scandir`.
             with monkeypatch.context() as partial_scan:
                 partial_scan.setattr(Path, "iterdir", restricted_iterdir)
+                partial_scan.setattr(os, "scandir", restricted_scandir)
                 first = await terminal(await request("preview", mode=REWRITE))
             assert first["state"] == "completed" and first["planned"] == 1, first
             assert first["skipped"] == 1
@@ -477,7 +485,7 @@ def test_cell_local_control_starts_only_the_reviewed_plan_for_its_writable_cell(
             assert refused == {"error": "MAINTENANCE_MODE_MISMATCH"}
             monkeypatch.setenv("EVERMATTER_CLOUD_READ_ONLY", "1")
             refused = await request("start", mode=REWRITE, run_id=first["run_id"], why="complete the reviewed rename")
-            assert refused == {"error": "CLOUD_CELL_READ_ONLY"}
+            assert refused == {"error": "VAULT_READ_ONLY"}
             monkeypatch.delenv("EVERMATTER_CLOUD_READ_ONLY")
 
             _append(vault / rel, "\nAn edit after preview.\n")
