@@ -1098,12 +1098,16 @@ def _restore_read_only(error: media_store.MediaStoreError) -> JSONResponse:
 
 
 async def _issued_restore_notice(root: Path, capability: str, who, error: artifact_recovery.RecoveryDeferred,
-                                 *, excerpt: bool = False) -> JSONResponse:
+                                 *, excerpt: bool = False, derivative: bool = False) -> JSONResponse:
     # The login and the signed link can both expire while the original is being staged.
     if await auth_sessions.origin_session_active(who) and (notice := await run_in_threadpool(error.notice)):
         try:
             if excerpt:
                 artifact_recovery.excerpt_claim(root, capability)
+            elif derivative:
+                # `claim()` refuses a pixel grant by design, so a box link rechecks its own grant kind.
+                if artifact_recovery.pixel_claim(root, capability) is None:
+                    raise artifact_recovery.RecoveryUnavailable
             else:
                 artifact_recovery.claim(root, capability, delivery=upload_tokens.ARTIFACT_HTTPS)
         except artifact_recovery.RecoveryUnavailable:
@@ -1314,10 +1318,13 @@ async def _send_derivative(vault_root: Path, capability: str, found: tuple, scop
         if started:
             raise
         response = _original_busy()
-    except (artifact_recovery.RecoveryUnavailable, reserved_paths.ReservedPathLeafError):
+    except (artifact_recovery.RecoveryUnavailable, reserved_paths.ReservedPathLeafError) as error:
         if started:
             raise
-        if time.monotonic() >= deadline:
+        if isinstance(error, artifact_recovery.RecoveryDeferred):
+            # Answered as the whole-file and excerpt routes answer a restore this vault may not run.
+            response = await _issued_restore_notice(vault_root, capability, who, error, derivative=True)
+        elif time.monotonic() >= deadline:
             response = _original_busy()
         else:
             response = JSONResponse({"code": "ORIGINAL_UNAVAILABLE", "reason": "original recovery is unavailable"},

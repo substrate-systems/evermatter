@@ -340,6 +340,32 @@ def test_a_box_link_refuses_when_restore_is_unavailable(served, vault, monkeypat
         assert eviction is not None and eviction.free_target == 10600
 
 
+def test_a_box_link_answers_a_read_only_vault_s_deferred_restore_as_the_whole_file_link_does(served, vault, monkeypatch):
+    """A read-only vault defers the restore of an evicted original: every download link of it must say so with
+    409, not claim the original is gone."""
+    from contextlib import contextmanager
+
+    from evermatter import commands, media_store
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    mcp, client = served
+    _, path, entry = _region_view(mcp, client)
+    with request_scope(owner_principal(surface="mcp")):
+        whole = commands.op_transfer_artifact(vault, operation="download", artifact=path)["deliveries"]["https"]["url"]
+    notice = media_store.MediaStoreError(media_store.RESTORE_READ_ONLY_CODE, "This vault is read-only.")
+
+    @contextmanager
+    def deferred(*_args, **_kwargs):
+        raise artifact_recovery.RecoveryDeferred(lambda: notice)
+        yield
+
+    monkeypatch.setattr(artifact_recovery, "stage", deferred)
+    for link in (whole, entry["box_link"]):
+        response = _fetch(client, link)
+        assert (response.status_code, response.json()["code"]) == (409, media_store.RESTORE_READ_ONLY_CODE)
+        assert "retry-after" not in response.headers
+
+
 def _tampered_box(grant: str) -> str:
     version, expires, claim, signature = grant.split(".")
     payload = json.loads(bytes.fromhex(claim))
