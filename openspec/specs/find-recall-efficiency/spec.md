@@ -1146,7 +1146,7 @@ A paragraph of more than `MAX_WORDS_PER_CHUNK` words SHALL be indexed as consecu
 ### Requirement: A page hit's excerpt says what the page holds
 
 When `find` builds a page hit's excerpt from the page's best matching chunk, it SHALL use that chunk only when the chunk
-holds at least 40 characters of text outside its Markdown heading lines. A chunk with less SHALL give way to the page's
+holds at least `MIN_CHUNK_EXCERPT_CHARS` (40) characters of text outside its Markdown heading lines. A chunk with less SHALL give way to the page's
 keyword excerpt. When the page has no keyword excerpt, the chunk SHALL still be served. The excerpt SHALL pass
 through the same release projection as before.
 
