@@ -12,7 +12,7 @@
 
 ## 2. Proof
 
-- [x] 2.1 Make an invented fixture with the structure and size of the reported page: short sections, counters that read 0, thousands of members, and figures in an object inside a list inside a string, under names that differ from the page's words. The look lists every name. A search for a name that fits the figure gives it in the first entries, within the reply limit, and its exact path works in the next call.
+- [x] 2.1 Make an invented fixture with short sections, counters that read 0, thousands of members, and figures in an object inside a list inside a string, under names that differ from the page's words. The look lists every name. A search for a name that fits the figure gives it in the first entries, within the reply limit, and its exact path works in the next call.
 - [ ] 2.2 On ten ordinary articles of different sites, recall mode keeps every paragraph that today's mode keeps and adds at most a tenth of its length on at least eight. If the limit fails, drop recall mode.
 - [x] 2.3 The existing tests of `dataset.query` on JSON, CSV and TSV files pass unchanged, with new cases for filters on a JSON file without `record_path`, and for a member whose value is null. Try invalid, empty, very deep and very large blocks, and an original whose store is away. Each call answers within the existing limits and names the reason.
 - [x] 2.4 Query the data of a page that the caller may not read. The answer is the one for a missing path. Put a card number and a credential under its usual name in a block. Neither comes back.
