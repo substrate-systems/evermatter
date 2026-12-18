@@ -199,9 +199,9 @@ The job SHALL keep the comments it read until it has filed them. A restart SHALL
 - **WHEN** the service restarts after the job read the comments and before it filed them
 - **THEN** the next start files the same comments without another read of the site
 
-#### Scenario: A restart while the index cannot answer
-- **WHEN** the service restarts after it filed the comments, the upload hold has expired and the duplicate check cannot answer yet
-- **THEN** the job waits for that check, and one discussion page exists
+#### Scenario: A restart while the filed page cannot be read
+- **WHEN** the service restarts after it filed the comments, the upload hold has expired and the page cannot be read yet
+- **THEN** the job waits until it can read the page, uses it, and one discussion page exists
 
 #### Scenario: Two apps save one video
 - **WHEN** two of the owner's apps save the same video while its comments load

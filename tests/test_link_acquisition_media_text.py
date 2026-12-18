@@ -475,6 +475,24 @@ def test_a_repeat_save_after_failed_comments_reads_them_and_files_no_second_sour
     assert len(saves.sources()) == 1 and _steps(video).count("text") == 1
 
 
+def test_new_comments_are_filed_beside_an_older_discussion_of_the_same_video(saves, video):
+    """A person who deleted the video and saves it again gets today's comments, though the old file is still there."""
+    saves.save()
+    saves.discussion()
+    record = link_comments.record_id(ADDRESS)
+    _until(lambda: link_acquisition._read(saves.vault, record)["state"] == "closed")  # the first job has ended
+    (source,) = saves.sources()
+    kept = [line for line in source.read_text(encoding="utf-8").splitlines() if not line.startswith("discussion:")]
+    source.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    link_acquisition._record_path(saves.vault, record).unlink()
+
+    video.behave(answers={"text": text_answer(), "comments": comments_answer(7)})
+    saves.save()
+
+    assert "comment 6" in saves.discussion()
+    assert len(list((saves.vault / "Knowledge Base").rglob("*-discussion.json.md"))) == 2
+
+
 def test_a_repeat_save_with_the_comments_present_reads_nothing_more(saves, video):
     saves.save()
     saves.discussion()

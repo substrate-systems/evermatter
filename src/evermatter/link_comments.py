@@ -362,7 +362,9 @@ class _Job:
         stem = "-".join(
             "".join(c if c.isalnum() or c in "-_" else "-" for c in part.lower())[:80]
             for part in (self.row.resolver or self.row.key, self.record["request"]["item_id"]) if part)
-        return f"{stem or 'video'}-discussion.json"
+        # The bytes are part of the name: a later read of the same video brings other comments, and Evidence never
+        # overwrites, so an older file of the video would refuse them for good.
+        return f"{stem or 'video'}-{self.record['sha256'][:12]}-discussion.json"
 
     def _page(self, paths: Sequence[str]) -> str:
         self._note(phase="page")
