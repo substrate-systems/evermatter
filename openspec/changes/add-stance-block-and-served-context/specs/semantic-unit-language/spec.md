@@ -18,7 +18,9 @@ The semantic-unit language SHALL recognize `as_of` and `until` as governed rich 
 ## MODIFIED Requirements
 
 ### Requirement: Governed Unit Metadata Is Rich-Form Only And Reserved
-Governed unit-metadata keys SHALL be available only in the rich authoring form, because compact observations carry no metadata rows. `verdict`, `check_by`, `as_of` and `until` SHALL be treated as reserved metadata rows, so a rich unit whose only content is governed metadata SHALL still be reported as an empty rich unit.
+Governed unit-metadata keys SHALL be available only in the rich authoring form, because compact observations carry no metadata rows. `verdict`, `check_by`, `credence`, `credence_holder`, `credence_basis`, `asserted_by`, `modality`, `occurred_at`, `quantity_value`, `quantity_unit`, `quantity_error`, `inference_mode`, `as_of` and `until` SHALL be treated as reserved metadata rows, so a rich unit whose only content is governed metadata SHALL still be reported as an empty rich unit.
+
+Invalid or misplaced governed rows SHALL produce errors that name the expected form and the repair. A metadata-only rich unit SHALL produce an `empty_rich_unit` error and SHALL be excluded from parsed units, stored structural views and search results. The parser version SHALL invalidate stored interpretations that retained these empty units before this rule.
 
 #### Scenario: A metadata-only prediction is still empty
 - **WHEN** a page contains `## Prediction` followed only by `- verdict: refuted` and `- check_by: 2026-11-01`

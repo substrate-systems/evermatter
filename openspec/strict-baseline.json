@@ -284,6 +284,7 @@
     "too-long change/add-stance-block-and-served-context/read-next-action :: Static carriers share current and compatibility text",
     "too-long change/add-stance-block-and-served-context/retrieve-inject-hook :: Working-set injection renders stance and central moves",
     "too-long change/add-stance-block-and-served-context/semantic-unit-language :: As Of And Until Are Governed Date Unit-Metadata Keys",
+    "too-long change/add-stance-block-and-served-context/semantic-unit-language :: Governed Unit Metadata Is Rich-Form Only And Reserved",
     "too-long change/add-stance-block-and-served-context/served-context-record :: One append-only table records the authorized response metadata",
     "too-long change/add-stance-block-and-served-context/served-context-record :: Recording has bounded best-effort latency",
     "too-long change/add-stance-block-and-served-context/served-context-record :: Summaries describe retained records and unknown usage",

@@ -46,5 +46,5 @@ Tasks 5.2 (its withheld remainder), 5.4a, 5.5 and 5.6 moved on 2026-12-18 to the
 
 ## 7. Proof and delivery
 
-- [x] 7.1 Prove each slice on real models: agents choose the right word on realistic and hostile inputs. Slice 4's labelled-unit and invalid-row workflows ran on real Haiku in [PR #2784](https://github.com/Artexis10/exomem/pull/2784). The real-model proof of the other slices moved to `finish-epistemic-dimensions` task 3.1, because no run record exists for them.
+Task 7.1 (prove each slice on real models) moved on 2026-12-18 to `finish-epistemic-dimensions` task 3.1, because no run record covers it. Pull request #2784 ran two workflows on real Haiku: invalid-row repair (task 4.5) and labelled-unit edits (task 6.3).
 - [x] 7.2 Review, merge, release, and archive this change. Before the archive, refresh each MODIFIED block against the canonical spec, keeping the requirements and scenarios that later changes added. Three other changes copy "Current Relation Review Disposition".

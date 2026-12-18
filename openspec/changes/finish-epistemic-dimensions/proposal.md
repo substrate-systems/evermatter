@@ -6,7 +6,7 @@ The change `make-epistemic-language-dynamic` shipped the epistemic language: rel
 - Current-turn subject precedence in the automatic working set is withheld until its own real-model gate passes, because it changes which subjects recall resolves.
 - Grouping and marks in the automatic working set (`recall_context`) and the retrieve-nudge hook stay withheld. The owner chose this on 2026-11-25 when the display check could not run.
 - The index-answered dimension filter still needs a typed-edge join on the single-store edge table, a production-sized latency proof, an independent review of the stored-family work, and cold whole-scope admission that parses no unreturned page.
-- No run record proves slices 1 to 3, 5 and 6 on real models.
+- No run record proves the slices on real models. Pull request #2784 ran only two workflows: invalid-row repair and labelled-unit edits.
 
 This change carries that open work, so the shipped language could be archived into the canonical specs without describing behaviour that does not exist.
 
@@ -15,7 +15,7 @@ This change carries that open work, so the shipped language could be archived in
 - **Review queues by dimension** (`attention-queue` delta, moved unchanged): each review item states the dimensions of its unit, and `list_review_items` accepts dimension-only `filters`. Ships only after real-model evidence.
 - **Current-turn subject precedence** (`context-activation` delta, moved unchanged): an exact subject named in the current turn is kept against unrelated weak alternatives. Ships only after its real-model gate.
 - **Working-set grouping and marks**: stay withheld, and are recorded here so that the choice stays visible.
-- **Index-answered dimensions on the managed runtime**: the open delivery items of the old task 5.5.
+- **Index-answered dimensions on the managed runtime**: the open delivery items of the old task 5.5. This applies to the store-mode runtime. The file-mode exception in `structured-retrieval-filters` (an edge dimension is checked on the hits, so a search can return fewer hits than its limit) stays. A change to that contract needs its own delta.
 - **Real-model proof** for the shipped slices that have no run record.
 
 The candidate commit for the withheld review and precedence work is `7581eb548` on pull request #2763.
