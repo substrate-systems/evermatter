@@ -1433,6 +1433,8 @@ def test_personal_and_delegated_overlap_meets_across_every_product_family(
         path = str(kwargs["path"])
         fingerprint = str(kwargs["fingerprint"])
         scope_ids = tuple(kwargs["scope_ids"])
+        if not scope_ids:  # the search judges every page it may rank, and most are in neither scope
+            return (), "session-grants-overlap"
         assert scope_ids == tuple(sorted((SCOPE_ID, delegated_scope)))
         session_grant_paths.append(path)
         return (
