@@ -56,23 +56,35 @@ class QueryDataError(Exception):
         return {"code": self.code, "reason": self.reason}
 
 
+#: What `find_field` returns for a path that does not exist, as against a member whose value is null.
+MISSING: Any = object()
+
+
+def find_field(row: Any, dotted: str) -> Any:
+    """`get_field`, but `MISSING` where the path does not exist, so a null member is told apart from it."""
+    cur = row
+    for part in str(dotted).split("."):
+        if isinstance(cur, dict):
+            if part not in cur:
+                return MISSING
+            cur = cur[part]
+        elif isinstance(cur, list):
+            try:
+                cur = cur[int(part)]
+            except (ValueError, IndexError):
+                return MISSING
+        else:
+            return MISSING
+    return cur
+
+
 def get_field(row: Any, dotted: str) -> Any:
     """Nested access via dotted key — dicts by key, lists by integer index."""
     name = str(dotted)
     if isinstance(row, dict) and "." not in name:
         return row.get(name)
-    cur = row
-    for part in name.split("."):
-        if isinstance(cur, dict):
-            cur = cur.get(part)
-        elif isinstance(cur, list):
-            try:
-                cur = cur[int(part)]
-            except (ValueError, IndexError):
-                return None
-        else:
-            return None
-    return cur
+    found = find_field(row, name)
+    return None if found is MISSING else found
 
 
 def coerce_num(value: Any) -> float | None:

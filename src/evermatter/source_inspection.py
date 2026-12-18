@@ -126,7 +126,7 @@ def _parse_dataset(
         data.decode("utf-8")  # distinguish encoding from format, including JSON
     except UnicodeDecodeError:
         return "invalid_encoding"
-    if suffix == ".json" and _json_too_deep(data):
+    if suffix == ".json" and json_too_deep(data):
         return "invalid_data"
     try:
         if suffix in {".csv", ".tsv"} and _table_shape_exceeds_budget(data, suffix):
@@ -292,7 +292,7 @@ def _table_shape_exceeds_budget(data: bytes, suffix: str) -> bool:
     return False
 
 
-def _json_too_deep(data: bytes) -> bool:
+def json_too_deep(data: bytes) -> bool:
     """Bound nesting before decoding; braces inside strings are ordinary data."""
     depth = 0
     quoted = escaped = False
