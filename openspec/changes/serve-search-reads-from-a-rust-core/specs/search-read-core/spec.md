@@ -44,17 +44,21 @@ Each child request read SHALL be pinned and bounded as the Python read of the sa
 
 ### Requirement: The child loads indexes only under a pinned, bounded read and runs no sweep
 
-The child SHALL load an index at start-up and when a sidecar moves beyond the catch-up bounds. It SHALL catch a vector matrix up over the changed paths only, within today's catch-up bounds. Each load and catch-up SHALL hold `pinned_read` and SHALL end at `read_core.load_budget_seconds`. A failed or interrupted load SHALL retry with Python's matrix-load backoff, and the lane SHALL report `load_failed` until it succeeds. The child SHALL run no sweep.
-
-#### Scenario: A load that outlasts its budget
-
-- **WHEN** a vector index load is still reading when the load budget runs out
-- **THEN** the child interrupts the load, releases its pin, reports the lane `load_failed` with its next retry time in status, and retries after the backoff
+The child SHALL load an index at start-up and when a sidecar moves beyond the catch-up bounds. It SHALL catch a vector matrix up over the changed paths only, within today's catch-up bounds. A failed or interrupted load SHALL retry with Python's matrix-load backoff, and the lane SHALL report `load_failed` until it succeeds. The child SHALL run no sweep.
 
 #### Scenario: Ingestion during the gate
 
 - **WHEN** an embedded commit changes a few paths while the child holds the vault's matrix
 - **THEN** the child catches the matrix up over those paths only, and serves a masked `lagging` view meanwhile
+
+### Requirement: The parent pins and bounds every child load
+
+Before each load or catch-up reads, the child SHALL send `load_begin` and wait for the acknowledgement. The parent SHALL hold `pinned_read` for the file from `load_begin` until `load_end`. The parent SHALL send `load_interrupt` at `read_core.load_budget_seconds`, and SHALL release every load pin it holds when the child faults.
+
+#### Scenario: A load that outlasts its budget
+
+- **WHEN** a vector index load is still reading when the load budget runs out
+- **THEN** the parent sends `load_interrupt`, the child stops the read and sends `load_end`, the parent releases the pin, and the lane reports `load_failed` with its next retry time in status
 
 ### Requirement: No rust read waits for a load, and vector lanes follow Python's catch-up rule
 
@@ -76,7 +80,7 @@ The child SHALL open no store file for writing. Its reply SHALL carry write inte
 
 ### Requirement: Every exit path receipts once
 
-Python SHALL keep the boundary receipt in the `finally` block of activation. An interrupt reply at the deadline SHALL carry the partial packet and the intents decided up to that point, and Python SHALL apply them after the release check. When the child faults with no reply, Python SHALL run the request on its own path, decide and receipt it, and count it as not served.
+Python SHALL keep the boundary receipt in the `finally` block of activation. When the request budget runs out before the child replies, Python SHALL serve the request on its own path with the reason `deadline`. Python SHALL apply the refusal receipts of the child's reply for that request, even when it arrives late, and SHALL discard the reply's packet and other intents. On a fault with no reply, Python SHALL serve the request on its own path. Each of these SHALL count as not served.
 
 #### Scenario: The child dies mid-request
 
@@ -86,7 +90,16 @@ Python SHALL keep the boundary receipt in the `finally` block of activation. An 
 #### Scenario: The budget runs out inside the child
 
 - **WHEN** the request budget runs out while the child assembles a packet
-- **THEN** the child's interrupt reply carries its intents so far, and Python writes the receipts that a Python activation writes at the same deadline
+- **THEN** Python serves the request with the reason `deadline`, and later applies the child's refusal receipts that its own path did not write
+
+### Requirement: A receipt is written once whichever engine serves
+
+Python SHALL record each `(request id, unit)` pair that its own path receipts, until the child's reply or fault for that request. Python SHALL drop a child receipt intent whose pair is recorded. The boundary disclosure receipt SHALL come only from the engine whose packet the caller received.
+
+#### Scenario: A late reply for a request that Python served
+
+- **WHEN** the child's reply arrives after Python served the request and receipted a refused unit
+- **THEN** Python drops the child's receipt for that unit and writes the child's receipts for units that its own path did not receipt
 
 ### Requirement: Write intents apply after the release check and name no withheld item
 
@@ -99,7 +112,7 @@ Python SHALL install the request state that the release check reads, such as the
 
 ### Requirement: A census compares every write and request state
 
-A test SHALL record every write and every request-scoped state entry that a later step reads during a Python activation, and SHALL compare them with the child's intents across multi-turn sessions, on the served, deadline, abstention and fault paths. A write or state entry with no intent SHALL fail the test.
+A test SHALL record every write and every request-scoped state entry that a later step reads during a Python activation, and SHALL compare them with the child's intents across multi-turn sessions, on the served, deadline, late-reply, abstention and fault paths. A write or state entry with no intent SHALL fail the test.
 
 #### Scenario: A new writer on the activation path
 
@@ -212,7 +225,7 @@ The command-driving activation tests that can reach the engine SHALL run on `pyt
 
 ### Requirement: The child reads every input at the generation that the frame names
 
-The request frame SHALL name the canonical store revision, the lexical catalogue's generation, the context-catalogue and activation-index generations, the Records store revision, the tombstone marker revision and the policy fingerprint. On any mismatch, Python SHALL refresh and send the request once more. A second mismatch SHALL run the request on Python with the reason `revision_skew`, and its fingerprint SHALL name the input that differed.
+The request frame SHALL name the canonical store revision, the lexical catalogue's generation, the context-catalogue and activation-index generations, the Records store revision and the plane identities. On any mismatch, Python SHALL refresh and send the request once more. A second mismatch SHALL run the request on Python with the reason `revision_skew`, naming the input that differed.
 
 #### Scenario: The canonical store moves between snapshot and read
 
@@ -221,7 +234,7 @@ The request frame SHALL name the canonical store revision, the lexical catalogue
 
 ### Requirement: The release check reads the plane state that the child read
 
-Python SHALL run the release check inside the tombstone pin, set to the snapshot it sent to the child, and under the policy whose fingerprint the frame names. Before the release check, Python SHALL recheck the marker revision and the policy fingerprint against the vault, and a mismatch SHALL follow the retry and `revision_skew` rule.
+The plane identities SHALL be the tombstone marker revision, the policy fingerprint, the `_access.yaml` fingerprint and the connector-boundary digest. Python SHALL run the release check inside the tombstone pin, set to the snapshot it sent to the child, and under the policy whose fingerprint the frame names. Before the release check, Python SHALL recheck every plane identity against the vault, and a mismatch SHALL follow the retry and `revision_skew` rule.
 
 #### Scenario: A tombstone lands between the child's read and the release check
 
@@ -257,7 +270,7 @@ The child SHALL keep page term counts by page path and identity together, in one
 
 ### Requirement: Child failures degrade visibly
 
-A reply that misses its deadline SHALL degrade its lane as a budget skip does. These SHALL count as faults:
+A lane that misses its lane budget inside the child SHALL degrade as a budget skip does. These SHALL count as faults:
 - an exit;
 - a protocol error;
 - a failed handshake;
@@ -269,8 +282,8 @@ A missed deadline SHALL NOT count as a fault.
 
 #### Scenario: A slow reply under load
 
-- **WHEN** a child reply misses its deadline because the serving process is busy
-- **THEN** the lane degrades as a budget skip does, and no fault is counted
+- **WHEN** a child reply misses the request deadline because the serving process is busy
+- **THEN** Python serves the request with the reason `deadline`, and no fault is counted
 
 ### Requirement: A faulted child restarts while Python serves
 

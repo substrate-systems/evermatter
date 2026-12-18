@@ -40,9 +40,9 @@ The trace did not cover `sensed_model`, upkeep, working-set heat, `bootstrap.add
 
 Each invariant applies on every path in this change's scope, not only on the path where it was found.
 
-- **I1. The child never writes.** Every write and every piece of request state that a Python activation leaves today still happens, once, with identical content. Python makes it, after the backstop decides. This holds on the served, deadline, fault and abstention paths (D17).
+- **I1. The child never writes.** Every write and every piece of request state that a Python activation leaves today still happens, once, with identical content. Python makes it, after the backstop decides. This holds on the served, deadline, late-reply, fault and abstention paths. A receipt is written once, whichever engine serves (D17).
 - **I2. Who decides governance does not change.** The child reads Python's stored scope rows as they are. It ports the read-side decisions exactly, and Python's final release check runs on every packet that the child serves (D5).
-- **I3. Every child read is pinned and bounded.** A request read is pinned as the Python read of the same kind is, within the request budget. A load or a vector catch-up is pinned within a load budget. The child runs no sweep and no other read (D2, D6).
+- **I3. Every child read is pinned and bounded.** A request read is pinned as the Python read of the same kind is, within the request budget. A load or a vector catch-up is pinned by the parent, through `load_begin` and `load_end`, within a load budget. The child runs no sweep and no other read (D2, D6).
 - **I4. One input identity.** The child and the backstop read every input at the generation that Python's request names, or the request reports `revision_skew` and names the input. Vector lanes follow Python's catch-up rule instead (D6, D13).
 - **I5. The gate measures the same work.** Both engines run warm, under the same background load, with Rust serving at least the lanes that Python serves. `k` compares request CPU only, so background load sits on neither side of the ratio (D14).
 - **I6. One tokeniser behaviour per process pair.** The child's tokeniser behaviour equals the serving process's (D2, D4).
@@ -69,6 +69,8 @@ Paths, turns and texts cross only in byte blocks, never in the header. Paths are
 **Frame size and staging.** A frame stays at or under 4 MiB. A larger message is staged: `begin`, any number of `part` frames, then one `commit`. Each `begin` carries a stage id that Python allocates, so stages from different request threads interleave safely on one pipe. The child discards an uncommitted stage 60 seconds after its last frame. It replies `stage_unknown` to a `part` or `commit` that names no open stage, which is an ordinary reply, not a fault.
 
 Only the parent holds the pipes, so they need no name and no ACL. End of file tells the child that its parent has gone.
+
+**Load frames.** The child sends `load_begin {load_id, file}` before a load or catch-up reads, and waits for the parent's acknowledgement. It sends `load_end {load_id}` when the read ends. The parent can send `load_interrupt {load_id}`, which the child's frame reader acts on (D2).
 
 **Schema.** One schema file, `native/read-core/protocol.json`, defines every operation, header field and block. The Rust and Python bindings each load or generate from it, and a test fails when either binding drifts.
 
@@ -101,7 +103,11 @@ The child opens the store and every SQLite sidecar that owner activation reads: 
 - **Snapshot reads of the store.** A Python snapshot read takes `connection.pinned_read` (`vault_store/read.py`, `snapshot`), not a reader-gate slot. The store thread's WAL bound names the oldest pin. So the waiting Python request thread holds `pinned_read` for the child's read, under a fixed holder label.
 - **Records reads.** A Python Records read takes a reader-gate slot (`take_store_read`, or `take_reserve` for a short internal reader). So the request thread takes the same slot for the child's Records read.
 - **The bound.** Every request read ends when the request budget runs out. The child then calls `sqlite3_interrupt` on its connections, and the request reports the deadline.
-- **Loads.** Index loads and vector catch-ups (D6) take `pinned_read` under the holder label `read_core.load`. They end at `read_core.load_budget_seconds` (default 120), with the same interrupt.
+- **Loads.** The child starts index loads and vector catch-ups (D6) on its own loader thread, so no request thread holds their pin. The parent holds it instead:
+  1. On `load_begin`, the parent's reader thread enters `pinned_read` for the file under the holder label `read_core.load`, then acknowledges. The child reads only after the acknowledgement.
+  2. On `load_end`, the parent leaves that `pinned_read`.
+  3. At `read_core.load_budget_seconds` (default 120), the parent sends `load_interrupt`. The child calls `sqlite3_interrupt` on the load's connection, sends `load_end` and reports the lane `load_failed`.
+  4. When the child faults or exits, the parent leaves every load pin that it holds for the child.
 
 **The earlier D2's four reasons, answered.**
 1. **Checkpoints.** An open reader blocks the `TRUNCATE` checkpoint under `busy_timeout=0` (`collection_store/connection.py`). The pin makes every child read visible to the store thread's WAL bound, as a Python snapshot read is. The reader gate closes to new slots while the truncating copy runs, and a child Records read waits for it as a Python one does.
@@ -175,7 +181,7 @@ The child reads the vector, unit and CLIP sidecars itself (D2) and holds their m
 - **A full load** at start-up, and when a sidecar has moved beyond the catch-up bounds.
 - **A catch-up** when a sidecar has moved within the bounds. It ports today's bounded catch-up (`embedding_index`): it reads only the changed paths, within `CATCHUP_MAX_PATHS`, `CATCHUP_MAX_GENERATIONS` and `CATCHUP_MAX_ROUNDS`.
 
-Each load and catch-up runs on one loader thread, under the pin and budget of D2. A request that finds the matrix behind starts the catch-up or load, and never waits for it.
+Each load and catch-up runs on one loader thread, under the parent-held pin and the budget of D2. A request that finds the matrix behind starts the catch-up or load, and never waits for it.
 
 **A failed load retries with backoff.** A load or catch-up that fails or misses its budget retries after `MATRIX_LOAD_RETRY_SECONDS` (5 s), doubling to at most 64 times that, as Python does. Until a retry succeeds, the lane reports `load_failed`, and status shows the failure and the next retry time.
 
@@ -214,7 +220,9 @@ Only the managed serving process (`readiness.runtime_managed()`) starts or uses 
 
 **Fallback is visible.** Every activation that `rust` should have served, and Python served, names the engine and the reason in its diagnostics part and in its call-ledger entry. The reasons include `tokenizer_mismatch`, `version_mismatch`, `unicode_version`, `revision_skew`, `frame_state_over_cap`, `child_down`, `child_unverified`, `faults`, `not_installed` and `deadline`.
 
-**Degradation.** A lane that the child cannot serve in time degrades as a budget skip does, with today's statuses and a reason: `cold`, `lagging` or `deadline`.
+**Degradation.** Inside a request, a lane that misses its own lane budget degrades as a budget skip does on Python, with today's statuses and a reason: `cold`, `lagging` or `load_failed`.
+
+**The request deadline.** When the child has not replied when the request budget runs out, Python serves the request on its own path with the reason `deadline`, and the request counts as not served. The child's reply for that request is used only for its receipts (D17).
 
 **Status.** `resource_status.collect()` gains `caches.read_core`, which `evermatter status` and the terminal UI show.
 - **Per vault:** the setting, the engine in use, the fallback reason, and the served and fallen-back counts.
@@ -261,11 +269,13 @@ The serving process keeps its own index copies, because every other operation st
 - the context catalogue and activation index generations;
 - the Records store revision;
 - the tombstone snapshot's marker revision (`TombstoneSnapshot.marker_revision`);
-- the policy fingerprint (`Policy.fingerprint`).
+- the policy fingerprint (`Policy.fingerprint`);
+- the `_access.yaml` fingerprint (`access.policy_fingerprint`);
+- the connector-boundary requirement's snapshot digest (`connector_boundary.snapshot`).
 
-The child checks the store generations when it opens its transactions. The tombstones and the policy travel in the frame (D16), so the child reads exactly what Python sent.
+The child checks the store generations when it opens its transactions. The plane state travels in the frame (D16), so the child reads exactly what Python sent.
 
-**The backstop reads the same plane state.** Python runs the backstop inside the tombstone pin (`_PINNED_TOMBSTONES`, `governance/lifecycle.py`), set to the snapshot that it sent to the child. It runs under the policy object whose fingerprint the frame names. Before the backstop, Python rechecks the marker revision and the policy fingerprint against the vault.
+**The backstop reads the same plane state.** Python runs the backstop inside the tombstone pin (`_PINNED_TOMBSTONES`, `governance/lifecycle.py`), set to the snapshot that it sent to the child. It runs under the policy object whose fingerprint the frame names. Before the backstop, Python rechecks the marker revision, the policy fingerprint, the `_access.yaml` fingerprint and the connector-boundary digest against the vault.
 
 1. On any mismatch, Python refreshes its snapshot and sends the request once more.
 2. A second mismatch runs the request on Python with the reason `revision_skew`. The fingerprint names the input that differed.
@@ -305,10 +315,14 @@ A matching output alone does not pass.
 - The repeats are paired and alternate their order.
 
 **The figures.**
-- **Request CPU.** `k` = Python's request-thread CPU per activation on Python ÷ (the child's request CPU + the request-thread CPU that Python still spends) per activation on Rust. Python's remaining request CPU covers framing, the encoder, the backstop, applying intents and the MCP surface. The child reports its request CPU per request in its spans (D1).
+- **Request CPU.** `k` = Python's request-thread CPU per activation on Python ÷ (the child's request CPU + the request-thread CPU that Python still spends) per activation on Rust.
+  - Python's remaining request CPU covers framing, the encoder, the backstop, applying intents and the MCP surface.
+  - The child's request CPU is the sum of thread CPU over every child thread that worked on the request: pool threads and the frame reader's work on its frames. It excludes loads and catch-ups. The child reports it per request in its spans (D1).
+  - The numerator omits store-thread work that Python does for the request, so `k` errs low.
+- **Load CPU.** The child's CPU on loads and catch-ups, reported on its own and not part of `k`.
 - **Process CPU.** The serving process's CPU plus the child's CPU over the run, divided by the activations served, on each engine. It includes the background load, which is why `k` does not use it.
 - **Latency.** Activation p50 and p95 wall time.
-- **Served share.** For each lane, the share of requests that it served. Requests that ended as `revision_skew` are excluded from both arms.
+- **Served share.** For each lane, the share of requests that it served. A lane that reports `lagging`, `cold` or `load_failed` counts as not served, in both arms. Requests that ended as `revision_skew` are excluded from both arms.
 - **Skew.** The `revision_skew` rate.
 - **Memory.** Resident memory of each process, reported only (D11).
 
@@ -353,11 +367,14 @@ The call ledger entry (`query_log.log_activation_call`) stays in Python: `comman
 
 **Every exit path (I1).** Python emits the boundary receipt in a `finally` block of `commands.op_activate_context`, so it receipts on every exit today. The Rust path keeps that block, and each exit fills it:
 - **Served.** The reply's intents apply in the order above.
-- **Deadline.** The child's interrupt reply carries the partial packet and the intents decided up to that point. Python applies them in the same order, filtered by the backstop.
+- **Deadline.** Python serves the request on its own path (D9) and writes that path's receipts. The child's interrupt reply carries the intents decided up to that point. Python uses it only for its refusal receipts, and discards its partial packet and every other intent.
+- **Late reply.** A reply that arrives after Python's future has timed out goes to the intent applier from the reader thread. Python applies its refusal receipts as on the deadline path.
 - **Abstention.** A refusal, an empty turn or a readiness outcome replies with its intents, which may be only the boundary receipt.
 - **Fault.** When the child faults with no reply, Python discards the request's frame and runs the request on its own path. Python decides and receipts it, and it counts as not served. The child wrote nothing, so no write happens twice.
 
-**The census is a test, not this list.** A Phase 1 test records every write that a Python activation makes, through the writers' own seams. It also records the request-scoped state that a later step reads, such as `principal.invocation_served()`. It compares both with the child's intents across multi-turn sessions, on the served, deadline, abstention and fault paths. A write or state entry missing from this list fails that test.
+**Receipts are written once.** The frame header's request id names the activation. Python records each `(request id, unit)` pair that its own path receipts, and keeps the record until the child's reply or fault for that request. A child receipt intent whose pair is recorded is dropped. The boundary disclosure receipt always comes from the engine whose packet the caller received.
+
+**The census is a test, not this list.** A Phase 1 test records every write that a Python activation makes, through the writers' own seams. It also records the request-scoped state that a later step reads, such as `principal.invocation_served()`. It compares both with the child's intents across multi-turn sessions, on the served, deadline, late-reply, abstention and fault paths. A write or state entry missing from this list fails that test.
 
 ## Follow-up change
 
