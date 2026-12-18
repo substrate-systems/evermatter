@@ -6429,8 +6429,9 @@ def op_query_data(
     date_from: str | None = None,
     date_to: str | None = None,
     date_column: str | None = None,
+    search: str | None = None,
 ) -> dict:
-    """Tier 2: structured query over a CSV/JSON data file under the vault.
+    """Tier 2: structured query over a CSV/JSON data file under the vault, or over the data of a saved HTML page.
 
     The retrieval half of the data-search pattern — `find` surfaces a
     dataset's markdown "card"; this reads the raw file the card points at
@@ -6441,6 +6442,14 @@ def op_query_data(
     `record_path` / common-key auto-detect). Column names may be dotted to
     reach nested JSON fields (e.g. "performer.name", "id.extension")
     anywhere a column is named (filters / columns / sort / aggregate).
+    A `record_path` to one object or one value gives that member as one row.
+
+    A saved HTML page: its JSON data blocks read as one document with a member
+    for each block (`block1`, `block2`), and a string that holds a JSON object
+    reads as that object. The page's path alone lists each block's size, tables
+    and member names; `search` or `record_path` reads from it, and every other
+    argument works with `record_path`. Figures in a page's text can be missing
+    or read 0 where its data holds them.
 
     Args:
         path: vault-relative path to the `.csv` / `.tsv` / `.json` file.
@@ -6465,6 +6474,15 @@ def op_query_data(
         date_from / date_to / date_column: convenience date-range filter on
             `date_column` (defaults to a "date" column if present); ISO
             date strings, compared lexicographically.
+        search: (JSON file or saved page) find members whose path or value holds
+            this text in any letter case. Members that differ only in a list place
+            or a numeric key form one entry: the common path (`*` for those
+            places), the member count, and the first member's value and exact
+            path, which works as `record_path`. Entries with the fewest path
+            steps come first. Goes only with `record_path`, `limit` and `offset`,
+            which count entries; for a CSV or TSV file use `filters`. An outer
+            member's name matches everything inside it: search an inner name, or
+            give `record_path`.
 
     Returns:
         {path, format, total_rows, total_matched, returned, columns, rows,
@@ -6472,7 +6490,8 @@ def op_query_data(
         the exact parsed bytes and zero-based source records, not output offsets.
 
     Errors: INVALID_PATH / NOT_FOUND (path); UNSUPPORTED_FORMAT; TOO_LARGE;
-        BAD_JSON; BAD_RECORD_PATH; BAD_FILTER; BAD_OP; BAD_AGGREGATE.
+        BAD_JSON; BAD_RECORD_PATH; BAD_FILTER; BAD_OP; BAD_AGGREGATE; BAD_SEARCH;
+        BAD_PAGE_CALL; NO_DATA_BLOCK; ORIGINAL_UNAVAILABLE.
     """
     try:
         result = query_data_module.query_data(
@@ -6489,6 +6508,7 @@ def op_query_data(
             date_from=date_from,
             date_to=date_to,
             date_column=date_column,
+            search=search,
             authorize_path=partial(_authorize_dataset_path, vault_root),
         )
     except query_data_module.QueryDataError as e:
@@ -17362,13 +17382,14 @@ def op_query_dataset(
     date_from: str | None = None,
     date_to: str | None = None,
     date_column: str | None = None,
+    search: str | None = None,
 ) -> dict:
-    """Query a vault CSV, TSV or JSON dataset.
+    """Query a vault CSV, TSV or JSON dataset, or the data blocks of a saved page.
 
     Optional provenance: byte identity and zero-based source positions.
 
     Args:
-        path: Dataset path.
+        path: Dataset or saved page path. A saved page's path alone lists its data names.
         record_path: Dotted JSON path.
         limit: Row cap.
         offset: Skip rows.
@@ -17376,6 +17397,7 @@ def op_query_dataset(
         date_from: Inclusive start.
         date_to: Inclusive end.
         date_column: Date column.
+        search: Find JSON members by a word in their path or value.
     """
     return op_query_data(
         vault_root,
@@ -17391,6 +17413,7 @@ def op_query_dataset(
         date_from=date_from,
         date_to=date_to,
         date_column=date_column,
+        search=search,
     )
 
 

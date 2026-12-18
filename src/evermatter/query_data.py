@@ -37,15 +37,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import access, media_store, originals, reserved_paths
+from . import access, data_search, held_fs, media_store, media_types, originals, reserved_paths
 from .query_compat import (
     DATE_LIKE as _DATE_LIKE,
 )
 from .query_compat import (
     DEFAULT_DATE_COLUMN,
     DEFAULT_OP,
+    MISSING,
     QueryDataError,
     distinct_key,
+    find_field,
     group_key,
     latest_aggregate,
     numeric_aggregate,
@@ -98,6 +100,10 @@ class QueryDataResult:
     truncated: bool = False
     warnings: list[str] = field(default_factory=list)
     provenance: dict[str, Any] | None = None
+    #: The outcome in one sentence that the agent can repeat to the person, for a look at a page's data or a search.
+    summary: str | None = None
+    #: Members that a search matched; `total_matched` counts the entries that they form.
+    matched_members: int | None = None
 
     def as_dict(self) -> dict:
         result = {
@@ -114,6 +120,10 @@ class QueryDataResult:
         }
         if self.provenance is not None:
             result["provenance"] = self.provenance
+        if self.matched_members is not None:
+            result["matched_members"] = self.matched_members
+        if self.summary is not None:
+            result = {"summary": self.summary, **result}
         return result
 
 
@@ -241,8 +251,17 @@ def load_generic_rows(
 ) -> tuple[str, list[dict], list[str], list[str]]:
     """Read an authorized logical dataset through its retained original before parsing."""
 
+    return load_rows_bytes(read_original(vault_root, relative_path).data, suffix, record_path, provenance=provenance)
+
+
+def read_original(vault_root: Path, relative_path: str) -> reserved_paths.GenericFileSnapshot:
+    """The bytes of an authorized logical original, within the byte limit.
+
+    A page's HTML may be stored away, and reading restores it as any read of an original does. When its store
+    cannot be reached, the answer says so and does not say that the file is missing.
+    """
     try:
-        snapshot = media_store.read_original_bytes(vault_root, relative_path, max_bytes=MAX_FILE_BYTES)
+        return media_store.read_original_bytes(vault_root, relative_path, max_bytes=MAX_FILE_BYTES)
     except reserved_paths.ReservedPathLeafError as error:
         if error.code == "TOO_LARGE":
             raise QueryDataError("TOO_LARGE", "dataset exceeds the byte limit") from None
@@ -255,7 +274,11 @@ def load_generic_rows(
         }:
             raise QueryDataError("NOT_FOUND", "dataset could not be read") from None
         raise QueryDataError("UNREADABLE", "dataset could not be read safely") from None
-    return load_rows_bytes(snapshot.data, suffix, record_path, provenance=provenance)
+    except (media_store.MediaStoreError, held_fs.HeldFsError):
+        raise QueryDataError(
+            "ORIGINAL_UNAVAILABLE",
+            "the original is stored away and its store cannot be reached now; it is not missing, so try again later",
+        ) from None
 
 
 def load_rows_bytes(
@@ -285,17 +308,11 @@ def load_rows_bytes(
         fmt = "tsv" if suffix == ".tsv" else "csv"
         record_kind, resolved_path = "csv_records", None
     elif suffix == ".json":
-        try:
-            payload = json.loads(data.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as e:
-            raise QueryDataError("BAD_JSON", f"could not parse JSON: {e}") from None
+        payload = _loads(data)
         if document is not None:
             document.append(payload)
-        arr, record_kind, resolved_path = _locate_array(payload, record_path, warnings)
-        if len(arr) > MAX_PARSED_ROWS:
-            raise QueryDataError("TOO_MANY_ROWS", "dataset exceeds the parsed row limit")
-        rows = [r if isinstance(r, dict) else {"value": r} for r in arr]
-        fmt, cols = "json", _infer_columns(rows)
+        rows, cols, record_kind, resolved_path = _json_rows(payload, record_path, warnings)
+        fmt = "json"
     else:
         raise QueryDataError(
             "UNSUPPORTED_FORMAT", f"only {list(ALLOWED_SUFFIXES)} supported, got {suffix!r}"
@@ -306,6 +323,39 @@ def load_rows_bytes(
             record_kind=record_kind, record_path=resolved_path,
         )
     return fmt, rows, cols, warnings
+
+
+def _loads(data: bytes) -> Any:
+    try:
+        return json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise QueryDataError("BAD_JSON", f"could not parse JSON: {e}") from None
+
+
+def _json_rows(
+    payload: Any, record_path: str | None, warnings: list[str],
+) -> tuple[list[dict], list[str], str, str | None]:
+    """The rows of a parsed JSON document: its array, located within the row limit. Also the page document's."""
+    arr, record_kind, resolved_path = _locate_array(payload, record_path, warnings)
+    if len(arr) > MAX_PARSED_ROWS:
+        raise QueryDataError("TOO_MANY_ROWS", "dataset exceeds the parsed row limit")
+    rows = [r if isinstance(r, dict) else {"value": r} for r in arr]
+    return rows, _infer_columns(rows), record_kind, resolved_path
+
+
+def _member_row(
+    payload: Any, record_path: str | None, refusal: QueryDataError,
+) -> tuple[list[dict], list[str], str, str | None]:
+    """The one row of a path to an object or a single value; `refusal` stands where the path does not exist.
+
+    `dataset.query` adds this. The loader that Records and episodes share keeps refusing such a path, because a
+    row there must come from a list. A member whose value is null exists and gives a row, unlike a missing one.
+    """
+    found = find_field(payload, record_path) if record_path else MISSING
+    if refusal.code != "BAD_RECORD_PATH" or found is MISSING:
+        raise refusal
+    rows = [found if isinstance(found, dict) else {"value": found}]
+    return rows, _infer_columns(rows), "json_object" if isinstance(found, dict) else "json_value", record_path
 
 
 def _aggregate(matched: list[dict], spec: str, date_col: str | None) -> dict:
@@ -561,9 +611,10 @@ def query_data(
     date_from: str | None = None,
     date_to: str | None = None,
     date_column: str | None = None,
+    search: str | None = None,
     authorize_path: Callable[[str], bool] | None = None,
 ) -> QueryDataResult:
-    """Query a CSV/JSON data file under the vault. See module docstring."""
+    """Query a CSV/JSON data file under the vault, or the data blocks of a saved HTML page. See module docstring."""
     try:
         resolution = resolve_under_vault(vault_root, path, return_details=True)
     except VaultPathError as e:
@@ -585,13 +636,66 @@ def query_data(
         abs_path, rel = originals.resolve_original_path(vault_root, path)
     except VaultPathError as e:
         raise QueryDataError(e.code, e.reason) from None
-    if abs_path.suffix.lower() not in ALLOWED_SUFFIXES:
+    suffix = abs_path.suffix.lower()
+    # A saved page is read through its original's suffix, and `.html` stays out of ALLOWED_SUFFIXES: that tuple
+    # also decides which uploads are stored as datasets and get a card.
+    page = suffix not in ALLOWED_SUFFIXES and media_types.media_type_for(abs_path) == "html"
+    if not page and suffix not in ALLOWED_SUFFIXES:
         raise QueryDataError("UNSUPPORTED_FORMAT", f"only {list(ALLOWED_SUFFIXES)} supported")
-
-    provenance: dict[str, Any] = {}
-    fmt, rows, cols, warnings = load_generic_rows(
-        vault_root, rel, abs_path.suffix, record_path, provenance=provenance
+    record_path = record_path or None
+    _refuse_mixed_arguments(
+        page=page, suffix=suffix, search=search, record_path=record_path,
+        other=[name for name, given in (
+            ("filters", filters), ("columns", columns), ("sort_by", sort_by), ("descending", descending),
+            ("aggregate", aggregate), ("date_from", date_from), ("date_to", date_to), ("date_column", date_column),
+        ) if given],
+        paged=[name for name, given in (("limit", limit != DEFAULT_LIMIT), ("offset", bool(offset))) if given],
     )
+
+    snapshot = read_original(vault_root, rel)
+    warnings: list[str] = []
+    provenance: dict[str, Any] = {}
+    if page:
+        from . import page_data
+
+        data = page_data.read(snapshot.data)
+        if not data.blocks:
+            raise QueryDataError(
+                "NO_DATA_BLOCK",
+                "this saved page holds no JSON data block, so there is no data to query; its text is in the Source",
+            )
+        document: Any = data.document
+        warnings = [f"{block.name} is not readable: {block.problem}" for block in data.blocks if block.problem]
+        if search is None and record_path is None:
+            return _look(rel, data, warnings)
+    elif search is not None:
+        document = _json_document(snapshot.data)
+    if search is not None:
+        return _search(rel, "html_data" if page else "json", document, search, record_path, limit, offset, page, warnings)
+
+    if page:
+        try:
+            rows, cols, record_kind, resolved_path = _json_rows(document, record_path, warnings)
+        except QueryDataError as error:
+            rows, cols, record_kind, resolved_path = _member_row(document, record_path, error)
+        fmt = "html_data"
+        provenance.update(
+            sha256=hashlib.sha256(snapshot.data).hexdigest(), size=len(snapshot.data),
+            record_kind=record_kind, record_path=resolved_path,
+        )
+    else:
+        whole: list = []
+        try:
+            fmt, rows, cols, warnings = load_rows_bytes(
+                snapshot.data, suffix, record_path, provenance=provenance, document=whole,
+            )
+        except QueryDataError as error:
+            rows, cols, record_kind, resolved_path = _member_row(whole[0] if whole else None, record_path, error)
+            fmt = "json"
+            provenance.update(
+                sha256=hashlib.sha256(snapshot.data).hexdigest(), size=len(snapshot.data),
+                record_kind=record_kind, record_path=resolved_path,
+            )
     return evaluate_rows(
         rows,
         path=rel,
@@ -609,6 +713,108 @@ def query_data(
         date_to=date_to,
         date_column=date_column,
         provenance=provenance,
+    )
+
+
+#: What a look or a search reply keeps free for its summary and warnings, within `MAX_RESPONSE_BYTES`.
+_REPLY_ROOM = 2048
+
+
+def _refuse_mixed_arguments(
+    *, page: bool, suffix: str, search: str | None, record_path: str | None, other: list[str], paged: list[str],
+) -> None:
+    """Refuse a call that mixes arguments a search or a look does not take, naming them.
+
+    `other` are the arguments given that go with neither, `paged` the limit and offset that differ from their
+    defaults: a search takes those two, and counts entries with them. A default value counts as no argument.
+    """
+    if search is not None:
+        if not search.strip():
+            raise QueryDataError("BAD_SEARCH", "search needs a text to look for")
+        if suffix in (".csv", ".tsv"):
+            raise QueryDataError(
+                "BAD_SEARCH",
+                "search is for JSON files and saved pages; on a CSV or TSV file use filters with the icontains op",
+            )
+        if other:
+            raise QueryDataError(
+                "BAD_SEARCH",
+                f"search cannot be combined with {' and '.join(other)}; it goes only with record_path, limit and offset",
+            )
+    elif page and record_path is None and (other or paged):
+        raise QueryDataError(
+            "BAD_PAGE_CALL",
+            f"a saved page's path alone lists the names in its data and takes no other argument; remove "
+            f"{' and '.join(other + paged)}, or add record_path to read part of the data, or search to find a figure",
+        )
+
+
+def _json_document(data: bytes) -> Any:
+    """A JSON file's parsed document for a search, within the depth limit that a saved page's blocks keep."""
+    from . import source_inspection  # source_inspection imports this module
+
+    if source_inspection.json_too_deep(data):
+        raise QueryDataError("BAD_JSON", f"JSON is nested deeper than {source_inspection.MAX_JSON_DEPTH} levels")
+    return _loads(data)
+
+
+def _look(rel: str, data: Any, warnings: list[str]) -> QueryDataResult:
+    """The names in a saved page's data: each block with its size, tables and member names."""
+    from . import page_data
+
+    rows, left_out = page_data.look(data, MAX_RESPONSE_BYTES - _REPLY_ROOM)
+    unreadable = sum(1 for block in data.blocks if block.problem)
+    summary = (
+        f"This saved page holds {len(data.blocks)} data block(s)" + (f", {unreadable} not readable" if unreadable else "")
+        + ". Each row gives a block's size, tables and member names. Call again with search to find a figure by a"
+        + " word in its path or value, or with record_path to read part of the data."
+        + (f" {left_out} names are left out of the list; search finds them." if left_out else "")
+    )
+    return QueryDataResult(
+        path=rel, format="html_data", total_rows=len(rows), total_matched=len(rows), returned=len(rows),
+        columns=list(dict.fromkeys(key for row in rows for key in row)),
+        rows=rows, truncated=bool(left_out), warnings=warnings, summary=summary,
+    )
+
+
+def _search(
+    rel: str, fmt: str, document: Any, text: str, record_path: str | None, limit: int, offset: int, page: bool,
+    warnings: list[str],
+) -> QueryDataResult:
+    """The members of a JSON document, or of a saved page's data, whose path or value holds `text`."""
+    part, steps = document, 0
+    if record_path:
+        part, steps = find_field(document, record_path), len(record_path.split("."))
+        if part is MISSING:
+            raise QueryDataError("BAD_RECORD_PATH", f"record_path {record_path!r} did not resolve to a JSON value")
+    found = data_search.search(part, text, prefix=record_path or "", steps=steps)
+    limit, offset = _bounded_limit(limit), max(0, int(offset))
+    window = found.entries[offset : offset + limit]
+    shown, cut = _bounded_response_rows(window, overhead=_REPLY_ROOM)
+    if cut:
+        warnings = [*warnings, "response size cap truncated returned rows"]
+    subject = "this saved page's data" if page else "this file"
+    if not found.entries:
+        summary = (
+            f"No member of {subject} holds {text!r} in its path or value. The data may use another word."
+            + (" Call with only the page's path to list the names in its data." if page else "")
+        )
+    elif not window:
+        summary = f"Offset {offset} is past the {len(found.entries):,} entries that match {text!r}; offset counts entries."
+    else:
+        unspelled = " An entry with a null path has a name that a path cannot spell." if any(
+            entry["path"] is None for entry in shown
+        ) else ""
+        summary = (
+            f"{found.matched:,} of {found.searched:,} members hold {text!r} in their path or value. They form "
+            f"{len(found.entries):,} entries, fewest path steps first; this reply holds entries {offset + 1} to "
+            f"{offset + len(shown)}. Each exact path works as record_path.{unspelled}"
+        )
+    return QueryDataResult(
+        path=rel, format=fmt, total_rows=found.searched, total_matched=len(found.entries), returned=len(shown),
+        columns=["pattern", "members", "path", "value"], rows=shown,
+        truncated=offset + len(shown) < len(found.entries), warnings=warnings, summary=summary,
+        matched_members=found.matched,
     )
 
 
