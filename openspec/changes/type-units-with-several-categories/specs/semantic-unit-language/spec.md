@@ -170,3 +170,18 @@ The system SHALL expose `category_raw`, authored canonical `category_key`, and r
 #### Scenario: Unknown category remains valid without restrictive contract
 - **WHEN** a unit has an unregistered category and no resolved contract forbids unknown categories
 - **THEN** parsing and indexing succeed without a validation error
+
+### Requirement: Kinds and verdicts have one registry source
+The built-in unit kinds and verdicts SHALL be entries of the shipped vocabulary pack, and vaults MAY add entries through a reviewed registry save. A kind entry SHALL carry a `traits` list whose values come from the closed kind-trait set that the registry schema declares and code implements. Verdict entries SHALL carry labels and descriptions and no behaviours, because a verdict is state. The shipped pack SHALL hold every built-in kind, including `belief`, and every built-in verdict, and code SHALL read kind behaviour through their traits; any remaining branch on a kind key SHALL be named as debt.
+
+#### Scenario: A vault-added kind gains a trait
+- **WHEN** a reviewed registry save adds kind `protocol` with trait `procedure`, and a page contains `## Protocol`
+- **THEN** role review reads that unit as a procedure, with no code change
+
+#### Scenario: A vault-added verdict changes no standing
+- **WHEN** a vault adds verdict `retracted`, and a unit on an active page carries `- verdict: retracted`
+- **THEN** the unit parses without error, its verdict is `retracted`, and it keeps active standing
+
+#### Scenario: Shipped kind behaviour is unchanged
+- **WHEN** trait reads replace the hard-coded assertion set and the kind tests in the claims reader and role review
+- **THEN** activation counts, page claims and role-review results over a fixture vault are identical before and after
