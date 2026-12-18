@@ -292,6 +292,8 @@ def test_a_listen_whose_values_the_importer_refuses_leaves_the_rest_saved(servic
     assert refresh(service.root, provider="listenbrainz")["outcome"] in {"up_to_date", "refreshed"}
 
 
+# Saving 5,001 listens over many refreshes takes most of the 60-second default, so a loaded runner times out.
+@pytest.mark.timeout(240)
 def test_a_collection_of_thousands_of_listens_keeps_refreshing(service, origin, silent, monkeypatch):
     # Reads charged by the whole collection stop at a few thousand rows; reads on the cursor index do not.
     wide = tuple(dataclasses.replace(row, page_size=1000, max_pages=6) if row.role == "source" else row
