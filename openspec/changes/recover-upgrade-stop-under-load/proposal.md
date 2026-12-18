@@ -1,9 +1,9 @@
 ## Why
 
-A managed upgrade can end in `recovery-required` when the old worker is still finishing requests as the cutover budget runs out: its exit stays unproven, and requests are refused until the upgrade is resumed.
+A managed upgrade can end in `recovery-required` when the old worker's clean shutdown outlasts the cutover budget: its exit stays unproven, and requests are refused until the upgrade is resumed. No forwarded request is in flight by then, because the drain finishes before the first signal. The worker is still settling background work, such as derivation, projection and its lease handback.
 
 1. The drain and the stop share the cutover deadline. A drain that waits for slow requests leaves the stop only the remainder.
-2. The stop sends SIGTERM and waits. On a loaded host, a worker's clean shutdown can take longer than that remainder, and the stop never escalates.
+2. The stop sends SIGTERM and waits. On a loaded host, that background work can take longer than the remainder, and the stop never escalates.
 3. The offline migrator also draws on the same deadline, so a long stop would leave it no time either.
 
 The upgrade path runs unattended. A stop that is only slow must not end in an outage that lasts until someone notices.
@@ -21,7 +21,7 @@ The upgrade path runs unattended. A stop that is only slow must not end in an ou
 
 ### Modified Capabilities
 
-- `managed-service-upgrades`: the stop and the migrator have their own budgets after the cutover, and the stop escalates to SIGKILL.
+- `managed-service-upgrades`: the stop and the migrator have their own budgets after the cutover, and the stop escalates to SIGKILL. The requirement "A stopped worker's replacement is awaited under the cold-start budget" changes one sentence, but its full text exceeds the strict gate's 500-character limit, so its unchanged rules move into their own requirements, restated without change (design D6). The scenario "A stream survives promotion" is corrected to name the reattach budget, which already bounds it.
 
 ## Impact
 

@@ -51,19 +51,20 @@ The cutover budget SHALL bound the upgrade up to the stop's first signal, becaus
 
 A longer wait SHALL NOT weaken the failures that are cheap to detect. A replacement that exits before reporting readiness SHALL fail immediately and identify that it exited, and a replacement answering as a different release SHALL fail immediately. Only a replacement that is alive and serving the expected release SHALL be waited out.
 
-#### Scenario: A replacement that exits is not waited out
+#### Scenario: A replacement on another release is not waited out
 
-- **WHEN** a replacement exits two seconds after the stop
-- **THEN** the handoff fails at once and names the exit, and does not wait for the cold-start budget
+- **WHEN** the replacement is alive but answers as a different release than the target
+- **THEN** the handoff fails at once and does not wait for the cold-start budget
 
 ### Requirement: A replacement that never reports ready fails as before
 
 A replacement that never reports ready inside the cold-start budget SHALL produce the same terminal outcome as before: the transition record is retained as failed, the supervisor enters recovery, public ingress is unavailable, owned processes are stopped with their exit proven, and a promotion that was accepted before the failure is preserved in the handoff record.
 
-#### Scenario: A silent replacement ends in recovery
+#### Scenario: A silent replacement leaves a transition to resume
 
 - **WHEN** a replacement stays alive and silent past the cold-start budget
-- **THEN** the supervisor enters recovery with ingress unavailable and the owned processes stopped
+- **THEN** the supervisor reports that it needs recovery, with the owned processes' exit proven
+- **AND** the retained failed transition record is what a later resume rolls forward
 
 ### Requirement: Admission and polling stay bounded during the replacement wait
 
