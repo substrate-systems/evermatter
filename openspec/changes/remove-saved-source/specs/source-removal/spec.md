@@ -6,7 +6,7 @@ A personal server in store mode SHALL offer `sources.remove` for any Source, wha
 
 #### Scenario: A cited Source
 - **WHEN** the owner removes a Source that another page cites
-- **THEN** the Source is removed, and the citing page keeps its exact bytes
+- **THEN** the Source is removed, and the citing page's own text does not change
 - **AND** the reply names the citing page and says that it may still quote the Source
 
 #### Scenario: A Cloud cell
@@ -95,15 +95,19 @@ In each store that can delete, the service SHALL delete a replica version of a r
 
 ### Requirement: One commit removes, and the rest finishes by itself
 
-One store commit SHALL remove the Source's pages. A marker outside the store SHALL hold the reference, the date, the work left and digests, and no content and no readable path after the work ends. The commit's audit rows SHALL decide whether a marker counts. A stop before that commit SHALL leave everything as it was. After it, the service SHALL finish the remaining work without another call, also after a restart.
+One store commit SHALL remove the Source's pages. The same commit SHALL write a marker with the reference, the date, the work left and digests, and no content. When the work has ended, the marker SHALL hold no readable path or title. A stop before that commit SHALL leave everything as it was. After it, the service SHALL finish the remaining work without another call, also after a restart.
 
 #### Scenario: A stop during the work
 - **WHEN** the service stops after the commit and before the original is deleted
 - **THEN** the Source cannot be read or found at the next start, and the service deletes the original
 
-#### Scenario: A stop between the marker and the commit
-- **WHEN** the service stops after it wrote the marker and before the commit
-- **THEN** the next start deletes the marker, the Source is unchanged, and nothing is blocked
+#### Scenario: A new page at the same path
+- **WHEN** the person saves a new page at the removed path while the work is still running
+- **THEN** the work leaves the new page, its units and its identity alone
+
+#### Scenario: A backup from the middle of the work
+- **WHEN** the owner restores a backup that was made after the commit and before the work ended
+- **THEN** the Source stays removed, and the service finishes the work
 
 #### Scenario: A stop before the commit
 - **WHEN** the service stops after the person confirmed and before the commit
@@ -190,7 +194,7 @@ The service SHALL overwrite the space that a removal or an earlier edit freed in
 - **THEN** after the removal a byte search finds neither wording
 
 #### Scenario: Search after the first removal
-- **WHEN** the first removal in a vault has rebuilt and rewritten its files
+- **WHEN** the first removal in a vault has cleared the freed space
 - **THEN** each search gives the same pages as before, without the removed Source
 
 #### Scenario: A scan of the files

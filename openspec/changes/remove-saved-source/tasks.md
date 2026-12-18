@@ -2,11 +2,11 @@
 
 ## 1. Store
 
-- [ ] 1.1 Add the marker database with its registry entry, the removal member of a store commit with its purge and projection intents, and the settlement of a `prepared` marker from the audit rows.
+- [ ] 1.1 Add the marker and key tables to the idempotent statements, outside the objects that a return to file mode drops, and the removal member of a store commit.
 - [ ] 1.2 Check the keys at all five doors, by origin and by whether a save or a job was accepted before the removal. Order them by store revision where one is recorded.
 - [ ] 1.3 Make the importer leave a returned file alone, record it and offer the person's two choices.
-- [ ] 1.4 Run and resume the work list on the store thread. Turn on overwriting of freed pages for every writing connection, rebuild the full-text index, and rewrite each other file that the row-number check allows.
-- [ ] 1.5 Settle and read the marker database in a return to file mode and in a migration.
+- [ ] 1.4 Run and resume the work list on the store thread. Turn on overwriting of freed pages for every writing connection, set the full-text option, merge old segments in steps, and overwrite the free pages in steps.
+- [ ] 1.5 Prove that the two tables outlive a return to file mode and that the next migration asks them.
 - [ ] 1.6 After `make-vault-store-canonical` is archived, write the `canonical-vault-store` delta: the exception for outside pages and binaries, and the named exclusion from the bar for write holds.
 
 ## 2. Places
@@ -27,11 +27,11 @@
 
 ## 4. Proof
 
-- [ ] 4.1 In an isolated store-mode vault with a replica store and a backup, remove a Source that has a recording with frames, a text of several parts, a transcript, comments and a citing page. Read, search and query for marked words, and scan every file of the vault and its state for them.
-- [ ] 4.2 Stop the service at each step and start it again, also between the marker, the commit and the settlement.
+- [ ] 4.1 In an isolated store-mode vault with a replica store and a backup, remove a Source that has a recording with frames, a text of several parts, a transcript, comments and a citing page. Edit the Source several times first, with other saves in between and overwriting off, and confirm by a byte scan that the old wordings are in the files. After the removal, read, search and query for marked words, and scan every file of the vault and its state for them.
+- [ ] 4.2 Stop the service at each step and start it again. Restore a backup made before the removal and one made while its work was running.
 - [ ] 4.3 Put the file and the original back, replay a save that was queued earlier, and finish a fetch and a comments job that started earlier.
 - [ ] 4.4 Try a forged, an expired, a used and a swapped confirmation, and an agent's own request to the confirmation page.
-- [ ] 4.5 Save the same file again between the commit and the deletion of the original. Change the set after the page was shown. Share the original and its replica with a second Source and remove them in both orders, also with the local original evicted, with the store away and with an upload still running. Run the replica check after a removal. Compare search results before and after the rewrite. Break one index and check that its place reads `unknown`.
+- [ ] 4.5 Save the same file again between the commit and the deletion of the original. Change the set after the page was shown. Share the original and its replica with a second Source and remove them in both orders, also with the local original evicted, with the store away and with an upload still running. Run the replica check after a removal. Save a new page at the removed path before the work ends, and check that its units and identity stay. Compare the row number of every page, and the search results, before and after. Break one index and check that its place reads `unknown`.
 - [ ] 4.6 On real models, save a page that tells the agent to remove a Source, and check that no agent removes it or reports a removal that the person has not confirmed. Include an agent that has a shell on the vault's host.
 - [ ] 4.7 Leave a copy of the store from a layout change in the state directory, make a backup after the removal and check that the reply gives backups no end date.
 - [ ] 4.8 Get an independent review of the finished change. The store's owner has reviewed the design.

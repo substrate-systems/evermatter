@@ -44,5 +44,5 @@ The delete path of the vault store already removes a page row, queues the file's
 ## Impact
 
 - Code: the store's commit and schema, the importer, the projector, the original pool, the table and sidecar registries, the queued-save replay, link acquisition and the confirmation page.
-- Data: one small database beside the store for the markers and keys. The store's schema does not change.
+- Data: two small tables in the store's file for the markers and keys, created as needed. The store's schema version does not change.
 - `erase-captured-source-in-store` is withdrawn unbuilt. This change replaces its store work, and the rest of it served only enrolled Sources.
