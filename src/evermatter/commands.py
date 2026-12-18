@@ -18356,7 +18356,6 @@ def _profile_successor_refusal(
     )
 
 
-#: A `remember` commit validates the fields first; a replacement refuses a profile first.
 def _skill_type(basis: note_types.Basis, arguments: Mapping[str, Any]) -> note_types.NoteType | None:
     """The save's note type when it is one that saves skills (`note_types.agent_skill`), else None."""
     if (note_type := arguments.get("note_type")) is None:
@@ -18368,6 +18367,7 @@ def _skill_type(basis: note_types.Basis, arguments: Mapping[str, Any]) -> note_t
     return definition if definition is not None and note_types.agent_skill(definition) else None
 
 
+#: A `remember` commit validates the fields first; a replacement refuses a profile first.
 _note_value_refusal = _new_note_refusal(
     op_remember, _unreviewed_profile_refusal, profile_first=False, writes_skills=True
 )
