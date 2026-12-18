@@ -573,3 +573,35 @@ def test_a_read_only_vault_tells_the_person_it_is_read_only_without_the_agents_r
     assert code != 0
     assert "is read-only, so nothing was saved" in err + out
     assert "store.vault_id" not in err + out and "connector" not in err + out
+
+
+def test_a_read_only_vault_names_the_vault_that_takes_the_save_instead(site, service, capsys, monkeypatch):
+    """Defect this prevents: the person learned the vault was read-only but not where the save should go."""
+    from evermatter import serving_vault
+
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    monkeypatch.setenv("EVERMATTER_PRIMARY_VAULT_LABEL", "Home vault")
+    monkeypatch.setenv("EVERMATTER_PRIMARY_VAULT_ADDRESS", "https://home.example/mcp")
+    monkeypatch.setenv("EVERMATTER_PRIMARY_VAULT_ID", "0f9c2a4e-5b7d-4c1e-9a3f-2d6b8e1c7a50")
+    serving_vault.reset_for_tests()
+
+    code, out, err = _save(site, service, capsys, "--note", "first")
+
+    assert code != 0
+    assert "Home vault at https://home.example/mcp takes saves instead" in err + out
+
+
+def test_a_refusal_prints_one_line_with_no_terminal_control():
+    """Defect this prevents: a reply from another service cleared the screen or printed a fake second line."""
+    refusal = {
+        "code": "VAULT_READ_ONLY",
+        "user_summary": "Archive\x1b[2J is read-only, so nothing changed.\nFAKE: saved ok",
+        "primary": {"label": "Home\x1b[2Jvault", "address": "https://home.example/mcp", "vault_id": "v"},
+        "retry": {"after_s": "5\x1b[2J"},
+    }
+
+    message = str(link_save._Refused("the save", refusal))
+
+    assert "is read-only" in message
+    assert "\x1b" not in message and "\n" not in message
+    assert "takes saves instead" not in message and "run the command again" not in message

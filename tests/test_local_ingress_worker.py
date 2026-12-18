@@ -1925,13 +1925,20 @@ async def test_owner_static_credentials_through_the_tunnel_are_logged_not_refuse
             files={"file": ("a.txt", b"bytes", "text/plain")},
             data={"scope": "Local", "category": "Tunnel"},
         )
+        # The download checks its credential again after its awaits; the count must still see one use.
+        download = await doors.public.get(
+            "/download", params={"path": upload.json()["path"]},
+            headers={**tunnel, "authorization": f"Bearer {UPLOAD_TOKEN}"},
+        )
 
     assert rest.status_code == 200
     assert loopback.status_code == 200
     assert upload.status_code == 201, upload.text
+    assert download.status_code == 200, download.text
     counted = [r.getMessage() for r in caplog.records if "owner_credential_transit" in r.getMessage()]
     assert counted == [
         "event=owner_credential_transit credential=rest_api_key transit=cloudflare",
+        "event=owner_credential_transit credential=upload_token transit=cloudflare",
         "event=owner_credential_transit credential=upload_token transit=cloudflare",
     ]
     # Log-only: the unauthenticated /metrics.json, reachable through the

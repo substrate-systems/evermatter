@@ -1218,8 +1218,9 @@ class ExistingPreflight:
     def before_hash(self) -> str:
         return vault.content_hash(self.exact_before_source)
 
-    def as_dict(self, profile_step: str | None = None) -> dict[str, Any]:
-        """The preview fields; `profile_step` replaces the profile step for a caller that commits another way."""
+    def as_dict(self, profile_step: str | None = None, commit: tuple[str, str] | None = None) -> dict[str, Any]:
+        """The preview fields; `profile_step` replaces the profile step, and `commit` is `(proof, call)` for a
+        caller that commits with another argument than `review`."""
         value = {
             "applicability": self.applicability,
             "operation": self.operation,
@@ -1238,7 +1239,7 @@ class ExistingPreflight:
         if fields := relation_review.ReviewFieldCheck(ignored=self.ignored_review_fields).as_dict():
             value["relation_review_fields"] = fields
         if next_action := _review_next_action(
-            self.profile, self.weak_relations, profile_step or PROFILE_PREVIEW_NEXT_ACTION,
+            self.profile, self.weak_relations, profile_step or PROFILE_PREVIEW_NEXT_ACTION, commit,
         ):
             value["next_action"] = next_action
             # An in-place change's proof is its transition token alone, so the token is its `review_token`.
@@ -2035,11 +2036,12 @@ def _contract_blocked(
 
 def _review_next_action(
     profile: bool, weak: Sequence[relation_barrier.WeakEdge], profile_step: str = PROFILE_PREVIEW_NEXT_ACTION,
+    commit: tuple[str, str] | None = None,
 ) -> str | None:
     """What a preview tells the agent to do before a commit: the profile step, the weak-relation step, or both."""
     steps = [profile_step] if profile else []
     if weak:
-        steps.append(relation_barrier.weak_preview_next_action(weak))
+        steps.append(relation_barrier.weak_preview_next_action(weak, *(commit or ())))
     return " ".join(steps) or None
 
 

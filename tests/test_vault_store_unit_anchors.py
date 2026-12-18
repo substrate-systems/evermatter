@@ -2065,6 +2065,29 @@ def test_a_move_into_a_profile_commits_only_the_lines_its_preview_showed(served,
     assert result["unit_ref"] == preview["unit_ref"]
 
 
+def test_a_move_preview_that_adds_a_weak_relation_names_the_token_that_commits_it(served, writer):  # noqa: F811
+    home, destination = "Knowledge Base/Notes/Insights/Co-op log.md", "Knowledge Base/Notes/Insights/Co-op rules.md"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the pages.", puts=(
+        write.PagePut(home, (
+            b"---\ntitle: Co-op log\ntype: insight\nstatus: active\n---\n\n# Co-op log\n\n## Observations\n\n"
+            b"- [rule] Tactical play only. ^coop\n- [fact] Keep one unit behind.\n\n"
+            b"## Relations\n\n- mentions [[Co-op log#^coop]]\n"
+        )),
+        write.PagePut(destination, (
+            b"---\ntitle: Co-op rules\ntype: insight\nstatus: active\n---\n\n# Co-op rules\n\n"
+            b"## Observations\n\n- [fact] Two players at most.\n"
+        )),
+    )))
+    move = {"operation": "move", "unit_ref": context_refs.vault_ref(home) + "#coop", "reason": "Keep the rule with the rules."}
+    with principal.library_scope():
+        preview = commands.op_observe_memory(served, destination, **move, validate_only=True)
+        step = preview["semantic"]["next_action"]
+        assert preview["semantic"]["weak_relations"]
+        assert "`transition_token`" in step and "`review_token`" not in step
+        result = commands.op_observe_memory(served, destination, **move, transition_token=preview["transition_token"])
+    assert result["mutated"] is True
+
+
 def test_profile_embed_preview_binds_the_authenticated_owner_client(served, writer):  # noqa: F811
     _games_pages(writer, rule_on_profile=False)
     owner = principal.owner_principal(surface="mcp")

@@ -507,10 +507,21 @@ class _Refused(LinkSaveError):
         reason = str(detail.get("user_summary") or detail.get("message") or "").strip()
         reason = reason.removesuffix(serving_vault.FAILED_WRITE_RULE).strip()
         reason = reason.removesuffix(agent_refusal.NOTHING_SAVED).strip()
-        self.reason = reason[:400].rstrip(".") or "it gave no reason"
+        # The reply comes from whichever service the command reached, so it prints as one line with no terminal control.
+        self.reason = (_line(reason[:400]) or "").rstrip(".") or "it gave no reason"
+        found = detail.get("primary")
+        if isinstance(found, dict):
+            # A read-only vault names the one that takes writes; the person can point the command there. The service's
+            # own rules for a label and an address bound both here too.
+            label = serving_vault.valid_label(found.get("label") if isinstance(found.get("label"), str) else None)
+            address = serving_vault.valid_address(found.get("address") if isinstance(found.get("address"), str) else None)
+            if label and address:
+                self.reason += f"; {label} at {address} takes saves instead"
         # `retry` names a wait only when the same call can succeed later, as for a busy store.
         wait = detail["retry"].get("after_s") if isinstance(detail.get("retry"), dict) else None
-        again = f"; run the command again in {wait} seconds" if wait else ""
+        # Only a number is a wait; the same rule keeps the line free of whatever else a reply puts there.
+        known = isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait > 0
+        again = f"; run the command again in {wait:g} seconds" if known else ""
         super().__init__("SAVE_REFUSED", f"the service refused {what}: {self.reason}{again}")
 
 
