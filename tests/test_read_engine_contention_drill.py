@@ -639,13 +639,15 @@ def build_seed_models(root, output):
     unless the result is complete: an arm that copied a half-built seed would time a drain, not a read.
     """
     from evermatter import backfill, embeddings, readiness, writer_lease
+    from evermatter.governance.principal import library_scope
     from evermatter.vault_store import importer, projector, read, vectors
 
     began = time.perf_counter()
     readiness.reset()
     readiness.manage_runtime()
     turns, embedded = 0, 0
-    with store_thread(root, startup_seconds=1800, shutdown_seconds=120):
+    # The service's watcher imports as an owner-local worker; unbound, the seed is the restricted floor and is refused.
+    with library_scope(), store_thread(root, startup_seconds=1800, shutdown_seconds=120):
         projections = projector.Projector(root)
         projections.start()
         try:
