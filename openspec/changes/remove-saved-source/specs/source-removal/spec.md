@@ -15,7 +15,7 @@ A personal server in store mode SHALL offer `sources.remove` for any Source, wha
 
 ### Requirement: Only the person confirms a removal
 
-The operation SHALL change nothing by itself. It SHALL return a plan and a single-use link. Removal SHALL start only from the owner's confirmation page after a fresh sign-in. No argument of the operation and no command SHALL confirm it. An install without an owner sign-in SHALL refuse a removal and name the missing sign-in.
+The operation SHALL change nothing by itself. It SHALL return a plan and a single-use link. Removal SHALL start only from the owner's confirmation page after a fresh sign-in. No argument of the operation and no `evermatter` command SHALL confirm it. An install without an owner sign-in SHALL refuse a removal and name the missing sign-in.
 
 #### Scenario: A saved page tells the agent to remove a Source
 - **WHEN** an agent follows an instruction in a saved page and calls the operation
@@ -26,8 +26,8 @@ The operation SHALL change nothing by itself. It SHALL return a plan and a singl
 - **THEN** the page refuses it and nothing is removed
 
 #### Scenario: An agent with a shell on the host
-- **WHEN** an agent runs commands on the vault's host with the plan and the link
-- **THEN** no command removes the Source
+- **WHEN** an agent runs `evermatter` commands on the vault's host with the plan and the link
+- **THEN** none of them removes the Source
 
 #### Scenario: A link used twice
 - **WHEN** a confirmation link is used a second time, after it expired, or for another Source
@@ -67,7 +67,7 @@ Removal SHALL take every page of the Source's correction chain, its copies in Tr
 
 ### Requirement: Shared bytes outlive one of their Sources
 
-Removal SHALL delete an original's bytes only when no other record in the store holds the same bytes. The service SHALL check this in the commit that removes the Source and again just before it deletes the file.
+Removal SHALL delete an original's bytes only when no other record in the store holds the same bytes. The service SHALL check this in the commit that removes the Source and again just before it deletes the file, and no filing of the same bytes SHALL run between that check and the deletion.
 
 #### Scenario: Two Sources, removed in turn
 - **WHEN** the owner removes both Sources that share one original, one after the other
@@ -79,11 +79,15 @@ Removal SHALL delete an original's bytes only when no other record in the store 
 
 ### Requirement: A replica goes only with its last binding
 
-In each store that can delete, the service SHALL delete a replica version of a removed original only when no other live binding lists that version, read just before the delete. It SHALL first retire the Source's own replica records. The missing version SHALL NOT count as damage and SHALL NOT be copied again.
+In each store that can delete, the service SHALL delete a replica version of a removed original only when no other live binding lists that version, read just before the delete. A read that cannot answer SHALL keep the version. It SHALL first retire the Source's own replica records and the damage record of that version. The missing version SHALL NOT count as damage and SHALL NOT be copied again.
 
 #### Scenario: An evicted original with two Sources
 - **WHEN** two Sources share one replica version, the local original is evicted and the owner removes one Source
 - **THEN** the replica stays and the other Source can still be opened
+
+#### Scenario: A copy that was still uploading
+- **WHEN** a copy of the original to a replica store ends after the removal
+- **THEN** the service deletes that copy, or the reply lists it as remaining
 
 #### Scenario: A check after the removal
 - **WHEN** the replica check runs after a removal deleted a version
@@ -143,7 +147,7 @@ A save that the service accepts after the removal SHALL succeed, also for the sa
 
 ### Requirement: Every place has a known way to be cleared
 
-Each table of the store, each table of a sidecar index and each file in the service's state directory SHALL have a registry entry that says how removal clears it and how its absence is checked. An entry MAY say instead that the place holds nothing that comes from a Source, or that it is a whole copy that stays. A build that adds a place without an entry SHALL fail its tests.
+Each table of the store, each table of a sidecar index and each file in the service's state directory SHALL have a registry entry that says how removal clears it and how its absence is checked. An entry MAY say instead that the place holds nothing that comes from a Source, or that it is a kept copy. A build that adds a place without an entry SHALL fail its tests.
 
 #### Scenario: A new index
 - **WHEN** a developer adds a table that holds page text and does not classify it
@@ -165,9 +169,13 @@ The reply SHALL give each place one state from `removed`, `remaining` and `unkno
 - **WHEN** a backup made before the removal still exists
 - **THEN** the reply names it with its end date and says that restoring it brings the Source back
 
+#### Scenario: A kept copy inside the backups
+- **WHEN** a kept copy of the store lies where new backups read it
+- **THEN** the reply gives no end date for the backups and says which copy the owner must delete first
+
 ### Requirement: Freed space holds no removed text
 
-The service SHALL overwrite the space that a removal or an earlier edit freed in the store, in each sidecar index with its full-text tables and in each state database, before it reports the place as `removed`. A backup made after the removal SHALL hold no text of the Source outside a whole copy that the reply lists.
+The service SHALL overwrite the space that a removal or an earlier edit freed in the store, in each sidecar index with its full-text tables and in each state database, before it reports the place as `removed`. A backup made after the removal SHALL hold no text of the Source outside a kept copy that the reply lists.
 
 #### Scenario: An older wording of the Source
 - **WHEN** the Source's page was edited before the removal and the old wording is still in freed space
@@ -175,4 +183,4 @@ The service SHALL overwrite the space that a removal or an earlier edit freed in
 
 #### Scenario: A scan of the files
 - **WHEN** a removal has finished
-- **THEN** a byte search of the vault, the state directory and the original pool, without the whole copies that the reply lists, finds no text that only the Source held
+- **THEN** a byte search of the vault, the state directory and the original pool, without the kept copies that the reply lists, finds no text that only the Source held

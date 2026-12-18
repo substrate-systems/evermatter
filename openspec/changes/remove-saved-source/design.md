@@ -28,7 +28,7 @@ There is no other way to confirm. An install without an owner sign-in has no suc
 
 No argument of the operation confirms it, so neither a model's mistake nor text in a saved page can. The same call with the same reference reports progress at any time.
 
-Limit: an agent that controls the person's own signed-in browser can act as the person. Nothing in the service can tell them apart.
+Limit: an agent that controls the person's own signed-in browser can act as the person, and code that runs under the service's own account can write the store. Nothing in the service can tell them apart.
 
 ### D2. What one Source is
 
@@ -50,7 +50,7 @@ While a governed deletion or recovery is open on one of the paths, the confirmat
 - keeps the Source's sensitivity class under its retired name, without text, because pages that cite it may be protected by it;
 - queues the removal of each projected file and writes the ordinary audit rows.
 
-An original's bytes go only when no other binary record in the store holds the same digest. The commit reads that from the store's own table, because the derived media ledger can answer "unknown". The file is deleted later, so the work step reads the table again, under the guard that a filing of the same bytes also takes, just before it deletes. A person who saves the same file again in between keeps it.
+An original's bytes go only when no other binary record in the store holds the same digest. The commit reads that from the store's own table, because the derived media ledger can answer "unknown". The file is deleted later, so the work step reads the table again just before it deletes. It holds the guard that a filing of the same bytes also takes from that read until the file is gone. A person who saves the same file again in between keeps it.
 
 **Freed space.** Backups copy free pages too, so a deleted row is not enough. Every connection that writes the store, a sidecar or a state database turns on `secure_delete`, through one shared helper, because the setting holds for one connection only. That setting does not reach a full-text index: its old segments keep the deleted words. The first removal in a vault therefore sets the `secure-delete` option on each full-text table, optimizes it, and rewrites each database file once with `VACUUM`, which also clears what earlier edits left. Later removals need no rewrite. A build of SQLite without that option optimizes the full-text tables after every removal instead. The rewrite runs on the store thread as part of the work list and needs free disk of up to twice the file's size. Without that space, the place reads `unknown` with this reason.
 
@@ -60,7 +60,7 @@ Each step can repeat, and its result is written to the marker:
 
 1. Delete the projected files and the previews. A file whose bytes are not those of the confirmed set is left alone and reported as a returned file.
 2. Delete each original from the pool after the second check of D3. This needs a new removal call there, because today only cache eviction deletes a pool file.
-3. Delete each replica version that no other live binding lists, in each store that can delete. Filings of the same bytes share one stored version, so the bindings are read under the publication guard just before the delete, also when a store comes back later. First retire the Source's own replica rows, queued copies and damage records. A check then does not take the missing version for damage and does not copy it back. The `filesystem` store gets a removal call for this. A B2 store has a key without a delete right on purpose, so its copy is a kept copy. While a store that can delete is away, the item stays on the work list and the reply says `remaining`.
+3. Delete each replica version that no other live binding lists, in each store that can delete. Only filings of the same bytes share a stored version, so the digest check of D3 in the store's own table decides this too. The publication guard is held from that read until the version is gone, also when a store comes back later. A read that cannot answer keeps the version. First retire the Source's own replica rows and queued copies, and the damage record of the version that goes. A copy of the original that is still uploading at the commit is deleted when it ends, or listed as remaining. A check then does not take the missing version for damage and does not copy it back. The `filesystem` store gets a removal call for this. A B2 store has a key without a delete right on purpose, so its copy is a kept copy. While a store that can delete is away, the item stays on the work list and the reply says `remaining`.
 4. Clear each other place that the registries of D6 name, in the way that its entry says, then check it. These are the sidecar indexes and the state files and databases.
 5. Close queued, failed and kept saves, upload holds, fetch jobs and comments jobs that carry the Source, and delete their arguments. They are found by reference, by address or by digest, never by words in their text.
 6. Clear the description of the Source in the activity log and the index page, and delete its held exports.
@@ -95,7 +95,7 @@ The reply comes from registries, not from a list in the operation. The store's t
 
 - `clear`: how removal clears the place and how its absence is checked;
 - `empty`: the place holds nothing that comes from a Source, with the reason. A vector, a face row and a preview come from a Source;
-- `kept`: the place is a whole copy that removal does not rewrite, with how the owner deletes it. Backups, replicas that cannot be deleted, and copies of the store that a migration, a layout change or a rollback left are of this kind.
+- `kept`: the place is a kept copy, which removal does not rewrite, with how the owner deletes it. Backups, replicas that cannot be deleted, and copies of the store that a migration, a layout change or a rollback left are of this kind.
 
 The change is not finished while a place has no entry. A test walks a used vault and fails on a table or a state file that no registry names.
 
@@ -113,7 +113,7 @@ Each place has one state:
 | `remaining` | A copy stays. The reply gives the date when it ends, or says that it has none. |
 | `unknown` | The service could not check, with the reason. |
 
-The first sentence can be repeated as it is, and it always names what is left. When nothing is left anywhere, it says that the Source is removed. When every `clear` place is proven empty and kept copies exist, it says that the Source is removed from Evermatter and that copies remain in the named places, with their dates. In every other case it says that the Source is gone from reading and search, and which places still hold it or could not be checked. A backup's date is the latest one that its keep rules allow.
+The first sentence can be repeated as it is, and it always names what is left. When nothing is left anywhere, it says that the Source is removed. When every `clear` place is proven empty and kept copies exist, it says that the Source is removed from Evermatter and that copies remain in the named places, with their dates. In every other case it says that the Source is gone from reading and search, and which places still hold it or could not be checked. A backup's date is the latest one that its keep rules allow. While a kept copy of the store lies where backups read, each new backup holds the Source again, so the reply gives no end date for backups until the owner has deleted that copy.
 
 The name of the Source stays in the change history and in the pages that cite it. The reply says so.
 
@@ -121,7 +121,7 @@ A caller who is not the owner gets the ordinary not-found answer for the old ref
 
 ### D8. Left out of the first version
 
-- File-mode vaults and Cloud cells. Saving a recording from a link is therefore offered only where removal works: on a personal server in store mode.
+- File-mode vaults and Cloud cells. Saving a recording from a link is therefore offered only where removal works: on a personal server in store mode that has an owner sign-in.
 - An install without an owner sign-in.
 - A delete right for B2.
 - Removing names from the change history.

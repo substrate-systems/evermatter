@@ -43,6 +43,6 @@ The store's rule for files that return is in the active change `make-vault-store
 
 ## Impact
 
-- Code: the store's commit and schema, the importer, the projector, the original pool, the table and sidecar registries, the queued-save replay, link acquisition, the confirmation page and the command line.
+- Code: the store's commit and schema, the importer, the projector, the original pool, the table and sidecar registries, the queued-save replay, link acquisition and the confirmation page.
 - Data: two new store tables, in the next free schema version when this change merges.
 - `erase-captured-source-in-store` is withdrawn unbuilt. This change replaces its store work, and the rest of it served only enrolled Sources.

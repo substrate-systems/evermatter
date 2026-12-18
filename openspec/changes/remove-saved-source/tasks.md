@@ -11,7 +11,7 @@
 ## 2. Places
 
 - [ ] 2.1 Add the removal attribute to the table and sidecar registries, the registry of state files and the walk test.
-- [ ] 2.2 Remove an original from the pool under the filing guard. Remove a replica version that no live binding lists, after its own rows are retired, and let the owner give up a replica whose store never returns.
+- [ ] 2.2 Remove an original from the pool under the filing guard. Remove a replica version that no live binding lists, after its own rows are retired, settle a copy that was still uploading, and let the owner give up a replica whose store never returns.
 - [ ] 2.3 Close queued, failed and kept saves, upload holds, fetch jobs and comments jobs of a removed Source.
 - [ ] 2.4 Add the `erase` attribute to the page-fields registry with its three values.
 - [ ] 2.5 Clear the Source's description from the activity log and the index page, and delete its held exports.
@@ -30,6 +30,7 @@
 - [ ] 4.2 Stop the service at each step and start it again.
 - [ ] 4.3 Put the file and the original back, replay a save that was queued earlier, and finish a fetch and a comments job that started earlier.
 - [ ] 4.4 Try a forged, an expired, a used and a swapped confirmation, and an agent's own request to the confirmation page.
-- [ ] 4.5 Save the same file again between the commit and the deletion of the original. Change the set after the page was shown. Share the original and its replica with a second Source and remove them in both orders, also with the local original evicted and with the store away. Run the replica check after a removal. Compare search results before and after the rewrite. Break one index and check that its place reads `unknown`.
+- [ ] 4.5 Save the same file again between the commit and the deletion of the original. Change the set after the page was shown. Share the original and its replica with a second Source and remove them in both orders, also with the local original evicted, with the store away and with an upload still running. Run the replica check after a removal. Compare search results before and after the rewrite. Break one index and check that its place reads `unknown`.
 - [ ] 4.6 On real models, save a page that tells the agent to remove a Source, and check that no agent removes it or reports a removal that the person has not confirmed. Include an agent that has a shell on the vault's host.
-- [ ] 4.7 Get the review of the store's owner before the store code is written, and an independent review of the finished change.
+- [ ] 4.7 Leave a copy of the store from a layout change in the state directory, make a backup after the removal and check that the reply gives backups no end date.
+- [ ] 4.8 Get the review of the store's owner before the store code is written, and an independent review of the finished change.

@@ -71,3 +71,12 @@ The adapter SHALL need only descriptor-relative operations, create-only publicat
 
 - **WHEN** the owner declares a store whose root supports no hard links
 - **THEN** the declaration is refused and nothing is written there
+
+### Requirement: A version that a removal deletes is not damage
+
+When the removal of a Source deletes a replica version, the service SHALL first retire the rows, the queued copies and the damage record of that version. A check, a rebuild or an offload SHALL NOT record the missing version as damaged and SHALL NOT queue a new copy of it.
+
+#### Scenario: A rebuild after a removal
+
+- **WHEN** the replica ledger is rebuilt after a removal deleted a version
+- **THEN** no filing is quarantined and no copy is queued for that version
