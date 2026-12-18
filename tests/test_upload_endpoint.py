@@ -956,3 +956,26 @@ def test_archive_members_upload_stores_each_distinct_member_once(
 
     not_a_zip = post(b"plain bytes, not an archive", name="notes.zip")
     assert not_a_zip.status_code == 400 and not_a_zip.json()["code"] == "ARCHIVE_INVALID"
+
+
+def test_a_read_only_upload_tells_only_a_verified_caller_which_vault_it_is(vault, monkeypatch):
+    """Defect this prevents: a caller holding no credential learned the vault's label and its primary from a 503."""
+    from evermatter import serving_vault
+
+    http = _client(
+        vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="transport-secret", EVERMATTER_VAULT_READ_ONLY="1",
+        EVERMATTER_VAULT_LABEL="Archive", EVERMATTER_PRIMARY_VAULT_LABEL="Home notes",
+        EVERMATTER_PRIMARY_VAULT_ADDRESS="https://memory.example.org/mcp",
+        EVERMATTER_PRIMARY_VAULT_ID="0f8fad5b-d9cb-469f-a165-70867728950e",
+        EVERMATTER_SERVICE_ENV="/nonexistent/service.env",
+    )
+    serving_vault.reset_for_tests()
+    upload = {"files": {"file": ("sample.pdf", b"%PDF-1", "application/pdf")}, "data": {"scope": "Archive"}}
+
+    guessed = http.post("/upload", headers={"authorization": "Bearer exomem-upload:zz"}, **upload)
+    verified = http.post("/upload", headers={"authorization": "Bearer transport-secret"}, **upload)
+
+    assert (guessed.status_code, guessed.json()["code"]) == (503, "VAULT_READ_ONLY")
+    assert "Archive" not in guessed.text and "Home notes" not in guessed.text and "primary" not in guessed.json()
+    assert verified.status_code == 503
+    assert "Archive" in verified.json()["reason"] and verified.json()["primary"]["label"] == "Home notes"

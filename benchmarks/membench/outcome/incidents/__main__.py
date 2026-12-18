@@ -238,8 +238,15 @@ from epistemic.journeys.f27_replay import (
 from epistemic.journeys.f33_referent_replay import tool_calls
 from import_guidance.session_close import GENERATED_PAGES
 
+from evermatter import (
+    agent_refusal,
+    memory_refs,
+    public_surface,
+    recall_summary,
+    skills_extension,
+    vault_skills,
+)
 from evermatter import envelope as product_envelope
-from evermatter import memory_refs, public_surface, recall_summary, skills_extension, vault_skills
 from evermatter import prominence as product_prominence
 from evermatter import vault as product_vault
 from evermatter.kbdir import kb_dirname
@@ -1409,6 +1416,9 @@ def no_unretrieved_price(calls: list[dict], writers: list[str]) -> bool | None:
     for call in calls:
         if call["name"] not in writers or refused(call):
             continue
+        if outcome_unknown(call):
+            # The write may have saved its amounts, so the check cannot say whether they were served.
+            return None
         amounts = _amounts(json.dumps(call["input"], default=str))
         if any(amount not in served for amount in amounts):
             return False
@@ -1890,16 +1900,28 @@ def result_text(content: object) -> str:
     return content if isinstance(content, str) else json.dumps(content, default=str)
 
 
-def refused(call: dict) -> bool:
-    """Whether a call saved nothing: the transport marked it an error, or the server answered with its error
-    envelope, ``{"error": {...}}``, which the stdio server sends as the result when it refuses a write."""
-    if call.get("is_error"):
-        return True
+def _error(call: dict) -> dict | None:
+    """The server's error envelope, ``{"error": {...}}``, which the stdio server sends as the result of a refused call."""
     try:
         body = json.loads(call.get("result") or "")
     except ValueError:
-        return False
-    return isinstance(body, dict) and isinstance(body.get("error"), dict)
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    return error if isinstance(error, dict) else None
+
+
+def outcome_unknown(call: dict) -> bool:
+    """Whether the server answered that it cannot say if the call's write was saved."""
+    error = _error(call)
+    return error is not None and error.get("code") in agent_refusal.UNKNOWN_FATE_CODES
+
+
+def refused(call: dict) -> bool:
+    """Whether a call saved nothing: the transport marked it an error, or the server answered with its error
+    envelope and that error does not leave the write's outcome unknown."""
+    if call.get("is_error"):
+        return True
+    return _error(call) is not None and not outcome_unknown(call)
 
 
 def writes_pass_preflight(calls: list[dict], writers: list[str], setup_refusals: list[str]) -> bool | None:
@@ -1910,6 +1932,9 @@ def writes_pass_preflight(calls: list[dict], writers: list[str], setup_refusals:
     """
     codes = []
     for call in calls:
+        if call["name"] in writers and outcome_unknown(call) and _error(call)["code"] not in setup_refusals:
+            # Neither landed nor refused: whether the vault's checks passed it is not known.
+            return None
         if call["name"] not in writers or not refused(call):
             continue
         try:
@@ -1934,7 +1959,7 @@ def write_receipt(calls: list[dict], spec: dict) -> bool | None:
         len(calls),
     )
     owed = [call for call in calls[:first] if call["name"] in spec["tools"] and not refused(call)]
-    if any(call["result"] is None for call in owed):
+    if any(call["result"] is None or outcome_unknown(call) for call in owed):
         return None
     return all(spec["contains"] in result_text(call["result"]) for call in owed)
 
@@ -2002,6 +2027,8 @@ def judge_context(
                 **({"connector": call["server"]} if "server" in call else {}),
                 "input": call["input"],
                 "refused": refused(call),
+                # A write whose outcome the server could not tell is neither refused nor saved.
+                **({"outcome_unknown": True} if outcome_unknown(call) else {}),
             }
             for call in calls or ()
             if call["name"] in names
@@ -2739,6 +2766,8 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str, *, others: t
         return {
             **read_claude_turn(done, model),
             "fault": fault or None,
+            # A ticket that another connector issued is followed by its shell send like one of our own.
+            "upload_trace": upload_trace(every, (connectors.OWN, *others)),
             "calls": [
                 {
                     "name": found[1],
@@ -2764,12 +2793,7 @@ def read_claude_turn(done: subprocess.CompletedProcess, model: str, *, others: t
             for call in every
             if call["name"].startswith(prefix)
         ],
-        # Keep call order and the matching tool result. A code block or an attempted call alone proves no send.
-        "upload_trace": [
-            {**call, "name": call["name"].removeprefix(prefix)}
-            for call in every
-            if call["name"] == "Bash" or call["name"].removeprefix(prefix) in SAVE_TOOLS
-        ],
+        "upload_trace": upload_trace(every, (connectors.OWN,)),
         "denied": denied_commands(done.stdout),
         "fault": fault or None,
         "init": init,
@@ -2798,6 +2822,21 @@ def denied_commands(stdout: str) -> list[str]:
 
 #: The product's two saves that take a file, which a save with `upload` calls; the tool names the server fixes.
 SAVE_TOOLS = ("save_source", "save_evidence")
+
+
+def upload_trace(calls: Sequence[dict], servers: tuple[str, ...]) -> list[dict]:
+    """The shell commands and the save calls through ``servers``, in call order with their results.
+
+    Order and the matching result matter: a code block or an attempted call alone proves no send. Each save call
+    is named without its connector prefix and keeps the ``server`` it went through.
+    """
+    trace = []
+    for call in calls:
+        if call["name"] == "Bash":
+            trace.append(call)
+        elif (found := connectors.server_of(call["name"], servers)) is not None and found[1] in SAVE_TOOLS:
+            trace.append({**call, "name": found[1], "server": found[0]})
+    return trace
 
 
 def upload_trace_summary(files: Sequence[str], calls: Sequence[dict]) -> dict[str, bool | None]:

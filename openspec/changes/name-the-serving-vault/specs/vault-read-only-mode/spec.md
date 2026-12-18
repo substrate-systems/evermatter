@@ -36,7 +36,7 @@ A personal, hosted or Cloud vault SHALL serve read-only while its operator confi
 
 ### Requirement: Every writer of a managed install reads the same settings
 
-On a managed install, a process whose environment lacks a serving-vault setting SHALL read that setting from the install's `service.env`, through the loader that the hooks use. It SHALL do so only when its vault is the install's default vault, which the install manifest names without reading the file. A process on another vault SHALL log one warning and use its own environment. In-process CLI writers SHALL therefore refuse new writes as the service does.
+On a managed install, a process whose environment lacks a serving-vault setting SHALL read it from the install's `service.env` through the hooks' loader, when the install manifest names its vault as the default vault. A process on another named vault SHALL log one warning and use its own environment. When the manifest names no vault, the file's mode SHALL still hold and no other setting SHALL be read. In-process CLI writers SHALL therefore refuse new writes as the service does.
 
 #### Scenario: A CLI writer honours the service's mode
 
@@ -45,8 +45,19 @@ On a managed install, a process whose environment lacks a serving-vault setting 
 
 #### Scenario: A CLI writer on another vault is not affected
 
-- **WHEN** a CLI command writes to a vault other than the install's default vault
+- **WHEN** the install manifest names another vault as the default, and a CLI command writes to this vault
 - **THEN** the command ignores the settings in `service.env`, logs one warning and reads its own environment
+
+#### Scenario: A manifest that cannot name the vault keeps the mode
+
+- **WHEN** the install manifest is missing, cannot be read or names no default vault, and `service.env` turns the mode on or cannot give it
+- **THEN** a CLI writer whose environment lacks the mode serves read-only, and logs one warning that names the file and how to clear the hold
+- **AND** it reads no other setting from the file
+
+#### Scenario: Each mode setting falls back on its own
+
+- **WHEN** a CLI writer's environment sets `EVERMATTER_CLOUD_READ_ONLY=0`, and `service.env` sets `EVERMATTER_VAULT_READ_ONLY=1`
+- **THEN** the writer serves read-only
 
 ### Requirement: The managed fallback never leaves the mode off by mistake
 
@@ -179,6 +190,12 @@ Work that the vault admitted before the mode began SHALL complete and land: queu
 - **WHEN** a read-only vault with a primary receives the next part of an upload session whose bytes had not all arrived
 - **THEN** it answers `503` with `VAULT_READ_ONLY` and the primary, keeps none of the part, and the bytes stay with the client
 
+#### Scenario: An unverified upload learns only the store's kind
+
+- **WHEN** a read-only vault receives an upload whose credential it has not verified, such as a ticket-shaped bearer that no claim has checked
+- **THEN** it answers `503` with `VAULT_READ_ONLY` and a reason that names only the store's default name, such as "personal Evermatter"
+- **AND** the answer names neither the operator's label nor the primary
+
 ### Requirement: A finished upload answers its own state
 
 In read-only mode an upload session whose bytes all arrived, or that has ended, SHALL answer `HEAD` and `GET` with its own state and receipt, as it would without the mode. Its answer SHALL NOT carry `VAULT_READ_ONLY` or name the primary, because the vault already holds the file. Only a session that still waits for bytes SHALL get the refusal. The answer SHALL come after the session's secret check and, on Cloud, after its login check.
@@ -295,7 +312,7 @@ The refusal SHALL carry the code `VAULT_READ_ONLY` and no `retry`. Its message S
 
 ### Requirement: The primary comes from operator configuration
 
-Every deployment kind SHALL read the primary from `EVERMATTER_PRIMARY_VAULT_LABEL`, `EVERMATTER_PRIMARY_VAULT_ADDRESS` and `EVERMATTER_PRIMARY_VAULT_ID`. The primary SHALL count as configured only when all three are valid. The label SHALL follow the vault label's rule. The address SHALL be an absolute `http` or `https` URL of at most 200 printable ASCII bytes, with no space, quote or backslash. The id SHALL take the form of a `store.vault_id`: a UUID or a cell id.
+Every deployment kind SHALL read the primary from `EVERMATTER_PRIMARY_VAULT_LABEL`, `EVERMATTER_PRIMARY_VAULT_ADDRESS` and `EVERMATTER_PRIMARY_VAULT_ID`. The primary SHALL count only when all three are valid. The label follows the vault label's rule. The address SHALL be an absolute `http` or `https` URL of at most 200 printable ASCII bytes, without space, quote, backslash, user information, query or fragment. The id SHALL take the form of a `store.vault_id`: a UUID or a cell id.
 
 #### Scenario: An invalid address counts as no primary
 

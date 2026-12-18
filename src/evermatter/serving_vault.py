@@ -92,7 +92,10 @@ def valid_label(raw: str | None) -> str | None:
 
 
 def valid_address(raw: str | None) -> str | None:
-    """An absolute http or https URL of at most 200 printable ASCII bytes with no space, quote or backslash."""
+    """An absolute http or https URL of at most 200 printable ASCII bytes with no space, quote or backslash.
+
+    It carries no user information, query or fragment, because every refused caller sees the address.
+    """
     if raw is None:
         return None
     address = raw.strip()
@@ -104,7 +107,9 @@ def valid_address(raw: str | None) -> str | None:
         parts = urlsplit(address)
     except ValueError:
         return None
-    return address if parts.scheme in _ADDRESS_SCHEMES and parts.netloc else None
+    if parts.scheme not in _ADDRESS_SCHEMES or not parts.hostname or "@" in parts.netloc or "?" in address or "#" in address:
+        return None
+    return address
 
 
 def valid_vault_id(raw: str | None) -> str | None:
@@ -135,17 +140,20 @@ def _mode_value(name: str, raw: str) -> bool:
 class _Fallback:
     """What a managed install's `service.env` says, read once per process for one vault."""
 
-    __slots__ = ("values", "fail_closed")
+    __slots__ = ("values", "fail_closed", "unnamed")
 
-    def __init__(self, values: Mapping[str, str], fail_closed: bool) -> None:
+    def __init__(self, values: Mapping[str, str], fail_closed: Mapping[str, str], *, unnamed: str | None = None) -> None:
         self.values = dict(values)
-        self.fail_closed = fail_closed
+        # Each mode setting whose value the file cannot give, with the warning that says so; each turns the mode on.
+        self.fail_closed = dict(fail_closed)
+        # When the manifest names no vault: the warning a mode that holds gives. Only the mode settings were read.
+        self.unnamed = unnamed
 
 
 #: Keyed by the vault as the caller spelled it, so a call reads the cache without resolving a path.
 _FALLBACKS: dict[str, _Fallback] = {}
 _FALLBACK_LOCK = threading.Lock()
-_NO_FALLBACK = _Fallback({}, False)
+_NO_FALLBACK = _Fallback({}, {})
 
 
 def _resolved(path: Path | str) -> Path | None:
@@ -171,8 +179,19 @@ def _fallback(vault_root: Path | str | None) -> _Fallback:
         return _FALLBACKS[key]
 
 
+def _lookup(name: str, path: Path) -> tuple[str, str]:
+    """The loader's outcome for one setting; a link whose target is gone is unreadable, never absent."""
+    from ._hooks.evermatter_local_credentials import service_env_lookup
+
+    status, value = service_env_lookup(name, path)
+    if status == "absent" and not os.path.exists(path):
+        # Only `os.path.lexists` admitted the file, so it is a dangling link: a mode it held may be on.
+        return "unreadable", ""
+    return status, value
+
+
 def _read_fallback(vault: Path) -> _Fallback:
-    from ._hooks.evermatter_local_credentials import service_env_lookup, service_env_path
+    from ._hooks.evermatter_local_credentials import service_env_path
     from .install_info import managed_vault_root
 
     # Windows has no `service.env` path: a CLI process there reads its own environment only.
@@ -180,21 +199,35 @@ def _read_fallback(vault: Path) -> _Fallback:
     if path is None or not os.path.lexists(path):
         return _NO_FALLBACK
     managed = managed_vault_root()
-    if managed is None or _resolved(managed) != vault:
+    if managed is None:
+        # The manifest names no vault, so the file may describe this one. Only its mode is read, and a mode it turns
+        # on, or cannot give, holds: refusing a write on another vault costs less than taking one on a moving vault.
+        # `{name}` stays a placeholder, replaced as text (a path may hold braces): the warning names the setting that clears the hold.
+        hold = (f"the install manifest names no vault, so {path} may describe this one and its read-only mode holds; "
+                "restore the manifest's vault_root, or set {name}=0 in this process's environment")
+        modes: dict[str, str] = {}
+        unknown: dict[str, str] = {}
+        for name in READ_ONLY_ENVS:
+            status, value = _lookup(name, path)
+            if status == "set":
+                modes[name] = value
+            elif status in ("unreadable", "conflict"):
+                unknown[name] = f"{path} cannot say {name} ({status}); {hold.replace('{name}', name)}"
+        return _Fallback(modes, unknown, unnamed=hold)
+    if _resolved(managed) != vault:
         # The file describes the managed install's default vault, which the manifest names without reading it.
         if not any(os.environ.get(name, "").strip() for name in READ_ONLY_ENVS):
             _warn_once("service.env", str(path), f"{path} belongs to another vault; this process reads only its own environment")
         return _NO_FALLBACK
     values: dict[str, str] = {}
-    fail_closed = False
+    fail_closed: dict[str, str] = {}
     for name in SETTINGS:
-        status, value = service_env_lookup(name, path)
+        status, value = _lookup(name, path)
         if status == "set":
             values[name] = value
         elif status in ("unreadable", "conflict") and name in READ_ONLY_ENVS:
             # A writable vault that refuses one CLI write costs less than a read-only vault that takes one.
-            fail_closed = True
-            _warn_once(name, status, f"{path} cannot say {name} ({status}); the vault serves read-only")
+            fail_closed[name] = f"{path} cannot say {name} ({status}); the vault serves read-only"
     return _Fallback(values, fail_closed)
 
 
@@ -242,14 +275,28 @@ def primary(vault_root: Path | str | None = None) -> dict[str, str] | None:
 
 def read_only(vault_root: Path | str | None = None) -> bool:
     """Whether this vault serves read-only: either mode setting on, or a `service.env` that cannot say."""
-    raws = {name: os.environ.get(name) for name in READ_ONLY_ENVS}
-    present = {name: raw for name, raw in raws.items() if raw is not None and raw.strip()}
-    if present:
-        return any([_mode_value(name, raw) for name, raw in present.items()])
-    fallback = _fallback(vault_root)
-    if fallback.fail_closed:
-        return True
-    return any([_mode_value(name, fallback.values[name]) for name in READ_ONLY_ENVS if name in fallback.values])
+    # Each setting falls back on its own, so an environment that sets one name never hides the file's other one.
+    on = []
+    for name in READ_ONLY_ENVS:
+        raw = os.environ.get(name)
+        if raw is not None and raw.strip():
+            on.append(_mode_value(name, raw))
+            continue
+        fallback = _fallback(vault_root)
+        # Each warning comes only from a setting this process takes from the file, so none blames an overridden one.
+        if name in fallback.fail_closed:
+            _warn_once(name, fallback.fail_closed[name], fallback.fail_closed[name])
+            on.append(True)
+        elif name in fallback.values:
+            held = _mode_value(name, fallback.values[name])
+            if held and fallback.unnamed is not None:
+                _warn_once(name, fallback.unnamed, f"{name}: {fallback.unnamed.replace('{name}', name)}")
+            elif held and any(os.environ.get(other, "").strip() for other in READ_ONLY_ENVS):
+                # This process set the mode's other spelling itself, so say which file setting still turns it on.
+                _warn_once(name, "file-held", f"{name} in the service file turns the read-only mode on; "
+                           f"this process's own setting does not clear it; set {name}=0 to clear it")
+            on.append(held)
+    return any(on)
 
 
 def display_name(vault_root: Path | str | None = None) -> str:
@@ -560,9 +607,12 @@ def refusal(vault_root: Path | str | None, *, held_here: str | None = None):
 
     name = display_name(vault_root)
     found = None if held_here else primary(vault_root)
-    details: dict[str, Any] = {"committed": False}
     lead = f"Nothing was saved: {name} is read-only."
+    # The message carries rule 1 for an agent; a command that reports to the person prints this sentence instead.
+    details: dict[str, Any] = {"committed": False, "user_summary": f"{name} is read-only, so nothing was saved."}
     if held_here:
+        # Nothing new was saved, and the held item is still here: the person hears both.
+        details["user_summary"] = f"{name} is read-only, so nothing changed. {held_here} stays held on this vault."
         message = f"{lead} {held_here} stays held on this vault. Tell the person, and write nothing elsewhere."
     elif found is not None:
         message = (f"{lead} Read each candidate connector's store before writing. "
@@ -575,14 +625,17 @@ def refusal(vault_root: Path | str | None, *, held_here: str | None = None):
     return OpError(VAULT_READ_ONLY, message, "", details=details)
 
 
-def upload_refusal(vault_root: Path | str | None, *, name_primary: bool = True) -> dict[str, Any]:
+def upload_refusal(vault_root: Path | str | None, *, verified: bool) -> dict[str, Any]:
     """The body of an upload route's read-only answer (status 503), sent before the route takes a ticket or a byte.
 
     An upload whose bytes have not all arrived is not admitted work: its next request gets this answer, and the
-    bytes stay with the sender. The answer names the primary, which takes the file instead, when `name_primary`.
+    bytes stay with the sender. Only a `verified` caller learns the operator's label and the primary, which takes
+    the file instead; another caller learns only the store's default name. `verified` has no default, so a new
+    route says whether it checked the credential.
     """
-    body: dict[str, Any] = {"code": VAULT_READ_ONLY, "reason": f"{display_name(vault_root)} is serving read-only"}
-    if name_primary and (found := primary(vault_root)) is not None:
+    name = display_name(vault_root) if verified else cloud_cell.store_identity()["name"]
+    body: dict[str, Any] = {"code": VAULT_READ_ONLY, "reason": f"{name} is serving read-only"}
+    if verified and (found := primary(vault_root)) is not None:
         body["reason"] += f"; send the file to {found['label']} at {found['address']}"
         body["primary"] = found
     return body

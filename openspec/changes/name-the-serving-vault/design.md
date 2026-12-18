@@ -72,7 +72,7 @@ Every deployment kind reads the same five operator settings. Each `EXOMEM_` spel
 |---|---|---|
 | `EVERMATTER_VAULT_LABEL` | The name this vault shows | One line of 1 to 40 characters, with no control or format character |
 | `EVERMATTER_PRIMARY_VAULT_LABEL` | The label of the vault that takes writes | Same rule as the label |
-| `EVERMATTER_PRIMARY_VAULT_ADDRESS` | The MCP address of that vault | An absolute `http` or `https` URL of at most 200 printable ASCII bytes, with no space, quote or backslash |
+| `EVERMATTER_PRIMARY_VAULT_ADDRESS` | The MCP address of that vault | An absolute `http` or `https` URL of at most 200 printable ASCII bytes, with no space, quote, backslash, user information, query or fragment |
 | `EVERMATTER_PRIMARY_VAULT_ID` | The `store.vault_id` of that vault | A UUID or a cell id |
 | `EVERMATTER_VAULT_READ_ONLY` | The mode, beside the older `EVERMATTER_CLOUD_READ_ONLY` | D9 |
 
@@ -134,8 +134,9 @@ The block is scoped to MCP results. REST and CLI results other than bootstrap st
 - Every deployment kind reads `EVERMATTER_VAULT_READ_ONLY` and the older `EVERMATTER_CLOUD_READ_ONLY`. Either one set to on turns the mode on.
 - cellctl keeps rendering only the older name from `desired_state`. A cell owner cannot set either name: `model_env` admits only the names in `MODEL_ENV_KEYS`, and that allow-list names neither.
 - On a managed install, a process whose environment lacks a setting reads it from `service.env` through the hooks' loader, when its vault is the install's default vault. The install manifest names that vault, so the check needs no read of the file. An in-process CLI writer therefore refuses new writes as the service does.
-- A CLI process for another vault logs one warning and uses its own environment, because the file describes the managed vault only.
-- The fallback fails closed for the mode, and only on the default vault. When `service.env` exists but cannot be read, or its spellings of a mode setting disagree, the process turns the mode on and logs a warning that names the file. A writable vault that refuses one CLI write costs less than a read-only vault that takes one. The label and the primary still fail soft. The loader therefore reports an unreadable file and a disagreement apart from an absent value.
+- A CLI process for another vault, as the manifest names it, logs one warning and uses its own environment, because the file describes the managed vault only.
+- When the manifest names no vault, because it is missing, unreadable or without `vault_root` (which the installer writes only when it knows one), the file's mode still holds for every CLI writer and no other setting is read. Refusing a write on another vault costs less than taking one on a vault being moved. The warning names the file and says to restore the manifest's `vault_root` or set the mode to 0 in the process environment.
+- The fallback fails closed for the mode. When `service.env` exists but cannot be read, or its spellings of a mode setting disagree, the process turns the mode on and logs a warning that names the file. A writable vault that refuses one CLI write costs less than a read-only vault that takes one. The label and the primary still fail soft. The loader therefore reports an unreadable file and a disagreement apart from an absent value.
 - On Windows, `service_env_path` returns no path. A CLI process there reads the mode from its own environment only, and the docs tell the operator to set it there.
 - The service reads the mode once per process, so a switch takes effect at the next start. D12 depends on this.
 - No MCP call, `memory_settings` key, REST route or vault file sets the mode. The agent is the party that the mode restrains.
@@ -152,7 +153,7 @@ The block is scoped to MCP results. REST and CLI results other than bootstrap st
 - The refusal carries no `retry`, because a retry at this vault cannot succeed.
 - The refusal carries rule 1 itself, so an agent without the skill still learns the rule at the moment it applies.
 - A redeem of a kept save is refused like any new write, and the row stays kept. The refusal names no primary and says that the save stays held on this vault, because the save's refs and held bytes mean nothing on another vault. `held` keeps the save visible, and Migration Plan steps 3 and 7 deal with it.
-- The upload routes answer `503` with a JSON body that carries the code. They name the primary only to a verified caller: after the credential or session-secret check, never on a ticket whose proof only its claim checks.
+- The upload routes answer `503` with a JSON body that carries the code. They name the vault's label and the primary only to a verified caller: after the credential or session-secret check, never on a ticket whose proof only its claim checks.
 
 Example message: "Nothing was saved: Archive vault is read-only. Send this same call once, only through the memory connector whose results show store.vault_id 1b4e28ba-2fa1-11d2-883f-0016d3cca427 (Home notes) and not store.read_only. If no connector shows it, tell the person and write nothing elsewhere."
 
@@ -192,7 +193,7 @@ The mode refuses work that the vault has not yet admitted. Work that the vault a
 
 The service reads the mode once per process, so a read-only process admits nothing. Every queued item therefore came from a writable process, before the switch.
 
-- An upload whose bytes had not all arrived is not admitted work. Its next part gets the `VAULT_READ_ONLY` answer, which names the primary to its verified sender, and the bytes stay with the client.
+- An upload whose bytes had not all arrived is not admitted work. Its next part gets the `VAULT_READ_ONLY` answer, which names the vault's label and the primary only to a verified sender, and the bytes stay with the client.
 - An upload session whose bytes all arrived, or that has ended, is admitted work. It answers `HEAD` and `GET` with its own state and receipt and names no primary. Only a session that still waits for bytes gets the refusal.
 - The dispatcher guard serves a drainer replay of a queued row: the replay is the end of an admitted save, not new work.
 - `capture` keeps no row in the mode, as it does today, so a refused write leaves the intake unchanged.

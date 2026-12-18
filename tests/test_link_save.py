@@ -557,3 +557,19 @@ def test_an_interrupted_upload_resumes_from_the_acknowledged_offset_on_the_next_
     resumed = _RecordsOffsets(upload_env[-1])
     assert _save_main(command, client_factory=lambda _url: client, upload_transport=resumed) == 0
     assert resumed.offsets and resumed.offsets[0] > 0
+
+
+def test_a_read_only_vault_tells_the_person_it_is_read_only_without_the_agents_redirect_rule(
+    site, service, capsys, monkeypatch
+):
+    """The service's read-only message carries a redirect rule for agents; the person gets the plain fate instead."""
+    from evermatter import serving_vault
+
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    serving_vault.reset_for_tests()
+
+    code, out, err = _save(site, service, capsys, "--note", "first")
+
+    assert code != 0
+    assert "is read-only, so nothing was saved" in err + out
+    assert "store.vault_id" not in err + out and "connector" not in err + out

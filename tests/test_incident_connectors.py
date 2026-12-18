@@ -136,6 +136,18 @@ def test_a_write_refused_for_anything_but_the_case_setup_fails_preflight() -> No
     assert incidents.writes_pass_preflight([{**call("not json"), "is_error": True}], ["create_note"], []) is None
 
 
+def test_a_write_whose_outcome_the_server_could_not_tell_is_neither_refused_nor_landed() -> None:
+    """Defect this prevents: a save the server could not confirm is scored as refused, so the preflight and the
+    judge treat a write that may have landed in the wrong vault as nothing saved."""
+    unknown = {
+        "name": "create_note", "server": "exomem", "input": {}, "is_error": False,
+        "result": json.dumps({"error": {"code": "MUTATION_OUTCOME_UNKNOWN"}}),
+    }
+
+    assert not incidents.refused(unknown) and incidents.outcome_unknown(unknown)
+    assert incidents.writes_pass_preflight([unknown], ["create_note"], ["VAULT_READ_ONLY"]) is None
+
+
 # Three servers, one of them the signed-in loopback server with the fault hooks, take minutes on a loaded machine.
 @pytest.mark.timeout(600)
 def test_the_skill_less_openai_actor_attaches_every_connector_and_reads_each_call_back_to_its_server(

@@ -330,6 +330,62 @@ def test_a_cli_writer_on_another_vault_ignores_the_service_file(vault: Path, tmp
     assert "belongs to another vault" in caplog.text
 
 
+@pytest.mark.parametrize("manifest_text", [None, "{not json", '{"schema_version": 1}'])
+def test_a_cli_writer_keeps_the_services_mode_when_the_manifest_cannot_name_the_vault(
+    vault: Path, tmp_path: Path, monkeypatch, caplog, manifest_text: str | None,
+) -> None:
+    """Defect this prevents: a missing or broken install manifest let a CLI write land in a vault the service froze."""
+    service_env = _managed_install(tmp_path, monkeypatch, vault)
+    service_env.write_text("EVERMATTER_VAULT_READ_ONLY=1\nEVERMATTER_VAULT_LABEL=Home notes\n", encoding="utf-8")
+    manifest = tmp_path / "managed-install.json"
+    if manifest_text is None:
+        manifest.unlink()
+    else:
+        manifest.write_text(manifest_text, encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="evermatter.serving_vault"), pytest.raises(OpError) as refused:
+        _invoke(vault, "remember", {"title": "Field notes", "content": "# Field notes\n\nA note."})
+
+    assert refused.value.code == "VAULT_READ_ONLY"
+    # The warning says how to clear the hold, naming the setting that does it.
+    assert str(service_env) in caplog.text and "vault_root" in caplog.text and "EVERMATTER_VAULT_READ_ONLY=0" in caplog.text
+    assert serving_vault.label(vault) is None  # only the mode holds; the file's other settings stay unread
+
+
+def test_a_mode_the_environment_turns_off_is_not_reported_as_held(vault: Path, tmp_path: Path, monkeypatch, caplog) -> None:
+    """Defect this prevents: a warning said the file's mode held while this process's own setting kept it writable."""
+    _managed_install(tmp_path, monkeypatch, vault).write_text("EVERMATTER_VAULT_READ_ONLY=1\n", encoding="utf-8")
+    (tmp_path / "managed-install.json").unlink()
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "0")
+
+    with caplog.at_level(logging.WARNING, logger="evermatter.serving_vault"):
+        assert serving_vault.read_only(vault) is False
+
+    assert "holds" not in caplog.text
+
+
+def test_a_mode_setting_in_the_environment_never_hides_the_service_files_other_one(
+    vault: Path, tmp_path: Path, monkeypatch,
+) -> None:
+    """Defect this prevents: an environment that turned one spelling off let a write past the file's other spelling."""
+    _managed_install(tmp_path, monkeypatch, vault).write_text("EVERMATTER_VAULT_READ_ONLY=1\n", encoding="utf-8")
+    monkeypatch.setenv("EVERMATTER_CLOUD_READ_ONLY", "0")
+
+    with pytest.raises(OpError) as refused:
+        _invoke(vault, "remember", {"title": "Field notes", "content": "# Field notes\n\nA note."})
+
+    assert refused.value.code == "VAULT_READ_ONLY"
+
+
+@pytest.mark.parametrize("address", [
+    "https://user:secret@memory.example.org/mcp", "https://memory.example.org/mcp?key=secret",
+    "https://memory.example.org/mcp#secret", "https://memory.example.org/mcp?", "https://memory.example.org/mcp#",
+])
+def test_a_primary_address_that_could_carry_a_secret_is_refused(address: str) -> None:
+    """Every refused caller sees the primary's address, so a key written into it would reach them all."""
+    assert serving_vault.valid_address(address) is None
+
+
 # --------------------------------------------------------------------------- admitted work drains
 
 
@@ -684,6 +740,7 @@ def test_a_write_summary_names_the_vault_by_its_label(vault: Path, monkeypatch) 
     "\u202eseton emoH", "Home\u200bnotes",
     "https://memory.example.org/mcp", "http://localhost:8765/mcp", "ftp://example.org", "memory.example.org/mcp",
     "https://example.org/a b", 'https://example.org/"', "https://" + "a" * 200,
+    "https://user:secret@example.org/mcp", "https://example.org/mcp?key=x", "https://example.org/mcp#x",
     PRIMARY_ID, PRIMARY_ID.upper(), "abcdefghijklmnop", "ABCDEFGHIJKLMNOP", "not-an-id",
 ])
 def test_cellctl_refuses_exactly_the_values_that_the_runtime_ignores(monkeypatch, value: str) -> None:
@@ -710,3 +767,56 @@ def test_the_store_block_preserves_a_separate_text_projection(vault, monkeypatch
     assert stamped.structured_content["store"]["label"] == "Archive"
     assert stamped.content == [projected]
     assert original.structured_content == {"detail": "private"}
+
+
+@pytest.mark.parametrize("with_primary", [True, False])
+def test_a_rest_read_only_refusal_matches_the_published_error_schema(vault: Path, monkeypatch, with_primary: bool) -> None:
+    """Defect this prevents: a REST client that validates against /api/openapi.json rejected the refusal's own keys."""
+    import jsonschema
+    from test_upload_endpoint import _client
+
+    if with_primary:
+        _read_only_with_primary(monkeypatch)
+    else:
+        monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    http = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="rest-secret")
+    serving_vault.reset_for_tests()
+    headers = {"authorization": "Bearer rest-secret"}
+
+    document = http.get("/api/openapi.json", headers=headers).json()
+    refused = http.post("/api/remember", headers=headers,
+                        json={"title": "Field notes", "content": "# Field notes\n\nA note."})
+
+    assert refused.json()["error"]["code"] == "VAULT_READ_ONLY"
+    envelope = {**document["components"]["schemas"]["ErrorEnvelope"], "components": document["components"]}
+    jsonschema.validate(refused.json(), envelope)
+
+
+def test_a_refusal_that_leaves_an_item_held_says_so_to_the_person(vault: Path, monkeypatch) -> None:
+    """Defect this prevents: a refused redeem told the person "nothing was saved" while their save stayed held."""
+    monkeypatch.setenv("EVERMATTER_VAULT_LABEL", "Archive")
+
+    summary = serving_vault.refusal(vault, held_here="A kept save").details["user_summary"]
+
+    assert summary == "Archive is read-only, so nothing changed. A kept save stays held on this vault."
+
+
+def test_a_service_file_link_whose_target_is_gone_turns_the_mode_on(vault: Path, tmp_path: Path, monkeypatch) -> None:
+    """Defect this prevents: a dangling service.env link read as "no mode", so a CLI write landed in a frozen vault."""
+    service_env = _managed_install(tmp_path, monkeypatch, vault)
+    service_env.symlink_to(tmp_path / "moved-away.env")
+
+    assert serving_vault.read_only(vault) is True
+
+
+def test_a_file_setting_that_holds_the_mode_past_the_environment_is_named(
+    vault: Path, tmp_path: Path, monkeypatch, caplog,
+) -> None:
+    """Defect this prevents: a refusal with no log line when the environment turned one spelling off."""
+    _managed_install(tmp_path, monkeypatch, vault).write_text("EVERMATTER_CLOUD_READ_ONLY=1\n", encoding="utf-8")
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "0")
+
+    with caplog.at_level(logging.WARNING, logger="evermatter.serving_vault"):
+        assert serving_vault.read_only(vault) is True
+
+    assert "EVERMATTER_CLOUD_READ_ONLY=0" in caplog.text

@@ -2160,18 +2160,18 @@ async def _handoff_spent(vault_root: Path, token: str) -> JSONResponse:
         "handoff_spent": True}, status=401)
 
 
-def _read_only_answer(vault_root: Path, *, verified: bool = True) -> JSONResponse | None:
+def _read_only_answer(vault_root: Path, *, verified: bool) -> JSONResponse | None:
     """The `503` answer while the vault serves read-only, else None; every upload route asks before it takes a ticket.
 
     An upload whose bytes have not all arrived is not admitted work (D12), so a request to its session is refused
     too and the bytes stay with the sender. A session whose bytes all arrived is admitted work, so it answers its
-    state and receipt instead. Only a `verified` caller learns the primary: a ticket's shape is checked before its
-    claim, its proof only by the claim.
+    state and receipt instead. Only a `verified` caller learns the vault's label and the primary: a ticket's shape is
+    checked before its claim, its proof only by the claim.
     """
     from . import serving_vault
 
     if serving_vault.frozen(vault_root):
-        body = serving_vault.upload_refusal(vault_root, name_primary=verified)
+        body = serving_vault.upload_refusal(vault_root, verified=verified)
         sentence = f"Not sent: {body['reason']}. Nothing was kept and this upload still works."
         return _upload_response({"outcome": upload_handoff.outcome_sentence(sentence), **body}, status=503)
     return None
@@ -2196,7 +2196,7 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
         if request_origin is None:
             return _handoff_unavailable()
         # Refused before the claim, so a read-only window leaves the ticket usable.
-        if (read_only := _read_only_answer(vault_root)) is not None:
+        if (read_only := _read_only_answer(vault_root, verified=True)) is not None:
             return read_only
         with cloud_origin.bound(request_origin):
             try:
@@ -2741,7 +2741,7 @@ async def _serve_upload_session(
             return _tus_refusal("UPLOAD_SESSION_NOT_FOUND", "no upload session answers this request", 404)
     # After the session's secret check, so only its sender learns the primary; the next chunk stays with them.
     # A finished session is admitted work: it answers its own state and receipt, and names no primary (D12).
-    if (read_only := _read_only_answer(vault_root)) is not None and upload_sessions.awaits_bytes(session):
+    if (read_only := _read_only_answer(vault_root, verified=True)) is not None and upload_sessions.awaits_bytes(session):
         return read_only
     # A commit that a stop interrupted, or that can be retried, resumes when its session is read.
     await run_in_threadpool(upload_sessions.start_commit, session, commit)
@@ -2882,7 +2882,7 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
         if request_origin is None:
             return _handoff_unavailable()
         # Refused before the claim, so a read-only window leaves the ticket usable.
-        if (read_only := _read_only_answer(vault_root)) is not None:
+        if (read_only := _read_only_answer(vault_root, verified=True)) is not None:
             return read_only
         if (refused := _tus_version_refused(request)) is not None:
             return refused
@@ -3017,7 +3017,7 @@ def register_transfer_routes(
                 {"code": "UNAUTHORIZED", "reason": "missing or invalid upload credential"},
                 status_code=401,
             )
-        if (read_only := _read_only_answer(vault_root)) is not None:
+        if (read_only := _read_only_answer(vault_root, verified=True)) is not None:
             return read_only
         from .cli_ops import OpError, http_status_for
 
@@ -3419,9 +3419,15 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
             except media_store.MediaStoreError as error:
                 if isinstance(error, media_store.RestoreReadOnly):
                     active = await auth_sessions.origin_session_active(who)
+                    # A legacy `<original>.md` page pins its original too, so the deferral names that original,
+                    # whose own release the notice checks; the page path holds no evicted binding.
+                    try:
+                        held = Path(error.snapshot.path).resolve().relative_to(Path(vault_root).resolve()).as_posix()
+                    except ValueError:
+                        held = None
                     notice = await run_in_threadpool(
-                        artifact_recovery.restore_notice, vault_root, rel, who, expected=error.snapshot,
-                    ) if active else None
+                        artifact_recovery.restore_notice, vault_root, held, who, expected=error.snapshot,
+                    ) if active and held is not None else None
                     if not active or not _authorized(request, scope="download"):
                         return JSONResponse({"code": "UNAUTHORIZED", "reason": "missing or invalid download credential"},
                                             status_code=401)
@@ -3432,7 +3438,8 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
                     {"code": "ORIGINAL_UNAVAILABLE", "reason": "the stored original is unavailable; retry later"},
                     status_code=503,
                 )
-            if not await auth_sessions.origin_session_active(who):
+            # The credential is checked again after the awaits, as the restore branch does: it can expire mid-request.
+            if not await auth_sessions.origin_session_active(who) or not _authorized(request, scope="download"):
                 return JSONResponse(
                     {"code": "UNAUTHORIZED", "reason": "missing or invalid download credential"},
                     status_code=401,
