@@ -48,9 +48,10 @@ KEY = "agenda"
 MAX_ROWS = 12
 #: The block's share of the packet's `limit_chars`: one quarter.
 RESERVE_SHARE = 4
-#: The undated part never takes a dated row's room. When the dated rows leave less than this share of the agenda's
-#: reserve, the part gets that share on top of it, so a busy day neither hides its rows nor drops every follow-up.
-FOLLOW_UP_SHARE = 2
+#: The undated part never takes a dated row's room. When the dated rows leave less than these tenths of the agenda's
+#: reserve, the part gets them on top of it, so a busy day neither hides its rows nor drops every follow-up. They
+#: hold `move`, one row and the owner ask for one plan at the default budget, in the block and in the hook's lines.
+FOLLOW_UP_TENTHS = 7
 #: The days after today that `next_days` covers.
 HORIZON_DAYS = 7
 #: The titles `ended_open` lists before it is only a count.
@@ -367,8 +368,8 @@ class Reading:
     put_off: int = 0
     #: The agreed items with no date whose plan does not say whether they are the owner's, by plan title.
     undeclared: dict[str, int] = field(default_factory=dict)
-    #: The plans among them that list no `vault_owner`, which `declare` asks about. A plan that lists one has its
-    #: answer: its items with no owner value stay a counted gap, so the person does not get the same question again.
+    #: The plans among them that declare neither owner key, which `declare` asks about. A plan that declares one has
+    #: its answer: its other items stay a counted gap, so the person does not get the same question again.
     unanswered: set[str] = field(default_factory=set)
     #: The items with no date whose commitment value the registry does not hold and that could be the owner's.
     unknown_commitment: int = 0
@@ -548,7 +549,8 @@ def _read_plans(session, vault_root: Path, plans: dict[str, Any], reading: Readi
             if part is None or part == _OPEN_PART:
                 _follow_gap(reading, follow, title, count)
                 follow_up = plans[collection_id][0].manifest.follow_up
-                if follow == _UNDECLARED and (follow_up is None or follow_up.vault_owner is None):
+                if follow == _UNDECLARED and (follow_up is None or (
+                        follow_up.vault_owner is None and not follow_up.vault_owner_default)):
                     reading.unanswered.add(title)
     if not census:
         # Recall reads its capped rows here; the census titles its slices after every count (`_walk`).
@@ -861,7 +863,7 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
     """The block; its counts are a floor that rides past the cap.
 
     The dated parts fit ``cap`` serialized characters first, as if the plans held no follow-up. `agreed_undated` then
-    takes the room they leave, and at least its own share (`FOLLOW_UP_SHARE`), so neither costs the other a row.
+    takes the room they leave, and at least its own share (`FOLLOW_UP_TENTHS`), so neither costs the other a row.
     """
     def named(reason: str) -> list[str]:
         return [gap.phrase() for gap in reading.gaps if gap.reason == reason]
@@ -987,7 +989,7 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
         block = build()
     # The part's turn. Its first row goes last: no other surface brings an agreed item up unasked. The counts, `more`
     # and `put_off` ride past the cap, since a missing block or part reads as nothing to do.
-    limit = max(cap, size(block) + cap // FOLLOW_UP_SHARE)
+    limit = max(cap, size(block) + cap * FOLLOW_UP_TENTHS // 10)
     part_shown["part"] = True
     block = build()
     if size(block) > limit:

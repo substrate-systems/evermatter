@@ -3151,8 +3151,8 @@ def _format_subject_records_block(block: object, max_chars: int) -> str:
 #: The agenda's share of the render ceiling, one part in this many; it mirrors the server's reserve
 #: (`agenda.RESERVE_SHARE`, pinned by a test) so the hook shows what the server held room for and no more.
 _AGENDA_SHARE = 4
-#: The follow-ups' own room on a busy day, one part in this many of the agenda's; it mirrors `agenda.FOLLOW_UP_SHARE`.
-_AGENDA_FOLLOW_UP_SHARE = 2
+#: The follow-ups' own room on a busy day, in tenths of the agenda's share; it mirrors `agenda.FOLLOW_UP_TENTHS`.
+_AGENDA_FOLLOW_UP_TENTHS = 7
 #: The agenda block's row parts in their order, and its list of ended titles. This file runs without the package,
 #: so it keeps its own copy of `agenda.PARTS` and `agenda.ENDED`, which a test pins.
 _AGENDA_PARTS = ("today", "waiting", "overdue", "next_days")
@@ -3207,10 +3207,12 @@ def _plural(count: int, noun: str) -> str:
     return f"{count} {noun if count == 1 else noun + 's'}"
 
 
-def _agenda_tally(block: dict) -> str:
+def _agenda_tally(block: dict, *, follow_ups: bool = True) -> str:
     """The counts, follow-ups and their unchecked gaps included: a short ceiling keeps only this line."""
     counts = block["counts"] if isinstance(block.get("counts"), dict) else {}
     tally = [f"{counts[part]} {part.replace('_', ' ')}" for part in (*_AGENDA_PARTS, _AGENDA_ENDED) if counts.get(part)]
+    if not follow_ups:
+        return ", ".join(tally)
     if type(counts.get(_AGENDA_AGREED)) is int and counts[_AGENDA_AGREED]:
         tally.append(_plural(counts[_AGENDA_AGREED], "follow-up") + " for you")
     part = block[_AGENDA_AGREED] if isinstance(block.get(_AGENDA_AGREED), dict) else {}
@@ -3218,12 +3220,12 @@ def _agenda_tally(block: dict) -> str:
     return ", ".join(tally)
 
 
-def _agenda_heading(block: dict, *, compact: bool = False) -> str:
+def _agenda_heading(block: dict, *, compact: bool = False, follow_ups: bool = True) -> str:
     if block.get("available") is False:
         if compact:
             return "- agenda: unavailable."
         return _packet_line("agenda (unavailable)", str(block.get("reason") or "it could not be read"), "")
-    tally = _agenda_tally(block)
+    tally = _agenda_tally(block, follow_ups=follow_ups)
     unchecked = block["unchecked"] if isinstance(block.get("unchecked"), dict) else {}
 
     def detail(found: list | int) -> str | int:
@@ -3238,15 +3240,16 @@ def _agenda_heading(block: dict, *, compact: bool = False) -> str:
     return _packet_line("agenda", head + ". File collections unchecked.", "")
 
 
-def _agenda_follow_up_header(block: dict, part: dict) -> str:
-    """The follow-ups' count with the gaps folded in: a hook client skips `recall_context`, so it sees a gap here."""
+def _agenda_follow_up_header(block: dict, part: dict, *, compact: bool = False) -> str:
+    """The follow-ups' count with the gaps folded in: a hook client skips `recall_context`, so it sees a gap here.
+    In short room the gaps fold to a few words."""
     counts = block["counts"] if isinstance(block.get("counts"), dict) else {}
     count = counts.get(_AGENDA_AGREED) if type(counts.get(_AGENDA_AGREED)) is int else 0
     unchecked = [f"{_plural(found, noun)} {text}" for found, noun, text, _ in _follow_up_gaps(part)]
     if not count and not unchecked:
         return ""
     return _packet_line("agenda", f"follow-ups for you: {count}" + (
-        f"; not checked: {', '.join(unchecked)}" if unchecked else ""), "")
+        f"; not checked: {'some' if compact else ', '.join(unchecked)}" if unchecked else ""), "")
 
 
 def _agenda_lines(block: dict) -> tuple[list[str], list[str], int]:
@@ -3299,7 +3302,7 @@ def _agenda_in_room(packet: dict, max_chars: int, room: int) -> str:
     """The packet's agenda at its share of ``max_chars``, with the follow-ups' own share on top, inside ``room``."""
     share = max_chars // _AGENDA_SHARE
     limit = min(share, max(room, 0))
-    return _format_agenda_block(packet.get("agenda"), limit, min(share // _AGENDA_FOLLOW_UP_SHARE, max(room - limit, 0)))
+    return _format_agenda_block(packet.get("agenda"), limit, min(share * _AGENDA_FOLLOW_UP_TENTHS // 10, max(room - limit, 0)))
 
 
 def _format_agenda_block(block: object, max_chars: int, follow_up_chars: int = 0) -> str:
@@ -3321,16 +3324,37 @@ def _format_agenda_block(block: object, max_chars: int, follow_up_chars: int = 0
                                  kinds.count(_AGENDA_DATED) - kept.count(_AGENDA_DATED) + unlisted)
 
     worst = unseen([])
-    marker = len(f"- … {worst} not shown.") + 1
-    dated = [number for number, kind in enumerate(kinds) if kind in (_AGENDA_HEAD, _AGENDA_DATED)]
-    dated = dated[:_whole_lines_kept([lines[number] for number in dated], max_chars, marker)]
-    chosen = set(dated)
-    if dated:
+
+    def marker(text: str) -> int:
+        return len(f"- … {text} not shown.") + 1 if text else 0
+
+    def fit(dated_marker: int) -> list[tuple[str, str]]:
+        """The heading and dated lines that fit ``max_chars``, then the follow-ups' lines that fit their room."""
+        dated = [number for number, kind in enumerate(kinds) if kind in (_AGENDA_HEAD, _AGENDA_DATED)]
+        dated = dated[:_whole_lines_kept([lines[number] for number in dated], max_chars, dated_marker)]
+        if not dated:
+            return []
         own = [number for number, kind in enumerate(kinds) if kind not in (_AGENDA_HEAD, _AGENDA_DATED)]
-        used = sum(len(lines[number]) + 1 for number in dated)
-        left = max(max_chars - used, follow_up_chars)
-        chosen.update(own[:_whole_lines_kept([lines[number] for number in own], left, marker)])
-    kept = [(lines[number], kinds[number]) for number in sorted(chosen)]
+        left = max(max_chars - sum(len(lines[number]) + 1 for number in dated), follow_up_chars)
+        own = own[:_whole_lines_kept([lines[number] for number in own], left, marker(worst))]
+        return [(lines[number], kinds[number]) for number in sorted([*dated, *own])]
+
+    kept: list[tuple[str, str]] = []
+    on_dates = kinds.count(_AGENDA_DATED) + unlisted
+    if follow_up_chars and on_dates and _AGENDA_PART in kinds:
+        # The part's header counts the follow-ups, so the heading leaves them out: the dated lines then get exactly
+        # the room that they get with no follow-up.
+        whole, lines[0] = lines[0], _agenda_heading(block, follow_ups=False)
+        header = kinds.index(_AGENDA_PART)
+        for compact in (False, True):
+            lines[header] = _agenda_follow_up_header(block, block[_AGENDA_AGREED], compact=compact)
+            kept = fit(marker(_agenda_not_shown(0, on_dates)))
+            if _AGENDA_PART in [kind for _, kind in kept]:
+                break
+        else:
+            kept, lines[0] = [], whole
+    # With no header shown, the heading is the only line that counts the follow-ups.
+    kept = kept or fit(marker(worst))
     if _AGENDA_FOLLOW not in [kind for _, kind in kept]:
         kept = [(line, kind) for line, kind in kept if kind != _AGENDA_MOVE]
     if kept:

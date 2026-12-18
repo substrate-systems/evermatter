@@ -272,14 +272,15 @@ With several plans, `"read": {"plans": {"Household": 2, "Garage": 1}}`.
 
 The part never costs a dated row. Recall fits the dated parts into a quarter of `limit_chars` first, as if the plans
 held no follow-up: 1,500 characters at the default 6,000. The part then takes the room they leave. On a busy day that
-room is too small, so the part gets at least half of the agenda's share on top of it: 750 characters at the default.
-`move` is fixed text of about 400 characters and one row takes about 130, so one follow-up and its rule fit that
-room. A block with three rows, a `read` call and the gaps is about 1,200 characters, and `declare` adds about 400, so
-the full part shows on a quiet day. The body pays for the extra room only on a day that is busy and holds a follow-up.
+room is too small, so the part gets at least seven tenths of the agenda's share on top of it: 1,050 characters at the
+default. `move` is fixed text of about 400 characters, one row takes about 130 and `declare` about 400, so one
+follow-up, its rule and the ask for one plan fit that room in the block and in the hook. A block with three rows, a
+`read` call and the gaps is about 1,200 characters, so it shows whole on a quiet day, and `declare` then costs rows. The body pays for the extra room only on a day that is busy and holds a follow-up.
 
 In short room the part cuts in this order: the names in its lists, its third and second rows, `read` (with
 `read_with`), `declare`, then its first row. The counts, `more` and `put_off` ride past the cap, and `more` always
-equals the count minus the rows served. `move` shows only while a row shows. The hook keeps the same two rooms.
+equals the count minus the rows served. `move` shows only while a row shows. The hook keeps the same two rooms,
+and its heading leaves the follow-ups to the part's own header so that their words cost no dated line.
 
 Rejected: one room for both, whichever goes first. Dated rows cut first hid today's items at the default budget. The
 part cut first never showed on the busy days of a person with much agreed work.

@@ -283,7 +283,7 @@ def test_follow_ups_never_cost_a_dated_row_and_keep_more_exact(vault):
         assert block.get("today") == alone.get("today") and block.get("cut") == alone.get("cut"), cap
         assert found.get("more", 0) == 3 - rows and ("move" in found) == bool(rows)
         # Only the counts may pass the two rooms.
-        assert not rows or agenda.size(block) <= max(cap, agenda.size(alone) + cap // agenda.FOLLOW_UP_SHARE), cap
+        assert not rows or agenda.size(block) <= max(cap, agenda.size(alone) + cap * agenda.FOLLOW_UP_TENTHS // 10), cap
         state = (rows, "read" in found)
         if not states or states[-1] != state:
             states.append(state)
@@ -350,11 +350,12 @@ def test_a_busy_day_still_carries_the_owner_ask(vault):
     assert block[agenda.AGREED_UNDATED]["declare"] == agenda.declare_line(["Garage"])
 
 
-def test_a_plan_that_named_its_owner_is_not_asked_about_again(vault):
-    """One item saved with no owner kept the question in every recall after the person had answered it."""
+@pytest.mark.parametrize("answer, owner", [("vault_owner: [me]", {}), ("vault_owner_default: true", {"who": "programme"})])
+def test_a_plan_that_declared_its_owner_is_not_asked_about_again(vault, answer, owner):
+    """One item outside the answer kept the question in every recall after the person had answered it."""
     root, writer = vault
-    follow_work(writer)
-    item(writer, CID, 1, "Sort the tools", **AGREED)
+    follow_work(writer, "{owner: who, " + answer + "}")
+    item(writer, CID, 1, "Sort the tools", **owner, **AGREED)
 
     found = part(root)
 
