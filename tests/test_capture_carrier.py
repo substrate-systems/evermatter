@@ -20,6 +20,7 @@ from evermatter import (
     commands,
     envelope,
     prominence,
+    recall_summary,
     source_taxonomy,
     working_set_runtime,
     writer_lease,
@@ -403,6 +404,8 @@ def test_the_lowered_domains_ride_activation_once_per_change_under_their_own_dig
         cleared = _activate(served, continuity=changed["continuity"])
 
     assert first["capture_scopes"] == {"say": f"{capture_scopes.BLOCK_LEAD} finance: save only when asked. health: ask first."}
+    # The agent reads the MCP reply, which keeps only listed keys: on 2026-12-18 real-model runs never saw the list.
+    assert recall_summary.project(first)["capture_scopes"] == first["capture_scopes"]
     assert "capture_scopes" not in held
     assert "capture_policy" in policy_only and "capture_scopes" not in policy_only
     assert changed["capture_scopes"] == {"say": f"{capture_scopes.BLOCK_LEAD} health: save only when asked."}
