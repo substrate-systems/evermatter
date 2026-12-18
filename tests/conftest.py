@@ -163,6 +163,8 @@ if os.name == "nt":
         "test_lme_providers.py",
         "test_lme_runner_protocol.py",
         "test_protocol_manifest_trace.py",
+        "test_state_move.py",  # imports fcntl and pwd; the module skips every test on Windows anyway
+        "test_thread_cpu.py",  # reads os.sysconf at import; every test needs Linux /proc
     ]
 
 # --- CI tier selection (`.github/workflows/ci.yml`) -------------------------

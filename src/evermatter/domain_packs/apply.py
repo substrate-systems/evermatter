@@ -33,7 +33,7 @@ from ..set_frontmatter_field import (
 from ..structured_collections import CollectionError
 from . import build, canonical, collisions, mapped
 from . import record as record_mod
-from .errors import PackError
+from .errors import PackError, raise_if_busy
 from .format import KIND_COLLECTION, KIND_SKILL, Pack, Part
 
 #: The records module's own refusal of a revision that would move a collection's natural key, storage or schema version.
@@ -98,7 +98,10 @@ def part_content_hash(root: Path, landed: record_mod.PartRecord, *, inventory: c
         resolve = (inventory or collisions.Inventory(root)).resolve
         text = resolve(landed.target, recorded_page=page)[1]
         return canonical.collection(*build.page_parts(text)) if canonical_manifest else vault.content_hash(text)
-    except (OSError, UnicodeError, vault.VaultPathError, vault.PathGuardError, OpError, CollectionError):
+    except (OpError, CollectionError) as error:
+        raise_if_busy(error)
+        return None
+    except (OSError, UnicodeError, vault.VaultPathError, vault.PathGuardError):
         return None
 
 

@@ -551,3 +551,25 @@ def test_a_stored_row_that_does_not_decode_never_changes_an_answer(tmp_path: Pat
     for attempt in ("falls back", "rebuilds"):
         stored, _ = _stored_sweep(vault, None)
         assert stored == full, f"the sweep that {attempt} answered differently"
+
+
+def test_a_file_number_above_the_sqlite_range_is_stored_and_matched_again(tmp_path, monkeypatch):
+    """Windows reports unsigned file numbers that an SQLite INTEGER cannot hold as they are."""
+    vault = _build(tmp_path)
+    identity = entity_evidence._identity
+
+    class LargeFileNumber:
+        def __init__(self, info: os.stat_result) -> None:
+            self._info = info
+            self.st_ino = (1 << 64) - info.st_ino
+
+        def __getattr__(self, name: str):
+            return getattr(self._info, name)
+
+    monkeypatch.setattr(entity_evidence, "_identity", lambda info: identity(LargeFileNumber(info)))
+
+    _, cold = _stored_sweep(vault, None)
+    _, warm = _stored_sweep(vault, None)
+
+    assert cold["pages_reextracted"] > 0
+    assert warm["pages_reextracted"] == 0
