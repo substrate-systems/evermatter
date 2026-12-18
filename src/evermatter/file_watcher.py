@@ -222,7 +222,8 @@ def observing_inbound_recovery_stop(vault_root: Path) -> threading.Event | None:
     """The stop signal for a seeded file watcher with live event delivery."""
     from .vault_store.mode import store_mode_for_reads
 
-    if not freshness.event_indexes_enabled() or store_mode_for_reads(vault_root):
+    # Store mode first: a store-mode vault has no event registry, so its gate is never read (D9).
+    if store_mode_for_reads(vault_root) or not freshness.event_indexes_enabled():
         return None
     root = _canon_root(vault_root)
     with _WATCHERS_LOCK:

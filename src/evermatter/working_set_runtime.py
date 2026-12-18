@@ -3386,9 +3386,13 @@ def name_lookup(vault_root: Path) -> NameLookup:
     `stale` too, though no build can help it. `unavailable` means no build can:
     the recall registry is not live or the index is off.
     """
-    from . import freshness
+    from . import find_corpus, freshness
 
     root = Path(vault_root)
+    if find_corpus.store_serves(root):
+        # The stamp is a file registry checkpoint, which names no store revision, and a store-mode
+        # watcher seeds no registry, so no build can make the lookup current (D9).
+        return NameLookup(LOOKUP_UNAVAILABLE, None, "", "")
     checkpoint = freshness.live_recall_checkpoint(root, "kb")
     if checkpoint is None:
         return NameLookup(LOOKUP_UNAVAILABLE, None, "", "")

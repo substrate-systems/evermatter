@@ -1092,6 +1092,7 @@ class _EmptyPendingCoverage:
     servable = True
     empty = True
     rows: dict[str, Any] = {}
+    paths: frozenset[str] = frozenset()
 
     @staticmethod
     def covers(_rel_path: str) -> bool:
@@ -1525,6 +1526,10 @@ def _validated_find_limit(
 
 
 def _request_pending_coverage(vault_root: Path, *, managed: bool, timings: FindTimings | None):
+    # A store-mode commit writes no pending custody: its snapshot is the whole answer, and a
+    # receipt that file mode left behind names bytes the store has since replaced (D9).
+    if find_corpus.store_serves(vault_root):
+        return _EMPTY_PENDING_COVERAGE
     with _span(timings, "pending_visibility", source=find_types.SOURCE_INDEX):
         pending = freshness.recall_pending_coverage(vault_root)
         if not pending.servable:
@@ -9820,8 +9825,14 @@ def _get_query_resolver(
         if freshness is None:
             snapshot = FreshnessSnapshot(root, bound_wait=True) if bound_wait else FreshnessSnapshot(root)
             freshness = snapshot.vault()
-        checkpoint = freshness_module.consumer_checkpoint(root, "vault", bound_wait=bound_wait)
-        if checkpoint.triple != freshness:
+        # A store-mode key is itself the checkpoint: the build reads the revision that it names, and
+        # the file registry's checkpoint never names a store revision (D3).
+        store_keyed = find_corpus.store_serves(root)
+        checkpoint = (
+            None if store_keyed
+            else freshness_module.consumer_checkpoint(root, "vault", bound_wait=bound_wait)
+        )
+        if checkpoint is not None and checkpoint.triple != freshness:
             checkpoint = None
         cached = _RESOLVER_CACHE.get(root)
         if not require_checkpoint and cached and cached[0] == freshness:
@@ -9831,16 +9842,17 @@ def _get_query_resolver(
         # read; taken outside `_RESOLVER_LOCK`, because the corpus proof takes the corpus lock. A declined
         # proof leaves the build from the store below.
         resident = None
-        if not require_checkpoint and find_corpus.store_serves(root):
+        if not require_checkpoint and store_keyed:
             from . import semantic_contract
 
             resident = semantic_contract.current_store_writer_resolver(root)
         with request_budget.locked(_RESOLVER_LOCK) if bound_wait else _RESOLVER_LOCK:
             cached = _RESOLVER_CACHE.get(root)
-            if require_checkpoint and checkpoint is None:
+            if require_checkpoint and checkpoint is None and not store_keyed:
                 return None
             if (cached and cached[0] == freshness
-                    and (not require_checkpoint or _RESOLVER_CHECKPOINTS.get(root) == checkpoint)):
+                    and (not require_checkpoint or store_keyed
+                         or _RESOLVER_CHECKPOINTS.get(root) == checkpoint)):
                 return cached[1]
             # A matching disk digest alone cannot certify when the resolver was built.
             # Rebuild against the observed checkpoint instead of stamping old entries.
@@ -10418,6 +10430,8 @@ def _writer_resolver_snapshot(
                 if resident is not None:
                     measured["store_resident"] = 1
                     return resident
+                # The resident corpus below is proved by the file registry, which names no store revision.
+                break
             declined: dict[str, int] = {}
             entries = semantic_contract.current_writer_resolver_entries(
                 root,
