@@ -103,3 +103,33 @@ def test_a_store_mode_vault_with_no_seeded_registry_still_counts_its_page_domain
     counts = lexstore.get_store(vault).page_axis_counts("domain")
 
     assert counts is not None, "the store's own rows were declined for want of a file registry"
+
+
+def test_a_kind_whose_only_page_still_derives_is_not_counted_as_unused(vault, monkeypatch):  # noqa: F811
+    # A zero here would let a registry edit remove a kind that a saved page uses.
+    from test_vault_store_rederive import commit_source_kinds
+
+    from evermatter.vault_store import derivation
+
+    first = _preserve(vault, "supplier-profile.json", PROFILE)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    freshness.clear()
+    find.clear_cache()
+    folder = first.sidecar_path.rsplit("/", 1)[0]
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(vault, handle)
+        commit_source_kinds(writer, {"ship-log": "Ship log"})
+        derivation.drain(vault, writer)
+        with closing(connection.open_reader(connection.store_path(vault), governed=False)) as reader:
+            (body,) = reader.execute(
+                "SELECT body FROM store_pages WHERE path = ?", (first.sidecar_path,)
+            ).fetchone()
+        with monkeypatch.context() as patch:
+            patch.setattr(derivation, "SLICE_SECONDS", 0)
+            write.commit(writer, put(f"{folder}/ship-profile.json.md", body.replace(b"dataset-export", b"ship-log")))
+
+        assert lexstore.get_store(vault).page_axis_counts("source_kind") is None
+
+        derivation.drain(vault, writer)
+        assert lexstore.get_store(vault).page_axis_counts("source_kind").get("ship-log") == 1
