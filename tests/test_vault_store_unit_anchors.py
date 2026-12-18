@@ -763,8 +763,9 @@ def test_removing_a_linked_line_names_every_page_whose_link_now_points_nowhere(s
                 write.PagePut(home, (
                     b"---\ntitle: Compass\ntype: insight\nstatus: active\n"
                     b"exomem_id: 00000000-0000-4000-8000-000000000072\n---\n\n# Compass\n\n"
-                    b"- [rule] Check the compass. ^compass\n- [rule] Carry a spare map. ^map\n"
-                    b"- [rule] Tell someone the route.\n- [rule] Recheck [[#compass]] at each stop.\n"
+                    # The page spells its own title in one link; the map line's link to itself leaves with it.
+                    b"- [rule] Check the compass. ^compass\n- [rule] Carry a spare map, see [[#^map]]. ^map\n"
+                    b"- [rule] Tell someone the route.\n- [rule] Recheck [[Compass#compass]] at each stop.\n"
                 )),
                 # Both fragment forms address the same line, as the shipped authoring guide says.
                 write.PagePut(night, b"# Night route\n\n- [rule] Follow [[Compass#^compass]] after dark.\n"),

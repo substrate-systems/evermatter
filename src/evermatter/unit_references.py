@@ -181,17 +181,22 @@ def visible_referrers(
 ) -> tuple[list[dict[str, str]], int] | None:
     """The readable pages linking to `unit` on `path`: up to `limit` of them, and their count.
 
-    Other pages come from the vault's inbound-link index, which answers in file and store mode;
-    the home page's own `[[#fragment]]` links come from its text, as a move rewrites them. Each
-    fragment resolves through the page's own `resolve_fragment`, so every form that addresses the
-    unit counts. None when the read fails.
+    Other pages come from the vault's inbound-link index, which answers in file and store mode.
+    That index skips a page's links to itself, so the home page's own links come from its text:
+    a link with no page part, or one that spells a form of this page's name, as the index would
+    match it. Links inside the unit itself leave with it. Each fragment resolves through the
+    page's own `resolve_fragment`, so every form that addresses the unit counts. None when the
+    read fails.
     """
     if not unit.unit_ref:
         return [], 0
+    resolved: dict[str, bool] = {}
 
     def addresses(fragment: str) -> bool:
-        found = home.resolve_fragment(fragment).unit if fragment else None
-        return found is not None and found.unit_ref == unit.unit_ref
+        if fragment not in resolved:
+            found = home.resolve_fragment(fragment).unit if fragment else None
+            resolved[fragment] = found is not None and found.unit_ref == unit.unit_ref
+        return resolved[fragment]
 
     keep = egress.restricted_release_filter(root)
     try:
@@ -202,9 +207,15 @@ def visible_referrers(
             hit.path for hits in inbound.values() for hit in hits
             if addresses(vault.split_wikilink_target(hit.raw_target)[1].removeprefix("#"))
         }
-        for start, stop in vault.rewritable_link_ranges(home_text):
-            page, fragment = vault.split_wikilink_target(home_text[start + 2:stop - 2])
-            if not page and addresses(fragment.removeprefix("#")):
+        own_names = set(vault._inbound_target_forms(path)[1:])
+        normalized = home_text.replace("\r\n", "\n").replace("\r", "\n")
+        body = vault.parse_frontmatter(normalized)[1]
+        for start, stop in vault.rewritable_link_ranges(body):
+            if unit.span.start_offset <= start < unit.span.end_offset:
+                continue
+            page, fragment = vault.split_wikilink_target(body[start + 2:stop - 2])
+            names_home = not page or page.removesuffix(".md") in own_names
+            if names_home and addresses(fragment.removeprefix("#")):
                 sources.add(path)
                 break
         ordered = sorted(sources)
