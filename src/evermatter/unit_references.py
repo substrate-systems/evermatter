@@ -8,6 +8,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from sqlite3 import Connection
+from typing import Any
 
 from . import (
     context_refs,
@@ -174,28 +175,29 @@ def visible_referrers(
     root: Path,
     path: str,
     home: semantic_units.SemanticUnitDocument,
-    unit: semantic_units.SemanticUnit,
+    units: Collection[semantic_units.SemanticUnit],
     *,
     home_text: str,
     limit: int,
 ) -> tuple[list[dict[str, str]], int] | None:
-    """The readable pages linking to `unit` on `path`: up to `limit` of them, and their count.
+    """The readable pages linking to any of `units` on `path`: up to `limit`, and their count.
 
     Other pages come from the vault's inbound-link index, which answers in file and store mode.
     That index skips a page's links to itself, so the home page's own links come from its text:
     a link with no page part, or one that spells a form of this page's name, as the index would
-    match it. Links inside the unit itself leave with it. Each fragment resolves through the
+    match it. Links inside the units themselves leave with them. Each fragment resolves through the
     page's own `resolve_fragment`, so every form that addresses the unit counts. None when the
     read fails.
     """
-    if not unit.unit_ref:
+    refs = {unit.unit_ref for unit in units if unit.unit_ref}
+    if not refs:
         return [], 0
     resolved: dict[str, bool] = {}
 
     def addresses(fragment: str) -> bool:
         if fragment not in resolved:
             found = home.resolve_fragment(fragment).unit if fragment else None
-            resolved[fragment] = found is not None and found.unit_ref == unit.unit_ref
+            resolved[fragment] = found is not None and found.unit_ref in refs
         return resolved[fragment]
 
     keep = egress.restricted_release_filter(root)
@@ -211,7 +213,7 @@ def visible_referrers(
         normalized = home_text.replace("\r\n", "\n").replace("\r", "\n")
         body = vault.parse_frontmatter(normalized)[1]
         for start, stop in vault.rewritable_link_ranges(body):
-            if unit.span.start_offset <= start < unit.span.end_offset:
+            if any(unit.span.start_offset <= start < unit.span.end_offset for unit in units):
                 continue
             page, fragment = vault.split_wikilink_target(body[start + 2:stop - 2])
             names_home = not page or page.removesuffix(".md") in own_names
@@ -224,6 +226,72 @@ def visible_referrers(
     except Exception:  # noqa: BLE001
         return None
     return pages, len(ordered)
+
+
+#: How many linking pages a reply names by title; its count covers the rest.
+MAX_BROKEN_LINK_PAGES = 8
+
+#: The agent's step after a write broke links: the owner hears of it, and a move keeps links.
+BROKEN_LINKS_NEXT_ACTION = (
+    "Tell the owner which pages now link to nothing. To move a line to another page and keep "
+    "its links, use manage_memory with operation observations.move instead of removing and "
+    "re-adding it."
+)
+
+
+def broken_links_report(
+    broken: tuple[list[dict[str, str]], int] | None, *, lines: int = 1,
+) -> dict[str, Any] | None:
+    """What a reply says about links to the lines a write removed; None when none linked."""
+    subject = "this line" if lines == 1 else "these lines"
+    if broken is None:
+        return {
+            "links_unchecked": True,
+            "outcome": f"Evermatter could not check which pages link to {subject}.",
+        }
+    pages, total = broken
+    if not total:
+        return None
+    titles = [page["title"] for page in pages]
+    named = named_pages(pages, total)
+    outcome = (
+        f"{named} linked to {subject}, so that link now points nowhere." if total == 1
+        else f"{total} pages linked to {subject}, so their links now point nowhere: {named}."
+    )
+    return {
+        "links_broken": titles,
+        "links_broken_paths": [page["path"] for page in pages],
+        "links_broken_count": total,
+        "outcome": outcome,
+        "next_action": BROKEN_LINKS_NEXT_ACTION,
+    }
+
+
+def retired_links_report(
+    root: Path, path: str, before: semantic_units.SemanticUnitDocument,
+    after: semantic_units.SemanticUnitDocument, *, retired: Collection[str], before_source: str,
+) -> dict[str, Any] | None:
+    """What a body edit's reply says about links to the lines it retired; None when none linked.
+
+    Read before the commit, while those links still resolve. A retirement is the owner's
+    deliberate delete, so it is reported, not refused, as a remove is.
+    """
+    gone = [
+        item.unit for item in removed_names(before, after)
+        if item.fragments is None and item.unit.unit_ref in retired
+    ]
+    if not gone:
+        return None
+    found = visible_referrers(
+        root, path, before, gone, home_text=before_source, limit=MAX_BROKEN_LINK_PAGES,
+    )
+    return broken_links_report(found, lines=len(gone))
+
+
+def named_pages(pages: list[dict[str, str]], total: int) -> str:
+    """Page titles as a reply lists them, with the number it leaves out."""
+    more = total - len(pages)
+    return ", ".join(page["title"] for page in pages) + (f" and {more} more" if more else "")
 
 
 def _titled(root: Path, path: str) -> dict[str, str]:
@@ -239,8 +307,13 @@ def _titled(root: Path, path: str) -> dict[str, str]:
 def require_kept(
     root: Path, path: str, before: semantic_units.SemanticUnitDocument,
     after: semantic_units.SemanticUnitDocument, *, kept: Collection[str] = (), relocated_ids: Collection[str] = (),
+    before_source: str | None = None,
 ) -> None:
-    """Refuse only drops of currently visible hard references."""
+    """Refuse only drops of currently visible hard references.
+
+    With the page's text, the refusal names the pages that link to the dropped lines, so the agent
+    can tell the owner what a retirement would break, and steers a move to `observations.move`.
+    """
     if not mode.store_mode_for_reads(root):
         return
     removed = tuple(removed_names(before, after, kept=kept))
@@ -264,11 +337,32 @@ def require_kept(
             by_key[link.dst_key].unit.unit_ref if link is not None
             else _stored_referrer(root, path, before.parent_ref, removed, relocated_ids=relocated_ids)
         )
-    if reference:
+    if not reference:
+        return
+    # Only whole lines leave; a lost block name keeps its line, so its linkers are not named here.
+    dropped = [item.unit for item in removed if item.fragments is None]
+    found = None if before_source is None or not dropped else visible_referrers(
+        root, path, before, dropped, home_text=before_source, limit=MAX_BROKEN_LINK_PAGES,
+    )
+    move = (
+        "To move it to another page and keep its links, use manage_memory with operation "
+        "observations.move."
+    )
+    if found is None or not found[1]:
         raise OpError(
             "REFERENCED_UNIT_CHANGED", f"This edit would drop a reference to {reference}.",
-            "Update it with observe_memory to keep the reference, or name it in retire_units.",
+            f"Update it with observe_memory to keep the reference. {move} "
+            "To delete it anyway, name it in retire_units.",
         )
+    pages, total = found
+    linkers = named_pages(pages, total)
+    raise OpError(
+        "REFERENCED_UNIT_CHANGED",
+        f"This edit would drop a line that {linkers} {'links' if total == 1 else 'link'} to "
+        f"({reference}).",
+        f"{move} To delete it anyway, name it in retire_units and tell the owner that {linkers} "
+        "will link to nothing.",
+    )
 
 
 def require_available_names(

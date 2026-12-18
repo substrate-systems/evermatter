@@ -55,6 +55,7 @@ from . import (
     semantic_writes,
     tag_variants,
     temporal,
+    unit_references,
 )
 from . import find as find_module
 from .cli_ops import OpError
@@ -101,6 +102,7 @@ class EditResult:
     warnings: list[str]
     semantic: dict | None = None
     timings: dict | None = None  # only under EVERMATTER_WRITE_TIMINGS
+    broken_links: dict | None = None  # see CommitEditResult.broken_links
 
     def as_dict(self) -> dict:
         value = {"path": self.path, "warnings": self.warnings}
@@ -108,6 +110,8 @@ class EditResult:
             value["semantic"] = self.semantic
         if self.timings is not None:
             value["timings"] = self.timings
+        if self.broken_links is not None:
+            value.update(self.broken_links)
         return value
 
 
@@ -451,6 +455,7 @@ def edit(
         warnings=committed.warnings,
         semantic=committed.semantic,
         timings=committed.timings,
+        broken_links=committed.broken_links,
     )
 
 
@@ -1173,6 +1178,8 @@ class CommitEditResult:
     warnings: list[str]
     semantic: dict
     timings: dict | None = None  # only under EVERMATTER_WRITE_TIMINGS
+    # The pages whose links to the retired lines now point nowhere, as the reply reports them.
+    broken_links: dict | None = None
 
 
 def commit_edit(
@@ -1284,6 +1291,10 @@ def commit_edit(
                 accepted_relation=accepted_relation,
             )
             preflight = replace(preflight, read_dependency_guards=read_dependency_guards)
+            broken_links = unit_references.retired_links_report(
+                vault_root, rel_path, preflight.before.document, preflight.after.document,
+                retired=retire_units, before_source=preflight.exact_before_source,
+            ) if retire_units else None
             try:
                 from .relation_census import operation_provenance
 
@@ -1359,6 +1370,7 @@ def commit_edit(
         warnings,
         committed.as_dict(),
         timings.as_dict() if write_timings_enabled() else None,
+        broken_links,
     )
 
 

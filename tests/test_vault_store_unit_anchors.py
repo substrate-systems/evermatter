@@ -806,6 +806,44 @@ def test_removing_a_linked_line_names_every_page_whose_link_now_points_nowhere(s
     assert "could not check which pages link" in unchecked["user_summary"]
 
 
+def test_a_text_edit_that_drops_a_linked_line_names_the_page_that_links_to_it(stored, monkeypatch):  # noqa: F811
+    # An agent retired a linked line through a text edit and told the owner that no page cited it.
+    from test_consolidated_tools import _build, _tool
+
+    home = "Knowledge Base/Notes/Observations/Compass.md"
+    night = "Knowledge Base/Notes/Observations/Night route.md"
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record the navigation rules.", puts=(
+                write.PagePut(home, (
+                    b"---\ntitle: Compass\ntype: insight\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000074\n---\n\n# Compass\n\n"
+                    b"- [rule] Check the compass. ^compass\n- [rule] Tell someone the route.\n"
+                )),
+                write.PagePut(night, b"# Night route\n\n- [rule] Follow [[Compass#compass]] after dark.\n"),
+            ),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected == 2
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    removal = {
+        "action": "replace_text", "note": home, "old_text": "- [rule] Check the compass. ^compass\n",
+        "new_text": "", "why": "The rule moved to another page.", "unlinked_reason": "A checklist kept on its own.",
+    }
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        [line, _] = _tool(mcp, "read_page", {"page": home, "part": "units"})["units"]
+        refused = _tool(mcp, "edit_note", removal)
+        retired = _tool(mcp, "edit_note", {**removal, "retire_units": [line["unit_ref"]]})
+    refusal = json.dumps(refused["error"])
+    assert refused["error"]["code"] == "REFERENCED_UNIT_CHANGED", refused
+    assert "Night route links to" in refusal and "observations.move" in refusal, refusal
+    assert "error" not in retired, retired
+    assert retired["links_broken"] == ["Night route"] and retired["links_broken_count"] == 1, retired
+    assert "Night route linked to this line" in retired["user_summary"], retired
+    assert "observations.move" in retired["next_action"], retired
+
+
 def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, writer, monkeypatch):  # noqa: F811
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Record the route and its citations.", puts=(
