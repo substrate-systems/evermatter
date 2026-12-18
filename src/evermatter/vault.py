@@ -43,6 +43,7 @@ from slugify import slugify as _slugify
 from . import (
     call_ledger,
     call_spans,
+    directory_listing,
     freshness,
     held_fs,
     kbdir,
@@ -3160,12 +3161,11 @@ class _BatchWorkspace:
             self.recheck_identity()
             return
         self.recheck_identity()
-        iterator = None
-        try:
-            descriptor_relative = os.scandir in getattr(os, "supports_fd", set())
-            iterator = os.scandir(self.descriptor if descriptor_relative else self.path)
+        descriptor_relative = os.scandir in getattr(os, "supports_fd", set())
+        listing = directory_listing.scan(self.descriptor) if descriptor_relative else os.scandir(self.path)
+        with listing as entries:
             seen: set[str] = set()
-            for entry in iterator:
+            for entry in entries:
                 name = entry.name
                 artifact = self.artifacts.get(name)
                 if artifact is None:
@@ -3179,12 +3179,9 @@ class _BatchWorkspace:
                 ):
                     raise PathGuardError("PATH_GUARD_CHANGED", "batch stage changed")
                 seen.add(name)
-            if seen != self.artifacts.keys():
-                raise PathGuardError("PATH_GUARD_CHANGED", "batch workspace census changed")
-            self.recheck_identity()
-        finally:
-            if iterator is not None:
-                iterator.close()
+        if seen != self.artifacts.keys():
+            raise PathGuardError("PATH_GUARD_CHANGED", "batch workspace census changed")
+        self.recheck_identity()
 
     def create_artifact(
         self, name: str, content: bytes, *, custody: _ArtifactCustody | None = None, allocation_vault: Path | None = None,
@@ -4759,17 +4756,13 @@ def _scan_batch_residue_children(
     descriptor_relative: bool,
 ) -> tuple[tuple[str, PathIdentity], ...]:
     """Return one bounded, validated observation of residue children."""
-    iterator = None
     child_names: list[str] = []
-    try:
-        iterator = os.scandir(workspace_descriptor if descriptor_relative else workspace_path)
-        for child in iterator:
+    listing = directory_listing.scan(workspace_descriptor) if descriptor_relative else os.scandir(workspace_path)
+    with listing as entries:
+        for child in entries:
             child_names.append(child.name)
             if len(child_names) > _BATCH_RESIDUE_CHILD_LIMIT:
                 raise _batch_residue_error("BATCH_RESIDUE_LIMIT")
-    finally:
-        if iterator is not None:
-            iterator.close()
 
     observations: list[tuple[str, PathIdentity]] = []
     for child_name in sorted(child_names):

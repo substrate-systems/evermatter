@@ -81,7 +81,9 @@ def _backup_result():
 
 
 def _recording_backup(monkeypatch, calls):
-    def run_now(vault):
+    def run_now(vault, *, wait=None):
+        # The migration runs with the worker stopped under its own deadline: it must never wait for another flight.
+        assert wait == 0
         calls.append(("backup", vault))
         return _backup_result()
 
@@ -347,7 +349,7 @@ def test_a_backup_refusal_is_first_and_leaves_file_mode_untouched(vault_root, mo
     """The migration never starts without the product backup's reachable target."""
     init_vault(vault_root)
 
-    def run_now(vault):
+    def run_now(vault, *, wait=None):
         raise vault_backup.BackupError(vault_backup.NOT_CONFIGURED)
 
     monkeypatch.setattr(vault_backup, "run_now", run_now)
@@ -374,7 +376,7 @@ def test_an_incomplete_backup_refuses_and_leaves_file_mode_untouched(vault_root,
     """A backup that did not complete never lets the migration touch the vault."""
     init_vault(vault_root)
 
-    def run_now(vault):
+    def run_now(vault, *, wait=None):
         return {"ran": ["backup"], "backup": entry}
 
     monkeypatch.setattr(vault_backup, "run_now", run_now)
@@ -600,7 +602,7 @@ def test_first_start_refusal_names_the_refusal_and_the_last_file_mode_release(va
         RELEASED | {capability.VAULT_STORE_FIRST_START_V1},
     )
 
-    def run_now(vault):
+    def run_now(vault, *, wait=None):
         raise vault_backup.BackupError(vault_backup.NOT_CONFIGURED)
 
     monkeypatch.setattr(vault_backup, "run_now", run_now)
@@ -667,7 +669,7 @@ def test_the_managed_migrator_command_reports_a_backup_refusal_as_json(vault_roo
 
     init_vault(vault_root)
 
-    def run_now(vault):
+    def run_now(vault, *, wait=None):
         raise vault_backup.BackupError(vault_backup.NOT_CONFIGURED)
 
     monkeypatch.setattr(vault_backup, "run_now", run_now)
