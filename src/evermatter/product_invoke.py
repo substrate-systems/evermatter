@@ -81,7 +81,7 @@ def resolve_vault_for(op: str, kwargs: dict, vault_root: Path | str | None) -> P
     from . import vault as vault_module
 
     if vault_root is not None:
-        root = Path(vault_root)
+        root = Path(vault_root).resolve()
         if vault_module._is_vault(root):
             layout.bind(root)  # the same refusal and binding as `resolve_vault`, for a root that a caller hands in
             return root

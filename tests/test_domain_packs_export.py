@@ -39,6 +39,7 @@ from evermatter import (
     vault as vault_module,
 )
 from evermatter.cli_ops import OpError
+from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.collection_store.preview import preview_store
 from evermatter.domain_packs import export as pack_export
 from evermatter.domain_packs import format as pack_format
@@ -606,6 +607,29 @@ def test_a_collection_still_being_set_up_refuses_export_as_busy_not_as_a_wrong_s
         writer_lease.invoke_command(command, vault, action="export", pack="note-pack", selection=selection)
 
     assert error.value.code == "COLLECTION_STORE_BUSY", error.value
+    assert not (vault / EXPORT_ZIP).exists()
+
+
+@pytest.mark.parametrize("refusal", [
+    OpError("COLLECTION_STORE_UNAVAILABLE", "the store is stopping", "Retry shortly."),
+    CollectionStoreError("COLLECTION_STORE_PUBLICATION_HELD", "this collection's publication is held"),
+], ids=["unavailable", "publication-held"])
+def test_a_store_refusal_other_than_busy_is_not_reported_as_a_wrong_selection(vault, tmp_path, monkeypatch, refusal):
+    installed_notes(vault, tmp_path)
+    _drain_background_threads()
+
+    def store_refuses(*_args, **_kwargs):
+        raise refusal
+
+    monkeypatch.setattr(record_memory, "collection_manifests_for_export", store_refuses)
+    command = next(item for item in commands.product_commands_for("mcp") if item.name == "manage_packs")
+    selection = {"version": "1.0.0", "title": "Note pack", "description": "Keep small notes.",
+                 "collections": [{"ref": NOTES_PAGE, "id": "notes"}]}
+    with request_scope(owner_principal(surface="mcp")), pytest.raises(OpError) as error:
+        writer_lease.invoke_command(command, vault, action="export", pack="note-pack", selection=selection)
+
+    assert error.value.code == "PACK_EXPORT_STORE_REFUSED", error.value
+    assert "selection was not refused" in error.value.remediation and error.value.details["store_code"] == refusal.code
     assert not (vault / EXPORT_ZIP).exists()
 
 
