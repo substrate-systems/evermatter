@@ -20,7 +20,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Mapping, MutableMapping
+from collections.abc import Mapping, MutableMapping
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -2919,33 +2919,14 @@ def _write_temp(
 def _list_directory(directory: _SecureDirectory) -> list[str]:
     if os.name == "nt":
         return os.listdir(directory.path)
-    with _fresh_listing(directory) as scan_fd:
-        return os.listdir(scan_fd)
-
-
-@contextlib.contextmanager
-def _fresh_listing(directory: _SecureDirectory) -> Iterator[int]:
-    # A fresh open, not the held descriptor: listing through it reuses its read position, and btrfs then misses
-    # entries created since that position was last rewound.
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
-    scan_fd = os.open(".", flags, dir_fd=directory.fd)
-    try:
-        yield scan_fd
-    finally:
-        os.close(scan_fd)
+    return os.listdir(directory.fd)
 
 
 def _list_directory_bounded(
     directory: _SecureDirectory,
     limit: int,
 ) -> tuple[list[str], bool]:
-    if os.name == "nt":
-        return _bounded_names(directory.path, limit)
-    with _fresh_listing(directory) as scan_fd:
-        return _bounded_names(scan_fd, limit)
-
-
-def _bounded_names(target: object, limit: int) -> tuple[list[str], bool]:
+    target: object = directory.path if os.name == "nt" else directory.fd
     names: list[str] = []
     with os.scandir(target) as entries:
         for entry in entries:
