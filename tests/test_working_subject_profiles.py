@@ -763,12 +763,18 @@ def test_a_spent_budget_serves_the_named_repositorys_goals_and_says_what_went_un
 
     _two_projects(profiles_vault, tmp_path)
     _set_budgets(profiles_vault, profile_subject_domains_max=subject_cap)
+    real = working_set.budget_exhausted
+    # The real check with a reserve no budget holds, so the request records the skip as it does on a slow host.
     monkeypatch.setattr(
-        working_set, "budget_exhausted", lambda stage, **_kwargs: stage == "working_set.profiles",
+        working_set, "budget_exhausted",
+        lambda stage, **kwargs: real(stage, **({"reserve": 1e9} if stage == "working_set.profiles" else kwargs)),
     )
 
-    block = _activate(profiles_vault, turn, repository=repository)
+    packet = _activate(profiles_vault, turn, repository=repository)
 
-    assert list(_served(block)) == served
-    assert block["domain_profiles"]["state"] == state
-    assert block["domain_profiles"]["selection"] == "none"
+    assert list(_served(packet)) == served
+    assert packet["domain_profiles"]["state"] == state
+    assert packet["domain_profiles"]["selection"] == "none"
+    # Only a turn whose profiles went unread tells the agent that topic profiles were cut.
+    skipped = (packet.get("request_budget") or {}).get("skipped") or ()
+    assert ("working_set.profiles" in skipped) is bool(turn)

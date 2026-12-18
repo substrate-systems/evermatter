@@ -1777,7 +1777,8 @@ def _activation_packet(
                     # A spent budget skips only the turn's selection, which reads the turn vector and a keyword
                     # query. The named repositories' subject profiles are page reads, so a caller that names its
                     # repository (a merge check calling REST with no turn) still gets them; `selection` stays `none`.
-                    selecting = not working_set.budget_exhausted("working_set.profiles")
+                    # An empty turn selects nothing, so it never asks: asking records the stage as cut.
+                    selecting = bool(turn.strip()) and not working_set.budget_exhausted("working_set.profiles")
                     if not selecting and not subjects and turn.strip():
                         # No room to read what the turn touches and no subject to serve: unknown, not absent. An
                         # empty turn touches nothing, so it falls through and reads as `empty`.

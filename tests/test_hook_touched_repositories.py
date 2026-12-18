@@ -111,7 +111,8 @@ def _prompt(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 
 
 def _tool_call_done(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], cwd: Path, transcript: Path, call_id: str
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], cwd: Path, transcript: Path, call_id: str,
+    **fields: str,
 ) -> str:
     """The context the hook adds to the result of tool call `call_id`, which ran in `cwd`."""
     event = {
@@ -123,6 +124,7 @@ def _tool_call_done(
         "tool_input": {"command": "cd ../beacon-wt && git status"},
         "tool_response": {"stdout": "ok"},
         "tool_use_id": call_id,
+        **fields,
     }
     monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(event)))
     assert hook.main(["--refresh-event", "PostToolUse"]) == 0
@@ -354,6 +356,20 @@ def test_a_run_of_calls_in_one_repository_makes_one_fetch(
         assert GOAL not in context
 
     assert len(service.bodies) == 1
+
+
+def test_a_lanes_call_leaves_the_goals_for_the_main_agent(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The continuity token is the session's: goals shown to a lane would count as held, and the agent that writes the
+    plan would get `unchanged` in their place."""
+    atlas, beacon, _ = _repositories(tmp_path)
+    transcript = _lines(tmp_path / "session.jsonl", [_typed(atlas, "Review the beacon"), _call(atlas, "c1", "ls")])
+    service = _Service(monkeypatch, _packet(_profiles("beacon")))
+
+    context = _tool_call_done(monkeypatch, capsys, beacon, transcript, "lane-call", agent_id="a1")
+
+    assert GOAL not in context and service.bodies == []
 
 
 def test_a_return_to_a_held_profile_adds_nothing(

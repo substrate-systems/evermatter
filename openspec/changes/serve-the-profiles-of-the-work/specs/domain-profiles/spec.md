@@ -102,7 +102,7 @@ No remote, path or key SHALL appear in the response or in text the hook adds.
 
 ### Requirement: MCP mode delivers a newly touched repository's goals mid-turn
 
-In MCP activation mode the hook SHALL, after a tool call that ends in a different repository than it began in, fetch through the existing session path with the session's touched repositories, the new one first, and its continuity token, and add what that path renders to the tool result's context.
+In MCP activation mode the hook SHALL, after a main-agent tool call that ends in a different repository than it began in, fetch through the existing session path with the session's touched repositories, the new one first, and its continuity token, and add what that path renders to the tool result's context.
 
 #### Scenario: The first command in another repository brings its goals
 - **WHEN** in MCP mode a tool call runs in the `harbor` worktree for the first time this session
@@ -111,3 +111,7 @@ In MCP activation mode the hook SHALL, after a tool call that ends in a differen
 #### Scenario: A held profile is not sent twice
 - **WHEN** the session returns to the `harbor` worktree after working elsewhere and still holds the `harbor` profile's generation
 - **THEN** the fetch serves the profile as `unchanged` and the hook adds no lines
+
+#### Scenario: A lane does not use up the main agent's goals
+- **WHEN** a lane's tool call runs in the `harbor` worktree and the main agent has not been in it
+- **THEN** the hook makes no fetch after that call, and the main agent's next prompt serves the `harbor` profile lines

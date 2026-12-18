@@ -5094,10 +5094,14 @@ def _repository_switch_context(data: dict) -> str:
     block and the capture policy as well as the new repository's profile. The request names the repositories
     the session touched, the one just entered first (`attribution`); no key, remote or path is shown. Native
     activation only; `""` otherwise, and never raises.
+
+    A lane's call fetches nothing. The continuity token belongs to the session, so goals shown to a lane would be
+    marked as held and the main agent would never see them. Its next prompt names the lane's repository.
     """
     try:
         if (
             os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE")
+            or data.get("agent_id") is not None
             or _inject_mode() != _MCP_MODE
             or _PROMINENCE_PRESETS[_prominence()] is None
             or not _entered_another_repository(data)
