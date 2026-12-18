@@ -77,6 +77,8 @@ The child finds the video's language in this order, and never from a top-level l
 1. The language of the audio format that yt-dlp marks as the original.
 2. The language of the original automatic track, when there is exactly one.
 
+The audio and the captions can name one language with different codes, such as `en-US` and `en`. The child compares the whole code first, then the primary language subtag.
+
 A dubbed video lists one original automatic track for each audio language, so the first rule decides there. When neither rule gives a language, the route takes the uploader's first track, and the header says that the video's language is unknown. Without such a track, it takes no captions. The route never asks the site to translate a track.
 
 The service files one `.txt` original. It starts with a header that the service writes: the address, the kind of captions (from the uploader, or automatic), the language, the date of the read, the duration and the chapters. The timed lines follow, in the form that the service already cites by time.
@@ -105,16 +107,16 @@ The neutral reason says that this service could not get the video now, and that 
 
 Every `text` step that returned details opens one `comments` job, with or without captions. The job has a lease and its own ref, and a restart adopts it, like any other job. One separate lane runs comments jobs one at a time, so they never hold the lane of a page save and do not count towards the five open link saves. At most 20 are open in a vault. Above that, the save still succeeds and `comments` reads `not_fetched` with that reason.
 
-One record per canonical address holds the result of the last `text` step and the comments job. Its id is derived from the address alone, because only the vault's owner can start a fetch, from whichever app. It is kept apart from the index that joins two saves of one address. Two saves from two apps therefore meet in one comments job.
+One record per canonical address holds the result of the last `text` step and the comments job. Its id is derived from the address alone, because only the vault's owner can start a fetch, from whichever app. It is kept apart from the index that joins two saves of one address. Two saves from two apps therefore meet in one comments job. A ref stays readable only to the app that got it, so the second app's reply names its own save ref.
 
 The job writes each phase to its record before it starts the next:
 
 1. **Source.** Wait until the Source exists. When the save was queued, the job follows the queued write. It holds no lane while it waits. It closes as `failed` when that write fails or when the save ends without a known result.
 2. **Read.** Take the lane. When a Source of the address already has a `discussion`, go to phase 4 with that page. Otherwise read the comments, most relevant first, with at most five replies in each thread. Reduce them once and keep the bytes in the job's private folder. A restart after this point uses those bytes and reads nothing again.
-3. **Page.** Hold the bytes, write the hold to the record, and file them with `save_evidence` under an identity made from that hold. While the hold lives, a restart or a queued write repeats the same call with the same identity. After the hold has expired, the job first asks the duplicate check for the bytes. It waits until that check can answer, uses the page that it finds, and takes a new hold only when there is none.
+3. **Page.** Hold the bytes, write the hold to the record, and file them with the command behind `save_evidence` (`preserve_artifacts`) under an identity made from that hold. While the hold lives, a restart repeats the same call with the same identity. When the write is queued, the job follows it to its end, also past the hold's expiry. Only when no write is open and the hold has expired does the job ask the duplicate check for the bytes. It uses the page that it finds, and takes a new hold when there is none. When that check cannot answer, the job gives up the lane and asks again later. It closes as `failed` after one hour of this, and it keeps the bytes for the next save of the link.
 4. **Pointer.** Set `discussion` on each Source of the address that has none. An agent cannot do this: `set_frontmatter_field` refuses a Source, and a curation step needs the person's confirmation. A small internal command calls `set_pointer_field`, as `classify_page` does for its own field, and writes only an empty `discussion`. It runs in the background as the owner who asked, as the save itself runs.
 
-The private folder is deleted when the job closes. The discussion page has `raw_protection` when its Source has it.
+The private folder is deleted when the job has its page, and otherwise with the record. The discussion page has `raw_protection` when its Source has it.
 
 The default limit is 1,000 comments. `EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS` replaces it when the owner sets it. The limit on replies exists because without it a few busy threads fill the whole file.
 

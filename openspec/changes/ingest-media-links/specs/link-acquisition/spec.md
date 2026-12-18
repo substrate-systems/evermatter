@@ -54,14 +54,14 @@ The service SHALL retry a fetch only after a connection reset, or after a 429 or
 
 ### Requirement: Failures come from protocol signals
 
-The service SHALL map a failed fetch to an outcome from the HTTP status and the headers `WWW-Authenticate`, `cf-mitigated` and `Retry-After`. On `direct-http` it SHALL also use the agreement of MIME type and magic bytes. It SHALL NOT read page text or error text to decide the outcome. A failure without a known signal SHALL be `unclassified` with diagnostics. On `media-text` such a failure SHALL instead keep the link and report `saved_link_only`.
+The service SHALL map a failed fetch to an outcome from the HTTP status and the headers `WWW-Authenticate`, `cf-mitigated` and `Retry-After`. On `direct-http` it SHALL also use the agreement of MIME type and magic bytes. It SHALL NOT read page text or error text to decide the outcome. A failure without a known signal SHALL be `unclassified` with diagnostics. On `media-text` only a 429, a 5xx and no network are known signals, and any other failure SHALL keep the link.
 
 #### Scenario: A bot check
 - **WHEN** a site answers 403 with `cf-mitigated: challenge`
 - **THEN** the service reports `failed` with the bot-check reason and its next step, and writes nothing
 
 #### Scenario: The site refuses automated access
-- **WHEN** a site answers 403 without `cf-mitigated`
+- **WHEN** a site answers a page or file fetch with 403 and without `cf-mitigated`
 - **THEN** the service reports `failed` with the refusal reason and its next step, and writes nothing
 
 #### Scenario: The site has an error
