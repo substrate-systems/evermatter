@@ -376,6 +376,13 @@ class OpError(Exception):
         return f"{self.code}: {self.message}"
 
 
+class LeafRefusal(OpError, ValueError):
+    """A writer's refusal with its own remediation, for a path whose callers catch ``ValueError``.
+
+    The writers refuse with ``ValueError("CODE: message")``, so a plain ``OpError`` there would pass their
+    callers' handlers.
+    """
+
 
 class _AuditBudgetExhausted(OpError):
     """A fixed, content-free terminal that needs no artifact reference census."""

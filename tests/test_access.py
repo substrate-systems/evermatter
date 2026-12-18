@@ -374,7 +374,7 @@ def test_the_owner_is_told_why_a_page_in_a_readonly_tree_cannot_be_edited(vault:
 
     _stable_id_page_in_a_readonly_tree(vault)
 
-    with pytest.raises((ValueError, cli_ops.OpError)) as refused:
+    with pytest.raises(ValueError) as refused:  # the type that the writers' callers catch
         commands.op_edit_memory(vault, path=_STABLE_ID_PAGE, why="Record the round", operation={
             "kind": "replace_string", "old_string": "An earlier round.", "new_string": "The completed round.",
         })

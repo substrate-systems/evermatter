@@ -483,12 +483,12 @@ def protected_target_refusal(root: Path, path: str, reason: str) -> Exception:
     learns which.
     """
     from . import access
-    from .cli_ops import OpError, target_unavailable
+    from .cli_ops import LeafRefusal, target_unavailable
     from .governance import egress
 
     if egress.caller_restricted(root):
         return target_unavailable()
-    return OpError(
+    return LeafRefusal(
         "WRITE_REFUSED", f"{path}: {reason}",
         f"Edit the page in the vault directly, or change this tree's entry in {access.ACCESS_FILENAME}, "
         "then send the save again.",

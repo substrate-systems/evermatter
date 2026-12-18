@@ -2905,6 +2905,8 @@ def test_a_search_right_after_a_save_finds_the_page_once_another_request_ends(
     request held the store thread, though the thread derives the page as soon as that request
     ends. The bounded wait for an acknowledged save's rows holds while a request runs (design
     D10)."""
+    # The wait, not its length, is under test: a busy machine can need more than the production second.
+    monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 30.0)
     server = runtime._SERVERS[stored.resolve()]
     entered, release = threading.Event(), threading.Event()
 
