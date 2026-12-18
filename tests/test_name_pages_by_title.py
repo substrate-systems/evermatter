@@ -870,3 +870,21 @@ def test_an_observation_of_a_page_that_does_not_exist_says_to_create_it_first(va
     assert "create it first with create_note" in answer["message"]
     assert "search_memory" in answer["message"]
     assert "ask_memory" not in json.dumps(answer)
+
+
+@pytest.mark.parametrize("style", ["title", "slug"])
+@pytest.mark.parametrize("title", [
+    "Retry budget", "Q3: revenue / margin", "Ärilogi ja kulud", "検索の再試行", "???",
+    "A long working title that goes on well past the cap that every derived file name is cut to, so its end is lost",
+])
+def test_a_queued_save_counts_for_every_file_name_its_title_can_get(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, style: str, title: str,
+) -> None:
+    """A check for a missing page skips a queued save only when the page it adds cannot answer to the name. A file
+    name that the naming rules give the page, dated or numbered, must count, or a valid save is refused."""
+    monkeypatch.setattr(vault_module, "derived_filename_style", lambda *_args, **_kwargs: (style, None))
+    stem, _warnings = vault_module.resolve_filename_slug(title, vault_root=tmp_path)
+    for name in (title, stem, f"{stem}.md", f"2026-01-02-{stem}", f"{stem}-2", f"{stem} (2)"):
+        assert page_names.may_answer_to((title,), name), name
+    assert page_names.may_answer_to((title, "chosen-name"), "chosen-name")
+    assert not page_names.may_answer_to((title,), "Zebra migration ledger")

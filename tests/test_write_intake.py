@@ -3218,16 +3218,19 @@ def test_an_observation_of_an_unknown_note_is_refused_behind_a_queued_note_that_
     _wait_for_state(vault, note, "applied")
 
 
-def test_an_observation_of_the_title_a_queued_note_gives_its_page_is_queued_and_applies(
-    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("name", ["queued SAVE 8", "queued-save-8", "queued-save-8.md"],
+                         ids=["title", "file-name", "file-name-with-suffix"])
+def test_an_observation_of_a_name_a_queued_note_gives_its_page_is_queued_and_applies(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch, name: str,
 ) -> None:
-    """The observation names the page by the queued note's title, written in another case: the page does not exist
-    yet, so the observation waits for the note and then lands on it."""
+    """The observation names the page by the queued note's title, written in another case, or by the file name that
+    the note will get. The page does not exist yet, so the observation waits for the note and then lands on it.
+    Defect: the check compared titles only, so the file name of a queued note was refused as an unknown page."""
     _writer, holder = managers
     _warm_the_corpus(vault)
     note, paused = _queue_a_note_and_hold_the_replay(vault, holder, monkeypatch, 8)
     try:
-        observation = _send(_command("observe_memory"), vault, {**_ADD_TO_THE_FLAG_PAGE, "path": "queued SAVE 8"},
+        observation = _send(_command("observe_memory"), vault, {**_ADD_TO_THE_FLAG_PAGE, "path": name},
                             scope="principal:session-b")
         assert observation["state"] == "queued"
     finally:
@@ -8877,6 +8880,32 @@ def test_an_observation_of_a_profile_page_that_a_queued_edit_retypes_is_queued_a
     _wait_for_state(vault, edit["queued_write"]["ref"], "applied")
     _wait_for_state(vault, observation["queued_write"]["ref"], "applied")
     assert "Prefer short sessions." in (vault / _PROFILE_PAGE).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("line", [
+    {**_UNKNOWN_KIND, "path": "Gradual percentage rollout beats big-bang feature releases"},
+    {"path": "games", "operation": "add", "category": "rule", "content": "Prefer short sessions."},
+], ids=["unknown-kind", "profile-page"])
+def test_an_observation_by_title_queues_behind_a_replacement_that_may_move_the_title(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch, line: dict,
+) -> None:
+    """Both refusals read the page that the title names now. A queued replacement adds a page, which can take the
+    title with another type or project, so the observation is left to its replay."""
+    _writer, holder = managers
+    _write_the_profile_page(vault)
+    _warm_the_corpus(vault)
+    successor = {**_SUCCESSOR, "content": "# Rollout\n\n## Observations\n\n- [operating constraint] Keep retries bounded\n"}
+    paused = threading.Event()
+    real_claim = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
+    with _Hold(holder, vault):
+        first = _send(_command("replace_memory"), vault, successor)["queued_write"]["ref"]
+        observation = _send(_command("observe_memory"), vault, line, scope="principal:session-b")
+    try:
+        assert observation["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
 
 
 _UNKNOWN_LEDGER = "Nonexistent ledger"

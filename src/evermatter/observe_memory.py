@@ -92,7 +92,7 @@ _VALIDATE_PREVIEWED = frozenset({"add", "update"})
 
 
 def previews_as_validate(operation: Any) -> bool:
-    """Whether an `operation` of this name previews as `operation="validate"`: an add or an update."""
+    """Whether an `operation` of this name previews as `operation="validate"`: an add or update."""
     return str(operation or "").strip().lower() in _VALIDATE_PREVIEWED
 
 
@@ -161,8 +161,10 @@ def page_refusal(error: edit.EditError) -> ObserveMemoryError:
     An example is a page under Sources/.
     """
     code = "STALE_PARENT_HASH" if error.code == "STALE_EDIT" else error.code
-    # An observation never creates its page, so a page that is missing has to be found or created first.
-    remediation = f"No note has that title or path. {find_or_create_note_steps()}" if code == "NOT_FOUND" else None
+    # An observation never creates its page, so a missing page has to be found or created first.
+    remediation = None
+    if code == "NOT_FOUND":
+        remediation = f"No note has that title or path. {find_or_create_note_steps()}"
     return ObserveMemoryError(code, error.reason, remediation)
 
 
@@ -1990,7 +1992,7 @@ def _names_compact_kind(kind: str | None) -> bool:
 
 
 def names_a_rich_kind(kind: Any) -> bool:
-    """Whether a call's `kind` argument asks for a governed rich kind, which the registry may refuse."""
+    """Whether a call's `kind` asks for a governed rich kind, which the registry may refuse."""
     return isinstance(kind, str) and not _names_compact_kind(kind)
 
 

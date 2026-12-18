@@ -18303,7 +18303,7 @@ _REGISTRY_REFUSALS = frozenset({"INVALID_SEMANTIC_RELATION", "UNSUPPORTED_SEMANT
 
 
 def _refusal_stands_ahead_of_the_queue(
-    error: Exception, vault_root: Path, marker: int, budget: Any,
+    error: Exception, vault_root: Path, arguments: Mapping[str, Any], marker: int, budget: Any,
 ) -> bool:
     """Whether no save that is queued or open ahead of this one can undo the preview's refusal `error`.
 
@@ -18316,7 +18316,9 @@ def _refusal_stands_ahead_of_the_queue(
       unit's kind, which reads no target unit: a queued observation can change a target unit's kind, so a
       refusal that read one is left to the replay (`ObserveMemoryError.reads_target_unit`);
     - an observation's kind that the registry does not admit for the page's project and type, which reads no
-      unit either unless the save updates one, and a kind that the registry gives only to a holder's credence;
+      unit either unless the save updates one, and a kind that the registry gives only to a holder's credence.
+      Both read the page that the call names, so for a title or a bare file name they stand only while no save
+      may make that name mean another page;
     - a cited source that resolves to no captured material, which a save that adds a page may supply, so it
       stands only while none is open, accepted since the mark, or in flight (`Command.creates_no_page`).
     """
@@ -18329,11 +18331,18 @@ def _refusal_stands_ahead_of_the_queue(
         if any(entry.creates_page for entry in save_answer.others_in_flight()):
             return False
         return write_intake.page_created_since(vault_root, marker, seconds=budget.remaining()) is False
-    return any(
+    if not any(
         isinstance(cause, observe_memory_module.ObserveMemoryError)
         and code in _REGISTRY_REFUSALS and not cause.reads_target_unit
         for code, cause in codes
-    )
+    ):
+        return False
+    raw = str(arguments.get("path") or "").strip()
+    if not raw or memory_refs_module.names_reference(raw) or page_names_module.names_file(vault_root, raw):
+        return True
+    name = _bare_name(raw)
+    return not _page_may_appear_in_flight(name) and write_intake.page_created_since(
+        vault_root, marker, seconds=budget.remaining(), name=name) is False
 
 
 def _added_relation_refusal(
@@ -18383,7 +18392,7 @@ def _added_relation_refusal(
     except Exception as error:  # noqa: BLE001 - only a refusal that no earlier save can undo is certain; the replay judges any other
         if budget.remaining() <= 0 or _frontmatter_save_in_flight(save_answer):
             return None
-        if not _refusal_stands_ahead_of_the_queue(error, vault_root, marker, budget):
+        if not _refusal_stands_ahead_of_the_queue(error, vault_root, arguments, marker, budget):
             return None
         changed = write_intake.declaration_changed_since(vault_root, marker, seconds=budget.remaining())
         return error if changed is False else None
@@ -18666,7 +18675,8 @@ def _unreviewed_profile_observation_refusal(
     The refusal reads the page's type and the registry that makes a type a profile, and a title can name another
     page once a save adds one. So it stands only while no queued or in-flight save may set a frontmatter field of
     any page, with no narrowing to the pages that hold a declaration: the save may set this very page's type. For
-    a title it stands only while no save open or accepted since the mark may add a page of that title either.
+    a title or a bare file name it stands only while no save open or accepted since the mark may add a page that
+    the name could mean either.
     """
     from . import save_answer, write_intake
 
@@ -18681,8 +18691,7 @@ def _unreviewed_profile_observation_refusal(
     if marker is None:
         return None
     names_file = page_names_module.names_file(vault_root, raw)
-    # A title-shaped name cannot be a file in a folder, where the saves that add a page write theirs.
-    title_key = None if names_file or any(separator in raw for separator in "/\\") else vault.title_key(raw)
+    name = None if names_file else _bare_name(raw)
     refusal = None
     try:
         with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
@@ -18705,9 +18714,8 @@ def _unreviewed_profile_observation_refusal(
     if refusal is None or budget.remaining() <= 0 or _frontmatter_save_in_flight(save_answer):
         return None
     if not names_file and (
-        _page_may_appear_in_flight(title_key)
-        or write_intake.page_created_since(vault_root, marker, seconds=budget.remaining(), title_key=title_key)
-        is not False
+        _page_may_appear_in_flight(name)
+        or write_intake.page_created_since(vault_root, marker, seconds=budget.remaining(), name=name) is not False
     ):
         return None
     changed = write_intake.declaration_changed_since(vault_root, marker, seconds=budget.remaining())
@@ -18800,13 +18808,21 @@ def _edit_memory_source_refusal(vault_root: Path, arguments: Mapping[str, Any], 
     return _edited_source_refusal(vault_root, arguments, lambda error: ValueError(_leaf_error_message(error)))
 
 
-def _page_may_appear_in_flight(title_key: str | None) -> bool:
-    """Whether a save in flight in this process may make a page appear under the title `title_key`, or under any
-    title where it is None. A save that titles its page by its own argument (`InFlight.named`) cannot make another's."""
+def _bare_name(raw: str) -> str | None:
+    """`raw` where it has no folder, so that a title or a file name derived from one can be it; None for a path,
+    which may spell the file that any save writes."""
+    return None if any(separator in raw for separator in "/\\") else raw
+
+
+def _page_may_appear_in_flight(name: str | None) -> bool:
+    """Whether a save in flight in this process may make the page that the bare `name` means appear, or any page
+    where it is None. A save that titles its page by its own argument (`InFlight.named`) makes only a page that
+    answers to that title or to the file name it gives the page (`page_names.may_answer_to`)."""
     from . import save_answer
 
     return any(
-        entry.creates_page and (title_key is None or entry.named is None or vault.title_key(entry.named) == title_key)
+        entry.creates_page
+        and (name is None or entry.named is None or page_names_module.may_answer_to(entry.named, name))
         for entry in save_answer.others_in_flight()
     )
 
@@ -18827,10 +18843,10 @@ def _unknown_target_page_refusal(
     raises an error whose `code` is `NOT_FOUND` or `OLD_NOT_FOUND` for a missing page); this runs those same two
     steps against the resident title index, which it never builds. A save that may make the page appear
     (`Command.creates_no_page` unset), open now or accepted before this one queues, leaves the check to the
-    replay; a queue of observations does not. For a name that is no path, a save that adds its page under
-    its own different title (`operation_entries.titles_the_page_it_creates`) does not either: it cannot make
-    that name resolve. A name with a separator may spell a file that such a save writes, so it waits for
-    every page-adding save. The refusal names the nearest titles (`page_names.near_titles`),
+    replay; a queue of observations does not. For a name with no folder, a save that titles its own page
+    (`operation_entries.titles_the_page_it_creates`) does not either when neither that title nor the file
+    name it gives the page can be the name (`page_names.may_answer_to`). A name with a separator may spell a file
+    that such a save writes, so it waits for every page-adding save. The refusal names the nearest titles (`page_names.near_titles`),
     so the caller can send the right one: `refusal_for` builds the commit's own error from the missing page's
     error and that remediation.
     """
@@ -18842,9 +18858,8 @@ def _unknown_target_page_refusal(
     marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining())
     if marker is None:
         return None
-    # A title-shaped name cannot be a file in a folder, where the saves that add a page write theirs.
-    title_key = None if any(separator in raw for separator in "/\\") else vault.title_key(raw)
-    if _page_may_appear_in_flight(title_key):
+    name = _bare_name(raw)
+    if _page_may_appear_in_flight(name):
         return None
     missing = None
     near: list[tuple[str, str]] = []
@@ -18873,9 +18888,9 @@ def _unknown_target_page_refusal(
         return None
     if missing is None:
         return None
-    if budget.remaining() <= 0 or _page_may_appear_in_flight(title_key):
+    if budget.remaining() <= 0 or _page_may_appear_in_flight(name):
         return None
-    if write_intake.page_created_since(vault_root, marker, seconds=budget.remaining(), title_key=title_key) is not False:
+    if write_intake.page_created_since(vault_root, marker, seconds=budget.remaining(), name=name) is not False:
         return None
     if near:
         # The public tool shape names a page by its title everywhere, so a storage path would be the one place it leaks.
