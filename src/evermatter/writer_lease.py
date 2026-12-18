@@ -6207,9 +6207,11 @@ def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
         session_open_admission=session_open_admission,
         capture_attempt_control=capture_attempt_control,
         capture_attempt_operation=capture_attempt_operation,
-        # Erasure reports current progress. Save settlement checks receipt access again on every call.
+        # Erasure reports current progress. Save settlement checks receipt access again on every call. A pack call
+        # reads the vault as it is and its record makes a repeat safe; a paused install asks for the same call again.
         bypass_generic_replay=(authorization_issuance or capture_attempt_operation
-                               or command.name == "erase_captured_source" or settles_save),
+                               or command.name == "erase_captured_source" or settles_save
+                               or command.name == "manage_packs"),
     )
 
 
