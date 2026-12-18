@@ -156,9 +156,17 @@ Only an address whose row is `media-text` has `parts`. Only the owner sees what 
 
 A save whose Source already holds the content answers `already_saved` with its `parts`. When `comments` reads `failed` or `not_fetched`, the same call opens the comments job again and the part reads `pending`. When `comments` reads `present`, nothing is read again, even when the kept count is below the stated count.
 
+A repeat save waits up to 40 seconds for a comments job that is open, then states what it found. The first save never waits for the comments. An agent in a chat has no other way to wait, so without this it tells the person that the comments cannot be read. The first save of a link waits up to 25 seconds for the captions, because an answer without them says nothing about the video. Only the owner's call waits: another caller gets the same quick answer for a private video and for no video.
+
+The Source of a public video takes the title that the site states. An agent that was given only a link invents a title, and nobody finds the video by it.
+
 ### D9. What the agent is told
 
 The shipped skill tells the agent to find the address of a title or a screenshot itself, then to save the link, read the Source and answer. It tells the agent to read the comments with `dataset.query` once they are present, to keep what viewers say apart from what the video says, and to save finds with the Source and the time.
+
+The server's opening instructions say it too, in one sentence. A client that defers tool texts shows an agent only those instructions and the tool names. Without the sentence, a real model searched the web and asked the person to paste the transcript.
+
+A `comments` part that is `present` carries the whole call that reads them, most liked first. Without it, real models opened the discussion page and found no way to its rows. Its card named a tool that no client lists. The card of every dataset now names the public call.
 
 The instruction to ask the person to run `evermatter save` for a video link goes. That command stays for a signed-in or paid post.
 

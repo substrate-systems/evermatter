@@ -316,7 +316,8 @@ def test_two_share_links_of_one_video_file_one_source_and_read_the_site_once(sav
     second = saves.save(f"https://www.youtube.com/watch?v={ID}&feature=share&list=an-invented-list")
 
     assert (first["outcome"], second["outcome"]) == ("saved_text_only", "already_saved")
-    assert second["source"] == first["source"] and len(saves.sources()) == 1
+    # The repeat save waited for the comments, whose filing gives the Source a newer version: the part after the dot.
+    assert second["source"]["id"].split(".")[0] == first["source"]["id"].split(".")[0] and len(saves.sources()) == 1
     saves.discussion()
     assert _steps(video).count("text") == 1
 
@@ -503,7 +504,7 @@ def test_a_repeat_save_after_failed_comments_reads_them_and_files_no_second_sour
     video.behave(answers=ANSWERS)
     repeat = saves.save()
 
-    assert repeat["outcome"] == "already_saved" and repeat["parts"]["comments"]["state"] == "pending"
+    assert repeat["outcome"] == "already_saved" and repeat["parts"]["comments"]["state"] == "present"
     assert "comment 0" in saves.discussion()
     assert len(saves.sources()) == 1 and _steps(video).count("text") == 1
 
@@ -536,6 +537,30 @@ def test_a_repeat_save_with_the_comments_present_reads_nothing_more(saves, video
     assert repeat["outcome"] == "already_saved" and repeat["parts"]["comments"]["state"] == "present"
     time.sleep(0.5)
     assert _steps(video) == reads
+
+
+def test_a_repeat_save_waits_for_comments_that_are_still_being_read(saves, video, monkeypatch):
+    """The first reply comes with the captions at once. The agent that asks again gets the comments, not a second `pending`."""
+    real = link_comments._Job._read
+
+    def slow(job, *args):
+        time.sleep(1.0)
+        return real(job, *args)
+
+    monkeypatch.setattr(link_comments._Job, "_read", slow)
+    first = saves.save()
+    assert first["parts"]["comments"]["state"] == "pending" and "save the link again" in first["parts"]["comments"]["next_step"]
+
+    assert saves.save()["parts"]["comments"]["state"] == "present"
+
+
+def test_a_video_is_filed_under_its_own_title(saves, video):
+    """An agent that was given only a link invents a title, and nobody finds the video by that one."""
+    reply = saves.save(title="YouTube video abcdefghijk")
+
+    [source] = saves.sources()
+    stated = text_answer()["details"]["title"]
+    assert f"title: {stated}" in source.read_text(encoding="utf-8") and stated in reply["user_summary"]
 
 
 def test_a_video_whose_comments_are_off_says_so_and_reads_none(saves, video):
@@ -666,6 +691,10 @@ def test_a_share_link_finds_the_video_that_another_link_saved(saves, video):
 
     assert found["state"] == "found" and found["url"] == ADDRESS
     assert found["parts"]["captions"]["state"] == found["parts"]["comments"]["state"] == "present"
+    # An agent has no other lead from the discussion page to its rows, so the call must work exactly as it is given.
+    route = found["parts"]["comments"]["route"]
+    rows = _call(saves.env, saves.monkeypatch, saves.tmp_path, route["tool"], route["args"])["rows"]
+    assert any("comment 0" in row["text"] for row in rows)
 
 
 def test_an_address_of_no_video_states_no_parts_and_its_text_saves_twice(saves, video):

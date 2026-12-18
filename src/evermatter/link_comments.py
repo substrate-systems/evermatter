@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 
 from . import acquisition_policy as policy
 from . import (
+    capabilities,
     duplicates,
     link_discussion,
     link_providers,
@@ -52,6 +53,8 @@ BYTES = "link-comments"
 MAX_OPEN = 20
 #: How long one job waits for its Source, a queued write or a read of its own page before it ends as `failed`.
 WAIT_SECONDS = 3600.0
+#: The comments that one ready call reads, most liked first: what a client still takes as one tool result.
+COMMENTS_READ_ROWS = 150
 #: How often a waiting job asks again.
 POLL_SECONDS = 2.0
 #: The Sources of one address that a lookup lists; more than this is a vault with a duplicated video.
@@ -592,6 +595,13 @@ def _comments_part(vault_root: Path, record: Mapping[str, Any] | None, paths: Se
             part |= {"kept": counts.get("kept"), "stated": counts.get("stated")}
         else:
             part["note"] = "the counts are in the discussion file"
+        # The whole call, because nothing else leads an agent from this page to the tool that reads its rows.
+        part["next_step"] = ("read the comments with `route`; for one subject add filters "
+                             '[{"column": "text", "op": "icontains", "value": "<word>"}], and for more rows an offset. '
+                             "A fact that only a comment gives, such as a name or a list, is a viewer's claim: say so when you use it")
+        part["route"] = capabilities.active_call_route("query_dataset", {
+            "path": page.removesuffix(".md"), "record_path": "comments",
+            "columns": ["text", "like_count", "time_text"], "sort_by": "like_count", "descending": True, "limit": COMMENTS_READ_ROWS})
         return part
     if not owner:
         return dict(_UNSEEN)
@@ -599,7 +609,7 @@ def _comments_part(vault_root: Path, record: Mapping[str, Any] | None, paths: Se
         return {"state": NOT_FETCHED, "reason": "the service holds no record that the comments of this video were asked for",
                 "next_step": "save the link again to ask for them"}
     if record["state"] == base._OPEN:
-        return {"state": PENDING}
+        return {"state": PENDING, "next_step": "to use the comments now, save the link again: that call waits for them"}
     held = (record.get("result") or {}).get("comments") or {}
     if held.get("state") in (FAILED, UNAVAILABLE, NOT_FETCHED):
         return {key: held[key] for key in ("state", "reason", "next_step") if held.get(key) is not None}

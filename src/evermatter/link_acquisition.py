@@ -61,7 +61,10 @@ _STATES_A_VIDEO = frozenset({SAVED_TEXT_ONLY, SAVED_LINK_ONLY, ALREADY_SAVED})  
 COMMENTS = "comments"
 
 #: How long one call waits for its job; a longer fetch is read later through the ref.
-WAIT_SECONDS = 10.0
+WAIT_SECONDS = 25.0
+#: How long a repeat save of a video holds for its open comments job. The first save answers with the captions at
+#: once; an agent that asks again is about to use the comments, and it has no other way to wait. Below a client's 60 s.
+COMMENTS_WAIT_SECONDS = 40.0
 #: How long a record, and so its ref, is kept.
 RETENTION_DAYS = 30
 #: Open jobs one vault holds; a further call is told to ask again.
@@ -669,6 +672,7 @@ def acquire(
     if holding is not None:
         found = {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}}
         _ask_again(vault_root, address, title=title, principal=principal, scopes=scopes, source=found["source"])
+        _wait_for_comments(vault_root, address, principal)
         return _with_parts(vault_root, address.canonical, _reply_for(None, found, title=title))
     job_id = uuid.uuid4().hex
     record: dict[str, Any] = {
@@ -691,7 +695,23 @@ def acquire(
         return _reply_for(None, _busy("this vault already has five links being fetched"), title=title)
     job_id, _created = placed
     acquirer.wait(job_id, max(0.0, deadline - time.monotonic()))
-    return _with_parts(vault_root, address.canonical, _reply_for(_read(vault_root, job_id), None, title=title))
+    record = _read(vault_root, job_id)
+    if ((record or {}).get("result") or {}).get("outcome") == ALREADY_SAVED:
+        _wait_for_comments(vault_root, address, principal)
+    title = ((record or {}).get("request") or {}).get("title") or title
+    return _with_parts(vault_root, address.canonical, _reply_for(record, None, title=title))
+
+
+def _wait_for_comments(vault_root: Path, address: Address, principal: Any) -> None:
+    """Hold a repeat save until the open comments job of its video ends, so the reply can say that they are there.
+
+    Only the owner waits: any other caller gets the same quick answer whether or not somebody saved the video.
+    """
+    from . import link_comments
+    from .governance import raw_protection
+
+    if raw_protection.is_owner(principal):
+        acquirer_for(vault_root).wait(link_comments.record_id(address.canonical), COMMENTS_WAIT_SECONDS)
 
 
 def _ask_again(
@@ -1145,8 +1165,9 @@ class _Job:
                          f"{_SAVE_TEXT}, or ask the operator of this service to turn it on")
         row = policy.host_row(self.address.host)
         if row is not None and row.id_from and link_providers.canonical_address(row, self.address.fetch) is None:
-            # The link names no item the row can read (a channel, a listing): the row's reason stands.
-            return _Stop(SAVED_LINK_ONLY, row.reason or "this service keeps only the link for this kind of address", "")
+            # Not the row's reason: that one speaks of the whole site, and an agent repeats it for every video there.
+            return _Stop(SAVED_LINK_ONLY, "This address is a channel, a list or another page, not one video. "
+                         "Send one video's own address to have it read", "")
         return None
 
     # ----- fetching
@@ -1401,6 +1422,11 @@ class _Job:
             self.comments_facts = {
                 "stated": read.details.comment_count, "protected": not read.details.public,
                 "captions": None if read.captions else link_comments.NO_CAPTIONS}
+            if read.details.public and read.details.title:
+                # An agent that was given only a link has no title to send, so it invents one. The video's own name is
+                # what the person searches for. A video that is not public keeps the caller's, as its record may be shared.
+                self._note(request={**self.request, "title": read.details.title})
+                self.request = self.record["request"]
             if read.captions is None:
                 return self._without_captions(principal, read.details)
             return self._with_captions(principal, row, read, Path(scratch))

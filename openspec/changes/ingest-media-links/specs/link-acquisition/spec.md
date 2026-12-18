@@ -5,7 +5,7 @@
 The service SHALL report each fetch as one of `saved`, `saved_text_only`, `saved_link_only`, `already_saved`, `still_working`, `refused`, `failed` or `unclassified`. `saved_text_only` SHALL mean that the Source holds the work's text and not its media. The call SHALL wait at most 10 seconds. A fetch that has not finished SHALL return `still_working` with an acquisition ref. `read_page` on that ref SHALL return the current outcome without waiting. `saved_link_only`, `refused` and `failed` SHALL state the reason and the next step.
 
 #### Scenario: A long fetch is followed with one read
-- **WHEN** a podcast episode takes longer than 10 seconds to fetch
+- **WHEN** a podcast episode takes longer to fetch than the call waits
 - **THEN** the call returns `still_working` with an acquisition ref
 - **AND** `read_page` on the ref later returns `saved` with the Source ref
 
@@ -130,9 +130,23 @@ The service SHALL end the child and the processes that it started at the time li
 - **WHEN** a personal server without the resolver package receives a video link
 - **THEN** it reports `saved_link_only` and names the package to install
 
+### Requirement: The opening instructions tell an agent that links are read
+
+The instructions that the server sends at `initialize` SHALL tell the agent to call `save_source` with the address first when the person shares a link or a video. Many clients show an agent only these instructions and the tool names until it looks for a tool.
+
+#### Scenario: A video link in a client that defers tool texts
+- **WHEN** a person sends a video link and asks what the video says
+- **THEN** the agent saves the link and answers from the captions, without a request to paste a transcript
+
 ### Requirement: A video save files its details and its captions
 
 The service SHALL file the captions as one text original with timed lines, below a header that the service writes. The header SHALL give the address, the language, the date of the read, the duration, the chapters and whether the uploader or the site made the captions. The link record SHALL hold the uploader, the published date, the title and the description that the site gives.
+
+The Source of a public video SHALL take the title that the site states.
+
+#### Scenario: A link without a title
+- **WHEN** an agent saves the link of a public video under a title that it made up
+- **THEN** the Source and the reply carry the video's own title
 
 #### Scenario: A passage is cited by time
 - **WHEN** an agent searches for a phrase that the captions hold
@@ -269,5 +283,14 @@ When a Source holds the content of a `media-text` link and its `comments` part i
 
 #### Scenario: Comments failed the first time
 - **WHEN** the comments job failed and the person saves the same link again
-- **THEN** the reply is `already_saved` with `comments` as `pending`
+- **THEN** the reply is `already_saved` with `comments` as `pending`, or as `present` when the job ends while the call waits
 - **AND** the comments reach the first Source
+
+#### Scenario: The comments are still being read
+- **WHEN** the owner saves the same link again while its comments job is open
+- **THEN** the call waits for the job for a bounded time and lists `comments` as `present` when it ends in that time
+
+#### Scenario: The comments can be read
+- **WHEN** a reply lists `comments` as `present`
+- **THEN** the part carries the whole call that reads the comments on the surface that answers, most liked first
+- **AND** the part says that a fact which only a comment gives is a viewer's claim

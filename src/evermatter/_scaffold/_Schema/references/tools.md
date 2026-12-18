@@ -189,7 +189,8 @@ it. Never ask the person to run `evermatter save` for a video before this call h
 6. `parts` says what each part of the video is. `captions` and `comments` each hold a `state`: `present`,
    `pending`, `failed`, `unavailable` or `not_fetched`. A `failed` or `not_fetched` part carries a `reason` and a
    `next_step`: follow it. The comments are read by a job of their own after the save, so `pending` just after a
-   save is normal. Do not poll: save the same address again later, which asks only for what is missing.
+   save is normal. When the question needs the comments, save the same address again: that call waits for them, and
+   asks only for what is missing. Answer from the captions first when the person waits.
 7. Once `parts.comments.state` is `present`, the Source's `discussion` field names the comments' page. Read them
    with `inspect_memory(operation="dataset.query", arguments={"path": "<the card's file>", "record_path": "comments"})`.
    Recall does not search them.
