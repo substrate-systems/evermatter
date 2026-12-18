@@ -187,11 +187,15 @@ The reply SHALL give each place one state from `removed`, `remaining` and `unkno
 
 ### Requirement: The service says that scraps can remain
 
-Every connection that writes the store, a sidecar or a state database SHALL overwrite what it deletes. The plan, the confirmation page and the reply of every removal SHALL say that scraps of the Source's text can remain inside Evermatter's database files and in later backups, where no read or search reaches them. The service SHALL NOT claim that a database file is free of them.
+Every connection that writes the store, a sidecar or a state database SHALL overwrite what it deletes. A removal SHALL write each full-text index that held the Source again without it, before that place reads `removed`. The plan, the confirmation page and the reply of every removal SHALL say that scraps of the Source's text can remain inside Evermatter's database files and in later backups, where no read or search reaches them. The service SHALL NOT claim that a database file is free of them.
 
 #### Scenario: What the person reads before they confirm
 - **WHEN** the owner opens the confirmation page
 - **THEN** it says that scraps of text can remain inside the database files and in later backups
+
+#### Scenario: The index does not keep the text
+- **WHEN** a removal has finished while other pages were saved
+- **THEN** the text of the Source cannot be rebuilt from the rows of any full-text index
 
 #### Scenario: Search after a removal
 - **WHEN** a removal has finished
@@ -200,4 +204,4 @@ Every connection that writes the store, a sidecar or a state database SHALL over
 #### Scenario: A scan of the files
 - **WHEN** a removal has finished
 - **THEN** a byte search of the vault, the state directory and the original pool finds no text that only the Source held, outside the kept copies that the reply lists and the database files
-- **AND** no row of those databases holds that text, outside the internal tables of a full-text index, and no search finds it
+- **AND** no row of those databases holds that text, and no search finds it
