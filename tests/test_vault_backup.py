@@ -369,6 +369,45 @@ def test_a_second_flight_is_refused_while_one_runs(vault: Path, configured) -> N
     store = private_state.store(vault, vault_backup.STORE_DIRNAME)
 
     with FileLock(store / "flight.lock"), pytest.raises(vault_backup.BackupError) as refused:
+        vault_backup.run_cycle(vault, force=True)
+
+    assert refused.value.code == "already_running"
+
+
+def test_back_up_now_waits_for_the_running_flight_then_backs_up(
+    restic_binary: str, vault: Path, tmp_path: Path, configured
+) -> None:
+    """An install's backup step ran while the service's daily flight held the lock, and failed the install."""
+    repository = configured()
+    vault_backup.run_now(vault, init_repository=True)
+    store = private_state.store(vault, vault_backup.STORE_DIRNAME)
+    held = threading.Event()
+
+    def service_flight() -> None:
+        with FileLock(store / "flight.lock"):
+            held.set()
+            time.sleep(0.5)
+
+    flight = threading.Thread(target=service_flight)
+    flight.start()
+    held.wait()
+
+    told = []
+    outcome = vault_backup.run_now(vault, waiting=lambda: told.append(True))
+    flight.join()
+
+    assert told == [True], "the owner is told that the run waits"
+
+    assert outcome["backup"]["state"] == vault_backup.COMPLETE
+    assert len(_snapshot_ids(repository, tmp_path)) == 2
+
+
+def test_back_up_now_reports_a_flight_that_outlasts_its_wait(vault: Path, configured, monkeypatch) -> None:
+    configured()
+    monkeypatch.setattr(vault_backup, "RUN_NOW_WAIT_SECONDS", 0.2)
+    store = private_state.store(vault, vault_backup.STORE_DIRNAME)
+
+    with FileLock(store / "flight.lock"), pytest.raises(vault_backup.BackupError) as refused:
         vault_backup.run_now(vault)
 
     assert refused.value.code == "already_running"

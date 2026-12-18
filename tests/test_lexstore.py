@@ -2720,18 +2720,16 @@ def test_page_and_unit_figures_of_two_admitted_sets_are_each_built_once_and_a_wr
     lexstore.ensure_fresh(tmp_path)
 
     def built_in_one_round() -> tuple[int, int]:
-        store = lexstore.get_store(tmp_path)
-        with closing(store._connect()) as connection:
-            connection.execute("BEGIN")
-            with call_spans.meter(call_spans.STATS_REBUILT) as pages:
-                for scope in ("kb", "vault"):
-                    for admitted in (carry, lane):
-                        store._admitted_corpus_statistics(connection, scope, set(admitted))
-            with call_spans.meter(call_spans.STATS_REBUILT) as units:
-                for scope in ("kb", "vault"):
-                    for admitted in (carry, lane):
-                        view = lexstore._SelectedUnits(tmp_path, connection, admitted=set(admitted))
-                        store._admitted_unit_statistics(connection, scope, set(admitted), view)
+        with call_spans.meter(call_spans.STATS_REBUILT) as pages:
+            for scope in ("kb", "vault"):
+                for admitted in (carry, lane):
+                    assert lexstore.search_bm25(tmp_path, "harbor", 5, scope=scope, admitted_paths=set(admitted)) is not None
+        with call_spans.meter(call_spans.STATS_REBUILT) as units:
+            for scope in ("kb", "vault"):
+                for admitted in (carry, lane):
+                    assert lexstore.search_semantic_units(
+                        tmp_path, "harbor", 5, scope=scope, admitted_parent_paths=set(admitted),
+                    ) is not None
         return int(pages[call_spans.STATS_REBUILT]), int(units[call_spans.STATS_REBUILT])
 
     assert built_in_one_round() == (4, 4)

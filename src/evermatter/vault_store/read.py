@@ -1135,6 +1135,13 @@ def registry_notice(state: StoreReadiness) -> dict | None:
     return notice
 
 
+def notice_for_caller(notice: dict, *, restricted: bool) -> dict:
+    """The notice for this caller: a restricted caller keeps the sentence and the marker, without the lag figures."""
+    if restricted:
+        notice.pop("lag", None)
+    return notice
+
+
 def request_registry_notice(vault_root: Path) -> dict | None:
     """``registry_notice`` at this request's snapshot, or None when the vault is not in store mode."""
     root = _as_path(vault_root)

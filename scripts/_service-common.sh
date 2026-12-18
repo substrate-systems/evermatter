@@ -1112,7 +1112,7 @@ evermatter_assert_cgroup_empty() {
         echo "invalid service cgroup '$group'; maintenance refused." >&2
         return 1
     fi
-    "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" assert-cgroup-empty "/sys/fs/cgroup$group"
+    "${2:-$VENV_PYTHON}" -I "$EXOMEM_MANAGED_STOP_TOOL" assert-cgroup-empty "/sys/fs/cgroup$group"
 }
 
 # The report of the latest unattended install, in the managed runtime directory. `evermatter doctor`

@@ -87,9 +87,19 @@ def register_path_custody() -> None:
 RESIDENT_CODE = "MEDIA_ORIGINAL_RESIDENT"
 # An original whose plaintext exceeds the whole hydration capacity; waiting never clears it (D3, M4).
 HYDRATION_TOO_LARGE_CODE = "MEDIA_HYDRATION_TOO_LARGE"
+RESTORE_READ_ONLY_CODE = "MEDIA_RESTORE_READ_ONLY"
 # The hydration failures that return a job to the queue: this module's own transport and capacity codes.
 STORE_BUSY_CODE = "MEDIA_STORE_BUSY"
 RETRYABLE_HYDRATION_CODES = frozenset({"MEDIA_STORE_UNAVAILABLE", STORE_BUSY_CODE})
+
+
+class RestoreReadOnly(MediaStoreError):
+    """The evicted binding whose canonical copy must wait."""
+
+    def __init__(self, snapshot: OriginalSnapshot):
+        self.snapshot = snapshot
+        super().__init__(RESTORE_READ_ONLY_CODE,
+            "This vault is read-only. Read the original from the writable vault or wait until this vault accepts writes.")
 
 
 def _resident(vault: Path, snapshot: OriginalSnapshot, config: dict[str, object]) -> bool:
@@ -1357,11 +1367,12 @@ def enqueue_offloads(vault: Path, *, limit: int | None = None) -> int:
     With a `limit`, a pass checks at most that many projected bindings and the next pass resumes behind them
     (`_offload_candidates`); with none, it checks every one.
     """
-    from . import media_bindings, original_pool
+    from . import media_bindings, original_pool, serving_vault
     from .vault_store import mode
     from .writer_lease import get_manager
 
-    if originals.binding_for(vault) is None:
+    # An offload moves an original out of the vault: new work that a read-only process never queues (D12).
+    if originals.binding_for(vault) is None or serving_vault.frozen(vault):
         return 0
     if mode.store_mode_for_reads(vault):
         # The store sweep rebuilds the projection, so the start scan waits for no rebuild (D4).
@@ -3511,14 +3522,23 @@ def recopy(vault: Path, path: Path, store_name: str) -> StoredObject | None:
     return replica
 
 
+def _shared_restore_key(vault: Path, snapshot: OriginalSnapshot) -> str | None:
+    from . import media_bindings
+
+    # Trash entries and suffix-less originals come back at their own paths, even with pooling enabled.
+    relative = snapshot.path.resolve().relative_to(vault).as_posix()
+    key = media_bindings.object_key(vault, relative, snapshot.binary_sha256)
+    return key if key != relative and originals.may_share_bytes(relative) else None
+
+
 def _hydrate(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobStore, token: str, *,
-             progress: Progress | None = None) -> None:
+             progress: Progress | None = None, job: MediaJob | None = None) -> None:
     """Hydrate in one stream into one temporary file in the original's folder (D12, choice 3).
 
     The reservation names the temporary before it exists, so a stop at any point
     leaves a row that names its file, and nothing at the original's path.
     """
-    from . import media_bindings, source_original_custody
+    from . import source_original_custody
     from .cli_ops import OpError
 
     current = original_state(vault, snapshot.path)
@@ -3526,11 +3546,7 @@ def _hydrate(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobStore, tok
         raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the original changed before hydration")
     if current.state != "evicted":
         return  # Another completed hydration needs no second provider read.
-    relative = ledger._relative(snapshot.path)
-    # Only a filing hydrates into the pool; a Trash entry comes back as an ordinary file at its own Trash path,
-    # and so does a suffix-less original, whose pool-only companion the egress census could not tell from a note.
-    key = media_bindings.object_key(vault, relative, snapshot.binary_sha256)
-    if key != relative and originals.may_share_bytes(relative):
+    if (key := _shared_restore_key(vault, snapshot)) is not None:
         try:
             _hydrate_shared(vault, snapshot, ledger, token, key, progress=progress)
         except OpError as error:
@@ -3542,7 +3558,7 @@ def _hydrate(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobStore, tok
     custody = None
     with ExitStack() as lifetime:
         try:
-            custody = source_original_custody.prepare(vault, snapshot, ledger, token)
+            custody = source_original_custody.prepare(vault, snapshot, ledger, token, job=job)
             _hydrate_reserved(vault, snapshot, ledger, token, temporary, lifetime=lifetime, custody=custody,
                               progress=progress)
         except OpError as error:
@@ -4198,7 +4214,7 @@ def open_original(vault: Path, path: str | Path, *, physical: bool = False, read
                 from . import media_restore
 
                 media_restore.answer(vault, target, snapshot)  # evicted between the first look and the pin
-            _hydrate(vault, snapshot, ledger, token)
+            _hydrate(vault, snapshot, ledger, token, job=job)
             snapshot = _read_state(vault, target, strict_custody=strict_custody)
         with ExitStack() as opened:
             try:
@@ -5862,6 +5878,15 @@ def require_restorable(vault: Path, snapshot: OriginalSnapshot) -> None:
     if size > limits.temporary_bytes:
         raise MediaStoreError(HYDRATION_TOO_LARGE_CODE, "the original exceeds the whole hydration capacity")
     media_capacity.require_hydration_room(vault, size)
+    require_custody_allowed(vault, snapshot)
+
+
+def require_custody_allowed(vault: Path, snapshot: OriginalSnapshot) -> None:
+    """Check only the read-only restriction, without opening the store or fetching the original."""
+    from . import serving_vault, source_original_custody
+
+    if serving_vault.frozen(vault) and _shared_restore_key(vault, snapshot) is None:
+        source_original_custody.require_restorable(vault, snapshot)
 
 
 def drain_step(vault: Path, claimable: Callable[[], object | None] | None = None) -> int:
@@ -5902,36 +5927,56 @@ def _drain_pass(vault: Path, claimable: Callable[[], object | None] | None) -> t
         return 0, None  # Inside the margin band neither this nor eviction moves a byte.
     ledger = MediaJobStore(vault)
     claimable = claimable or ledger.next_pending
-    hydrated = skipped = 0
-    while True:
+    from . import serving_vault
+
+    frozen = serving_vault.frozen(vault)
+    cursor = "read_only_drain_cursor"
+    after = (-1, 0)
+    if frozen:
         with closing(ledger._connect(readonly=True)) as conn:
-            owner_read = conn.execute("SELECT MAX(owner_read) FROM media_cache").fetchone()[0]
+            saved = _eviction_status_record(conn, cursor, config) or {}
+            after = saved.get("size", -1), saved.get("slot", 0)
+    initial = after
+    hydrated = 0
+    waiting = None
+    # SQLite scans the whole size tie for a tuple comparison. Seek inside the tie, then the next size.
+    visited = 0
+    while not frozen or visited < _EVICTION_BATCH:
+        visited += 1
+        with closing(ledger._connect(readonly=True)) as conn:
             usage = shutil.disk_usage(vault)
-            # What one more original may add: below the threshold less the margin, within the hydration capacity.
             fits = min(bounds.hydration_bytes, int(threshold * usage.total) - int(margin * usage.total) - usage.used)
             row = conn.execute(
-                "SELECT COALESCE((SELECT b.binary_rel FROM media_bindings b WHERE b.object_key = c.binary_rel "
+                "SELECT c.size, c.rowid AS slot, "
+                "COALESCE((SELECT b.binary_rel FROM media_bindings b WHERE b.object_key = c.binary_rel "
                 "AND b.reference IS NOT NULL ORDER BY b.binary_rel LIMIT 1), c.binary_rel) AS binary_rel "
-                "FROM media_cache c WHERE c.evicted = 1 AND c.size IS NOT NULL AND c.size <= ? "
-                "ORDER BY c.size, c.binary_rel LIMIT 1 OFFSET ?", (fits, skipped)).fetchone()
-        if row is None:
-            return hydrated, None
+                "FROM media_cache c WHERE c.size <= ? AND c.rowid = COALESCE("
+                "(SELECT rowid FROM media_cache WHERE evicted = 1 AND size = ? AND rowid > ? ORDER BY rowid LIMIT 1), "
+                "(SELECT rowid FROM media_cache WHERE evicted = 1 AND size > ? ORDER BY size, rowid LIMIT 1))",
+                (fits, *after, after[0])).fetchone()
+            if row is None:
+                after = (-1, 0)
+                break
+            owner_read = conn.execute("SELECT MAX(owner_read) FROM media_cache").fetchone()[0]
         if owner_read is not None and time.time() - owner_read < idle:
-            return hydrated, WAIT_OWNER_READ
+            waiting = WAIT_OWNER_READ
+            break
         if claimable() is not None:
-            return hydrated, WAIT_PENDING_JOB
-        if reserved_paths.classify_logical(row["binary_rel"]).blocked:
-            skipped += 1  # An orphan physical row supplies no filing authority for hydration.
-            continue
-        try:
-            done = hydrate_evicted(vault, vault / row["binary_rel"])
-        except MediaStoreError as error:
-            if error.code in RETRYABLE_HYDRATION_CODES:
-                return hydrated, error.code  # An outage or a busy slot ends the pass; the next tick asks again.
-            skipped += 1  # An original that fails its check stays counted, and the pass goes on to the next.
-            continue
-        hydrated += done
-        skipped += not done
+            waiting = WAIT_PENDING_JOB
+            break
+        if not reserved_paths.classify_logical(row["binary_rel"]).blocked:
+            try:
+                hydrated += hydrate_evicted(vault, vault / row["binary_rel"])
+            except MediaStoreError as error:
+                if error.code in RETRYABLE_HYDRATION_CODES:
+                    waiting = error.code
+                    break
+                # A deferred or unverifiable original stays counted. Other cache fills may still run.
+        after = row["size"], row["slot"]
+    if frozen and after != initial:
+        with closing(ledger._connect()) as conn, conn:
+            _save_eviction_status(conn, cursor, config, size=after[0], slot=after[1])
+    return hydrated, waiting
 
 
 def clear_served_drain(vault: Path) -> None:

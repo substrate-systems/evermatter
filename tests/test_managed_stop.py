@@ -689,12 +689,15 @@ def test_refresh_binding_proves_the_hosted_state_anchor(tmp_path, monkeypatch, w
             inherited[:] = [assignment]
         binding.write_text(settings)
 
-    args = (tmp_path, "service", tmp_path / "service.unit", Path(sys.executable), binding, vault, state)
+    args = (tmp_path, "service", tmp_path / "service.unit", tmp_path / "incomplete-launcher", binding, vault, state)
     set_hosted_root(hosted)
     managed_stop.verify_unit_binding(*args)
     set_hosted_root(tmp_path / "other-host")
-    with pytest.raises(ValueError, match="set EVERMATTER_HOSTED_STATE_ROOT"):
-        managed_stop.verify_unit_binding(*args)
+    # Hosted placement precedes proof of a running replacement, even with a positive PID.
+    for pid in (0, os.getpid()):
+        values["MainPID"] = pid
+        with pytest.raises(ValueError, match="set EVERMATTER_HOSTED_STATE_ROOT"):
+            managed_stop.verify_unit_binding(*args, main_pid=pid)
 
 
 @pytest.mark.skipif(

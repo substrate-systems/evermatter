@@ -921,7 +921,7 @@ def test_a_replay_after_a_stop_that_followed_the_commit_writes_nothing_new(
         monkeypatch.setattr(writer.idempotency, "clock", lambda: now + writer_lease._EXPLICIT_RETRY_TTL_SECONDS + 1)
     if terminal == "blocked-before-dispatch":
         def blocked(*_args, **_kwargs):
-            raise OpError("CLOUD_CELL_READ_ONLY", "the cell cannot write", details={"committed": False})
+            raise OpError("DISPATCH_BLOCKED", "the call cannot run", details={"committed": False})
 
         monkeypatch.setattr(writer_lease, "invoke_command", blocked)
     if terminal == "unreadable-terminal":
@@ -6277,6 +6277,7 @@ def test_stateless_reads_only_disclose_explicit_owned_pending_receipts(vault, ma
     assert result["pending_write_refs"] == []
     # A settled save is gone from the waiting list, so the read must name the receipt route, not a dead end.
     assert write_intake.MODE in result["user_summary"]
+    assert "cannot confirm" in result["user_summary"]
 
 
 def test_another_login_sees_only_a_count_of_failed_saves(

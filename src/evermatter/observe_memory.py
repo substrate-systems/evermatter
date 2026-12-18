@@ -38,6 +38,7 @@ from . import (
     semantic_writes,
     temporal,
     unit_edges,
+    unit_references,
     vault,
     working_set_currency,
 )
@@ -1177,6 +1178,16 @@ def observe_memory(
                 },
             )
 
+        # Read before the commit, while links to the line still resolve. A deliberate remove stays
+        # allowed (deleting a wrong line is common); a refusal would cost each such delete a call.
+        broken_links: tuple[list[dict[str, str]], int] | None = (
+            unit_references.visible_referrers(
+                vault_root, editable.rel_path, current.document, (removed_unit,),
+                after_text=after_source, limit=unit_references.MAX_BROKEN_LINK_PAGES,
+            )
+            if op == "remove" and removed_unit is not None
+            else ([], 0)
+        )
         try:
             relation_intent = f"\0{relationship_plan.digest}" if relationship_plan else ""
             log_plan = vault.plan_log_writes(
@@ -1247,6 +1258,7 @@ def observe_memory(
             placement_outcome=placement_outcome,
             suffix_read=suffix_read,
             suffix_outcome=suffix_outcome,
+            broken_links=broken_links,
             timings=(
                 timings.as_dict() if timings is not None and write_timings_enabled() else None
             ),
@@ -1289,7 +1301,13 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
     from .vault_store import read as store_read
 
     if store_read.parser_holds_units(vault_root, path):
-        return {"status": "unavailable"}
+        return {
+            "status": "unavailable",
+            "reason": (
+                "Evermatter is re-reading stored pages after an update "
+                "and has not reached this page's units yet"
+            ),
+        }
     selected = semantic_index.selected_parent_index_state(vault_root, path)
     if selected.definitions_unavailable:
         return {
@@ -3519,6 +3537,7 @@ def _result(
     placement_outcome: str | None = None,
     suffix_read: Mapping[str, Any] | None = None,
     suffix_outcome: str | None = None,
+    broken_links: tuple[list[dict[str, str]], int] | None = ([], 0),
     timings: dict[str, Any] | None = None,
     warnings: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -3549,6 +3568,11 @@ def _result(
         value["suffix_read"] = dict(suffix_read)
         outcome = value.get("outcome")
         value["outcome"] = f"{outcome} {suffix_outcome}" if outcome else suffix_outcome
+    if (broken := unit_references.broken_links_report(broken_links)) is not None:
+        sentence = broken.pop("outcome")
+        value.update(broken)
+        outcome = value.get("outcome")
+        value["outcome"] = f"{outcome} {sentence}" if outcome else sentence
     if timings is not None:
         value["timings"] = timings
     if warnings:

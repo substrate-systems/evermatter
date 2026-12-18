@@ -3040,6 +3040,9 @@ def test_scan_unindexed_images_enqueues(vault, monkeypatch: pytest.MonkeyPatch) 
         vault, scope="Rental", category="photos", filename="y.png", data=b"\x89PNG", text="t"
     )
     w = media_worker.MediaWorker(vault)
+    with monkeypatch.context() as frozen:
+        frozen.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+        assert w._scan_unindexed_images() == 0
     assert w._scan_unindexed_images() == 2  # both images queued for CLIP
 
 

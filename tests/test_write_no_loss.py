@@ -35,6 +35,7 @@ from evermatter import (
     metrics,
     operation_entries,
     request_budget,
+    serving_vault,
     write_intake,
     write_intake_access,
     write_intake_capacity,
@@ -245,7 +246,7 @@ def test_a_save_refused_at_a_full_kept_cap_names_the_owner_review_and_counts_the
 
     assert error["message"].endswith(
         "Kept saves are full: the owner can review them, or run `evermatter intake list` on the "
-        "vault's host.")
+        "vault's host. " + serving_vault.FAILED_WRITE_RULE)
     assert _misses("scope_rows") == before + 1
     assert [row["arguments"] for row in _kept_rows(vault)] == [first]
 
@@ -335,7 +336,7 @@ def test_a_plan_item_its_tool_refuses_replies_not_saved_and_keeps_the_call_as_se
 
     ref = error["kept"]["ref"]
     assert error["message"].startswith("Not saved: add_plan_item: `item`: ")
-    assert error["message"].endswith(f"Your input is kept as {ref}.")
+    assert error["message"].endswith(f"Your input is kept as {ref}. {serving_vault.FAILED_WRITE_RULE}")
     assert error["kept"]["redeem"] == {
         "tool": "manage_memory", "arguments": {"operation": "review.redeem_save", "arguments": {"ref": ref}},
     }

@@ -201,9 +201,10 @@ def _viewer_map(
             stop("inspection_edges", store_read.PARSER_PASS_LANE, None)
             notice = store_read.request_registry_notice(vault_root)
             if notice:
+                notice = store_read.notice_for_caller(notice, restricted=restricted_store_read)
                 result["notice"] = notice["notice"]
                 result["degraded"] = notice["degraded"]
-                if not restricted_store_read:
+                if "lag" in notice:
                     result["lag"] = notice["lag"]
         conn.set_progress_handler(lambda: int(not budget.can_afford(_DELIVERY_SECONDS)), 1000)
         keep = egress.release_walk_filter(vault_root, purpose=purpose)

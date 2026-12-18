@@ -42,7 +42,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -562,8 +562,7 @@ def _api_placement(vault_root: Path) -> bool:
     try:
         return any(
             config is not None and config.placement == "api"
-            for config in (context_fit.configured(vault_root, env)
-                           for env in (context_fit.CONTEXT_FIT_ENV, context_fit.METHOD_FIT_ENV))
+            for config in (context_fit.configured(vault_root, env) for env in context_fit.JUDGMENT_ENVS)
         )
     except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - recording a receipt never raises
         return True
@@ -571,7 +570,7 @@ def _api_placement(vault_root: Path) -> bool:
 
 def _unrestricted_full_release(
     vault_root: Path, rel_path: str, *, decision: Decision | None, policy: Policy, outcome: str,
-    principal: RequestPrincipal | None,
+    principal: RequestPrincipal | None, collector: DisclosureCollector,
 ) -> bool:
     """Whether this is a full release of an ordinary path, under an empty policy and no API placement, to a principal
     nothing restricts.
@@ -583,18 +582,13 @@ def _unrestricted_full_release(
     if (outcome != "released" or decision is None or decision.level != DISCLOSURE_MAX or not policy.empty
             or not _receipt_ordinary_path(vault_root, rel_path) or principal is None):
         return False
-    collector = _collector()
-    if collector is None:
-        api = _api_placement(vault_root)
-    else:
-        if collector.api_placement is None:
-            collector.api_placement = _api_placement(vault_root)
-        api = collector.api_placement
+    if collector.api_placement is None:
+        collector.api_placement = _api_placement(vault_root)
     # Under an API placement the provider's ordinary candidates pass `content_ok` and record nothing under an empty
     # policy, so the owner's row may be the only record of a page sent to the external model.
-    if api:
+    if collector.api_placement:
         return False
-    memo = collector.restricted_by_principal if collector is not None else {}
+    memo = collector.restricted_by_principal
     try:
         restricted = memo.get(principal)
         if restricted is None:
@@ -603,15 +597,14 @@ def _unrestricted_full_release(
     except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - recording a receipt never raises
         # A failed ask is restricted for the rest of the boundary, so a spent budget or a broken session read is
         # not retried for every later path; the row records as it always did.
-        with suppress(TypeError):  # an unhashable principal cannot be memoized; its lookup fails closed again
-            memo[principal] = True
+        memo[principal] = True
         return False
     return not restricted
 
 
 def _receipt_row_skipped(
     vault_root: Path, rel_path: str, *, decision: Decision | None, policy: Policy, outcome: str,
-    principal: RequestPrincipal | None,
+    principal: RequestPrincipal | None, collector: DisclosureCollector,
 ) -> bool:
     """Whether `_outcome_for_decision` writes no row for this decision.
 
@@ -619,6 +612,7 @@ def _receipt_row_skipped(
     """
     if _unrestricted_full_release(
         vault_root, rel_path, decision=decision, policy=policy, outcome=outcome, principal=principal,
+        collector=collector,
     ):
         return True
     return (decision is not None and _file_policy_empty(vault_root, policy)
@@ -654,6 +648,7 @@ def _outcome_for_decision(
     # `principal` is the one decided for; a call site that omits it keeps its row, never loses one.
     if _receipt_row_skipped(
         vault_root, rel_path, decision=decision, policy=policy, outcome=outcome, principal=principal,
+        collector=collector,
     ):
         return
     if not _claim_path_outcome(
@@ -2830,14 +2825,14 @@ def _stored_admission_many(
         permitted, decision = classes[scopes]
         tombstoned = check_tombstones and lifecycle.is_tombstoned_in(tombstones, path)
         allowed = permitted and not tombstoned
-        outcome = "released" if allowed else "withheld"
-        # No request reaches this route (proven by the receipt tests), so it keeps main's evidence read; the shared rule still drops the row.
+        # A governed vault records here. Under an empty policy no request reaches this recorder (the receipt tests
+        # show it), so it keeps its evidence read, and `_outcome_for_decision` still drops an ordinary full release.
         if record_outcomes and not tombstoned and decision is not None and recording:
             content_hash, size = page_admission.evidence(root, path)
             _outcome_for_decision(
                 root, path, decision=_resolve_l4_bridge(root, decision, policy=policy, audience=who.audience_id),
-                policy=policy, audience=who.audience_id, principal=who, outcome=outcome,
-                purpose=purpose, content_hash=content_hash, size=size,
+                policy=policy, audience=who.audience_id, outcome="released" if allowed else "withheld",
+                principal=who, purpose=purpose, content_hash=content_hash, size=size,
             )
         answers[path] = (allowed, publish)
     return answers
@@ -7892,7 +7887,9 @@ def _release_pending_write_refs(command, vault_root, result, arguments):
         elif pending:
             summary = f"Evermatter accepted this save and it is still waiting. Check its outcome with {route} and this ref."
         else:
-            summary = f"No save of yours is waiting under this ref. Check whether it landed with {route} and this ref."
+            # Not waiting is not landed: a settled save also leaves the list, so this read cannot confirm either way.
+            summary = (f"No save of yours is waiting under this ref, so this read cannot confirm whether it landed. "
+                       f"Check it with {route} and this ref.")
         result["user_summary"] = summary
     return result
 
@@ -8336,7 +8333,8 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         # A claim correction or a relocation with `validate_only` is its preview, which writes nothing.
         "embed": "validation",
         "move": "validation",
-        "validate": "structure",
+        # "structure-preview": a read that only validates a write; a read-only vault refuses it as it refuses the write.
+        "validate": "structure-preview",
         "supersede": "validation",
         "assess": "validation",
     },
@@ -8385,7 +8383,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "inventory": "structure",
         "inspect": "structure",
         "resolve": "structure",
-        "preview": "structure",
+        "preview": "structure-preview",
         "save": "mutation",
         "refresh": "mutation",
         "save-entity-types": "mutation",
@@ -8406,7 +8404,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
     },
     ("record_memory", "action"): {
         "describe": "structure",
-        "validate": "structure",
+        "validate": "structure-preview",
         "inspect": "structure",
         "create": "mutation",
         "query": "structure",
@@ -8440,7 +8438,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
     },
     ("plan_memory", "action"): {
         "inspect": "structure",
-        "validate": "structure",
+        "validate": "structure-preview",
         "create": "mutation",
         "query": "structure",
         "add": "mutation",

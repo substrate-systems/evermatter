@@ -86,6 +86,14 @@ NAME_MENTIONS_OWNER_VERSION = 12
 CANONICITY_OWNER_VERSION = 13
 SENSITIVITY_LINEAGE_OWNER_VERSION = 14
 OWNER_SCHEMA_VERSION = SENSITIVITY_LINEAGE_OWNER_VERSION
+#: The oldest owner schema that answers may read while a pass builds the newer owner objects. Each newer object's
+#: readers must withhold what its unfilled rows cannot prove: sensitivity lineage answers None for an unproven
+#: item, and a filtering read refuses until the lineage settles. Raise it to the new version when an owner bump's
+#: readers would answer wrongly from objects that the pass has not filled yet.
+SERVING_OWNER_FLOOR = CANONICITY_OWNER_VERSION
+#: The newest owner version whose readers were checked for the floor's rule. A build past it refuses during its pass
+#: until someone checks the new objects' readers and moves this, so a forgotten floor fails closed, never open.
+SERVING_CHECKED_THROUGH = SENSITIVITY_LINEAGE_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 KEYS = (
@@ -126,12 +134,15 @@ class Registry:
     parser_version: int | None = None
     parser_behind: bool = False
     owner_schema_version: int | None = None
+    #: Whether answers may read the owner objects while they are behind: the store records an owner schema at
+    #: or past ``SERVING_OWNER_FLOOR`` and its lexical catalogue is this build's.
+    owners_answerable: bool = False
 
     @property
     def serving_upgrade(self) -> bool:
-        """Only a known earlier parser on a compatible schema qualifies for partial answers."""
+        """Only a known earlier parser on owner objects that answers can read qualifies for partial answers."""
         return (
-            not self.owner_schema_behind and self.parser_version is not None
+            (not self.owner_schema_behind or self.owners_answerable) and self.parser_version is not None
             and 0 < self.parser_version < semantic_index.PARSER_VERSION
         )
 
@@ -317,7 +328,8 @@ def read(conn: Connection, *, include_link_proof: bool = False) -> Registry:
     # No overlay change on record is a revision of 0: every reflected revision is at or past it.
     changed = 0 if OVERLAY_REVISION not in meta else _revision(meta[OVERLAY_REVISION])
     owner = _revision(meta.get(OWNER_SCHEMA))
-    behind = _owners_behind(meta.get(OWNER_SCHEMA)) or not lexstore.catalogue_schema_current(conn)
+    lexical_current = lexstore.catalogue_schema_current(conn)
+    behind = _owners_behind(meta.get(OWNER_SCHEMA)) or not lexical_current
     # Only the rebuild worker and the claim-link reader need the graph proof. Ordinary search
     # can use its cached result without consulting the graph, even while link rows rebuild.
     if include_link_proof and not behind:
@@ -330,7 +342,12 @@ def read(conn: Connection, *, include_link_proof: bool = False) -> Registry:
         state, target = mode.UNKNOWN, None if head is None else head[0]
     else:
         state, target = (CURRENT if reflected >= changed else REBUILDING), changed
-    return Registry(state, reflected, target, behind, parser, parser_behind, owner)
+    # Answers never read the link proof, so whether they may read behind owners rests on the version and lexical schema.
+    answerable = (
+        lexical_current and owner is not None and owner >= SERVING_OWNER_FLOOR
+        and OWNER_SCHEMA_VERSION <= SERVING_CHECKED_THROUGH
+    )
+    return Registry(state, reflected, target, behind, parser, parser_behind, owner, answerable)
 
 
 def recorded_revisions(conn: Connection) -> dict[str, str | None]:
