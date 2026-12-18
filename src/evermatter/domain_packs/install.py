@@ -64,7 +64,7 @@ def require_confirmed(plan: Plan, plan_id: str | None) -> None:
                         f"{plan.needs[0]['fix']} Then call pack.preview and pass its plan_id to {call}.", needs=plan.needs)
     if not plan_id:
         raise PackError("PACK_PLAN_NOT_CONFIRMED", f"{call} needs the plan_id that pack.preview returned, and none was given.",
-                        f"Call {plan_mod.PREVIEW_CALL} with the same source and resolutions. Show the full skill text and additions. "
+                        f"Call {plan_mod.PREVIEW_CALL} with the same source and resolutions. Show the full skill and collection text and the additions. "
                         "Pass the plan_id after the owner approves that plan.")
     if plan_id != plan.plan_id:
         raise PackError("PACK_PLAN_CHANGED", "the pack, the resolutions or the vault changed since the plan was previewed, so nothing was written.",
@@ -373,13 +373,14 @@ class _Run:
         self._reload()
 
     def paused(self) -> dict[str, Any]:
-        # The store sets up one new collection at a time, so each run lands the next; the count shows a rerun progressing.
+        """End a run that the busy store stopped, as a pause that the same call resumes; the record names the parts that landed."""
+        # The store sets up one new collection at a time, so a plan that creates collections shows how far the reruns have got.
         planned = [item.id for item in self.plan.parts if item.kind == KIND_COLLECTION and item.action == CREATE]
         landed = sum(1 for part_id in planned
                      if part_id in self.entry.parts and self.entry.parts[part_id].disposition == record_mod.CREATED)
-        outcome = (f"{self.NOUN} of {self.pack.title} {self.pack.version} paused: {landed} of {len(planned)} new collections are set up, "
-                   f"and the collection store is still setting up the last one. Run {self.CALL} again with the same source and "
-                   f"plan_id shortly; each run sets up the next collection. Skill changes may be incomplete.")
+        progress = f" {landed} of {len(planned)} new collections are set up." if planned else ""
+        outcome = (f"{self.NOUN} of {self.pack.title} {self.pack.version} paused because the collection store is busy.{progress} "
+                   f"Run {self.CALL} again with the same source and plan_id to continue. Skill changes may be incomplete.")
         return {"outcome": outcome, "paused": True, "held": [],
                 "parts": [{"part": part.id, "kind": part.kind, "disposition": part.disposition, "target": part.target}
                           for part in self.entry.parts.values()],

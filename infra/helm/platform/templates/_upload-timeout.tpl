@@ -20,6 +20,6 @@ Argument: the chart root.
 {{- $seconds = mul (trimSuffix "h" $timeout | int) 3600 -}}
 {{- end -}}
 {{- if lt $seconds 900 -}}
-{{- fail "cloudGateway.uploadCellIds requires traefik.ports.websecure.transport.respondingTimeouts.readTimeout of at least 900s (digits, or one s, m or h value)" -}}
+{{- fail "cloudGateway.uploadCellIds or cloudGateway.uploadAllCells requires traefik.ports.websecure.transport.respondingTimeouts.readTimeout of at least 900s (digits, or one s, m or h value)" -}}
 {{- end -}}
 {{- end -}}

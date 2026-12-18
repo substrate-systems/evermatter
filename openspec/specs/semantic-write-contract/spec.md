@@ -397,10 +397,11 @@ reviewer-accepted and its target resolves unambiguously at evaluation time. The 
 be an eligible governed page or a collection manifest that qualifies under
 "A collection's manifest page is a target only for a relation that names collections" below.
 The canonical registry entry SHALL be active and scope-valid, SHALL NOT be marked
-`generic: true`, and its family SHALL NOT be `link`, `citation`, `derivation`, `evidence`, `mention`, `observation`, or
-`provenance`. Its origin SHALL be `markdown_relation`, `semantic_relation`, or `semantic_block`.
-An origin of `frontmatter` SHALL also qualify when its registered family is exactly `supersession`.
-The sole inactive-target exception is a canonical supersession edge to the
+`generic: true`, and its relation SHALL NOT carry the `associative` behaviour (shipped on
+`links_to`, `cites`, `derived_from`, `evidenced_by`, `mentions` and `observed_in`).
+Its origin SHALL be `markdown_relation`, `semantic_relation`, or `semantic_block`.
+An origin of `frontmatter` SHALL also qualify when its relation carries the `replaces` behaviour.
+The sole inactive-target exception is an edge whose relation carries `replaces` to the
 exact governed predecessor now marked `superseded` whose `superseded_by` resolves back to
 the active successor.
 
@@ -494,7 +495,7 @@ bytes changed outside the writers, asks for relation review once more.
 - **THEN** the first page's bootstrap disposition becomes stale and enters ordinary relation review
 
 #### Scenario: Excluded-family relation satisfies connectivity without a typed edge
-- **WHEN** an active compiled page carries no qualifying typed relation but one or more authored relation rows of an excluded family resolving to connectable governed pages
+- **WHEN** an active compiled page carries no qualifying typed relation but one or more authored relation rows that carry the `associative` behaviour resolving to connectable governed pages
 - **THEN** its relation disposition is satisfied and reports the connectivity signal rather than a typed edge
 - **AND** a typed-edge-absent warning is emitted at warning severity
 - **AND** the write is not blocked
@@ -521,7 +522,7 @@ bytes changed outside the writers, asks for relation review once more.
 - **AND** automatically written back-references cannot make the disposition vacuous
 
 #### Scenario: Excluded-family relation does not qualify as a typed edge but may connect
-- **WHEN** a page's only relation is in the `citation`, `evidence`, or `link` family and resolves to a connectable governed page
+- **WHEN** a page's only relation is `cites`, `evidenced_by` or `links_to` and resolves to a connectable governed page
 - **THEN** it does not qualify as a typed edge
 - **AND** it satisfies the disposition as connectivity, reported distinctly, with a typed-edge-absent warning
 
@@ -550,9 +551,9 @@ bytes changed outside the writers, asks for relation review once more.
 - **AND** an eligible resolved outbound connection may satisfy the separate connectivity lane, while frontmatter provenance alone does not
 
 #### Scenario: Inactive or excluded-family relation does not qualify
-- **WHEN** a page has only an inactive relation or a relation in the `citation`, `evidence`, or `link` family
+- **WHEN** a page has only an inactive relation or a `cites`, `evidenced_by` or `links_to` relation
 - **THEN** the edge remains visible in its own semantics but does not qualify as a typed edge
-- **AND** an active scope-valid excluded-family relation to a connectable target may satisfy connectivity, while an inactive relation satisfies neither lane
+- **AND** an active scope-valid associative relation to a connectable target may satisfy connectivity, while an inactive relation satisfies neither lane
 
 #### Scenario: Supersession frontmatter qualifies narrowly
 - **WHEN** a registered active scope-valid supersession edge is authored through the supported frontmatter lifecycle field
@@ -564,7 +565,7 @@ bytes changed outside the writers, asks for relation review once more.
 
 #### Scenario: A registry-marked generic relation is connectivity only
 - **WHEN** a page authors an active scope-valid relation marked generic in the registry to a connectable governed page
-- **THEN** that relation does not qualify as a typed edge, regardless of its registry family
+- **THEN** that relation does not qualify as a typed edge, regardless of its behaviours
 - **AND** it remains writable connectivity with non-blocking guidance
 
 #### Scenario: A specific extension remains typed
@@ -834,6 +835,14 @@ Watcher and reconcile paths MUST NOT delete, revert, or rewrite externally autho
 ### Requirement: Structured Semantic Unit Mutation
 The system SHALL expose `observe_memory` with `add`, `update`, `remove`, and `validate` operations for writable compiled pages. It SHALL accept parent path/reference, category, content, optional kind/tags/context, expected parent hash, and current unit reference/fingerprint where required. Update and remove SHALL require both the current expected parent hash and current unit fingerprint. Compact observation SHALL be the default authoring form. Typed `relations` SHALL be rejected unless an explicit governed non-observation kind selects rich form; remediation SHALL tell the caller to select rich form or author a canonical note-level relation.
 
+Unit lookup, page short IDs and returned units SHALL use the parent page's admitted definitions through the selected parent adapter.
+Kind and verdict validation SHALL use the same selected categories snapshot and retain the page's project scope.
+Shared parent and lexical sidecars SHALL retain neutral structure without caller-selected meanings.
+Registry-label changes SHALL affect selected reads without rebuilding those sidecars.
+When definitions are unavailable, dependent unit resolution SHALL report unavailable rather than missing.
+The complete unit list SHALL report unavailable rather than an exact empty list.
+Core-safe units SHALL retain the selected adapter's existing availability and validation contract.
+
 #### Scenario: Add compact observation
 - **WHEN** `observe_memory(operation="add")` receives a parent, category, and content
 - **THEN** it writes one canonical compact observation under `## Observations`, returns its unit reference, and refreshes derived indexes
@@ -853,6 +862,18 @@ The system SHALL expose `observe_memory` with `add`, `update`, `remove`, and `va
 #### Scenario: Immutable trees refuse observation mutation
 - **WHEN** `observe_memory` targets Sources, Evidence, a read-only/excluded subtree, or a path outside the governed KB
 - **THEN** it refuses with the existing write-boundary error contract
+
+#### Scenario: A selected vault label remains addressable through an update
+- **WHEN** retrieval finds an anchored unit under a vault kind or translated label
+- **THEN** direct read and page short IDs identify the same selected unit
+- **AND** validate and update preserve its address, metadata and selected kind while returning the new content
+- **AND** a conflicting public label does not change the private page's selected kind or verdict
+
+#### Scenario: Unavailable definitions do not become a proved unit miss
+- **WHEN** a caller loses admission to a warmed page's selected definitions while retaining access to the page
+- **THEN** the raw page remains readable and core-safe unit reads retain their existing availability
+- **AND** the complete unit list and dependent unit reads report unavailable
+- **AND** dependent updates by reference or short ID fail with `REGISTRY_UNAVAILABLE` without changing the page
 
 ### Requirement: Index Failure Does Not Destroy Committed Markdown
 If Markdown commits successfully but a derived semantic-unit sidecar update fails, the operation SHALL preserve the committed Markdown, record deterministic index drift, return degraded/index-reconcile guidance, and allow reconcile to rebuild the missing records. Immediate feedback SHALL distinguish configured disable/no-op, process-local warmup deferral, durable deferred-index work, proved completion, observed degradation, and accepted-unverified legacy leaves. It SHALL require reconcile only for observed degradation and SHALL NOT duplicate the index fan-out to manufacture feedback.
