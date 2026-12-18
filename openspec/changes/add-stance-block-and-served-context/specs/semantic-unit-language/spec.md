@@ -30,13 +30,13 @@ Invalid or misplaced governed rows SHALL produce errors that name the expected f
 - **WHEN** a compact observation line is parsed
 - **THEN** the resulting unit has no verdict and no check-by value
 
-#### Scenario: A reserved row is invalid once reserved
-- **WHEN** a claim carries `- modality: video` once reserved
+#### Scenario: A reserved row is invalid
+- **WHEN** a claim carries `- modality: video`
 - **THEN** validation and commit report an error that names `modality`, its registered values and the repair
 - **AND** the invalid row projects no modality value
 
-#### Scenario: A metadata-only unit is excluded once reserved
-- **WHEN** a claim body contains only `### Detail` and `- modality: should` once reserved
+#### Scenario: A metadata-only unit is excluded
+- **WHEN** a claim body contains only `### Detail` and `- modality: should`
 - **THEN** parsing reports an `empty_rich_unit` error and emits no claim unit
 - **AND** stored structural views and search results emit no claim unit for that heading
 - **AND** the parser invalidates an older stored interpretation that retained that heading as a unit

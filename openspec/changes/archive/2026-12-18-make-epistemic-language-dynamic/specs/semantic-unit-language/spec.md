@@ -29,7 +29,7 @@ The title projection SHALL use common transactional derivation, replay and delet
 - **AND** recall reads the projection's published readiness without scanning or rebuilding the corpus
 
 ### Requirement: Kinds and verdicts have one registry source
-The built-in unit kinds and verdicts SHALL be entries of the shipped vocabulary pack, and vaults MAY add entries through a reviewed registry save. A kind entry SHALL carry a `traits` list whose values come from the closed kind-trait set that the registry schema declares and code implements. The kind sets this change replaces SHALL become trait reads, and any remaining branch on a kind key SHALL be named as debt. Verdict entries SHALL carry labels and descriptions and no behaviours, because a verdict is state. The shipped kinds SHALL be today's built-in kinds plus `belief`, the shipped verdicts SHALL be today's verdicts, and the shipped traits SHALL reproduce the behaviour of the hard-coded kind sets they replace.
+The built-in unit kinds and verdicts SHALL be entries of the shipped vocabulary pack, and vaults MAY add entries through a reviewed registry save. A kind entry SHALL carry a `traits` list whose values come from the closed kind-trait set that the registry schema declares and code implements. The kind sets this change replaces SHALL become trait reads, and any remaining branch on a kind key SHALL be named as debt. Verdict entries SHALL carry labels and descriptions and no behaviours, because a verdict is state. The shipped pack SHALL hold every built-in kind, including `belief`, and every built-in verdict, and code SHALL read kind behaviour only through their traits.
 
 #### Scenario: A vault-added kind gains a trait
 - **WHEN** a reviewed registry save adds kind `protocol` with trait `procedure`, and a page contains `## Protocol`
@@ -68,8 +68,8 @@ Missing belief rows and a missing assessed-claim relation SHALL produce errors w
 - **WHEN** the platform team's belief unit says `likely` and the finance lead's says `speculative`, about the same claim
 - **THEN** context presents both beliefs with their holders, and neither replaces the other
 
-#### Scenario: An incomplete belief is refused once reserved
-- **WHEN** a substantive belief unit omits its holder, credence and assessed-claim relation once reserved
+#### Scenario: An incomplete belief is refused
+- **WHEN** a substantive belief unit omits its holder, credence and assessed-claim relation
 - **THEN** validation reports errors that name the missing belief rows and the assessed-claim relation
 - **AND** an invalid ordinary row under that heading remains an error
 
@@ -166,13 +166,13 @@ Invalid or misplaced governed rows SHALL produce errors that name the expected f
 - **WHEN** a compact observation line is parsed
 - **THEN** the resulting unit has no verdict and no check-by value
 
-#### Scenario: A reserved row is invalid once reserved
-- **WHEN** a claim carries `- modality: video` once reserved
+#### Scenario: A reserved row is invalid
+- **WHEN** a claim carries `- modality: video`
 - **THEN** validation and commit report an error that names `modality`, its registered values and the repair
 - **AND** the invalid row projects no modality value
 
-#### Scenario: A metadata-only unit is excluded once reserved
-- **WHEN** a claim body contains only `### Detail` and `- modality: should` once reserved
+#### Scenario: A metadata-only unit is excluded
+- **WHEN** a claim body contains only `### Detail` and `- modality: should`
 - **THEN** parsing reports an `empty_rich_unit` error and emits no claim unit
 - **AND** stored structural views and search results emit no claim unit for that heading
 - **AND** the parser invalidates an older stored interpretation that retained that heading as a unit

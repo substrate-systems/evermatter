@@ -25,3 +25,6 @@ The candidate commit for the withheld review and precedence work is `7581eb548` 
 - Specs: `attention-queue`, `context-activation`.
 - Code: review producers and `list_review_items`, the working-set resolver, the stored-family dimension reader.
 - No owner holds this change yet. Each task needs a real-model run or a production-sized measurement before it ships.
+
+- Spec to change: `epistemic-relation-registry` "Epistemic dimensions are registry data" says that unit search results and context packs group by any dimension. Task 1.3 extends that grouping to the working set, which needs a MODIFIED delta of that requirement.
+- Design: this change keeps no design of its own. The archived design of `make-epistemic-language-dynamic` holds the decisions its tasks rest on, in the sections "Review queues by dimension", "Stored family eligibility before ranking", "Indexed target proofs for stored family eligibility" and "Current-turn subject precedence".
