@@ -80,7 +80,7 @@ A vector lane SHALL apply Python's rule to the sidecar token that the binary rea
 
 ### Requirement: The binary never writes, and every write still happens once
 
-The binary SHALL open no store file for writing. Its reply SHALL carry write intents as data: the disclosure and refusal receipts, due-state claims, the served-context row, the pins of the guarded blocks, heat and session marks, and build requests. Python SHALL apply every write and request-state entry that a Python activation makes today, once, with identical content, on the served and abstention paths.
+The binary SHALL open no store file for writing. Its reply SHALL carry write intents as data: the disclosure and refusal receipts, due-state claims, the served-context row, the selected units of the held blocks, heat and session marks, and build requests. Python SHALL apply every write and request-state entry that a Python activation makes today, once, with identical content, on the served and abstention paths.
 
 #### Scenario: A rust activation that refuses a unit
 
@@ -107,7 +107,7 @@ The interrupt point SHALL be the call's request budget minus `ACTIVATION_STAGE_R
 
 ### Requirement: Write intents apply after the release check and name no withheld item
 
-Python SHALL install the request state that the release check reads, such as the pins of the guarded blocks, then run the release check, then apply the remaining intents. It SHALL filter the intents by what the release check removed. No release receipt, served-context row, heat mark or session mark SHALL name an item that the release check withheld.
+Python SHALL install the request state that the release check reads, such as the pins of the held blocks that Python rendered, then run the release check, then apply the remaining intents. It SHALL filter the intents by what the release check removed. No release receipt, served-context row, heat mark or session mark SHALL name an item that the release check withheld.
 
 #### Scenario: The release check withholds an item that an intent names
 
@@ -195,14 +195,24 @@ Python's final release check SHALL run on every packet that the binary serves, a
 - **WHEN** the binary returns a packet with an item that Python's final release check withholds
 - **THEN** the caller does not receive the item, and the item is counted as a governance diff
 
-### Requirement: The release check rebuilds every pinned block from Python's decision
+### Requirement: Python renders and guards every held block
 
-For each pinned block that terminal egress guards (skills, stance, domain profiles and positions), the release check SHALL decide the pinned units as today. When every unit is kept, Python SHALL render the block from those units. When any unit is withheld, the whole block SHALL be empty with the state `unavailable`. Python SHALL NOT serve a block that the binary rendered, and a difference between the two blocks SHALL count as a release diff.
+For each block that terminal egress restores from the invocation's pins (the map, the turn slice, task context, skills, stance, domain profiles and positions), Python SHALL render the block from the units that the binary selected. The release check SHALL then guard it by today's rule for that block. Nothing that the binary rendered SHALL reach the caller. A difference between the two renderings SHALL count as a release diff.
 
-#### Scenario: The binary's block holds a unit that the release check withholds
+#### Scenario: A stance unit that the release check withholds
 
-- **WHEN** the binary's stance block holds a unit that Python's release check withholds
-- **THEN** the caller receives an empty stance block with the state `unavailable`, and parity records a release diff
+- **WHEN** the binary selects a stance unit that Python's release check withholds
+- **THEN** the caller receives an empty stance block with the state `unavailable`, as today
+
+#### Scenario: Task context whose source changed
+
+- **WHEN** a source that the binary selected for task context changes version before the release check
+- **THEN** Python's own rendering fails its source recheck, and the caller receives task context as `unavailable`
+
+#### Scenario: A map item that the release check withholds
+
+- **WHEN** the binary selects a map item that Python's release check withholds
+- **THEN** Python's rendered map omits the item, as today, and no map text from the binary reaches the caller
 
 ### Requirement: Parity runs prove that the binary served every activation
 

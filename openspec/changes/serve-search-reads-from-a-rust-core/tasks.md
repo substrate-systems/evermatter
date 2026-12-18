@@ -4,7 +4,7 @@
 
 ## 1. The instrument
 
-- [ ] 1.1 Build the gate harness of D10 step 1: the managed service on a store copy with its real background threads, a writer process and a second client. Set the load levels from the live curve.
+- [ ] 1.1 Build the gate harness of D10 step 1: the managed service on a store copy with its real background threads, a writer process and a second client. Define each load level by its workload, chosen from the live curve.
 - [ ] 1.2 Compute `c` and the scaled budget on each run, and accept an instrument with `c` between 0.5 and 2.
 - [ ] 1.3 Prepare the synthetic turn set of D11 from the store copy's own titles and topics, plus hostile turns.
 - [ ] 1.4 Measure Python on the instrument at every level: request-thread CPU, process CPU, p50 and p95, served share per lane and resident memory. Keep the figures in the owner's private evidence.
@@ -14,7 +14,7 @@
 - [ ] 2.1 Write `native/read-core/protocol.json` and its drift test. Add the Python half of D1: framing, staging, the reader thread, the harness override and lazy start after an exit.
 - [ ] 2.2 Add the pins of D2: `pinned_read` and reader-gate slots held by the waiting thread, the loader thread for loads, the interrupt point of D9, and kill-then-exit on a missing reply.
 - [ ] 2.3 Add state by digest (D12): one sha256 per held identity, `state_missing` and `put_state`, and the input identities of D11 with the plane recheck and its one retry.
-- [ ] 2.4 Add the backstop and intent applier of D5 and D13: install the four block pins, run the release check inside the sent tombstone pin, rebuild each pinned block all or nothing, and apply filtered intents. Discard every reply after a fallback.
+- [ ] 2.4 Add the backstop and intent applier of D5 and D13: render the seven held blocks from the binary's selected units and pin them, run the release check inside the sent tombstone pin, and apply filtered intents. Discard every reply after a fallback.
 - [ ] 2.5 Build the replay child, which returns recorded packets and intents. Measure `R` quiet and at the live write rate, as p50 and p95, with the span that holds its tail. Apply the stop rule of D10, and report to the owner when it fires.
 
 ## 3. The port

@@ -48,7 +48,7 @@ The trace did not cover `sensed_model`, upkeep, working-set heat, `bootstrap.add
 Each invariant applies on every path in this change's scope, not only on the path where it was found.
 
 - **I1. The binary never writes.** Every write and every piece of request state that a Python activation leaves today still happens, once, with identical content. On a served or abstaining request, Python makes them from the binary's intents, after the backstop. On every other path, Python's own path makes them, and Python discards the binary's reply whole (D13).
-- **I2. Who decides governance does not change.** The binary reads Python's stored scope rows as they are. It ports the read-side decisions exactly. Python's final release check runs on every packet that the binary serves. It rebuilds every pinned block from the units that Python decided, with today's all-or-nothing rule (D5).
+- **I2. Who decides governance does not change.** The binary reads Python's stored scope rows as they are. It ports the read-side decisions exactly. Python's final release check runs on every packet that the binary serves. It renders every held block from the units that the binary selected, and guards each by today's rule for that block (D5).
 - **I3. Every binary read is pinned and bounded.** The Python thread that waits for a read holds the pin of a Python read of the same kind. It releases the pin only after the reply, or after the binary has exited (D2).
 - **I4. One input identity.** The binary and the backstop read every input at the generation that Python's request names, or the request reports `revision_skew` and names the input. Vector lanes follow Python's catch-up rule instead (D6, D11).
 - **I5. The gate measures the request's own work.** Both engines run warm, on one build, under the same load, with Rust serving at least the lanes that Python serves. A loaded arm compares only against decontended Python (D10).
@@ -174,11 +174,19 @@ Lexical, governance and release results stay exact.
 - What the backstop releases is what the caller gets.
 - Any item that the backstop removes counts as a governance diff.
 
-**Every pinned block comes from Python's decision.** Terminal egress guards four pinned blocks: skills, stance, domain profiles and positions (`egress.py`, the `guard_block` calls). One rule covers all four.
-1. Python installs each pin from the binary's intent (D13). A pin carries the block's served units, never a block that Python serves as is.
-2. Each block's `guard_block` decides the units as today, through `egress.classify_units` and, for positions, its page bounds.
-3. When every unit is kept, Python renders the block from those units. When any unit is withheld, the whole block becomes empty with the state `unavailable`, as today.
-4. Python never serves a block that the binary rendered. Parity compares the binary's block with Python's, and a difference counts as a release diff.
+**Every held block comes from Python's decision.** Terminal egress (`egress.py`) restores seven blocks from the invocation's pins:
+- the map (`context_views.pinned_map_block`);
+- the turn slice (`context_views.pinned_slice_block`);
+- task context (`context_task.guarded`, which rechecks each source version);
+- skills, stance, domain profiles and positions (each module's `guard_block`).
+
+One rule covers all seven.
+1. Python installs each pin from the binary's intent (D13). A pin carries the units that the binary selected: the map and slice items, the task-context sources and order, or the block's served units. It never carries a block that Python serves as is.
+2. Python renders each block from those units, with its own projection and rendering code. That work counts in `R` (D10).
+3. Each block's guard then decides the units as today. Any withheld unit, or for task context any failed source recheck, empties a unit block or task context whole as `unavailable`. The map and the turn slice drop withheld items, as `_guard_view_items` does today.
+4. Nothing that the binary rendered reaches the caller. Parity compares the binary's rendering with Python's, and a difference counts as a release diff.
+
+Terminal egress also reads request state that Python itself writes there, such as the profile-fit release (`_PROFILE_FIT_SOURCE`). The binary sends no intent for it.
 
 **Lazy lookups become data.** `membership.evaluate_subject` and `page_admission.subject_scopes` take the vault root and look up state lazily (`state_paths.pinned_lookups`, `governance/admitted_view.py`). The binary cannot call back into Python, so it receives those facts as data or reads them from the store.
 
@@ -233,13 +241,13 @@ Python has little budget left in these cases, so its packet is close to empty. O
 ### D10. The order of work and the gate
 
 **Step 1: the instrument.** The harness runs the managed service on a copy of a real store, kept in the owner's private state. The service runs its real background threads. A writer process and a second client add load.
-- **Load levels.** Quiet; a writer at the live write rate; and two levels of in-process background CPU, near the low and the high end of the live service's observed curve. The harness config holds each level's value, and the private evidence holds its source.
+- **Load levels.** Each level is defined by its workload: the number of concurrent clients, the writer's rate and the background jobs enabled. The levels are quiet, a writer at the live write rate, and two levels of background jobs chosen from the live service's observed curve. Each level's measured background CPU is its calibration, not its definition. The harness config holds the workloads, and the private evidence holds their source.
 - **Calibration.** `c` is the copy's quiet request-thread CPU per activation ÷ the live median for quiet calls. The harness recomputes `c` on each run. The instrument is valid when `c` lies between 0.5 and 2.
 - **The scaled budget** is 1 s × the smaller of `c` and 1. A copy that runs lighter than live tightens the bar, and calibration never loosens it.
 - **Repeats.** Every arm runs warm, after every index has loaded. The repeats are paired and alternate their order.
 
 **Step 2: the Python half against the replay child.** The harness builds the Python half of D1, D2, D5, D12 and D13 first, and runs it against the replay child. It measures `R`, Python's remainder, quiet and at the live write rate, as p50 and p95:
-- the wall time and request-thread CPU per activation for framing, state digests, the encoder, the backstop, applying intents and the MCP surface;
+- the wall time and request-thread CPU per activation for framing, state digests, the encoder, rendering the seven held blocks (D5), the backstop, applying intents and the MCP surface;
 - the span that holds `R`'s tail. The tail is expected in the backstop's reads (the `egress.cross_check` span, `_withheld_cross_check`), not in the writes of intents.
 
 **The stop rule.** This change pre-registers a maximum intrinsic speed-up of 4. The required speed-up is (Python's quiet wall p50 − `R`'s quiet p50) ÷ (the scaled budget − `R`'s quiet p50). When it exceeds 4, or `R`'s quiet p50 reaches the scaled budget, the programme stops before the port, and the owner decides.
@@ -341,15 +349,19 @@ A changed item has a new digest, so the binary never serves an old item under a 
 - the disclosure receipt at the boundary (`egress.emit_boundary_receipt`, in `commands.op_activate_context`), and the receipt for each refused unit (`egress.classify_units`);
 - the vocabulary-delta due-state claim (`vocabulary_delta`, `due_state.claim`), on delivery and on an empty compare;
 - the served-context row (`egress._record_served_activation`, `served_context.finalize`);
-- the pins of the four guarded blocks, written into `principal.invocation_served()` by `skills_context._pin`, `stance._pin`, `domain_profiles._pin` and `positions._pin`, which each module's `guard_block` reads at terminal egress;
+- the selected units of the seven held blocks, from which Python renders and pins each block into `principal.invocation_served()`:
+  - the map and turn-slice items, pinned through `context_views` for `pinned_map_block` and `pinned_slice_block`;
+  - the task-context sources and order, pinned as `context_task._remember_sources` does for `context_task.guarded`, with the projection cost that the guard reads;
+  - the served units of skills, stance, domain profiles and positions, pinned by each module's `_pin`;
+- the graph-quote access decision that `working_set.graph_quote_access` memoises for the invocation;
 - the selection heat for picked anchors (`working_set_heat.note_selection`) and the session's last served thread (`working_set_heat.note_session`);
 - background build requests and warming notes (`working_set_runtime._schedule_build`, `build_record.note_warming`).
 
 The call ledger entry (`query_log.log_activation_call`) stays in Python: `commands.op_activate_context` writes it in its outer `finally`, on every path.
 
 **The order.**
-1. Python installs the in-memory state that the backstop reads, such as the four block pins.
-2. The backstop runs, and rebuilds each pinned block by the rule of D5.
+1. Python renders the seven held blocks and installs their pins and the other state that the backstop reads (D5).
+2. The backstop runs and guards each held block by its own rule.
 3. Python applies the remaining intents, filtered by what the backstop removed. No release receipt, served-context row, heat mark or session mark names an item that the backstop withheld. The backstop writes its own refusal receipts, as it does today.
 
 **Every exit path (I1).** Python emits the boundary receipt in a `finally` block of `commands.op_activate_context`, so it receipts on every exit today. The Rust path keeps that block.
@@ -391,7 +403,8 @@ These items leave this change. A follow-up change is written only after the gate
 - **A second reader on the store.** → Every binary read is pinned and bounded (D2), and the drills of D11 test checkpoints, replacement and WAL growth.
 - **The binary's SQLite tokenises differently.** → The probe of D2 invalidates the run on any token difference.
 - **Large state that changes often.** A due-state projection that changes on many turns is sent again each time. Only a writer changes it, so the quiet stop rule does not see the resends. → `R` at the live write rate shows their cost, and the gate's loaded arms judge it.
-- **Decontended Python may not ship.** → A loaded arm with no decontended Python is not judged, and the quiet arm answers the gate alone (D10).
+- **Decontended Python may not ship.** → A loaded arm with no decontended Python is not judged, and the quiet arm answers the gate alone (D10). An unjudged arm judges nothing: such a pass says nothing about Rust under load.
+- **A quiet-only pass leaves the writer's cost unjudged.** → The gate reports `R` at the live write rate beside the quiet pass, so the owner sees it.
 
 ## Migration Plan
 
