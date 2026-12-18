@@ -103,6 +103,7 @@ from .published_admission import Admission, admission_of, deciding
 if TYPE_CHECKING:
     from . import note_types
     from . import unit_rows as unit_rows_module
+    from .bm25 import WordPosting
     from .governance.admitted_view import PageCut
     from .graph_released import Released
     from .name_mentions import ProseRegions
@@ -13809,7 +13810,7 @@ class LexicalStore:
     def _admitted_postings(
         conn: sqlite3.Connection, entry: _AdmittedStatisticsEntry, col: str,
         admitted_paths: set[str], words: Set[str],
-    ) -> dict[str, Mapping[str, int]] | None:
+    ) -> dict[str, WordPosting] | None:
         """The postings of `words` in the admitted corpus, counting the ones not yet
         kept, or None when the index cannot vouch for one of them.
 
@@ -13821,11 +13822,10 @@ class LexicalStore:
         """
         postings = entry.postings
         document_frequency = entry.statistics.document_frequency
-        # The corpus's own count answers a word no admitted page holds, so it is neither queried nor kept:
-        # kept, it would cost no slot and escape the bound.
-        held: dict[str, Mapping[str, int]] = {word: MappingProxyType({}) for word in words if not document_frequency.get(word, 0)}
-        held.update(postings.kept(words - held.keys()))
-        missing = sorted(words - held.keys())
+        # Missing words have implicit empty postings; caching them would escape the slot bound.
+        present = {word for word in words if document_frequency.get(word, 0)}
+        held = postings.kept(present)
+        missing = sorted(present - held.keys())
         if missing:
             if postings.keeps_page_terms:
                 counted = postings.counted_from_page_terms(missing, document_frequency)
@@ -14302,7 +14302,7 @@ class LexicalStore:
         params.extend(excluded_params)
         if admitted is not None:
             if narrowing is not None:
-                # This branch scores in Python, so the MATCH only selects rows.
+                # This branch scores on admitted statistics, so MATCH only selects rows.
                 params[0] = f"({match}) AND ({narrowing})"
             # Like carry statistics, filter MATCH rows before scoring; never serialize the whole admission set.
             ranking_clause += excluded_clause
@@ -14353,8 +14353,8 @@ class LexicalStore:
                         stage[call_spans.CANDIDATES] = len(paths)
                     call_spans.measure(call_spans.CANDIDATES, len(paths))
                     with call_spans.span(call_spans.LexicalStage.SCORING):
-                        return admitted.score_counts(
-                            admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
+                        return admitted_entry.postings.score(
+                            admitted, paths, postings, tokens, k, **filters,
                         )
                 columns = "p.path, fts.stemmed" if postings is None else "p.path"
                 # SQLite steps to the first row during execute, before iteration starts.
@@ -14375,8 +14375,8 @@ class LexicalStore:
                 with call_spans.span(call_spans.LexicalStage.SCORING):
                     if postings is None:
                         return admitted.score(candidates, tokens, k, **filters)
-                    return admitted.score_counts(
-                        admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
+                    return admitted_entry.postings.score(
+                        admitted, paths, postings, tokens, k, **filters,
                     )
             finally:
                 if owns_snapshot:

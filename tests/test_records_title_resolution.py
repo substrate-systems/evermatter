@@ -30,7 +30,7 @@ from test_collection_store_s1_gate import _until
 from test_collection_store_service import ON, Service, _coordinator_unreachable, call
 from test_governance_egress import write_rule, write_scope
 
-from evermatter import commands, writer_lease
+from evermatter import call_spans, commands, writer_lease
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import capability, runtime
@@ -79,6 +79,23 @@ def test_a_served_query_by_title_answers_what_the_manifest_path_answers(served, 
 
     assert by_path[1], "the collection must hold rows, or the comparison proves nothing"
     assert _answer(served, title) == by_path
+
+
+def test_a_served_title_reads_only_the_store_collections_that_carry_it(served, monkeypatch) -> None:
+    """Defect: a title read decided visibility and loaded the manifest of every store collection, so a
+    store with many collections spent seconds before the query ran. The store's title index names the
+    candidates; the migrated store holds three Records collections, and only one carries the title."""
+    spans = []
+    record = call_spans.record_span
+    monkeypatch.setattr(call_spans, "record_span", lambda name, *args, **kwargs: (
+        spans.append(name), record(name, *args, **kwargs))[1])
+
+    by_title = _answer(served, STORE_TITLE)
+
+    passes, checked = spans.count("records.inventory_store_discovery"), spans.count("records.inventory_store_visibility")
+    assert passes >= 1 and checked == passes, spans
+    assert spans.count("records.inventory_store_manifest") == passes
+    assert by_title == _answer(served, X3)
 
 
 def _retitle_dataset(root, title):
