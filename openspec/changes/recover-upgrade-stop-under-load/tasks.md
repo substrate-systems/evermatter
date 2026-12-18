@@ -18,4 +18,4 @@
 
 ## 4. Delivery
 
-- [x] 4.1 Run the strict OpenSpec gate, merge and release
+- [ ] 4.1 Run the strict OpenSpec gate, merge and release
