@@ -399,21 +399,6 @@ def test_v2_generic_write_of_a_non_markdown_file_without_a_source_page_is_refuse
 
 
 
-def test_a_write_path_that_spells_the_vault_another_way_still_seals(tmp_path):
-    """Windows can spell one folder with an 8.3 short name; a symlink is the portable stand-in."""
-    from evermatter import vocabulary_auxiliaries
-
-    root = tmp_path / "vault"
-    (root / "Knowledge Base").mkdir(parents=True)
-    alias = tmp_path / "alias"
-    alias.symlink_to(root, target_is_directory=True)
-    page = vault.PlannedWrite(
-        alias / "Knowledge Base/page.md", "# Page\n", create_only=True, expected_hash=vault.MISSING_CONTENT_HASH
-    )
-
-    assert vocabulary_auxiliaries.seal(root, primary=page, derived=[]).primary_path == "Knowledge Base/page.md"
-
-
 @pytest.mark.parametrize(
     "smuggled_name",
     [

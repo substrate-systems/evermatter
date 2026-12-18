@@ -21,7 +21,7 @@ from evermatter import server as server_module
 
 pytestmark = pytest.mark.skipif(not os.path.isdir("/proc/self/task"), reason="needs Linux /proc")
 
-TICK_MS = 1000 // os.sysconf("SC_CLK_TCK")
+TICK_MS = 1000 // os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 0  # Windows skips every test here
 
 
 @pytest.fixture(autouse=True)

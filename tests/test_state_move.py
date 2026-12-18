@@ -8,7 +8,6 @@ read is stubbed behind `_windows_service_parameters`.
 
 from __future__ import annotations
 
-import fcntl
 import importlib.util
 import os
 import plistlib
@@ -269,6 +268,7 @@ def test_a_link_that_cannot_be_made_rolls_every_location_back(
 def test_it_refuses_while_another_process_holds_a_lock_in_the_state_directory(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    fcntl = pytest.importorskip("fcntl")  # POSIX-only; a module-scope import breaks collection on Windows
     _install_old_layout(machine)
     lock = machine.old()["state"] / "mutation-locks" / "writer.lock"
     with lock.open("a+b") as held:

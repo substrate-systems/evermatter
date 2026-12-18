@@ -398,7 +398,7 @@ def stored_file_number(number: int) -> int:
     """Fold a device or file number into the signed 64-bit range of an SQLite INTEGER.
 
     Windows reports unsigned numbers of 64 bits, and of 128 bits on some volumes; sqlite3 raises
-    OverflowError for one above 2**63 - 1. A number SQLite already holds keeps its value, so stored rows stay valid.
+    OverflowError for one above 2**63 - 1. A number from 0 to 2**63 - 1 keeps its value, so stored rows stay valid.
     """
     folded = (number ^ (number >> 64)) & ((1 << 64) - 1)
     return folded - (1 << 64) if folded >> 63 else folded

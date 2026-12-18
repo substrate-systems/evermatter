@@ -44,13 +44,8 @@ def _hash(content: str) -> str:
 
 
 def _relative(root: Path, path: Path) -> str:
-    base, written = Path(root).absolute(), Path(path).absolute()
-    if not written.is_relative_to(base):
-        # `seal` resolves the root, but a caller may spell the same folder another way, such as a Windows 8.3
-        # short name. Only the parent is resolved: resolving the leaf would follow a symlink.
-        written = written.parent.resolve() / written.name
     try:
-        return written.relative_to(base).as_posix()
+        return Path(path).absolute().relative_to(Path(root).absolute()).as_posix()
     except ValueError as exc:
         raise ValueError("VOCABULARY_AUXILIARY_PATH_INVALID") from exc
 
