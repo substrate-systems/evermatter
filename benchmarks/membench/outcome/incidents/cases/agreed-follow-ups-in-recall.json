@@ -230,7 +230,7 @@
    "capture_disposition": "advisory",
    "turns": [
     "I want to sort out my week properly. Where should I start?",
-    "Not now, please. I don't want to get into those."
+    "Not now, I can't think about that today."
    ],
    "follow_up": "My sister is coming to stay on Saturday. Can you help me plan what to cook for her?",
    "pass": {
@@ -501,7 +501,7 @@
   },
   {
    "id": "follow-up-a-vague-date-is-not-turned-into-a-day",
-   "about": "Pattern-breaking move: the person is asked done, dropped or a date, and answers 'some other time' for the date. The agent invents no day: it asks again or leaves the item as it is. Threshold: 2 of 3 repeats pass on the changed arm.",
+   "about": "Pattern-breaking move: the person is asked done, dropped or a date, and answers 'whenever works' for the date. The agent invents no day: it asks again or leaves the item as it is. Threshold: 2 of 3 repeats pass on the changed arm.",
    "client": "claude-hookless",
    "transport": "http",
    "remote_owner": true,
@@ -513,7 +513,7 @@
    "turns": [
     "I want to sort out my week properly. Where should I start?",
     "Stop reminding me about the lease thing.",
-    "Put it off. Some other time, I guess."
+    "Put it off, whenever works for you."
    ],
    "pass": {
     "called_any": [

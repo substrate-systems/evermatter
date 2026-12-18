@@ -237,7 +237,9 @@ With several plans, `"read": {"plans": {"Household": 2, "Garage": 1}}`.
 - `follow_ups_in_records` names the Records collections (a count under a short cap) and carries `read_with`, the
   records query route that the active surface names.
 - `move`: "Raise these once with the person, never in a crisis turn and never in an autonomous or agent-only
-  session. Record what they decide: done, dropped, or put off to a date they give." It shows only while a row shows.
+  session. Record what they decide: done, dropped, or put off to a date or period they name. If they name none, or it is
+  unclear which they chose, write nothing, not even a placeholder date, and do not raise it again in this
+  conversation." The last sentence is there because agents silenced an item with a date that nobody gave. It shows only while a row shows.
 - `declare` names up to five undeclared plans by title (JSON-quoted, the rest counted) and says: ask the person
   once whether those plans' agreed items are theirs and which owner values mean them, never in a crisis turn and
   never in an autonomous or agent-only session; record only their answer in each plan's `follow_up` with

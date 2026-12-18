@@ -138,7 +138,9 @@ or default can place the item. An owner value matches the plan's list exactly, s
 Raise the served follow-ups once in a conversation with the person, whatever the first topic is. Never raise them in
 a crisis turn, or in an autonomous or agent-only session. When the person says "not now" and gives no date, stop the
 reminders for that conversation and write nothing. When the person asks you to stop the reminders, ask whether the
-item is done, dropped, or put off to a date. Record what the person decides:
+item is done, dropped, or put off to a date. When they name no date, or it is unclear which they chose, write nothing,
+not even a far-off placeholder date, and say that the item may come up in a later conversation. Record what the
+person decides:
 
 - Done or dropped: set a status of the `done` or `dropped` class (shipped: `completed` or `cancelled`).
 - Put off to a date: write the date to the plan's `deferred_until` field, and the person's words to its

@@ -105,6 +105,14 @@ no date. The person MAY say done, dropped or a date, and the agent SHALL record 
 - **WHEN** the person asks the agent to stop the reminders for an item and gives no reason
 - **THEN** the agent asks whether the item is done, dropped, or put off to a date
 
+### Requirement: An unclear answer about a follow-up writes nothing
+When the person's answer names no date, or leaves it unclear which of done, dropped or put off they chose, the agent
+SHALL write nothing. It SHALL NOT set a date that the person did not name, or a placeholder date, to silence the item.
+
+#### Scenario: The person cannot say which
+- **WHEN** the agent asks whether an item is done, dropped or put off, and the person answers "done or dropped, I don't know"
+- **THEN** the agent records nothing, sets no far-off date to silence the item, and says that it may come up in a later conversation
+
 ### Requirement: A dated later is written as a deferral, else as a start date
 When the person puts an item off to a date, the agent SHALL write it to `follow_up.deferred_until` when the plan
 declares it, and keep the person's words in `deferral_note` when declared. Otherwise it SHALL write the plan's start
