@@ -3177,7 +3177,9 @@ def link_corpus_coming(vault_root: Path, declined: str | None) -> bool:
     found the corpus absent, behind the vault's event checkpoint, or its lock held, this process
     keeps corpora in its cache, and the vault's change events are live. A lock holder may only be
     reading, so a held lock gets the warm too. Without the cache a warm keeps nothing, and without
-    live events no published corpus can be borrowed.
+    live events no published corpus can be borrowed. A store-mode vault gets no warm here: an
+    ordinary store-mode worker never had one, and a promoted worker, whose registry a rebaseline
+    left live, now matches it.
     """
     root = Path(vault_root)
     if not corpus_context_cache_enabled() or not find_corpus.file_events_serve(root, "vault"):

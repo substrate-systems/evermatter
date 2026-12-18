@@ -280,7 +280,7 @@ class PassBudget:
     foreground call waiting on other bulk work still takes priority over it.
     """
 
-    __slots__ = ("started", "waited", "work_until", "wait_share", "max_waited", "independent")
+    __slots__ = ("started", "waited", "work_until", "wait_share", "max_waited", "independent", "priced", "earned")
 
     def __init__(
         self, *, wait_share: float | None = None, max_waited: float | None = None, independent: bool = False,
@@ -291,16 +291,25 @@ class PassBudget:
         self.wait_share = wait_share
         self.max_waited = max_waited
         self.independent = independent
+        self.priced = 0.0
+        self.earned = 0.0
 
     def allowance(self, now: float, sharing: int = 1) -> float:
-        """Seconds this pass may still wait without breaking the floor, when ``sharing`` passes divide it."""
+        """Seconds this pass may still wait without breaking the floor, when ``sharing`` passes divide it.
+
+        Prices the work done since the last call at ``sharing`` and adds it to what earlier work earned.
+        """
         work = max(0.0, now - self.started - self.waited)
         # Charge the initial grace once. Counting previous waits as elapsed
         # work would let those waits buy more waiting and double the grace.
         share = wait_share() if self.wait_share is None else self.wait_share
         work_share = (1.0 - share) / max(1, sharing)
         wait_per_work = (1.0 - work_share) / work_share
-        allowed = MAX_YIELD_SECONDS + wait_per_work * work
+        # Price only the new work at today's count. Repricing all of it would leave a pass that
+        # shared the floor owing waits it already took, so it would give nothing to the next request.
+        self.earned += wait_per_work * max(0.0, work - self.priced)
+        self.priced = max(self.priced, work)
+        allowed = MAX_YIELD_SECONDS + self.earned
         if self.max_waited is not None:
             allowed = min(allowed, self.max_waited)
         return allowed - self.waited
@@ -435,7 +444,7 @@ def wait_while(waiting: Callable[[], bool], *, max_wait: float = MAX_YIELD_SECON
 
     For a wait that no foreground mark covers, such as a writer in another process that polls for the
     boundary this thread just released. The floors are `yield_to_foreground`'s: the cap, the pass's
-    progress share, and a thread that holds a boundary never waits. A thread that runs foreground
+    progress share (priced as if the pass were alone, since no request is counted here), and a thread that holds a boundary never waits. A thread that runs foreground
     work does wait, since a CLI maintenance run is one and the cap bounds it. A stop of an owned bulk
     scope ends the wait. It holds no lock; `waiting` must hold none either.
     """
