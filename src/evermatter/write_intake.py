@@ -4518,6 +4518,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                       else write_intake_notice.Retirement.none(time.time()))
             failed_rows, queued_rows, kept_rows = [], [], []
             own_failed, own_queued, own_kept, own_later = 0, 0, 0, 0
+            # The caller's kept saves past their grace, retired ones too: the other-login count must not take them.
+            own_kept_all = 0
             # The caller's retired failed saves, those of them a later save answered, and its retired kept saves.
             retired_failed, retired_later, retired_kept = 0, 0, 0
             for scope in scopes:
@@ -4577,12 +4579,25 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                         "ORDER BY intake.seq DESC LIMIT ?",
                         (scope, told_before, *since, _UNSETTLED_LIMIT),
                     ).fetchall()
-                    own_kept += conn.execute(
+                    announced_kept = conn.execute(
                         f"SELECT COUNT(*) {kept_source} {kept_where}", (scope, told_before, *since),
+                    ).fetchone()[0]
+                    own_kept += announced_kept
+                    own_kept_all += announced_kept if not announced else conn.execute(
+                        f"SELECT COUNT(*) {kept_source} {kept_where.removesuffix(announced)}", (scope, told_before),
                     ).fetchone()[0]
             all_failed = conn.execute(
                 "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),
             ).fetchone()[0]
+            # Another login's kept save past its grace waits on a sender who may never return, so it counts
+            # with the failed ones. The partial index holds only open kept rows, which the cell cap bounds.
+            all_kept = 0
+            if conn.execute("SELECT 1 FROM intake_receipt_counts WHERE state = ? AND n > 0", (KEPT,)).fetchone():
+                all_kept = conn.execute(
+                    "SELECT COUNT(*) FROM intake INDEXED BY intake_kept_grace "
+                    f"WHERE state = '{KEPT}' AND superseded_at IS NULL AND COALESCE(told_at, 0) <= ?",
+                    (told_before,),
+                ).fetchone()[0]
             older_own, older_unresolved = (0, 0) if complete else write_intake_access.older_failed_counts(conn, scopes)
             own_failed += older_own
     except FileNotFoundError:
@@ -4590,7 +4605,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     except Exception:  # noqa: BLE001 - an unreadable intake is a visible unknown and never fails the reply
         log.debug("write intake could not read unsettled saves for a reply", exc_info=True)
         return dict(_UNKNOWN_UNSETTLED)
-    others = max(0, all_failed - own_failed - older_unresolved)
+    others = max(0, all_failed - own_failed - older_unresolved) + max(0, all_kept - own_kept_all)
     # After `others`, which subtracts the caller's every failed save from the store's: a retired one is no other's.
     own_failed = max(0, own_failed - retired_failed)
     own_later = max(0, own_later - retired_later)

@@ -1603,4 +1603,7 @@ def test_another_sign_ins_old_save_leaves_a_list_with_nothing_old_as_it_was(
     _end_every_grace(vault)
     _fail_long_ago(vault, old, 30)
 
-    assert _reply_with_list(vault, first) == before
+    after = _reply_with_list(vault, first)
+    # The other sign-in's kept save past its grace is counted as another login's, and nothing else changes.
+    assert after["unsettled_writes"].pop("diagnostics")["other_logins_failed"] == 1
+    assert after == before
