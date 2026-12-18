@@ -182,7 +182,7 @@ A unit-grain citation for compact units changes the contract "Compact observatio
 
 ### D8. The Entity refusal names the operation that creates one
 
-When `create_note` refuses a field that `connections.create_entity` declares, such as `entity_type`, the refusal names that operation and its required fields. It reads those fields from the operation's own declaration (the create-entity entry in `operation_entries`), never from a list kept here. `create_note` gains no Entity path, because the skill teaches `connections.create_entity` for a new Entity. The recall-accuracy and uploads-and-saves programmes own that operation.
+When `create_note` refuses a field that `connections.create_entity` declares, such as `entity_type`, the refusal names that operation and its required fields. It reads those fields from the operation's own declaration (the create-entity entry in `operation_entries`), never from a list kept here. `create_note` gains no Entity path, because the skill teaches `connections.create_entity` for a new Entity. The uploads-and-saves programme owns that operation and its declaration.
 
 ### D9. A superseded recall lead says so
 
