@@ -2189,7 +2189,8 @@ def test_a_background_rebuild_of_the_projection_gives_way_to_a_request(stored, m
         return recompute(*args, **kwargs)
 
     with store_thread(stored):
-        _until(lambda: not due_state_queue.lost(stored), seconds=30)
+        # `lost` is also false before the store thread opens the queue, so wait for the queue itself.
+        _until(lambda: due_state_queue.serves(stored) and not due_state_queue.lost(stored), seconds=30)
         monkeypatch.setattr(due_state, "recompute", audited)
         monkeypatch.setattr(due_state_queue, "_sync", lambda: False)  # on its own thread, as the service runs it
         with foreground_priority.foreground():
