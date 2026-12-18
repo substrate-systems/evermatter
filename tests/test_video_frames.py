@@ -543,14 +543,18 @@ def test_a_stopped_window_read_says_where_it_stopped(video_vault, monkeypatch) -
 @codecs
 def test_the_mcp_exact_read_reports_the_frame_time_and_the_time_asked(video_vault, monkeypatch) -> None:
     path = _write(video_vault, clips.constant("c", 5, 10))
+    monkeypatch.setenv("EVERMATTER_VAULT_LABEL", "Archive")
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
     mcp = _build_server(monkeypatch)
     result = asyncio.run(mcp.call_tool(
         "inspect_memory", {"operation": "media.video", "arguments": {"path": path, "at_sec": 3.7}},
         run_middleware=True))
     meta = result.structured_content
+    assert meta["store"]["label"] == "Archive" and meta["store"]["read_only"] is True
     assert meta["frames"] == [{"index": 0, "timestamp_sec": 3.68}] and meta["requested_sec"] == 3.7
     assert list(meta)[0] == "outcome" and "on screen at 3.7 s" in meta["outcome"]
-    assert len(result.content) == 2
+    text, image = result.content
+    assert json.loads(text.text) == meta and image.type == "image"
 
 
 def test_unresolved_video_is_missing_before_decoder_loads(video_vault, monkeypatch) -> None:

@@ -424,3 +424,134 @@ def test_a_fetch_with_no_room_to_restore_answers_space_busy_not_a_server_error(v
     assert fetched.json()["code"] == "MEDIA_SPACE_BUSY"
     # Nothing here can be evicted, so waiting cannot help and the answer asks for no retry.
     assert "retry-after" not in fetched.headers
+
+
+@pytest.fixture
+def deferred_recording(
+        vault, source_schema, selected_store, monkeypatch, tmp_path):
+    from test_governance_egress import _external
+    from test_media_store import _offload
+
+    from evermatter import add, media_store, writer_lease
+
+    client = _served(vault, monkeypatch)
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    (tmp_path / "Knowledge Base/Sources").mkdir(parents=True, exist_ok=True)
+    recording = tmp_path / _write(tmp_path, "steps.flac", _stepped(3, 8000), 8000)
+    with request_scope(owner_principal(surface="mcp")), writer_lease.active_manager().mutation_guard(vault):
+        saved = add.add(vault, source_schema, title="Field recording", content="", source_type="session",
+            artifact=add.SourceArtifact(io.BytesIO(recording.read_bytes()), "steps.flac", "audio/flac"),
+            source_identity={"system": "archive", "record_id": "recording", "revision": "one"})
+    path = saved.artifact_path
+
+    with request_scope(_external()):
+        excerpt = commands.op_read_media(vault, media="audio", path=path).structured_content["excerpt"]["url"]
+        whole = commands.op_transfer_artifact(vault, operation="download", artifact=path)["deliveries"]["https"]["url"]
+    with request_scope(owner_principal(surface="mcp")):
+        _offload(vault, vault / path)
+        assert media_store.evict(vault, vault / path)
+
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    return client, path, whole, excerpt
+
+
+@codecs
+def test_issued_links_only_report_read_only_restore_while_the_caller_can_download(vault, deferred_recording, monkeypatch):
+    from test_governance_egress import _reset_governance_caches, write_rule, write_scope
+
+    client, path, whole, excerpt = deferred_recording
+    for url in (whole, excerpt):
+        response = client.get(url)
+        assert response.status_code == 409, response.text
+        assert response.json()["code"] == "MEDIA_RESTORE_READ_ONLY" and "retry-after" not in response.headers
+
+    from types import SimpleNamespace
+
+    from evermatter import auth_sessions, source_original_custody
+
+    original = source_original_custody.require_restorable
+    for url in (whole, excerpt):
+        for loss in ("session", "link"):
+            with monkeypatch.context() as during:
+                async def revoked(who):
+                    return False
+
+                def revoke(*args, loss=loss, **kwargs):
+                    if loss == "session":
+                        during.setattr(auth_sessions, "origin_session_active", revoked)
+                    else:
+                        during.setattr(upload_tokens, "time", SimpleNamespace(time=lambda: 10**12))
+                    return original(*args, **kwargs)
+
+                during.setattr(source_original_custody, "require_restorable", revoke)
+                response = client.get(url)
+                assert response.status_code == 404 and response.json()["code"] == "ORIGINAL_UNAVAILABLE"
+
+    write_scope(vault, paths=path.removeprefix("Knowledge Base/"))
+    write_rule(vault, ceiling=5)
+    _reset_governance_caches()
+    for url in (whole, excerpt):
+        response = client.get(url)
+        assert response.status_code == 404 and response.json()["code"] == "ORIGINAL_UNAVAILABLE"
+    assert not (vault / path).exists()
+
+
+@codecs
+def test_direct_restore_notice_rechecks_an_expiring_download_credential(deferred_recording, monkeypatch):
+    from types import SimpleNamespace
+
+    from evermatter import auth_sessions
+
+    client, path, _, _ = deferred_recording
+    token = upload_tokens.mint_bound("transport-secret", audience="owner")
+    direct = {"params": {"path": path}, "headers": {"Authorization": f"Bearer {token}"}}
+    assert client.get("/download", **direct).status_code == 409
+
+    async def expire(who):
+        monkeypatch.setattr(upload_tokens, "time", SimpleNamespace(time=lambda: 10**12))
+        return True
+
+    monkeypatch.setattr(auth_sessions, "origin_session_active", expire)
+    assert client.get("/download", **direct).status_code == 401
+
+
+@codecs
+def test_restore_notice_holds_when_the_vault_path_runs_through_a_symlink(vault, deferred_recording, tmp_path):
+    # The service takes its vault path as configured, unresolved, so a symlinked parent reaches the notice as given.
+    from evermatter import artifact_recovery, media_store
+
+    _, path, _, _ = deferred_recording
+    linked = tmp_path / "linked-parent"
+    linked.symlink_to(vault.parent, target_is_directory=True)
+    owner = owner_principal(surface="mcp")
+    for root in (vault, linked / vault.name):
+        notice = artifact_recovery.restore_notice(root, path, owner)
+        assert isinstance(notice, media_store.RestoreReadOnly), root
+
+
+@codecs
+@pytest.mark.parametrize("loss", ["policy", "exclusion"])
+@pytest.mark.parametrize("ranged", [False, True])
+def test_restore_notice_rechecks_release_after_the_session_wait(vault, deferred_recording, monkeypatch, loss, ranged):
+    from test_governance_egress import _reset_governance_caches, write_rule, write_scope
+
+    from evermatter import auth_sessions
+
+    client, path, whole, excerpt = deferred_recording
+    checks = []
+
+    async def withdraw(who):
+        checks.append(who)
+        if len(checks) == 2:
+            if loss == "policy":
+                write_scope(vault, paths=path.removeprefix("Knowledge Base/"))
+                write_rule(vault, ceiling=5)
+                _reset_governance_caches()
+            else:
+                (vault / "Knowledge Base/_access.yaml").write_text("excluded:\n  - Sources\n")
+        return True
+
+    monkeypatch.setattr(auth_sessions, "origin_session_active", withdraw)
+    response = client.get(excerpt if ranged else whole)
+    assert len(checks) == 2
+    assert response.status_code == 404 and response.json()["code"] == "ORIGINAL_UNAVAILABLE"

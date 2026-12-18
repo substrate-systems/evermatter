@@ -14,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from . import cloud_cell, identity_rewrite, maintenance_jobs
+from . import identity_rewrite, maintenance_jobs, serving_vault
 from .cli_ops import OpError
 from .governance import principal
 
@@ -105,8 +105,9 @@ class IdentityRewriteControl:
                 if previous["mode"] != mode or previous["preview"]:
                     raise OpError("MAINTENANCE_MODE_MISMATCH", "Name the mode shown in the reviewed preview.")
                 return {"run_id": write_run_id, "state": previous["state"], "started": False}
-            if cloud_cell.cloud_read_only_enabled():
-                raise OpError("CLOUD_CELL_READ_ONLY", "Wait until the cell serves writes.")
+            if serving_vault.frozen(self._vault_root):
+                # Not serving_vault.refusal(): a reviewed plan belongs to this cell, so no primary may take the start.
+                raise OpError(serving_vault.VAULT_READ_ONLY, "Wait until the cell serves writes.")
             view = self._job_status(run_id, reviewed_plan=True)
             if not view["preview"] or view["state"] != maintenance_jobs.COMPLETED:
                 raise OpError("MAINTENANCE_PLAN_REQUIRED", "Use the run ID of a completed preview.")
