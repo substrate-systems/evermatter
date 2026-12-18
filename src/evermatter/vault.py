@@ -10267,7 +10267,7 @@ def _inbound_target_forms(target_rel_path: str) -> tuple[str, str, str, str]:
     return target, full, managed_relative(full), target.rsplit("/", 1)[-1]
 
 
-def link_names(target_rel_path: str) -> tuple[str, str, str]:
+def page_link_names(target_rel_path: str) -> tuple[str, str, str]:
     """The names a wikilink can give this page: its full path, its path inside the managed tree, its basename."""
     _target, full, stripped, basename = _inbound_target_forms(target_rel_path)
     return full, stripped, basename

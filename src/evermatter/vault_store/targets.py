@@ -125,7 +125,7 @@ def inbound_links(
     # A form names the pages that a link in that form reaches: two pages may share a basename.
     reached: dict[str, set[str]] = {}
     for rel in targets:
-        for form in vault.link_names(rel):
+        for form in vault.page_link_names(rel):
             reached.setdefault(form, set()).add(rel)
     unimported: dict[str, list[vault.InboundLink]] = {rel: [] for rel in targets}
     released: dict[str, list[vault.InboundLink]] | None = None

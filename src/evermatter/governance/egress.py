@@ -7353,12 +7353,13 @@ def _held_fast_evidence(vault_root: Path, rel_path: str) -> Any | None:
         return None
 
 
-#: What a relocation preview says when the caller cannot read a page the move or embed changes in full.
+#: What a relocation preview says when the caller cannot read a page the move or embed changes in full. It names
+#: no list of changes that commit without a token: the gates live in semantic_writes, and a list here drifts.
 RELOCATION_WITHHELD_NEXT_ACTION = (
     "This preview shows no lines and gives no `transition_token`, because you cannot read in full every page this "
-    "change rewrites. Tell the owner that this move or embed can't be previewed here. A change that adds a line to a "
-    "profile page or adds a weak relation needs a client that can read both pages in full; any other change can be "
-    "sent without a token."
+    "change rewrites. Tell the owner that this move or embed can't be previewed here. You can send it without a token; "
+    "if that send is refused because the change needs a preview or a review, tell the owner that it needs a client "
+    "that can read every page it changes in full."
 )
 
 
