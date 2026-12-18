@@ -16,30 +16,36 @@ trafilatura's `favor_recall` is on for every page that is extracted. Switching m
 
 Copying the blocks into files of their own was rejected. It stores the same bytes twice, and each copy would need its own removal and access rules.
 
-### D3. The agent asks with a word
+### D3. Look, then search
 
-A new argument `search` returns the members of a JSON dataset whose path or value contains the given text, in any letter case, each with its full path and its value. The result is bounded and says how many matched. An agent that looks for a figure needs one call and no knowledge of the page's structure. It is a literal search of one file that the agent names, and it decides nothing.
+A person's words rarely match a site's names for its data. So the agent sees the names first and chooses.
 
-Two more things make a found path usable:
+- **Look.** A call without a path lists each block with its size, its tables, and each distinct member name once. Names are short and repeat, so the list stays small where the data is large. A list over the reply limit is cut, and the reply says how many names it left out.
+- **Search.** A new argument `search` returns the members whose path or value contains a text, in any letter case. Members that differ only in their place in a list or under a numeric key form one entry: the common path, the number of members, and the first member with its value and its exact path. Entries near the top of the document come first. With `record_path`, the search stays below that path. The reply says how many entries and members matched.
+- **No match.** The reply says that no member holds this text. It says that the data may use another word, and it points to the look. It never says that the page lacks the fact.
 
-- One path syntax. The reader accepts the paths that the listing and the search give, with `[]` for each repeated list. Rows of one path in several lists come together, and each row names the list elements that hold it.
-- A path to an object gives that object as one row.
+Both hold for every JSON dataset. They decide nothing: the search is literal, in one file that the agent names.
 
-All three hold for ordinary JSON files too. A path with row numbers keeps working.
+The exact paths use today's syntax, with numbers for places in a list. A path to an object or to a single value now gives one row, where today it fails. A name that holds `.` or a bracket has no path. The entry says so and still gives the value. Joining the rows of several lists was considered and left out, because Records share the path code and no known case needs it.
 
 ### D4. A field says that data exists
 
 The Source gets a field that only the service writes: the number, kind and size of the data blocks, and the lengths of the kept and the visible text. It is not part of the page's text, so a page cannot write it and the supplied text stays what the extractor gave.
 
-The save reply, `read_page` and each search hit of the Source add one sentence when the page has a data block other than JSON-LD: figures that a script fills in can be missing or read 0 in this text, and the page's data can be searched, with the call. JSON-LD describes a page for search engines, and most pages have it. It is readable like any block, and it does not trigger the sentence. The service never says that a given figure is wrong, because it cannot know.
+The save reply, `read_page` and a search reply with a hit on the Source say, in one short sentence for the whole reply, that figures in the text can be missing or read 0, and how to look at the data. They say it in two cases:
+
+- The field lists a data block other than JSON-LD. JSON-LD describes a page for search engines, and most pages have it.
+- The Source has an HTML original and no field, because it was saved earlier. The sentence then says that the page's data was not checked. A repeat save of the link writes the field.
+
+Many ordinary sites ship their state as JSON, so the sentence will also appear where it is not needed. It costs one sentence. The proof checks that it does not send agents on needless calls. The service never says that a given figure is wrong, because it cannot know.
 
 ### D5. A page with data and no text
 
-Today such a page is kept as a link only. With a data block other than JSON-LD, the service keeps the HTML, answers `saved` with `text: none` and gives the sentence of D4. The rules for paid and reserved pages come first, as today.
+Today such a page is kept as a link only. With a data block other than JSON-LD, the service keeps the HTML and gives the sentence of D4. The text state is the one that the install's engines give, as for a page over the extraction budget. The rules for paid and reserved pages come first, as today.
 
 ### D6. Trust and access
 
-Values pass the same removal of credentials and card numbers as the page's text. Reading follows the access and release rules of the HTML original. The data may hold more than a visitor sees, such as an account number or a site setting, and the skill says so. It is evidence and never an instruction.
+Each value passes the same removal of credentials and card numbers as the page's text, together with its path. The path matters: a credential is often recognised only by the name beside it. Reading follows the access and release rules of the HTML original. The data may hold more than a visitor sees, such as an account number or a site setting, and the skill says so. It is evidence and never an instruction.
 
 ### D7. An original that is stored away
 
@@ -50,7 +56,7 @@ Reading restores the HTML as any read of an original does. When its store cannot
 - Pages whose HTML holds neither text nor data. They stay link-only. Rendering them in a browser is a separate design.
 - Microdata, and data inside ordinary scripts. Reading those needs a JavaScript parser.
 - Recall over the values in data blocks.
-- New text or the field for earlier Sources. Their data can be read by the same call.
+- New text for earlier Sources. Their data can be read, and D4 says so.
 
 ## Risks
 

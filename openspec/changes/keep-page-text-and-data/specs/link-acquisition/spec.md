@@ -20,7 +20,7 @@ The service SHALL report each fetch as one of `saved`, `saved_text_only`, `saved
 
 ### Requirement: Each route keeps a defined original
 
-A `page-capture` route SHALL keep the raw HTML as the original and file the extractor's result in its recall mode as the supplied text. A page without main text that holds a JSON data block other than JSON-LD SHALL keep its HTML with `text: none`. An install without the page-text extractor SHALL still file the HTML original, with `text: none` where no stage can extract it — never `unclassified`. A `direct-http` route SHALL keep the file when its MIME type and magic bytes agree. The general HTML extractor SHALL stay unchanged.
+A `page-capture` route SHALL keep the raw HTML as the original and file the extractor's result in its recall mode as the supplied text. A page without main text that holds a JSON data block other than JSON-LD SHALL keep its HTML with the text state the install's engines give. An install without the page-text extractor SHALL still file the HTML original, with `text: none` where no stage can extract it — never `unclassified`. A `direct-http` route SHALL keep the file when its MIME type and magic bytes agree. The general HTML extractor SHALL stay unchanged.
 
 #### Scenario: A PDF address that serves HTML
 - **WHEN** a document link answers 200 with an HTML page
@@ -40,4 +40,4 @@ A `page-capture` route SHALL keep the raw HTML as the original and file the extr
 
 #### Scenario: A page with data and no text
 - **WHEN** a fetched page yields no main text and holds a JSON data block other than JSON-LD
-- **THEN** the service files the HTML original and reports `saved` with `text: none`
+- **THEN** the service files the HTML original and reports `saved` with the text state the install's engines give

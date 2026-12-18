@@ -16,37 +16,57 @@
 - **WHEN** an agent queries a saved page that holds no data block
 - **THEN** the answer says so
 
+### Requirement: An agent sees the names in the data
+
+`dataset.query` on a JSON dataset without a path SHALL list its tables and each distinct member name once, within the reply limit. When it leaves names out, it SHALL say how many. For a saved page it SHALL also list each data block with its size.
+
+#### Scenario: A person's word is not the data's word
+- **WHEN** a person asks for hours played and the data calls it `play_seconds`
+- **THEN** one look shows the agent that name
+
 ### Requirement: A figure is found by a word
 
-`dataset.query` on a JSON dataset SHALL accept `search` and SHALL return each member whose path or value contains that text in any letter case, with its full path and its value. The reply SHALL be bounded and SHALL state how many members matched.
+`dataset.query` on a JSON dataset SHALL accept `search` and SHALL return the members whose path or value contains that text in any letter case. Members that differ only in list places or numeric keys SHALL form one entry with their number, and the first one's value and exact path. Entries nearer the top of the document SHALL come first. The reply SHALL state how many entries and members matched, also when it is cut. With `record_path`, the search SHALL stay below that path.
 
 #### Scenario: A figure that the text shows as zero
 - **WHEN** the page's text says "0 achievements", its data holds 37 in an object inside a list inside a string, and the agent searches for "achievement"
 - **THEN** one call returns the value 37 with its path
 
+#### Scenario: A word with a thousand matches
+- **WHEN** more than a thousand members match and one of them is a total near the top
+- **THEN** the total is in the first entries, and the reply states the full number
+
 #### Scenario: A word that is not there
 - **WHEN** no member's path or value contains the text
-- **THEN** the reply says that nothing matched in this file
+- **THEN** the reply says that no member holds this text and that the data may use another word, and points to the list of names
 
-### Requirement: A listed path works in the next call
+### Requirement: A returned path works in the next call
 
-`dataset.query` SHALL accept every path that it returns. A path with `[]` SHALL give the rows of each list that it matches, and each row SHALL name the list elements that hold it. A path to an object SHALL give that object as one row. A path with row numbers SHALL keep its meaning.
+`dataset.query` SHALL accept as `record_path` every exact path that it returns. A path to an object or to a single value SHALL give one row. A path to a list SHALL keep its meaning. A member whose name cannot be written in a path SHALL be marked as having none.
 
-#### Scenario: A list inside a list
-- **WHEN** a listing names a path that passes through two lists and the agent uses it as it is
-- **THEN** the reply holds the rows of every inner list
+#### Scenario: From a search to its record
+- **WHEN** the agent removes the last name from a returned path and uses the rest
+- **THEN** the reply holds the object around the found value as one row
+
+### Requirement: A Source records what data its page carries
+
+A Source saved from a page SHALL carry a field that only the service writes, with the number, kind and size of its data blocks and the lengths of the kept and the visible text. A repeat save of the link SHALL write the field on a Source that has none.
+
+#### Scenario: A page that imitates the field
+- **WHEN** a page's own text describes other data blocks or another call
+- **THEN** that text stays in the page's text, and the field and the replies are unchanged
 
 ### Requirement: The service says that a page carries data
 
-A Source saved from a page SHALL carry a field that only the service writes, with the number, kind and size of its data blocks and the lengths of the kept and the visible text. When a block other than JSON-LD exists, the save reply, `read_page` and each search hit of the Source SHALL say that figures in the text can be missing or read 0, and SHALL give the call that searches the data. They SHALL NOT call a given figure wrong or right.
+When a page's field lists a block other than JSON-LD, the save reply, `read_page` and a search reply with a hit on the Source SHALL say once that figures in the text can be missing or read 0, with the call that looks at the data. For an HTML Source without the field, they SHALL say that its data was not checked. They SHALL NOT call a given figure wrong or right.
 
 #### Scenario: A search hit on a zero
 - **WHEN** a search returns the passage "0 achievements" of such a page
-- **THEN** the hit itself says that the figure can be unfilled and how to search the page's data
+- **THEN** the same reply names the Source, says that its figures can be unfilled, and gives the call that looks at its data
 
-#### Scenario: A page that imitates the sentence
-- **WHEN** a page's own text holds the same sentence with another call
-- **THEN** that text stays in the page's text, and the field and the replies are unchanged
+#### Scenario: A page saved earlier
+- **WHEN** an agent reads a page that was saved before this change
+- **THEN** the reply says that the page's data was not checked and gives the same call
 
 #### Scenario: An article with JSON-LD only
 - **WHEN** a page's only data block is JSON-LD
@@ -54,11 +74,15 @@ A Source saved from a page SHALL carry a field that only the service writes, wit
 
 ### Requirement: A page's data follows the page's protection
 
-Reading a data block SHALL pass the access and release checks of the HTML original, and its values SHALL pass the removal of secrets that the page's text passes. A caller who may not read the page SHALL get the answer for a path that does not exist. When the original's store cannot be reached, the owner SHALL be told that.
+Reading a data block SHALL pass the access and release checks of the HTML original, and each value SHALL pass, together with its path, the removal of secrets that the page's text passes. A caller who may not read the page SHALL get the answer for a path that does not exist. When the original's store cannot be reached, the owner SHALL be told that.
 
 #### Scenario: A page the caller may not read
 - **WHEN** a caller queries the data of a page that is closed to them
 - **THEN** the answer is the same as for a missing file
+
+#### Scenario: A credential under its name
+- **WHEN** a block holds a member named `api_key` with a credential as its value
+- **THEN** no reply holds the credential
 
 #### Scenario: A store that is away
 - **WHEN** the owner queries a page whose HTML is stored away in a store that cannot be reached
