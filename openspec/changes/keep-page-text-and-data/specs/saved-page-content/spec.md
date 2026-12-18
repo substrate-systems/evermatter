@@ -30,7 +30,7 @@
 
 ### Requirement: A figure is found by a word
 
-`dataset.query` on a JSON dataset SHALL accept `search` and SHALL return the members whose path or value contains that text in any letter case. Members that differ only in list places or numeric keys SHALL form one entry with their number, and the first one's value and exact path. Entries with the fewest path steps SHALL come first. The reply SHALL state how many entries and members matched, also when it is cut.
+`dataset.query` on a saved page or a JSON file SHALL accept `search` and SHALL return the members whose path or value contains that text in any letter case. Members that differ only in list places or numeric keys SHALL form one entry with their number, and the first one's value and exact path. Entries with the fewest path steps SHALL come first. The reply SHALL state how many entries and members matched, also when it is cut.
 
 #### Scenario: A figure that the text shows as zero
 - **WHEN** the page's text says "0 achievements", its data holds 37 in an object inside a list inside a string, and the agent searches for "achievement"
