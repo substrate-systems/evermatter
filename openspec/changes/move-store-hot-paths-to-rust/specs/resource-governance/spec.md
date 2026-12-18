@@ -2,7 +2,7 @@
 
 ### Requirement: Warm and maintenance threads give way to requests
 
-Each background thread in the serving process, other than the store thread, the replica publisher and the projector, SHALL yield to requests, start after a quiet gap, or stay with a stated reason. A yielding thread SHALL run each whole-vault step in its bulk scope, and SHALL NOT wait while holding a mutation boundary. Passes that meet one request SHALL share one progress floor. Background native pools SHALL have bounded thread counts.
+Each thread in the serving process other than request threads and the store thread SHALL yield to requests or start after a quiet gap. It MAY stay as it is only when a request needs its product at once, with the reason stated where it starts. A yielding thread SHALL run each whole-vault step in its bulk scope, and SHALL NOT wait while holding a mutation boundary. Passes that meet one request SHALL share one progress floor. Background native pools SHALL have bounded thread counts.
 
 #### Scenario: A yielding thread parks while a request runs
 

@@ -66,16 +66,14 @@ This group starts now and does not wait for spike 1.
 - [ ] 3.2 Give each thread its treatment. Add yield points to threads that have none, run every whole-vault step inside its bulk scope, and split long units, the sweep's known-hash read and its post-walk loop among them. Start waiting threads after a quiet gap or their maximum wait, and bound background native pools. Passes that meet the same request share one progress floor, which the wait share setting sets for every pass without a share of its own.
   - Proof: for each treated thread, a test starts the thread and an activation together. The thread parks at its next yield point or waits to start until the activation ends. Under a continuous request stream, a waiting thread starts by its maximum wait.
 - [ ] 3.3 Decide whether a child process runs the sweep's detection walk (D3, "The child: deferred"). On the releases that carry every treatment of 3.2, count real recalls over seven days as D3 sets out.
-  - Proof: this task records each of D3's three conditions, whether the child is built or closed, and the private report that holds the numbers. A verdict to build names the new change that carries the child's requirements.
+  - Proof: this task records each of D3's three conditions, whether the child is built or closed, and the private report that holds the numbers. A verdict to build names the new change that carries the child's requirements. The same sampling shows that no slow call overlaps a thread without its treatment.
 - [ ] 3.4 Build D3's contention drill on a scratch vault, and add one nightly repeat to `latency-measurements.yml`. Run it on today's code and on the interim, with five repeats each, on manual dispatch.
   - Proof: the drill on the interim meets both of D3's gate results. This task records the verdict and the private report that holds the numbers.
 - [x] 3.5 Run D4's check now: install the service profile on a free-threaded interpreter, import every module and read `sys._is_gil_enabled()`.
   - Proof: this task records the result and the modules that turned the GIL back on.
   - Done: the check failed, so D4 holds. The profile does not install from wheels: `rawpy` publishes no free-threaded wheel, and `safetensors` publishes only abi3 wheels, which a free-threaded interpreter does not load. With `rawpy` left out, every Evermatter module imports with the GIL off, but the model stack loads lazily. Imported one per process, `lxml.etree`, `ctranslate2._ext` and `triton._C.libtriton` turn the GIL back on.
-- [ ] 3.6 After the release is live, sample the personal service's per-thread CPU and match each slow call against the background threads that overlapped it.
-  - Proof: the owner's private evidence shows no slow call that overlaps a thread without its treatment.
 
 ## 4. Closure
 
-- [ ] 4.1 Archive this change with `openspec archive` once tasks 1.2, 1.3 and 3.1 to 3.6 are done. Tasks 1.4 to 1.6, 1.8 and group 2 do not run, because 1.3 stopped them. Task 1.2 holds the archive until a syscall tracer verifies the opens that native code closes between two samples. Run the strict gate before and after.
+- [ ] 4.1 Archive this change with `openspec archive` once tasks 1.2, 1.3 and 3.1 to 3.5 are done. Tasks 1.4 to 1.6, 1.8 and group 2 do not run, because 1.3 stopped them. Task 1.2 holds the archive until a syscall tracer verifies the opens that native code closes between two samples. Run the strict gate before and after.
   - Proof: the strict gate passes before and after the archive.
