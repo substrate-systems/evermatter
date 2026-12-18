@@ -9,7 +9,8 @@ recall, for a packet that leaves the turn open, and for retrieval diagnostics.
 fused into one ranking. A natural-language query reaches pages that do not contain its words.
 
 - **Exact lookups.** For a name, a code identifier or an exact phrase, use
-  `search_memory(query="<term>", options={"mode": "keyword"})`. It returns no hit rather than a fuzzy one.
+  `search_memory(query="<term>", options={"mode": "keyword"})`. Quote a phrase of two or more words:
+  a single word or a quoted phrase returns no hit rather than a fuzzy one, and unquoted words can match in part.
   The `vector` mode is a diagnostic aid.
 - **Scope.** Search covers the managed root. `options={"scope": "vault"}` covers the whole vault,
   and `options={"widen_outside_kb": true}` keeps some places for pages outside it. Neither overrides

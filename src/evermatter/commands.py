@@ -2945,9 +2945,9 @@ def op_find(
     Args:
         query: Free-text search string. In "hybrid"/"vector" mode it's
             embedded with bge-base for semantic recall. In "keyword" mode
-            it's tokenized on whitespace and every token must appear in
-            title or body (any order) — `contract employment` matches a
-            page about "employment contract". Empty string always falls
+            pages that hold every word in title or body (any order) come
+            back; when none does, unquoted words rank by BM25. A quoted
+            phrase or a single word stays exact. Empty string always falls
             back to "most-recent filtered" behaviour regardless of mode.
         types: Filter to these page types (source, research-note, insight, failure, pattern, experiment, production-log, entity).
         projects: Filter to pages whose `project` or `projects:` includes any of these keys.
@@ -3002,7 +3002,7 @@ def op_find(
             case-insensitive substring matching, sorted by `updated:`.
             "vector" is vector-only (testing aid). BM25 corpus is
             Snowball-stemmed so "regulation" reaches pages with
-            "regulator"; keyword mode stays strict-substring. If the
+            "regulator"; a literal keyword match is strict-substring. If the
             embedding sidecar hasn't been built yet, hybrid degrades
             to BM25-only; run `audit_fix(rebuild_embeddings=true)` to
             populate it.
