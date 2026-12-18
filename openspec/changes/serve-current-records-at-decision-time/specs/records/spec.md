@@ -21,12 +21,12 @@ Each row of the queried store collection under a `query_records` reply's `rows`,
 
 ### Requirement: Other replies promise no row age
 
-A related row that a reference brings in, a Planning row, an exact-title match, a SQL result and a timeline SHALL carry no row age. An exact-title reply with matches SHALL say in its summary that a query of the row shows when it last changed.
+Any other reply that shows row values promises no row age and no date-passed note. Examples are a related row that a reference brings in, a Planning row, an exact-title match, the `subject_records` block, a SQL result and a timeline. An exact-title reply with matches SHALL say in its summary that they show no age, and that a query of the row by its key does.
 
 #### Scenario: An exact-title match shows no age
 
 - **WHEN** `query_records` finds a row by its exact title
-- **THEN** the match carries no `changed`, and the reply's summary says that a query of the row shows its age
+- **THEN** the match carries no `changed` and no date-passed note, and the summary says that a query of the row by its key shows its age
 
 ### Requirement: Row age is withheld where it cannot be honest
 
@@ -49,7 +49,7 @@ A reply with rows of a file collection SHALL state once that their ages are unkn
 
 ### Requirement: A date that passed since a row last changed is stated
 
-A `query_records` row SHALL carry a note for each readable field typed `date` whose value is later than the row's last change and earlier than the owner's local today. The note SHALL read "<field> <value> has passed since this row last changed (<last change>)". The rule SHALL read field types and times only, never a field name or a word, and SHALL need no declaration.
+A row that carries `changed` SHALL carry a note for each field typed `date` that it shows, when the value is later than the row's last change and earlier than the owner's local today. The note SHALL read "<field> <value> has passed since this row last changed (<last change>)". The rule SHALL read field types and times only, never a field name or a word, and SHALL need no declaration.
 
 #### Scenario: A renewal date passes with no change
 

@@ -485,7 +485,7 @@ def lookup(writer, values, *, private):
                 return {"summary": "No Records collections are available to check.", "coverage": "complete",
                         "matches": []}
             matches, continuation = _page(session, scopes, request, token, codec)
-            summary = "Found matching Records rows; query a row to see when it last changed." if matches else "Found no matching title in the collections checked."
+            summary = "Found matching Records rows. They show no age; a query of the row by its key does." if matches else "Found no matching title in the collections checked."
             summary += _unchecked_note(unchecked)
             payload = {"summary": summary, "coverage": "partial" if unchecked else "complete", "matches": matches}
             if continuation is not None:

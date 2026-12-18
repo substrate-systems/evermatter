@@ -25,7 +25,7 @@ The code facts below are read on `origin/main` at d65ba407ad.
 
 - A strongly reached collection stays visible in recall, with its currency and honest truncation.
 - The agent gets a structured next step that holds the full query whenever rows were cut.
-- Every served row says when it last changed, and a date that passed since then is stated as fact.
+- The rows that recall's records block and a row query serve say when they last changed, and a shown date that passed since then is stated as fact. Decision 4 lists these replies; no other reply makes the promise.
 
 **Non-Goals.**
 
@@ -63,7 +63,14 @@ Constraint 2 applies here. The pointer is therefore `next_action`, with the call
 
 ### 4. A row page, a `latest` row and the records block carry `changed`
 
-The promise covers a closed list: the records block's rows, each row under a `query_records` reply's `rows`, and the row of a `latest` aggregate. Two producers mark them, `row_ages.mark_reply` for a flat reply and `row_ages.for_page` for a typed or reference page. The list is closed on purpose: a promise for every query path is an open set that no test can cover. An exact-title match, a SQL result and a timeline carry no age. The title lookup finds a row and names it, so its summary sends the agent to the row query, which shows the age. SQL returns the columns that the statement names, and a timeline dates each value itself. Marking the title lookup's matches is a later change.
+The promise, of an age and of a date-passed note, covers a closed list: the records block's rows, each row under a `query_records` reply's `rows`, and the row of a `latest` aggregate. Two producers mark the query rows: `row_ages.mark_reply` for a flat reply and `row_ages.for_page` for a typed or reference page. A promise for every query path is an open set that no test can cover, so any reply outside the list promises neither, whatever rows it shows. Today these are:
+
+- **An exact-title match.** The lookup finds a row and names it. Its summary says that the matches show no age and that a query of the row by its key does.
+- **The `subject_records` block.** It answers with sums, and its newest rows show which orders the sums count.
+- **A SQL result.** It returns the columns that the statement names.
+- **A timeline.** `written_at` dates the value that the span tracks. It does not date the other values that `columns` adds.
+
+The last three say nothing about age in the reply; the guidance says it once for all of them. A caller who needs the age queries the row. Marking title matches and the newest rows of `subject_records` is the first item of this programme's next Records change.
 
 `changed` is the one name for a row's last change, as rows in last-change order already carry it. No second name is added.
 
@@ -75,7 +82,7 @@ The promise covers a closed list: the records block's rows, each row under a `qu
 
 ### 5. The date-passed note reads types and times only
 
-A new module, `record_currency`, holds one pure function over a row's values, the field types, the owner's local day (`time_zone_setting`, as the agenda reads it) and the row's `changed`. It needs no declaration.
+A new module, `record_currency`, holds one pure function over a row's values, the field types, the owner's local day (`time_zone_setting`, as the agenda reads it) and the row's `changed`. It needs no declaration. It covers the closed list of decision 4 and reads the values that the reply shows, so a query whose `columns` leave a date field out gets no note for it.
 
 - It reads the owner's today from the real clock, as the rest of the read does. The proof seeds a passed date on the harness side (task 4.1), so no product setting changes.
 - It fires for each readable field typed `date` whose value is later than the row's last change and earlier than the owner's today.
