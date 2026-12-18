@@ -56,6 +56,7 @@ tests/test_hosted_secret_handoff.py
 tests/test_hosted_terraform_contract.py
 tests/test_incident_attachment_cases.py
 tests/test_incident_collection_checks.py
+tests/test_incident_connectors.py
 tests/test_incident_interrupted_write.py
 tests/test_incident_one_step_upload_cases.py
 tests/test_incident_openai_http.py
@@ -200,6 +201,7 @@ tests/test_served_write_load.py
 tests/test_service_installers.py
 tests/test_transactional_writes.py
 tests/test_unattended_install.py
+tests/test_unattended_recovery.py
 tests/test_unsupported_platform_disclosure.py
 tests/test_utility_glm_profile.py
 tests/test_utility_metered_limits.py

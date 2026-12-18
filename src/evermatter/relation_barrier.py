@@ -92,13 +92,14 @@ FALLBACK_PROSE_CLAUSE = (
     " When the evidence states no relation at all, drop the edge and keep the link in the body "
     "as a prose link."
 )
-#: What a preview that lists weak relations tells the agent to do next.
-WEAK_PREVIEW_NEXT_ACTION = (
+#: What a preview that lists weak relations tells the agent to do next; `call` and `proof` name the call that commits.
+_WEAK_PREVIEW_STEP = (
     "This write adds a weak relation, which says the least that could be true. Read `weak_relations`: "
-    "each lists the relations that could replace it. Send the same call with `review` set to this "
-    "preview's `review_token` only when the weak relation is the truest one; otherwise name a listed "
-    "relation instead."
+    "each lists the relations that could replace it. Send {call} with {proof} only when the weak "
+    "relation is the truest one; otherwise name a listed relation instead."
 )
+WEAK_PREVIEW_PROOF = "`review` set to this preview's `review_token`"
+WEAK_PREVIEW_NEXT_ACTION = _WEAK_PREVIEW_STEP.format(call="the same call", proof=WEAK_PREVIEW_PROOF)
 #: The remediation each refusal code carries when its refusal does not state its own.
 REMEDIATIONS = {
     CODE: REMEDIATION,
@@ -174,10 +175,12 @@ MAX_LISTED_EDGES = 8
 Weak = Literal["refuse", "list", "skip"]
 
 
-def weak_preview_next_action(edges: Sequence[WeakEdge]) -> str:
+def weak_preview_next_action(
+    edges: Sequence[WeakEdge], proof: str = WEAK_PREVIEW_PROOF, call: str = "the same call",
+) -> str:
     """What a preview that lists these weak relations tells the agent to do next."""
     prose = any(not edge.entities for edge in edges)
-    return WEAK_PREVIEW_NEXT_ACTION + (FALLBACK_PROSE_CLAUSE if prose else "")
+    return _WEAK_PREVIEW_STEP.format(call=call, proof=proof) + (FALLBACK_PROSE_CLAUSE if prose else "")
 
 
 def _edge(writer: str | None, key: str, target: str) -> str:

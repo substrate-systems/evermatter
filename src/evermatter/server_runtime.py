@@ -69,6 +69,12 @@ def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
         return
     if not capability.vault_store_first_start_enabled() or mode.store_mode_active(vault_root):
         return
+    from . import serving_vault
+
+    if serving_vault.read_only(vault_root):
+        # A vault set read-only for a move restarts to drain its work; a migration then would change it mid-move.
+        log.warning("this vault serves read-only, so its first start leaves it file mode until the mode is lifted")
+        return
     if os.environ.get(STORE_MIGRATION_OWNER_ENV) == "supervisor":
         # The supervisor that started this worker runs the migration after verifying it; ingress stays paused until then.
         log.warning("the managed upgrade owns this vault's store migration; first start leaves it file mode")

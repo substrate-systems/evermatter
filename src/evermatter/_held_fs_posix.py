@@ -96,7 +96,10 @@ _IDENTITY_FLAGS = (
 
 
 def _names(descriptor: int, keep_file: Callable[[str], bool] | None = None) -> Iterator[str]:
-    scan_descriptor = _dup(descriptor)
+    # A fresh open, not a dup: a dup shares the held descriptor's read position, and btrfs then lists only the
+    # entries present when that position was last rewound. Same reason as `directory_listing.scan`, kept here on the
+    # module's native seam; no held folder here is opened with O_NOATIME, so there is no flag to carry.
+    scan_descriptor = _open(".", _DIRECTORY_FLAGS, dir_fd=descriptor)
     try:
         with _scandir(scan_descriptor) as children:
             for child in children:

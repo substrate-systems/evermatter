@@ -11,7 +11,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-
 from test_media_store import selected_store as selected_store
 
 from evermatter import reserved_paths
@@ -561,7 +560,7 @@ def test_application_logs_remove_encoded_artifact_authority(vault, monkeypatch, 
 def test_raw_release_and_receipt_use_the_computed_copy_digest(vault, monkeypatch, tmp_path):
     from test_governance_egress import _receipt_records
 
-    from evermatter import commands
+    from evermatter import artifact_recovery, commands
     from evermatter.governance import egress, raw_protection
     from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
     from evermatter.writer_lease import invoke_command
@@ -602,6 +601,8 @@ def test_raw_release_and_receipt_use_the_computed_copy_digest(vault, monkeypatch
     private.mkdir(mode=0o700)
     copied = reserved_paths.copy_generic_file(vault, saved["path"], private / "original")
     assert raw_protection.permits(vault, saved["path"], who, snapshot=original)
+    # This grant needs the original's digest. A deferred restore cannot prove that release.
+    assert not artifact_recovery.permits_restore_notice(vault, saved["path"], who)
     read = reserved_paths.read_generic_bytes
 
     def no_original(root, path, **kwargs):
@@ -737,7 +738,11 @@ def test_native_admission_restores_signed_authorization_context_for_the_same_log
 
     from evermatter import artifact_recovery, upload_tokens
     from evermatter.governance.authorization_session_lifecycle import AuthorizationSessionContext
-    from evermatter.governance.principal import ClientBinding, OriginSessionBinding, RequestPrincipal
+    from evermatter.governance.principal import (
+        ClientBinding,
+        OriginSessionBinding,
+        RequestPrincipal,
+    )
 
     monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "transport-secret")
     monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "private-authority")

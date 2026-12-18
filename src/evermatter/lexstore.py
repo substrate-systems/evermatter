@@ -1382,6 +1382,13 @@ def _eligibility_predicate(
     if not eligibility.has_unit_axis:
         return sql, params
     unit_sql, unit_params = _eligibility_sql(conn, eligibility.expr, unit_missing=False, labels=labels)
+    from . import semantic_index
+    from .vault_store import read as store_read
+
+    if store_read.parser_pass_serving(conn):
+        # A stale unit cannot qualify its page for a unit filter. The independent page predicate still applies.
+        unit_sql = f"u.parser_version IS ? AND ({unit_sql})"
+        unit_params = [semantic_index.PARSER_VERSION, *unit_params]
     return (
         f"({sql}) OR EXISTS(SELECT 1 FROM {lexical_source(conn, 'semantic_units')} u "
         f"WHERE u.parent_path = p.path AND u.{scope_column} = 1 AND ({unit_sql}) IS NOT 0)",
@@ -1953,11 +1960,15 @@ def _unit_hit(row: tuple, unit: Any, score: float | None) -> SemanticUnitLexical
     )
 
 
-def _require_current_parser(conn: sqlite3.Connection) -> None:
+def _require_current_parser(conn: sqlite3.Connection, *, exact: bool = False) -> None:
+    """Refuse while a pass records the running parser, unless this is an answer read (`serving_answers`).
+
+    An `exact` read reports a count that a page the pass has not reached could change, so it refuses
+    and its caller reports unknown. Every other call site is an answer read and says so.
+    """
     from .vault_store import read as store_read
 
-    registry = store_read.derived_registry(conn)
-    if registry is not None and registry.parser_behind:
+    if store_read.parser_withheld(conn, exact=exact):
         raise CatalogUnavailable(CatalogReadiness("stale", False, backend()))
 
 
@@ -1978,7 +1989,10 @@ class _SelectedUnits:
     touched parent once, from its page row's stored summary, with the page's
     selected instance; a page the caller may not see is never interpreted.
     An admitted page whose selected coverage is incomplete makes the dependent
-    answer unavailable (`require_complete`), never exact-empty.
+    answer unavailable (`require_complete`), never exact-empty. While a registry
+    pass records a newer parser, a page whose stored summary is complete but of the
+    earlier parser is not unavailable: it answers as a page hit and its units are
+    left out by `AdmittedParents`.
     """
 
     def __init__(
@@ -1989,7 +2003,7 @@ class _SelectedUnits:
         from .governance import egress
         from .vault_store import read as store_read
 
-        _require_current_parser(conn)
+        _require_current_parser(conn)  # answer read: a stale parent answers as a page hit (`AdmittedParents`)
         # Decided on the first parent touched: a query that proposes no row
         # pays no release decision.
         decided: dict[str, Any] = {}
@@ -2020,7 +2034,7 @@ class _SelectedUnits:
         self.interpretations = semantic_index.Interpretations(vault_root)
         self.parents = semantic_index.AdmittedParents(
             self._summaries, allowed=lambda path: allowed_many([path])[path], allowed_many=allowed_many,
-            interpretations=self.interpretations,
+            interpretations=self.interpretations, parser_pass=store_read.parser_pass_serving(conn),
         )
 
     def _summaries(self, paths: list[str]) -> dict[str, Any]:
@@ -4925,14 +4939,26 @@ def _read_catalogue_rows(
         else "p.rowid IN (SELECT rowid FROM fts)" if paths is None
         else "EXISTS(SELECT 1 FROM fts WHERE fts.rowid = p.rowid)"
     )
-    # One step, not one per row: sqlite3 releases the GIL around every step, so a per-row read convoys behind busy
-    # threads. Every column is TEXT or INTEGER, so the JSON round trip keeps each value exact.
-    (found_json,) = conn.execute(
-        "SELECT json_group_array(json_array(p.path, p.title, p.emitted_parent_path, p.in_vault, p.in_kb, "
-        f"(1{raw_clause}), p.content_hash, {has_text}, p.rowid, p.updated, p.is_nav)) FROM {pages_from}",
-        (*raw_params, *wanted),
-    ).fetchone()
-    found = json.loads(found_json)
+    def collect(columns: str, source: str, parameters: tuple) -> list:
+        from .query_engine import packed
+
+        # Each step releases the GIL, so batch these TEXT, INTEGER and NULL values. Even when each row
+        # fits, the JSON aggregate can exceed this connection's length limit. Replay the same snapshot.
+        try:
+            (result,) = conn.execute(
+                f"SELECT json_group_array(json_array({columns})) FROM {source}", parameters,
+            ).fetchone()
+        except sqlite3.Error as error:
+            if not packed.too_big(error):
+                raise
+            return conn.execute(f"SELECT {columns} FROM {source}", parameters).fetchall()
+        return json.loads(result)
+
+    found = collect(
+        "p.path, p.title, p.emitted_parent_path, p.in_vault, p.in_kb, "
+        f"(1{raw_clause}), p.content_hash, {has_text}, p.rowid, p.updated, p.is_nav",
+        pages_from, (*raw_params, *wanted),
+    )
     # A page with no content hash is an unparseable one, whose text is its identity (`_page_identity`).
     unparsed = [row[0] for row in found if row[6] is None and row[7]]
     texts = dict(conn.execute(
@@ -4952,12 +4978,9 @@ def _read_catalogue_rows(
         unit_revisions if paths is None
         else f"json_each(?) AS wanted CROSS JOIN {unit_revisions} ON parent_path = wanted.value"
     )
-    (revisions_json,) = conn.execute(
-        f"SELECT json_group_array(json_array(parent_path, revision)) FROM {revisions_from}", wanted
-    ).fetchone()
     revisions = {
         parent_path: (revision, _framed(parent_path, revision.encode()))
-        for parent_path, revision in json.loads(revisions_json)
+        for parent_path, revision in collect("parent_path, revision", revisions_from, tuple(wanted))
     }
     return rows, revisions
 
@@ -13208,7 +13231,7 @@ class LexicalStore:
             from .vault_store import read as store_read
             from .vault_store import rederive
 
-            _require_current_parser(conn)
+            _require_current_parser(conn)  # answer read: page-level title lookup
             registry = store_read.derived_registry(conn)
             if registry is not None and (
                 registry.owner_schema_version is None
@@ -13277,7 +13300,7 @@ class LexicalStore:
         """
         def query(conn: sqlite3.Connection):
             context = query_context or RequestQueryContext(self.vault_root, visible, status_basis)
-            _require_current_parser(conn)
+            _require_current_parser(conn)  # answer read: term statistics only rank the hits
             if context.visible is not visible or context.status_basis is not status_basis:
                 raise ValueError("query context belongs to another reader or lifecycle basis")
             admitted = self._request_admitted_paths(conn, context)
@@ -13397,7 +13420,7 @@ class LexicalStore:
         exclude_statuses: tuple[str, ...] = (),
     ) -> CatalogQueryResult[dict[str, tuple[str, ...]]]:
         def query(conn: sqlite3.Connection) -> dict[str, tuple[str, ...]]:
-            _require_current_parser(conn)
+            _require_current_parser(conn)  # answer read: page-level term lookup
             col = "in_vault" if scope == "vault" else "in_kb"
             clause, params = _excluded_rows_clause(
                 navigation=exclude_navigation,
@@ -13536,7 +13559,7 @@ class LexicalStore:
         """The pinned snapshot's revision, recall checkpoints and catalogue identity."""
         from . import semantic_index
 
-        _require_current_parser(conn)
+        _require_current_parser(conn)  # answer read: the snapshot's identity, which every answer keys on
         return (
             self._frequency_revision(conn),
             ("parser_version", semantic_index.PARSER_VERSION),
@@ -14126,7 +14149,7 @@ class LexicalStore:
         term_selection: dict[str, int] | None = None,
         retained_query_units: list | None = None,
     ) -> list[tuple[str, float]]:
-        _require_current_parser(conn)
+        _require_current_parser(conn)  # answer read: ranking over the snapshot's rows
         if query_context is not None:
             # Configuration decides: a request whose admission can withhold
             # nothing ranks on the catalogue, and every other request filters
@@ -15208,7 +15231,8 @@ class LexicalStore:
         encoded = json.dumps(wanted, ensure_ascii=False)
 
         def read(conn: sqlite3.Connection) -> dict[str, HeadingUnitCount]:
-            _require_current_parser(conn)
+            # Counts read as exact: a page the pass has not reached could change them, so they report unknown.
+            _require_current_parser(conn, exact=True)
             selection = (
                 f"FROM {lexical_source(conn, 'semantic_units')} r WHERE r.form = 'rich' AND r.in_vault = 1 "
                 "AND r.kind IN (SELECT value FROM json_each(?)) "
@@ -16401,6 +16425,23 @@ class LexicalStore:
             "lexical eligibility catalog query failed (%s); filter eligibility declines",
         )
 
+    def _eligible_parents(
+        self, conn: sqlite3.Connection, eligibility: Any, scope: str,
+    ) -> tuple[str, str, list[object]]:
+        """The candidate set shared by path selection and ordered browsing."""
+        self._require_row_key_projection(conn, eligibility)
+        if eligibility.has_unit_axis:
+            _require_current_parser(conn)  # A unit filter can serve a partial answer.
+        col = "in_vault" if scope == "vault" else "in_kb"
+        predicate, params = _eligibility_predicate(
+            conn, eligibility, col, _selected_axis_labels(self.vault_root, conn)
+        )
+        matched = (
+            f"SELECT p.path AS parent_path FROM {lexical_source(conn, 'pages')} p "
+            f"WHERE {_scope_term(eligibility, col)} AND ({predicate})"
+        )
+        return col, matched, params
+
     def _eligible_parent_paths_query(
         self,
         conn: sqlite3.Connection,
@@ -16420,17 +16461,9 @@ class LexicalStore:
         candidate lanes address the child while the final hit addresses the
         emitted parent, and both identities belong to one eligibility set.
         """
-        self._require_row_key_projection(conn, eligibility)
-        if eligibility.has_unit_axis:
-            _require_current_parser(conn)
-        col = "in_vault" if scope == "vault" else "in_kb"
-        predicate, params = _eligibility_predicate(
-            conn, eligibility, col, _selected_axis_labels(self.vault_root, conn)
-        )
+        col, matched, params = self._eligible_parents(conn, eligibility, scope)
         rows = conn.execute(
-            "WITH matched AS ("
-            f" SELECT p.path AS parent_path FROM {lexical_source(conn, 'pages')} p WHERE {_scope_term(eligibility, col)} AND (" + predicate + ")"
-            ") "
+            f"WITH matched AS ({matched}) "
             "SELECT parent_path FROM matched "
             "UNION "
             f"SELECT p.path FROM {lexical_source(conn, 'pages')} p WHERE p.{col} = 1 "
@@ -16481,17 +16514,9 @@ class LexicalStore:
         the exact key the hit list is sorted by, rather than relying on this
         connection's collation to agree with `str.__lt__`.
         """
-        self._require_row_key_projection(conn, eligibility)
-        if eligibility.has_unit_axis:
-            _require_current_parser(conn)
-        col = "in_vault" if scope == "vault" else "in_kb"
-        predicate, params = _eligibility_predicate(
-            conn, eligibility, col, _selected_axis_labels(self.vault_root, conn)
-        )
+        col, matched, params = self._eligible_parents(conn, eligibility, scope)
         rows = conn.execute(
-            "WITH matched AS ("
-            f" SELECT p.path AS parent_path FROM {lexical_source(conn, 'pages')} p WHERE {_scope_term(eligibility, col)} AND (" + predicate + ")"
-            ") "
+            f"WITH matched AS ({matched}) "
             f"SELECT p.path, p.updated, p.emitted_parent_path FROM {lexical_source(conn, 'pages')} p WHERE p.{col} = 1 "
             "AND (p.path IN (SELECT parent_path FROM matched)"
             " OR p.emitted_parent_path IN (SELECT parent_path FROM matched))",

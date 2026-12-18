@@ -9,7 +9,7 @@ import pytest
 from fastmcp import Client
 
 from evermatter import server as server_module
-from evermatter import writer_lease
+from evermatter import serving_vault, writer_lease
 
 
 @pytest.fixture
@@ -41,7 +41,8 @@ def test_a_write_sent_to_the_read_tool_names_the_preview_argument(server) -> Non
 
     assert result["error"]["message"] == (
         "maintenance.reconcile without dry_run=true is a write operation: "
-        "send it to manage_memory, or set dry_run=true here instead. Nothing was saved."
+        "send it to manage_memory, or set dry_run=true here instead. Nothing was saved. "
+        + serving_vault.FAILED_WRITE_RULE
     )
 
 
@@ -57,4 +58,6 @@ def test_a_preview_sent_to_the_write_tool_names_the_commit_argument(server) -> N
 def test_a_kind_the_tool_does_not_serve_keeps_the_wrong_door_refusal(server) -> None:
     result = _call(server, "manage_memory", "maintenance.job", {})
 
-    assert result["error"]["message"] == "maintenance.job is an operation of inspect_memory. Nothing was saved."
+    assert result["error"]["message"] == (
+        "maintenance.job is an operation of inspect_memory. Nothing was saved. " + serving_vault.FAILED_WRITE_RULE
+    )

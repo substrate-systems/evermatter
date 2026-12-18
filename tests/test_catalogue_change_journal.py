@@ -230,3 +230,13 @@ def test_a_catalogue_read_keeps_every_value_of_its_rows_exact(tmp_path: Path) ->
         {path: pages[path] for path in (unparsed, quoted)},
         {quoted: revisions[quoted]},
     )
+
+    # Each row fits SQLite's value limit, but the JSON aggregate of all pages or revisions need not.
+    conn.executemany(
+        "INSERT INTO unit_revisions(parent_path, revision) VALUES(?, ?)",
+        [(f"orphan-{i}.md", "r" * 24) for i in range(32)],
+    )
+    conn.execute("UPDATE pages SET title = ? WHERE path = ?", ("t" * 330, quoted))
+    expected = lexstore._read_catalogue_rows(conn, None, context, True)
+    conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 512)
+    assert lexstore._read_catalogue_rows(conn, None, context, True) == expected
