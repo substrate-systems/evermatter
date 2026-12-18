@@ -41,7 +41,8 @@ Raw Records items do not appear in search.
    `edit_record(collection=..., record=<row id>, changes={...}, why=...)`. Copy the row `id` that `query_records`
    returned into `record`; a record key or a label is not a row id.
 
-Each row of a store collection carries `changed`, when the row last changed. `changed_basis: "at_or_before"` marks
+Each row under a reply's `rows`, and a `latest` row, of a store collection carries `changed`, when the row last
+changed. An exact-title match, a SQL result and a timeline carry none: query the row to see its age. `changed_basis: "at_or_before"` marks
 an imported row whose time is only an upper bound. For a collection kept in files, the reply's `row_ages` says once
 that ages are unknown. `date_passed` lists each date field whose value passed since the row last changed. It is a
 fact about the row, not an outcome: say the date passed and was not confirmed since, never that something renewed or

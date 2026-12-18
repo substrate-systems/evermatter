@@ -61,7 +61,9 @@ Constraint 2 applies here. The pointer is therefore `next_action`, with the call
 - A surface that cannot call the Records query gets no records move.
 - The trade-off: on a turn where `next_action` points at the rows, the skills list is still in that packet, and the catalogue pointer is not owed later. The catalogue is sent once per conversation (`skills_context.py:5`), so a later turn cannot be pointed at it without serving it again.
 
-### 4. Every served row carries `changed`
+### 4. A row page, a `latest` row and the records block carry `changed`
+
+The promise covers a closed list: the records block's rows, each row under a `query_records` reply's `rows`, and the row of a `latest` aggregate. Two producers mark them, `row_ages.mark_reply` for a flat reply and `row_ages.for_page` for a typed or reference page. The list is closed on purpose: a promise for every query path is an open set that no test can cover. An exact-title match, a SQL result and a timeline carry no age. The title lookup finds a row and names it, so its summary sends the agent to the row query, which shows the age. SQL returns the columns that the statement names, and a timeline dates each value itself. Marking the title lookup's matches is a later change.
 
 `changed` is the one name for a row's last change, as rows in last-change order already carry it. No second name is added.
 
@@ -95,7 +97,7 @@ The new closed tokens are protocol values that this change defines: the `records
 
 ## Risks / Trade-offs
 
-- **Visible rows may still not answer the question.** A reserve alone does not make an agent use the rows it needs. The block is shaped as visibility with honest truncation, and the replays must show the agent runs the named call. Pass^3 on the replays gates release, not the reach benchmark.
+- **Visible rows may still not answer the question.** A reserve alone does not make an agent use the rows it needs. The block is shaped as visibility with honest truncation. The base passes both replay cases, so they guard against a loss and do not show that the agent runs the named call.
 - **Agents may ignore the next step.** Prose that names a next step is easy for an agent to skip. The structured field with the full call is this change's answer. The base already passes both replay cases, so the replays guard against a loss and prove no gain. The offline comparison shows what changes: the rows and the date-passed note are served, where the base serves a cut header and no note.
 - **Packets grow on strong routes.** A strong route adds at most `records_max_chars` charged characters beyond `max_chars`, and more serialized bytes than that. Task 4.6 measures charged characters and serialized packet bytes per turn before and after.
 - **A held-back link costs the age of rows with no link too.** A held-back link reads like one never saved, so a caller from whom egress can hold back a link gets `changed: "withheld"` on every row that does not show a single link value in each field that can hold a link. The records block shows no link, so it withholds ages from such a caller for a collection with a link field.

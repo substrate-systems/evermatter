@@ -2,7 +2,7 @@
 
 ### Requirement: Records rows state when they last changed
 
-Each row that `query_records` returns from the queried store collection SHALL carry `changed`, the commit time of its last record write, on every query path. A related row that a reference brings in, and a Planning row, carry none. A row that the legacy import carried in, and that no write changed since, SHALL carry the import checkpoint as `changed` with `changed_basis: "at_or_before"`. The store path SHALL read the times with one statement per page, over primary-key or unique-index lookups.
+Each row of the queried store collection under a `query_records` reply's `rows`, and the row of a `latest` aggregate, SHALL carry `changed`, the commit time of its last record write. A row that the legacy import carried in, and that no write changed since, SHALL carry the import checkpoint as `changed` with `changed_basis: "at_or_before"`. The store path SHALL read the times with one statement per page, over primary-key or unique-index lookups.
 
 #### Scenario: A legacy row reports an upper bound
 
@@ -18,6 +18,15 @@ Each row that `query_records` returns from the queried store collection SHALL ca
 
 - **WHEN** a `query_records` call selects a field of a referenced row, or totals rows filtered through a reference
 - **THEN** each returned row of the queried collection carries `changed`, and the related row does not
+
+### Requirement: Other replies promise no row age
+
+A related row that a reference brings in, a Planning row, an exact-title match, a SQL result and a timeline SHALL carry no row age. An exact-title reply with matches SHALL say in its summary that a query of the row shows when it last changed.
+
+#### Scenario: An exact-title match shows no age
+
+- **WHEN** `query_records` finds a row by its exact title
+- **THEN** the match carries no `changed`, and the reply's summary says that a query of the row shows its age
 
 ### Requirement: Row age is withheld where it cannot be honest
 
