@@ -1338,6 +1338,7 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
             "id": unit_id(unit),
             "unit_ref": unit.unit_ref,
             "category": unit.category,
+            **({"categories": list(unit.resolved_categories)} if len(unit.categories) > 1 else {}),
             "text": unit.content,
             "as_of": unit.as_of,
             "supersedes": supersedes.get(unit_id(unit), []),
@@ -1459,8 +1460,16 @@ def _resolved_claim(
 
 def _claim_classification(unit: semantic_units.SemanticUnit) -> tuple[str | None, str]:
     kind = unit.kind if unit.form == "rich" else None
-    category = unit.category_key or _canonical_category(unit.category or "")
+    # A re-rendered claim keeps every authored category, so an assessment never drops one.
+    category = _authored_categories(unit) or _canonical_category(unit.category or "")
     return kind, category
+
+
+def _authored_categories(unit: semantic_units.SemanticUnit) -> str | None:
+    """The unit's authored categories as one rendered `category` value."""
+    if len(unit.categories) > 1:
+        return semantic_units.render_categories(unit.category_keys)
+    return unit.category_key
 
 
 def _claim_anchor_payload(
@@ -1934,7 +1943,7 @@ def _unchanged_unit(unit: semantic_units.SemanticUnit, expected: Mapping[str, An
     relations = tuple((relation.kind, relation.target) for relation in unit.relations)
     return (
         unit.anchor == expected["anchor"] and unit.kind == expected["kind"]
-        and unit.category_key == expected["category"] and unit.content == expected["content"]
+        and _authored_categories(unit) == expected["category"] and unit.content == expected["content"]
         and unit.tags == expected["tags"] and unit.context == expected["context"]
         and relations == expected["relations"]
         and unit.verdict == expected["verdict"] and unit.check_by == expected["check_by"]
@@ -3363,7 +3372,7 @@ def _assert_round_trip(
         authored_names.update(block.name for block in blocks.names)
     common_matches = bool(
         unit.kind == kind
-        and unit.category_key == category
+        and _authored_categories(unit) == category
         and unit.content == content
         and authored_names.issubset(unit.block_names)
         and unit.anchor == anchor
@@ -3435,7 +3444,7 @@ def _suffix_read_from_text(
     """
     if (
         unit.kind != kind
-        or unit.category_key != category
+        or _authored_categories(unit) != category
         or unit.anchor != anchor
         or relation_values != relations
         or unit.tags[len(unit.tags) - len(tags) :] != tags

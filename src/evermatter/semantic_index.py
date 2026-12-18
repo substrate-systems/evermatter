@@ -37,7 +37,8 @@ from .vocabulary import instances
 # v13 derives page-admission facts again at facts version 3, whose project subjects
 # `find_corpus.all_projects` now reads item by item; this file's own `page_projects` is unchanged.
 # v14 derives page rows again under the bounded YAML merge reader, with facts version 4.
-PARSER_VERSION = 14
+# v15 reads several categories on one unit, so a `[a, b]` line that was one category or plain text derives again.
+PARSER_VERSION = 15
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _GENERATION_SCHEMA = "exomem.semantic-unit.parent-generation.v5"
 _ACTIVE_PARENT_STATES: ContextVar[Mapping[str, SemanticParentIndexState] | None] = ContextVar(

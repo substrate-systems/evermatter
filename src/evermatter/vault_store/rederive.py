@@ -64,7 +64,8 @@ SCOPE_ROWS = "vault_store_scope_rows"
 #: version 7 adds deferred unit anchors and aliases, version 8 indexes block names,
 #: version 9 retains referrers that lose a binding or use a moved unit alias, version 10 keeps block-name
 #: conflicts, version 11 adds the stored scope sets of page visibility, version 12 adds the durable
-#: name-mention walks, and version 13 adds canonicity rows.
+#: name-mention walks, version 13 adds canonicity rows, version 14 adds sensitivity lineage, and version 15 adds
+#: the extra-category rows of the lexical catalogue and the graph.
 OWNER_SCHEMA = "vault_store_owner_schema"
 # These generations are the closed introduction versions of the owners' derived projections.
 INBOUND_LINKS_OWNER_VERSION = 1
@@ -85,7 +86,8 @@ SCOPE_SETS_OWNER_VERSION = 11
 NAME_MENTIONS_OWNER_VERSION = 12
 CANONICITY_OWNER_VERSION = 13
 SENSITIVITY_LINEAGE_OWNER_VERSION = 14
-OWNER_SCHEMA_VERSION = SENSITIVITY_LINEAGE_OWNER_VERSION
+UNIT_CATEGORIES_OWNER_VERSION = 15
+OWNER_SCHEMA_VERSION = UNIT_CATEGORIES_OWNER_VERSION
 #: The oldest owner schema that answers may read while a pass builds the newer owner objects. Each newer object's
 #: readers must withhold what its unfilled rows cannot prove: sensitivity lineage answers None for an unproven
 #: item, and a filtering read refuses until the lineage settles. Raise it to the new version when an owner bump's
@@ -93,7 +95,10 @@ OWNER_SCHEMA_VERSION = SENSITIVITY_LINEAGE_OWNER_VERSION
 SERVING_OWNER_FLOOR = CANONICITY_OWNER_VERSION
 #: The newest owner version whose readers were checked for the floor's rule. A build past it refuses during its pass
 #: until someone checks the new objects' readers and moves this, so a forgotten floor fails closed, never open.
-SERVING_CHECKED_THROUGH = SENSITIVITY_LINEAGE_OWNER_VERSION
+# Checked at 15: no answer reads `unit_categories` or `graph_unit_categories` yet. The parser bump re-derives every
+# parent too, and until its pass reaches a parent that parent's rows are unproven, so a later reader of the new tables
+# withholds them by the parser-pass rules rather than reading an unfilled table as "no extra category".
+SERVING_CHECKED_THROUGH = UNIT_CATEGORIES_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 KEYS = (

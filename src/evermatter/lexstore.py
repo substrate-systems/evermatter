@@ -7150,6 +7150,8 @@ class _CatchUpPlan:
 #: fixes these tables, so a comparison that cannot join on rowid across databases reads them from here.
 # nosemgrep: ep-word-set -- Table names that the catalogue DDL fixes.
 NAME_MENTION_FTS = "name_mention_fts"
+#: The table of each unit's categories 2 and later (OpenSpec type-units-with-several-categories D2).
+UNIT_CATEGORIES = "unit_categories"
 FULLTEXT_PARENT_TABLES = {"fts": "pages", "tri": "pages", "title_fts": "pages",
                           NAME_MENTION_FTS: "pages", "unit_fts": "semantic_units"}
 
@@ -7288,6 +7290,8 @@ class SemanticUnitRow:
     columns: Mapping[str, Any]
     stemmed: str
     row_keys: tuple[str, ...] = ()
+    #: Categories 2 and later, for `unit_categories`; the primary is `columns["category"]`.
+    categories: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -7411,6 +7415,7 @@ def page_rows(
                 unit_rows_module.lexical_columns(row, columns),
                 " ".join(bm25_module.tokenize(row.content)),
                 row.row_keys,
+                row.extra_categories,
             )
             for row in built
         ]
@@ -7546,6 +7551,14 @@ def write_page_rows(conn: sqlite3.Connection, rows: PageRows, *, projections: fr
                 "INSERT INTO unit_row_keys(parent_path, occurrence_key, row_key) VALUES(?, ?, ?)",
                 ((unit.columns["parent_path"], unit.columns["unit_ref"], key) for key in unit.row_keys),
             )
+        if projections is None or UNIT_CATEGORIES in projections:
+            conn.executemany(
+                f"INSERT INTO {UNIT_CATEGORIES}(parent_path, occurrence_key, position, category_key) VALUES(?, ?, ?, ?)",
+                (
+                    (unit.columns["parent_path"], unit.columns["unit_ref"], position, category)
+                    for position, category in enumerate(unit.categories, start=1)
+                ),
+            )
         if fts5_available():
             conn.execute(
                 "INSERT INTO unit_fts(rowid, stemmed) VALUES(?, ?)", (unit_rowid, unit.stemmed)
@@ -7562,6 +7575,8 @@ def _delete_unit_rows(conn: sqlite3.Connection, parent_path: str, *, projections
     conn.execute("DELETE FROM semantic_units WHERE parent_path = ?", (parent_path,))
     if projections is None or "unit_row_keys" in projections:
         conn.execute("DELETE FROM unit_row_keys WHERE parent_path = ?", (parent_path,))
+    if projections is None or UNIT_CATEGORIES in projections:
+        conn.execute(f"DELETE FROM {UNIT_CATEGORIES} WHERE parent_path = ?", (parent_path,))
     # A parent left with no rows keeps no revision (see `_delete_page_rowid`); one with a page row keeps it.
     conn.execute(
         "DELETE FROM unit_revisions WHERE parent_path = ? AND NOT EXISTS (SELECT 1 FROM pages WHERE path = ?)",
@@ -9037,6 +9052,13 @@ class LexicalStore:
             " parent_path TEXT NOT NULL, occurrence_key TEXT NOT NULL, row_key TEXT NOT NULL,"
             " PRIMARY KEY(parent_path, occurrence_key, row_key))"
         )
+        # Categories 2 and later of each unit, in `semantic_units.category`'s registry-independent domain. The
+        # parser pass fills it; `IF NOT EXISTS` adds it to a catalogue of the same schema version, so no rebuild.
+        conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {UNIT_CATEGORIES}("
+            " parent_path TEXT NOT NULL, occurrence_key TEXT NOT NULL, position INTEGER NOT NULL,"
+            " category_key TEXT NOT NULL, PRIMARY KEY(parent_path, occurrence_key, position))"
+        )
         conn.execute(
             "CREATE TABLE IF NOT EXISTS unit_revisions("
             " parent_path TEXT PRIMARY KEY, revision TEXT NOT NULL)"
@@ -9122,6 +9144,10 @@ class LexicalStore:
             "CREATE INDEX IF NOT EXISTS unit_row_keys_key "
             "ON unit_row_keys(row_key, parent_path, occurrence_key)"
         )
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS {UNIT_CATEGORIES}_key "
+            f"ON {UNIT_CATEGORIES}(category_key, parent_path, occurrence_key)"
+        )
         # Covering indexes so the per-corpus-change count/max reconcile stays
         # index-ranged instead of scanning 100k rows.
         conn.execute("CREATE INDEX IF NOT EXISTS pages_kb ON pages(in_kb, mtime_ns)")
@@ -9188,7 +9214,7 @@ class LexicalStore:
         """Drop the disposable normal + FTS tables (never `meta`), so a legacy
         shape can be replaced by the current one without a new-column index or
         INSERT ever running against the old table."""
-        for table in ("wikilink_keys", "unit_row_keys", "semantic_units", "pages", "unit_revisions",
+        for table in ("wikilink_keys", "unit_row_keys", UNIT_CATEGORIES, "semantic_units", "pages", "unit_revisions",
                       "fts", "tri", "title_fts", NAME_MENTION_FTS, "unit_fts"):
             conn.execute(f"DROP TABLE IF EXISTS {table}")
 
@@ -9751,6 +9777,7 @@ class LexicalStore:
             conn.execute("DELETE FROM pages")
             conn.execute("DELETE FROM semantic_units")
             conn.execute("DELETE FROM unit_row_keys")
+            conn.execute(f"DELETE FROM {UNIT_CATEGORIES}")
             conn.execute("DELETE FROM wikilink_keys")
             if fts5_available():
                 self._replace_stale_fts_tables(conn)
@@ -9941,6 +9968,10 @@ class LexicalStore:
         conn.execute(
             "DELETE FROM unit_row_keys WHERE NOT EXISTS(SELECT 1 FROM semantic_units u "
             "WHERE u.parent_path = unit_row_keys.parent_path AND u.unit_ref = unit_row_keys.occurrence_key)"
+        )
+        conn.execute(
+            f"DELETE FROM {UNIT_CATEGORIES} WHERE NOT EXISTS(SELECT 1 FROM semantic_units u WHERE u.parent_path = "
+            f"{UNIT_CATEGORIES}.parent_path AND u.unit_ref = {UNIT_CATEGORIES}.occurrence_key)"
         )
         if fts5_available():
             conn.execute(

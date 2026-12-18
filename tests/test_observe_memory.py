@@ -2171,3 +2171,23 @@ def test_the_hosted_update_summary_carries_the_dropped_relation(tmp_path: Path) 
 
     assert result["user_summary"].startswith("Updated")
     assert "drops 1 relation the unit had (contradicts: [[Other]])" in result["user_summary"]
+
+
+def test_an_assessment_keeps_every_category_of_the_claim_it_rewrites(tmp_path: Path) -> None:
+    page = _write_page(tmp_path, source=_page_source(
+        "# Observe\n\n## Observations\n\n- [rule] Earlier fact ^earlier\n\n"
+        "## Claim\n- category: rule, preference\n\nThe beacon stays lit.\n"
+    ))
+    claim = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[-1]
+    assert claim.category_keys == ("rule", "preference")
+
+    commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="assess", unit_ref=claim.unit_ref,
+        expected_fingerprint=claim.fingerprint, expected_hash=_page_hash(page),
+        relations=[{"kind": "supports", "target": "#earlier"}],
+    )
+
+    assessed = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[-1]
+    assert assessed.category_keys == ("rule", "preference")
+    assert any(edge.kind == "supports" for edge in assessed.relations)
+    assert "- category: rule, preference\n" in page.read_text(encoding="utf-8")

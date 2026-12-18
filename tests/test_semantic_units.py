@@ -1500,3 +1500,93 @@ def test_typed_currency_dates_project_and_reject_reversed_order():
     assert "invalid_rich_date_order" in {error.code for error in reversed_dates.errors}
     empty = parse_semantic_units("## Claim\n- as_of: 2026-05-01\n- until: 2026-12-31\n")
     assert "empty_rich_unit" in {error.code for error in empty.errors}
+
+
+def test_a_unit_lists_several_categories_in_either_form_and_keeps_the_first_as_primary() -> None:
+    markdown = (
+        "## Notes\n- [requirement, Constraint] The gate stays shut at night\n"
+        "- [Alice, Bob] met at the quay\n- [take: ] Review queue\n"
+        "## Decision\n- category: requirement, constraint\n\nShip the lamp.\n"
+    )
+
+    document = parse_semantic_units(markdown, path="notes/page.md")
+
+    assert document.errors == ()
+    assert [(unit.form, unit.category, unit.categories, unit.resolved_categories) for unit in document.units] == [
+        ("compact", "requirement", (("requirement", "requirement"), ("Constraint", "constraint")),
+         ("requirement", "constraint")),
+        ("compact", "alice", (("Alice", "alice"), ("Bob", "bob")), ("alice", "bob")),
+        ("rich", "requirement", (("requirement", "requirement"), ("constraint", "constraint")),
+         ("requirement", "constraint")),
+    ]
+    wire = document.units[0].to_dict()
+    assert (wire["category"], wire["categories"]) == ("requirement", ["requirement", "constraint"])
+    assert "categories" not in parse_semantic_units("- [fact] One meaning\n").units[0].to_dict()
+    assert semantic_units.render_categories(document.units[0].category_keys) == "requirement, constraint"
+
+
+@pytest.mark.parametrize(
+    ("label", "code", "names"),
+    [
+        ("fact, Fact", "duplicate_category", "'fact'"),
+        ("fact, , idea", "empty_category", "position 2"),
+        (", ".join(f"c{index}" for index in range(1, 10)), "too_many_categories", "'c9'"),
+    ],
+)
+def test_an_invalid_category_list_is_a_named_error_in_either_form(label: str, code: str, names: str) -> None:
+    compact = parse_semantic_units(f"- [{label}] The gate stays shut\n", path="page.md")
+    rich = parse_semantic_units(f"## Decision\n- category: {label}\n\nShip it.\n", path="page.md")
+
+    assert compact.units == ()
+    assert [error.code for error in compact.errors] == [code]
+    assert names in compact.errors[0].message
+    # A rich block keeps its title category, as it does for any other invalid category row.
+    assert [(unit.category, unit.categories) for unit in rich.units] == [("decision", (("Decision", "decision"),))]
+    assert [error.code for error in rich.errors] == [code]
+
+
+def test_single_category_units_keep_the_references_they_had_before_category_lists() -> None:
+    markdown = (
+        "# Page\n\n## Observations\n\n- [fact] The tide turns at six #harbour (tide table)\n"
+        "- [preference] Prefers the morning ferry\n- [Alice] met at the quay\n\n"
+        "## Decision\n- category: requirement\n\nKeep the lamp lit.\n\n"
+        "## Claim\n\nThe beacon is visible from the cliff.\n"
+    )
+
+    document = parse_semantic_units(markdown, path="notes/page.md")
+
+    # Computed by the parser before it read category lists; stored references and fingerprints depend on them.
+    assert [unit.fingerprint[:16] for unit in document.units] == [
+        "39d96ffd0a44be48", "b4f3839b66331a9f", "dfa2563cb322bf2f", "90ccfa4408460f32", "6c54d480acd0e8b4",
+    ]
+
+
+def test_each_category_of_an_anonymous_unit_is_part_of_its_reference() -> None:
+    def reference(label: str) -> str:
+        return parse_semantic_units(f"- [{label}] The gate stays shut\n", path="page.md").units[0].unit_ref
+
+    assert len({reference("fact"), reference("fact, idea"), reference("fact, insight"), reference("idea, fact")}) == 4
+
+
+def test_the_structural_summary_carries_every_category_to_body_free_readers() -> None:
+    markdown = "## Notes\n- [fact, preference] Prefers the morning ferry\n## Decision\n- category: fact, preference\n\nShip.\n"
+    registry = semantic_language_registry.core_registry()
+    document = parse_semantic_units(markdown, language_registry=registry, parent_ref=STABLE_PARENT_REF)
+
+    summary = json.loads(json.dumps(semantic_units.structural_summary(semantic_units.scan_semantic_units(markdown))))
+    selected = semantic_units.interpret_structural_summary(
+        summary, language_registry=registry,
+        relation_registry=relation_registry.core_registry(), parent_ref=STABLE_PARENT_REF,
+    )
+
+    assert [unit.resolved_categories for unit in selected.units] == [
+        unit.resolved_categories for unit in document.units
+    ] == [("fact", "preference")] * 2
+    compact = document.units[0]
+    occurrence = summary["compact"][0]
+    materialized = semantic_units.materialize_structural_unit(
+        markdown, selected.units[0], occurrence, content=compact.content,
+        category_raw=compact.category_raw, category_key=compact.category_key, tags=compact.tags,
+        context=compact.context, parent_ref=STABLE_PARENT_REF, path="",
+    )
+    assert (materialized.categories, materialized.unit_ref) == (compact.categories, compact.unit_ref)

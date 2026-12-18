@@ -2826,6 +2826,8 @@ class PageGraphRows:
     dependencies: tuple[tuple[str, str, bool], ...]
     source_hash: str
     unit_links: tuple[UnitLink, ...] = ()
+    #: `(node_key, position, category_key)` for each unit's categories 2 and later.
+    unit_categories: tuple[tuple[str, int, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -3132,6 +3134,11 @@ def page_graph_rows(
         mention_names=entity_names.names_by_path.get(rel) if entity_names is not None else None,
     )
     unit_nodes = [_candidate_node(page, row) for row in prepared_unit_rows]
+    unit_categories = tuple(
+        (node.node_key, position, category)
+        for node, row in zip(unit_nodes, prepared_unit_rows, strict=True)
+        for position, category in enumerate(row.extra_categories, start=1)
+    )
     edges = _structural_edges_for_page(
         vault_root,
         page,
@@ -3162,6 +3169,7 @@ def page_graph_rows(
             _unit_link_rows(vault_root, state, rel, resolver, landing)
             if unit_links else ()
         ),
+        unit_categories=unit_categories,
     )
 
 
@@ -3263,6 +3271,7 @@ def write_page_graph_rows(
     *,
     derived_columns: bool = True,
     unit_links: bool = True,
+    unit_categories: bool = True,
     relationship_batches: Iterable[tuple[GraphEdge, ...]] = (),
     before_write: Callable[[str, tuple[PageGraphRecords, ...], bool], None] | None = None,
 ) -> None:
@@ -3272,7 +3281,8 @@ def write_page_graph_rows(
     and its records before the write. Its last argument is true for the replacement and false
     for appended relationship batches. ``derived_columns`` is False for
     a store whose tables lack the columns that the owner pass adds
-    (``graph_dependencies.body_link``, ``graph_edges.raw_target``): its rows omit them. The caller
+    (``graph_dependencies.body_link``, ``graph_edges.raw_target``): its rows omit them.
+    ``unit_links`` and ``unit_categories`` are False for a store that lacks those tables. The caller
     owns the transaction.
     """
     rel = rows.rel
@@ -3314,15 +3324,22 @@ def write_page_graph_rows(
             for link in rows.unit_links
         ),
     )
+    category_rows = PageGraphRecords(
+        UNIT_CATEGORIES, ("path", "node_key", "position", "category_key"),
+        tuple((rel, *row) for row in rows.unit_categories),
+    )
     if before_write is not None:
         nodes = PageGraphRecords(
             "graph_nodes", _NODE_COLUMNS, tuple(_node_values(node) for node in rows.nodes),
             replace=True,
         )
-        records = (nodes, parent, edges, dependencies, coverage)
-        before_write(rel, (*records, link_rows) if unit_links else records, True)
+        records = (
+            nodes, parent, edges, dependencies, coverage,
+            *((link_rows,) if unit_links else ()), *((category_rows,) if unit_categories else ()),
+        )
+        before_write(rel, records, True)
 
-    EpistemicGraphIndex._drop_own_rows(conn, rel, unit_links=unit_links)
+    EpistemicGraphIndex._drop_own_rows(conn, rel, unit_links=unit_links, unit_categories=unit_categories)
     for key, value in registry_stamps:
         conn.execute("INSERT OR REPLACE INTO graph_meta(key, value) VALUES (?, ?)", (key, value))
     if before_write is None:
@@ -3338,6 +3355,8 @@ def write_page_graph_rows(
     coverage.write(conn)
     if unit_links:
         link_rows.write(conn)
+    if unit_categories:
+        category_rows.write(conn)
     for batch in relationship_batches:
         stored_edges = PageGraphRecords(
             "graph_edges", edge_columns,
@@ -3349,7 +3368,9 @@ def write_page_graph_rows(
     _bump_generation(conn)
 
 
-def drop_page_graph_rows(conn: sqlite3.Connection, rel: str, *, unit_links: bool = True) -> None:
+def drop_page_graph_rows(
+    conn: sqlite3.Connection, rel: str, *, unit_links: bool = True, unit_categories: bool = True,
+) -> None:
     """Remove the rows that the page's own bytes derived, and no others.
 
     The caller owns the transaction.
@@ -3357,7 +3378,7 @@ def drop_page_graph_rows(conn: sqlite3.Connection, rel: str, *, unit_links: bool
     Edges that other pages authored toward ``rel`` stay: they derive from those pages' bytes, and
     `dependent_paths` names the pages to re-derive when ``rel`` goes.
     """
-    EpistemicGraphIndex._drop_own_rows(conn, rel, unit_links=unit_links)
+    EpistemicGraphIndex._drop_own_rows(conn, rel, unit_links=unit_links, unit_categories=unit_categories)
     _bump_generation(conn)
 
 
@@ -3690,6 +3711,15 @@ class EpistemicGraphIndex:
                 PRIMARY KEY(source_path, occurrence)
             )
         """)
+        # Each unit node's categories 2 and later, in `graph_nodes.unit_category`'s domain; `graph_nodes`
+        # keeps the primary. A table, not a JSON column, so a category filter can use an index.
+        conn.execute(f"""
+            CREATE TABLE IF NOT EXISTS {UNIT_CATEGORIES} (
+                path TEXT NOT NULL, node_key TEXT NOT NULL, position INTEGER NOT NULL,
+                category_key TEXT NOT NULL,
+                PRIMARY KEY(path, node_key, position)
+            )
+        """)
         dependency_columns = {
             row[1] for row in conn.execute("PRAGMA table_info(graph_dependencies)")
         }
@@ -3794,6 +3824,10 @@ class EpistemicGraphIndex:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_graph_unit_links_authored "
             "ON graph_unit_links(source_path, raw_target)"
+        )
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS idx_{UNIT_CATEGORIES}_key "
+            f"ON {UNIT_CATEGORIES}(category_key, path, node_key)"
         )
         current = set()
         for name, statement in _dependency_proof_triggers():
@@ -7600,7 +7634,9 @@ class EpistemicGraphIndex:
         return created
 
     @staticmethod
-    def _drop_own_rows(conn: sqlite3.Connection, rel: str, *, unit_links: bool = True) -> None:
+    def _drop_own_rows(
+        conn: sqlite3.Connection, rel: str, *, unit_links: bool = True, unit_categories: bool = True,
+    ) -> None:
         """Remove what the pass derived from `rel`'s own bytes, and nothing more.
 
         Not `_delete_path`: edges other pages authored toward `rel` stay, because
@@ -7614,6 +7650,8 @@ class EpistemicGraphIndex:
         conn.execute("DELETE FROM graph_dependency_coverage WHERE source_path = ?", (rel,))
         if unit_links:
             conn.execute("DELETE FROM graph_unit_links WHERE source_path = ?", (rel,))
+        if unit_categories:
+            conn.execute(f"DELETE FROM {UNIT_CATEGORIES} WHERE path = ?", (rel,))
 
     def _rebuild_all_pass(
         self,
@@ -7626,6 +7664,7 @@ class EpistemicGraphIndex:
                 graph_publication.withdraw(conn)
                 conn.execute("DELETE FROM graph_edges")
                 conn.execute("DELETE FROM graph_unit_links")
+                conn.execute(f"DELETE FROM {UNIT_CATEGORIES}")
                 conn.execute("DELETE FROM graph_nodes")
                 conn.execute("DELETE FROM graph_parent_refs")
                 conn.execute("DELETE FROM graph_dependencies")
@@ -10653,6 +10692,7 @@ class EpistemicGraphIndex:
                     for path in paths:
                         file_key = file_node_key(path)
                         conn.execute("DELETE FROM graph_unit_links WHERE source_path = ?", (path,))
+                        conn.execute(f"DELETE FROM {UNIT_CATEGORIES} WHERE path = ?", (path,))
                         changed += conn.execute(
                             "DELETE FROM graph_edges WHERE source_path = ? "
                             "OR src_key = ? OR dst_page_key = ?",
@@ -11041,6 +11081,7 @@ class EpistemicGraphIndex:
                 (rel_path, _file_key(rel_path), _file_key(rel_path)),
             )
             conn.execute("DELETE FROM graph_unit_links WHERE source_path = ?", (rel_path,))
+            conn.execute(f"DELETE FROM {UNIT_CATEGORIES} WHERE path = ?", (rel_path,))
             cur = conn.execute("DELETE FROM graph_nodes WHERE path = ?", (rel_path,))
             conn.execute("DELETE FROM graph_parent_refs WHERE path = ?", (rel_path,))
             conn.execute("DELETE FROM graph_dependencies WHERE source_path = ?", (rel_path,))
@@ -15983,6 +16024,8 @@ STRUCTURAL_METADATA = "structural"
 #: Stored structural candidates carry this closed kind; a served unit carries
 #: the kind its page's selected interpretation recognizes.
 CANDIDATE_KIND = "candidate"
+#: Each unit node's categories 2 and later (OpenSpec type-units-with-several-categories D2).
+UNIT_CATEGORIES = "graph_unit_categories"
 #: Stored edges whose existence or meaning needs the authoring page's selected
 #: interpretation. Readers that skip it never mistake a candidate for a fact.
 CANDIDATE_STATUS = "candidate"
@@ -16029,6 +16072,8 @@ def _candidate_metadata(unit: semantic_units.SemanticUnit | unit_rows.UnitRow) -
         "form": unit.form,
         "category_raw": unit.category_raw,
         "category_key": unit.category_key,
+        # Additive: a node without the list carries its primary alone.
+        **({"categories": [list(pair) for pair in unit.categories]} if len(unit.categories) > 1 else {}),
         "tags": list(unit.tags),
         "context": unit.context,
         **({"level": unit.level, "authored": dict(unit.metadata)} if unit.form == "rich" else {}),
@@ -16061,7 +16106,7 @@ def _candidate_node(page, row: unit_rows.UnitRow) -> GraphNode:
 
 
 def _served_unit_metadata(
-    stored: Mapping[str, Any], *, kind: str, category: str, unit_ref: str | None,
+    stored: Mapping[str, Any], *, kind: str, categories: tuple[str, ...], unit_ref: str | None,
 ) -> dict[str, Any]:
     rich = stored.get("form") == "rich"
     return {
@@ -16073,7 +16118,8 @@ def _served_unit_metadata(
         "form": stored.get("form"),
         "category_raw": stored.get("category_raw"),
         "category_key": stored.get("category_key"),
-        "category": category,
+        "category": categories[0],
+        **({"categories": list(categories)} if len(categories) > 1 else {}),
         "kind": kind,
         "tags": list(stored.get("tags") or ()),
         "context": stored.get("context"),
@@ -16103,7 +16149,7 @@ def _unit_node(
         line_start=unit.line,
         line_end=unit.end_line,
         metadata=_served_unit_metadata(
-            stored, kind=unit.kind, category=unit.category, unit_ref=unit.unit_ref,
+            stored, kind=unit.kind, categories=unit.resolved_categories, unit_ref=unit.unit_ref,
         ),
     )
 
@@ -16114,7 +16160,7 @@ def _served_candidate(row: dict[str, Any], unit: semantic_units.UnitStructure) -
         **row,
         "kind": unit.kind,
         "metadata": _served_unit_metadata(
-            row.get("metadata") or {}, kind=unit.kind, category=unit.category,
+            row.get("metadata") or {}, kind=unit.kind, categories=unit.resolved_categories,
             unit_ref=unit.unit_ref,
         ),
     }

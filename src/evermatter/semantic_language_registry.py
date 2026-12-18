@@ -165,6 +165,18 @@ class LanguageRegistryView(Protocol):
 
     def kinds_with(self, trait: str) -> frozenset[str]: ...
 
+    def unit_has(self, unit: TypedUnit, trait: str) -> bool: ...
+
+
+class TypedUnit(Protocol):
+    """What a trait test reads of a unit: its resolved kind and every resolved category, primary first."""
+
+    @property
+    def kind(self) -> str: ...
+
+    @property
+    def resolved_categories(self) -> tuple[str | None, ...]: ...
+
 
 @dataclass(frozen=True, slots=True)
 class UnitQueryPlan:
@@ -372,12 +384,26 @@ class SemanticLanguageRegistry:
         semantic_kinds.require_trait(trait)
         added = self.added_category_traits()
         return frozenset(
-            key for key, definition in self.core_categories.items()
-            if trait in definition.traits or trait in added.get(key, ())
-        ) | frozenset(
-            key for key, definition in self.categories.items()
-            if trait in definition.traits and key not in _all_core_category_labels()
+            key for key in (*self.core_categories, *self.categories)
+            if trait in self._category_traits(key, added)
         )
+
+    def _category_traits(self, key: str, added: Mapping[str, frozenset[str]]) -> frozenset[str]:
+        """The traits of the category `key`, a resolved key, with `added` from `added_category_traits`."""
+        if (core := self.core_categories.get(key)) is not None:
+            return core.traits | added.get(key, frozenset())
+        if key in _all_core_category_labels() or (definition := self.categories.get(key)) is None:
+            return frozenset()
+        return definition.traits
+
+    def unit_has(self, unit: TypedUnit, trait: str) -> bool:
+        """Whether `unit` has `trait`: its kind has it, or any of its categories does.
+
+        A name outside `KIND_TRAITS` raises instead of answering False."""
+        if self.has(unit.kind, trait):
+            return True
+        added = self.added_category_traits()
+        return any(trait in self._category_traits(key, added) for key in unit.resolved_categories if key)
 
     def added_category_traits(self) -> dict[str, frozenset[str]]:
         """The traits the vault adds to core categories, by canonical key.
@@ -707,6 +733,9 @@ class AttachedProjectsLanguageRegistry:
 
     def kinds_with(self, trait: str) -> frozenset[str]:
         return self.registry.kinds_with(trait)
+
+    def unit_has(self, unit: TypedUnit, trait: str) -> bool:
+        return self.registry.unit_has(unit, trait)
 
     def _resolve(
         self,
