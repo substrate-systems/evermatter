@@ -212,6 +212,48 @@ def test_an_extractor_error_keeps_the_link_and_the_next_save_reads_the_video(sav
     assert saves.save()["outcome"] == "saved_text_only"
 
 
+@pytest.mark.parametrize(("cause", "outcome"), [("extractor", "saved_link_only"), ("rate_limited", "failed")])
+def test_a_failed_read_says_why_in_the_parts_and_a_good_read_replaces_it(saves, video, cause, outcome):
+    video.behave(answers={"text": failure(cause)})
+
+    first = saves.save()
+
+    parts = saves.parts()
+    assert first["outcome"] == outcome
+    assert parts["captions"] == {"state": "failed", "reason": first["reason"], "next_step": first["next_step"]}
+    assert parts["comments"]["state"] == "not_fetched" and parts["comments"]["reason"] and parts["comments"]["next_step"]
+    assert "an invented message" not in json.dumps(parts) and _steps(video) == ["text"]
+
+    video.behave(answers=ANSWERS)
+    assert saves.save()["outcome"] == "saved_text_only"
+    assert saves.parts()["captions"]["state"] == "present"
+    assert "comment 0" in saves.discussion() and _steps(video) == ["text", "text", "comments"]
+
+
+def test_a_failed_read_leaves_the_record_of_an_open_comments_job_open(saves, video, monkeypatch):
+    real = link_comments._Job._read
+    reading, release = threading.Event(), threading.Event()
+
+    def held(job, *args):
+        reading.set()
+        release.wait(30)  # the comments job stays open while the second save reads the video
+        return real(job, *args)
+
+    monkeypatch.setattr(link_comments._Job, "_read", held)
+    video.behave(answers={"text": text_answer(with_captions=False), "comments": comments_answer(3)})
+    try:
+        assert saves.save()["outcome"] == "saved_link_only" and reading.wait(30)
+        video.behave(answers={"text": failure("extractor"), "comments": comments_answer(3)})
+
+        assert saves.save()["outcome"] == "saved_link_only"
+
+        record = link_acquisition._read(saves.vault, link_comments.record_id(ADDRESS))
+        assert record["state"] == "open" and saves.parts()["comments"]["state"] == "pending"
+    finally:
+        release.set()
+    assert "comment 0" in saves.discussion()
+
+
 def test_a_rate_limit_saves_nothing_and_says_to_try_again(saves, video):
     video.behave(answers={"text": failure("rate_limited")})
 
@@ -350,6 +392,45 @@ def test_a_restart_after_the_page_was_filed_and_before_it_was_noted_files_no_sec
     link_acquisition.start(saves.vault)
     assert "comment 0" in saves.discussion()
 
+    assert len(list((saves.vault / "Knowledge Base").rglob("*discussion*.md"))) == 1
+    assert _steps(video).count("comments") == 1
+
+
+def test_a_restart_gives_the_job_a_new_hour_to_wait_for_the_duplicate_check(saves, video, monkeypatch):
+    real = link_comments._Job._file
+    stopped: list[str] = []
+
+    def filed_then_stopped(job, *args):
+        page = real(job, *args)
+        if not stopped:
+            stopped.append("page filed")
+            job.acquirer.stop_event.set()  # the service stops before the record learns the page
+            raise link_comments._Stopping
+        return page
+
+    monkeypatch.setattr(link_comments._Job, "_file", filed_then_stopped)
+    saves.save()
+    _until(lambda: stopped)
+    link_acquisition.stop_all(timeout=30)
+    record = link_acquisition._read(saves.vault, link_comments.record_id(ADDRESS))
+    assert record["page_asked"] and "page" not in record
+    # A job of an earlier version carries the time it opened: two hours ago must not count against this run's wait.
+    link_acquisition._write(saves.vault, record | {"opened_at": time.time() - 7200})
+    (filed,) = (saves.vault / "Knowledge Base").rglob("*discussion*.md")
+    asked: list[int] = []
+
+    def cannot_answer_at_first(job, protected):
+        asked.append(1)
+        return None if len(asked) <= 3 else filed.relative_to(saves.vault).as_posix()  # then the check names the page
+
+    monkeypatch.setattr(link_comments._Job, "_existing_page", cannot_answer_at_first)
+    monkeypatch.setattr(link_acquisition, "_still_held", lambda handle: False)  # the hold of the first run has expired
+
+    link_acquisition.start(saves.vault)
+    assert "comment 0" in saves.discussion()
+
+    (source,) = saves.sources()
+    assert "discussion:" in source.read_text(encoding="utf-8") and len(asked) > 3
     assert len(list((saves.vault / "Knowledge Base").rglob("*discussion*.md"))) == 1
     assert _steps(video).count("comments") == 1
 

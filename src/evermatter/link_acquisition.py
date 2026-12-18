@@ -544,6 +544,16 @@ class Acquirer:
         if record["state"] == _OPEN:
             self._run(job_id)
 
+    def note_failed_read(self, fresh: dict[str, Any]) -> None:
+        """Leave the address record the result of a `text` step that read nothing, and open no job (`link_comments.read_failed`)."""
+        from . import link_comments
+
+        with _record_mutex(self.vault_root, fresh["id"]):
+            existing = _read(self.vault_root, fresh["id"])
+            if existing is not None and existing["state"] == _OPEN:
+                return  # a comments job is open or waits to be adopted: it keeps its record open and its own facts
+            _write(self.vault_root, link_comments.read_failed(existing, fresh))
+
     # ----- lanes
 
     @property
@@ -1424,10 +1434,31 @@ class _Job:
         elif failure.cause == "extractor":
             reason += "; saving the link again tries once more"
         else:  # a limit, an outage or a broken answer: nothing is filed, and the next save reads the video again
-            return {"outcome": FAILED, "reason": reason, "fix": "save the link again later", "diagnostics": diagnostics}
+            result = {"outcome": FAILED, "reason": reason, "fix": "save the link again later", "diagnostics": diagnostics}
+            self._note_unread(result)
+            return result
         result = self._file_link_only(principal, reason)
         result.setdefault("diagnostics", {}).update(diagnostics)
+        self._note_unread(result)
         return result
+
+    def _note_unread(self, result: Mapping[str, Any]) -> None:
+        """Leave the failed read in the address record, so `parts` says why the captions are missing (D7).
+
+        The reply's own reason and next call go in, and nothing opens a comments job. A Source that holds the content
+        keeps its captions `present`, so a repeat save that found one writes nothing.
+        """
+        from . import link_comments
+
+        done = result.get("pending") or result
+        if done["outcome"] not in (FAILED, SAVED_LINK_ONLY):
+            return
+        assert self.row is not None
+        item = link_providers.canonical_address(self.row, self.address.fetch)
+        self.acquirer.note_failed_read(link_comments.fresh(
+            self.record["principal"], self.record["scopes"], self.record.get("surface"), title=self.request["title"],
+            canonical=self.address.canonical, row=self.row, item_id=item.item_id, source=None, queued_write=None,
+            stated=None, captions={"state": link_comments.FAILED, "reason": done["reason"], "next_step": done["fix"]}))
 
     def _without_captions(self, principal: Any, details: media_text.Details) -> dict[str, Any]:
         """File the details of a video whose captions could not be read; a later save reads the video again."""

@@ -82,7 +82,7 @@ def fresh(
     now = base._now()
     return {
         "version": base.RECORD_VERSION, "id": record_id(canonical), "kind": base.COMMENTS, "state": base._OPEN,
-        "phase": "source", "created_at": now, "updated_at": now, "expires_at": base._expiry(), "opened_at": time.time(),
+        "phase": "source", "created_at": now, "updated_at": now, "expires_at": base._expiry(),
         "principal": dict(principal_record), "scopes": scopes, "surface": surface,
         "request": {"title": title, "canonical": canonical, "given": canonical, "raw": canonical, "fetch": canonical,
                     "row": row.key, "item_id": item_id},
@@ -115,6 +115,19 @@ def reopened(existing: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, 
     carried = {key: existing[key] for key in _KEPT if key in existing}
     stated = new["stated"] if new["stated"] is not None else existing.get("stated")
     return new | carried | {"stated": stated}
+
+
+def read_failed(existing: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
+    """The address record after a `text` step that read nothing: its `captions` say why, and no comments job opens.
+
+    A closed record keeps everything its job left (the page, the counts, the result), so a failed read costs none of
+    that. A new one closes at once, with comments that nobody asked for.
+    """
+    if existing is not None:
+        return existing | {key: new[key] for key in ("captions", "updated_at", "expires_at")}
+    return new | {"state": base._CLOSED, "result": {"comments": {
+        "state": NOT_FETCHED, "reason": "the video could not be read, so nothing asked for its comments",
+        "next_step": new["captions"]["next_step"]}}}
 
 
 def over_the_limit() -> dict[str, Any]:
@@ -189,7 +202,8 @@ class _Job:
             raise _End(_failed("the comments job waited an hour for the service and gave up", waited="1 hour"))
 
     def _deadline(self) -> float:
-        return float(self.record.get("opened_at") or time.time()) + WAIT_SECONDS
+        """The end of the hour that a phase may wait. It counts from the start of this run's wait, so a restart counts anew."""
+        return time.time() + WAIT_SECONDS
 
     def run(self) -> dict[str, Any] | None:
         from . import held_uploads, write_intake
@@ -242,14 +256,16 @@ class _Job:
                 try:
                     view = write_intake.read(self.vault_root, ref=queued["ref"], principal=self.principal)["queued_write"]
                 except base.OpError:
-                    view = {"state": write_intake.FAILED}
+                    view = {"state": write_intake_kept.KEPT}  # an unreadable receipt, like a kept write, leaves the outcome unknown
                 state = view.get("state")
                 if state == write_intake.APPLIED:
                     filed = base._filed(self.vault_root, view.get("outcome") or {}).get("source")
                     if filed:
                         self._note(source=filed)
-                elif state in (write_intake.FAILED, write_intake_kept.KEPT):
-                    raise _End(_failed("the save of the video did not land, so there is no Source to attach comments to"))
+                elif state == write_intake.FAILED:
+                    raise _End(_failed("the queued save of the video failed, so there is no Source to attach comments to"))
+                elif state == write_intake_kept.KEPT:
+                    raise _End(_failed("the service cannot tell whether the queued save of the video landed, so it cannot attach comments to a Source"))
             known = (self.record.get("source") or {}).get("path")
             if known or not queued.get("ref"):
                 found = self._lookup()
@@ -435,7 +451,7 @@ class _Job:
         files = reply.get("files") if isinstance(reply, Mapping) else None
         stored = files[0] if isinstance(files, list) and files and isinstance(files[0], Mapping) else {}
         if stored.get("state") == "failed":
-            raise _End(_failed("the save of the comments was refused", file=str(stored.get("error") or stored)[:300]))
+            raise _End(_failed("the store did not keep the file of the comments", file=str(stored.get("error") or stored)[:300]))
         page = stored.get("page") or (stored.get("caption") or {}).get("page")
         return page if isinstance(page, str) and page.endswith(".md") else None
 
@@ -535,7 +551,7 @@ def _comments_part(vault_root: Path, record: Mapping[str, Any] | None, paths: Se
             part["note"] = "the counts are in the discussion file"
         return part
     if record is None:
-        return {"state": NOT_FETCHED, "reason": "nothing asked for the comments of this video",
+        return {"state": NOT_FETCHED, "reason": "the service holds no record that the comments of this video were asked for",
                 "next_step": "save the link again to ask for them"}
     if record["state"] == base._OPEN:
         return {"state": PENDING}
@@ -581,7 +597,7 @@ def parts_for(vault_root: Path, canonical: str, sources: Sequence[Mapping[str, A
     elif record is not None and record.get("captions"):
         captions = dict(record["captions"])
     else:
-        captions = {"state": NOT_FETCHED, "reason": "nothing read the captions of this video",
+        captions = {"state": NOT_FETCHED, "reason": "no Source of this video holds its captions, and the service holds no record of a failed read",
                     "next_step": "save the link again to read them"}
     return {"captions": captions, "comments": _comments_part(vault_root, record, [s["path"] for s in sources])}
 
