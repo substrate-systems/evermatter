@@ -1793,7 +1793,9 @@ def _activation_packet(
                                 )),
                             )
                             packet["domain_profiles"] = domain_profiles.compile_block(
-                                root, caller, turn=turn if selecting else "", catalogue=catalogue,
+                                # The real turn: with selection skipped, a turn whose profiles went unread stays
+                                # `unavailable` rather than reading as `empty`.
+                                root, caller, turn=turn, catalogue=catalogue,
                                 known_generations=known_profiles, reading=reading,
                                 subjects=[
                                     domain_profiles.Subject(subject.label, subject.how, frozenset(

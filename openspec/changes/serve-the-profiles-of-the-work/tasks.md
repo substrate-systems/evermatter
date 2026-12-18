@@ -8,8 +8,8 @@
 
 ## 2. Hooks
 
-- [x] 2.1 Extend the existing conversation-tail reader to collect working directories (Claude record `cwd`, Codex `turn_context` `cwd`, payload `cwd`, lane transcripts under `subagents/`), resolve keys with a per-directory cache, at most 4; send `repositories` on the hook's fetch; add a first fallback rung on the REST ladder, the native session fetch and the CLI path that retries once without `repositories` only on an unknown-parameter answer (REST body code `UNKNOWN_PARAM`; CLI exit status 2); call the tail reader on the native session-only path. Regenerate the hook copies.
-- [x] 2.2 MCP mode PostToolUse: when the call's working-directory key differs from the previous record's, one fetch through the existing session path with `repositories=[key]` and the continuity token; render everything that path serves into the tool result's context and save the token as that path does. No new state.
+- [x] 2.1 Extend the existing conversation-tail reader to collect working directories (Claude record `cwd`, Codex `turn_context` `cwd`, payload `cwd`, lane transcripts under `subagents/`), resolve keys with a per-directory cache, at most 4; send `repositories` on the hook's fetch; add a first fallback rung on the REST ladder, the native session fetch and the CLI path that retries once without `repositories` on a refusal (any HTTP 400, since the REST lane returns no body; any non-zero CLI exit), and send `repositories` only when it names a key beyond `repository`; call the tail reader on the native session-only path. Regenerate the hook copies.
+- [x] 2.2 MCP mode PostToolUse: when the call's working-directory key differs from the previous record's, one fetch through the existing session path with the session's touched repositories (the new key first) and the continuity token; render everything that path serves into the tool result's context and save the token as that path does. No new state.
 - [x] 2.3 Tests on fixtures shaped from real Claude and Codex transcripts with invented repositories: a `cd` into another worktree adds its key; a lane's directory adds its key; command text adds nothing; an unreadable tail sends the working folder alone; a run of calls in one repository makes one fetch; a return to a held profile adds nothing; an older service's unknown-parameter answer keeps the working folder's profile on all three paths.
 
 ## 3. Instructions
@@ -18,6 +18,6 @@
 
 ## 4. Proof
 
-- [ ] 4.1 Measure prompt-time hook wall time, PostToolUse wall time per repository switch, switches per session and served profile bytes, before and after, on the same transcript fixtures.
+- [ ] 4.1 Measure prompt-time hook wall time, PostToolUse wall time on every tool call (the switch check reads the transcript and lane tails) and per repository switch, switches per session and served profile bytes, before and after, on the same transcript fixtures.
 - [ ] 4.2 Replay the cross-repository shape on real clients: a Claude Code session in one bound repository works through shell commands and a lane in another bound repository's worktree; record whether the other profile arrives mid-turn (MCP mode) and at the next prompt. Repeat on Codex.
 - [ ] 4.3 Record whether a tool-only client passes `repositories` from the instruction text alone, as measured.

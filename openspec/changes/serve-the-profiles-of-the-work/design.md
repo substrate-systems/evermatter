@@ -37,5 +37,5 @@ The server instructions and the `recall_context` description say to pass the rep
 ## Risks / Trade-offs
 
 - More profiles cost characters; the cap and `profiles_max_chars` bound them, and cuts are visible. Measure served bytes before and after (task 4.1).
-- The mid-turn fetch is a full empty-turn session fetch on a synchronous hook, once per repository switch, not per repository; measure its wall time per switch and the number of switches per session (task 4.1).
+- Every PostToolUse in MCP mode reads the transcript tail and up to four lane tails (within the 50 ms reader budget) to detect a switch. The mid-turn fetch is a full empty-turn session fetch on a synchronous hook, once per repository switch, not per repository; measure its wall time per switch and the number of switches per session (task 4.1).
 - Listing cut subject domains changes existing responses; scenarios pin the new shape.

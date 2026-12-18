@@ -759,3 +759,21 @@ def test_a_spent_request_budget_still_serves_the_named_repositorys_goals(profile
     assert named["domain_profiles"]["selection"] == "none"
     # With nothing named and no room to select, the profiles stay unknown rather than reading as absent.
     assert unnamed["domain_profiles"]["state"] == "unavailable"
+
+
+def test_a_spent_budget_keeps_an_unread_turn_unknown_when_the_named_project_has_no_profile(
+    profiles_vault, tmp_path, monkeypatch,
+) -> None:
+    """Defect: skipping the selection also blanked the turn, so a turn whose profiles went unread read as `empty`,
+    which claims it touched none."""
+    from evermatter import working_set
+
+    atlas, _harbor = _two_projects(profiles_vault, tmp_path)
+    _set_budgets(profiles_vault, profile_subject_domains_max=0)
+    monkeypatch.setattr(
+        working_set, "budget_exhausted", lambda stage, **_kwargs: stage == "working_set.profiles",
+    )
+
+    packet = _activate(profiles_vault, GAMES_TURN, repository=atlas)
+
+    assert packet["domain_profiles"]["state"] == "unavailable"
