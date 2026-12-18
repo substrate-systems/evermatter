@@ -26,6 +26,13 @@
 # branch's drill module on the merge base with main, on the same runner, and uploads that report as the "before".
 # A dispatch that names `records_base`, on main too, runs that "before" on the named ref instead, such as the
 # released package's tag.
+#
+# `drills: engines` runs only the read-engine contention drill (openspec/changes/serve-search-reads-from-a-rust-core,
+# D13): the owner and restricted activations through the MCP door, a find and a save acknowledgement, read on a vault of
+# `engine_pages` pages while two upload threads, the derived drain, a warm-up pass and one busy thread contend for the
+# interpreter. Each repeat runs the two engines named by `engine_a` and `engine_b` on one runner, A/B then B/A in
+# turn, and judges the 0.7 bound. It prints a verdict line and uploads the report, and it never fails another job.
+# `all` leaves it out.
 # The store-mode Records job compares edits and imports with the merge base on the same runner. It also measures
 # a restricted query at both sizes with a quarter of the rows bound to a classified Source.
 #
@@ -64,8 +71,32 @@ on:
           Which drills run. `records` runs only the Records contention drill and the served save drill, and leaves
           out the store-mode drill, which holds a runner for hours.
         type: choice
-        options: [all, records]
+        options: [all, records, engines]
         default: all
+      engine_a:
+        description: The first read engine of the `engines` drill, the baseline of the 0.7 bound.
+        type: choice
+        options: [python, oracle]
+        default: python
+      engine_b:
+        description: The second read engine of the `engines` drill. `oracle` replays a recorded python run.
+        type: choice
+        options: [python, oracle]
+        default: oracle
+      engine_repeats:
+        description: Pairs of the `engines` drill. Each pair runs both engines, in alternating order.
+        type: number
+        default: 5
+      engine_seconds:
+        description: The measured window of one arm of the `engines` drill, in seconds.
+        type: number
+        default: 90
+      engine_pages:
+        description: >-
+          Generated pages of the `engines` drill's vault, half of them linking to the hub. The default is spike 1's
+          smaller corpus size, so that a contended arm completes enough requests for a p95.
+        type: number
+        default: 4000
       report_recipient:
         description: Optional age public key. Leave blank for the outcome alone.
         type: string
@@ -113,7 +144,7 @@ jobs:
           EOF
 
   store-load-drill:
-    if: &all-drills inputs.skills_report_recipient == '' && inputs.drills != 'records'
+    if: &all-drills inputs.skills_report_recipient == '' && inputs.drills != 'records' && inputs.drills != 'engines'
     name: store-mode load drill
     needs: repeats
     runs-on: ubuntu-24.04
@@ -214,7 +245,7 @@ jobs:
           retention-days: 7
 
   records-contention-drill:
-    if: &include-records inputs.skills_report_recipient == ''
+    if: &include-records inputs.skills_report_recipient == '' && inputs.drills != 'engines'
     name: Records contention drill
     needs: repeats
     runs-on: ubuntu-24.04
@@ -422,6 +453,61 @@ jobs:
           path: |
             ${{ runner.temp }}/served-write-load.json.age
             ${{ runner.temp }}/served-write-load.log.age
+          if-no-files-found: warn
+          retention-days: 7
+
+  read-engine-contention-drill:
+    name: read-engine contention drill
+    # No `needs`: the repeats check guards the store-load bars' sample count, which this drill does not use.
+    if: inputs.skills_report_recipient == '' && inputs.drills == 'engines'
+    runs-on: ubuntu-24.04
+    # The recording run and ten arms each copy the vault and warm as a service warms; the rest covers setup and uploads.
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          prune-cache: true
+      - name: Run the paired engines
+        timeout-minutes: 330
+        env:
+          # No model loads on a hosted runner, so the lanes that need one stay off: the drill measures the lexical
+          # index stages, and the seam tests cover the vector and CLIP seams.
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+          PYTHONDONTWRITEBYTECODE: "1"
+          EVERMATTER_READERS_DRILL_PAGES: ${{ inputs.engine_pages }}
+          EVERMATTER_READ_ENGINE_DRILL_ENGINES: ${{ inputs.engine_a }},${{ inputs.engine_b }}
+          EVERMATTER_READ_ENGINE_DRILL_REPEATS: ${{ inputs.engine_repeats }}
+          EVERMATTER_READ_ENGINE_DRILL_SECONDS: ${{ inputs.engine_seconds }}
+          EVERMATTER_READ_ENGINE_DRILL_TIMEOUT_SECONDS: "19500"
+          EVERMATTER_READ_ENGINE_DRILL_REPORT: ${{ runner.temp }}/read-engine-contention-drill.json
+        run: >-
+          uv run --frozen --python 3.13 python -m pytest tests/test_read_engine_contention_drill.py
+          -p no:randomly -q -rP
+      - name: Print the verdict
+        if: always()
+        run: |
+          python3 - <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, os, pathlib
+          path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "read-engine-contention-drill.json"
+          if not path.exists():
+              print("The read-engine drill wrote no report.")
+          else:
+              report = json.loads(path.read_text())
+              print(report.get("verdict", {}).get("line") or f"The read-engine drill ended in state {report.get('state')}.")
+          EOF
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: read-engine-contention-drill
+          path: ${{ runner.temp }}/read-engine-contention-drill.json
           if-no-files-found: warn
           retention-days: 7
 

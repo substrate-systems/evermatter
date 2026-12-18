@@ -196,10 +196,10 @@ def _candidates_for(
     caller can commit the once-only first-surfaced ledger after -- and only
     after -- the store accepts the result they belong to.
     """
-    from . import embeddings
+    from . import embeddings, read_engine
 
     corpus_aware._require_complete_advisory_body(generation.body, title=generation.title)
-    index = embeddings.get_embedding_index(vault_root)
+    index = read_engine.engine_for(vault_root).vector_index(vault_root)
     corpus_aware._require_advisory_vectors(
         generation.vectors, expected_count=len(generation.chunks)
     )

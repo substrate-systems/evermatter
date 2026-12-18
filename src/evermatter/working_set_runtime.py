@@ -1961,6 +1961,7 @@ def rare_turn_terms(
     from . import lexstore
 
     query_context = request_admission(vault_root, visible, status_basis, query_context)
+    # The store reaches the read engine for the postings walk alone, once it has built the admitted set (D5).
     result = lexstore.carry_term_statistics(
         vault_root,
         stems,

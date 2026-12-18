@@ -4207,8 +4207,7 @@ def _resident_vector_paths(
     """
     import numpy as np
 
-    from . import embeddings, ranking_config, readiness, recall_space, working_set_runtime
-    from .embedding_index import ChunkProof, ChunkRef, PageScorer
+    from . import embeddings, ranking_config, read_engine, readiness, working_set_runtime
 
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
         return [], "off"
@@ -4219,27 +4218,22 @@ def _resident_vector_paths(
         # The boot warm-up holds the index lock while it loads; asking for the matrix now would wait on it.
         return [], "lane_failed"
     try:
-        embedding_index = embeddings.peek_embedding_index(vault_root)
-        if embedding_index is None:
-            return [], cold
-        try:
-            resident = embedding_index.require_resident_matrix() if managed else embedding_index.resident_matrix()
-        except recall_space.CorpusMatrixCold:
-            return [], "lane_failed"
-        if resident is None:
-            # No sidecar yet, or the disk-scoring profile, which keeps no resident matrix to read.
-            return [], "off"
+        # The engine pins the matrix that this reading scores against, and answers every later lookup from it.
+        outcome = read_engine.engine_for(vault_root).dense_reading(vault_root, managed=managed)
+        dense = outcome.reading
+        if dense is None:
+            return [], outcome.state
         fingerprint = embeddings.activation_fingerprint()
         if fingerprint is None:
             return [], cold
-        identity = embedding_index.identity
+        identity = dense.identity
         if identity is None or identity.fingerprint != fingerprint:
             return [], "lane_failed"
         vector = embeddings.embed_activation_query_if_loaded(text)
         if vector is None:
             return [], cold
         query = np.asarray(vector, dtype=np.float32).reshape(-1)
-        if resident.matrix.ndim != 2 or query.shape[0] != resident.matrix.shape[1] or not np.all(np.isfinite(query)):
+        if not dense.accepts(query) or not np.all(np.isfinite(query)):
             return [], "lane_failed"
         norm = float(np.linalg.norm(query))
         if norm == 0.0:
@@ -4247,96 +4241,31 @@ def _resident_vector_paths(
         # The slice encodes nothing on a small catalogue, so the profile selection reads this vector instead of
         # encoding the same turn again.
         working_set_runtime.remember_turn_vector(text, query)
-        stale = resident.stale_paths or ()
-        # A lagging matrix still holds the old rows of a page rewritten since; those rows answer for nothing. The hits
-        # stand, but a rewritten page the caller may see went unread by meaning, so the reading is not the whole.
-        state = "lane_failed" if any(path in allowed for path in stale) else "ready"
-        rows = np.fromiter(
-            (index for index, (path, _chunk) in enumerate(resident.metadata) if path in allowed and path not in stale),
-            dtype=np.int64,
-        )
-        if rows.size == 0:
+        dense.bind(query, norm)
+        similarities, state = dense.allowed_scores(allowed)
+        if similarities is None:
             return [], state
-        # Score the whole matrix, then mask: indexing first copies most of the matrix on every query (#951).
-        scores = resident.matrix @ (query / norm)
-        similarities = scores[rows]
         config = ranking_config.DEFAULT_RANKING
         threshold = chance_band.semantic_threshold(
             similarities,
             alpha=float(config.working_set_semantic_alpha),
             min_population=int(config.working_set_semantic_min_population),
         )
-        best: dict[str, float] = {}
-        if threshold is not None:
-            for position in np.flatnonzero(np.asarray(similarities, dtype=np.float64) >= threshold):
-                path = resident.metadata[int(rows[position])][0]
-                best[path] = max(float(similarities[position]), best.get(path, float("-inf")))
+        best = dense.ranked(threshold)
         if reading is not None:
-            proof = ChunkProof(embedding_index, (resident.epoch, resident.generation, resident.instance), resident.space)
             reading.update(
-                threshold=threshold, ranked=best,
-                outside=[] if threshold is None else _guarded_outside_rows(
-                    resident, scores, threshold, allowed, stale, proof, ChunkRef,
-                ),
-                # The matrix is sorted by path, so the scorer finds each page's rows by bisection, never by a walk.
-                best_of=lambda pages: PageScorer(resident, frozenset()).best_scores(query / norm, pages),
-                best_rows=lambda pages: PageScorer(resident, frozenset()).best_refs(query / norm, pages, proof),
+                threshold=threshold, ranked=best, outside=dense.outside(threshold, allowed),
+                best_of=dense.best_of, best_rows=dense.best_rows,
                 # Every row the reading scored calibrates chance, as search's lane population does: the catalogue rows
                 # alone leave out the recordings' own kind of row and can sit higher. The step serves only a caller
                 # with full source access (D11), which may read every row. The level is computed once, on first use.
-                floor=_lazy_chance_floor(scores, config),
+                floor=dense.floor(config),
             )
         # With no threshold, too few admitted rows calibrate one; with no cleared row, the lane lists nothing.
         return sorted(best, key=lambda page: (-best[page], page))[:limit], state
     except Exception:  # noqa: BLE001 - a failed dense reading leaves the keyword lanes standing
         log.debug("task-context dense reading unavailable", exc_info=True)
         return [], "lane_failed"
-
-
-def _lazy_chance_floor(scores: Any, config: Any) -> Callable[[int], float | None]:
-    """The chance floor of the reading's scores for any number of choices; its median and MAD are taken once."""
-    level: list[Callable[[int], float | None] | None] = []
-
-    def floor(choices: int) -> float | None:
-        if not level:
-            level.append(chance_band.chance_level(
-                scores, alpha=float(config.working_set_semantic_alpha),
-                min_population=int(config.working_set_semantic_min_population),
-            ))
-        return None if level[0] is None else level[0](choices)
-
-    return floor
-
-
-def _guarded_outside_rows(*args: Any) -> list[tuple[str, float, Any]]:
-    """`_outside_rows`, or none when it fails: the optional recall step must not fail the dense lane's own leads."""
-    try:
-        return _outside_rows(*args)
-    except Exception:  # noqa: BLE001 - the lane's leads stand; the step then finds no qualifying recording
-        log.warning("cited recording rows unavailable", exc_info=True)
-        return []
-
-
-def _outside_rows(
-    resident: Any, scores: Any, threshold: float, allowed: AbstractSet[str], stale: Collection[str], proof: Any,
-    chunk_ref: Callable[..., Any],
-) -> list[tuple[str, float, Any]]:
-    """Each fresh page outside `allowed` whose best row clears `threshold`, best first, with that row's chunk ref."""
-    import numpy as np
-
-    best: dict[str, tuple[float, int]] = {}
-    # The band clears few rows, so this walks the cleared rows only, never the whole matrix.
-    for index in np.flatnonzero(np.asarray(scores, dtype=np.float64) >= threshold):
-        path, chunk = resident.metadata[int(index)]
-        if path in allowed or path in stale:
-            continue
-        score = float(scores[index])
-        if path not in best or score > best[path][0]:
-            best[path] = (score, int(chunk))
-    return [
-        (path, score, chunk_ref(proof, path, chunk))
-        for path, (score, chunk) in sorted(best.items(), key=lambda row: (-row[1][0], row[0]))
-    ]
 
 
 def related_pages(
@@ -4379,46 +4308,21 @@ def related_pages(
         return (), (), "unavailable"
     try:
         with _span(timings, "working_set.related"):
-            import numpy as np
+            from . import ranking_config, read_engine
 
-            from . import embeddings, ranking_config
-
-            embedding_index = embeddings.peek_embedding_index(vault_root)
-            if embedding_index is None:
-                return (), (), "cold"
-            resident = embedding_index.resident_matrix()
-            if resident is None:
-                return (), (), "cold"
-            identity = embedding_index.identity
-            fingerprint = embeddings.activation_fingerprint()
-            query = np.asarray(turn_vector, dtype=np.float32).reshape(-1)
-            norm = float(np.linalg.norm(query))
-            if (
-                identity is None
-                or fingerprint is None
-                or identity.fingerprint != fingerprint
-                or resident.matrix.ndim != 2
-                or query.shape[0] != resident.matrix.shape[1]
-            ):
-                return (), (), "space_mismatch"
-            if norm == 0.0:
-                return (), (), "unavailable"
-            similarities = resident.matrix @ (query / norm)
             config = ranking_config.DEFAULT_RANKING
-            cleared = chance_band.semantic_band(
-                similarities,
+            band = read_engine.engine_for(vault_root).related_band(
+                vault_root, turn_vector,
                 alpha=float(config.working_set_semantic_alpha),
                 min_population=int(config.working_set_semantic_min_population),
             )
-            if cleared is None:
-                return (), (), "uncalibrated"
-            # Only the cleared rows are mapped to pages, never the whole matrix.
+            if band.state != "ready":
+                return (), (), band.state
             rank = {path: position for position, (path, _score) in enumerate(window)}
             best: dict[str, float] = {}
-            for row in cleared:
-                path = resident.metadata[row][0]
+            for path, similarity in band.cleared:
                 if path in rank:
-                    best[path] = max(float(similarities[row]), best.get(path, float("-inf")))
+                    best[path] = max(similarity, best.get(path, float("-inf")))
             # Similarity orders; it is never shown. Ties fall to the lexical rank.
             listed: list[str] = []
             for path in sorted(best, key=lambda page: (-best[page], rank[page], page)):

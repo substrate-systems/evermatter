@@ -271,6 +271,84 @@ def float_setting(name: str, default: float, *, low: float, high: float = math.i
     return value if math.isfinite(value) and low <= value <= high else default
 
 
+#: The values of the per-vault `read_engine` setting. `oracle` serves drills and tests only.
+READ_ENGINES = ("python", "rust", "oracle")  # nosemgrep: ep-word-set -- the setting's own closed enum, not text to interpret
+DEFAULT_READ_ENGINE = "python"
+READ_ENGINE_ENV = "EVERMATTER_READ_ENGINE"
+_READ_ENGINE_KEY = "read_engine"
+# (config path, file signature, the key's raw value): one slot, because a machine has one config file.
+_READ_ENGINE_MEMO: tuple[Path, tuple[int, ...] | None, object] | None = None
+
+
+def _config_signature(path: Path) -> tuple[int, ...] | None:
+    """The config file's identity and change marks, or None when it is absent: one stat, no read.
+
+    `write_config` replaces the file atomically, which changes the inode; an in-place rewrite changes
+    `st_ctime_ns`, which no caller can set back.
+    """
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    return (found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns)
+
+
+def _configured_read_engines() -> object:
+    """The config's raw `read_engine` value, re-read only when the config file's signature changes."""
+    global _READ_ENGINE_MEMO
+    path = config_path()
+    # The signature comes before the read, so a file replaced between them is read again on the next call.
+    signature = _config_signature(path)
+    memo = _READ_ENGINE_MEMO
+    if memo is not None and memo[0] == path and memo[1] == signature:
+        return memo[2]
+    raw = read_config().get(_READ_ENGINE_KEY)
+    _READ_ENGINE_MEMO = (path, signature, raw)
+    return raw
+
+
+def read_engine_setting(vault_root: Path) -> tuple[str, str | None]:
+    """`(engine, reason)`: the read engine that this machine's settings name for a vault.
+
+    `EVERMATTER_READ_ENGINE` overrides the config's `read_engine` map, which maps each
+    `state_paths.vault_state_key` to a value of `READ_ENGINES`. A missing entry reads as `python`, and so does an
+    invalid value, with a reason that status can show. This is the setting alone: only a managed serving
+    process honours a value other than `python` (`read_engine.resolve`).
+    """
+    from . import state_paths
+
+    override = os.environ.get(READ_ENGINE_ENV, "").strip().lower()
+    if override:
+        if override in READ_ENGINES:  # nosemgrep: ep-word-membership -- the setting's own closed enum, not vault vocabulary
+            return override, None
+        return DEFAULT_READ_ENGINE, f"{READ_ENGINE_ENV} holds {override!r}, which is not one of {READ_ENGINES}"
+    raw = _configured_read_engines()
+    if raw is None:
+        return DEFAULT_READ_ENGINE, None
+    if not isinstance(raw, dict):
+        return DEFAULT_READ_ENGINE, "the config's read_engine is not a map from vault to engine"
+    value = raw.get(state_paths.vault_state_key(vault_root))
+    if value is None:
+        return DEFAULT_READ_ENGINE, None
+    if isinstance(value, str) and value in READ_ENGINES:  # nosemgrep: ep-word-membership -- the setting's own closed enum, not vault vocabulary
+        return value, None
+    return DEFAULT_READ_ENGINE, f"the config's read_engine holds {value!r} for this vault, which is not one of {READ_ENGINES}"
+
+
+def write_read_engine(vault_root: Path, engine: str) -> Path:
+    """Persist one vault's `read_engine` (atomic, through `write_config`). Raises on an unknown engine."""
+    from . import state_paths
+
+    if engine not in READ_ENGINES:  # nosemgrep: ep-word-membership -- the setting's own closed enum, not vault vocabulary
+        raise ValueError(f"unknown read engine: {engine!r} (expected one of {READ_ENGINES})")
+    data = read_config()
+    engines = data.get(_READ_ENGINE_KEY)
+    engines = dict(engines) if isinstance(engines, dict) else {}
+    engines[state_paths.vault_state_key(vault_root)] = engine
+    data.update(schema=1, **{_READ_ENGINE_KEY: engines})
+    return write_config(data)
+
+
 def resolve_mode() -> str:
     """The effective mode: env → config file → legacy quiet alias → default."""
     env = normalize(os.environ.get(_MODE_ENV))

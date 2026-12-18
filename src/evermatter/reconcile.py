@@ -687,10 +687,12 @@ def _planned_orphans(
 def _clip_orphans(vault_root: Path, missing_clip_orphans: set[str]) -> list[str]:
     """CLIP keys with no binary on disk: the census's own and every stored row that lost its file."""
     from . import embeddings as embeddings_module
+    from . import read_engine
 
     if not embeddings_module.clip_enabled():
         return []
-    clip_paths, _frame_ts, _matrix = embeddings_module.get_clip_index(vault_root).all_vectors()
+    engine = read_engine.engine_for(vault_root)
+    clip_paths = engine.clip_paths(engine.clip_index(vault_root))
     return sorted(
         missing_clip_orphans
         | {p for p in clip_paths if not _media_present(vault_root, p)}

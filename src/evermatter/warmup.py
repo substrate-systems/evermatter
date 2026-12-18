@@ -383,18 +383,19 @@ def warm_caches(
         def _warm_matrix() -> None:
             import numpy as np
 
-            from . import embeddings, recall_space
+            from . import read_engine, recall_space
 
-            index = embeddings.get_embedding_index(vault_root)
+            engine = read_engine.engine_for(vault_root)
+            index = engine.vector_index(vault_root)
             # The sidecar's own width; an index adapter without one is the legacy width.
             dim = int(getattr(index, "dim", recall_space.LEGACY_DIM))
             q = np.full(dim, 1.0 / (dim**0.5), dtype=np.float32)
-            index.search(q, k=1)
+            engine.search(index, q, k=1)
 
         def _warm_clip() -> None:
             import numpy as np
 
-            from . import embeddings
+            from . import embeddings, read_engine
 
             if clip_index is not None:
                 q = np.full(
@@ -402,13 +403,17 @@ def warm_caches(
                     1.0 / (embeddings.CLIP_DIM**0.5),
                     dtype=np.float32,
                 )
-                clip_index.search(q, k=1)
+                read_engine.engine_for(vault_root).search(clip_index, q, k=1)
 
         _step("embedding_matrix", _warm_matrix)
         from . import embeddings
 
         try:
-            clip_index = embeddings.get_clip_index(vault_root) if embeddings.clip_enabled() else None
+            from . import read_engine
+
+            clip_index = (
+                read_engine.engine_for(vault_root).clip_index(vault_root) if embeddings.clip_enabled() else None
+            )
             if clip_index is not None and clip_index.has_vectors():
                 _step("clip_matrix", _warm_clip)
         except Exception:  # noqa: BLE001 - cache warm-up reports storage failures and continues.
@@ -825,7 +830,7 @@ def warm_all(vault_root: Path) -> dict[str, float]:
             _replay_deferred_embeddings(drained)
             log.info("drained %d deferred write-embed batch(es)", len(drained))
     else:
-        from . import embeddings
+        from . import embeddings, read_engine
 
         log.info("preloading embedding model %s", embeddings.MODEL_NAME)
         bge_ok = _preload("model_bge", embeddings.get_model, lambda m: m.encode(["warm"]))
@@ -867,7 +872,10 @@ def warm_all(vault_root: Path) -> dict[str, float]:
             readiness.mark_ready("reranker")
 
         try:
-            clip_applicable = embeddings.clip_enabled() and embeddings.get_clip_index(vault_root).has_vectors()
+            clip_applicable = (
+                embeddings.clip_enabled()
+                and read_engine.engine_for(vault_root).clip_index(vault_root).has_vectors()
+            )
         except Exception:  # noqa: BLE001 - retain storage failure visibility without loading a model.
             log.warning("CLIP preload eligibility failed", exc_info=True)
         else:

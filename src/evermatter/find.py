@@ -2507,12 +2507,12 @@ def find(
     def _query_vector() -> Any:
         nonlocal query_vector, query_vector_ready
         if not query_vector_ready:
-            from . import embeddings
+            from . import embeddings, read_engine
 
             # Encoded for the serving sidecar, or refused before encoding. The
             # sidecar's identity travels with the vector, so a lane that finds
             # another sidecar serving by then refuses it (`require_same_space`).
-            index = embeddings.get_embedding_index(vault_root)
+            index = read_engine.engine_for(vault_root).vector_index(vault_root)
             encoded_for = getattr(index, "identity", None)
             query_vector = (encoded_for, embeddings.encode_query(index, query))
             query_vector_ready = True
@@ -4110,8 +4110,9 @@ def _vector_unit_candidates(
         # and the answer is marked partial.
         degraded_out.append("embeddings")
     try:
-        from . import embeddings
+        from . import embeddings, read_engine
 
+        engine = read_engine.engine_for(vault_root)
         if prepared_queries is not None:
             prepared = prepared_queries.unit
             if prepared is None:
@@ -4122,7 +4123,7 @@ def _vector_unit_candidates(
             if timings is not None:
                 timings.skipped("vector.unit.embed")
         else:
-            index = embeddings.get_embedding_index(vault_root)
+            index = engine.vector_index(vault_root)
             with _span(timings, "vector.unit.embed"):
                 if query_vector_provider is not None:
                     encoded_for, query_vector = query_vector_provider()
@@ -4131,7 +4132,8 @@ def _vector_unit_candidates(
                     query_vector = embeddings.encode_query(index, query)
         recall_space.require_same_space(index, encoded_for, query_vector)
         incomplete: list[str] = []
-        hits = index.search_semantic_units(
+        hits = engine.search_semantic_units(
+            index,
             query_vector,
             k=candidate_limit,
             allowed_unit_refs=allowed_unit_refs,

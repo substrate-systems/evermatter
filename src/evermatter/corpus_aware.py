@@ -966,7 +966,7 @@ def _best_cosine_per_file(
     if readiness.should_defer("embeddings"):
         return _skip_overlap("embeddings_warming", strict=strict)
     try:
-        from . import embeddings
+        from . import embeddings, read_engine
 
         # The advisory sweep runs inline on every governed edit and is where
         # the encode it pays actually lives, so it is timed here rather than at
@@ -987,7 +987,8 @@ def _best_cosine_per_file(
                     measured["texts"] = 0
                     measured["chars"] = 0
                 return _skip_overlap("empty_text", strict=strict)
-            idx = embeddings.get_embedding_index(vault_root)
+            engine = read_engine.engine_for(vault_root)
+            idx = engine.vector_index(vault_root)
             # The draft is encoded for the sidecar it is scored against.
             encoded_for = idx.identity
             in_space.enter_context(recall_space.encoding_for(idx))
@@ -1046,8 +1047,8 @@ def _best_cosine_per_file(
             # A managed service never loads a cold corpus matrix on a save's
             # thread: the sweep skips while the one background load runs.
             with _caller_snapshot(vault_root):
-                for hits in idx.search_many(
-                    vecs, k, admits=admits, encoded_for=encoded_for,
+                for hits in engine.search_many(
+                    idx, vecs, k, admits=admits, encoded_for=encoded_for,
                     defer_cold_load=readiness.runtime_managed(),
                 ):
                     for fp, _cidx, score in hits:
@@ -1139,26 +1140,23 @@ def pairwise_best_cosine_from_sidecar(
     try:
         import numpy as np
 
-        from . import embeddings, readiness
+        from . import read_engine, readiness
 
         # Same span as the encoding sweep on purpose (see
         # `best_cosine_per_file_for_vectors`): `texts=0` is what says it
         # encoded nothing, and `pages` how many packed pages had exact rows.
         with call_spans.span("advisory.best_cosine", {}) as measured:
-            idx = embeddings.get_embedding_index(vault_root)
+            engine = read_engine.engine_for(vault_root)
+            idx = engine.vector_index(vault_root)
             from . import cloud_cell
             if cloud_cell.resource_policy() == "service-v1":
-                return idx.pairwise_current_chunks(wanted)
+                return engine.chunk_pairs(idx, wanted)
             # A managed service never loads a cold corpus matrix on a request's
             # thread: a cold one starts the one background load and raises
-            # `CorpusMatrixCold` to the pack, which reports it.
-            resident = idx.require_resident_matrix() if readiness.runtime_managed() else None
-            metadata, matrix = (
-                (resident.metadata, resident.matrix) if resident is not None else idx.all_vectors()
-            )
-            # A lagging matrix still holds the old vectors of a page the sidecar
-            # has since rewritten; such a page contributes no pairs.
-            stale = resident.stale_paths if resident is not None and resident.stale_paths else ()
+            # `CorpusMatrixCold` to the pack, which reports it. A lagging matrix
+            # still holds the old vectors of a page the sidecar has since
+            # rewritten; such a page contributes no pairs.
+            metadata, matrix, stale = engine.vectors(idx, managed=readiness.runtime_managed())
             rows_by_page: dict[str, list[tuple[int, int]]] = {}
             for row, (file_path, chunk_index) in enumerate(metadata):
                 if file_path in wanted and file_path not in stale:
@@ -1224,7 +1222,7 @@ def best_cosine_per_file_for_vectors(
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
         return _skip_overlap("embeddings_disabled", strict=strict)
     try:
-        from . import embeddings, readiness
+        from . import read_engine, readiness
 
         # The same span name as the encoding path, deliberately: both are "the
         # advisory's cosine sweep", and a diagnosis wants to compare them. What
@@ -1238,7 +1236,8 @@ def best_cosine_per_file_for_vectors(
             if not rows:
                 return _skip_overlap("empty_vectors", strict=strict)
             _require_advisory_vectors(rows)
-            idx = embeddings.get_embedding_index(vault_root)
+            engine = read_engine.engine_for(vault_root)
+            idx = engine.vector_index(vault_root)
             # There are no possible matches in an empty corpus. search_many
             # reshapes before checking emptiness, so do not hand it rows here.
             if idx.chunk_count() == 0:
@@ -1252,8 +1251,8 @@ def best_cosine_per_file_for_vectors(
             # deferred advisory ranks exactly what the synchronous one would.
             admits = _index_admitter(vault_root)
             kwargs = {} if encoded_for is _UNSPECIFIED_VECTOR_SPACE else {"encoded_for": encoded_for}
-            for hits in idx.search_many(
-                rows, k, admits=admits, defer_cold_load=readiness.runtime_managed(), **kwargs
+            for hits in engine.search_many(
+                idx, rows, k, admits=admits, defer_cold_load=readiness.runtime_managed(), **kwargs
             ):
                 for fp, _cidx, score in hits:
                     if self_canon and _canon(fp) == self_canon:

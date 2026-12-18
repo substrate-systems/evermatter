@@ -9258,13 +9258,16 @@ def _proximity_contradictions(
     try:
         import numpy as np
 
-        from . import embeddings as embeddings_module
+        # The import itself is the guard: the sweep reads vectors only where the embeddings extra is installed.
+        from . import embeddings as embeddings_module  # noqa: F401
+        from . import read_engine
     except ImportError as e:  # numpy is core, but stay defensive
         log.debug("corpus_contradictions sweep unavailable (%s)", e)
         return []
 
-    idx = embeddings_module.get_embedding_index(vault_root)
-    metadata, matrix = idx.all_vectors()  # cached by the sidecar write generation
+    engine = read_engine.engine_for(vault_root)
+    # Cached by the sidecar write generation.
+    metadata, matrix, _stale = engine.vectors(engine.vector_index(vault_root), managed=False)
     if not metadata or matrix.shape[0] == 0:
         return []
 
@@ -9278,7 +9281,7 @@ def _proximity_contradictions(
     # the pair, so it is not re-counted or re-capped.
     pair_cos = {
         pair: cos
-        for pair, cos in _sweep_pairs(
+        for pair, cos in engine.pairs(
             vault_root, metadata, matrix, eligible, floor, ceiling, np
         ).items()
         if pair not in excluded

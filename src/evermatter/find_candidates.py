@@ -68,12 +68,12 @@ class PreparedQueryInputs:
 
 def _prepare_clip_query(vault_root: Path, query: str) -> PreparedQuery:
     """Decide applicability before readiness or encoding, once per request."""
-    from . import embeddings, readiness
+    from . import embeddings, read_engine, readiness
 
     if not embeddings.clip_enabled() or not query.strip():
         return PreparedQuery(non_applicable_reason="clip_disabled")
     try:
-        index = embeddings.get_clip_index(vault_root)
+        index = read_engine.engine_for(vault_root).clip_index(vault_root)
         if not index.has_vectors():
             return PreparedQuery(index, non_applicable_reason="no_image_vectors")
         if readiness.should_defer("clip"):
@@ -88,9 +88,10 @@ def prepare_query_inputs(
     vault_root: Path, query: str, *, unit: bool, page: bool, timings: Any = None,
 ) -> PreparedQueryInputs:
     """Run encoders before retaining catalogue rows; replay failures in their lanes."""
-    from . import embeddings, readiness, recall_migration, runtime_resources
+    from . import embeddings, read_engine, readiness, recall_migration, runtime_resources
 
     prepared = PreparedQueryInputs()
+    engine = read_engine.engine_for(vault_root)
 
     def encode(index: Any) -> PreparedQuery:
         identity = getattr(index, "identity", None)
@@ -110,7 +111,7 @@ def prepare_query_inputs(
             and not prepared.embeddings_deferred
         ):
             try:
-                prepared.serving = embeddings.get_embedding_index(vault_root)
+                prepared.serving = engine.vector_index(vault_root)
             except Exception as error:  # noqa: BLE001 - each existing lane replays its own failure.
                 if unit:
                     prepared.unit = PreparedQuery(error=error)
@@ -125,7 +126,7 @@ def prepare_query_inputs(
                     try:
                         prepared.building = recall_migration.building_sidecar(vault_root)
                         selected = (
-                            embeddings.get_building_index(vault_root, prepared.building)
+                            engine.building_index(vault_root, prepared.building)
                             if prepared.building is not None else prepared.serving
                         )
                         shared = prepared.unit
@@ -497,12 +498,14 @@ def collect_candidates(
         epistemic_graph,
         fusion,
         lexstore,
+        read_engine,
         readiness,
         recall_migration,
         recall_space,
         runtime_resources,
     )
 
+    engine = read_engine.engine_for(vault_root)
     usage_map: dict[str, float] = {}
     if prefer_used:
         from . import usage as usage_module
@@ -586,11 +589,11 @@ def collect_candidates(
                         timings.skipped("vector.embed")
                 else:
                     with _span(timings, "vector.index", source=find_types.SOURCE_INDEX):
-                        idx = serving = embeddings.get_embedding_index(vault_root)
+                        idx = serving = engine.vector_index(vault_root)
                         building = recall_migration.building_sidecar(vault_root)
                         if building is not None:
                             # A building sidecar may use another encoder space.
-                            idx = embeddings.get_building_index(vault_root, building)
+                            idx = engine.building_index(vault_root, building)
                     with _span(timings, "vector.embed"):
                         if query_vector_provider is not None and (
                             building is None or serving.identity in (None, idx.identity)
@@ -622,8 +625,9 @@ def collect_candidates(
                     """
                     rows = []
                     for source in sources:
-                        search = source.select_chunks if isinstance(source, embeddings.EmbeddingIndex) else source.search
+                        search = engine.select_chunks if isinstance(source, embeddings.EmbeddingIndex) else engine.search
                         hits = search(
+                            source,
                             query_vec,
                             k=candidate_k * 3,
                             allowed_paths=semantic_paths,
@@ -676,7 +680,7 @@ def collect_candidates(
                     allowed = set(paths) & semantic_paths
                     if shadow is not None:
                         allowed &= set(shadow(sorted(allowed)))
-                    best = idx.best_chunks(query_vec, allowed, floor="named_pages") if allowed else {}
+                    best = engine.best_chunks(idx, query_vec, allowed, floor="named_pages") if allowed else {}
                     return None if best is None else ListedScores(level, best)
 
                 with _span(timings, "vector.search"):
@@ -818,7 +822,8 @@ def collect_candidates(
                     for path in semantic_paths
                     if path.endswith(".md")
                 }
-                clip_search = clip_idx.search_above_chance(
+                clip_search = engine.clip_search_above_chance(
+                    clip_idx,
                     clip_qvec,
                     k=candidate_k * 8,
                     allowed_paths=allowed_images,

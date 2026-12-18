@@ -580,9 +580,9 @@ def _members(
     owner the walk reads the graph's rows, the recall policy and the resident recall matrix that ranks the second hop,
     and the key names all three: the matrix by the token of the scorer that ranked the walk, or None when none did.
     """
-    from . import embeddings
+    from . import read_engine
 
-    scorer = embeddings.resident_page_scorer(root)
+    scorer = read_engine.engine_for(root).page_scorer(root)
     token = None if caller.restricted else graph.token()
     key = None if token is None else (
         str(root), caller.binding, seed.path, token, recall_policy.recall_policy_identity(root), registries,

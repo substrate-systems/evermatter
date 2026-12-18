@@ -95,11 +95,12 @@ def _semantic_scores(root: Path, pages: set[str], turn_vector: Any) -> dict[str,
         return None
     import numpy as np
 
-    from . import embeddings
+    from . import embeddings, read_engine
 
     try:
+        engine = read_engine.engine_for(root)
         # These two are cheap and start no load, so they run before the scorer reads the store or loads a matrix.
-        index = embeddings.peek_embedding_index(root)
+        index = engine.peek_vector_index(root)
         fingerprint = embeddings.activation_fingerprint()
         # The turn vector is the activation encoder's: a sidecar that another encoder wrote holds another space.
         identity = None if index is None else index.identity
@@ -108,7 +109,7 @@ def _semantic_scores(root: Path, pages: set[str], turn_vector: Any) -> dict[str,
         query = np.asarray(turn_vector, dtype=np.float32).reshape(-1)
         if not np.all(np.isfinite(query)) or float(np.linalg.norm(query)) == 0.0:
             return None
-        scorer = embeddings.resident_page_scorer(root)
+        scorer = engine.page_scorer(root)
         if scorer is None:
             return None
         return scorer.best_scores(query, pages) or None

@@ -24,6 +24,7 @@ from . import (
     freshness,
     memory_refs,
     note_types,
+    read_engine,
     recall_space,
     runtime_resources,
     structured_filters,
@@ -636,7 +637,8 @@ def _find_admitted(vault_root: Path, request: Mapping[str, Any], plan) -> dict:
     if admit is not None:
         allowed = {path for path in allowed if admit(path)}
     _stop_if_caller_left("encode")
-    index = embeddings.get_embedding_index(vault_root)
+    engine = read_engine.engine_for(vault_root)
+    index = engine.vector_index(vault_root)
     identity = index.identity
     try:
         query_vector = embeddings.encode_query(index, query, cancel_event=_CallerDeparture())
@@ -648,8 +650,8 @@ def _find_admitted(vault_root: Path, request: Mapping[str, Any], plan) -> dict:
     _stop_if_caller_left("selection")
     fusing = request.get("mode") == "hybrid"
     # A fused search reads both rankings at one sidecar token, on one connection.
-    selection = index.select_passage_chunks(
-        query_vector, FUSION_DEPTH if fusing else limit,
+    selection = engine.select_passage_chunks(
+        index, query_vector, FUSION_DEPTH if fusing else limit,
         allowed_paths=allowed, encoded_for=identity, lexical_query=query if fusing else None,
     )
     lexical = selection.lexical

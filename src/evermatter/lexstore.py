@@ -90,6 +90,7 @@ from . import (
     call_spans,
     foreground_priority,
     mutation_lock,
+    read_engine,
     request_budget,
     reserved_paths,
     state_paths,
@@ -13303,6 +13304,7 @@ class LexicalStore:
             _require_current_parser(conn)  # answer read: term statistics only rank the hits
             if context.visible is not visible or context.status_basis is not status_basis:
                 raise ValueError("query context belongs to another reader or lifecycle basis")
+            # Outside the engine seam: admission stays in Python (D5), so an oracle's gain bound pays for it too.
             admitted = self._request_admitted_paths(conn, context)
             pages = len(admitted)
             limit = path_limit(pages)
@@ -13329,42 +13331,50 @@ class LexicalStore:
                 # error handling, so a query over shipped labels never reads the policy.
                 return release_filter()(page)
 
-            frequencies: dict[str, int] = {}
-            paths: dict[str, tuple[str, ...]] = {}
-            scanned = 0
-            for token in stemmed_tokens:
-                count = 0
-                bounded: list[str] = []
-                # Unordered, so the scan can stop: the count is exact up to
-                # `limit` and reads `limit + 1` past it, and the paths are
-                # sorted here, where they are at most `limit + 1`.
-                rows = conn.execute(
-                    f"SELECT p.path, p.status FROM {_fts_pages(conn)} "
-                    "WHERE fts MATCH ? AND p.in_kb = 1" + excluded,
-                    (f'"{token}"', *params),
-                )
-                try:
-                    for path, status in rows:
-                        path = str(path)
-                        if path not in admitted:
-                            continue
-                        scanned += 1
-                        allowed = carryable.get(status)
-                        if allowed is None:
-                            allowed = by_path.get(path)
-                        if allowed is None:
-                            allowed = by_path[path] = _page_carryable(
-                                status_basis, status, path, carryable, released
-                            )
-                        if allowed:
-                            count += 1
-                            bounded.append(path)
-                            if count > limit:
-                                break
-                finally:
-                    rows.close()
-                frequencies[token] = count
-                paths[token] = tuple(sorted(bounded)[:limit])
+            def scan() -> tuple[dict[str, int], dict[str, tuple[str, ...]], int]:
+                """The carry's postings walk over the admitted set: the index stage that a read engine serves."""
+                frequencies: dict[str, int] = {}
+                paths: dict[str, tuple[str, ...]] = {}
+                scanned = 0
+                for token in stemmed_tokens:
+                    count = 0
+                    bounded: list[str] = []
+                    # Unordered, so the scan can stop: the count is exact up to
+                    # `limit` and reads `limit + 1` past it, and the paths are
+                    # sorted here, where they are at most `limit + 1`.
+                    rows = conn.execute(
+                        f"SELECT p.path, p.status FROM {_fts_pages(conn)} "
+                        "WHERE fts MATCH ? AND p.in_kb = 1" + excluded,
+                        (f'"{token}"', *params),
+                    )
+                    try:
+                        for path, status in rows:
+                            path = str(path)
+                            if path not in admitted:
+                                continue
+                            scanned += 1
+                            allowed = carryable.get(status)
+                            if allowed is None:
+                                allowed = by_path.get(path)
+                            if allowed is None:
+                                allowed = by_path[path] = _page_carryable(
+                                    status_basis, status, path, carryable, released
+                                )
+                            if allowed:
+                                count += 1
+                                bounded.append(path)
+                                if count > limit:
+                                    break
+                    finally:
+                        rows.close()
+                    frequencies[token] = count
+                    paths[token] = tuple(sorted(bounded)[:limit])
+                return frequencies, paths, scanned
+
+            # Its key is the query's own inputs, never a snapshot: see `read_engine.Tape`.
+            frequencies, paths, scanned = read_engine.engine_for(self.vault_root).carry_statistics(
+                self.vault_root, stemmed_tokens, scan,
+            )
             call_spans.measure(call_spans.ADMITTED_PAGES, pages)
             call_spans.measure(call_spans.STEM_ROWS, scanned)
             return frequencies, pages, paths, admitted
@@ -14185,10 +14195,12 @@ class LexicalStore:
                 with call_spans.span(call_spans.LexicalStage.STATISTICS):
                     frequencies, pages = self._catalogue_term_frequencies(conn, measured, scope)
             else:
-                frequencies = {
-                    token: admitted.document_frequency.get(token, 0) for token in measured
-                }
-                pages = admitted.pages
+                def admitted_frequencies() -> tuple[dict[str, int], int]:
+                    return {token: admitted.document_frequency.get(token, 0) for token in measured}, admitted.pages
+
+                frequencies, pages = read_engine.engine_for(self.vault_root).admitted_frequencies(
+                    self.vault_root, scope, measured, admitted_frequencies,
+                )
             kept, counted, dropped = select_query_units(
                 query_units,
                 frequencies,
@@ -14317,70 +14329,85 @@ class LexicalStore:
                 "min_matched_terms": min_matched_terms, "term_units": term_units,
                 "corroboration_tokens": corroboration_tokens, "corroboration_groups": groups,
             }
-            ranked_rows = f"FROM {_fts_pages(conn)} WHERE fts MATCH ? AND p.{col} = 1" + ranking_clause
-            from .bm25 import query_words as bm25_words
-            owns_snapshot = not conn.in_transaction
-            if owns_snapshot:
-                conn.execute("BEGIN")
-            try:
-                postings = None
-                if admitted_entry.postings is not None and self._snapshot_generation(conn) == admitted_generation:
-                    with call_spans.span(call_spans.LexicalStage.POSTINGS):
-                        postings = self._admitted_postings(
-                            conn, admitted_entry, col, admitted_paths,
-                            bm25_words(
-                                tokens, term_units=term_units,
-                                corroboration_tokens=corroboration_tokens, corroboration_groups=groups,
-                            ),
-                        )
-                pool = None
-                if postings is not None and not excluded_clause:
-                    with call_spans.span(call_spans.LexicalStage.CATALOGUE_ROWS):
-                        pages = self._stored_page_rows(conn)
-                        if pages is not None:
-                            # The pool holds admitted pages alone, so no other page's row can match.
-                            pool = self._pool_rowids(
-                                pages, col,
-                                admitted_paths if allowed_paths is None
-                                else (path for path in allowed_paths if path in admitted_paths),
+            def rank_admitted() -> list[tuple[str, float]]:
+                """The admitted branch's candidate match and Okapi ranking: the index stage that a read engine serves."""
+                ranked_rows = f"FROM {_fts_pages(conn)} WHERE fts MATCH ? AND p.{col} = 1" + ranking_clause
+                from .bm25 import query_words as bm25_words
+                owns_snapshot = not conn.in_transaction
+                if owns_snapshot:
+                    conn.execute("BEGIN")
+                try:
+                    postings = None
+                    if admitted_entry.postings is not None and self._snapshot_generation(conn) == admitted_generation:
+                        with call_spans.span(call_spans.LexicalStage.POSTINGS):
+                            postings = self._admitted_postings(
+                                conn, admitted_entry, col, admitted_paths,
+                                bm25_words(
+                                    tokens, term_units=term_units,
+                                    corroboration_tokens=corroboration_tokens, corroboration_groups=groups,
+                                ),
                             )
-                if pool is not None:
+                    pool = None
+                    if postings is not None and not excluded_clause:
+                        with call_spans.span(call_spans.LexicalStage.CATALOGUE_ROWS):
+                            pages = self._stored_page_rows(conn)
+                            if pages is not None:
+                                # The pool holds admitted pages alone, so no other page's row can match.
+                                pool = self._pool_rowids(
+                                    pages, col,
+                                    admitted_paths if allowed_paths is None
+                                    else (path for path in allowed_paths if path in admitted_paths),
+                                )
+                    if pool is not None:
+                        with call_spans.span(call_spans.LexicalStage.MATCH, {}) as stage:
+                            paths = [
+                                pool[rowid]
+                                for rowid, _rank in self._pool_matches(conn, ranking_params[0], pool, ranked=False)
+                            ]
+                            stage[call_spans.CANDIDATES] = len(paths)
+                        call_spans.measure(call_spans.CANDIDATES, len(paths))
+                        with call_spans.span(call_spans.LexicalStage.SCORING):
+                            return admitted.score_counts(
+                                admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
+                            )
+                    columns = "p.path, fts.stemmed" if postings is None else "p.path"
+                    # SQLite steps to the first row during execute, before iteration starts.
                     with call_spans.span(call_spans.LexicalStage.MATCH, {}) as stage:
-                        paths = [
-                            pool[rowid]
-                            for rowid, _rank in self._pool_matches(conn, ranking_params[0], pool, ranked=False)
-                        ]
-                        stage[call_spans.CANDIDATES] = len(paths)
-                    call_spans.measure(call_spans.CANDIDATES, len(paths))
+                        cursor = conn.execute("SELECT " + columns + " " + ranked_rows, ranking_params)
+                        with contextlib.closing(cursor) as rows:
+                            if postings is None:
+                                # Unproved postings retain text scoring, over admitted matches alone.
+                                candidates = {
+                                    path: stemmed.split() for path, stemmed in rows if admitted_candidate(path)
+                                }
+                                found = len(candidates)
+                            else:
+                                paths = [path for (path,) in rows if admitted_candidate(path)]
+                                found = len(paths)
+                        stage[call_spans.CANDIDATES] = found
+                    call_spans.measure(call_spans.CANDIDATES, found)
                     with call_spans.span(call_spans.LexicalStage.SCORING):
+                        if postings is None:
+                            return admitted.score(candidates, tokens, k, **filters)
                         return admitted.score_counts(
                             admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
                         )
-                columns = "p.path, fts.stemmed" if postings is None else "p.path"
-                # SQLite steps to the first row during execute, before iteration starts.
-                with call_spans.span(call_spans.LexicalStage.MATCH, {}) as stage:
-                    cursor = conn.execute("SELECT " + columns + " " + ranked_rows, ranking_params)
-                    with contextlib.closing(cursor) as rows:
-                        if postings is None:
-                            # Unproved postings retain text scoring, over admitted matches alone.
-                            candidates = {
-                                path: stemmed.split() for path, stemmed in rows if admitted_candidate(path)
-                            }
-                            found = len(candidates)
-                        else:
-                            paths = [path for (path,) in rows if admitted_candidate(path)]
-                            found = len(paths)
-                    stage[call_spans.CANDIDATES] = found
-                call_spans.measure(call_spans.CANDIDATES, found)
-                with call_spans.span(call_spans.LexicalStage.SCORING):
-                    if postings is None:
-                        return admitted.score(candidates, tokens, k, **filters)
-                    return admitted.score_counts(
-                        admitted_entry.postings.documents(paths, postings), tokens, k, **filters,
-                    )
-            finally:
-                if owns_snapshot:
-                    conn.rollback()
+                finally:
+                    if owns_snapshot:
+                        conn.rollback()
+
+            # The engine computes the ranking; the candidates it names still go through the caller's own admission.
+            # Its key is the query's own inputs, never a snapshot: see `read_engine.Tape`.
+            return read_engine.engine_for(self.vault_root).admitted_rank(
+                self.vault_root,
+                {
+                    "scope": scope, "tokens": tuple(tokens), "k": k, "min_matched_terms": min_matched_terms,
+                    "term_units": term_units, "corroboration_tokens": corroboration_tokens,
+                    "corroboration_groups": groups, "exclude_navigation": exclude_navigation,
+                    "exclude_raw_material": exclude_raw_material, "allowed": allowed_paths is not None,
+                },
+                rank_admitted,
+            )
         if corroborated:
             # Filtered before LIMIT so one-unit hits cannot crowd out valid
             # pages: rank every row the MATCH admits that passes the scope,
