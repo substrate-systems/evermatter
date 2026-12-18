@@ -50,7 +50,7 @@ The block SHALL report `ready`, `empty`, `partial` or `unavailable`. It SHALL re
 - **THEN** the block is `unavailable` with reason `currency`
 
 ### Requirement: A Standing Rule Carries The Rule It Replaced
-An item whose unit replaced a predecessor unit on the same page SHALL carry `replaced` with the predecessor's text, date and reference, counted against that page's text bound. Otherwise, and when the bound has no room for it, `replaced` SHALL be null. A cross-page predecessor SHALL NOT be read.
+An item whose unit replaced a unit on the same page SHALL carry `replaced` with that predecessor's text, date and reference, counted against that page's text bound. With several predecessors it SHALL show the first standing one, else the first, and `more` SHALL count the others. Otherwise, and when the bound has no room, `replaced` SHALL be null. A cross-page predecessor SHALL NOT be read.
 
 #### Scenario: A rule shows the rule it replaced
 - **WHEN** an earlier `[constraint]` unit was replaced on its page through `supersede_observation`
@@ -59,6 +59,10 @@ An item whose unit replaced a predecessor unit on the same page SHALL carry `rep
 #### Scenario: A rule shows the unit of another kind it replaced
 - **WHEN** a `[decision]` unit replaced a `[requirement]` unit on its page, and `requirement` does not carry `standing`
 - **THEN** the decision's item carries the earlier unit's text, date and reference in `replaced`
+
+#### Scenario: A rule replaced several units
+- **WHEN** a `[decision]` unit replaced a `[finding]` unit and a `[constraint]` unit on its page
+- **THEN** `replaced` carries the constraint's text and `more` is 1
 
 #### Scenario: An answering relation is not a replacement
 - **WHEN** a `[decision]` unit names an open question through an `answers` relation

@@ -71,16 +71,20 @@ class Admitted:
     basis: lifecycle_statuses.Basis
     replacements: str
     #: Each `(path, successor ref, predecessor)` that a same-page `supersedes` relation names. Either end may be a
-    #: unit the caller did not ask for, so it need not be among `items`.
+    #: unit the caller did not ask for, so it need not be among `items`. Predecessors keep their order on the page.
     pairs: tuple[tuple[str, str, working_set.LaneItem], ...] = ()
 
 
-def _replaced_anchors(document: Any, targets: Iterable[str]) -> set[str]:
-    """The stored refs of the page's units that authored targets may name. A target's page part is not read here, so
-    this can hold a unit too many; `annotate` decides which pairs are real."""
-    anchors = {working_set_currency.target_anchor(str(target))[1] for target in targets}
-    found = (document.resolve_fragment(anchor).unit for anchor in anchors if anchor)
-    return {context_refs.stored(unit.unit_ref) for unit in found if unit is not None and unit.unit_ref}
+def _authored_edges(readable: Iterable[tuple[Any, dict[str, Any]]]) -> set[tuple[str, str]]:
+    """Each `(successor, predecessor)` that the page's own text may name, as stored refs. A target's page part is not
+    read, so this can hold an edge too many; `annotate` decides which pairs are real."""
+    return {
+        (context_refs.stored(unit.unit_ref), context_refs.stored(semantic_units._anchored_unit_ref(  # noqa: SLF001
+            unit.unit_ref.rpartition("#")[0], anchor.removeprefix("^"),
+        )))
+        for unit, provenance in readable for target in provenance["supersedes_targets"]
+        if (anchor := working_set_currency.target_anchor(str(target))[1])
+    }
 
 
 def admit(
@@ -97,8 +101,8 @@ def admit(
     By default an unproven cross-page replacement walk raises `CurrencyUnavailable`. `keep_unproven` returns the
     units unretired instead, marked `unproven`; `with_pairs` adds the same-page pairs that `annotate` resolved.
     Either choice returns an `Admitted`. Replacement is a fact between two units of any kind, and `units` decides
-    only what is returned in `items`. A unit it leaves out therefore still takes part in currency as a successor,
-    which retires the unit it replaced, and, for `with_pairs`, as a predecessor, which its pair carries.
+    only what is returned in `items`. A unit it leaves out therefore still takes part in currency when it replaced a
+    unit that `units` takes and, for `with_pairs`, when such a unit replaced it; its pair then carries it.
     """
     candidates: dict[str, list[working_set.LaneItem]] = {}
     guards = {}
@@ -135,20 +139,22 @@ def admit(
             (unit, currency_boundary.unit_provenance(unit, registry=relations))
             for unit in document.units if unit.unit_ref and not document.has_errors_in(unit)
         ]
-        # The unwanted units that take part in currency. The page's other units cost nothing.
-        edge_ends = {context_refs.stored(source) for source, _target in stored_edges.get(path, ())}
-        edge_ends.update(context_refs.stored(unit.unit_ref) for unit, found in readable if found["supersedes_targets"])
-        if with_pairs and units is not None:
-            edge_ends.update(context_refs.stored(target) for _source, target in stored_edges.get(path, ()))
-            edge_ends |= _replaced_anchors(
-                document, (target for _unit, found in readable for target in found["supersedes_targets"]),
-            )
+        asked = {unit.unit_ref for unit, _provenance in readable if units is None or units(unit)}
+        wanted.update((path, reference) for reference in asked)
+        # Only an edge that touches an asked unit brings in its other end, so a page's other corrections stay out.
+        asked_stored = {context_refs.stored(reference) for reference in asked}
+        edge_ends: set[str] = set()
+        if units is not None:
+            edges = _authored_edges(readable) | {
+                (context_refs.stored(source), context_refs.stored(target)) for source, target in stored_edges.get(path, ())
+            }
+            edge_ends.update(source for source, target in edges if target in asked_stored)
+            if with_pairs:
+                edge_ends.update(target for source, target in edges if source in asked_stored)
         for unit, provenance in readable:
-            if units is None or units(unit):
-                wanted.add((path, unit.unit_ref))
-            elif context_refs.stored(unit.unit_ref) not in edge_ends:
+            if unit.unit_ref not in asked and context_refs.stored(unit.unit_ref) not in edge_ends:
                 continue
-            if check_replacements and (path, unit.unit_ref) in wanted:
+            if check_replacements and unit.unit_ref in asked:
                 occurrence = semantic_units.occurrence_key(unit.form, unit.span, unit.source_hash)
                 node_keys[path, unit.unit_ref] = epistemic_graph.unit_node_key(path, occurrence, unit.form)
                 source_hashes[path] = page.source_hash
@@ -176,9 +182,11 @@ def admit(
             return items, basis
         if not with_pairs:
             return Admitted(items, basis, replacements)
-        by_ref = {(item.path, item.ref): item for item in annotated}
+        # A stored edge comes back in no promised order, so the page's own order decides.
+        place = {(item.path, item.ref): index for index, item in enumerate(annotated)}
         return Admitted(items, basis, replacements, tuple(
-            (path, successor, by_ref[path, predecessor]) for path, successor, predecessor in pairs
+            (path, successor, annotated[place[path, predecessor]])
+            for path, successor, predecessor in sorted(pairs, key=lambda pair: place[pair[0], pair[2]])
         ))
 
     if not check_replacements:

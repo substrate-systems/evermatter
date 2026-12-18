@@ -3760,7 +3760,7 @@ _STANDING_RULES_MAX_CHARS = 8000
 
 
 def _rule_line(item: dict) -> str:
-    """One rule in force and the rule it replaced, written exactly as the service's `standing_rules.item_line` counts them."""
+    """One rule in force and the entry it replaced, written exactly as the service's `standing_rules.item_line` counts them."""
     # nosemgrep: ep-word-set -- the standing-rules block's closed wire fields
     date, title, text, ref = (" ".join(str(item.get(key) or "").split()) for key in ("date", "title", "text", "ref"))
     dated = f"{date}, " if date else ""
@@ -3770,7 +3770,9 @@ def _rule_line(item: dict) -> str:
         # nosemgrep: ep-word-set -- the standing-rules block's closed wire fields
         was_date, was_text, was_ref = (" ".join(str(replaced.get(key) or "").split()) for key in ("date", "text", "ref"))
         was = f" ({was_date})" if was_date else ""
-        line += f"\n  replaced{was}: {was_text} [{was_ref}]"
+        others = replaced.get("more")
+        more = f" (+{others} more)" if isinstance(others, int) and others > 0 else ""
+        line += f"\n  replaced{was}: {was_text} [{was_ref}]{more}"
     return line
 
 

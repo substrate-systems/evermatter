@@ -43,8 +43,8 @@ ABOUT = (
     "Rules in force recorded on the pages this turn reached, each with its date when it has one and its page; the "
     "page says whose rule it is. Where a rule settles the question, apply it, name it by its title and date, and do "
     "not ask the person to decide it again. When the person says they are revisiting a rule, or no rule here settles "
-    "the question, ask them; never apply a rule that does not settle the question. `replaced` is the earlier rule "
-    "it replaced on the same page. When `supersession` is unchecked, say that a later change to a rule may not be "
+    "the question, ask them; never apply a rule that does not settle the question. `replaced` is the "
+    "earlier entry it replaced on the same page, which need not have been a rule. When `supersession` is unchecked, say that a later change to a rule may not be "
     "shown. When this block is partial or unavailable, say that rules may exist that are not shown."
 )
 TRAIT = "standing"
@@ -64,7 +64,8 @@ def item_line(item: Mapping[str, Any]) -> str:
     replaced = item.get("replaced")
     if replaced:
         was = f" ({replaced['date']})" if replaced.get("date") else ""
-        line += f"\n  replaced{was}: {replaced['text']} [{replaced['ref']}]"
+        more = f" (+{replaced['more']} more)" if replaced.get("more") else ""
+        line += f"\n  replaced{was}: {replaced['text']} [{replaced['ref']}]{more}"
     return line
 
 
@@ -201,10 +202,10 @@ def _compile(
     supersession = CHECKED if admission.replacements == CHECKED else UNCHECKED
     order = {item.ref: index for index, item in enumerate(admission.items)}
     current = session_units.current(admission.items, admission.basis, today=today)
-    # A predecessor may be of any category: a rule can replace a requirement or a finding.
-    predecessors: dict[tuple[str, str], working_set.LaneItem] = {}
-    for path, successor, predecessor in admission.pairs:
-        predecessors.setdefault((path, successor), predecessor)
+    # A predecessor may be of any category. When a rule replaced several, the earlier rule comes first.
+    predecessors: dict[tuple[str, str], list[working_set.LaneItem]] = {}
+    for path, successor, predecessor in sorted(admission.pairs, key=lambda pair: pair[2].ref not in order):
+        predecessors.setdefault((path, successor), []).append(predecessor)
     # No rule, no read: a turn whose leads hold none costs the policy store nothing.
     page_bounds = {} if full_access or not current.items else egress.page_text_bounds(
         root, {item.path for item, _review_due in current.items}, purpose=caller.purpose,
@@ -221,13 +222,15 @@ def _compile(
             shares_turn_terms=bool(wanted & set(working_set_runtime.content_stems(item.text))),
         )
         bare = {**entry, "replaced": None}
-        earlier = predecessors.get((item.path, item.ref))
+        earlier, *others = predecessors.get((item.path, item.ref)) or (None,)
         if earlier is None or (room is not None and len(earlier.text) > room):
             return [(bare, [item])]
         replaced: dict[str, Any] = {"text": earlier.text}
         if earlier.updated:
             replaced["date"] = earlier.updated
         replaced["ref"] = earlier.ref
+        if others:
+            replaced["more"] = len(others)
         return [({**entry, "replaced": replaced}, [item, earlier]), (bare, [item])]
 
     filled = positions.fill(

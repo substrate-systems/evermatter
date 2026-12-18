@@ -342,6 +342,24 @@ def test_a_rule_names_the_unit_of_another_kind_it_replaced(vault: Path, maps: py
     assert block["items"][0]["replaced"]["text"] == EARLIER
 
 
+def test_a_rule_that_replaced_several_units_names_the_earlier_rule_and_counts_the_rest(
+    vault: Path, maps: pytest.MonkeyPatch,
+) -> None:
+    """Showing only the finding would hide that a rule changed; showing one with no count would hide the other."""
+    _schedule(vault, (
+        "Glaze firing schedule for the kiln.\n\n"
+        f"- [finding] The sitter is away at weekends ^sitter\n\n- [constraint] {EARLIER} ^weekdays\n\n"
+        "## Decision\n- id: weekends\n- relations: supersedes: [[#sitter]], supersedes: [[#weekdays]]\n\n"
+        f"{LATER}\n"
+    ))
+    _ready(vault)
+
+    [item] = _recall_over_mcp(maps)["standing_rules"]["items"]
+
+    assert (item["replaced"]["text"], item["replaced"]["more"]) == (EARLIER, 1)
+    assert hook._rule_line(item) == standing_rules.item_line(item)
+
+
 def test_a_stored_replacement_spelled_in_the_stored_scheme_retires_its_rule(vault: Path, maps: pytest.MonkeyPatch) -> None:
     """In store mode a replacement lives only as a stored edge whose refs use the stored scheme; matched raw, it never
     retired the old rule, so both rules read as in force."""
