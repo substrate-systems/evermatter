@@ -21,6 +21,7 @@ import pytest
 
 from evermatter import (
     memory_schema,
+    relation_barrier,
     relation_registry,
     semantic_contract,
     semantic_language_registry,
@@ -500,12 +501,13 @@ def test_body_wikilink_to_captured_source_satisfies_connectivity(tmp_path: Path)
 
 
 def test_body_wikilink_to_a_skill_connects_and_the_skill_owes_no_relation(tmp_path: Path) -> None:
-    # Fails if a note that links the method it follows is refused as "links to no other page", or if a skill page
-    # itself starts to need a relation decision.
+    # Fails if a note that links the method it follows is refused as "links to no other page", or if a skill's own
+    # save is refused for a relation that a note would have to justify.
     skill = _state(
         tmp_path,
         "Knowledge Base/Skills/fern-watering/SKILL.md",
-        "---\nname: fern-watering\ndescription: Water ferns by touch.\n---\n\n1. Feel the soil.\n",
+        "---\nname: fern-watering\ndescription: Water ferns by touch.\n---\n\n1. Feel the soil.\n\n"
+        "## Relations\n\n- links_to [[Knowledge Base/Notes/Insights/target]]\n",
     )
     page = _state(
         tmp_path,
@@ -517,7 +519,10 @@ def test_body_wikilink_to_a_skill_connects_and_the_skill_owes_no_relation(tmp_pa
 
     assert result.relation_disposition.kind == "qualifying_relation"
     assert result.should_block is False
-    assert skill.path not in _corpus(tmp_path, page, skill).eligible_compiled_paths
+    saved = _corpus(tmp_path, skill, _target(tmp_path))
+    before = _corpus(tmp_path, _target(tmp_path))
+    verdict = relation_barrier.evaluate(skill, saved, prior=None, prior_corpus=before, operation="create")
+    assert verdict.refusal is None
 
 
 @pytest.mark.parametrize(
