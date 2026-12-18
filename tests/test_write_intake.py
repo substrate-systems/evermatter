@@ -4130,20 +4130,50 @@ def test_a_first_keep_that_ran_out_of_time_leaves_no_store_that_every_later_repl
         assert write_intake_access.indexed(conn)
 
 
-def test_a_reply_that_finds_the_intake_store_unindexed_gets_it_indexed(vault: Path, drainer) -> None:
+def test_a_reply_that_finds_the_intake_store_unindexed_gets_it_indexed(
+    vault: Path, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Only a queued save asked for the index, so without one every reply until a restart said unknown."""
+    monkeypatch.setattr(write_intake, "_SCOPE_INDEX_RETRY_SECONDS", 0.05)
     with write_intake._write(vault, create=True):
         pass
     scopes = write_intake._unsettled_scopes(local_owner_principal(surface="mcp"))
-    write_intake._pending_unsettled(vault, scopes)
 
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
+        # A slow read answers unknown before it can ask, so each turn asks again, as replies do.
+        write_intake._pending_unsettled(vault, scopes)
         with write_intake._store(vault, mode="read") as conn:
             if write_intake_access.indexed(conn):
                 return
         time.sleep(0.05)
     pytest.fail("no reply asked for the index")
+
+
+def test_an_index_request_that_lands_during_a_drain_pass_is_not_slept_through(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pass has already looked for a request, and the idle wait after it lasts minutes."""
+    monkeypatch.setattr(write_intake, "_SCOPE_INDEX_RETRY_SECONDS", 0.05)
+    drain_one, asked = write_intake.Drainer._drain_one, threading.Event()
+
+    def drain_then_ask(self):
+        due_in = drain_one(self)
+        if not asked.is_set():
+            with write_intake._write(vault, create=True):
+                pass
+            self.mark_scope_index_needed()
+            asked.set()
+        return due_in
+
+    monkeypatch.setattr(write_intake.Drainer, "_drain_one", drain_then_ask)
+    drainer = write_intake.start(vault)
+    try:
+        assert asked.wait(5)
+        with drainer._condition:
+            assert drainer._condition.wait_for(lambda: not drainer._scope_index_needed, timeout=10)
+    finally:
+        write_intake.stop(vault)
 
 
 def test_unsettled_kept_saves_read_no_more_with_superseded_history(vault: Path, monkeypatch) -> None:
@@ -6353,7 +6383,9 @@ def test_another_login_sees_only_a_count_of_failed_saves(
         claim = real_claim(vault)
         write_intake._finish_failed(vault, claim, "MUTATION_OUTCOME_UNKNOWN",
                                    {"code": "MUTATION_OUTCOME_UNKNOWN", "committed": None})
-    write_intake.stop(vault)
+        # Stopped before the real builder returns: this drainer polls the index, and one batch of its own would
+        # leave the restored one a pass short.
+        write_intake.stop(vault)
     monkeypatch.setattr(write_intake, "_claim_head", real_claim)
     with write_intake._store(vault, mode="read") as database:
         assert not write_intake.write_intake_access.indexed(database)

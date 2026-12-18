@@ -44,7 +44,7 @@ SKILL_SWITCH_FIX = f"{skill_block.MODE_CHANGE} Call pack.disable when a pack ins
 #: them, read "Nothing changed" and stopped without finding the switch.
 _SKILL_UNCHANGED = (
     "This page is a skill, and approval does not switch a skill on or off: its mode is still {mode}. "
-    "skill.mode_change says how to change it."
+    "Unless the skill was deleted, skill.mode_change says how to change it."
 )
 
 

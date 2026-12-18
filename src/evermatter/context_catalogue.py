@@ -1166,7 +1166,7 @@ class _Fold:
         """
         if (
             self.page_anchor_kinds is None
-            or self.meta.get("built") != "1"
+            or self.meta.get("built") != _built_basis()
             or self._owes_full(self._basis_state(), fill_tags=True)
         ):
             # An unreadable anchor projection leaves the paths to the whole fold along with the catalogue's other rows.
