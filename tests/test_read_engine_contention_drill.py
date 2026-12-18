@@ -1001,6 +1001,8 @@ def test_read_engine_contention_drill(stored, tmp_path, monkeypatch, coordinator
     report["tombstoned"] = sorted(prepare_seed(stored, pages, links).values())
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if MODELS:
+        # The seed process writes under this process's lease identity, which a writer still held here would refuse.
+        stop_writer()
         report["seed"] = run_seed_models(stored, tmp_path / "seed-models.json", pages)
         report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         seed_models = report["seed"]
