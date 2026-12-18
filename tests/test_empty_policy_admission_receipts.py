@@ -13,7 +13,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import sys
-import warnings
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -242,9 +241,6 @@ def test_an_owner_request_neither_reads_nor_records_an_ordinary_full_release(own
     served = {path for path in ORDINARY if path in json.dumps(baseline_answer, default=str)}
     if sample == "activate_context":
         assert served & read, "the activation must read a page that it serves for its receipt today"
-    reached = sorted({(call.recorder, call.hashed) for call in baseline.ordinary() if call.owner_full_release})
-    variant = "tombstoned" if tombstoned else "plain"
-    warnings.warn(f"{sample} ({variant}) reached {reached}", stacklevel=1)
 
 
 def decides_a_row(root, path, *, decision, outcome, principal) -> list[dict]:

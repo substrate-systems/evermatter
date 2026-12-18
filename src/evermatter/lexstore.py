@@ -4939,14 +4939,26 @@ def _read_catalogue_rows(
         else "p.rowid IN (SELECT rowid FROM fts)" if paths is None
         else "EXISTS(SELECT 1 FROM fts WHERE fts.rowid = p.rowid)"
     )
-    # One step, not one per row: sqlite3 releases the GIL around every step, so a per-row read convoys behind busy
-    # threads. Every column is TEXT or INTEGER, so the JSON round trip keeps each value exact.
-    (found_json,) = conn.execute(
-        "SELECT json_group_array(json_array(p.path, p.title, p.emitted_parent_path, p.in_vault, p.in_kb, "
-        f"(1{raw_clause}), p.content_hash, {has_text}, p.rowid, p.updated, p.is_nav)) FROM {pages_from}",
-        (*raw_params, *wanted),
-    ).fetchone()
-    found = json.loads(found_json)
+    def collect(columns: str, source: str, parameters: tuple) -> list:
+        from .query_engine import packed
+
+        # Each step releases the GIL, so batch these TEXT, INTEGER and NULL values. Even when each row
+        # fits, the JSON aggregate can exceed this connection's length limit. Replay the same snapshot.
+        try:
+            (result,) = conn.execute(
+                f"SELECT json_group_array(json_array({columns})) FROM {source}", parameters,
+            ).fetchone()
+        except sqlite3.Error as error:
+            if not packed.too_big(error):
+                raise
+            return conn.execute(f"SELECT {columns} FROM {source}", parameters).fetchall()
+        return json.loads(result)
+
+    found = collect(
+        "p.path, p.title, p.emitted_parent_path, p.in_vault, p.in_kb, "
+        f"(1{raw_clause}), p.content_hash, {has_text}, p.rowid, p.updated, p.is_nav",
+        pages_from, (*raw_params, *wanted),
+    )
     # A page with no content hash is an unparseable one, whose text is its identity (`_page_identity`).
     unparsed = [row[0] for row in found if row[6] is None and row[7]]
     texts = dict(conn.execute(
@@ -4966,12 +4978,9 @@ def _read_catalogue_rows(
         unit_revisions if paths is None
         else f"json_each(?) AS wanted CROSS JOIN {unit_revisions} ON parent_path = wanted.value"
     )
-    (revisions_json,) = conn.execute(
-        f"SELECT json_group_array(json_array(parent_path, revision)) FROM {revisions_from}", wanted
-    ).fetchone()
     revisions = {
         parent_path: (revision, _framed(parent_path, revision.encode()))
-        for parent_path, revision in json.loads(revisions_json)
+        for parent_path, revision in collect("parent_path, revision", revisions_from, tuple(wanted))
     }
     return rows, revisions
 

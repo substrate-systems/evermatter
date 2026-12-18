@@ -1102,7 +1102,8 @@ class CollectionStoreRuntime:
         @contextmanager
         def step(patience, cancelled):
             nonlocal resumed
-            # Not on the first step: its renewal would report the live head before any copy, on every tick attempt.
+            # Not on the first step, which the tick has just authorised: renewing there would cost one coordinator
+            # round trip and head read per tick attempt.
             if resumed:
                 try:
                     manager._renew_collection_store(token)
@@ -1123,7 +1124,8 @@ class CollectionStoreRuntime:
         try:
             result = replica.publish_replica_concurrently(
                 self.root, step=step, deadline=deadline, patience=manager._mutation_timeout_seconds,
-                cancelled=lambda: manager._fencing_token != token or manager._store_closed,
+                cancelled=lambda: (manager._fencing_token != token or manager._store_closed
+                                   or manager._store_release_waiting > 0),
                 # Asks the coordinator, so this copy never removes its stage after the lease is lost.
                 lease=lambda: manager.validate_fencing_token(token),
                 stage_new=stage_new,

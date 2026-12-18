@@ -2524,7 +2524,10 @@ def _validate_evidence(value: Any) -> None:
         _invalid("progress_evidence must be a bounded list")
     for descriptor in value:
         if not isinstance(descriptor, Mapping) or set(descriptor) != {"collection", "role", "view"}:
-            _invalid("progress evidence descriptor is invalid")
+            _invalid(
+                "each progress_evidence entry must be an object with exactly collection (a collection ref), "
+                f"role ({' or '.join(EVIDENCE_ROLES)}) and view (a view name); progress notes go in why or body"
+            )
         if memory_refs.parse_memory_ref(descriptor["collection"]) is None:
             _invalid("progress evidence collection is invalid")
         if descriptor["role"] not in EVIDENCE_ROLES:
@@ -2542,7 +2545,7 @@ def _validate_execution(value: Any) -> None:
             {"kind", "ref"},
             {"kind", "ref", "label"},
         ):
-            _invalid("execution descriptor is invalid")
+            _invalid("each execution entry must be an object with kind and ref, and optionally label")
         kind = descriptor.get("kind")
         if (
             not isinstance(kind, str)
