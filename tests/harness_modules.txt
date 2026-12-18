@@ -200,6 +200,7 @@ tests/test_served_write_load.py
 tests/test_service_installers.py
 tests/test_transactional_writes.py
 tests/test_unattended_install.py
+tests/test_unattended_recovery.py
 tests/test_unsupported_platform_disclosure.py
 tests/test_utility_glm_profile.py
 tests/test_utility_metered_limits.py
