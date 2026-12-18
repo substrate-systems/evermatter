@@ -2229,6 +2229,25 @@ def _manifest_naming(env: dict[str, str], vault: Path) -> Path:
     return manifest
 
 
+def test_a_rebind_from_a_crlf_dotenv_names_the_vault_the_service_serves(tmp_path: Path) -> None:
+    """Defect this prevents: the shell's read of a CRLF dotenv put a carriage return into the manifest's vault."""
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    assert _invoke(env, service_root, env_file, "--profile", "lean").returncode == 0
+    other_vault = tmp_path / "other-vault"
+    other_vault.mkdir()
+    text = env_file.read_text(encoding="utf-8").replace(
+        f"EVERMATTER_VAULT_PATH={tmp_path / 'vault'}", f"EVERMATTER_VAULT_PATH={other_vault}"
+    )
+    env_file.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+    manifest = _manifest_naming(env, tmp_path / "vault")
+
+    moved = _invoke(env, service_root, env_file, "--profile", "lean", "--rebind-vault")
+
+    assert moved.returncode == 0, moved.stderr
+    assert json.loads(manifest.read_text(encoding="utf-8"))["vault_root"] == str(other_vault)
+
+
 def test_an_install_leaves_the_manifest_of_another_service(tmp_path: Path) -> None:
     """Defect this prevents: the manifest named a second service's address beside the default service's vault."""
     require_posix_executable_scripts()

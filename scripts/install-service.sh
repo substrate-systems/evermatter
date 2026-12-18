@@ -1103,8 +1103,9 @@ fi
 TRANSITION_SUCCEEDED=1
 
 # Only a verified service moves the manifest: a run that failed above left the service stopped, and its resume lands here.
-evermatter_sync_managed_manifest_vault "$VENV_PYTHON" "$VAULT" "http://127.0.0.1:${PORT}" \
-    || echo "warning: could not check that the managed install manifest names $VAULT; run scripts/upgrade.sh to rewrite it" >&2
+# RENDERED_VAULT, not VAULT: it is the value service.env carries and doctor checked; the shell's read of the dotenv can differ.
+evermatter_sync_managed_manifest_vault "$VENV_PYTHON" "$RENDERED_VAULT" "http://127.0.0.1:${PORT}" \
+    || echo "warning: could not check that the managed install manifest names $RENDERED_VAULT; run scripts/upgrade.sh to rewrite it" >&2
 
 echo "Installed and verified '$SERVICE_ID' on $OS at ${BIND_HOST}:${PORT}."
 echo "  mode:       $MODE"

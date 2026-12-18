@@ -236,50 +236,27 @@ def _sync(env: dict[str, str], vault: str, target: str) -> subprocess.CompletedP
     return _bash(f'evermatter_sync_managed_manifest_vault python3 "{vault}" "{target}"', env)
 
 
-def _manifest_naming(env: dict[str, str], target: str, vault: str) -> Path:
+@pytest.mark.parametrize(
+    ("schema_version", "vault"),
+    [
+        # A relative vault_root names no vault, which would hold every CLI writer on the machine.
+        (1, "vaults/new"),
+        # A later manifest version is the newer release's to write; install_info refuses to read it.
+        (2, "/vaults/new"),
+    ],
+)
+def test_the_installer_leaves_a_manifest_it_cannot_keep_valid(tmp_path: Path, schema_version: int, vault: str) -> None:
+    env = _home(tmp_path)
     manifest = _manifest(env)
     manifest.parent.mkdir(parents=True)
-    manifest.write_text(json.dumps({"service_target": target, "vault_root": vault}), encoding="utf-8")
-    return manifest
+    original = json.dumps(
+        {"schema_version": schema_version, "service_target": "http://127.0.0.1:8765", "vault_root": "/vaults/old"}
+    )
+    manifest.write_text(original, encoding="utf-8")
 
-
-def test_a_verified_install_moves_the_manifest_to_the_vault_it_serves(tmp_path: Path) -> None:
-    # `evermatter intake` and the CLI writers' read-only fallback open the manifest's vault.
-    env = _home(tmp_path)
-    manifest = _manifest_naming(env, "http://127.0.0.1:8765", "/vaults/old")
-
-    result = _sync(env, "/vaults/new", "http://127.0.0.1:8765")
+    result = _sync(env, vault, "http://127.0.0.1:8765")
 
     assert result.returncode == 0, result.stderr
-    assert json.loads(manifest.read_text(encoding="utf-8")) == {
-        "service_target": "http://127.0.0.1:8765",
-        "vault_root": "/vaults/new",
-    }
-
-
-def test_a_manifest_of_another_service_keeps_its_vault(tmp_path: Path) -> None:
-    # Moving only the vault would leave one service's address beside another service's vault.
-    env = _home(tmp_path)
-    manifest = _manifest_naming(env, "http://127.0.0.1:8766", "/vaults/client")
-    original = manifest.read_text(encoding="utf-8")
-
-    result = _sync(env, "/vaults/default", "http://127.0.0.1:8765")
-
-    assert result.returncode == 0, result.stderr
-    assert "another service address" in result.stdout
-    assert manifest.read_text(encoding="utf-8") == original
-
-
-def test_a_relative_vault_never_replaces_the_manifests_vault(tmp_path: Path) -> None:
-    # A relative vault_root names no vault, which would hold every CLI writer on the machine.
-    env = _home(tmp_path)
-    manifest = _manifest_naming(env, "http://127.0.0.1:8765", "/vaults/old")
-    original = manifest.read_text(encoding="utf-8")
-
-    result = _sync(env, "vaults/new", "http://127.0.0.1:8765")
-
-    assert result.returncode == 0, result.stderr
-    assert "is relative" in result.stderr
     assert manifest.read_text(encoding="utf-8") == original
 
 

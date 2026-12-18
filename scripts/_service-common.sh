@@ -1067,7 +1067,8 @@ try:
     payload = json.loads(path.read_text(encoding="utf-8"))
 except (OSError, UnicodeError, ValueError):
     payload = None
-if not isinstance(payload, dict):
+if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+    # Only the version that evermatter_write_managed_manifest writes; install_info refuses any other.
     print("unreadable")
     raise SystemExit(0)
 if payload.get("service_target") != target:
@@ -1092,7 +1093,7 @@ PY
         moved) echo "Managed install manifest now names the vault $vault: $path" ;;
         other) echo "Managed install manifest left as is: it names another service address; the next upgrade rewrites it." ;;
         relative) echo "warning: managed install manifest left as is: the vault path $vault is relative" >&2 ;;
-        unreadable) echo "Managed install manifest left as is: it is unreadable; the next upgrade rewrites it." ;;
+        unreadable) echo "Managed install manifest left as is: it is unreadable or another version; the next upgrade rewrites it." ;;
     esac
 }
 
