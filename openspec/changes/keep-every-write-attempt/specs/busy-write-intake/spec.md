@@ -1385,7 +1385,7 @@ Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `faile
 
 ### Requirement: A save its arguments condemn is refused, not queued
 
-Before accepting a save, the serving process SHALL apply its argument checks: compact observation metadata, an episode recap's own validation, and the argument rules of `record_memory` and `plan_memory`. A save that one of them refuses SHALL get that refusal at once and be kept, not queued, even when the egress filter faults. Refusals that read vault state SHALL stay at the replay, except the declared value checks, on every cell, and the snapshot checks, on a Cloud cell once its switch is on.
+Before accepting a save, the serving process SHALL apply its argument checks: compact observation metadata, an episode recap's own validation, and the argument rules of `record_memory` and `plan_memory`. A refused save SHALL get that refusal at once and be kept, not queued, even when the egress filter faults. Vault-state refusals SHALL stay at the replay, except those that other requirements here define and the snapshot checks, on a Cloud cell once its switch is on.
 
 #### Scenario: An oversized recap behind the queue is refused at once
 
@@ -1416,7 +1416,7 @@ Before accepting a save, the serving process SHALL apply its argument checks: co
 
 ### Requirement: A Records value its declared fields refuse is refused before queueing
 
-Before a `record_memory` append or update runs, the service SHALL check values against declared types, formats, enums and nested field rules. It SHALL refuse at once only if the route is open and the writer would refuse that value first; others SHALL go to the writer. A guarded edit SHALL go to the writer if any save is open at the mark or enters the intake during the check. Unknown and required fields and the named row SHALL follow the snapshot checks. Each refusal SHALL keep the save.
+Before a `record_memory` append or update runs, the service SHALL check values against declared types, formats, enums and nested rules. It SHALL refuse at once only if the route is open and the writer would refuse that value first. An unrelated open save SHALL NOT hide a refusal the declaration alone decides. An edit whose refusal depends on its row SHALL go to the writer behind any open or new save. Unknown and required fields SHALL follow the snapshot checks. A refusal SHALL keep the save.
 
 #### Scenario: An undeclared Records value behind the queue is refused at once
 
@@ -1433,9 +1433,15 @@ Before a `record_memory` append or update runs, the service SHALL check values a
 - **THEN** the update is left to the writer
 - **AND** the writer returns the same stale guard refusal as a direct update
 
+#### Scenario: An unrelated open save does not hide an undeclared value
+
+- **WHEN** an owner sends a busy `record_memory` update with current guards and a value that the declaration refuses for any row
+- **AND** an open save adds another row to that collection
+- **THEN** the update gets that refusal at once with a kept reference
+
 #### Scenario: An earlier save can change the guards of a Records edit
 
-- **WHEN** an owner sends a busy `record_memory` update with an undeclared value and current guards
+- **WHEN** an owner sends a busy `record_memory` update that the writer would refuse first for its row or container guard
 - **AND** another save is open at the queue mark or enters the intake during the value check
 - **THEN** the update is left to the writer, which checks its guards after the earlier save
 
