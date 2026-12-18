@@ -1834,10 +1834,8 @@ def enrich_page_state(
         page_type, note_types.governed_endpoint
     )
     compiled = state.structurally_placed and type_basis.selects(page_type, note_types.compiled)
-    # A link to a method is a connection. A skill page declares no type, so no note-type predicate selects it.
-    connectable = state.structurally_placed_connectable and (
-        type_basis.selects(page_type, note_types.connectable)
-        or vault_skills.recognise(state.path, state.frontmatter) is not None
+    connectable = state.structurally_placed_connectable and type_basis.selects(
+        page_type, note_types.connectable
     )
     manifest = state.structurally_placed and type_basis.selects(
         page_type, note_types.collection_manifest
@@ -1853,6 +1851,17 @@ def enrich_page_state(
         classification.require()
     # An unavailable class is never "not live": the flag below keeps it unknown.
     live = needed and not unavailable_status and classification.live
+    # A link to a method is a connection. Kept apart from `needed`: a status class on the skill page itself would put
+    # the skill's own saves under the relation barrier and the status refusal, which a skill does not owe.
+    linkable_skill = (
+        state.structurally_placed_connectable
+        and vault_skills.recognise(state.path, state.frontmatter) is not None
+        and not vault_skills.switched_off(
+            status_basis.classify(
+                state.frontmatter.get("status"), path=state.path, frontmatter=state.frontmatter
+            ).lifecycle_class
+        )
+    )
     return replace(
         state,
         document=document,
@@ -1863,7 +1872,7 @@ def enrich_page_state(
         definitions_unavailable=unavailable,
         eligible_governed=governed and live,
         eligible_compiled=compiled and live,
-        connectable_target=connectable and live,
+        connectable_target=(connectable and live) or linkable_skill,
         collection_target=manifest and live,
         status_class=classification.lifecycle_class,
         status_unregistered=classification.unregistered,
