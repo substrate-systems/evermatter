@@ -1,136 +1,109 @@
 ## ADDED Requirements
 
-### Requirement: A supervised Rust child serves owner activation end to end
+### Requirement: A Rust read binary serves owner activation only inside the gate harness
 
-For owner activation on a vault whose read engine resolves to `rust`, a read child that the managed serving process supervises SHALL serve the request from the turn to the packet. Python SHALL send the turn, the caller's binding and purpose, the encoder's query vectors, the input generations and the state with no store equivalent in the request frame. The child SHALL read every other input from the store. Every other operation and caller SHALL read on Python.
+Under the test override `EVERMATTER_READ_ENGINE` and a harness variable that names the child's command, owner activation SHALL send its request to a child. Python SHALL serve the reply through its release check and intent applier. Python SHALL send the turn, the caller's binding and purpose, the encoder's query vectors, the input generations and the digests of the state with no store equivalent. Without both variables, no child SHALL start. Every other operation and caller SHALL read on Python.
 
-#### Scenario: Owner activation on rust
+#### Scenario: Owner activation under the harness
 
-- **WHEN** the owner calls activation on a vault whose read engine is `rust`
-- **THEN** the child assembles the packet from the store, and Python's work on the request is framing, the encoder, the release check, the writes from the child's intents and the MCP surface
+- **WHEN** the harness runs owner activation with the override set to `rust`
+- **THEN** the read binary assembles the packet from the store copy, and Python's work is framing, the encoder, the release check, the writes from the binary's intents and the MCP surface
 
-#### Scenario: Another caller on a rust vault
+#### Scenario: Another caller under the harness
 
-- **WHEN** a restricted caller activates, or any caller searches, on a vault whose read engine is `rust`
+- **WHEN** a restricted caller activates, or any caller searches, under the harness override
 - **THEN** the request takes today's Python path unchanged
 
-#### Scenario: No rust vault, no child
+#### Scenario: No harness, no child
 
-- **WHEN** every vault on the service resolves to `python`
-- **THEN** no read child runs
+- **WHEN** the serving process runs without the harness variables
+- **THEN** no child starts, and the per-vault read-engine setting does not accept `rust`
 
-### Requirement: The child reads the store read-only and never holds a checkpoint open
+### Requirement: A replay child measures Python's remainder before the port
 
-The child SHALL open each store file with a read-only connection that is also `query_only`. It SHALL read each file in at most one transaction per request, and SHALL never keep a transaction open across requests.
+A replay child SHALL speak the read binary's protocol and return recorded packets and intents from a Python run of the same turns. The harness SHALL measure Python's remainder per activation against it, quiet and at each load level, with the store-queue wait that the intents' writes see. When the remainder's quiet p50 reaches the 1 s budget, the programme SHALL stop before the port.
+
+#### Scenario: The Python half leaves no room
+
+- **WHEN** the remainder's quiet p50 against the replay child reaches 1 s
+- **THEN** the harness reports the stop, and no port work starts until the owner decides
+
+### Requirement: The binary reads the store read-only and never holds a checkpoint open
+
+The binary SHALL open each store file with a read-only connection that is also `query_only`. It SHALL read each file in at most one transaction per request, and SHALL never keep a transaction open across requests.
 
 #### Scenario: A request spans several frames
 
 - **WHEN** a request's message is staged across several frames
-- **THEN** the child opens its read transactions only after the commit frame, and closes them before the reply
+- **THEN** the binary opens its read transactions only after the commit frame, and closes them before the reply
 
-### Requirement: A child read is pinned and bounded as a Python read
+### Requirement: The waiting Python thread pins every binary read
 
-Each child request read SHALL be pinned and bounded as the Python read of the same kind is: a snapshot read under `pinned_read` and a Records read under a reader-gate slot, each within the request budget. When the budget runs out, the child SHALL interrupt its read and send its interrupt reply.
+The Python thread that waits for a binary read SHALL hold the pin that a Python read of the same kind takes: `pinned_read` for a snapshot read or a load, and a reader-gate slot for a Records read. It SHALL release the pin only after the reply arrives or the binary has exited. A request read SHALL end at its interrupt point, and a load at the load budget.
 
-#### Scenario: A checkpoint during a child read
+#### Scenario: A checkpoint during a binary read
 
-- **WHEN** the store thread bounds the WAL while the child reads a snapshot for a request
-- **THEN** the store thread sees the child's read as a pinned read, as it sees a Python snapshot read
+- **WHEN** the store thread bounds the WAL while the binary reads a snapshot for a request
+- **THEN** the store thread sees the binary's read as a pinned read, as it sees a Python snapshot read
 
-#### Scenario: A child Records read meets a closed gate
+#### Scenario: A binary Records read meets a closed gate
 
-- **WHEN** the reader gate is closed for a truncating copy and the child must read Records
+- **WHEN** the reader gate is closed for a truncating copy and the binary must read Records
 - **THEN** the request thread waits for a slot as a Python Records read waits, within the request budget
 
-### Requirement: The child loads indexes only under a pinned, bounded read and runs no sweep
+### Requirement: A missing reply ends with the binary's exit
 
-The child SHALL load an index at start-up and when a sidecar moves beyond the catch-up bounds. It SHALL catch a vector matrix up over the changed paths only, within today's catch-up bounds. A failed or interrupted load SHALL retry with Python's matrix-load backoff, and the lane SHALL report `load_failed` until it succeeds. The child SHALL run no sweep.
+When no reply arrives within `read_core.reply_grace_ms` after the interrupt point or an `interrupt` frame, the waiting thread SHALL kill the binary and wait for its exit before it releases its pin and slot. The Python half SHALL start a new binary at the next request.
+
+#### Scenario: A binary that never replies
+
+- **WHEN** the binary sends no reply for a request past the grace
+- **THEN** Python kills it, releases the request's pin only after the exit, and serves the request on its own path with the reason `no_reply`
+
+### Requirement: Python asks for every load and the binary runs no sweep
+
+Python's loader thread SHALL ask for each full load and each catch-up, at start-up and when a reply reports a lane behind. The binary SHALL catch a vector matrix up over the changed paths only, within today's catch-up bounds. A failed or interrupted load SHALL retry with Python's matrix-load backoff, and the lane SHALL report `load_failed` until it succeeds. The binary SHALL run no sweep.
 
 #### Scenario: Ingestion during the gate
 
-- **WHEN** an embedded commit changes a few paths while the child holds the vault's matrix
-- **THEN** the child catches the matrix up over those paths only, and serves a masked `lagging` view meanwhile
+- **WHEN** an embedded commit changes a few paths while the binary holds the vault's matrix
+- **THEN** the binary serves a masked `lagging` view, and Python's loader thread asks for a catch-up over those paths only
 
-### Requirement: The parent pins and bounds every child load
+### Requirement: No binary read waits for a load, and vector lanes follow Python's catch-up rule
 
-Before each load or catch-up reads, the child SHALL send `load_begin` and wait for the acknowledgement. The parent SHALL hold `pinned_read` for the file from `load_begin` until `load_end`. The parent SHALL send `load_interrupt` at `read_core.load_budget_seconds`, and SHALL release every load pin it holds when the child faults.
+A vector lane SHALL apply Python's rule to the sidecar token that the binary reads: exact when the matrix holds it, a masked `lagging` view when the change log names every changed path within the catch-up bounds, and `cold` otherwise. A unit lane SHALL be served only at the exact token. No request SHALL wait for a load. A vector token difference SHALL NOT count as `revision_skew`.
 
-#### Scenario: A load that outlasts its budget
+#### Scenario: A cold vector index
 
-- **WHEN** a vector index load is still reading when the load budget runs out
-- **THEN** the parent sends `load_interrupt`, the child stops the read and sends `load_end`, the parent releases the pin, and the lane reports `load_failed` with its next retry time in status
-
-### Requirement: No rust read waits for a load, and vector lanes follow Python's catch-up rule
-
-A vector lane on `rust` SHALL apply Python's rule to the sidecar token that the child reads: exact when the matrix holds it, a masked `lagging` view when the change log names every changed path within the catch-up bounds, and `cold` otherwise. A unit lane SHALL be served only at the exact token. No request SHALL wait for a load. A vector token difference SHALL NOT count as `revision_skew`. A queued request read SHALL run before a queued load.
-
-#### Scenario: A cold vector index on rust
-
-- **WHEN** an activation runs on `rust` before the child has loaded the vault's vector index
+- **WHEN** an activation reaches the binary before it has loaded the vault's vector index
 - **THEN** the vector lane reports `cold`, the other lanes answer, and no load runs on the request path
 
-### Requirement: The child never writes, and every write still happens once
+### Requirement: The binary never writes, and every write still happens once
 
-The child SHALL open no store file for writing. Its reply SHALL carry write intents as data: the disclosure and refusal receipts, due-state claims, the served-context row, the skills invocation pin, heat and session marks, and build requests. Python SHALL apply every write and request-state entry that a Python activation makes today, once, with identical content, on the served, deadline, abstention, fault and late-reply paths.
+The binary SHALL open no store file for writing. Its reply SHALL carry write intents as data: the disclosure and refusal receipts, due-state claims, the served-context row, the skills invocation pin, heat and session marks, and build requests. Python SHALL apply every write and request-state entry that a Python activation makes today, once, with identical content, on the served and abstention paths.
 
 #### Scenario: A rust activation that refuses a unit
 
 - **WHEN** a rust activation refuses a unit and delivers a vocabulary-delta block
 - **THEN** Python writes the refusal receipt, the boundary receipt and the due-state claim once each, with the content that a Python activation writes
 
-### Requirement: A Rust deadline serves the child's partial packet
+### Requirement: A request the binary does not serve is Python's alone
 
-At its interrupt point, the child SHALL send an interrupt reply with its partial packet and the intents decided so far. When the reply arrives within `read_core.reply_grace_ms`, Python SHALL run the release check and serve it as a budget-limited packet with the degradation `deadline`. The boundary receipt SHALL come from that serving. The request SHALL count as Rust-served and degraded, not as a fallback.
+On `deadline`, `no_reply`, `revision_skew`, a second `state_missing` or an exit, Python SHALL serve the request on its own path, and that path SHALL make every write. Python SHALL discard every reply for the request, whenever it arrives, and SHALL keep no outcome for it. The request SHALL count as not served.
 
-#### Scenario: The budget runs out inside the child
+#### Scenario: A reply that arrives after the fallback
 
-- **WHEN** the request budget runs out while the child assembles a packet, and its interrupt reply arrives within the grace
-- **THEN** the caller receives the partial packet that passed the release check, its diagnostics name `deadline`, and the boundary receipt records what it released
+- **WHEN** the binary's reply arrives after Python has taken the request onto its own path
+- **THEN** Python discards the reply, and the request's writes and receipts are exactly those of Python's path
 
-### Requirement: The child leaves the final guard its reserve
+### Requirement: The binary stops at its interrupt point
 
-The frame SHALL carry the inputs of Python's guard reserve, the caller's `full_source_access` bit included. The child SHALL compute the reserve over the items it will serve as Python's stages do. Its interrupt point SHALL be the request budget minus that reserve minus `read_core.reply_grace_ms`. No Rust-path response SHALL outlast the call deadline by more than one stage reserve, the bound that Python's guard keeps today.
+The interrupt point SHALL be the call's request budget minus `ACTIVATION_STAGE_RESERVE_SECONDS` minus `read_core.reply_grace_ms`. At that point the binary SHALL stop its reads and send an interrupt reply with no packet and no intents. Python SHALL then serve the request on its own path under today's call-deadline bound, with the reason `deadline`.
 
-#### Scenario: A slow activation near the call deadline
+#### Scenario: The budget runs out inside the binary
 
-- **WHEN** the child's stages run until its interrupt point
-- **THEN** Python's release check runs with at least the reserve that Python's own stages leave it, and the response ends within the call's bound
-
-### Requirement: A plane mismatch at the deadline is skew, not a served packet
-
-When Python's plane recheck fails on an interrupt reply, or no time remains to retry a mismatch, Python SHALL NOT serve the child's packet. It SHALL serve the request on its own path with the reason `revision_skew`.
-
-#### Scenario: A policy change lands during a deadline reply
-
-- **WHEN** the policy fingerprint changes before Python checks an interrupt reply
-- **THEN** the caller receives Python's own packet, and the request counts as `revision_skew`
-
-### Requirement: A missing reply falls back and receipts once
-
-When no reply arrives within the grace, or the child faults during a request, Python SHALL serve the request on its own path with the budget that remains, name the fallback reason, and receipt it through the same `finally` block. The request SHALL count as not served. The request's store pin, reader-gate slot, kept `path_outcomes` and released set SHALL stay held until the child's reply arrives or the child exits for any reason, and SHALL be released then.
-
-#### Scenario: The child dies mid-request
-
-- **WHEN** the child exits while it serves an activation
-- **THEN** Python serves the activation on its own path with the reason `child_down`, writes its boundary receipt once, and counts the activation as not served
-
-### Requirement: A request with no reply is bounded
-
-When a `no_reply` request has no reply at its request budget plus `read_core.load_budget_seconds`, the supervisor SHALL kill the child, whether or not it answers pings. The reader thread SHALL then release the request's pin and Records slot, and Python SHALL drop the request's kept `path_outcomes` and released set.
-
-#### Scenario: A child that answers pings but never replies
-
-- **WHEN** the child keeps answering pings but sends no reply for a `no_reply` request past the bound
-- **THEN** the supervisor kills and restarts the child, and the request's pin, slot and kept outcomes are released
-
-### Requirement: A late reply adds only refusals, after the request ends
-
-Python SHALL apply a reply that arrives after a fallback only after the request's `finally` block has run. It SHALL use only the reply's refusal outcomes. It SHALL drop each refusal whose `(request id, path, outcome)` its own path recorded, and each refusal for a path that its served packet released. A late reply SHALL NOT record a release.
-
-#### Scenario: A late reply for a request that Python served
-
-- **WHEN** the child's reply arrives after Python served the request, released one path and withheld another
-- **THEN** Python drops the child's refusals for both paths, writes the child's other refusals once as withheld outcomes, and records no release
+- **WHEN** the request budget runs out while the binary assembles a packet
+- **THEN** the binary sends its interrupt reply, Python serves its own packet within the call's bound, and the request counts as not served
 
 ### Requirement: Write intents apply after the release check and name no withheld item
 
@@ -138,80 +111,62 @@ Python SHALL install the request state that the release check reads, such as the
 
 #### Scenario: The release check withholds an item that an intent names
 
-- **WHEN** the child's served-context intent names an item that Python's release check withholds
+- **WHEN** the binary's served-context intent names an item that Python's release check withholds
 - **THEN** the served-context row that Python writes omits the item
 
 ### Requirement: A census compares every write and request state
 
-A test SHALL record every write and every request-scoped state entry that a later step reads during a Python activation, and SHALL compare them with the child's intents across multi-turn sessions, on the served, deadline, abstention, fault and late-reply paths. A write or state entry with no intent SHALL fail the test.
+A test SHALL record every write and every request-scoped state entry that a later step reads during a Python activation, and SHALL compare them with the binary's intents across multi-turn sessions, on the served, abstention and not-served paths. A write or state entry with no intent SHALL fail the test.
 
 #### Scenario: A new writer on the activation path
 
 - **WHEN** a change adds a write to the Python activation path and no matching intent
 - **THEN** the census test fails and names the write
 
-### Requirement: The child lets go of a file before it is replaced
+### Requirement: State with no store equivalent crosses by digest
 
-Before a takeover adoption or a sidecar replacement, the serving process SHALL send the child a `release_store` frame for the file. The child SHALL close its connections to the file and acknowledge within the takeover's settle-drain time. Without the acknowledgement, the supervisor SHALL kill the child. The child SHALL reopen a file whose identity has changed.
+Python SHALL compute each state item's sha256 once per identity that it already holds, and SHALL send only the digests in the request frame. The binary SHALL keep item bytes in a cache keyed by digest, up to `read_core.state_cache_max_bytes`. On a missing digest, the binary SHALL reply `state_missing`, and Python SHALL send the item once and resend the request once.
 
-#### Scenario: Adoption while the child is connected
+#### Scenario: A due-state projection the binary has not seen
 
-- **WHEN** a takeover adopts a new canonical store while the child holds connections to the old one
-- **THEN** the child closes them and acknowledges, or the supervisor kills it, and no reader holds the old file when the adoption proceeds
+- **WHEN** a request names a due-state digest that the binary's cache lacks
+- **THEN** the binary replies `state_missing`, Python sends the projection once, and the resent request is served from the cache
 
-### Requirement: The child checks store readiness as Python does
+### Requirement: The binary checks store readiness as Python does
 
-The child SHALL apply the same read readiness checks as Python's store reader: derived rows behind, rows behind and the current parser. It SHALL take the reserved-path rules as data from the serving process.
+The binary SHALL apply the same read readiness checks as Python's store reader: derived rows behind, rows behind and the current parser. It SHALL take the reserved-path rules as data from the serving process.
 
 #### Scenario: A store whose derived rows are behind
 
-- **WHEN** a rust read reaches a store whose derived rows are behind
-- **THEN** the child reports the same readiness outcome that the Python path reports for that store
+- **WHEN** a binary read reaches a store whose derived rows are behind
+- **THEN** the binary reports the same readiness outcome that the Python path reports for that store
 
-### Requirement: An incompatible child falls back to Python visibly
+### Requirement: An incompatible binary invalidates the harness run
 
-At start, the child and the serving process SHALL each run a probe text that holds every assigned code point of the serving process's Unicode tables through every FTS5 tokeniser that the store uses and through the query tokeniser, and SHALL compare token digests. Any mismatch SHALL serve every vault on `python` with the reason `tokenizer_mismatch`. A schema or build mismatch SHALL give the reason `version_mismatch`.
+At start, the binary and the serving process SHALL each run a probe text that holds every assigned code point of the serving process's Unicode tables through every FTS5 tokeniser that the store uses and through the query tokeniser, and SHALL compare token digests. Any mismatch SHALL make the harness run invalid with the reason `tokenizer_mismatch`. A schema or build mismatch SHALL give `version_mismatch`.
 
-#### Scenario: A child SQLite that tokenises differently
+#### Scenario: A binary SQLite that tokenises differently
 
-- **WHEN** the child's SQLite returns a different token digest for the probe than the serving process's SQLite
-- **THEN** status shows each Rust vault on `python` with the reason `tokenizer_mismatch`
-
-### Requirement: Every fallback names its engine and reason
-
-Every activation that Python serves in place of `rust` SHALL name the engine and the reason in its diagnostics and in its call-ledger entry.
-
-#### Scenario: A response served on the fallback
-
-- **WHEN** a rust activation falls back to Python for any reason
-- **THEN** the response's diagnostics and its call-ledger entry name the engine `python` and the reason
-
-### Requirement: Request state over the frame cap falls back visibly
-
-When the state that a request must send exceeds `read_core.frame_state_max_bytes`, the request SHALL run on Python with the reason `frame_state_over_cap`, and SHALL count as not served.
-
-#### Scenario: A vault with very large plane state
-
-- **WHEN** a vault's governance-plane state exceeds the frame-state cap
-- **THEN** its activations run on Python with the reason `frame_state_over_cap`, and the parity and gate runs count them as not served
+- **WHEN** the binary's SQLite returns a different token digest for the probe than the serving process's SQLite
+- **THEN** the harness run stops as invalid and names `tokenizer_mismatch`
 
 ### Requirement: Rust results equal Python's
 
-For the same request at the same input generations, a rust activation SHALL return the same governance outcome, the same released items and the same lexical candidates, scores and order as the Python path. The child's SQLite SHALL tokenise with the store's FTS5 tokenisers as the serving process's SQLite does.
+For the same request at the same input generations, a rust activation SHALL return the same governance outcome, the same released items and the same lexical candidates, scores and order as the Python path. The binary's SQLite SHALL tokenise with the store's FTS5 tokenisers as the serving process's SQLite does.
 
 #### Scenario: The same lexical result on both engines
 
-- **WHEN** the same owner activation runs on `python` and on `rust` over one store copy, with tombstones, Records and the caller's purpose present
+- **WHEN** the same owner activation runs on `python` and on `rust` over identical store copies, with tombstones, Records and the caller's purpose present
 - **THEN** both return the same lexical candidates, scores, order and released items
 
-### Requirement: The child ports the Records expression functions bit for bit
+### Requirement: The binary ports the Records expression functions bit for bit
 
-The child SHALL register bit-exact ports of the Records expression functions `exomem_native_operand_v1` and `exomem_title_fold_v1` under the same names. When the Unicode version that title folding uses differs from the one recorded for the store, the read SHALL fall back to Python with the reason `unicode_version`.
+The binary SHALL register bit-exact ports of the Records expression functions `exomem_native_operand_v1` and `exomem_title_fold_v1` under the same names. When the Unicode version that title folding uses differs from the one recorded for the store, the harness run SHALL be invalid with the reason `unicode_version`.
 
 #### Scenario: A Records read on rust
 
 - **WHEN** owner activation reads Records whose query uses an expression index on `exomem_title_fold_v1`
-- **THEN** the child uses the index with its own port of the function and returns the same rows as Python
+- **THEN** the binary uses the index with its own port of the function and returns the same rows as Python
 
 ### Requirement: Vector results agree within a stated tolerance
 
@@ -222,55 +177,64 @@ Vector scores on `rust` SHALL agree with Python's within `1e-5` absolute on unit
 - **WHEN** the same vector lane runs on both engines
 - **THEN** the scores agree within `1e-5`, and order or a threshold cut differs only for scores within `1e-5` of each other or of the threshold
 
-### Requirement: The child reads Python's stored governance and ports its read-side decisions
+### Requirement: The binary reads Python's stored governance and ports its read-side decisions
 
-The child SHALL read the stored scope rows as Python's kernel writes them, and SHALL NOT write or re-derive them. It SHALL port the read-side decisions of owner activation exactly. It SHALL take the governance-plane state that Python sends in the frame, and SHALL make no lookup outside the frame and the store.
+The binary SHALL read the stored scope rows as Python's kernel writes them, and SHALL NOT write or re-derive them. It SHALL port the read-side decisions of owner activation exactly. It SHALL take the governance-plane state that Python names by digest, and SHALL make no lookup outside its state cache and the store.
 
-#### Scenario: A policy change on a rust vault
+#### Scenario: A policy change under the harness
 
 - **WHEN** the owner changes a vault's policy and Python's kernel re-derives the scope rows
-- **THEN** the child's next activation reads the new rows at the generation that the frame names, and decides as Python decides
+- **THEN** the binary's next activation reads the new rows and the new policy digest, and decides as Python decides
 
 ### Requirement: Python's release check backstops every Rust-served packet
 
-Python's final release check SHALL run on every packet that the child serves, at the child's input generations. The caller SHALL receive what the release check releases. Every item that the release check removes SHALL count as a governance diff.
+Python's final release check SHALL run on every packet that the binary serves, at the binary's input generations. The caller SHALL receive what the release check releases. Every item that the release check removes SHALL count as a governance diff.
 
 #### Scenario: The release check removes an item
 
-- **WHEN** the child returns a packet with an item that Python's final release check withholds
+- **WHEN** the binary returns a packet with an item that Python's final release check withholds
 - **THEN** the caller does not receive the item, and the item is counted as a governance diff
 
-### Requirement: Parity runs prove that the child served every activation
+### Requirement: The release check rebuilds the skills block
 
-The command-driving activation tests that can reach the engine SHALL run on `python` and on `rust`. Each rust run SHALL assert, from the client's counts, that the child served every activation, a `deadline` degradation included. An activation that fell back to Python SHALL count as not served. A synthetic turn set SHALL run on both engines over one store copy, and each diff SHALL be kept only as a fingerprint. The bar SHALL be no governance diff and no release diff.
+Python's release check SHALL rebuild the skills block from the units that its own decision kept. Python SHALL NOT serve the binary's rendered skills block. A difference between the two blocks SHALL count as a release diff.
+
+#### Scenario: The binary renders a unit that the release check withholds
+
+- **WHEN** the binary's skills block names a unit that Python's release check withholds
+- **THEN** the caller's skills block omits the unit, and parity records a release diff
+
+### Requirement: Parity runs prove that the binary served every activation
+
+The command-driving activation tests that can reach the engine SHALL run on `python` and, under the harness override, on `rust`. Each rust run SHALL assert, from the client's counts, that the binary served every activation. A request that ended as `deadline`, `no_reply` or `revision_skew` SHALL count as not served. A synthetic turn set SHALL run on both engines over identical store copies, and each diff SHALL be kept only as a fingerprint. The bar SHALL be no governance diff and no release diff.
 
 #### Scenario: A test passes only on the fallback
 
-- **WHEN** a command-driving test passes on `rust` while one of its activations fell back to Python
-- **THEN** the rust run fails, because the child did not serve every activation
+- **WHEN** a command-driving test passes on `rust` while one of its activations was served by Python's own path
+- **THEN** the rust run fails, because the binary did not serve every activation
 
 #### Scenario: A diff in the turn set
 
 - **WHEN** a turn's packet differs between the engines
 - **THEN** the run records only the diff's stage, first diverging position and length delta, grouped by kind, and keeps neither the turn nor the packet
 
-### Requirement: The child reads every input at the generation that the frame names
+### Requirement: The binary reads every input at the generation that the frame names
 
-The request frame SHALL name the canonical store revision, the lexical catalogue's generation, the context-catalogue and activation-index generations, the Records store revision and the plane identities. On any mismatch, Python SHALL refresh and send the request once more. A second mismatch SHALL run the request on Python with the reason `revision_skew`, naming the input that differed.
+The request frame SHALL name the canonical store revision, the lexical catalogue's generation, the context-catalogue and activation-index generations, the Records store revision and the plane identities. On any mismatch, Python SHALL refresh and send the request once more. A second mismatch, or no time to retry, SHALL run the request on Python's own path with the reason `revision_skew`, naming the input that differed.
 
 #### Scenario: The canonical store moves between snapshot and read
 
-- **WHEN** the canonical revision that the child reads differs from the frame's `snapshot_identity`, twice
-- **THEN** the request runs on Python, and one `revision_skew` fingerprint names the canonical store
+- **WHEN** the canonical revision that the binary reads differs from the frame's `snapshot_identity`, twice
+- **THEN** the request runs on Python's own path, and one `revision_skew` fingerprint names the canonical store
 
-### Requirement: The release check reads the plane state that the child read
+### Requirement: The release check reads the plane state that the binary read
 
-The plane identities SHALL be the tombstone marker revision, the policy fingerprint, the `_access.yaml` fingerprint and the connector-boundary digest. Python SHALL run the release check inside the tombstone pin, set to the snapshot it sent to the child, and under the policy whose fingerprint the frame names. Before the release check, Python SHALL recheck every plane identity against the vault, and a mismatch SHALL follow the retry and `revision_skew` rule.
+The plane identities SHALL be the tombstone marker revision and fingerprint, the policy fingerprint, the `_access.yaml` fingerprint and the connector-boundary digest. Python SHALL run the release check inside the tombstone pin, set to the snapshot it sent, and under the policy whose fingerprint the frame names. Before the release check, Python SHALL recheck every plane identity, and a mismatch SHALL follow the retry and `revision_skew` rule.
 
-#### Scenario: A tombstone lands between the child's read and the release check
+#### Scenario: A tombstone lands between the binary's read and the release check
 
 - **WHEN** a page is tombstoned after Python sent the frame and before the release check runs
-- **THEN** the marker revision differs, and Python sends the request once more rather than checking the child's packet against a different tombstone set
+- **THEN** the marker revision differs, and Python sends the request once more rather than checking the binary's packet against a different tombstone set
 
 ### Requirement: Revision skew is bounded
 
@@ -279,7 +243,7 @@ Every parity run and gate run SHALL report its `revision_skew` rate. A run SHALL
 #### Scenario: A gate run with too much skew
 
 - **WHEN** 2% of a gate run's requests end as `revision_skew` under the default cap
-- **THEN** the gate fails, whatever its CPU and latency figures
+- **THEN** the gate fails, whatever its latency and CPU figures
 
 ### Requirement: Parity compares writes as well as packets
 
@@ -290,88 +254,25 @@ The both-engine tests and the turn set SHALL run multi-turn sessions, and SHALL 
 - **WHEN** a rust session's second turn delivers no vocabulary-delta claim that the Python session's second turn makes
 - **THEN** the run records a governance diff for the write
 
-### Requirement: Deadline tests assert the release check, not packet equality
-
-The deadline tests SHALL run on both engines. On `rust`, each SHALL assert the degradation `deadline`, the receipts, and that the served packet is a subset that passed the release check. They SHALL NOT compare whole packets.
-
-#### Scenario: A deadline test on rust
-
-- **WHEN** a deadline test cuts a rust activation at its budget
-- **THEN** the test passes when the reason, the receipts and the release check hold, whatever lanes the cut removed
-
 ### Requirement: Page term counts are keyed by path and identity
 
-The child SHALL keep page term counts by page path and identity together, in one term store per child under `read_core.term_store_max_bytes`.
+The binary SHALL keep page term counts by page path and identity together, in one term store per binary under `read_core.term_store_max_bytes`.
 
 #### Scenario: Two pages share their bytes
 
 - **WHEN** two pages at different paths have the same content hash
-- **THEN** the child keeps separate term counts for each path, and each page ranks on its own text
+- **THEN** the binary keeps separate term counts for each path, and each page ranks on its own text
 
-### Requirement: Child failures degrade visibly
+### Requirement: The quiet gate is absolute and the loaded gate compares against decontended Python
 
-A lane that misses its lane budget inside the child SHALL degrade as a budget skip does. These SHALL count as faults:
-- no reply within the reply grace;
-- an exit;
-- a protocol error;
-- a failed handshake;
-- an unanswered ping, which the child answers whatever its load;
-- an unacknowledged `release_store`;
-- a pool that, by its ping reply, has completed no read for 30 seconds while reads are queued.
+The quiet arm SHALL pass only when the Rust path's activation wall p50 is at most 1 s, and SHALL report intrinsic `k` without gating on it. A loaded arm SHALL compare only against decontended Python on the same build, after the move of background work out of the serving process has shipped. At each load level, Rust's p95 SHALL be at most 0.7 times Python's, and its process CPU per activation SHALL NOT exceed Python's.
 
-An interrupt reply within the grace SHALL NOT count as a fault.
+#### Scenario: A loaded arm before decontention ships
 
-#### Scenario: A slow reply under load
+- **WHEN** Python's request CPU per activation under load exceeds 1.25 times its quiet value
+- **THEN** the harness does not judge the loaded arm, and reports that decontended Python is missing
 
-- **WHEN** the child's interrupt reply arrives after the budget but within the grace, because the serving process is busy
-- **THEN** Python serves the partial packet with the degradation `deadline`, and no fault is counted
+#### Scenario: A quiet arm over budget
 
-### Requirement: A faulted child restarts while Python serves
-
-The supervisor SHALL restart the child with capped backoff after a fault. While the child is down, each rust activation SHALL run on Python with the reason `child_down`.
-
-#### Scenario: The child wedges under load
-
-- **WHEN** the child stops answering pings while requests keep arriving
-- **THEN** the supervisor kills and restarts it, and the activations in between run on Python with the reason `child_down`
-
-### Requirement: Repeated faults fall back cold to Python
-
-Three faults within 10 minutes SHALL switch the affected vaults to the Python read path until the setting is written again or the service restarts. On a switch, the child SHALL drop the vault.
-
-#### Scenario: The child crashes repeatedly
-
-- **WHEN** the child exits three times within 10 minutes
-- **THEN** status reports the vault on `python` with the reason `faults`, and activations take the Python path
-
-### Requirement: Status names the read engine
-
-Status SHALL show, for each vault, the read-engine setting, the engine in use, any fallback reason, and the served and fallen-back counts. For the child, it SHALL show its faults, restarts and SQLite version. For each index, it SHALL show the generation that the child holds and its load state. A value the service cannot read SHALL show as unknown, never as zero.
-
-#### Scenario: The owner checks status during a fallback
-
-- **WHEN** a vault set to `rust` serves on `python` after repeated faults
-- **THEN** `evermatter status` shows the setting `rust`, the engine `python` and the reason
-
-### Requirement: The read engine is a per-vault setting
-
-The machine config SHALL hold the read engine per vault, keyed by the vault's state key, from `python`, `rust` and `oracle`, with `python` as the default. An invalid value SHALL read as `python`, with a reason in status. A change SHALL take effect without a service restart. Switching back to `python` SHALL need no data conversion.
-
-#### Scenario: Switching a vault back
-
-- **WHEN** the owner sets a vault's read engine from `rust` to `python`
-- **THEN** the next activations take the Python path with today's results, and the child drops the vault
-
-### Requirement: Only the managed service honours a Rust engine
-
-Only the managed serving process SHALL honour `rust`, and in this change only under the `EVERMATTER_READ_ENGINE` override. A one-shot command SHALL read through the Python path and SHALL start no child. Without the override or a binary at `read_core.child_path`, a rust vault SHALL read on Python with the reason `not_installed`. A binary whose sha256 differs from `read_core.child_sha256` SHALL NOT launch, and every vault SHALL read on Python with the reason `child_unverified`.
-
-#### Scenario: An unverified child binary
-
-- **WHEN** the binary at `read_core.child_path` has a sha256 other than `read_core.child_sha256`
-- **THEN** the supervisor launches nothing, and status shows each Rust vault on `python` with the reason `child_unverified`
-
-#### Scenario: A one-shot command on a rust vault
-
-- **WHEN** the owner runs a one-shot CLI command on a vault set to `rust`
-- **THEN** the command reads through the Python path, starts no child, and returns today's result
+- **WHEN** the Rust path's quiet wall p50 exceeds 1 s
+- **THEN** the gate fails, whatever `k` reports
