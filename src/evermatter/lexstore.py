@@ -1352,7 +1352,17 @@ def _eligibility_sql(
                 sql, bound = labels(axis, tuple(str(value) for value in expr.values))
                 return f"(CASE WHEN {sql} THEN NULL ELSE 0 END)", list(bound)
             return "NULL", []
-        return _axis_test_sql(expr, _UNIT_AXIS_COLUMNS[axis], "u")
+        sql, params = _axis_test_sql(expr, _UNIT_AXIS_COLUMNS[axis], "u")
+        if axis == "unit.category_key" and expr.op != "exists":
+            # A unit with several categories answers over all of them (D5), so the primary's column cannot decide
+            # it either way; the exact check does. The table is absent only while no unit can hold its rows.
+            if _holds_extra_categories(conn):
+                extra = lexical_source(conn, UNIT_CATEGORIES)
+                sql = (
+                    f"(CASE WHEN EXISTS(SELECT 1 FROM {extra} c WHERE c.parent_path = u.parent_path "
+                    f"AND c.occurrence_key = u.unit_ref) THEN NULL ELSE ({sql}) END)"
+                )
+        return sql, params
     return _axis_test_sql(expr, _PAGE_AXIS_COLUMNS[axis], "p")
 
 
@@ -1397,6 +1407,32 @@ def _eligibility_predicate(
     )
 
 
+def _holds_extra_categories(conn: sqlite3.Connection) -> bool:
+    """Whether `conn`'s catalogue has the `unit_categories` table; a catalogue built before it has none."""
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (UNIT_CATEGORIES,)
+    ).fetchone() is not None
+
+
+def _extra_category_arm(conn: sqlite3.Connection) -> str | None:
+    """SQL that proposes `semantic_units u` rows by categories 2 and later, with `{labels}` for the bound labels.
+
+    It is the second index arm of a category proposal (OpenSpec type-units-with-several-categories D5): an
+    uncorrelated `rowid IN` subquery, so SQLite plans `primary OR extra` as a multi-index OR. A correlated
+    `EXISTS` there would make every category-seeded read scan `semantic_units`. None while the catalogue has no
+    such table yet: no parent can hold an extra category then, and the parser-pass rules withhold each parent
+    that the pass has not re-derived.
+    """
+    if not _holds_extra_categories(conn):
+        return None
+    return (
+        f"u.rowid IN (SELECT su.rowid FROM {lexical_source(conn, UNIT_CATEGORIES)} c "
+        f"JOIN {lexical_source(conn, 'semantic_units')} su "
+        "ON su.parent_path = c.parent_path AND su.unit_ref = c.occurrence_key "
+        "WHERE c.category_key IN ({labels}))"
+    )
+
+
 def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> SelectedAxisLabels:
     """Raw labels any admitted instance could interpret to a requested value.
 
@@ -1410,6 +1446,7 @@ def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> Selecte
         snapshots["categories"].typed
         for _instance, snapshots in semantic_index.Interpretations(vault_root).admitted_instances()
     ]
+    extra = _extra_category_arm(conn)
 
     def labels(axis: str, values: tuple[str, ...]) -> tuple[str, list[str]]:
         if axis == "unit.edge_families":
@@ -1421,7 +1458,7 @@ def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> Selecte
                 adapter,
                 categories=list(values) if axis == "unit.category" else None,
                 kinds=list(values) if axis == "unit.kind" else None,
-            ).predicate("u.category", "u.kind")
+            ).predicate("u.category", "u.kind", extra)
             for adapter in adapters
         ]
         return "(" + " OR ".join(sql for sql, _ in parts) + ")", [
@@ -1915,6 +1952,19 @@ class SemanticUnitLexicalHit:
     lexical_score: float | None
     #: The parent page's stored `updated` date, or empty when the page declares none.
     parent_updated: str = ""
+    #: The resolved and the authored keys of categories 2 and later; the scalar fields hold the primary.
+    extra_categories: tuple[str, ...] = ()
+    extra_category_keys: tuple[str, ...] = ()
+
+    @property
+    def resolved_categories(self) -> tuple[str, ...]:
+        """The resolved key of every category, primary first."""
+        return (self.category, *self.extra_categories)
+
+    @property
+    def category_keys(self) -> tuple[str, ...]:
+        """The authored canonical key of every category, primary first."""
+        return (self.category_key, *self.extra_category_keys)
 
 
 #: The `updated` the store keeps for a page that declares no date, so date order puts it last.
@@ -1958,6 +2008,8 @@ def _unit_hit(row: tuple, unit: Any, score: float | None) -> SemanticUnitLexical
         source_order=int(row[16]),
         lexical_score=float(score) if score is not None else None,
         parent_updated="" if row[17] in (None, UNDATED) else str(row[17]),
+        extra_categories=tuple(unit.extra_categories),
+        extra_category_keys=tuple(unit.extra_category_keys),
     )
 
 
@@ -2118,7 +2170,8 @@ class _SelectedUnits:
         """Conservative candidate SQL over `semantic_units u` for any of `plans`."""
         if plans is None:
             return "1", []
-        parts = [plan.predicate("u.category", "u.kind") for plan in plans]
+        extra = _extra_category_arm(self.conn)
+        parts = [plan.predicate("u.category", "u.kind", extra) for plan in plans]
         if not parts:
             return "0", []
         return "(" + " OR ".join(sql for sql, _ in parts) + ")", [
@@ -2126,9 +2179,7 @@ class _SelectedUnits:
         ]
 
     def matches(self, plans: list[Any] | None, path: str, unit: Any) -> bool:
-        return plans is None or any(
-            plan.matches(unit.category, unit.kind, self.instance(path)) for plan in plans
-        )
+        return plans is None or any(plan.matches_unit(unit, self.instance(path)) for plan in plans)
 
     def matches_filter(self, row: tuple, unit: Any) -> bool:
         """Decide the exact filter on the selected unit before it spends a lane slot."""
@@ -6435,9 +6486,11 @@ def _eligibility_metadata_query(
             )
             for row, served in view.served(unit_rows):
                 path, verdict, check_by = row[1], row[18], row[19]
+                hit = _unit_hit(row, served, None)
                 unit = dict(
                     category=served.category,
                     category_key=row[8],
+                    **structured_filters.category_facts(hit),
                     kind=served.kind,
                     tags=json.loads(row[10]),
                     context=row[11],
@@ -6454,7 +6507,7 @@ def _eligibility_metadata_query(
                 units.setdefault(str(path), []).append(unit)
                 if include_occurrences:
                     parent = view.parents.parent(str(path))
-                    occurrences.setdefault(str(path), []).append((_unit_hit(row, served, None), parent, unit, str(row[0])))
+                    occurrences.setdefault(str(path), []).append((hit, parent, unit, str(row[0])))
             view.require_complete()
         from dataclasses import replace
 
@@ -15126,19 +15179,20 @@ class LexicalStore:
         if rows is None:
             return None
         out: dict[str, set[str]] = {}
-        for parent, _ref, category, _content in rows:
-            if category:
-                out.setdefault(parent, set()).add(category)
+        for parent, _ref, unit_categories, _content in rows:
+            if filed := {category for category in unit_categories if category}:
+                out.setdefault(parent, set()).update(filed)
         return {path: frozenset(found) for path, found in out.items()}
 
     def units_of(
         self, paths: Iterable[str], *, categories: Iterable[str] | None = None
-    ) -> list[tuple[str, str, str, str]] | None:
-        """`(parent_path, unit_ref, category, content)` for every semantic unit
-        of the given pages, or only those filed under `categories`, as each
+    ) -> list[tuple[str, str, tuple[str, ...], str]] | None:
+        """`(parent_path, unit_ref, categories, content)` for every semantic unit
+        of the given pages, or only those filed under any of `categories`, as each
         page's selected interpretation emits them: the text a caller needs to
-        decide each unit for a reader. None when the catalogue is absent or
-        stale, or a page's selected coverage is incomplete."""
+        decide each unit for a reader. A unit's categories are every one it
+        carries, primary first. None when the catalogue is absent or stale, or a
+        page's selected coverage is incomplete."""
         from .vocabulary.registry import RegistryError
 
         wanted = sorted({str(path) for path in paths if str(path)})
@@ -15151,14 +15205,14 @@ class LexicalStore:
                     return None
                 view = _SelectedUnits(self.vault_root, conn)
                 served = [
-                    (str(row[1]), str(unit.unit_ref), str(unit.category or ""), str(row[9]))
+                    (str(row[1]), str(unit.unit_ref), tuple(str(c or "") for c in unit.resolved_categories), str(row[9]))
                     for row, unit in view.served(conn.execute(
                         f"SELECT {_OCCURRENCE_COLUMNS} FROM {lexical_source(conn, 'semantic_units')} u "
                         "WHERE u.parent_path IN (SELECT value FROM json_each(?)) "
                         "ORDER BY u.parent_path, u.source_order",
                         (json.dumps(wanted, ensure_ascii=False),),
                     ))
-                    if filed is None or unit.category in filed
+                    if filed is None or not filed.isdisjoint(unit.resolved_categories)
                 ]
                 view.require_complete()
                 return served
@@ -16200,7 +16254,8 @@ class LexicalStore:
                 view.matches(plans, path, unit)
                 and (
                     excluded_categories_by_parent is None
-                    or unit.category not in excluded_categories_by_parent.get(path, ())
+                    # A unit is excluded when any of its categories is.
+                    or not set(unit.resolved_categories).intersection(excluded_categories_by_parent.get(path, ()))
                 )
                 and (allowed_unit_refs is None or unit.unit_ref in allowed_unit_refs)
             )

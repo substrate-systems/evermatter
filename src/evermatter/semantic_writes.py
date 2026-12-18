@@ -3404,7 +3404,8 @@ def _records_routing_facets(state: Any) -> dict[str, list[str]]:
     unit_categories = [
         str(category)
         for unit in (getattr(document, "units", None) or ())
-        if (category := getattr(unit, "category", None))
+        for category in getattr(unit, "resolved_categories", ())
+        if category
     ]
     facets = {
         "type": _frontmatter_strings(frontmatter, "type"),
@@ -4257,7 +4258,7 @@ def _review_carry_signature(
         state.projects,
         state.status,
         state.title,
-        tuple((unit.kind, unit.category) for unit in state.document.units),
+        tuple((unit.kind, unit.resolved_categories) for unit in state.document.units),
         facts("outbound"),
         facts("inbound"),
     )

@@ -1657,7 +1657,7 @@ def _in_scope(registry: Any, key: str, projects: tuple[str, ...], page_type: str
 
 
 def _page_labels(ctx: Context, rel_path: str) -> list[str]:
-    """A page's semantic-unit category labels as authored, at most 16, from the graph."""
+    """A page's semantic-unit category labels as authored, every category of each unit, at most 16, from the graph."""
 
     from . import epistemic_graph
 
@@ -1673,12 +1673,12 @@ def _page_labels(ctx: Context, rel_path: str) -> list[str]:
         metadata = (unit or {}).get("metadata") or {}
         if not metadata.get("unit_ref"):
             continue
-        label = metadata.get("category_raw")
-        if isinstance(label, str) and label.strip() and label.strip() not in labels:
-            labels.append(label.strip())
+        for label in epistemic_graph.authored_category_labels(row):
+            if label.strip() and label.strip() not in labels:
+                labels.append(label.strip())
         if len(labels) >= PER_PAGE_TERMS:
             break
-    return labels
+    return labels[:PER_PAGE_TERMS]
 
 
 def _category_proposals(ctx: Context, rel_path: str) -> dict[str, dict[str, Any]]:
@@ -2307,8 +2307,10 @@ def _curation_state(ctx: Context, rel_path: str) -> Any | None:
     return semantic_contract.build_page_state(ctx.vault_root, rel_path, source)
 
 
-def _unit_page(ctx: Context, rel_path: str) -> tuple[object, tuple[tuple[str, str, str, str, str], ...]] | None:
-    """A live page's `topics` and its units as `(ref, category, as_of, until, until_precision)`, parsed once per tick.
+def _unit_page(
+    ctx: Context, rel_path: str,
+) -> tuple[object, tuple[tuple[str, tuple[str | None, ...], str, str, str], ...]] | None:
+    """A live page's `topics` and its units as `(ref, categories, as_of, until, until_precision)`, parsed once per tick.
 
     None when the page cannot be read, is not a live compiled page, or is superseded. Only these fields are
     kept, so a tick that reads many pages holds no parsed documents.
@@ -2322,7 +2324,10 @@ def _unit_page(ctx: Context, rel_path: str) -> tuple[object, tuple[tuple[str, st
             else (
                 state.frontmatter.get("topics"),
                 tuple(
-                    (unit.unit_ref, unit.category, unit.as_of or "", unit.until or "", unit.until_precision or "")
+                    (
+                        unit.unit_ref, unit.resolved_categories, unit.as_of or "", unit.until or "",
+                        unit.until_precision or "",
+                    )
                     for unit in state.document.units
                     if unit.unit_ref
                 ),
@@ -2438,8 +2443,8 @@ def _curation_candidates(
     profiles = frozenset(_profile_paths(ctx))
     candidates = sorted(path for path in pages if path != subject and path not in profiles and _visible(keep, path))
     plan = semantic_language_registry.unit_query_plan(ctx.registry(), categories=sorted(categories))
-    labels, params = plan.predicate("u.unit_category", "u.unit_kind")
     graph = ctx.graph()
+    labels, params = plan.predicate("u.unit_category", "u.unit_kind", epistemic_graph.extra_category_arm(graph, "u.node_key"))
     # A day early, so a page whose written day is earlier than the profile's only by its UTC offset still reaches `_not_before`.
     bound = temporal.parse(since)
     floor = (bound.day - timedelta(days=1)).isoformat() if bound is not None else since[:10]
@@ -2495,8 +2500,8 @@ def _new_units(
                 continue
             refs = sorted(
                 ref
-                for ref, category, as_of, until, until_precision in units
-                if category in categories and _unit_newer(as_of, page_date, since)
+                for ref, unit_categories, as_of, until, until_precision in units
+                if categories.intersection(unit_categories) and _unit_newer(as_of, page_date, since)
                 and not date_precision.is_history(until, until_precision, today)
             )
             if not refs:

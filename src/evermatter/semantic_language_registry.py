@@ -179,6 +179,14 @@ class TypedUnit(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class UnitTypes:
+    """A `TypedUnit` from its parts, for a reader that holds a unit's kind and categories but no unit."""
+
+    kind: str
+    resolved_categories: tuple[str | None, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class UnitQueryPlan:
     """Resolved unit axes with shared core and instance-qualified extension identity.
 
@@ -206,18 +214,29 @@ class UnitQueryPlan:
                  and (kind in self.core_kinds or instance_id == self.instance_id))
         )
 
-    def predicate(self, category: str, kind: str) -> tuple[str, list[str]]:
-        """SQL proposing candidates over stored raw-label columns `category` and `kind`."""
+    def matches_unit(self, unit: TypedUnit, instance_id: str | None) -> bool:
+        """`matches` over every category of `unit`: a unit matches when any one category does."""
+        return any(self.matches(category, unit.kind, instance_id) for category in unit.resolved_categories)
+
+    def predicate(self, category: str, kind: str, extra: str | None = None) -> tuple[str, list[str]]:
+        """SQL proposing candidates over stored raw-label columns `category` and `kind`.
+
+        `extra` is the SQL of a unit's categories 2 and later, with `{labels}` where a list of bound
+        labels goes; without it only the primary proposes a unit.
+        """
         parts: list[str] = []
         params: list[str] = []
         if self.categories is not None:
             labels, fallback = sorted(self.category_labels), sorted(self.category_kind_labels)
-            # A rich block without a recognized category falls back to its kind.
+            marks = ",".join("?" for _ in labels)
+            # A rich block without a recognized category falls back to its kind; only the primary does.
             parts.append(
-                f"({category} IN ({','.join('?' for _ in labels)}) "
-                f"OR {kind} IN ({','.join('?' for _ in fallback)}))"
+                f"({category} IN ({marks}) "
+                f"OR {kind} IN ({','.join('?' for _ in fallback)})"
+                + (f" OR {extra.format(labels=marks)}" if extra is not None else "")
+                + ")"
             )
-            params.extend((*labels, *fallback))
+            params.extend((*labels, *fallback, *(labels if extra is not None else ())))
         if self.kinds is not None:
             labels = sorted(self.kind_labels)
             parts.append(f"{kind} IN ({','.join('?' for _ in labels)})")

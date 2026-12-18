@@ -14454,10 +14454,34 @@ def _plan_matches(
 ) -> bool:
     metadata = node.get("metadata") or {}
     parent = view.parent(str(node.get("path") or ""))
-    return metadata.get("record_type") == "semantic_unit" and plan.matches(
-        str(metadata.get("category") or ""),
-        str(metadata.get("kind") or ""),
-        parent.instance_id if parent is not None else None,
+    instance = parent.instance_id if parent is not None else None
+    return metadata.get("record_type") == "semantic_unit" and any(
+        plan.matches(category, str(metadata.get("kind") or ""), instance)
+        for category in unit_node_categories(metadata)
+    )
+
+
+def unit_node_categories(metadata: Mapping[str, Any]) -> tuple[str, ...]:
+    """Every resolved category of a served unit node, primary first; a node without the list has its primary."""
+    return tuple(str(category or "") for category in (metadata.get("categories") or (metadata.get("category"),)))
+
+
+def extra_category_arm(conn: sqlite3.Connection, node_key: str = "graph_nodes.node_key") -> str | None:
+    """SQL that proposes unit rows by categories 2 and later, with `{labels}` for the bound labels.
+
+    `node_key` names the outer query's node key column.
+
+    The second index arm of a category proposal (D5): an uncorrelated `node_key IN` subquery, so SQLite plans
+    `primary OR extra` as a multi-index OR; a correlated `EXISTS` would scan every node. None while the graph has
+    no such table yet, when no node can hold an extra category.
+    """
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (UNIT_CATEGORIES,)
+    ).fetchone() is None:
+        return None
+    return (
+        f"{node_key} IN (SELECT c.node_key FROM {trusted_source(conn, UNIT_CATEGORIES)} c "
+        "WHERE c.category_key IN ({labels}))"
     )
 
 
@@ -17105,6 +17129,17 @@ def _insert_edge(conn: sqlite3.Connection, edge: GraphEdge) -> None:
     conn.execute(_INSERT_EDGE, _edge_values(edge))
 
 
+def authored_category_labels(row: tuple[Any, ...]) -> tuple[str, ...]:
+    """Every category label a stored unit row (selected as `node_select`) authored, primary first.
+
+    Served metadata resolves categories 2 and later; their authored spellings live only in the stored
+    `categories` pairs.
+    """
+    metadata = _json(row[9])
+    pairs = metadata.get("categories") or ((metadata.get("category_raw"), None),)
+    return tuple(str(raw) for raw, _key in pairs if isinstance(raw, str))
+
+
 def _node_row_to_dict(row) -> dict[str, Any]:
     metadata = _json(row[9])
     # The structural summary is interpretation input, never served metadata.
@@ -17248,7 +17283,7 @@ def _planned_unit_rows(
         clauses.append("(title LIKE ? OR text LIKE ?)")
         like = f"%{query}%"
         params.extend((like, like))
-    predicate, labels = plan.predicate("unit_category", "unit_kind")
+    predicate, labels = plan.predicate("unit_category", "unit_kind", extra_category_arm(conn))
     clauses.append(predicate)
     params.extend(labels)
     if view.released is not None:
@@ -20273,8 +20308,12 @@ def _core_relation(registry: relation_registry.RelationRegistry, key: str) -> st
     return (definition.parent or key) if definition is not None else key
 
 
-def _question_label_clause(view: GraphView) -> tuple[str, list[str]]:
-    """Conservative SQL discovery of question units over every admitted instance."""
+def _question_label_clause(conn: sqlite3.Connection, view: GraphView) -> tuple[str, list[str]]:
+    """Conservative SQL discovery of question units over every admitted instance.
+
+    A unit is a question when its kind or any of its categories carries the `question` trait, so a vault
+    category that carries it is found too.
+    """
     kind_labels: set[str] = set()
     category_labels: set[str] = set()
     admitted = view.interpretations.admitted_instances()
@@ -20283,7 +20322,7 @@ def _question_label_clause(view: GraphView) -> tuple[str, list[str]]:
     ]
     for adapter in adapters:
         plan = semantic_language_registry.unit_query_plan(
-            adapter, categories=list(_QUESTION_CATEGORIES), kinds=None,
+            adapter, categories=sorted(adapter.categories_with("question")), kinds=None,
         )
         category_labels |= plan.category_labels
         kind_labels |= plan.category_kind_labels
@@ -20291,9 +20330,12 @@ def _question_label_clause(view: GraphView) -> tuple[str, list[str]]:
             adapter, kinds=sorted(adapter.kinds_with("question")),
         ).kind_labels
     categories, kinds = sorted(category_labels), sorted(kind_labels)
+    extra = extra_category_arm(conn)
     return (
-        f"(unit_category IN ({_marks(categories)}) OR unit_kind IN ({_marks(kinds)}))",
-        [*categories, *kinds],
+        f"(unit_category IN ({_marks(categories)}) OR unit_kind IN ({_marks(kinds)})"
+        + (f" OR {extra.format(labels=_marks(categories))}" if extra is not None else "")
+        + ")",
+        [*categories, *kinds, *(categories if extra is not None else ())],
     )
 
 
@@ -20306,7 +20348,7 @@ def _question_units(
 ) -> list[tuple[str, str, str | None, str | None]]:
     """Question units as (page, normalized question, unit ref, anchor)."""
     norm = _NORMALIZED_QUESTION_SQL.format(column="text")
-    clause, params = _question_label_clause(view)
+    clause, params = _question_label_clause(conn, view)
     clauses = ["kind = ?", clause]
     values: list[Any] = [CANDIDATE_KIND, *params]
     if paths is not None:
@@ -20326,9 +20368,9 @@ def _question_units(
     for row in rows:
         node = view.serve(_node_row_to_dict(row[:10]))
         metadata = (node or {}).get("metadata") or {}
-        if node is not None and (
-            view.language_for(str(node["path"])).has(str(metadata.get("kind") or ""), "question")
-            or metadata.get("category") in _QUESTION_CATEGORIES
+        if node is not None and view.language_for(str(node["path"])).unit_has(
+            semantic_language_registry.UnitTypes(str(metadata.get("kind") or ""), unit_node_categories(metadata)),
+            "question",
         ):
             found.append(
                 (str(node["path"]), str(row[10]), metadata.get("unit_ref"), node.get("anchor"))
@@ -20367,9 +20409,6 @@ def _ranked(
     return kept[: limit + 1]
 
 
-#: Debt (category registry, out of scope for the kind-trait change): the kind leg reads the
-#: `question` trait, but this category leg still names the categories the generator has always read.
-_QUESTION_CATEGORIES: tuple[str, ...] = ("question", "open_question")
 
 
 def _lift_rows(

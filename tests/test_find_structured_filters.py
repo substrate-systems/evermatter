@@ -425,6 +425,50 @@ def test_identical_unit_content_keeps_distinct_category_identities(
     assert len({payload["unit_ref"] for payload in payloads}) == 2
 
 
+def test_a_unit_with_several_categories_matches_a_category_filter_by_any_of_them(
+    filter_vault: Path,
+) -> None:
+    _write_page(
+        filter_vault,
+        "gates",
+        status="active",
+        updated="2026-01-06",
+        priority=90,
+        observations=(
+            "- [requirement, constraint] The harbour gate stays shut at night ^gate\n"
+            "- [constraint] The harbour lamp stays lit ^lamp\n"
+            "- [requirement] The harbour bell rings at noon ^bell"
+        ),
+    )
+    _prepare_semantic_catalog(filter_vault)
+
+    def matched(category_filter: dict, **shortcuts) -> dict[str, list[str]]:
+        hits = find_module.find(
+            filter_vault,
+            query="harbour",
+            scope="kb-only",
+            filters={"unit.category": category_filter, "page.frontmatter:/metadata/priority": {"$eq": 90}},
+            result_level="unit",
+            limit=20,
+            **shortcuts,
+        )
+        return {
+            payload["content"].split(" ^")[0]: payload.get("categories", [payload["category"]])
+            for payload in (hit.as_dict() for hit in hits)
+        }
+
+    gate = "The harbour gate stays shut at night"
+    lamp, bell = "The harbour lamp stays lit", "The harbour bell rings at noon"
+    # The second category finds the unit through the catalogue's own index, and the hit carries the whole list.
+    assert matched({"$eq": "constraint"}) == {gate: ["requirement", "constraint"], lamp: ["constraint"]}
+    assert set(matched({"$exists": True}, categories=["constraint"])) == {gate, lamp}
+    # `$ne` keeps only a unit none of whose categories is the operand.
+    assert set(matched({"$ne": "constraint"})) == {bell}
+    # `$contains` stays a substring test, on any category.
+    assert set(matched({"$contains": "strain"})) == {gate, lamp}
+    assert set(matched({"$contains": "quire"})) == {gate, bell}
+
+
 def test_text_unit_recall_falls_back_when_registry_makes_fts_rows_stale(
     filter_vault: Path,
 ) -> None:

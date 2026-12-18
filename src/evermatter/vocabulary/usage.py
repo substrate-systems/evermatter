@@ -61,10 +61,11 @@ def restricted(vault_root: Path, *, checkpoint: ReadCheckpoint | None = None) ->
 def _graph_rows(vault_root: Path, sql: str, *, semantic: bool = False) -> list[tuple[Any, ...]] | str:
     """Rows from one current graph snapshot, or the reason there is none.
 
-    `sql` names a stored table as a `{graph_nodes}`, `{graph_node_rows}` or `{graph_edges}` field, which each
-    snapshot fills with its trusted source: the usage report reads every stored row, for an owner only.
+    `sql` names a stored table as a `{graph_nodes}`, `{graph_node_rows}`, `{graph_edges}` or
+    `{graph_unit_categories}` field, which each snapshot fills with its trusted source: the usage report reads
+    every stored row, for an owner only.
     """
-    from ..epistemic_graph import EpistemicGraphIndex, trusted_source
+    from ..epistemic_graph import UNIT_CATEGORIES, EpistemicGraphIndex, trusted_source
 
     refusal: list[str] = []
     try:
@@ -81,6 +82,14 @@ def _graph_rows(vault_root: Path, sql: str, *, semantic: bool = False) -> list[t
             # reached; the failure below is the report that the count is unknown.
             store_read.require_current_parser(connection, exact=True)
         sources = {name: trusted_source(connection, name) for name in _GRAPH_FIELDS}
+        sources[UNIT_CATEGORIES] = (
+            trusted_source(connection, UNIT_CATEGORIES)
+            if connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (UNIT_CATEGORIES,)
+            ).fetchone()
+            # A snapshot from before the table holds no unit with a second category.
+            else "(SELECT NULL AS path, NULL AS node_key, NULL AS position, NULL AS category_key WHERE 0)"
+        )
         return [tuple(row) for row in connection.execute(sql.format(**sources)).fetchall()]
     except Exception:  # noqa: BLE001
         return "graph_unavailable"
@@ -239,11 +248,14 @@ def homes(vault_root: Path, snapshot: Snapshot) -> Usage:
 
 
 def categories(vault_root: Path, snapshot: Snapshot) -> Usage:
-    """Semantic units per category, from the graph's unit nodes."""
+    """Semantic units per category, from the graph's unit nodes; a unit counts once under each of its categories."""
 
     def read() -> Usage:
-        source = "FROM {graph_node_rows} WHERE unit_category IS NOT NULL"
-        rows = _graph_rows(vault_root, f"SELECT unit_category, COUNT(*) {source} GROUP BY 1", semantic=True)
+        labels = (
+            "SELECT unit_category AS label, path FROM {graph_node_rows} WHERE unit_category IS NOT NULL "
+            "UNION ALL SELECT category_key, path FROM {graph_unit_categories}"
+        )
+        rows = _graph_rows(vault_root, f"SELECT label, COUNT(*) FROM ({labels}) GROUP BY 1", semantic=True)
         if isinstance(rows, str):
             return _unavailable(rows, "graph semantic units")
 
@@ -254,7 +266,7 @@ def categories(vault_root: Path, snapshot: Snapshot) -> Usage:
             True,
             _canonical_counts(rows, snapshot, canonical),
             source="graph semantic units",
-            holders=_holders(vault_root, f"SELECT unit_category, path {source}", canonical, semantic=True),
+            holders=_holders(vault_root, labels, canonical, semantic=True),
         )
 
     return _guarded(vault_root, "graph semantic units", read)

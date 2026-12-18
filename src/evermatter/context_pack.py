@@ -464,6 +464,7 @@ def _pack_unit(
             "category_raw": unit.category_raw,
             "category_key": unit.category_key,
             "category": unit.category,
+            **({"categories": list(unit.resolved_categories)} if len(unit.resolved_categories) > 1 else {}),
             "kind": unit.kind,
             "excerpt": _cap(unit.content, max(0, unit_chars), whole=whole),
             "tags": tags,

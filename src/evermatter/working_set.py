@@ -2865,6 +2865,7 @@ def _unit_items(
                 anchor=parent,
                 provenance={
                     "category": str(getattr(hit, "category", "") or ""),
+                    **({"categories": list(several)} if len(several := _hit_categories(hit)) > 1 else {}),
                     "kind": str(getattr(hit, "kind", "") or ""),
                     "source_hash": str(getattr(hit, "source_hash", "") or ""),
                     **({"verdict": hit.verdict} if getattr(hit, "verdict", None) else {}),
@@ -4536,13 +4537,19 @@ def _unit_categories(
             role="", level="unit", ref=ref, path=parent, title="", text=content,
             lifecycle="active", updated="", anchor=parent,
         ))
-        for parent, ref, _category, content in rows
+        for parent, ref, _categories, content in rows
     ])
     out: dict[str, set[str]] = {}
-    for (parent, _ref, category, _content), keep in zip(rows, kept, strict=True):
-        if keep and category:
-            out.setdefault(parent, set()).add(category)
+    for (parent, _ref, categories, _content), keep in zip(rows, kept, strict=True):
+        if keep and (filed := {category for category in categories if category}):
+            out.setdefault(parent, set()).update(filed)
     return {path: frozenset(found) for path, found in out.items()}
+
+
+def _hit_categories(hit: Any) -> tuple[str, ...]:
+    """Every resolved category of a unit hit, primary first: a catalogue hit's set or a served hit's list."""
+    found = getattr(hit, "resolved_categories", None) or getattr(hit, "categories", None) or (getattr(hit, "category", None),)
+    return tuple(str(category) for category in found if category)
 
 
 def _page_unit_categories(
@@ -4803,10 +4810,14 @@ def _carry_admission(
             .split("|", 1)[0].strip().casefold()
             for relation in hit.relations
             if names_subject.has_label(str(relation.get("kind") or ""), "names_subject")}
-        category = registries[path].resolve_category(hit.category_raw, page_type=hit.parent_type)
-        if category.status not in {"core", "extension", "alias", "unregistered"}:
+        names: list[str] = []
+        # Any of the unit's categories may be the one the turn names in its subject's scope.
+        for label in (hit.category_raw, *getattr(hit, "extra_category_keys", ())):
+            category = registries[path].resolve_category(label, page_type=hit.parent_type)
+            if category.status in {"core", "extension", "alias", "unregistered"}:
+                names.extend((category.resolved, *(getattr(category.definition, "aliases", ()) or ())))
+        if not names:
             return False
-        names = (category.resolved, *(getattr(category.definition, "aliases", ()) or ()))
         category_spans = spans(tuple(name.replace("_", " ") for name in names))
         return any(subjects[scope] & targets and any(
             scope[1] <= start < end <= scope[2] for start, end in category_spans)

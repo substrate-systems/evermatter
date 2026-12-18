@@ -8,7 +8,8 @@
 # unregistered. `traits` state what code does
 # with the category, from the closed set in `evermatter.semantic_kinds.KIND_TRAITS`; only
 # `preference` records the person's own view in every vault, so `decision` and `constraint`
-# carry no `position` trait.
+# carry no `position` trait. `question` carries the `question` trait that the `open_question`
+# kind carries, so a question reader finds a unit filed under either.
 schema_version: 1
 registry: categories
 entries:
@@ -43,6 +44,7 @@ entries:
   question:
     description: An open question awaiting an answer.
     aliases: [questions, open_question, open_questions]
+    attributes: {traits: [question]}
   action:
     description: A task or next step to carry out.
     aliases: [actions]

@@ -612,6 +612,8 @@ class UnitStructure:
     end_offset: int = 0
     # The resolved keys of categories 2 and later; `category` holds the primary's.
     extra_categories: tuple[str, ...] = ()
+    # The authored canonical keys of categories 2 and later, as `unit.category_key` filters read them.
+    extra_category_keys: tuple[str, ...] = ()
 
     @property
     def resolved_categories(self) -> tuple[str, ...]:
@@ -861,13 +863,15 @@ def interpret_structural_summary(
     )
     rich_rows = {item["line"]: item for item in summary["rich"]}
     emitted: list[tuple[
-        Mapping[str, Any], str, str, str | None, tuple[SemanticRelation, ...], tuple[str, ...],
+        Mapping[str, Any], str, str, str | None, tuple[SemanticRelation, ...],
+        tuple[tuple[str, ...], tuple[str, ...]],
     ]] = []
 
-    def extras(categories) -> tuple[str, ...]:
+    def extras(categories) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """The resolved and the authored keys of categories 2 and later."""
         return _resolved_keys(_extra_category_resolutions(
             categories, language=language_registry, project=project, page_type=page_type,
-        ), categories)
+        ), categories), tuple(str(key) for _raw, key in list(categories)[1:])
 
     for block in rich.blocks:
         raw, key, categories, _ = _rich_category(block, path="", line_by_number={})
@@ -918,12 +922,15 @@ def interpret_structural_summary(
             block_names=tuple(row.get("block_names", ())),
             end_offset=row["end_offset"],
             extra_categories=extra_categories,
+            extra_category_keys=extra_category_keys,
             **(
                 governed_row_values(row["metadata"], kind=kind, language=language_registry)
                 if form == "rich" else {}
             ),
         )
-        for (row, form, kind, category, relations, extra_categories), (unit_ref, fingerprint, _) in zip(
+        for (row, form, kind, category, relations, (extra_categories, extra_category_keys)), (
+            unit_ref, fingerprint, _,
+        ) in zip(
             emitted, bindings, strict=True,
         )
     )

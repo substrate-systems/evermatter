@@ -95,9 +95,10 @@ OWNER_SCHEMA_VERSION = UNIT_CATEGORIES_OWNER_VERSION
 SERVING_OWNER_FLOOR = CANONICITY_OWNER_VERSION
 #: The newest owner version whose readers were checked for the floor's rule. A build past it refuses during its pass
 #: until someone checks the new objects' readers and moves this, so a forgotten floor fails closed, never open.
-# Checked at 15: no answer reads `unit_categories` or `graph_unit_categories` yet. The parser bump re-derives every
-# parent too, and until its pass reaches a parent that parent's rows are unproven, so a later reader of the new tables
-# withholds them by the parser-pass rules rather than reading an unfilled table as "no extra category".
+# Checked at 15: category filters, question and position reads and usage counts read `unit_categories` and
+# `graph_unit_categories`. Each reader treats an absent table as "no unit holds a second category". The parser bump
+# re-derives every parent too, and until its pass reaches a parent that parent's rows are unproven, so the
+# parser-pass rules withhold that parent rather than serve its unfilled rows as "no extra category".
 SERVING_CHECKED_THROUGH = UNIT_CATEGORIES_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
@@ -558,7 +559,8 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
     _record_objects(tx, created)
     # These are schema tables an earlier pass may not have created.
     if created.keys() & {
-        "page_admission", "prior_paths", "graph_unit_links", canonicity.TABLE,
+        "page_admission", "prior_paths", "graph_unit_links", "unit_categories", "graph_unit_categories",
+        canonicity.TABLE,
         block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE, *scope_sets.TABLES,
         *sensitivity_lineage.TABLES,
     }:

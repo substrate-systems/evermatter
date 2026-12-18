@@ -155,6 +155,8 @@ class SemanticUnitHit(TypedDict):
     form: NotRequired[str]
     category_raw: NotRequired[str]
     category_key: NotRequired[str]
+    # Every category, primary first, only for a unit with several.
+    categories: NotRequired[list[str]]
     content: NotRequired[str]
     tags: NotRequired[list[str]]
     context: NotRequired[str | None]

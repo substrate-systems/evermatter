@@ -737,7 +737,7 @@ class IndexCandidateAlgebra:
     narrow via page / NOT / unsupported predicates), or ``unsupported`` when no
     positive complete seed exists and recall must fall back to the ordinary
     keyword path.  A ``complete`` result may carry an empty seed set: two exact
-    positive equals that intersect to nothing prove ``definitely_empty`` without
+    positive kind equals that intersect to nothing prove ``definitely_empty`` without
     a scope walk.
     """
 
@@ -778,7 +778,7 @@ def plan_index_candidates(plan: FilterPlan) -> IndexCandidateAlgebra:
 
     Exact positive ``unit.category`` / ``unit.kind`` ``$eq`` and ``$in`` provide
     complete seed clauses.  AND takes the Cartesian product of the branch clauses
-    and intersects each shared axis, leaving page / NOT / unsupported predicates
+    and intersects each shared kind axis, leaving page / NOT / unsupported predicates
     for canonical post-evaluation; OR is complete only when every branch carries
     a complete seed and unions the branch clauses.  A top-level NOT, a page-only
     expression, and an empty plan are unsupported.
@@ -824,7 +824,8 @@ def _analyze_index_node(node: FilterNode | None) -> _Seed:
             if clauses is None:
                 clauses = child_seed.clauses
             else:
-                clauses = _merge_clause_sets(clauses, child_seed.clauses)
+                clauses, wider = _merge_clause_sets(clauses, child_seed.clauses)
+                post = post or wider
         # Keep ``has_seed`` even when contradiction dropped every clause.
         return _Seed(clauses or (), has_seed, post)
     if isinstance(node, AnyOf):
@@ -865,7 +866,11 @@ def _predicate_seed(predicate: Predicate) -> _Seed:
             # $ne / $contains / $exists on the seed field post-evaluate.
             extra = True
             continue
-        positive = values if positive is None else (positive & values)
+        if field == "unit.category":
+            positive, chose = _category_axis(positive, values)
+            extra = extra or chose
+        else:
+            positive = values if positive is None else (positive & values)
     if positive is None:
         return _SEEDLESS
     if field == "unit.category":
@@ -878,25 +883,44 @@ def _predicate_seed(predicate: Predicate) -> _Seed:
 def _merge_clause_sets(
     left: tuple[IndexCandidateClause, ...],
     right: tuple[IndexCandidateClause, ...],
-) -> tuple[IndexCandidateClause, ...]:
+) -> tuple[tuple[IndexCandidateClause, ...], bool]:
+    """The product of two clause sets, and whether any merged clause proposes more units than match."""
     merged: list[IndexCandidateClause] = []
+    wider = False
     for first in left:
         for second in right:
-            clause = _merge_clause(first, second)
+            clause, chose = _merge_clause(first, second)
+            wider = wider or chose
             if clause is not None:
                 merged.append(clause)
-    return _dedupe_clauses(merged)
+    return _dedupe_clauses(merged), wider
 
 
 def _merge_clause(
     left: IndexCandidateClause, right: IndexCandidateClause
-) -> IndexCandidateClause | None:
-    category, category_empty = _merge_axis(left.category_seeds, right.category_seeds)
+) -> tuple[IndexCandidateClause | None, bool]:
+    category, chose = _category_axis(left.category_seeds, right.category_seeds)
     kind, kind_empty = _merge_axis(left.kind_seeds, right.kind_seeds)
-    if category_empty or kind_empty:
+    if kind_empty:
         # A dropped clause is a proven per-clause contradiction.
-        return None
-    return IndexCandidateClause(category, kind)
+        return None, False
+    return IndexCandidateClause(category, kind), chose
+
+
+def _category_axis(
+    left: frozenset[str] | None, right: frozenset[str] | None
+) -> tuple[frozenset[str] | None, bool]:
+    """Two category tests on one unit, as a candidate seed, and whether the exact check must narrow it.
+
+    A unit holds several categories, so `category = a AND category = b` matches a unit filed under both, and
+    disjoint sets are no contradiction (OpenSpec type-units-with-several-categories D5). A matching unit holds a
+    category of each set, so either set proposes every match: the narrower set is exact, else the smaller one.
+    """
+    if left is None or right is None:
+        return (right if left is None else left), False
+    if left <= right or right <= left:
+        return (left if left <= right else right), False
+    return min((left, right), key=lambda axis: (len(axis), sorted(axis))), True
 
 
 def _merge_axis(
@@ -1695,6 +1719,7 @@ def unit_view(unit: Any, *, instance: str | None = None) -> dict[str, Any]:
         "context": unit.context,
         "form": unit.form,
         "instance": instance,
+        **category_facts(unit),
         **membership_facts(unit),
     }
     verdict = getattr(unit, "verdict", None)
@@ -1709,6 +1734,22 @@ def unit_view(unit: Any, *, instance: str | None = None) -> dict[str, Any]:
         # acquiring an invented day.
         view["check_by"] = parsed.value if parsed is not None else check_by
     return view
+
+
+#: The view keys that hold every category of a unit with several, beside the axis that reads them (D5).
+# nosemgrep: ep-word-set -- the closed filter fields this module defines, not a customer vocabulary
+_CATEGORY_SETS: Final = {"unit.category": "categories", "unit.category_key": "category_keys"}
+
+
+def category_facts(unit: Any) -> dict[str, Any]:
+    """Every category of a unit with several, resolved and authored, primary first; nothing for one.
+
+    `unit.category` and `unit.category_key` predicates read these lists when present, and the scalar otherwise.
+    """
+    resolved = tuple(getattr(unit, "resolved_categories", ()) or ())
+    if len(resolved) < 2:
+        return {}
+    return {"categories": list(resolved), "category_keys": list(unit.category_keys)}
 
 
 def membership_facts(unit: Any, *, occurrence: str | None = None) -> dict[str, Any]:
@@ -2505,6 +2546,9 @@ def _evaluate_node(
                 elif matched == (operator == "$ne"):
                     return False
             return result
+        several = unit.get(_CATEGORY_SETS.get(node.field.name, ""), ()) if unit is not None else ()
+        if len(several) > 1:
+            return all(_any_category(node.field, several, unit, instance, op, arg) for op, arg in node.operators)
         return all(_evaluate_operator(node.field, runtime, op, arg) for op, arg in node.operators)
     if isinstance(node, AllOf):
         values = [
@@ -2526,6 +2570,22 @@ def _evaluate_node(
         node.child, page=page, unit=unit, instance=instance, dimensions=dimensions
     )
     return None if value is None else not value
+
+
+def _any_category(
+    field: FieldReference, values: Sequence[Any], unit: Mapping[str, Any], instance: str,
+    operator: str, operand: Any,
+) -> bool:
+    """One operator over every category of a unit (D5): `$ne` holds when no category equals the operand, every
+    other operator when some category passes it. `$exists` reads the axis, which a unit always names."""
+    if operator == "$exists":
+        return _evaluate_operator(field, values[0], operator, operand)
+    each = (
+        FOREIGN_ENTRY if field.name in ENTRY_AXES and foreign_entry(field.name, value, unit, instance) else value
+        for value in values
+    )
+    test = all if operator == "$ne" else any
+    return test(_evaluate_operator(field, value, operator, operand) for value in each)
 
 
 def _resolve_runtime_field(

@@ -88,6 +88,24 @@ def test_a_unit_of_an_undeclared_category_is_not_a_position(vault: Path, monkeyp
     assert packet["positions"]["overflow_refs"] == []
 
 
+def test_a_unit_whose_second_category_records_a_position_reaches_the_agent(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `[fact, preference]` unit is a position by its second category; a primary-only seed never proposed it."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    position = "I prefer a slow cool below 600 degrees for celadon, which the last firing bore out"
+    _lead, _long_page = _lead_linking_to_a_long_page(
+        vault, FILLER * 2 + f"- [fact, preference] {position} (2026-03-02) ^slow-cool\n",
+    )
+    _ready(vault)
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    [item] = packet["positions"]["items"]
+    assert item["ref"].endswith("/studio-equipment-log.md#slow-cool")
+    assert item["text"] == position
+
+
 def test_a_page_the_caller_may_not_see_contributes_nothing(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A linked page withheld from a guest must not leak its position, its ref or its title through the block."""
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
