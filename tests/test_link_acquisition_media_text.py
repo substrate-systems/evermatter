@@ -35,6 +35,7 @@ from evermatter import (
     sources_by_url,
     write_intake,
 )
+from evermatter.governance import principal, raw_protection
 
 ID = "abcdefghijk"
 ADDRESS = f"https://www.youtube.com/watch?v={ID}"
@@ -173,6 +174,34 @@ def test_a_video_that_is_not_public_stays_owner_only(saves, video):
     saves.save()
 
     assert saves.by_url()["sources"][0]["raw_protected"] is True
+
+
+@pytest.mark.parametrize("availability", ["unlisted", None])
+def test_a_video_without_captions_that_is_not_public_files_nothing_that_another_caller_can_read(saves, video, availability):
+    """A citation record is not owner-only, so the site's words stay out of it, and the comments go to an owner-only page."""
+    video.behave(answers={"text": text_answer(with_captions=False, availability=availability), "comments": comments_answer(1)})
+
+    first = saves.save()
+    saves.discussion()
+
+    (source,) = saves.sources()
+    text = source.read_text(encoding="utf-8")
+    assert first["details"]["uploader"] == "A Channel" and ADDRESS in text
+    assert "A Channel" not in text and "About tides." not in text
+    assert raw_protection.marked(saves.parts()["comments"]["page"])
+
+
+def test_another_caller_gets_one_answer_for_a_private_save_and_for_no_save(saves, video):
+    """The state of an owner-only video, or the reason of its failed read, told to a caller who may not know it was saved."""
+    video.behave(answers={"text": text_answer(availability="unlisted"), "comments": failure("timeout")})
+    saves.save()
+    _until(lambda: saves.parts()["comments"]["state"] == "failed")
+
+    with principal.request_scope(principal.most_restrictive_principal(surface="mcp")):
+        private = sources_by_url.lookup(saves.vault, ADDRESS)
+        unsaved = sources_by_url.lookup(saves.vault, "https://www.youtube.com/watch?v=zyxwvutsrqp")
+
+    assert private["state"] == unsaved["state"] == "none" and private["parts"] == unsaved["parts"]
 
 
 def test_a_video_without_captions_keeps_its_details_and_a_later_save_reads_the_captions(saves, video):

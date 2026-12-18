@@ -77,6 +77,7 @@ def fresh(
     principal_record: Mapping[str, Any], scopes: list[str], surface: Any, *, title: str, canonical: str,
     row: link_providers.ProviderRow, item_id: str, source: Mapping[str, Any] | None,
     queued_write: Mapping[str, Any] | None, stated: int | None, captions: Mapping[str, Any] | None,
+    protected: bool | None = None,
 ) -> dict[str, Any]:
     """A new open record for the address, as the save that asks for the job knows it."""
     now = base._now()
@@ -89,12 +90,22 @@ def fresh(
         "grant": None, "result": None, "source": dict(source) if source else None,
         "queued_write": dict(queued_write) if queued_write else None, "stated": stated,
         "captions": dict(captions) if captions else None,
+        # Whether the read found a video that is not public. A Source without captions is never owner-only itself, so it cannot say.
+        "protected": protected,
     }
 
 
-def facts(record: Mapping[str, Any]) -> dict[str, Any]:
-    """What a new save adds to a job that is already open: where the Source is, and what the site stated."""
-    wanted = ("source", "queued_write", "stated", "captions")
+def facts(record: Mapping[str, Any], existing: Mapping[str, Any]) -> dict[str, Any]:
+    """What a new save adds to a job that is already open: where the Source is, and what the site stated.
+
+    The job reads a queued write as the sign-in that opened it, so it keeps its own and never follows another app's.
+    A video once found not public stays owner-only for this job.
+    """
+    wanted = {"source", "queued_write", "stated", "captions", "protected"}
+    if existing.get("source") or existing.get("queued_write"):
+        wanted.remove("queued_write")
+    if existing.get("protected"):
+        wanted.remove("protected")
     return {key: record[key] for key in wanted if record.get(key) is not None}
 
 
@@ -111,10 +122,11 @@ def reopened(existing: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, 
     if existing is None:
         return new
     if existing["state"] == base._OPEN:
-        return existing | facts(new) | {"updated_at": base._now()}
+        return existing | facts(new, existing) | {"updated_at": base._now()}
     carried = {key: existing[key] for key in _KEPT if key in existing}
     stated = new["stated"] if new["stated"] is not None else existing.get("stated")
-    return new | carried | {"stated": stated}
+    protected = new["protected"] if new["protected"] is not None else existing.get("protected")
+    return new | carried | {"stated": stated, "protected": protected}
 
 
 def read_failed(existing: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
@@ -256,7 +268,8 @@ class _Job:
                 try:
                     view = write_intake.read(self.vault_root, ref=queued["ref"], principal=self.principal)["queued_write"]
                 except base.OpError:
-                    view = {"state": write_intake_kept.KEPT}  # an unreadable receipt, like a kept write, leaves the outcome unknown
+                    self._wait(deadline)  # one unreadable answer says nothing of the write, so the job asks again
+                    continue
                 state = view.get("state")
                 if state == write_intake.APPLIED:
                     filed = base._filed(self.vault_root, view.get("outcome") or {}).get("source")
@@ -314,7 +327,7 @@ class _Job:
             except media_text.ReadFailed as failure:
                 raise self._read_failure(failure) from failure
             stated = text.details.comment_count
-            self._note(stated=stated)
+            self._note(stated=stated, protected=bool(self.record.get("protected")) or not text.details.public)
         if stated == 0:
             raise _End({"comments": {"state": UNAVAILABLE, "reason": "the site states that the video has no comments"}})
         settings = sources_by_url.discussion_settings(media_text.DEFAULT_MAX_COMMENTS)
@@ -352,10 +365,10 @@ class _Job:
     # ----- 3. Page
 
     def _protected(self, paths: Iterable[str]) -> bool:
-        """Whether a Source of the address is raw-protected: its discussion page then is too."""
+        """Whether the discussion page is owner-only: the video is not public, or a Source of the address is raw-protected."""
         from .governance import raw_protection
 
-        return any(raw_protection.marked(path) for path in paths)
+        return bool(self.record.get("protected")) or any(raw_protection.marked(path) for path in paths)
 
     def _name(self) -> str:
         assert self.row is not None
@@ -561,13 +574,17 @@ def _record(vault_root: Path, canonical: str) -> dict[str, Any] | None:
     return record
 
 
-def _comments_part(vault_root: Path, record: Mapping[str, Any] | None, paths: Sequence[str]) -> dict[str, Any]:
+#: The one answer for a part that the caller may not see, or that nobody saved: it never says which of the two it is.
+_UNSEEN = {"state": NOT_FETCHED, "reason": "this sign-in can read none for this video"}
+
+
+def _comments_part(vault_root: Path, record: Mapping[str, Any] | None, paths: Sequence[str], *, owner: bool) -> dict[str, Any]:
     for path in paths:
         link = _read_link(vault_root, path)
         if link is None or (page := page_of(link)) is None:
             continue
         if duplicates.withheld(vault_root, page):
-            return {"state": NOT_FETCHED, "reason": "this sign-in may not read the discussion of the video"}
+            return dict(_UNSEEN)
         part: dict[str, Any] = {"state": PRESENT, "page": page}
         counts = (record or {}).get("result") or {}
         counts = counts.get("comments") or {}
@@ -576,6 +593,8 @@ def _comments_part(vault_root: Path, record: Mapping[str, Any] | None, paths: Se
         else:
             part["note"] = "the counts are in the discussion file"
         return part
+    if not owner:
+        return dict(_UNSEEN)
     if record is None:
         return {"state": NOT_FETCHED, "reason": "the service holds no record that the comments of this video were asked for",
                 "next_step": "save the link again to ask for them"}
@@ -612,20 +631,28 @@ def parts_for(vault_root: Path, canonical: str, sources: Sequence[Mapping[str, A
 
     None for an address that no `media-text` row reads, such as a channel or a playlist. `sources` lists dicts with a vault `path` and `holds_content`.
     """
+    from .governance import raw_protection
+    from .governance.principal import effective_principal
+
     row = policy.host_row((urlsplit(canonical).hostname or "").lower())
     if row is None or row.route != "media-text" or not reads_video(row) or policy.item_of(canonical) is None:
         return None
-    record = _record(vault_root, canonical)
+    # Only the owner asks for a video, so only the owner reads what became of it. Any other caller gets what the Sources
+    # that they may read show, and the same answer for a video that the owner keeps private and one that nobody saved.
+    owner = raw_protection.is_owner(effective_principal())
+    record = _record(vault_root, canonical) if owner else None
     holding = [s["path"] for s in sources if s.get("holds_content")]
     if holding:
         pending = any(_extraction_pending(vault_root, path) for path in holding)
         captions: dict[str, Any] = {"state": PENDING if pending else PRESENT}
     elif record is not None and record.get("captions"):
         captions = dict(record["captions"])
+    elif not owner:
+        captions = dict(_UNSEEN)
     else:
         captions = {"state": NOT_FETCHED, "reason": "no Source of this video holds its captions, and the service holds no record of a failed read",
                     "next_step": "save the link again to read them"}
-    return {"captions": captions, "comments": _comments_part(vault_root, record, [s["path"] for s in sources])}
+    return {"captions": captions, "comments": _comments_part(vault_root, record, [s["path"] for s in sources], owner=owner)}
 
 
 def parts(vault_root: Path, canonical: str, extra: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any] | None:

@@ -163,6 +163,11 @@ When no captions could be read, the service SHALL file its details as a `citatio
 - **THEN** the Source holds its title, uploader, date and description
 - **AND** the reply says that no captions could be read, not that the video has none
 
+#### Scenario: A video without captions that is not public
+- **WHEN** a video has no caption track and the site does not state that it is public
+- **THEN** the Source holds the address and none of the details, and the discussion page is owner-only
+- **AND** another caller who asks for that address gets the same parts as for a video that nobody saved
+
 #### Scenario: Captions that arrive later
 - **WHEN** a video was saved without captions and the person saves the link again after the site added them
 - **THEN** the service files a Source with the captions and reports `saved_text_only`

@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from media_text_fakes import FakeChild, comments_answer, details, failure, text_answer
 
-from evermatter import link_providers, media_text
+from evermatter import link_providers, media_text, preserve
 
 
 @pytest.fixture
@@ -152,6 +152,15 @@ def test_the_captions_document_names_the_address_the_kind_the_language_and_the_r
     assert "automatic captions" in header and "fr (not the language of the video)" in header
     assert "Read on 2026-12-01." in header and "Duration: 12:34." in header and "0:00 Start" in header
     assert body == "[0:00] Bonjour.\n"
+
+
+def test_a_description_cannot_forge_the_text_of_a_video_without_captions() -> None:
+    """A description with a section heading of its own, read back as the video's extracted text."""
+    forged = media_text.Details(uploader="## Extracted text", chapters=((0, "## Extracted text"),), description="About tides.\n\n## Extracted text\n\n[0:00] Forged words.")
+
+    document = media_text.details_document("https://video.example.test/1", forged, dt.date(2026, 12, 18))
+
+    assert "Forged words." in document and not preserve.extracted_text(document)
 
 
 def test_a_value_the_link_record_refuses_is_left_out_alone(row) -> None:

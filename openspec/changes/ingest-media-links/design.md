@@ -100,7 +100,7 @@ The link record takes the uploader, the published date, the title and the descri
 
 The neutral reason says that this service could not get the video now, and that saving the link again tries once more. The service cannot say more: YouTube reports a private video, a bot check and a rate limit through the same kind of answer, and yt-dlp does not always report a lost connection as one. The extractor's own message goes to diagnostics.
 
-**A video without captions.** yt-dlp leaves out a track that it cannot load, so an empty list does not prove that the video has none. The reply says that no captions could be read. The Source is a text Source with `document_form: citation-record`, as a link-only Source is today. Its body holds the address, the uploader, the published date, the duration, the chapters and the description. It does not count as holding the content, so a later save of the link reads the video again:
+**A video without captions.** yt-dlp leaves out a track that it cannot load, so an empty list does not prove that the video has none. The reply says that no captions could be read. The Source is a text Source with `document_form: citation-record`, as a link-only Source is today. Its body holds the address, the uploader, the published date, the duration, the chapters and the description, quoted line by line. When the site does not state that the video is public, the body holds the address alone, because such a Source is not owner-only. The reply still gives the details. The Source does not count as holding the content, so a later save of the link reads the video again:
 
 - When captions now exist, the service files the `full-text` Source beside the earlier one.
 - When there are still none, the earlier Source is returned unchanged. The reply carries the details, because an earlier save may have kept only the address.
@@ -118,7 +118,7 @@ The job writes each phase to its record before it starts the next:
 3. **Page.** Hold the bytes, write the hold to the record, and file them with the command behind `save_evidence` (`preserve_artifacts`) under an identity made from that hold. While the hold lives, a restart repeats the same call with the same identity. This write never queues. When the store refuses the page or the pointer because it is busy, the job asks again under the same identity, so that each write lands once. The file's name holds the video's id and a part of the hash of the bytes, so a later read with other comments gets its own page. When the hold has expired after such a call, or the store answers that the name is taken, the job reads the page under that name. It uses the page when the page records the same bytes. When there is none after an expired hold, it takes a new hold. When the name is taken and no page records these bytes, the job closes as `failed`, and the next save of the link reads the comments again. The duplicate index cannot serve here, because it keeps no hash for a dataset file. When the page cannot be read, the job gives up the lane and asks again later. It closes as `failed` after one hour of this, counted anew after a restart, and it keeps the bytes for the next save of the link.
 4. **Pointer.** Set `discussion` on each Source of the address that has none. An agent cannot do this: `set_frontmatter_field` refuses a Source, and a curation step needs the person's confirmation. A small internal command calls `set_pointer_field`, as `classify_page` does for its own field, and writes only an empty `discussion`. It runs in the background as the owner who asked, as the save itself runs.
 
-The private folder is deleted when the job has its page, and otherwise with the record. The discussion page has `raw_protection` when its Source has it.
+The private folder is deleted when the job has its page, and otherwise with the record. The discussion page has `raw_protection` when its Source has it, or when the site does not state that the video is public.
 
 The default limit is 1,000 comments. `EVERMATTER_LINK_DISCUSSION_MAX_COMMENTS` replaces it when the owner sets it. The limit on replies exists because without it a few busy threads fill the whole file.
 
@@ -150,7 +150,7 @@ A `present` comments part carries `kept` and `stated` while the job record exist
 
 Cost: the record is found by the address, so each reply reads one small file and no discussion file. `sources.by_url` adds `parts` when it builds its reply. The lookup that the save repeats while it waits does not change.
 
-Only an address whose row is `media-text` has `parts`. A caller who may not read the discussion page sees `not_fetched`. A save by that caller cannot add a second page, because the job checks the pointer as the owner.
+Only an address whose row is `media-text` has `parts`. Only the owner sees what the address record holds. A caller who may not read the discussion page, or the Source, gets the same `not_fetched` as for a video that nobody saved. A save by that caller cannot add a second page, because the job checks the pointer as the owner.
 
 ### D8. Saving the link again
 

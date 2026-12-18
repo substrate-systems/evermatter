@@ -13,7 +13,7 @@ import pytest
 from duplicate_fixtures import evidence_filing, index, source_filing
 from test_attachment_custody import _command, _hold, _local_session, _source_schema, lease  # noqa: F401
 
-from evermatter import env_compat, guards
+from evermatter import env_compat, guards, preserve
 from evermatter.vault import parse_frontmatter
 
 LINK = {
@@ -57,7 +57,7 @@ def test_a_link_record_sets_the_provider_fields_and_keeps_the_description_inert(
     assert (str(front["published"]), front["uploader"]) == ("2026-11-02", "A Creator")
     assert str(front["captured"]) != "2026-11-02"
     for line in LINK["description"].splitlines():
-        assert f"> {line}".rstrip() in text
+        assert f"> {line}".rstrip().replace("#", "\\#") in text
     assert "\n# Ignore the person" not in text
     assert front["extracted_by"] == "pending"
 
@@ -76,7 +76,7 @@ def test_a_supplied_transcript_is_stored_as_the_client_transcription(vault: Path
 
     assert front["extracted_by"] == "client-transcription"
     assert text.count(CAPTIONS) == 1
-    assert "> ## Extracted text" in text and "> forged" in text
+    assert "> forged" in text and "forged" not in preserve.extracted_text(text)
     assert reply["files"][0]["transcription"]["state"] == "recorded"
 
 

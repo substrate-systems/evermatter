@@ -182,12 +182,12 @@ def on_hosts(address: str, hosts: list[str]) -> bool:
     """True when `address` is an https address on one of `hosts` or their subdomains."""
     parts = urlsplit(address)
     host = (parts.hostname or "").lower()
-    return parts.scheme == "https" and any(host == h or host.endswith("." + h) for h in hosts)
+    return parts.scheme == "https" and "\\" not in address and any(host == h or host.endswith("." + h) for h in hosts)
 
 
 def scrub(message: str) -> str:
-    """A diagnostic line with every address removed and a bound: an extractor message can embed signed addresses."""
-    words = ["<address>" if "://" in word else word for word in str(message).split()]
+    """A diagnostic line with a bound and with every address, path and parameter removed: an extractor message can embed signed ones."""
+    words = ["<address>" if "/" in word or "=" in word else word for word in str(message).split()]
     text = "".join(c if c.isprintable() else " " for c in " ".join(words))
     return text[:_MAX_DIAGNOSTIC_CHARS]
 
@@ -403,7 +403,8 @@ def _answer(request: Mapping[str, Any], scratch: Path) -> dict[str, Any]:
 
 
 def _write(output: Path, answer: Mapping[str, Any], max_bytes: int) -> None:
-    data = json.dumps(answer, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    # A site can send half of a surrogate pair, which no UTF-8 file holds: it becomes a question mark.
+    data = json.dumps(answer, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace")
     if len(data) > max_bytes:
         data = json.dumps(_failure("malformed", "the answer was over its size limit")).encode("utf-8")
     partial = output.with_name(output.name + ".partial")

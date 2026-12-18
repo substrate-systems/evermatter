@@ -77,6 +77,14 @@ def frontmatter_values(record: Mapping[str, str], fields: tuple[page_fields.Prov
     }
 
 
+def without_headings(text: str) -> str:
+    """The site's words with every `#` escaped, so no reader takes them for a heading or a tag.
+
+    The readers of a section look for its heading anywhere in a page, so a quote mark or a label before it does not stop them.
+    """
+    return text.replace("#", "\\#")
+
+
 def description_block(record: Mapping[str, str]) -> str | None:
     """The post title and the description as a blockquote: every line keeps its words but starts with `> `, so none can open a section.
 
@@ -84,10 +92,10 @@ def description_block(record: Mapping[str, str]) -> str | None:
     """
     parts = []
     if record.get("title"):
-        parts.append(f"Post title: {record['title']}")
+        parts.append(f"Post title: {without_headings(record['title'])}")
     text = record.get("description")
     if text and text.strip():
-        quoted = "\n".join(f"> {line}".rstrip() for line in text.strip().splitlines())
+        quoted = "\n".join(f"> {line}".rstrip() for line in without_headings(text).strip().splitlines())
         parts.append(f"Description from the provider:\n\n{quoted}")
     return "\n\n".join(parts) or None
 

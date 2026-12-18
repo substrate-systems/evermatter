@@ -526,7 +526,8 @@ class Acquirer:
         with self._lock:
             running = job_id in self._open
         if running:
-            _write_while_open(self.vault_root, job_id, link_comments.facts(fresh))  # the job keeps its own phase
+            # The job keeps its own phase.
+            _write_while_open(self.vault_root, job_id, link_comments.facts(fresh, _read(self.vault_root, job_id) or {}))
             return
         with _record_mutex(self.vault_root, job_id):
             record = link_comments.reopened(_read(self.vault_root, job_id), fresh)
@@ -1398,7 +1399,7 @@ class _Job:
                 return self._not_read(principal, failure)
             # The job asks for the comments from here on: the read gave the video's details, whatever the filing says.
             self.comments_facts = {
-                "stated": read.details.comment_count,
+                "stated": read.details.comment_count, "protected": not read.details.public,
                 "captions": None if read.captions else link_comments.NO_CAPTIONS}
             if read.captions is None:
                 return self._without_captions(principal, read.details)
@@ -1445,10 +1446,11 @@ class _Job:
         """File the details of a video whose captions could not be read; a later save reads the video again."""
         from . import link_comments
 
-        today = dt.datetime.now(dt.UTC).date()
+        # A citation record is not owner-only, so it holds nothing that the site does not show to everyone.
+        content = media_text.details_document(
+            self.address.canonical, details, dt.datetime.now(dt.UTC).date()) if details.public else None
         result = self._file_link_only(
-            principal, link_comments.NO_CAPTIONS["reason"], fix=link_comments.NO_CAPTIONS["next_step"],
-            content=media_text.details_document(self.address.canonical, details, today))
+            principal, link_comments.NO_CAPTIONS["reason"], fix=link_comments.NO_CAPTIONS["next_step"], content=content)
         # A repeat that still finds none returns the Source that is already here, so the reply carries what the site gave.
         result["details"] = media_text.reply_details(details)
         return result
@@ -1474,8 +1476,7 @@ class _Job:
         # Text above the supplied-text limit is stored as the file alone, and the stored file's own extraction supplies it.
         supplied = text if len(text) <= policy.MAX_SUPPLIED_TEXT_CHARS else None
         extra = {"link": record, "document_form": document_forms.FULL_TEXT, "outcome": SAVED_TEXT_ONLY,
-                 # A video that is not public to everyone stays owner-only, and a site that states nothing counts as not public.
-                 "raw_protection": read.details.availability != "public"}
+                 "raw_protection": not read.details.public}
         result = self._file_original(
             principal, _Fetched(staged, row, {}, None), supplied=supplied,
             text_state=TEXT_READY if supplied else TEXT_PENDING, extra=extra)
@@ -1486,6 +1487,7 @@ class _Job:
     def _ask_comments(self, result: Mapping[str, Any]) -> None:
         """Open the video's comments job beside its Source (D5), or open it again when a repeat save finds it unfinished (D8)."""
         from . import link_comments
+        from .governance import principal as principal_module
 
         row = policy.host_row(self.address.host)
         if row is None or row.route != "media-text":
@@ -1493,8 +1495,9 @@ class _Job:
         outcome = (result.get("pending") or {}).get("outcome", result["outcome"])
         facts = self.comments_facts
         if outcome == ALREADY_SAVED:
-            found = link_comments.parts(self.vault_root, self.address.canonical, [
-                {"path": result["source"]["path"], "holds_content": True}])
+            with principal_module.request_scope(principal_module.owner_principal(surface="library")):
+                found = link_comments.parts(self.vault_root, self.address.canonical, [
+                    {"path": result["source"]["path"], "holds_content": True}])
             if found is None or not link_comments.wants_comments(found):
                 return
         elif outcome == SAVED_TEXT_ONLY:
@@ -1506,7 +1509,7 @@ class _Job:
             self.record["principal"], self.record["scopes"], self.record.get("surface"),
             title=self.request["title"], canonical=self.address.canonical, row=row, item_id=item.item_id,
             source=result.get("source"), queued_write=result.get("queued_write"), stated=(facts or {}).get("stated"),
-            captions=(facts or {}).get("captions")))
+            captions=(facts or {}).get("captions"), protected=(facts or {}).get("protected")))
 
     # ----- filing
 
