@@ -25,7 +25,8 @@ from .policy import Policy
 # A bump alone rebuilds no stored row: bump semantic_index.PARSER_VERSION with it to start rederive.
 # Version 2: a fence behind repeated byte-order marks is ambiguous metadata (`frontmatter_valid` False).
 # Version 3: a list, nested list or set under `project`/`projects` names each item (`all_projects`).
-FACTS_VERSION = 3
+# Version 4 treats a header that exceeds the YAML merge budget as unreadable.
+FACTS_VERSION = 4
 
 
 def create_schema(conn: sqlite3.Connection) -> None:
@@ -66,8 +67,11 @@ def scope_reading(path: str, raw: bytes, page: ParsedPage | None) -> tuple[tuple
 
     if page is None:
         return None, "not_markdown"
+    if not page.frontmatter_valid:
+        return None, "unreadable_frontmatter"
     try:
-        frontmatter, _, _ = vault.parse_frontmatter(raw.decode("utf-8"))
+        # Indexing can recover from invalid values. Admission still needs proof that the raw metadata can be read.
+        frontmatter, _, _ = vault.parse_frontmatter(raw.decode("utf-8"), reject_invalid_values=True)
     except (UnicodeDecodeError, vault.FrontmatterError):
         return None, "unreadable_frontmatter"
     # Custody reads raw bytes; normalized Markdown must agree before it can prove any claim absent.

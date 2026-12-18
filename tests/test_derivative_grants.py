@@ -34,6 +34,7 @@ def _check(token: str, *, delivery: str = upload_tokens.ARTIFACT_HTTPS):
     ({}, {}),
     ({"region": [0, 0.25, 0.5, 0.75]}, {"region": [0.0, 0.25, 0.5, 0.75]}),
     ({"rotation": 270}, {"rotation": 270}),
+    ({"range": [0, 10]}, {"range": [0.0, 10.0]}),
     ({"tile": {"side": 512, "col": 3, "row": 0}, "rotation": 90},
      {"tile": {"side": 512, "col": 3, "row": 0}, "rotation": 90}),
 ])
@@ -49,7 +50,6 @@ def test_checker_accepts_each_validated_key(extra, derivative):
     {"region": [0, 0, 0.5, 0.5], "range": [0, 10]},
     # An unknown key, including one a later change may add.
     {"page": 2},
-    {"range": [0, 10]},
     # Values each key refuses.
     {"rotation": 45}, {"rotation": 360}, {"rotation": True}, {"rotation": "90"},
     {"region": [0.5, 0, 0.75, 1]}, {"region": ["0", 0, 1, 1]}, {"region": [0, 0, 1]},
@@ -62,7 +62,7 @@ def test_checker_refuses_conflicts_unknown_keys_and_bad_values(extra):
 
 
 @pytest.mark.parametrize("extra", [{"region": [0, 0, 0.5, 0.5]}, {"rotation": 90},
-                                   {"tile": {"side": 512, "col": 0, "row": 0}}])
+                                   {"tile": {"side": 512, "col": 0, "row": 0}}, {"range": [0, 10]}])
 def test_checker_refuses_any_optional_key_on_a_native_claim(extra):
     native = upload_tokens.ARTIFACT_NATIVE
     assert _check(_grant({}, delivery=native), delivery=native) is not None

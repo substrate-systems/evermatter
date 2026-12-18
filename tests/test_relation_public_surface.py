@@ -5,6 +5,7 @@ import json
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 from _public_call import public_call
@@ -407,7 +408,8 @@ def test_real_mcp_rest_cli_facades_reach_the_same_relation_leaf(
     exit_code = main([name, *cli_arguments, "--json"])
     cli_result = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
 
-    assert mcp_result == expected
+    # Only the MCP seam adds the `store` block that names the serving vault (name-the-serving-vault D7).
+    assert mcp_result == expected | {"store": ANY}
     assert rest_response.status_code == 200, rest_response.text
     assert rest_response.json() == {"success": True, "data": expected}
     assert exit_code == 0

@@ -2,7 +2,7 @@
 name: evermatter-review
 description: 'Work through what Evermatter flags for review: due items, stale or contradictory notes, unprocessed sources, relation suggestions, vocabulary and audit findings. Use when the user asks to review the KB, what needs attention, or to drain the backlog.'
 metadata:
-  skill_contract: b8e393eae658d46950c08e86a00df270a4cd288b5dc4801bc386d612f115d401
+  skill_contract: 0e11595b7eca4a28d2d111d98c6ada20b3fd91512cf6080cbe68f7cb8a272020
   version: "0.2.0"
 ---
 
@@ -37,6 +37,13 @@ The decisions made, the writes they led to, and the items left open.
 ## Save rules
 A review decision changes what is shown, not the evidence. Propose risky changes before making them.
 Before you promote or correct material that `artifact_role_promotion` or `transient_state_review` flags, follow [artifact role and transient state](../evermatter/references/audit-checks.md#artifact-role-and-transient-state).
+
+## Memory connectors
+Each result's `store` block names the Evermatter that answered. When the user names a different Evermatter, use the connector they named; if it is unavailable, say so plainly and write nothing elsewhere. When you confirm a save, name the vault shown in `user_summary`.
+If the user names no destination, try the default connector first, even if it is read-only. Only a `VAULT_READ_ONLY` refusal with `error.primary` can redirect the save.
+Check `read_instructions` on candidate connectors. Send the refused call once, only where `store.vault_id` matches `error.primary.vault_id` and `store.read_only` is absent or false. Never guess by name. If none matches, tell the user and write nothing elsewhere.
+Report every other failed write, a failure at the primary included. Never send its content through another memory connector.
+Without a choice or default, check each connector's `store`. If writable connectors show different `store.vault_id` values, ask which to use before writing.
 
 ## Mistakes to avoid
 Do not delete. Do not treat an item in a queue as proof that something is wrong. Do not accept suggested relations or batch risky changes without the user's confirmation.

@@ -383,6 +383,61 @@ def test_a_missed_pop_cannot_leak_indefinitely() -> None:
     assert len(call_spans._SPANS) <= call_spans.MAX_CALLS
 
 
+def _record_for(call: str, name: str) -> None:
+    """Record one span for `call`, as a concurrent request does; each record runs the sweep."""
+    handle = call_spans.MCP_CALL_TOKEN.set(call)
+    try:
+        call_spans.record_span(name, 1.0)
+    finally:
+        call_spans.MCP_CALL_TOKEN.reset(handle)
+
+
+def test_a_call_in_flight_keeps_its_spans_however_long_one_stage_is_quiet(
+    token, monkeypatch
+) -> None:
+    """Defect this guards: the sweep dropped a call once its first span was older than the TTL, so a
+    read that waited minutes inside one stage lost every span from before the wait, and its ledger
+    row named none of them. Another call's record ran that sweep."""
+    monkeypatch.setattr(call_spans, "_TTL_SECONDS", 0.0)
+
+    # The middleware pops the call's spans before the call leaves `in_flight`, as here.
+    with call_spans.in_flight(token):
+        call_spans.record_span("before.wait", 5.0)
+        time.sleep(0.01)
+        _record_for("another-call", "other.phase")
+        call_spans.record_span("after.wait", 1.0)
+        spans = call_spans.pop_call_spans(token)
+
+    assert {span["name"] for span in spans} == {"before.wait", "after.wait"}
+
+
+def test_a_call_in_flight_keeps_its_ledger_facts_past_the_ttl(token, monkeypatch) -> None:
+    """Defect this guards: the ledger's per-call facts (committed paths, access) were swept from the
+    call's first fact, so a call that ran past the TTL wrote a row without them."""
+    from evermatter import call_ledger
+
+    monkeypatch.setattr(call_ledger, "_FACTS_TTL_SECONDS", 0.0)
+    with call_spans.in_flight(token):
+        call_ledger.note_call_access(read_only=True)
+        time.sleep(0.01)
+        facts = call_ledger.pop_call_facts(token)
+
+    assert facts["access"] == "read"
+
+
+def test_a_call_that_closed_without_a_pop_is_still_swept(monkeypatch) -> None:
+    """Defect this guards: a call that `in_flight` never released kept its spans until eviction,
+    so every path that misses its pop would hold memory for the process's life."""
+    monkeypatch.setattr(call_spans, "_TTL_SECONDS", 0.0)
+    with call_spans.in_flight("abandoned"):
+        _record_for("abandoned", "phase")
+    time.sleep(0.01)
+
+    _record_for("another-call", "other.phase")
+
+    assert call_spans.pop_call_spans("abandoned") == []
+
+
 def test_instrumentation_never_raises_into_the_call(token) -> None:
     """A timer that can fail the call it measures is worse than no timer."""
     call_spans.record_span("phase", float("nan"))
@@ -610,6 +665,7 @@ _DOCUMENTED_SPAN_NAMES = frozenset(
         "preflight.validity_token",
         # A page creation's own stages, and the blocks every write attaches
         # after its commit, recorded directly rather than by the collector.
+        "page_names.resolver",
         "writer.resolver_snapshot",
         "preflight.creation",
         "commit.source_closure",
@@ -625,6 +681,11 @@ _DOCUMENTED_SPAN_NAMES = frozenset(
         "post_commit.capture_sweep",
         "post_commit.entity_candidate",
         "post_commit.undeclared_referents",
+        "command.write_advice",
+        "write_advice.vocabulary_carrier",
+        "write_advice.tag_advisory",
+        "write_advice.topic_carrier",
+        "write_advice.vocabulary_take",
         "post_commit.promotions",
         "terminal_persist.graph_sync_progress",
         "advisory.default_sweep",

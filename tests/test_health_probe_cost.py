@@ -97,6 +97,71 @@ def test_a_not_ready_proof_is_never_reused_so_readiness_lands_on_the_next_probe(
     assert proofs == ["proof", "proof"]
 
 
+def test_stalled_parser_progress_leaves_the_ready_proof_servable(monkeypatch, tmp_path) -> None:
+    from evermatter.vault_store import read
+
+    proofs: list[str] = []
+    reads: list[Path] = []
+    release = threading.Event()
+    finished = threading.Event()
+
+    def ready(**_kwargs):
+        proofs.append("proof")
+        return {"status": "ready", "retrieval": {"state": "ready", "admitted": True}}
+
+    def progress(vault: Path):
+        reads.append(vault)
+        try:
+            release.wait()
+            return read.ParserPass(read.PASS_RUNNING, pages_done=1, pages_total=2, required_parser=2, recorded_parser=1)
+        finally:
+            finished.set()
+
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path))
+    monkeypatch.setattr(runtime_readiness_module, "runtime_readiness", ready)
+    monkeypatch.setattr(read, "parser_pass_now", progress)
+    asgi = _probe_app()
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=asgi, client=("192.0.2.1", 12345)),
+            base_url="http://cell.local",
+        ) as client:
+            for _ in range(3):
+                reply = await asyncio.wait_for(client.get("/health/ready"), 2)
+                assert reply.status_code == 200
+                assert reply.json()["retrieval"] == {
+                    "state": "ready", "admitted": True, "parser_pass": {"state": "unknown"},
+                }
+            assert reads == [tmp_path]
+            release.set()
+            reply = await client.get("/health/ready")
+            assert reply.json()["retrieval"]["parser_pass"] == {"state": "running"}
+            reply = await client.get("/health/ready")
+            assert reply.json()["retrieval"]["parser_pass"] == {"state": "running"}
+
+            start_thread = threading.Thread.start
+
+            def refuse_parser_thread(thread: threading.Thread) -> None:
+                if thread.name == "exomem-parser-probe":
+                    raise RuntimeError("can't start new thread")
+                start_thread(thread)
+
+            with monkeypatch.context() as limited:
+                limited.setattr(threading.Thread, "start", refuse_parser_thread)
+                reply = await client.get("/health/ready")
+                assert reply.status_code == 200
+                assert reply.json()["retrieval"]["parser_pass"] == {"state": "unknown"}
+            assert proofs == ["proof"]
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        release.set()
+        if reads:
+            assert finished.wait(2)
+
+
 def test_a_ready_proof_older_than_the_ttl_is_proved_again(monkeypatch) -> None:
     monkeypatch.setattr(server_assets, "READINESS_SUCCESS_TTL_SECONDS", 0.1)
     proofs: list[str] = []

@@ -59,7 +59,7 @@ def test_meaning_question_cannot_write_in_a_read_only_cloud_cell(
             command, tmp_path, mode="vocabulary", path=path,
             query="Does this need a more specific meaning?", family="entity-type/v1",
         )
-    assert raised.value.code == "CLOUD_CELL_READ_ONLY"
+    assert raised.value.code == "VAULT_READ_ONLY"
     assert commands.op_review_memory(tmp_path, mode="vocabulary")["items"] == []
 
 
@@ -800,6 +800,8 @@ def test_question_variant_reaches_same_leaf_over_mcp_rest_and_cli(
 
     # An agent reads the follow-up call in the spelling of the tool it has; REST and CLI keep the grouped one.
     served = dict(mcp_result.structured_content)
+    # Only the MCP seam names the vault that answered (name-the-serving-vault); REST and CLI carry the leaf.
+    assert served.pop("store")["kind"] == "personal"
     assert served.pop("context_route") == {
         "tool": "inspect_memory",
         "args": {"operation": "review.item_context", "arguments": {"ref": direct["context_route"]["ref"]}},

@@ -61,12 +61,9 @@ CATALOGUE_MEANING = (
     "read after it. Responses recorded before the release that records catalogues count nothing."
 )
 EXTENSION_MEANING = (
-    "Reads of a skill's SKILL.md through the MCP skills extension: one row per read, so a client that holds a skill and "
-    "uses it again reads it once more and counts again. A read delivers the whole body, so opened is not evaluated for "
-    "it. The count is a read, not a use: it is shown as extension_reads until a check on the installed service has "
-    "shown that reads track uses, and it is not claimed as invoked before then. The service cannot see a skill that "
-    "the client loads from its own skill folder, or a client's cached copy of an extension skill, and no key reaches "
-    "both a recall and a read, so no read is claimed to belong to the conversation that a serving reached. Rows are "
+    "Each read of a skill's SKILL.md through the extension counts once. A client can fetch the page without using its "
+    "instructions, or use a cached page without fetching it again. The service cannot see the client's own skills or "
+    "join a read to a recall in the same conversation. Rows are "
     f"kept as long as the served-context rows, and at most {MAX_JOINED_ROWS} of the newest are counted."
 )
 

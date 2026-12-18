@@ -6,12 +6,16 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from . import activation_result, capabilities, working_set_resolve
+from . import activation_result, capabilities, mode, working_set_resolve
 from .operation_entries import format_call
 
 # Protocol prose bound, reserved before activation packet caching.
 MAX_CHARS = 240
 POINTER = "Follow `next_action` when present."
+# Setting, read like the other media settings (`EVERMATTER_<NAME>`, else the machine's config key, else the default):
+# the seconds each side of a hit's matched moment that its media move reads.
+WINDOW_HALF_SETTING = "media_moment_window_half_seconds"
+DEFAULT_WINDOW_HALF_SECONDS = 15
 
 
 def templates(activate: str, read: str, search: str) -> dict[str, str]:
@@ -67,18 +71,36 @@ def _offered(command: str, arguments: Mapping[str, Any]) -> tuple[str, dict[str,
     return tool, spelled
 
 
-def _viewable(hit: object) -> tuple[str, dict[str, Any], str] | None:
-    """The spelled call that shows this hit and its media kind, or None when this surface cannot show it.
+def moment_window(hit: Mapping[str, Any]) -> dict[str, int] | None:
+    """The window a hit's media move reads around its matched moment, or None when the hit names no moment.
 
-    `media_type` is the hit's media kind; `read_media` selects on the same closed kind names, so a
-    kind it does not carry (audio) gets no move.
+    The one window rule (keep-every-slide-change D1, serve-media-moments D8): the setting's seconds each side of
+    `transcript_match_at`, starting no earlier than 0. The read cuts the end at the recording's end.
+    """
+    from .find_types import parse_timestamp
+
+    at = parse_timestamp(hit.get("transcript_match_at"))
+    if at is None:
+        return None
+    half = mode.int_setting(WINDOW_HALF_SETTING, DEFAULT_WINDOW_HALF_SECONDS)
+    return {"start_sec": max(0, at - half), "end_sec": at + half}
+
+
+def _viewable(hit: object) -> tuple[str, dict[str, Any], str] | None:
+    """The spelled call that reads this hit and its media kind, or None when this surface cannot read it.
+
+    `media_type` is the hit's media kind; `read_media` selects on the same closed kind names, so a kind
+    it does not carry gets no move. An audio hit's call reads the window around its matched moment.
     """
     if not isinstance(hit, Mapping):
         return None
     kind, path = hit.get("media_type"), hit.get("media_file")
     if not (isinstance(kind, str) and isinstance(path, str) and path):
         return None
-    call = _offered("read_media", {"media": kind, "path": path})
+    arguments: dict[str, Any] = {"media": kind, "path": path}
+    if kind == "audio":
+        arguments.update(moment_window(hit) or {})
+    call = _offered("read_media", arguments)
     return None if call is None else (*call, kind)
 
 
@@ -358,9 +380,13 @@ def _media_view_move(packet: Mapping[str, Any]) -> dict[str, Any]:
     """
     hits = packet.get("hits", packet.get("results", packet.get("items"))) or ()
     tool, args, kind = next(found for found in map(_viewable, _shown(hits)) if found)
-    more = ("to show several, pass their media_file values as paths in one call" if kind == "image"
-            else "for another hit of that kind, use its media_file as the path")
-    text = f"Call {tool} with these args to show this {kind}; {more}."
+    if kind == "audio":
+        # An agent cannot hear: the read measures the passage and returns a link a person can play.
+        text = f"Call {tool} with these args to read this audio; the reply has a measurement and a link the person can play."
+    else:
+        more = ("to show several, pass their media_file values as paths in one call" if kind == "image"
+                else "for another hit of that kind, use its media_file as the path")
+        text = f"Call {tool} with these args to show this {kind}; {more}."
     download = _offered("transfer_artifact", {"operation": "download", "artifacts": ["<media_file>"]})
     if download is not None:
         text += f" To give the user the file, call {format_call(*download)}."

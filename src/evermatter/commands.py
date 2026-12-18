@@ -88,6 +88,7 @@ from . import (
     query_log,
     retrieval_models,
     semantic_census,
+    serving_vault,
     source_capture,
     source_corrections,
     upload_tokens,
@@ -1815,8 +1816,8 @@ def op_bootstrap(
             },
             "compute_policy": compute_policy,
         },
-        # Which Evermatter this connector reaches: two connectors can share a display name.
-        "store": cloud_cell_module.store_identity(),
+        # Which vault this connector reaches: two connectors can share a display name. The MCP seam adds the same block.
+        "store": serving_vault.block(vault_root),
         "active_capabilities": active_descriptor.as_metadata(),
         # How much Evermatter should participate, as a behavioural contract the client can
         # follow directly. Deliberately tool-agnostic: `_filter_bootstrap_payload`
@@ -2853,7 +2854,7 @@ _PRE_ADMISSION_SIGNALS = (
 _Tool = TypeVar("_Tool", bound=Callable[..., Any])
 
 
-def _store_registry_lag(vault_root: Path, restricted: bool | None = None) -> dict | None:
+def _store_registry_lag(vault_root: Path, restricted: bool | None = None, *, parser_only: bool = False) -> dict | None:
     """The registry notice (``notice`` and ``lag``) that a store-mode reader's result carries, or None.
 
     A store-mode vault serves its search, graph and link rows while a registry pass re-derives them,
@@ -2863,25 +2864,36 @@ def _store_registry_lag(vault_root: Path, restricted: bool | None = None) -> dic
     """
     from .vault_store import read as store_read
 
-    found = store_read.request_registry_notice(vault_root)
+    found = (
+        store_read.parser_notice(store_read.parser_pass_now(vault_root)) if parser_only
+        else store_read.request_registry_notice(vault_root)
+    )
     if found is None:
         return None
     if restricted is None:
         restricted = egress_module.caller_restricted(vault_root)
-    return {"notice": found["notice"]} if restricted else found
+    return store_read.notice_for_caller(found, restricted=restricted)
+
+
+def _read_with_parser_notice(vault_root: Path, result: dict[str, Any]) -> dict[str, Any]:
+    notice = _store_registry_lag(vault_root, parser_only=True)
+    if notice is None:
+        return result
+    return {"user_summary": notice["notice"], **result, **notice}
 
 
 def _reads_one_store_snapshot(operation: _Tool) -> _Tool:
     """Run a recall tool in one store snapshot: its search and its release decisions then read one
     revision, and open one snapshot for the call instead of one per page. A vault that is not in
-    store mode binds nothing. The call starts on a fresh frame-stack chunk (see `frame_stack`)."""
+    store mode binds nothing. The call starts on a fresh frame-stack chunk (see `frame_stack`).
+    Each such tool answers a person, so its reads serve through a parser pass (`serving_answers`)."""
 
     @wraps(operation)
     def run(vault_root: Path, *arguments: Any, **keywords: Any) -> Any:
         from .frame_stack import call_on_fresh_frame_stack
         from .vault_store import read as store_read
 
-        with store_read.request_snapshot(Path(vault_root)):
+        with store_read.request_snapshot(Path(vault_root)), store_read.serving_answers():
             return call_on_fresh_frame_stack(lambda: operation(vault_root, *arguments, **keywords))
 
     return cast(_Tool, run)
@@ -3596,6 +3608,9 @@ def op_find(
     if restricted:
         # Whether any lane matched is decided over the whole corpus.
         failed = [component for component in failed if component != "keyword"]
+    if registry_lag:
+        # Keep simultaneous lane failures when the registry notice marks a parser pass.
+        failed = [*failed, *registry_lag.pop("degraded", ())]
     degraded_marker: list[str] | None = sorted(set(failed)) if failed else None
     # Advisory, and present only when the budget actually cost the caller
     # something: a block that always appeared would be a response-shape change
@@ -7396,6 +7411,21 @@ def op_get_video_frames(
         video of unknown duration); IMAGE_MAX_SIDE_INVALID (bad max_side);
         FRAME_TOO_LARGE (one frame exceeds the call's byte limit).
     """
+    return _video_frames_result(vault_root, path, max_frames=max_frames, start_sec=start_sec, end_sec=end_sec,
+                                max_side=max_side)
+
+
+def _video_frames_result(
+    vault_root: Path,
+    path: str,
+    *,
+    max_frames: int | None,
+    start_sec: float | None,
+    end_sec: float | None,
+    max_side: int | Literal["original"] | None,
+    at_sec: float | None = None,
+) -> fastmcp_types.ToolResult:
+    """The video read's tool result: one metadata block, then one JPEG block per frame in time order."""
     # Local reads gate before extraction. Cloud's preparation handshake supplies
     # the exact retained source proof before the worker decodes anything.
     if not cloud_cell_module.cloud_mode_enabled() and not egress_module.release_allows_frames(vault_root, path):
@@ -7410,6 +7440,7 @@ def op_get_video_frames(
             start_sec=start_sec,
             end_sec=end_sec,
             max_side=max_side,
+            at_sec=at_sec,
         )
     except video_frames_module.VideoFramesError as e:
         raise ValueError(f"{e.code}: {e.reason}") from e
@@ -7427,9 +7458,26 @@ def op_get_video_frames(
         "max_frames_effective": result.max_frames_effective,
         "max_side_effective": result.max_side_effective or "original",
     }
+    if result.requested_sec is not None:
+        # `timestamp_sec` is the frame's own time; this is the time asked for.
+        meta["requested_sec"] = result.requested_sec
+        # Without this line, agents called the frame "the nearest one, slightly off" and hedged on what was on screen.
+        shown = result.frames[0].timestamp_sec
+        outcome = (f"Nothing is on screen at {result.requested_sec:g} s: the video's first frame appears at {shown:g} s, "
+                   "and this is that frame." if shown > result.requested_sec else
+                   f"This is the frame on screen at {result.requested_sec:g} s. It appeared at {shown:g} s "
+                   "and stays on screen until the next frame.")
+        meta = {"outcome": outcome, **meta}
     if result.not_shown:
         # Left out at the call's byte limit, in time order: a window that starts at the first one shows them.
         meta["not_shown"] = list(result.not_shown)
+    if result.not_shown_reason is not None:
+        cause = ("ran out of request time" if result.not_shown_reason == "time"
+                 else "reached the forward-decode cap")
+        meta["not_shown_reason"] = result.not_shown_reason
+        meta["read_until_sec"] = result.read_until_sec
+        meta["note"] = (f"The read {cause} at {result.read_until_sec}s, before the end of the window; "
+                        "read a window that starts there for the rest.")
     return fastmcp_types.ToolResult(
         content=[fastmcp_types.TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
         + [fastmcp_types.Image(data=f.jpeg, format="jpeg").to_image_content() for f in result.frames],
@@ -7623,6 +7671,8 @@ _SEARCH_HIT_DROPPED = ("scope", "parent_ref")
 
 def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     """The one sentence that says these results may be incomplete, or None when they are not."""
+    from .vault_store.read import PARSER_PASS_LANE
+
     warming = envelope.get("warming")
     components = warming.get("components") if isinstance(warming, Mapping) else None
     if components:
@@ -7638,7 +7688,8 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     # failed, though time ran out, and retrying is the remedy.
     if envelope.get("budget"):
         return _SEARCH_NOTICE_BUDGET
-    if envelope.get("degraded"):
+    # A parser pass is no failed lane: its own registry notice says it (`envelope["notice"]`).
+    if any(lane != PARSER_PASS_LANE for lane in envelope.get("degraded") or ()):
         return _SEARCH_NOTICE_DEGRADED
     if envelope.get("dimension_check") or envelope.get("partial_coverage"):
         return _SEARCH_NOTICE_DIMENSION
@@ -7711,6 +7762,8 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     for timings or an explanation asked to see retrieval internals, so those raw blocks stay
     beside them.
     """
+    from .vault_store.read import PARSER_PASS_LANE, PARSER_PASS_SUMMARY
+
     envelope = {"hits": result} if isinstance(result, list) else dict(result)
     hits = [
         {key: value for key, value in hit.items() if key not in _SEARCH_HIT_DROPPED}
@@ -7723,6 +7776,8 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
         sentence for sentence in (_search_notice(envelope), envelope.pop("notice", None)) if sentence
     ) or None
     dimension_check = envelope.get("dimension_check")
+    # Read before the internals leave the envelope: stored pages are still being re-read during a parser pass.
+    during_parser_pass = PARSER_PASS_LANE in (envelope.get("degraded") or ())
     for internal in ("warming", "degraded", "budget", "dimension_check", "partial_coverage", "lag"):
         if internals:
             continue
@@ -7737,6 +7792,9 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
         )
     elif hits:
         summary = f"Found {len(hits)} {'match' if len(hits) == 1 else 'matches'}."
+    elif during_parser_pass:
+        # An empty list is no proof that nothing matches while pages are still being re-read.
+        summary = "Found no matches so far."
     else:
         summary = "Found no matches."
     groups = envelope.get("dimension_groups")
@@ -7744,6 +7802,9 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
         # Each requested group leads with its label and counts, which the hit count repeats.
         grouped = dimension_display_module.outcome(groups)
         summary = f"{summary} {grouped}" if dimension_check else grouped
+    if during_parser_pass:
+        # Agents can quote just the summary, including on a follow-up that returns a single hit.
+        summary = f"{PARSER_PASS_SUMMARY} {summary}"
     reply: dict[str, Any] = {
         "user_summary": summary,
         "hits": hits,
@@ -7894,6 +7955,8 @@ def op_activate_context(
     bounded = None
     # The maintained collector also feeds host-local observations. Payloads remain opt-in.
     observation_timings = find_types.FindTimings()
+    outer_spans: list[dict[str, Any]] = []
+    activation_span = partial(call_spans_module.span, observations=outer_spans)
     packet = None
     outcome = None
     error_code = None
@@ -7943,7 +8006,10 @@ def op_activate_context(
                         # Timed for its entry alone: opening the snapshot is the prelude's one wait on the store.
                         call_spans_module.entered(
                             "activation.request_snapshot", store_read_module.request_snapshot(Path(vault_root)),
+                            observations=outer_spans,
                         ),
+                        # Recall answers a person: its lanes serve through a parser pass and say so (the registry notice).
+                        store_read_module.serving_answers(),
                     ):
                         if readiness_module.runtime_managed() and request_budget_module.current() is None:
                             bound_token = request_budget_module.set_current(
@@ -7967,9 +8033,7 @@ def op_activate_context(
                         # map cannot starve it. A caller who is not the owner gets no block and holds back nothing.
                         from . import agenda as agenda_module
 
-                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
-                            "activation.agenda"
-                        ):
+                        with principal_module.declared_purpose_scope(purpose), activation_span("activation.agenda"):
                             agenda_block = agenda_module.prepare(vault_root, requested_chars)
                         agenda_reserve = agenda_module.reserve(agenda_block)
                         carrier_room = requested_chars - read_next_action.MAX_CHARS - later_turns - agenda_reserve
@@ -7987,7 +8051,7 @@ def op_activate_context(
                         # as the block itself is.
                         from . import subject_records
 
-                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                        with principal_module.declared_purpose_scope(purpose), activation_span(
                             "activation.subject_records_reserve"
                         ):
                             ledger_reserve = subject_records.reserve(
@@ -8030,7 +8094,7 @@ def op_activate_context(
 
                         # The ledger and the rows read the store through one shared reader slot and wall-clock bound.
                         with records_digest.open_reads(vault_root) as store_reads:
-                            with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                            with principal_module.declared_purpose_scope(purpose), activation_span(
                                 "activation.subject_records"
                             ):
                                 listed = subject_records.for_packet(
@@ -8049,20 +8113,16 @@ def op_activate_context(
                             if carry_notices:
                                 upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
                             # Also outside the cache: each resolved anchor page's sensed status.
-                            with call_spans_module.span("activation.sensed_model"):
+                            with activation_span("activation.sensed_model"):
                                 sensed_model.for_packet(vault_root, packet)
                             # After the ledger entry, which serves a collection's sums, and the notices: the rows
                             # then take what room is left, before the leads' citations.
-                            with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
-                                records_digest.SPAN
-                            ):
+                            with principal_module.declared_purpose_scope(purpose), activation_span(records_digest.SPAN):
                                 records_digest.for_packet(vault_root, packet, store_reads)
                         # Outside the shared snapshot, which holds one of the two reader slots: the citation read opens
                         # its own, and the agent's own query keeps the other. Decided under the purpose the request
                         # declared, as its leads were.
-                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
-                            "activation.cite_leads"
-                        ):
+                        with principal_module.declared_purpose_scope(purpose), activation_span("activation.cite_leads"):
                             _cite_packet_leads(vault_root, packet, listed)
                         from . import due_state as due_state_module
 
@@ -8070,12 +8130,12 @@ def op_activate_context(
                         due_state_module.for_activation(vault_root, packet, purpose=purpose)
                         # The owner's own page, from stored rows, after the guard: a withheld or restricted caller gets none.
                         if _abstention_reason(packet) != activation_result_module.WITHHELD:
-                            with call_spans_module.span("activation.owner_page"):
+                            with activation_span("activation.owner_page"):
                                 _attach_owner_page(vault_root, packet)
                         # Vocabulary added since this conversation was last told, once per admitted
                         # digest change and counted inside the packet's own `limit_chars`.
                         if carry_notices:
-                            with call_spans_module.span("activation.vocabulary_delta"):
+                            with activation_span("activation.vocabulary_delta"):
                                 vocabulary_delta_module.for_packet(
                                     vault_root, packet, session=session, after_release=deliveries,
                                 )
@@ -8083,7 +8143,7 @@ def op_activate_context(
                         # or while the rows of recent saves are still being derived: the packet says
                         # so in the words of every store-mode reader, the diagnostics name the pass,
                         # and the lanes serve.
-                        with call_spans_module.span("activation.registry_notice"):
+                        with activation_span("activation.registry_notice"):
                             registry_lag = store_read_module.request_registry_notice(vault_root)
                         if registry_lag is not None:
                             packet.update(_store_registry_lag(vault_root) or {})
@@ -8139,8 +8199,7 @@ def op_activate_context(
                 query_log.log_activation_call, vault_root, client=client, session=session,
                 duration_ms=round((time.perf_counter() - started) * 1000, 3),
                 conversation=bounded.counts if bounded is not None else None,
-                spans=[{"name": name, "ms": stage["ms"]}
-                       for name, stage in observation_timings.stages.items() if "ms" in stage],
+                spans=outer_spans + observation_timings.activation_spans(),
                 trigger=trigger, task_context_guard=dict(guard_counts) or None,
             )
             leaf_budget = None
@@ -9327,6 +9386,8 @@ def _with_registry_lag(vault_root: Path, view: dict) -> dict:
 
 def _read_unit_page(vault_root: Path, resolved_path: str, unit_ref: str, *, resolve=None, probe=False):
     """Read a unit only from a fully released page. A probe never names a withheld target."""
+    from .vault_store import read as store_read
+
     try:
         prepared = get_page_module.prepare_page_read(vault_root, path=resolved_path)
     except get_page_module.GetError as e:
@@ -9378,12 +9439,39 @@ def _read_unit_page(vault_root: Path, resolved_path: str, unit_ref: str, *, reso
         frontmatter=released.get("frontmatter"),
         withheld_spans=withheld_spans,
         resolve=resolve,
+        parser_pending=store_read.parser_holds_units(vault_root, page.path),
     )
     if probe and unit.status in ("missing", "unavailable"):
         return None
     return page, released, unit
 
 
+#: The budget stage a page read names when the request's deadline stopped the lookup of its page.
+_READ_PAGE_LOOKUP_STAGE = "read_memory.page_lookup"
+
+
+def _resolve_read_page(vault_root: Path, value: str) -> str:
+    """The path of the page a read names, looked up within the request's deadline.
+
+    A budgeted lookup stops its lock waits in time to deliver a retryable refusal. Without a
+    budget it resolves exactly as `page_names.resolve_page` does.
+    """
+    budget = request_budget_module.current()
+    if budget is None:
+        return page_names_module.resolve_page(vault_root, value, serve_stale=True)
+    try:
+        with (
+            request_budget_module.leaving(request_budget_module.DELIVERY_RESERVE_SECONDS),
+            request_budget_module.checking(request_budget_module.nearest_checkpoint()),
+        ):
+            return page_names_module.resolve_page(vault_root, value, serve_stale=True)
+    except request_budget_module.ReadBudgetExhausted:
+        # A BaseException: uncaught, the MCP middleware re-raises it for a call that bound no checkpoint.
+        budget.note_truncated(_READ_PAGE_LOOKUP_STAGE)
+        raise page_names_module.PageLookupDeadline() from None
+
+
+@_reads_one_store_snapshot
 def read_memory_stored(
     vault_root: Path,
     path: str,
@@ -9432,6 +9520,8 @@ def read_memory_stored(
         pending_write_refs: Up to five refs from your earlier saves. The reply lists only those still
             waiting; a ref it leaves out may be saved or failed, so read that ref to check.
     """
+    from .vault_store import read as store_read
+
     relationships_requested = relationship_limit is not None or relationship_after is not None
     if relationships_requested and unit_ref is None:
         raise ValueError("UNIT_REFERENCE_REQUIRED: relationship pagination requires an exact unit reference")
@@ -9479,6 +9569,7 @@ def read_memory_stored(
                 continuation=continuation,
                 follow_corrections=follow_corrections,
                 offset=offset,
+                units=units,
                 relationship_limit=relationship_limit,
                 relationship_after=relationship_after,
                 expand_embeds=expand_embeds,
@@ -9510,7 +9601,7 @@ def read_memory_stored(
             if alias is not None:
                 def resolve(_document):
                     return unit_anchors.hidden(unit_ref)
-            path = page_names_module.resolve_page(vault_root, path, serve_stale=True)
+            path = _resolve_read_page(vault_root, path)
             resolved_path = _resolve_memory_identifier(vault_root, path, serve_stale=True)
             selected = _read_unit_page(vault_root, resolved_path, unit_ref, resolve=resolve)
         page, released, unit = selected
@@ -9551,24 +9642,25 @@ def read_memory_stored(
                 vault_root, path=page.path, unit_ref=unit_ref, limit=history_limit,
                 continuation=history_continuation,
             )
+        out = _read_with_parser_notice(vault_root, out)
+        if unit.status == "missing" and store_read.PARSER_PASS_LANE in out.get("degraded", ()):
+            out["status"] = "unavailable"
         return out
-    path = page_names_module.resolve_page(vault_root, path, serve_stale=True)
-    from .vault_store import read as store_read
+    path = _resolve_read_page(vault_root, path)
 
-    with store_read.request_snapshot(vault_root) if expand_embeds else nullcontext():
-        result = op_get(
-            vault_root,
-            path=_source_of_part(vault_root, path),
-            frontmatter_only=frontmatter_only,
-            include_history=include_history,
-            links=links,
-            include_raw=include_raw,
-            follow_corrections=follow_corrections,
-        )
-        if expand_embeds and isinstance(result.get("body"), str):
-            from . import unit_embeds
+    result = op_get(
+        vault_root,
+        path=_source_of_part(vault_root, path),
+        frontmatter_only=frontmatter_only,
+        include_history=include_history,
+        links=links,
+        include_raw=include_raw,
+        follow_corrections=follow_corrections,
+    )
+    if expand_embeds and isinstance(result.get("body"), str):
+        from . import unit_embeds
 
-            result["embeds"] = unit_embeds.expand(vault_root, result["path"], result["body"])
+        result["embeds"] = unit_embeds.expand(vault_root, result["path"], result["body"])
     if not (frontmatter_only or include_raw):
         result = _window_extracted_text(vault_root, result, offset)
     elif offset is not None:
@@ -9584,7 +9676,7 @@ def read_memory_stored(
         result["id"] = named_id
     if units:
         result["units"] = observe_memory_module.page_units(vault_root, result)
-    return result
+    return _read_with_parser_notice(vault_root, result)
 
 
 # The read leaf an agent calls. Its own text is `read_memory_stored`'s, so the command's published
@@ -9728,7 +9820,7 @@ def _cited_by_continuation(vault_root: Path, page: str, token: str, *, conflicti
         raise context_views_module.invalid_continuation()
     ref = page if memory_refs_module.parse_memory_ref(page) is not None else next(iter(
         ref for ref in memory_refs_module.ReferenceIndex(vault_root).refs_for_paths(list(
-            get_page_module.spellings(page_names_module.resolve_page(vault_root, page, serve_stale=True)))).values()
+            get_page_module.spellings(_resolve_read_page(vault_root, page)))).values()
         if ref), None)
     try:
         answer = (_page_citations().without_page(vault_root, token) if ref is None
@@ -10090,7 +10182,7 @@ def op_observe_memory(
         reason: Rationale kept with the prior interpretation.
         target_fingerprints: Exact corrective refs/current fingerprints.
             Omit for page/heading links; echo for episode unit leaves.
-        validate_only: Preview a supersede or assess without writing; echo its transition_token.
+        validate_only: Preview a supersede, assess, embed or move without writing; echo its transition_token.
 
     Returns:
         The unit, its stable reference, parent hashes and feedback. Echo
@@ -11539,8 +11631,12 @@ def op_transfer_artifact(
             except (ValueError, OpError) as error:
                 # One refused page leaves the others deliverable; the reply names which one failed.
                 handoffs.append({"page": named, "error": {"message": str(error)}})
+        from . import artifact_recovery
         from . import upload_handoff as _upload_handoff
 
+        for handoff in handoffs:
+            if "deliveries" in handoff:
+                artifact_recovery.set_remaining_lifetimes(handoff["deliveries"])
         return {
             "outcome": _download_outcome(handoffs),
             "if_transfer_fails": _upload_handoff.TRANSFER_FAILURE,
@@ -12365,9 +12461,9 @@ _TilePairs = Annotated[list[list[int]] | None, BeforeValidator(_tile_pairs)]
 def op_read_media(
     vault_root: Path,
     path: str | None = None,
-    media: Literal["video", "image", "preview"] = "video",
+    media: Literal["video", "image", "preview", "audio"] = "video",
     paths: list[str] | None = None,
-    max_frames: int = 8,
+    max_frames: int | None = None,
     start_sec: float | None = None,
     end_sec: float | None = None,
     max_side: int | Literal["original"] | None = None,
@@ -12375,14 +12471,17 @@ def op_read_media(
     rotate: Literal[90, 180, 270] | None = None,
     tile: _TilePairs = None,
     tile_side: int | None = None,
+    at_sec: float | None = None,
 ) -> fastmcp_types.ToolResult:
-    """Show images, sampled video frames or a stored preview inline (MCP only).
+    """Show images, sampled video frames or a stored preview inline, or measure audio (MCP only).
 
     Args:
-        path: Image or video path.
+        path: Image, video or audio path.
         paths: Images to show, in order.
+        max_frames: Video frames, default 8.
         start_sec: Start, seconds.
-        end_sec: End, seconds.
+        end_sec: End, seconds; audio reads at most 60 s.
+        at_sec: The one video frame on screen at this time.
         max_side: Long side px or "original".
         region: Crop [x, y, w, h] as fractions, for detail.
         rotate: Clockwise turn in degrees.
@@ -12415,15 +12514,82 @@ def op_read_media(
             vault_root, path=path, paths=paths, max_side=max_side, region=region, rotate=rotate, tile=tile,
             tile_side=tile_side,
         )
+    if media == "audio":
+        if path is None or paths is not None:
+            raise ValueError("MEDIA_PATH_REQUIRED: an audio read takes one `path`")
+        return _audio_result(vault_root, path, start_sec=start_sec, end_sec=end_sec)
     if path is None or paths is not None:
         raise ValueError("MEDIA_PATH_REQUIRED: a video read takes one `path`")
-    return op_get_video_frames(
-        vault_root,
-        path=path,
-        max_frames=max_frames,
-        start_sec=start_sec,
-        end_sec=end_sec,
-        max_side=max_side,
+    return _video_frames_result(vault_root, path, max_frames=max_frames, start_sec=start_sec, end_sec=end_sec,
+                                max_side=max_side, at_sec=at_sec)
+
+
+def _audio_result(vault_root: Path, path: str, *, start_sec: float | None,
+                  end_sec: float | None) -> fastmcp_types.ToolResult:
+    """The audio read's tool result: one metadata block, then the spectrogram as one PNG block.
+
+    The metadata carries the excerpt's download link (D6), or why this deployment cannot mint one.
+    """
+    from . import artifact_recovery, audio_read
+
+    if cloud_cell_module.cloud_mode_enabled():
+        # The surface already withholds this action on a Cloud cell; a direct call gets the same reason.
+        raise ValueError(f"AUDIO_UNAVAILABLE: {CLOUD_WITHHELD_ACTIONS[('read_media', 'audio')][0]}")
+    # The frame release gate: audio, like frames, is a direct representation of the original (D5).
+    if not egress_module.release_allows_frames(vault_root, path):
+        raise ValueError(f"NOT_FOUND: {vault.missing_path_reason(path)}")
+    try:
+        read = audio_read.read_audio(vault_root, path, start_sec=start_sec, end_sec=end_sec)
+    except audio_read.AudioReadError as error:
+        raise ValueError(f"{error.code}: {error.reason}") from error
+    decoded, track = read.decoded, read.decoded.track
+    start, end = round(decoded.start_sec, 3), round(decoded.end_sec, 3)
+    outcome = f"Measured {end - start:.1f} s of audio from {start:g} s to {end:g} s; the spectrogram is below."
+    if read.cut_by_cap:
+        outcome += f" The range was cut to its first {audio_read.cap_seconds()} s; read on from {end:g} s for more."
+    try:
+        if track.channels is not None and track.channels > audio_read.FLAC_MAX_CHANNELS:
+            raise ValueError(f"EXCERPT_UNAVAILABLE: the recording has {track.channels} channels and a lossless excerpt "
+                             f"holds at most {audio_read.FLAC_MAX_CHANNELS}")
+        # The grant covers the effective range only, never more than the cap, whatever the rounding above.
+        link = artifact_recovery.prepare_excerpt(vault_root, read.path,
+                                                 (start, min(end, start + audio_read.cap_seconds())))
+        excerpt = {"status": "available", **link,
+                   "note": "Give this link to the person: it downloads the range as a lossless file they can play. "
+                           "It expires; read again for a fresh one."}
+        outcome += " The excerpt link downloads this range as a file the person can play."
+    except ValueError as refused:  # Includes RecoveryUnavailable, with the reason download_files gives.
+        excerpt = {"status": "unavailable", "reason": str(refused)}
+        outcome += " No excerpt link can be made here; the reason is in `excerpt`."
+    meta = {
+        "outcome": outcome,
+        "path": read.path,
+        "duration_sec": None if track.duration_sec is None else round(track.duration_sec, 3),
+        "requested": {"start_sec": read.requested[0], "end_sec": read.requested[1]},
+        "effective": {"start_sec": start, "end_sec": end},
+        "codec": track.codec,
+        "codec_name": track.codec_long_name,
+        "sample_rate": track.sample_rate,
+        "channels": track.channels,
+        "lossy": "unknown" if track.lossy is None else track.lossy,
+        "lossy_note": audio_read.lossy_note(track.lossy),
+        "excerpt": excerpt,
+        "levels": {
+            "peak_dbfs": list(read.levels.peak_dbfs),
+            "rms_dbfs": list(read.levels.rms_dbfs),
+        },
+        "bands": [{"nominal_hz": band.nominal_hz, "dbfs": list(band.dbfs)} for band in read.bands],
+        "measurement_note": (
+            "Levels are in dBFS, where a full-scale sine reads 0; peaks are sample peaks. Each value lists one entry "
+            "per channel, and null means no energy. Bands are one-third-octave bands named by their nominal centre "
+            f"in Hz, measured with bins {read.band_bin_hz:.2g} Hz wide. The spectrogram's frequency axis is linear "
+            f"from 0 to {track.sample_rate / 2000:g} kHz, and its colour scale runs from -120 to 0 dBFS."
+        ),
+    }
+    return fastmcp_types.ToolResult(
+        content=[fastmcp_types.TextContent(type="text", text=json.dumps(meta, ensure_ascii=False)),
+                 fastmcp_types.Image(data=read.spectrogram.png, format="png").to_image_content()],
+        structured_content=meta,
     )
 
 
@@ -12464,6 +12630,8 @@ def _show_images(
         # Parallel calls compete for the bounded original slots; one call with `paths` shows them in turn.
         raise ValueError("ORIGINAL_BUSY: other pictures are being shown; show several in one call with `paths`, or retry shortly") from error
     except artifact_recovery.RecoveryUnavailable as error:
+        if isinstance(error, artifact_recovery.RecoveryDeferred) and (notice := error.notice()):
+            raise image_view.ImageViewError(notice.code, notice.reason) from error
         # The custody refusal stays content-free: missing, changed and withheld look the same.
         raise ValueError(f"ORIGINAL_UNAVAILABLE: {selected[0] if len(selected) == 1 else 'an image'} cannot be shown; check the path, or retry if the server was busy") from error
     pages: dict[str, media_readings.PageReadings | None] = {}
@@ -12526,8 +12694,9 @@ def _fit_reply_text(result, images: list[dict], call_bytes: int):
     as structured content. A page with many readings would otherwise push a call that was full of images past the
     client's ceiling and drop its connection. One image always stays.
     """
-    from . import image_view
+    from . import image_view, record_page
 
+    call_bytes -= record_page.wrapper_reserve()
     kept = len(images)
     wire = [image_view.wire_bytes(item.data) for item in result.images]
     # The structured copy is the readings' JSON; the text block holds that JSON as a string, which the wire escapes again.
@@ -17512,6 +17681,43 @@ def invocation_writes_outside_writer(command: Command, kwargs: dict[str, Any]) -
     return command.name == "transfer_artifact" and kwargs.get("operation") == "cancel"
 
 
+#: The selector adapters whose read form previews or plans a write: a closed set of the registry (egress adapters).
+_PREVIEW_ADAPTERS = frozenset({  # nosemgrep: ep-word-set -- closed adapter names of the selector registry.
+    "validation", "dry-run-default", "dry-run-opt-in", "apply-conditional", "structure-preview",
+})
+
+
+def invocation_previews_write(command: Command, kwargs: dict[str, Any]) -> bool:
+    """Whether a call that the lease serves as a read only validates, previews or plans a write.
+
+    A read-only vault refuses it as it refuses the write: a passing preview of a write that the
+    vault then refuses misleads the agent (OpenSpec name-the-serving-vault D11). The registry's
+    adapters decide; a command without a selector previews only through its `validate_only` form.
+    """
+    if command.read_only or not invocation_is_read_only(command, kwargs):
+        return False
+    if command.name == "maintain_memory" and kwargs.get("mode") == "curation":
+        from . import curation as curation_module
+
+        return kwargs.get("curation_action") in curation_module.PREVIEW_ACTIONS
+    selector = egress_module.selector_for_command(command.name)
+    if selector is None:
+        operation = kwargs.get("operation")
+        return kwargs.get("validate_only") is True or (
+            isinstance(operation, dict) and operation.get("validate_only") is True
+        )
+    value = _resolved_invocation_selector(command, kwargs, selector)
+    if not isinstance(value, str):
+        return False
+    adapter = egress_module.assert_selector_covered(command.name, selector, value)
+    if adapter == "import-conditional":
+        from .collection_store.import_modes import PREVIEW_MODES
+
+        request = kwargs.get("import_request")
+        return isinstance(request, dict) and request.get("mode") in PREVIEW_MODES
+    return adapter in _PREVIEW_ADAPTERS
+
+
 def invocation_issues_ticket(command: Command, kwargs: dict[str, Any]) -> bool:
     """Whether the call only issues an upload ticket, whose row lives in session-private state.
 
@@ -17519,6 +17725,15 @@ def invocation_issues_ticket(command: Command, kwargs: dict[str, Any]) -> bool:
     announces reaches the store on its own send. So it never waits for the store thread.
     """
     return command.name == "transfer_artifact" and kwargs.get("operation", "upload") == "upload"
+
+
+def invocation_resolves_held_item(command: Command, kwargs: dict[str, Any]) -> bool:
+    """Whether the call resolves a held item with keep-mine or keep-store.
+
+    Both versions of the item are already on this vault, so the resolution completes admitted work, and a
+    read-only vault serves it (OpenSpec name-the-serving-vault D12).
+    """
+    return command.name == "maintain_memory" and kwargs.get("mode") == held_operation_module.RESOLVE_MODE
 
 
 def invocation_dispatches_write(command: Command, kwargs: dict[str, Any]) -> bool:
@@ -17531,6 +17746,18 @@ def invocation_dispatches_write(command: Command, kwargs: dict[str, Any]) -> boo
     from . import write_intake_redeem
 
     return command.name == "triage_memory" and kwargs.get("action") == write_intake_redeem.ACTION
+
+
+def invocation_held_here(command: Command, kwargs: dict[str, Any]) -> str | None:
+    """What a refused call leaves held on this vault, or None when another vault could take the call.
+
+    A redeem's kept save and a cancel's upload ids exist only here, so a read-only refusal names no primary for them.
+    """
+    if invocation_dispatches_write(command, kwargs):
+        return "A kept save"
+    if command.name == "transfer_artifact" and kwargs.get("operation") == "cancel":
+        return "A held upload"
+    return None
 
 
 def invocation_is_read_only(command: Command, kwargs: dict[str, Any]) -> bool:
@@ -18558,7 +18785,10 @@ def _unknown_target_page_refusal(
         # The public tool shape names a page by its title everywhere, so a storage path would be the one place it leaks.
         by_title = capabilities_module.shows_links_by_title()
         listed = "; ".join(f"\u201c{title}\u201d" if by_title else f"\u201c{title}\u201d ({path})" for title, path in near)
-        remediation = f"No note has that title or path. The closest are {listed}. Send the call again with one of them."
+        among = "" if scanned_all else " among the titles checked in time"
+        remediation = (
+            f"No note has that title or path. The closest{among} are {listed}. Send the call again with one of them."
+        )
     else:
         remediation = (
             "No note has that title or path, and no close title was found"
@@ -19805,6 +20035,11 @@ def _cloud_previews_selected() -> bool:
     return _cloud_engine_selected(media_engines.PREVIEWS)
 
 
+def _cloud_audio_selected() -> bool:
+    """Never: the audio read decodes in the serving process, and a Cloud cell has no audio engine to select."""
+    return False
+
+
 #: One operation of a served command withheld from a Cloud cell, keyed (command, action), with why.
 #: Each entry lifts when the cell selects the engine that serves the action; until then the
 #: surface cannot even spell it, so a search's media_view move is never offered for it.
@@ -19814,6 +20049,7 @@ CLOUD_WITHHELD_ACTIONS = MappingProxyType({
     ("read_media", "image"): ("the cell is not running the image-view engine", _cloud_images_selected),
     ("read_media", "video"): ("the cell is not running the video-frames engine", _cloud_frames_selected),
     ("read_media", "preview"): ("the cell is not running the previews engine", _cloud_previews_selected),
+    ("read_media", "audio"): ("audio is not read on a Cloud cell", _cloud_audio_selected),
 })
 
 

@@ -1222,6 +1222,29 @@ def test_a_busy_refusal_does_not_move_the_cursor_past_the_only_media_file(
     assert only.with_name(only.name + ".md").exists()
 
 
+def test_a_busy_offload_scan_defers_and_the_pass_still_reconciles_its_files(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A busy vault boundary during the offload scan stopped the whole media pass before its
+    per-file work, so a busy vault kept every file waiting for a later sweep."""
+    from evermatter import media_store
+
+    media_processing = _media_processing()
+    busy = _drop_media(vault, "busy-scan.m4a")
+
+    def held_boundary(*_args: object, **_kwargs: object) -> int:
+        raise OpError("MUTATION_BUSY", "vault mutation boundary is busy")
+
+    monkeypatch.setattr(media_processing.originals, "binding_for", lambda _vault: object())
+    monkeypatch.setattr(media_store, "enqueue_offloads", held_boundary)
+
+    assert media_processing.reconcile_all_media(vault, limit=10) == 1
+    assert busy.with_name(busy.name + ".md").exists()
+    with pytest.raises(OpError) as refused:
+        media_processing.reconcile_all_media(vault, limit=10, propagate_transient_errors=True)
+    assert refused.value.code == "MUTATION_BUSY"
+
+
 def test_a_bulk_reconcile_that_meets_a_busy_vault_returns_the_transient_error(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

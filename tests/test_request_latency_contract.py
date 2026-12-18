@@ -70,12 +70,12 @@ def test_invalid_or_unknown_timing_never_becomes_zero_or_pass(milliseconds) -> N
 def test_a_pending_bar_reports_measurements_without_a_verdict() -> None:
     sample = latency_watch.make_sample(
         at=NOW,
-        tool="activate_context",
+        tool="find",
         client=None,
         deep=False,
         total_ms=200,
         spans=None,
-        bar_id="activation-observed",
+        bar_id="mcp-observed",
     )
     [row] = latency_watch.summarize([sample] * 30, now=NOW)
     assert row["p95_ms"] == 200
@@ -119,7 +119,7 @@ def test_the_packaged_contract_keeps_owners_and_strict_comparisons() -> None:
     contract = load_contract()
     raw = json.loads(files("evermatter").joinpath("request_latency_contract.json").read_text())
     assert contract.revision == raw["revision"]
-    assert contract.revision == "request-latency-v8"
+    assert contract.revision == "request-latency-v9"
     assert contract.bar("activation-live-warm").comparison == "<"
     assert contract.bar("governed-hybrid").threshold_ms == 200
     assert contract.bar("governed-keyword").threshold_ms == 100
@@ -136,6 +136,22 @@ def test_the_packaged_contract_keeps_owners_and_strict_comparisons() -> None:
                    "governed-keyword-p95-target", "governed-p50-target"):
         assert contract.bar(bar_id).boundary.id == "recall-bound-command-v1"
     assert all(bar.requirement and bar.provenance for bar in contract.bars)
+
+
+def test_each_hot_read_span_has_a_cpu_budget_that_its_read_bar_can_judge() -> None:
+    """A release report compares each hot span's own CPU with its budget and each read with its bar; a
+    lost budget, or a session-start bar left pending, leaves it nothing to compare. The loader refuses a
+    budget whose bar is pending or below it."""
+    from evermatter.request_latency_contract import load_contract
+
+    contract = load_contract()
+    budgets = {budget.span: budget.bar for budget in contract.span_cpu_budgets}
+    assert budgets == {
+        "lexical.query": "watch-ordinary",
+        "recall.semantic.search": "watch-ordinary",
+        "recall.working_set.task_context": "activation-observed",
+    }
+    assert contract.bar("activation-observed").threshold_ms == 1000
 
 
 @pytest.mark.parametrize("bar_id", ["passage-single", "passage-four"])

@@ -757,6 +757,7 @@ def install_temporary(
 
     `temporary` must still be the file of `expected_identity`, so a swapped temporary is
     refused. The caller owns the temporary until this succeeds; afterwards its name is gone.
+    A create moves the temporary with a no-replace rename, which every default acquisition proves.
     A replacement requires the destination's exact retained version. The caller holds its
     writer boundary and binds a completed content verification to both supplied versions.
     ``before_install`` rechecks the owner's publication right at the native effect boundary.
@@ -807,9 +808,11 @@ def install_temporary(
                 before = staged.version()
                 if expected_version is not None and before != expected_version:
                     return HeldResult(error=HeldFsError("IDENTITY_CHANGED", "temporary version changed"))
-                failure = _link_without_replace(filesystem, parent, staged, leaf, publication_error)
-                if failure is not None:
-                    return failure
+                # A no-replace rename, not a hard link: a link gives the file a second name until its temporary name
+                # goes, and every reserved-path guard refuses a two-named file, so a reader then finds no original.
+                moved = filesystem.rename(staged, parent, leaf, replace=False)
+                if not moved.ok:
+                    return publication_error(moved.error)
             else:
                 assert existing is not None
                 if existing.version() != expected_destination:

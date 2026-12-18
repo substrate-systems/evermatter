@@ -34,6 +34,7 @@ from __future__ import annotations
 import enum
 import json
 import logging
+import os
 import sqlite3
 import stat
 import threading
@@ -83,6 +84,10 @@ MEDIA_STORE_UNREADABLE = "the media store could not say whether this original wa
 #: contention, which the next event or sweep settles.
 BOUNDARY_BUSY = "the vault boundary was busy; the next event or sweep settles it"
 RENAME_PENDING = "the exact outside rename is waiting for revalidation"
+
+#: How often a periodic sweep hashes every owned file, whatever its version shows: an edit that keeps
+#: identity, size, modification time and change time is settled within this time.
+FULL_HASH_SECONDS = 86_400.0
 
 #: Paths settled by one store-thread job. A job holds the store thread, so a large change (a git
 #: pull) is cut into jobs that let a governed write run between them; each path is its own commit.
@@ -288,6 +293,13 @@ def _version(version: held_fs.FileVersion | None) -> str | None:
     return json.dumps(asdict(version), sort_keys=True, separators=(",", ":"))
 
 
+def _walk_matches(info: os.stat_result, version: held_fs.FileVersion) -> bool:
+    # On Windows the walk reports creation time in st_ctime, which survives an in-place edit.
+    return vault.STAT_GENERATION_TRUSTED and held_fs.stat_witness(info) == (
+        version.identity.device, version.identity.inode, version.size, version.mtime_ns, version.change_time_ns,
+    )
+
+
 def _still_settling(version: held_fs.FileVersion | None) -> bool:
     """Whether the file's bytes may still be moving: the ordinary import path's settle rule."""
     if version is None:
@@ -315,8 +327,16 @@ class Importer:
         #: The hash of each unowned Markdown file whose refresh left it with no row, because recall
         #: policy withholds it. Set only after that refresh committed.
         self._rowless: dict[str, str] = {}
-        #: The version and hash of each binary that the last sweep found equal to its record.
-        self._clean: dict[str, tuple[held_fs.FileVersion, str]] = {}
+        #: A stable held version and the hash that matched the store. A reliable walk can verify
+        #: that version without opening the file. On Windows only an open handle can do so.
+        self._hashed: dict[str, tuple[held_fs.FileVersion, str]] = {}
+        #: When the last sweep that trusted no kept version began (``time.monotonic``), None before the first.
+        self._full_hash_at: float | None = None
+        #: Each stored path that the media store keeps as an evicted or pooled original, with the
+        #: hashes that the store recorded for it when a sweep found it missing and the media store
+        #: answered SUPPRESS. A later sweep that is not full does not settle it again until its
+        #: hashes change or a file with one of them arrives.
+        self._evicted: dict[str, frozenset[str]] = {}
         self._rename_cursor = 0
         self._name_advice_cursor = ""
 
@@ -334,7 +354,7 @@ class Importer:
 
         A move event is a hint that pairs two paths; it never decides alone. A rename is imported as
         a rename only when the old file is gone and the new file holds the old file's exact bytes.
-        An event always hashes the file: only a sweep trusts a binary's unchanged version.
+        An event always hashes the file: only a sweep trusts a file's unchanged version.
         """
         report = ImportReport()
         with self._exclusive, self._filesystem() as filesystem:
@@ -346,23 +366,28 @@ class Importer:
     def sweep(self, *, on_listing: Callable[..., None] | None = None) -> ImportReport:
         """Hash every file that the store owns and settle what differs from the store's records.
 
-        The hash is the only test for a page, so an edit that keeps a file's size and modification
-        time is caught as any other. A binary that still shows the version that the last sweep
-        hashed (identity, size, modification and change time) is not read again: a binary can be
-        large, and its change time moves with every write. A stored path with no file is judged
+        A file whose walk shows the version that an earlier sweep hashed (identity, size,
+        modification and change time) is not opened again: its kept hash stands for its bytes, and is
+        still compared with the store's record and held deletes. An unreliable walk opens binaries
+        to check their native change time and hashes other files again. An edit that keeps
+        every field is caught by the full pass that trusts no kept version, once in
+        ``FULL_HASH_SECONDS``. A stored path with no file is judged
         missing only when the walk that looked for it was whole: a folder or file that the walk
         could not read leaves its paths as they are. ``on_listing`` hears of each owned folder's listing
         (``ownership.iter_owned``), which the listing cache compares with what it holds.
         """
         report = ImportReport()
         skipped: list[ownership.Skipped] = []
+        began = time.monotonic()
+        full = self._full_hash_at is None or began - self._full_hash_at >= FULL_HASH_SECONDS
         with self._exclusive, self._filesystem() as filesystem:
             self._retry_renames(filesystem, report)
             known = self._known_hashes()
             held_deletes = self._held_deletes()
             seen: set[str] = set()
-            clean: dict[str, tuple[held_fs.FileVersion, str]] = {}
+            hashed: dict[str, tuple[held_fs.FileVersion, str]] = {}
             differing: list[str] = []
+            arrived: set[str] = set()
             owned_files = ownership.iter_owned(
                 self._root, on_skip=skipped.append, include_relations=True, on_listing=on_listing
             )
@@ -370,23 +395,51 @@ class Importer:
             for owned in foreground_priority.yielding_in_bulk(owned_files):
                 rel = owned.rel
                 seen.add(rel)
-                binary = ownership.classify(rel) is ownership.Ownership.BINARY
-                disk = self._observe(
-                    filesystem, rel, report, trusted=self._clean.get(rel) if binary else None
-                )
-                if disk is None:
-                    continue
+                kept = None if full else self._hashed.get(rel)
+                if kept is None or not _walk_matches(owned.stat, kept[0]):
+                    binary = owned.ownership is ownership.Ownership.BINARY
+                    hashed_at = time.time_ns()
+                    disk = self._observe(filesystem, rel, report, trusted=kept if binary else None)
+                    if disk is None:
+                        continue
+                    sha256, version = disk.sha256, disk.version
+                    kept = None
+                    if version is not None and (binary or _walk_matches(owned.stat, version)):
+                        # The held change time is reliable even when the walk's change time is not.
+                        newest = max(version.mtime_ns, version.change_time_ns)
+                        if hashed_at - newest > vault.GENERATION_RACY_WINDOW_NS:
+                            kept = (version, sha256)
+                else:
+                    sha256 = kept[1]
                 # A held delete is settled even when the file is back with the recorded bytes: only
                 # the settle can tell a person's restore from a file that was never missing.
-                if disk.sha256 in known.get(rel, ()) and rel not in held_deletes:
+                if sha256 in known.get(rel, ()) and rel not in held_deletes:
                     report.unchanged += 1
-                    if binary and disk.version is not None:
-                        clean[rel] = (disk.version, disk.sha256)
+                    if kept is not None:
+                        hashed[rel] = kept
                 else:
                     differing.append(rel)
-            self._clean = clean
-            missing = [rel for rel in known if rel not in seen and not _below_any(rel, skipped)]
+                    arrived.add(sha256)
+            self._hashed = hashed
+            if full:
+                self._full_hash_at = began
+                self._evicted = {}
+            # An evicted original has no file, so without this memo every sweep re-settles it; the
+            # removal of a row whose binding vanished while its file stays absent waits for the
+            # next full pass. A file that arrived with its bytes may be its rename, which pairs
+            # only inside the settle, so that sweep settles it again.
+            carried: dict[str, frozenset[str]] = {}
+            missing: list[str] = []
+            for rel, hashes in known.items():
+                if rel in seen:
+                    continue
+                if self._evicted.get(rel) == hashes and not hashes & arrived:
+                    carried[rel] = hashes
+                elif not _below_any(rel, skipped):
+                    missing.append(rel)
             self._settle(filesystem, sorted({*differing, *missing}), {}, report)
+            suppressed = set(report.managed)
+            self._evicted = {**carried, **{rel: known[rel] for rel in missing if rel in suppressed}}
             unowned_from = datetime.now(UTC).isoformat(timespec="seconds")
             left_before = set(report.unjudged)
             self._sweep_unowned(filesystem, report)

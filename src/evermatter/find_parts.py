@@ -7,7 +7,8 @@ the whole extracted text (`passage`), so a reader can open that spot with `read_
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from functools import partial
 from pathlib import Path
 
 from . import extraction_parts, find_results, preserve, provenance, transcript_passages
@@ -119,7 +120,7 @@ def _whole_timed_lines(text: str, start: int, end: int, focus: int) -> tuple[int
     return begin, stop, timestamp
 
 
-def matched_passage(
+def prepare_passage(
     vault_root: Path,
     matched: str,
     *,
@@ -128,8 +129,8 @@ def matched_passage(
     base: int,
     chunk: str | None,
     query_norm: str,
-) -> dict[str, object] | None:
-    """`{"matched_part", "passage"}` for a hit on the page `matched`, part `number` of `source`.
+) -> Callable[[], dict[str, object] | None] | None:
+    """Read the selected text and return a function that locates its matching passage.
 
     `matched` is a part page, or the Source page for part 1; `base` is where its text starts in
     the whole text. `chunk` is the stored chunk that matched when the hit is semantic. Without
@@ -153,8 +154,8 @@ def matched_passage(
         frontmatter, body, _ = parse_frontmatter(markdown_lf(content))
         text = preserve.extracted_text(body)
     title = frontmatter.get("title")
-    return passage_in(
-        text,
+    return partial(
+        passage_in, text,
         number=number,
         base=base,
         chunk=chunk,

@@ -599,6 +599,11 @@ def parse_owned_origin(content: str, *, owner_path: str) -> OriginDocument:
     return parse_origin(content, managed=not source_closure._eligible_path(owner_path))  # noqa: SLF001
 
 
+def has_reserved_opener(content: str) -> bool:
+    """Whether text has a reserved origin opener, including in code or escapes."""
+    return _WITHHELD_OPENER_RE.search(content) is not None
+
+
 def reserved_spans(content: str) -> tuple[tuple[int, int], ...]:
     """Every reserved opener wherever it sits, each to its first `-->` or the end.
 

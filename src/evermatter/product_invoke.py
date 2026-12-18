@@ -129,6 +129,11 @@ def invoke_prepared(
         validate_process_media_operation(kwargs.get("operation", "process"))
 
     root = resolve_vault_for(cmd.name, kwargs, vault_root)
+    # The CLI and the terminal UI render summaries with no vault in scope; the bound vault gives them the
+    # label that only `service.env` sets, as `build_server` does for the service.
+    from . import serving_vault
+
+    serving_vault.bind(root)
     # Machine-local state placement admission (memoized per process+vault):
     # ordinary invocation is read-only and refuses legacy or ambiguous
     # placement until an explicit offline migration has completed.

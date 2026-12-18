@@ -29,7 +29,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, BinaryIO, TypedDict, cast
 
-from . import foreground_priority
+from . import directory_listing, foreground_priority
 from .cli_ops import OpError
 
 if os.name == "nt":
@@ -1987,7 +1987,7 @@ def retained_regular_child_names(directory: _SecureDirectory, names: tuple[str, 
     present: list[str] = []
     if os.name != "nt":
         assert directory.fd is not None
-        entries = set(os.listdir(directory.fd))
+        entries = set(directory_listing.names(directory.fd))
         for name in names:
             if name not in entries:
                 continue

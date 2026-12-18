@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
-from .. import memory_refs, published_admission, request_budget, state_paths
+from .. import call_spans, memory_refs, published_admission, request_budget, state_paths
 from .. import structured_collections as collections
 from .connection import CollectionStoreError, SnapshotHandle, WriterConnection
 
@@ -544,6 +544,7 @@ def _request(server, decisions, work):
     """
     from ..cli_ops import OpError
 
+    call_spans.measure(call_spans.STORE_READS)
     if (budget := request_budget.current()) is not None:
         # A read beside the store thread runs on the request's own thread, so it stops deciding pages at the
         # deadline of the stage it serves, and the pages it has not decided are withheld together. A bound
@@ -609,10 +610,11 @@ def _decide_through_store(server, read, batch, vault_root, path, args, kwargs):
     effects = {keyword: shared.pop(keyword) for keyword in batch.effects if keyword in shared}
     # The ambient principal is an input of the answer wherever a call leaves its own out.
     answers = decisions.answers((read, vault_root, effective_principal(), shared))
-    if path not in answers and (refused := decisions.refusal(server, path)) is not None:
+    replayed = path in answers
+    if not replayed and (refused := decisions.refusal(server, path)) is not None:
         # A page decided before the store was refused keeps its answer; any other asks this store no more.
         raise refused.with_traceback(None)
-    if path not in answers:
+    if not replayed:
         calls = {path: ((path,), {**shared, **effects})}
         for other in decisions.pending():
             request_budget.checkpoint()
@@ -628,7 +630,11 @@ def _decide_through_store(server, read, batch, vault_root, path, args, kwargs):
     answer = answers[path]
     # A shared verdict serves an expected hash only when the read checked those same bytes; anything else,
     # including a read that never compared bytes, is decided as the caller asked.
-    return _replay(answer) if expected is None or expected == answer[2] else alone()
+    if expected is not None and expected != answer[2]:
+        return alone()
+    if replayed:
+        call_spans.measure(call_spans.STORE_REPLAYS)
+    return _replay(answer)
 
 
 def canonical_read(function=None, *, projection=False, unavailable=None,

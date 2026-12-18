@@ -5098,7 +5098,8 @@ def _refresh_saved_cadence(session_id: str, data: dict) -> None:
         if _canonical_level(os.environ.get("EVERMATTER_PROMINENCE")) or _stored_cadence() is None:
             return
         # Under Off only, even a failed attempt starts the next quiet window.
-        if time.time() - _state_core().hook_cadence_path(_hook_home()).stat().st_mtime < _OFF_REFRESH_SECONDS:
+        # A file time in the future (a clock set back) ends the window, or off would never ask again until then.
+        if 0 <= time.time() - _state_core().hook_cadence_path(_hook_home()).stat().st_mtime < _OFF_REFRESH_SECONDS:
             return
         if not _prompt(data).strip() or _is_task_control_event(data) or _inject_mode() != _MCP_MODE:
             return
@@ -5198,8 +5199,9 @@ def _fetch_context(
         packet = packet if isinstance(packet, dict) else {}
         if session_only:
             _record_hook_cadence(packet.get("hook_cadence"))
-            if packet.get("hook_cadence_only") is True:
-                # The agent received no session context. Leave every delivery marker and token alone.
+            # A packet that carried only the level, or carried off, reaches the agent in no form: the caller prints
+            # nothing under off. Leave every delivery marker and token alone, or the next request is served "unchanged".
+            if packet.get("hook_cadence_only") is True or _PROMINENCE_PRESETS[_prominence()] is None:
                 return _ContextFetch(False, lane, 0, "", "", False, _SESSION_CADENCE)
         hit_count = len(packet.get("anchors") or ())
         delta, delta_delivered = _owed_vocabulary_delta(packet, session_id) if packet_available else (None, False)
