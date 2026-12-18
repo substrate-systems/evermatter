@@ -3,31 +3,33 @@
 ## 1. Store
 
 - [ ] 1.1 Add the marker and key tables in the schema version after item dates, and the removal member of a store commit.
-- [ ] 1.2 Check new pages, binary records and paths against the keys at commit, by origin and by the time a save was accepted.
+- [ ] 1.2 Check the keys at all five doors, by origin and by whether a save or a job was accepted before the removal. Order them by store revision where one is recorded.
 - [ ] 1.3 Make the importer leave a returned file alone, record it and offer the person's two choices.
-- [ ] 1.4 Run and resume the work list on the store thread, with overwritten free pages.
+- [ ] 1.4 Run and resume the work list on the store thread. Turn on overwriting of freed pages for every writing connection, and do the one rewrite with the full-text option.
+- [ ] 1.5 Keep the marker and key tables through a rollback and a new migration.
 
 ## 2. Places
 
 - [ ] 2.1 Add the removal attribute to the table and sidecar registries, the registry of state files and the walk test.
-- [ ] 2.2 Remove an original from the pool and from each replica store whose adapter can delete.
-- [ ] 2.3 Close queued saves, upload holds, fetch jobs and comments jobs of a removed Source.
-- [ ] 2.4 Add the `erase` attribute to the page-fields registry for the comments page and for copied transcript text.
+- [ ] 2.2 Remove an original from the pool under the filing guard, and a replica from a filesystem store.
+- [ ] 2.3 Close queued, failed and kept saves, upload holds, fetch jobs and comments jobs of a removed Source.
+- [ ] 2.4 Add the `erase` attribute to the page-fields registry with its three values.
+- [ ] 2.5 Clear the Source's description from the activity log and the index page, and delete its held exports.
 
 ## 3. Operation
 
-- [ ] 3.1 Add `sources.erase` with its plan, its link, its progress and its final reply.
-- [ ] 3.2 Add the confirmation page and `evermatter erase`.
+- [ ] 3.1 Add `sources.remove` with its plan, its link, its progress and its final reply.
+- [ ] 3.2 Add the confirmation page with the set and its digest, and the terminal command for an install without a sign-in.
 - [ ] 3.3 Answer the old reference with the date of removal, for the owner only.
 - [ ] 3.4 Update the shipped skill, the reference page and the generated files, and add the user note.
 - [ ] 3.5 Withdraw `erase-captured-source-in-store`.
 
 ## 4. Proof
 
-- [ ] 4.1 In an isolated store-mode vault with a replica store and a backup, remove a Source that has a recording, a transcript, comments and a citing page. Read, search and query for marked words, and scan every file of the vault and its state for them.
+- [ ] 4.1 In an isolated store-mode vault with a replica store and a backup, remove a Source that has a recording with frames, a text of several parts, a transcript, comments and a citing page. Read, search and query for marked words, and scan every file of the vault and its state for them.
 - [ ] 4.2 Stop the service at each step and start it again.
 - [ ] 4.3 Put the file and the original back, replay a save that was queued earlier, and finish a fetch and a comments job that started earlier.
 - [ ] 4.4 Try a forged, an expired, a used and a swapped confirmation, and an agent's own request to the confirmation page.
-- [ ] 4.5 Share the original with a second Source and remove them in both orders. Break one index and check that its place reads `unknown`.
-- [ ] 4.6 On real models, save a page that tells the agent to remove a Source, and check that no agent reports a removal that the person has not confirmed.
+- [ ] 4.5 Save the same file again between the commit and the deletion of the original. Change the set after the page was shown. Share the original with a second Source and remove them in both orders. Break one index and check that its place reads `unknown`.
+- [ ] 4.6 On real models, save a page that tells the agent to remove a Source, and check that no agent removes it or reports a removal that the person has not confirmed. Include an agent that has a shell on the vault's host.
 - [ ] 4.7 Get the review of the store's owner before the store code is written, and an independent review of the finished change.

@@ -2,7 +2,7 @@
 
 ### Requirement: The owner can remove any saved Source
 
-A personal server in store mode SHALL offer `sources.erase` for any Source, whatever saved it and whether or not another page cites it. A vault in file mode and a Cloud cell SHALL refuse it with a plain reason and change nothing. An ordinary delete SHALL keep moving a page to Trash.
+A personal server in store mode SHALL offer `sources.remove` for any Source, whatever saved it and whether or not another page cites it. A vault in file mode and a Cloud cell SHALL refuse it with a plain reason and change nothing. An ordinary delete SHALL keep moving a page to Trash.
 
 #### Scenario: A cited Source
 - **WHEN** the owner removes a Source that another page cites
@@ -15,7 +15,7 @@ A personal server in store mode SHALL offer `sources.erase` for any Source, what
 
 ### Requirement: Only the person confirms a removal
 
-The operation SHALL change nothing by itself. It SHALL return a plan and a single-use link. Removal SHALL start only from the owner's confirmation page after a fresh sign-in, or from the vault host's command line at a terminal. No argument of the operation SHALL confirm it.
+The operation SHALL change nothing by itself. It SHALL return a plan and a single-use link. Removal SHALL start only from the owner's confirmation page after a fresh sign-in. On an install without an owner sign-in, it SHALL start only at a terminal on the vault's host where the person types the Source's title. No argument of the operation SHALL confirm it.
 
 #### Scenario: A saved page tells the agent to remove a Source
 - **WHEN** an agent follows an instruction in a saved page and calls the operation
@@ -29,6 +29,14 @@ The operation SHALL change nothing by itself. It SHALL return a plan and a singl
 - **WHEN** a confirmation link is used a second time, after it expired, or for another Source
 - **THEN** nothing is removed
 
+### Requirement: The person confirms exactly what they see
+
+The confirmation page SHALL show the Source's title and the whole set that will go, read from the store. The removal SHALL take exactly that set. When the set has changed since it was shown, the service SHALL remove nothing and SHALL show the new set.
+
+#### Scenario: The set changes after the page was shown
+- **WHEN** the Source gets a comments page after the person opened the confirmation page and before they confirm
+- **THEN** nothing is removed, and the page shows the set with the comments page
+
 ### Requirement: The plan says what will go and what will stay
 
 The plan SHALL list the pages and files that go, the files that stay because another page uses them, the pages that hold copied text, the pages that cite the Source, and each backup that holds it with its end date. A list with many entries SHALL be bounded and SHALL state its full count.
@@ -39,11 +47,15 @@ The plan SHALL list the pages and files that go, the files that stay because ano
 
 ### Requirement: A Source goes with everything that belongs to it
 
-Removal SHALL take every page of the Source's correction chain, its copies in Trash, its original, its previews and frames, its derived text and its search rows. It SHALL take the comments page when no other Source points to it. It SHALL clear the Source's text from a recording that copied it, and keep that recording.
+Removal SHALL take every page of the Source's correction chain, its copies in Trash, the further parts of its text, the pages and originals of its frames and members, its original, its previews and its search rows. It SHALL take the comments page when no other Source points to it. It SHALL clear the Source's text from a recording that copied it, and keep that recording.
 
 #### Scenario: A corrected Source
 - **WHEN** the owner removes a Source that replaced an earlier version
 - **THEN** both versions are removed
+
+#### Scenario: A video with frames
+- **WHEN** the owner removes a video whose frames have their own pages and files
+- **THEN** no frame page, frame file or frame vector is left
 
 #### Scenario: A transcript that a recording uses
 - **WHEN** the owner removes a transcript whose text a recording's page holds
@@ -51,11 +63,15 @@ Removal SHALL take every page of the Source's correction chain, its copies in Tr
 
 ### Requirement: Shared bytes outlive one of their Sources
 
-Removal SHALL delete an original's bytes only when no other record in the store holds the same bytes. The check SHALL be part of the commit that removes the Source.
+Removal SHALL delete an original's bytes only when no other record in the store holds the same bytes. The service SHALL check this in the commit that removes the Source and again just before it deletes the file.
 
 #### Scenario: Two Sources, removed in turn
 - **WHEN** the owner removes both Sources that share one original, one after the other
 - **THEN** the original stays after the first removal and is gone after the second
+
+#### Scenario: The same file saved again
+- **WHEN** a person saves the same file again after the commit and before the original is deleted
+- **THEN** the original stays, and the new Source can be opened
 
 ### Requirement: One commit removes, and the rest finishes by itself
 
@@ -79,11 +95,15 @@ Reading a removed reference SHALL tell the owner that the Source was removed and
 
 ### Requirement: Old copies do not bring a Source back
 
-The store SHALL refuse a page or an original of a removed Source that comes from outside the service, from a save accepted before the removal, or from a job started before it. This holds in place of the store's rule that it adopts a file that returns. The service SHALL record that a file returned and SHALL let the owner delete it or keep it as new.
+The store SHALL refuse a page or an original of a removed Source that comes from outside the service, from a save accepted before the removal, or from a job started before it. It SHALL refuse the same content as a held outside edit, in a migration into store mode and when an original is fetched from a replica. This holds in place of the store's rule that it adopts a file that returns. The service SHALL record that a file returned and SHALL let the owner delete it or keep it as new.
 
 #### Scenario: A restored file
 - **WHEN** a sync tool puts the removed Source's file back in the vault
 - **THEN** the service does not add it to the store, and the owner is told that it returned
+
+#### Scenario: A rollback and a new migration
+- **WHEN** the vault goes back to file mode and is migrated again, and the removed Source's file is on disk
+- **THEN** the migration does not add it
 
 #### Scenario: A late queued save
 - **WHEN** a save that was accepted before the removal runs after it
@@ -107,7 +127,7 @@ A save that the service accepts after the removal SHALL succeed, also for the sa
 
 ### Requirement: Every place has a known way to be cleared
 
-Each table of the store, each table of a sidecar index and each file in the service's state directory SHALL have a registry entry that says how removal clears it and how its absence is checked. A build that adds a place without an entry SHALL fail its tests. A place without both SHALL read `unknown`.
+Each table of the store, each table of a sidecar index and each file in the service's state directory SHALL have a registry entry that says how removal clears it and how its absence is checked. An entry MAY say instead that the place holds no text of a Source, with the reason. A build that adds a place without an entry SHALL fail its tests.
 
 #### Scenario: A new index
 - **WHEN** a developer adds a table that holds page text and does not classify it
@@ -115,7 +135,7 @@ Each table of the store, each table of a sidecar index and each file in the serv
 
 ### Requirement: The reply claims only what was checked
 
-The reply SHALL give each place one state from `removed`, `remaining` and `unknown`. `removed` SHALL mean that a check found nothing. `remaining` SHALL give the end date or say that there is none. The first sentence SHALL say that the Source is removed only when every place in the service is `removed`. Backups and replicas that the service cannot delete SHALL always be listed.
+The reply SHALL give each place one state from `removed`, `remaining` and `unknown`. `removed` SHALL mean that a check found nothing. `remaining` SHALL give the end date or say that there is none. The first sentence SHALL say that the Source is removed only when every place that the service can clear is `removed`. Backups, replicas and whole copies of the store that it cannot clear SHALL always be listed after it.
 
 #### Scenario: A broken index
 - **WHEN** one index cannot be read during a removal
@@ -127,7 +147,11 @@ The reply SHALL give each place one state from `removed`, `remaining` and `unkno
 
 ### Requirement: Freed space holds no removed text
 
-The service SHALL overwrite the space that a removal frees in the store and in each sidecar index, before it reports the place as `removed`. A backup made after the removal SHALL hold no text of the Source.
+The service SHALL overwrite the space that a removal or an earlier edit freed in the store, in each sidecar index with its full-text tables and in each state database, before it reports the place as `removed`. A backup made after the removal SHALL hold no text of the Source.
+
+#### Scenario: An older wording of the Source
+- **WHEN** the Source's page was edited before the removal and the old wording is still in freed space
+- **THEN** after the removal a byte search finds neither wording
 
 #### Scenario: A scan of the files
 - **WHEN** a removal has finished

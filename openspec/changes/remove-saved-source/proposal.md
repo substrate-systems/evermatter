@@ -8,8 +8,8 @@ People need to remove what they saved: their own mistakes, and material that som
 
 ## What Changes
 
-- A new operation removes one Source for good, whatever saved it. The agent prepares it and shows what will go. Only the person confirms it, on the owner's confirmation page or at the vault's own command line.
-- Removal takes the Source's whole correction chain, its copies in Trash, its original file, its derived text and previews, its comments page and its search rows. A file that another page still uses stays.
+- A new operation `sources.remove` removes one Source for good, whatever saved it. The agent prepares it. Only the person confirms it, on a page that shows what will go.
+- Removal takes the Source's whole correction chain, its copies in Trash, its original file, the further pages of a long text, the frames of a video, its previews, its comments page and its search rows. A file that another page still uses stays.
 - A citation does not block removal. Citing pages stay as written, and the reply lists them.
 - The old reference answers "removed on this date". A returning file, a late queued save and a running fetch cannot bring the content back. A deliberate new save can.
 - The reply names each place as removed, remaining with an end date, or unknown. It says "removed" only when every place in the service is proven empty.
@@ -36,7 +36,10 @@ The delete path of the vault store already removes a page row, queues the file's
 
 ### Modified Capabilities
 
-None. `source-removal` states its own exceptions to the store's import of outside files and to queued saves.
+- `original-replica-custody`: the filesystem store can delete one replica, for a removal only.
+- `busy-write-intake`: a removal deletes the arguments of a failed save that carries the Source.
+
+The store's rule for files that return is in the active change `make-vault-store-canonical`. `source-removal` states the exception, and that change gets a sentence that points to it, agreed with its owner.
 
 ## Impact
 
