@@ -91,6 +91,9 @@ OWNER_SCHEMA_VERSION = SENSITIVITY_LINEAGE_OWNER_VERSION
 #: item, and a filtering read refuses until the lineage settles. Raise it to the new version when an owner bump's
 #: readers would answer wrongly from objects that the pass has not filled yet.
 SERVING_OWNER_FLOOR = CANONICITY_OWNER_VERSION
+#: The newest owner version whose readers were checked for the floor's rule. A build past it refuses during its pass
+#: until someone checks the new objects' readers and moves this, so a forgotten floor fails closed, never open.
+SERVING_CHECKED_THROUGH = SENSITIVITY_LINEAGE_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 KEYS = (
@@ -340,7 +343,10 @@ def read(conn: Connection, *, include_link_proof: bool = False) -> Registry:
     else:
         state, target = (CURRENT if reflected >= changed else REBUILDING), changed
     # Answers never read the link proof, so whether they may read behind owners rests on the version and lexical schema.
-    answerable = lexical_current and owner is not None and owner >= SERVING_OWNER_FLOOR
+    answerable = (
+        lexical_current and owner is not None and owner >= SERVING_OWNER_FLOOR
+        and OWNER_SCHEMA_VERSION <= SERVING_CHECKED_THROUGH
+    )
     return Registry(state, reflected, target, behind, parser, parser_behind, owner, answerable)
 
 

@@ -40,8 +40,9 @@ from evermatter import (
     viewer_map,
 )
 from evermatter.cli_ops import OpError
-from evermatter.governance import principal
+from evermatter.governance import policy, principal
 from evermatter.governance.principal import request_scope
+from evermatter.governance.store import LineageUnsettled
 from evermatter.local_ingress import LocalIngressMiddleware
 from evermatter.service_ingress import ServiceIngress
 from evermatter.vault_store import mode, read, rederive, write
@@ -280,19 +281,46 @@ def test_a_restricted_caller_is_served_through_a_pass_without_the_pages_its_poli
 
 def test_an_upgrade_that_also_builds_owner_objects_keeps_answering_above_the_floor(pass_halfway, monkeypatch):
     """A release can raise the owner schema together with the parser, as one did on 2026-12-18. Answers must keep
-    serving while the pass builds owner objects whose readers withhold what is not filled yet, and refuse only
-    when the stored owner objects are older than the floor that answers can read."""
-    root = pass_halfway.root
-    monkeypatch.setattr(rederive, "OWNER_SCHEMA_VERSION", rederive.OWNER_SCHEMA_VERSION + 1)
+    serving while the pass builds owner objects whose readers withhold what is not filled yet, and refuse when the
+    stored owner objects are older than the floor, or when the build's owner objects were never checked. A caller
+    under a class policy is refused while the store has no lineage to prove what it may see."""
+    scene = pass_halfway
+    with scene.bound.handle.transaction() as tx:
+        tx.execute(
+            "UPDATE store_meta SET value = ? WHERE key = ?",
+            (str(rederive.SERVING_OWNER_FLOOR), rederive.OWNER_SCHEMA),
+        )
 
-    assert search(root)["degraded"] == [read.PARSER_PASS_LANE]
-    assert mode.status(root)["parser_pass"]["state"] == "running"
+    assert search(scene.root)["degraded"] == [read.PARSER_PASS_LANE]
+    assert mode.status(scene.root)["parser_pass"]["state"] == "running"
 
-    monkeypatch.setattr(rederive, "SERVING_OWNER_FLOOR", rederive.OWNER_SCHEMA_VERSION)
-    with pytest.raises(OpError) as refused:
-        search(root)
-    assert refused.value.code == "RETRIEVAL_INDEX_WARMING"
-    assert mode.status(root)["parser_pass"]["state"] == "unknown"
+    # A store at the floor has no lineage yet, so a caller under a class policy must be refused, never served.
+    governance = policy.governance_root(scene.root)
+    (governance / "scopes" / "health.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC1\nname: Health\nsensitivity: ["health"]\n'
+    )
+    (governance / "rules" / "health-external.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC2\n"
+        'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FC1"]\naudience: external\nceiling: 0\n'
+    )
+    with scene.bound.handle.transaction() as tx:
+        for kind, name in tx.execute("SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'table') "
+                                     "AND name LIKE 'sensitivity_%' ORDER BY type = 'table'").fetchall():
+            tx.execute(f"DROP {kind.upper()} {name}")
+    with request_scope(EXTERNAL), pytest.raises(LineageUnsettled):
+        search(scene.root)
+    assert search(scene.root)["degraded"] == [read.PARSER_PASS_LANE]
+
+    for name, value in (
+        ("SERVING_OWNER_FLOOR", rederive.SERVING_OWNER_FLOOR + 1),
+        ("SERVING_CHECKED_THROUGH", rederive.OWNER_SCHEMA_VERSION - 1),
+    ):
+        with monkeypatch.context() as patched:
+            patched.setattr(rederive, name, value)
+            with pytest.raises(OpError) as refused:
+                search(scene.root)
+            assert refused.value.code == "RETRIEVAL_INDEX_WARMING", name
+            assert mode.status(scene.root)["parser_pass"]["state"] == "unknown", name
 
 
 def test_a_published_collection_manifest_keeps_its_filtered_graph_during_a_pass(stored, monkeypatch):  # noqa: F811

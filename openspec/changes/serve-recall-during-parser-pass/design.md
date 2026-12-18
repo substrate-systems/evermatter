@@ -15,7 +15,7 @@ Search, recall, activation and display reads mark the request as an answer read.
 
 ### Owner objects behind the build
 
-A release can raise the owner schema with the parser. On 2026-12-18 a release did both, and every answer refused until the pass ended. The store records its owner version. Answers serve when that version is at or past `SERVING_OWNER_FLOOR` and the lexical catalogue is current. The objects at or below the floor exist, so their readers work unchanged. Each newer object's readers withhold what its unfilled rows cannot prove: sensitivity lineage answers None for an unproven item, and a filtering read refuses until the lineage settles. An owner bump whose readers would answer wrongly from unfilled objects raises the floor to its own version, and that release refuses as before.
+A release can raise the owner schema with the parser. On 2026-12-18 a release did both, and every answer refused until the pass ended. The store records its owner version. Answers serve when that version is at or past `SERVING_OWNER_FLOOR` and the lexical catalogue is current. The objects at or below the floor exist, so their readers work unchanged. Each newer object's readers withhold what its unfilled rows cannot prove: sensitivity lineage answers None for an unproven item, and a filtering read refuses until the lineage settles. An owner bump whose readers would answer wrongly from unfilled objects raises the floor to its own version, and that release refuses as before. `SERVING_CHECKED_THROUGH` names the newest owner version whose readers were checked. A build past it refuses during its pass until someone checks the new readers, so a forgotten floor fails closed.
 
 ### Stale parents become page hits
 

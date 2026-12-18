@@ -10,6 +10,8 @@ While a compatible store upgrades from an earlier parser, answer reads SHALL ser
 - **AND** the store records owner objects at or past the floor that answers can read
 - **THEN** search and recall serve the snapshot's rows with the registry notice and the `parser_pass` marker
 - **AND** a store whose owner objects are older than the floor refuses as before
+- **AND** a build whose owner objects nobody checked for this rule refuses as before
+- **AND** a caller under a class policy is refused until the store proves lineage
 
 #### Scenario: Search answers during a parser pass
 
