@@ -52,6 +52,13 @@ The shipped context roles SHALL map `goal` to a role that profile curation reads
 - **WHEN** a person saves `- [goal] Run a half marathon this spring` in a domain with a profile
 - **THEN** profile curation proposes it as a candidate profile line
 
+### Requirement: Categories Preserve The Separate Epistemic State
+A change to a unit's categories SHALL keep its provenance, evidence, `asserted_by`, `modality`, `as_of`, `until`, `credence`, `credence_holder` and `credence_basis` as they were. A category SHALL NOT derive any of those fields, turn a view into a fact, or add credence to a claim.
+
+#### Scenario: A view stays attributed after it gains a category
+- **WHEN** a rich unit holding the owner's view that backups must be encrypted gains category `goal`
+- **THEN** its asserter and modality are unchanged, and no belief or credence is added to it
+
 ## MODIFIED Requirements
 
 ### Requirement: Compact Observation Grammar
