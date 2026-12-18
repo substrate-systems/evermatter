@@ -6498,6 +6498,46 @@ def test_queue_time_consumes_the_fixed_read_completion_budget(service, monkeypat
 
 
 
+def test_a_request_behind_a_starved_tick_at_a_held_boundary_waits_one_slice_not_the_whole_hold(service, monkeypatch):
+    """Defect: a starved tick that met a boundary another writer held kept the store thread until the boundary
+    timeout, so every save queued behind it waited seconds for work that could not run. The tick runs after the hold."""
+    server = runtime._SERVERS[service.root]
+    waiting, release, ran = threading.Event(), threading.Event(), threading.Event()
+    holding = threading.Event()
+
+    def hold():
+        with service.manager.consistency_guard(service.root, operation="test other holder"):
+            holding.set()
+            release.wait(20)
+
+    def tick(self):
+        if self is not server or not holding.is_set() or ran.is_set():
+            return runtime.IMPORT_IDLE_SECONDS
+        waiting.set()
+        with service.manager.mutation_guard(service.root, operation="test tick"):
+            ran.set()
+        return runtime.IMPORT_IDLE_SECONDS
+
+    monkeypatch.setattr(runtime.StoreServer, "_registry_tick", tick)
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert holding.wait(5)
+        with server._condition:
+            server._ticks["registry"] = time.monotonic() - 600  # starved: it runs at the next turn
+            server._condition.notify_all()
+        assert waiting.wait(10), "the tick never reached the boundary"
+        started = time.monotonic()
+        assert server.call(lambda: "served") == "served"
+        assert time.monotonic() - started < 3, "the request waited out the hold"
+        assert not ran.is_set()
+        release.set()
+        _until(ran.is_set)
+    finally:
+        release.set()
+        holder.join(10)
+
+
 @pytest.mark.parametrize("starved", [True, False], ids=["starved-tick-beside-the-holder", "tick-beside-any-reader"])
 def test_a_boundary_holder_s_store_reads_are_not_queued_behind_maintenance_waiting_on_its_boundary(
         service, monkeypatch, starved):
