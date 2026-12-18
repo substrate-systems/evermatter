@@ -10,7 +10,13 @@ import pytest
 from keycustodian.cells import LEGACY_NAMESPACE_PREFIX
 
 from .test_key_custodian_chart import _namespace_pattern, _scope_rule
-from .test_platform_chart_headers import HELM, PLATFORM_CHART, _find, _helm_template, _helm_template_result
+from .test_platform_chart_headers import (
+    HELM,
+    PLATFORM_CHART,
+    _find,
+    _helm_template,
+    _helm_template_result,
+)
 
 pytestmark = pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 
