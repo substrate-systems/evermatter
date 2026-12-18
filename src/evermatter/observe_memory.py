@@ -42,7 +42,7 @@ from . import (
     vault,
     working_set_currency,
 )
-from .cli_ops import OpError
+from .cli_ops import OpError, target_unavailable
 from .governance import egress
 from .kbdir import managed_form
 from .mutation_timings import MutationTimings, write_timings_enabled
@@ -1012,6 +1012,9 @@ def observe_memory(
         anchor_target = source_unit or position_unit
         access_tier = access.access_tier(vault_root, editable.rel_path)
         if access_tier != access.TIER_READ_WRITE:
+            if egress.caller_restricted(vault_root):
+                # The tier is the owner's to know: the other writers give this caller the same one message.
+                raise target_unavailable()
             if (
                 stored_page is not None
                 and anchor_target is not None

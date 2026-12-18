@@ -1362,6 +1362,21 @@ def test_validate_refuses_access_policy_boundaries(tmp_path: Path, tier: str) ->
     assert page.read_bytes() == before
 
 
+def test_a_restricted_caller_never_learns_that_a_page_is_write_protected(tmp_path: Path) -> None:
+    """Defect: a caller with limited access was told the page's tier, where every other writer gives one answer
+    for a page that is withheld, absent or protected."""
+    _write_page(tmp_path)
+    (tmp_path / "Knowledge Base" / "_access.yaml").write_text("readonly:\n  - Notes/Insights\n", encoding="utf-8")
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp", resolved=True)), \
+            pytest.raises(ValueError) as refused:
+        commands.op_observe_memory(
+            tmp_path, path=PAGE, operation="add", category="rule", content="Policy refusal",
+        )
+
+    assert str(refused.value) == "WRITE_REFUSED: target is unavailable"
+
+
 @pytest.mark.parametrize("tier", ["readonly", "excluded"])
 def test_policy_protected_tier_names_tier_and_offers_no_resolution(
     tmp_path: Path, tier: str
