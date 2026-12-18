@@ -65,12 +65,7 @@ def learning_vault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     working_set_heat.reset_for_tests()
     activation_conventions.clear_cache()
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
-    # The vault-wide gate is open; a page's own domains still resolve for real.
-    real = capture_sweep._proactive_capture_permitted
-    monkeypatch.setattr(
-        capture_sweep, "_proactive_capture_permitted",
-        lambda vault_root=None, page_state=None: True if page_state is None else real(vault_root, page_state),
-    )
+    monkeypatch.setattr(capture_sweep, "_proactive_capture_permitted", lambda: True)
     _work(vault, SLED)
     return vault
 

@@ -47,7 +47,7 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -899,7 +899,13 @@ def advisory(
 ) -> dict[str, Any] | None:
     """The advisory of a write that `note_write` recorded, or None. Decides what it may name."""
     try:
-        if recorded is None or not _proactive_capture_permitted(vault_root, page_state):
+        if recorded is None:
+            return None
+        frontmatter = getattr(page_state, "frontmatter", None) or {}
+        if not (
+            _proactive_capture_permitted() if vault_root is None
+            else page_capture_permitted(Path(vault_root), frontmatter)
+        ):
             return None
         key, found = recorded
         payload: dict[str, Any] = {
@@ -953,26 +959,38 @@ def _batch_active(vault_root: Path | None) -> bool:
         return False
 
 
-def _proactive_capture_permitted(vault_root: Path | None = None, page_state: Any = None) -> bool:
-    """Whether the resolved delegation envelope permits proactive capture, for this page when one is given.
+def _proactive_capture_permitted() -> bool:
+    """Whether the resolved delegation envelope permits proactive capture.
 
     Read through `envelope.active()`, which resolves the level through
     `prominence.resolve()` and then applies an operator's stored override -- so a
     per-client prominence default or an explicit `proactive_capture: off` both
-    apply here without this module owning a second copy of the table. A page
-    takes the lowest of that and its domains' values (`capture_scopes`).
+    apply here without this module owning a second copy of the table.
 
     Fails CLOSED: an advisory nobody can govern is not delivered.
     """
     try:
-        from . import capture_scopes, envelope
+        from . import envelope
 
-        if vault_root is None or page_state is None:
-            return envelope.active().get("proactive_capture") != "off"
-        frontmatter = getattr(page_state, "frontmatter", None) or {}
-        return capture_scopes.value_for_page(Path(vault_root), frontmatter) != "off"
+        return envelope.active().get("proactive_capture") != "off"
     except Exception:  # noqa: BLE001 -- an ungovernable advisory is not delivered
         log.debug("capture-sweep envelope unavailable; staying silent", exc_info=True)
+        return False
+
+
+def page_capture_permitted(vault_root: Path, frontmatter: Mapping[str, Any]) -> bool:
+    """Whether proactive capture is permitted for this page: its domains may lower the vault-wide value.
+
+    Fails CLOSED, like the vault-wide check it starts with.
+    """
+    if not _proactive_capture_permitted():
+        return False
+    try:
+        from . import capture_scopes
+
+        return capture_scopes.value_for_page(vault_root, frontmatter) != "off"
+    except Exception:  # noqa: BLE001 -- an ungovernable advisory is not delivered
+        log.debug("capture-sweep page value unavailable; staying silent", exc_info=True)
         return False
 
 

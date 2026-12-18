@@ -335,14 +335,10 @@ def identity(
     return review_id, fingerprint
 
 
-def _proactive_capture_permitted(vault_root: Path | None = None, frontmatter: Mapping[str, Any] | None = None) -> bool:
-    """Whether proactive capture is permitted here; for a page when its frontmatter is given, so its domains lower it."""
-    from types import SimpleNamespace
-
+def _proactive_capture_permitted() -> bool:
     from . import capture_sweep
 
-    page = None if frontmatter is None else SimpleNamespace(frontmatter=frontmatter)
-    return capture_sweep._proactive_capture_permitted(vault_root, page)
+    return capture_sweep._proactive_capture_permitted()
 
 
 def advisory_size(advisory: Mapping[str, Any]) -> int:
@@ -380,7 +376,7 @@ def build_advisory(
     suppressed. Reads the page (its hash) and the review state, and only
     here, where a class fired; writes nothing to the vault and never stamps
     the first-surfaced ledger."""
-    from . import reserved_paths, review_state
+    from . import capture_sweep, reserved_paths, review_state
     from . import vault as vault_module
     from .governance import egress
 
@@ -402,7 +398,7 @@ def build_advisory(
     page_hash = vault_module.content_hash(text)
     frontmatter, _body, _raw = vault_module.parse_frontmatter(text)
     # The vault-wide check above is the cheap exit; the page's own domains may lower it further.
-    if not _proactive_capture_permitted(Path(vault_root), frontmatter if isinstance(frontmatter, dict) else {}):
+    if not capture_sweep.page_capture_permitted(Path(vault_root), frontmatter if isinstance(frontmatter, dict) else {}):
         return None
     review_id, fingerprint = identity(
         target_ref=target_ref,

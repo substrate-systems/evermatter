@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -168,11 +167,9 @@ def test_a_registry_that_cannot_be_read_asks_first_and_says_so(served) -> None:
 def test_the_sweep_withholds_an_advisory_for_an_off_domain_and_keeps_it_elsewhere(served) -> None:
     """A page about a domain the owner set to `off` must not raise a capture advisory; an unquieted page still does."""
     write_domains(served, finance={"label": "Finance", "proactive_capture": "off"})
-    quiet = SimpleNamespace(frontmatter={"topics": ["finance"]})
-    open_ = SimpleNamespace(frontmatter={"topics": ["travel"]})
 
-    assert capture_sweep._proactive_capture_permitted(served, quiet) is False
-    assert capture_sweep._proactive_capture_permitted(served, open_) is True
+    assert capture_sweep.page_capture_permitted(served, {"topics": ["finance"]}) is False
+    assert capture_sweep.page_capture_permitted(served, {"topics": ["travel"]}) is True
 
 
 def test_a_referent_prompt_never_offers_more_than_the_page_domain_allowed(served) -> None:
