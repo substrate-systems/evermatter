@@ -340,7 +340,8 @@ SESSION_TIMEOUTS_BEFORE_BACKOFF = 2
 SESSION_FIRST_PAUSE_SECONDS = 60.0
 SESSION_BACKOFF_SECONDS = 600.0
 # The same fetch at `SessionStart` (`--session-start`) waits far longer: Claude Code holds the first prompt until a
-# synchronous SessionStart hook ends, and the fetch runs while the person types. The value is the service's own
+# synchronous SessionStart hook ends, and the fetch runs while the person types. Codex runs the hook after the first
+# prompt is submitted, so there that prompt waits for it. The value is the service's own
 # activation budget (`request_budget.ACTIVATION_DOOR_BUDGET_SECONDS`, 6 s) plus a second for discovery and transport,
 # so the hook never abandons an answer the service delivers in its budget. It stays under `INJECT_BUDGET_SECONDS`.
 SESSION_START_BUDGET_SECONDS = 7.0
@@ -5335,8 +5336,8 @@ def main(argv: list[str] | None = None) -> int:
 def _session_start_context(data: dict) -> str:
     """The `additionalContext` a `SessionStart` adds in native activation: the session context, or `""`.
 
-    Claude Code sends the first prompt only once synchronous SessionStart hooks end, so what this returns reaches
-    the agent before that prompt. The fetch is the prompt's session fetch with the session-start budget; the next
+    Claude Code and Codex give the agent the first prompt only once synchronous SessionStart hooks end, so what
+    this returns reaches the agent before that prompt. The fetch is the prompt's session fetch with the session-start budget; the next
     prompt's fetch then holds the stored token and repeats no block (`_fetch_context`).
     """
     if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE") or _inject_mode() != _MCP_MODE:
