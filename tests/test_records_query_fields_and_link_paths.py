@@ -8,7 +8,14 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from test_collection_row_references import DIARY, SITE_FIELD, SITES, diary_text, sites_text
+from test_collection_row_references import (
+    DIARY,
+    SITE_FIELD,
+    SITES,
+    SITES_SEEN_FIELD,
+    diary_text,
+    sites_text,
+)
 from test_collection_store_service import call
 from test_collection_store_service import service as service
 from test_collection_store_writer import manifest_path
@@ -101,9 +108,47 @@ def test_a_plain_filter_through_a_declared_link_hands_over_the_query_that_follow
     assert "filtering 'site' itself with the same value" in refusal.value.message
 
     handed = refusal.value.details["follow_link"]["options"]["query"]
-    assert handed == {"version": 1, "select": ["title", "site.code"],
+    assert handed == {"version": 1, "page": {"limit": 50}, "select": ["title", "site.code"],
                       "where": {"field": "site.code", "op": "eq", "value": "north"}}
     followed = call(root, "record_memory", action="query", collection=DIARY, query=handed)
     assert titles(followed) == ["day one", "day three"]
     assert titles(call(root, "record_memory", action="query", collection=DIARY, limit=50, columns=["title"],
                        filters=[{"column": "site", "op": "eq", "value": "north"}])) == titles(followed)
+
+
+def test_the_handed_over_query_asks_the_whole_question_or_names_what_it_leaves_out(service):
+    """Defect: the query left out date bounds and aggregates without a word, so following it gave a wrong answer."""
+    root = service.root
+    create(root, "Sites", sites_text())
+    create(root, "Diary", diary_text(SITE_FIELD + SITES_SEEN_FIELD + "    date: {type: date}\n    at: {type: datetime}\n"))
+    append(root, SITES, {"code": "north", "name": "North field"})
+    append(root, SITES, {"code": "south", "name": "South yard"})
+    for title, site, day in (("early", "north", "2026-01-10"), ("late", "north", "2026-02-10"),
+                             ("later", "north", "2026-03-10"), ("other", "south", "2026-02-11")):
+        append(root, DIARY, {"title": title, "site": site, "date": day, "at": f"{day}T12:00:00+00:00",
+                             "sites_seen": [site]})
+
+    def handed(**arguments):
+        with pytest.raises(OpError) as refusal:
+            call(root, "record_memory", action="query", collection=DIARY, **arguments)
+        link = refusal.value.details["follow_link"]
+        for name in link.get("leaves_out", ()):
+            assert name in refusal.value.message
+        return (call(root, "record_memory", action="query", collection=DIARY, query=link["options"]["query"]),
+                link.get("leaves_out", []))
+
+    north = {"column": "site.code", "op": "in", "value": "north"}
+    for bounds, expected in (({"date_from": "2026-02-01"}, ["late", "later"]),
+                             ({"date_from": "2026-02-01", "date_to": "2026-02-28"}, ["late"]),
+                             ({"date_from": "2026-02-01T00:00:00+00:00", "date_column": "at"}, ["late", "later"])):
+        reply, left_out = handed(columns=["title"], filters=[north], limit=50, **bounds)
+        assert (titles(reply), left_out) == (expected, [])
+    # A negation also takes the rows without the field, as the plain query does.
+    reply, left_out = handed(columns=["title"], filters=[{"column": "site.code", "op": "ne", "value": "north"}])
+    assert (titles(reply), left_out) == (["other"], [])
+    # The typed query holds no plain aggregate, so the refusal names it.
+    assert handed(filters=[north], aggregate="count")[1] == ["aggregate"]
+    # A link with several values opens through related; the other filter stays, and the path is named.
+    reply, left_out = handed(columns=["title", "sites_seen.name"],
+                             filters=[{"column": "site", "op": "eq", "value": "south"}])
+    assert (titles(reply), left_out) == (["other"], ["column sites_seen.name"])

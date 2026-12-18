@@ -368,7 +368,9 @@ def _copy_rows(session, sandbox, need: Need, columns, text_columns, *, root) -> 
         *(name for column in (*columns, *text_columns) if column.field is not None
           for name in (column.field, column.offset) if name is not None),
         *(name for bound, _ in references.values() for name in bound.declaration.sources))))
-    text_fields = {column.field for column in text_columns}
+    # A key matches by its exact text, so a field that a reference's key maps is read as text too.
+    text_fields = {*(column.field for column in text_columns),
+                   *(name for bound, _ in references.values() for name in bound.declaration.sources)}
     # A native instant used for its value or day decodes to its coordinate, never its local spelling; a field
     # whose exact text the statement also reads keeps the spelling.
     semantic = frozenset(

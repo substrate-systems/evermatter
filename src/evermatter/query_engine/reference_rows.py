@@ -150,30 +150,31 @@ class _Execution:
         bounds = {bound for _, hops in self.chains for bound in hops}
         return self.admitted.visible_count * (1 + len(bounds))
 
-    def _read_target(self, bound, target) -> None:
-        """Read the scan's fields of one resolved target, once.
+    def _read_targets(self, bound, targets) -> None:
+        """Read the scan's fields of each resolved target, once.
 
         A related target also folds every field the caller may read into a digest, so a continuation
         refuses once a value it would show changed; the values themselves are read again for a page row.
         """
-        if target is None:
-            return
+        targets = [target for target in dict.fromkeys(targets) if target is not None]
         fields = self._needed.get(bound)
-        if fields and (bound, target) not in self.reads:
-            values = self.reads[bound, target] = bound.read(target, fields)
-            self.retain(wire_bytes(values) + _ROW_BYTES)
-        if bound in self._related_bounds and (bound, target) not in self.shown:
-            self.shown[bound, target] = cursors._hash(bound.read(target, sorted(bound.manifest.schema.fields)))
-            self.retain(_ROW_BYTES)
+        if fields:
+            fresh = [target for target in targets if (bound, target) not in self.reads]
+            for target, values in bound.read_many(fresh, fields).items():
+                self.reads[bound, target] = values
+                self.retain(wire_bytes(values) + _ROW_BYTES)
+        if bound in self._related_bounds:
+            fresh = [target for target in targets if (bound, target) not in self.shown]
+            for target, values in bound.read_many(fresh, sorted(bound.manifest.schema.fields)).items():
+                self.shown[bound, target] = cursors._hash(values)
+                self.retain(_ROW_BYTES)
 
     def _resolve_chunk(self, rows: list[tuple]) -> None:
         """Resolve one chunk's distinct values hop by hop, then read each new target's path fields once."""
         hops = {(chain[0], chain[1] if len(chain) == 2 else None) for _, chain in self.chains}
         for first in {first for first, _ in hops}:
-            first.resolve([value for *_, values in rows for value in first.declaration.values(values)])
-            for *_, values in rows:
-                for value in first.declaration.values(values):
-                    self._read_target(first, first._found.get(value))
+            named = [value for *_, values in rows for value in first.declaration.values(values)]
+            self._read_targets(first, first.resolve(named).values())
         for first, second in hops:
             if second is None:
                 continue
@@ -183,9 +184,7 @@ class _Execution:
                     target = first._found.get(value)
                     if target is not None:
                         wanted += second.declaration.values(self.reads.get((first, target), {}))
-            second.resolve(wanted)
-            for value in wanted:
-                self._read_target(second, second._found.get(value))
+            self._read_targets(second, second.resolve(wanted).values())
 
     def _row_state(self, values: dict) -> tuple[dict, dict, set]:
         """The state, terminal target and unresolved (reference, value) pairs of one row's chains."""

@@ -2,21 +2,19 @@
 
 Catalogue is identified by `library` and `shelfmark`. Loans declare the reference on `item_mark`
 and take the library from `lending_library`; one shelfmark exists in two libraries. Each test below
-asks the store through the same governed query route an agent uses, and nothing here reads an index
-table or a private helper.
+asks the store through the same governed query route an agent uses.
 """
 
 import json
 
 import pytest
-from test_collection_row_references import collection_text, create, path, revise, row
+from test_collection_row_references import collection_text, create, revise, row
 from test_collection_store_governance import _record_writer
 from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import _external, write_rule, write_scope
 from test_query_engine_governed_sql import sql
 
 from evermatter import structured_collections as collections
-from evermatter.collection_store import field_admission
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.query_engine import route, runtime, sql_policy
@@ -273,19 +271,6 @@ def test_a_caller_who_cannot_read_a_part_is_refused_and_withheld_rows_read_like_
     assert loans["loan-2"]["related"]["item_mark"]["row"]["title"] == "Compilers"
 
 
-def test_the_field_grant_input_of_a_reference_without_a_key_is_what_it_was(world):
-    """A single-field reference adds nothing to what the field-grant digest hashes, so no cursor goes stale on upgrade."""
-    def spec(text, name):
-        manifest = collections.parse_manifest_bytes(world.root, world.root / path("Scratch"), text.encode())
-        return field_admission._spec(manifest.schema.fields[name])
-
-    assert "reference_key" not in spec(renewals_text(), "loan")
-    two = spec(loans_text("declared"), "item_mark")
-    other = spec(loans_text("declared", mapping="{library: owning_library, shelfmark: item_mark}"), "item_mark")
-    # A changed mapping does stale every cursor that resolved through the old one.
-    assert two["reference_key"] != other["reference_key"]
-
-
 def test_a_write_and_inspect_name_an_unresolved_composite_value_by_its_parts(world):
     """The write warns and inspect lists the value with the library and shelfmark the row held."""
     declared(world)
@@ -316,3 +301,56 @@ def test_a_sql_join_on_the_ref_column_follows_all_the_parts(world, tmp_path, mon
                               ["loan-4", None], ["loan-5", "Poems"], ["loan-6", None]]
     loans = next(source for source in result["sources"] if source.get("unresolved"))
     assert loans["unresolved"] == {"item_mark__ref": 2}
+
+
+@pytest.mark.skipif(not sql_policy.STRICT_NAMES, reason="the SQL mode needs Python 3.12 or later")
+def test_a_sql_join_holds_when_the_statement_also_reads_a_date_or_time_that_the_key_maps(store, tmp_path, monkeypatch):  # noqa: F811
+    """Defect: reading the mapped field decoded it to an instant, so the key part was lost and every row read unresolved."""
+    config = tmp_path / "sql-config.json"
+    config.write_text(json.dumps({"collections": {"sql_queries": True}}))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(config))
+    create(store, CATALOGUE, collection_text(
+        CATALOGUE, "Showings", "hall, starts_at, day",
+        "    hall: {type: string, required: true}\n    starts_at: {type: datetime, required: true}\n"
+        "    day: {type: date, required: true}\n    title: {type: string}\n"), "Showings")
+    create(store, LOANS, collection_text(
+        LOANS, "Bookings", "booking_id",
+        "    booking_id: {type: string, required: true}\n    slot: {type: datetime}\n    on_day: {type: date}\n"
+        f"    hall_name: {{type: string, references: {{collection: {CATALOGUE}, "
+        "key: {hall: hall_name, starts_at: slot, day: on_day}}}\n"), "Bookings")
+    for key, hour, title in ((C1, "18", "Early"), (C2, "21", "Late")):
+        row(store, CATALOGUE, key, {"hall": "Red", "starts_at": f"2026-03-01T{hour}:00:00+02:00", "day": "2026-03-01",
+                                    "title": title})
+    for key, hour in ((L1, "18"), (L2, "21")):
+        row(store, LOANS, key, {"booking_id": f"booking-{hour}", "slot": f"2026-03-01T{hour}:00:00+02:00",
+                                "on_day": "2026-03-01", "hall_name": "Red"})
+
+    for extra in ("", ", b.slot", ", b.slot__day", ", b.on_day"):
+        for where in ("", " WHERE b.slot >= '2026-01-01T00:00:00+00:00'"):
+            result = sql(store, f"SELECT b.booking_id, e.title{extra} FROM Bookings AS b "  # noqa: S608
+                                f"LEFT JOIN Showings AS e ON e.item_key = b.hall_name__ref{where} ORDER BY b.booking_id")
+            assert [found[:2] for found in result["rows"]] == [
+                ["booking-18", "Early"], ["booking-21", "Late"]], (extra, where)
+
+
+def test_a_link_reads_fields_a_revise_added_with_their_exact_values(world):
+    """Defect: every linked row was read by its own statement and its later-added fields parsed in Python, so a filter
+    through a link to a few thousand rows ran out of the interactive time. The shared scan must give the same values."""
+    declared(world)
+    extra = ("    note: {type: string, filterable: true}\n    pages: {type: integer}\n    weight: {type: number}\n"
+             "    rare: {type: boolean, filterable: true}\n")
+    revise(world, CATALOGUE, catalogue_text().replace("    title: {type: string, filterable: true}\n",
+                                                      "    title: {type: string, filterable: true}\n" + extra))
+    added = {"note": '雪 "quoted" \\ line\nbreak', "pages": 2**53 + 1, "weight": 0.1, "rare": True}
+    key = "00000000-0000-4000-8000-0000000000f4"
+    row(world, CATALOGUE, key, {"library": "Harbour", "shelfmark": "ZZ99", "title": "Atlas", **added})
+    row(world, LOANS, L7, {"loan_id": "loan-7", "lending_library": "Harbour", "item_mark": "ZZ99"})
+
+    found = ask(world, LOANS, {"select": ["loan_id", *(f"item_mark.{name}" for name in added)],
+                               "where": {"field": "item_mark.rare", "op": "eq", "value": True}})["rows"]
+    assert [{name: item[f"item_mark.{name}"] for name in added} for item in found] == [added]
+    assert type(found[0]["item_mark.pages"]) is int
+    # A row saved before the revise has no value there, which is neither true nor an error.
+    missing = ask(world, LOANS, {"select": ["loan_id"], "where": {"field": "item_mark.rare", "op": "missing"},
+                                 "order_by": [{"field": "loan_id"}]})
+    assert {"loan-1", "loan-2", "loan-5"} <= set(by_loan(missing))

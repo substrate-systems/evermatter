@@ -22,7 +22,7 @@ from typing import Any
 
 from .. import state_paths
 from .. import structured_collections as collections
-from ..collection_store import derived_rows, governance, reference_declarations
+from ..collection_store import derived_rows, governance, reference_declarations, typed_storage
 from .errors import QueryError
 
 #: Key values matched by one SQL statement, which keeps each statement's parameters few.
@@ -311,10 +311,38 @@ class BoundReference:
         A field that the caller may not read raises QUERY_FIELD_UNAVAILABLE. A link in a field is
         dropped when the caller may not read the page it names, as in any other query.
         """
+        return self._readable(self.session.lookup_values(self.collection_id, target.row_id, fields))
+
+    def read_many(self, targets: Sequence[Target], fields: Sequence[str]) -> dict[Target, dict]:
+        """What `read` gives for each of ``targets``, from one statement instead of one for each row.
+
+        A filter through a link reads every row it resolves to, and a statement a row ran out of the
+        interactive time at a few thousand rows.
+        """
+        if not targets:
+            return {}
+        from . import reductions
+
+        by_row = {target.row_id: target for target in targets}
+        sql, decode = reductions._scan_sql(
+            self.session, self.collection_id, self._target.layout,
+            "i.row_id IN (SELECT value FROM json_each(?))", tuple(sorted(fields)), with_row_id=True)
+        found = {}
+        self.session.check()
+        for raw in self.session.connection.execute(sql, (self.collection_id, json.dumps(list(by_row)))):
+            try:
+                row_id, values = decode(raw)
+            except (typed_storage.TypedStorageError, ValueError, TypeError) as error:
+                raise QueryError("QUERY_UNAVAILABLE") from error
+            found[by_row[row_id]] = self._readable(values)
+        self.session.check()
+        return found
+
+    def _readable(self, values: dict) -> dict:
+        """``values`` of a target row without the links to pages that the caller may not read."""
         # Lazy, as in `route.run`: that module imports the whole record layer.
         from ..record_governance import _LinkProjector
 
-        values = self.session.lookup_values(self.collection_id, target.row_id, fields)
         schema = self.manifest.schema.fields
         if any(_LinkProjector.carries_links(schema[name]) for name in values):
             if self._links is None:

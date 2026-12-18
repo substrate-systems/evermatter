@@ -225,7 +225,8 @@ def _unavailable(dotted: str) -> str:
 def _unresolved(unresolved: dict, *, whole_collection: bool) -> str:
     shown = [f"{item['reference']} {item['value']!r}"
              # A composite value names its row by every key field, so the warning shows each.
-             + "".join(f", {name}={text!r}" for name, text in item.get("key", {}).items())
+             + "".join(f", {name}={text!r}" if text is not None else f", {name} is empty"
+                       for name, text in item.get("key", {}).items())
              for item in unresolved["values"][:_WARN_VALUES]]
     rest = unresolved["total"] - len(shown)
     listed = ", ".join(shown) + (f", and {rest} more" if rest > 0 else "")
