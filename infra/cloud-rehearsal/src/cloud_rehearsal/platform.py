@@ -619,6 +619,8 @@ def ingress_routing(ingress_source_value: str) -> dict[str, Any]:
                     "headers": {
                         "customRequestHeaders": {
                             TRUSTED_INGRESS_HEADER: ingress_source_value,
+                            # A copy of wire_headers.alias; it goes with the release that drops the x-exomem-
+                            # spelling.
                             TRUSTED_INGRESS_HEADER.replace("x-exomem-", "x-evermatter-", 1): ingress_source_value,
                         }
                     }

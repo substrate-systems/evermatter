@@ -1241,9 +1241,9 @@ def _send_upload_session(
     except (OSError, ValueError, KeyError, TypeError):
         session = None
     if session is not None:
-        resumed: dict[str, str] = {}
-        wire_headers.write(resumed, upload_sessions.SECRET_HEADER, secret)
-        held = client.head(url, headers={**tus, **resumed})
+        # The upload secret stays on one spelling: the Cloud gateway rewrites that header into a capsule-bound
+        # value, so a second spelling would carry a different value and attach refuses a conflicting pair.
+        held = client.head(url, headers={**tus, upload_sessions.SECRET_HEADER: secret})
         if delegated and held.status_code == 410:
             # HEAD also returns 410 for a retained failed record. GET can still give its exact failure.
             offset = size
@@ -1295,8 +1295,7 @@ def _send_upload_session(
         records.mkdir(mode=0o700, parents=True, exist_ok=True)
         private_state.write_record(records, key, {"url": url, "secret": secret}, temp_suffix=".tmp", durable=True)
         private_state.sync_directory(records)
-    headers = dict(tus)
-    wire_headers.write(headers, upload_sessions.SECRET_HEADER, secret)
+    headers = {**tus, upload_sessions.SECRET_HEADER: secret}
     stalls = 0
     while offset < size:
         handle.seek(offset)

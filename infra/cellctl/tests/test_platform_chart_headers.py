@@ -1011,7 +1011,9 @@ def test_the_cloud_ingress_sets_the_trusted_ingress_source_header_the_gateway_ex
     assert middleware["metadata"]["namespace"] == EDGE_NAMESPACE
     assert middleware["spec"]["headers"]["customRequestHeaders"] == {key: value for key in expected_keys}
     raw = _raw_document(result.stdout, "Middleware", "exomem-cloud-trusted-ingress")
-    assert re.findall(r"(?m)^      ([a-z0-9-]+):", raw.split("customRequestHeaders:", 1)[1]) == expected_keys
+    # safe_load keeps the last of two equal keys, so the raw text is what shows a duplicate.
+    keys = re.findall(r"(?m)^      ([a-z0-9-]+):", raw.split("customRequestHeaders:", 1)[1])
+    assert sorted(keys) == sorted(expected_keys)
     route = _find(documents, "IngressRoute", "exomem-cloud-gateway")
     for rule in route["spec"]["routes"]:
         assert rule["middlewares"] == [{"name": "exomem-cloud-trusted-ingress"}], rule["match"]

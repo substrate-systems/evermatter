@@ -11,6 +11,7 @@
 {{- fail "cert-manager.clusterResourceNamespace must equal cellctl.namespace, where the ClusterIssuer's DNS-01 token is delivered" }}
 {{- end }}
 {{- $trustedIngressSourceHeader := .Values.cloudGateway.trustedIngressSourceHeader }}
+{{- /* A copy of wire_headers.alias for the chart; it goes with the release that drops the x-exomem- spelling. */}}
 {{- $trustedIngressSourceTwin := "" }}
 {{- if hasPrefix "x-exomem-" $trustedIngressSourceHeader }}
 {{- $trustedIngressSourceTwin = printf "x-evermatter-%s" (trimPrefix "x-exomem-" $trustedIngressSourceHeader) }}

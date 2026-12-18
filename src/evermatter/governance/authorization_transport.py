@@ -33,6 +33,7 @@ from .. import (
     capabilities,
     request_budget,
     state_paths,
+    wire_headers,
     write_intake,
     write_intake_access,
     write_intake_notice,
@@ -561,8 +562,7 @@ async def _send_refusal(send: Send, *, code: str) -> None:
             "headers": [
                 (b"content-type", b"application/json"),
                 (b"content-length", str(len(body)).encode()),
-                # Exomem spelling only: the error-code rename is owned by a separate change.
-                (b"x-exomem-error-code", code.encode()),
+                *wire_headers.write_pairs([(b"x-exomem-error-code", code.encode())]),
             ],
         }
     )

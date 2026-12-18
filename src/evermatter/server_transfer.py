@@ -1490,16 +1490,17 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     if status == 201 and "save" in ticket:
         body = _saved_answer(body)
         if not cloud_cell.is_cloud_issuer_family(ticket["principal"].issuer_family):
-            response_headers[upload_handoff.RECEIPT_HEADER] = _receipt_header(body)
+            wire_headers.write(response_headers, upload_handoff.RECEIPT_HEADER, _receipt_header(body))
     if "save" in ticket and cloud_cell.is_cloud_issuer_family(ticket["principal"].issuer_family):
         if status == 201:
             receipt_state = body["diagnostics"].get("state")
-            response_headers[upload_sessions.STATE_HEADER] = (
+            wire_headers.write(response_headers, upload_sessions.STATE_HEADER, (
                 upload_sessions.STATE_ALREADY_SAVED if receipt_state == upload_sessions.STATE_ALREADY_SAVED
                 else upload_sessions.STATE_SAVED
-            )
+            ))
         elif status == 202:
-            response_headers[upload_sessions.STATE_HEADER] = _bound_verdict(save) or upload_sessions.STATE_UNKNOWN
+            wire_headers.write(
+                response_headers, upload_sessions.STATE_HEADER, _bound_verdict(save) or upload_sessions.STATE_UNKNOWN)
     return _upload_response(body, status=status, headers=response_headers)
 
 
@@ -1564,7 +1565,8 @@ def _upload_response(body: dict, *, status: int = 200, headers: dict[str, str] |
             cut = plain[: _OUTCOME_HEADER_BYTES - len(_CUT_MARK)].decode("utf-8", "ignore")
             plain = cut.encode("utf-8") + _CUT_MARK
         if plain:
-            response.raw_headers.append((upload_handoff.OUTCOME_HEADER.lower().encode("ascii"), plain))
+            response.raw_headers.extend(
+                wire_headers.write_pairs([(upload_handoff.OUTCOME_HEADER.lower().encode("ascii"), plain)]))
     return response
 
 
@@ -2364,7 +2366,7 @@ def _tus_headers(
             save = (receipt.get("save") or (receipt.get("diagnostics") or {}).get("save")
                     if isinstance(receipt, Mapping) else None)
             state = _bound_verdict(save)
-        headers[upload_sessions.STATE_HEADER] = state
+        wire_headers.write(headers, upload_sessions.STATE_HEADER, state)
     return headers
 
 #: What a spent session-route ticket's refusal tells the caller, unless a save call issued the ticket.
@@ -2500,7 +2502,9 @@ async def _serve_session_create(
             headers=_tus_headers(
                 session,
                 Location=f"{upload_sessions.SESSIONS_PATH}/{session.id}",
-                **dict(wire_headers.write_pairs(((upload_sessions.SECRET_HEADER, secret),))),
+                # One spelling only: the Cloud gateway rewrites this header to a capsule-bound value and relays the
+                # cell's other headers, so a second spelling would reach the client with a conflicting value.
+                **{upload_sessions.SECRET_HEADER: secret},
             ),
         )
 
@@ -2725,6 +2729,7 @@ async def _serve_upload_session(
         )
     except upload_sessions.SessionError as exc:
         # Behind the gateway a bare 404 or 410 proves nothing; the mark says this cell knows the session is gone.
+        # One spelling only: the gateway consumes this mark and must never relay it, so it has no second name.
         gone = {upload_sessions.CELL_REFUSAL_HEADER: upload_sessions.SESSION_GONE} if cloud and exc.gone else {}
         return _tus_refusal(exc.code, exc.reason, exc.status, **gone)
     who = None
@@ -2784,7 +2789,7 @@ async def _serve_upload_session(
             outcome = answer["outcome"]
             view = {**view, "outcome": outcome, "receipt": answer}
             if not cloud:
-                headers[upload_handoff.RECEIPT_HEADER] = _receipt_header(answer)
+                wire_headers.write(headers, upload_handoff.RECEIPT_HEADER, _receipt_header(answer))
         return _upload_response({"outcome": upload_handoff.outcome_sentence(outcome), **view}, headers=headers)
     if request.method == "HEAD":
         if state == upload_sessions.FAILED:
