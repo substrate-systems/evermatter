@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.248.2](https://github.com/substrate-systems/evermatter/compare/v0.248.1...v0.248.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **packs:** hold skills with their collection and report a busy store as busy ([#4144](https://github.com/substrate-systems/evermatter/issues/4144)) ([c8c47b8](https://github.com/substrate-systems/evermatter/commit/c8c47b8d33da405ca25919d16d76d547cb5b0cdd))
+* **windows:** store large file numbers, resolve the vault path, and load every test module ([#4245](https://github.com/substrate-systems/evermatter/issues/4245)) ([2d0e3d3](https://github.com/substrate-systems/evermatter/commit/2d0e3d31f2a0b3c62681f7292977411e95014607))
+* **wording:** call the server the user's memory and knowledge and name the all-cells switch in its chart refusals ([#4198](https://github.com/substrate-systems/evermatter/issues/4198)) ([902b256](https://github.com/substrate-systems/evermatter/commit/902b25673c70279470cae209d533fe3f93858917))
+
 ## [0.248.1](https://github.com/substrate-systems/evermatter/compare/v0.248.0...v0.248.1) (2026-12-18)
 
 
