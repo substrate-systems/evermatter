@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 
 import pytest
+from fastmcp import Client
 from test_find_release_borrowed import EXTERNAL, RULE_ID, SCOPE_ID, _drop_caches
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 
-from evermatter import commands, find
+from evermatter import commands, find, server
+from evermatter.governance import principal
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from evermatter.ranking_config import DEFAULT_RANKING
 
@@ -29,6 +32,10 @@ PRIVATE_QUESTION = f"{PRIVATE}/Question.md"
 PRIVATE_LEASE = f"{PRIVATE}/Lease 2024.md"
 NEW_LEASE = f"{NOTES}/Lease 2025.md"
 SITE_RULES = f"{NOTES}/Site rules.md"
+OLD_BADGE = f"{NOTES}/Badge rule.md"
+PRIVATE_BADGE = f"{PRIVATE}/Badge rule next.md"
+PRIVATE_BADGE_LINK = f"[[{PRIVATE_BADGE[:-3]}]]"
+SITE_RULES_LINK = f"[[{SITE_RULES[:-3]}]]"
 
 PAGES = {
     COURIER: ("updated: 2025-01-01", "Larkline is the courier that takes our parcels to other countries."),
@@ -55,6 +62,12 @@ PAGES = {
     ),
     NEW_LEASE: ("updated: 2025-01-23\nstatus: active", "The garage is now rented by the month."),
     SITE_RULES: ("updated: 2025-01-24", "The landlord checks the fence, the gate and the lamps, and sees each permit."),
+    # Two pages replaced it, and `external` may see only the second.
+    OLD_BADGE: (
+        f'updated: 2025-01-26\nstatus: superseded\nsuperseded_by:\n  - "{PRIVATE_BADGE_LINK}"\n  - "{SITE_RULES_LINK}"',
+        "- [site access] Visitors wear a yellow badge. ^badge",
+    ),
+    PRIVATE_BADGE: ("updated: 2025-01-27\nstatus: active", "Guests sign the book at the desk."),
     # Each is a better match for the forklift question than the site rules are.
     **{
         f"{PRIVATE}/Forklift {number}.md": ("updated: 2025-01-25", "The forklift permit lapses soon.")
@@ -95,6 +108,23 @@ def _paths(root, query: str, who: RequestPrincipal = OWNER, **find_args) -> list
 
 def _matches(root, query: str, who: RequestPrincipal = OWNER, **find_args) -> list[tuple[str, dict | None]]:
     return [(hit["path"], hit.get("match")) for hit in _answer(root, query, who, **find_args)]
+
+
+def _over_mcp(monkeypatch, who: RequestPrincipal, query: str, **arguments) -> list[dict]:
+    """The hits that an MCP client bound to `who` receives from `search_memory`."""
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
+    mcp = server.build_server(require_auth=False)
+
+    async def call():
+        async with Client(mcp) as client:
+            return await client.call_tool(
+                "search_memory", {"query": query, "mode": "keyword", "detail": "full", **arguments}
+            )
+
+    payload = asyncio.run(call()).structured_content
+    answer = payload.get("result", payload)
+    return answer["hits"] if isinstance(answer, dict) else answer
 
 
 def test_a_plain_question_finds_the_page_that_answers_it_first(post) -> None:
@@ -156,3 +186,16 @@ def test_withheld_pages_at_the_top_of_the_ranking_do_not_empty_the_answer(post, 
     shallow = replace(DEFAULT_RANKING, candidate_multiplier=1, candidate_floor=1)
     monkeypatch.setattr(find, "_active_ranking", lambda: shallow)
     assert _paths(post, "When does the forklift permit lapse?", EXTERNAL, limit=1) == [SITE_RULES]
+
+
+@pytest.mark.parametrize(
+    ("level", "path", "field"), [("page", "path", "superseded_by"), ("unit", "parent_path", "parent_superseded_by")]
+)
+def test_a_superseded_hit_names_only_a_successor_that_the_caller_may_see(post, monkeypatch, level, path, field) -> None:
+    """Neither successor is among the results, so judging the results alone leaves the withheld one's name in the hit."""
+
+    def named(who, query):
+        return [(hit[path], hit.get(field)) for hit in _over_mcp(monkeypatch, who, query, result_level=level)]
+
+    assert (OLD_BADGE, [PRIVATE_BADGE_LINK, SITE_RULES_LINK]) in named(OWNER, "yellow badge")
+    assert named(EXTERNAL, "yellow badge") == [(OLD_BADGE, [SITE_RULES_LINK])]
