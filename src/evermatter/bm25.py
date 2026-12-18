@@ -885,7 +885,7 @@ def _score_few_candidates(
     # Accumulate in query order, including the scalar scorer's initial +0.0.
     contributions[:, 0] += 0.0
     totals = np.add.accumulate(contributions, axis=1)[:, -1]
-    return sorted(zip(paths, map(float, totals)), key=lambda item: (-item[1], item[0]))[:k]
+    return sorted(zip(paths, map(float, totals), strict=True), key=lambda item: (-item[1], item[0]))[:k]
 
 
 def score_token_corpus(
