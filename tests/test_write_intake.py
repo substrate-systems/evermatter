@@ -3493,6 +3493,10 @@ def test_a_bulk_write_with_malformed_rows_behind_the_queue_is_refused_at_once_an
             "expected_container_hash": snapshot}
     with pytest.raises(OpError, match=r"3 of 3 rows would be rejected .*INVALID_BULK_ROW: rows 0; SOURCE_REQUIRED: rows 1, 2"):
         _send(record, vault, bare, scope="principal:session-b")
+    # Past what any writer takes; a file collection's lower limit is its writer's to refuse.
+    with pytest.raises(OpError) as oversized:
+        _send(record, vault, {**bare, "rows": rows * 167}, scope="principal:session-b")
+    assert (oversized.value.code, oversized.value.details["maximum"]) == ("BULK_UPSERT_TOO_MANY_ROWS", 500)
     assert [item["ref"] for item in _queue_listing(vault)] == [first["queued_write"]["ref"]]
     paused.set()
     _wait_for_state(vault, first["queued_write"]["ref"], "applied")

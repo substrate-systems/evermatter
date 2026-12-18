@@ -1558,9 +1558,14 @@ def queue_refusal(arguments: Mapping[str, Any]) -> OpError | None:
     if arguments.get("action") != "bulk_upsert" or arguments.get("on_reject") not in {None, "abort"}:
         return None
     rows, source = arguments.get("rows"), arguments.get("source")
-    if not isinstance(rows, list | tuple) or not rows:
-        return OpError("INVALID_RECORD_ARGUMENTS",
-                       f"rows must be a list of 1 to {records.BULK_UPSERT_MAX_ROWS} row objects")
+    if not isinstance(rows, list | tuple):
+        return OpError("INVALID_RECORD_ARGUMENTS", "rows must be a list of row objects")
+    from .collection_store.writer import BULK_UPSERT_MAX_ROWS
+
+    # The arguments do not say which writer takes the rows, so only a count past the larger limit, the store's, is
+    # refused here. A file collection's lower limit stays with its writer.
+    if (size := records.bulk_size_refusal(rows, BULK_UPSERT_MAX_ROWS)) is not None:
+        return OpError(size.code, size.reason, details=size.details)
     if source is not None and not isinstance(source, str):
         return OpError("INVALID_RECORD_ARGUMENTS", "source must be the path of a preserved Sources or Evidence page")
     refusals = records.bulk_argument_refusals(rows, source)

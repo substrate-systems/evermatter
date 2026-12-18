@@ -52,14 +52,8 @@ def validate(rows, why, source, on_reject):
     records._validate_why(why)
     if on_reject not in {"abort", "skip"} or not isinstance(rows, list | tuple):
         raise collections.CollectionError("INVALID_BULK_ROWS", "rows must be a list and on_reject abort or skip")
-    if not rows:
-        raise collections.CollectionError("BULK_UPSERT_EMPTY", "rows must not be empty")
-    if len(rows) > BULK_UPSERT_MAX_ROWS:
-        raise collections.CollectionError("BULK_UPSERT_TOO_MANY_ROWS",
-            f"a bulk upsert takes at most {BULK_UPSERT_MAX_ROWS} rows per call; split the import "
-            "into batches chained by after_container_hash",
-            {"rows": len(rows), "maximum": BULK_UPSERT_MAX_ROWS,
-             "batches_needed": -(-len(rows) // BULK_UPSERT_MAX_ROWS), "chain_with": "after_container_hash"})
+    if (size := records.bulk_size_refusal(rows, BULK_UPSERT_MAX_ROWS)) is not None:
+        raise size
     if source is not None and type(source) is not str:
         raise collections.CollectionError("INVALID_BULK_ROWS", "source must be a string")
 
