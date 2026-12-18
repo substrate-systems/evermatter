@@ -54,14 +54,19 @@ A refusal SHALL read the same for a withheld and a missing target. When the writ
 - **WHEN** a writer who reads Catalogue but not `shelfmark` adds one loan with an existing shelfmark and one with a missing shelfmark
 - **THEN** both are refused alike
 
-### Requirement: A target that waits for its classes is not reported missing
+### Requirement: A row that waits for its classes never causes a final answer
 
-While a row of a target collection that the writer may read waits for the proof of its classes, an unresolved value SHALL get the retry answer that a write to a collection in that state gives. The answer SHALL be the same for a value that names a waiting row and for one that names no row. An import SHALL keep the batch for a later attempt and SHALL NOT reject its rows.
+While a row of a target collection that the writer may read waits for the proof of its classes, an unresolved value SHALL get the retry answer of a write to such a collection, whether it names a waiting row or none. A write, a bulk write and a revise SHALL give it before any other refusal of the value, and an import SHALL keep the batch for a later attempt. A retract or key change SHALL give it while a row of a consulted referring collection waits.
 
 #### Scenario: A book that was saved a moment ago
 
 - **WHEN** an owner adds a catalogue row, and a writer whose access depends on classes adds a loan that names it before its classes are proven
 - **THEN** the loan is answered with a retry, and the same write commits once the classes are proven
+
+#### Scenario: A loan that was saved a moment ago
+
+- **WHEN** such a writer retracts a catalogue row while a new loan that names it waits for its classes
+- **THEN** the retract is answered with a retry, and is refused with `RECORD_STILL_REFERENCED` once the writer may read the loan
 
 ### Requirement: Validation and commit give one answer on an enforced reference
 
@@ -135,7 +140,7 @@ While the inverse index of a consulted reference builds, a retract or a key chan
 
 ### Requirement: Turning enforcement on requires resolved rows
 
-A revise that turns `enforce` on, or that changes the target or mapping of an enforced reference, SHALL be refused with `REFERENCE_NOT_FOUND` while stored values do not resolve for the author. The refusal SHALL give the number of rows and at most 20 values, and revise validation SHALL give the same answer. A revise that turns `enforce` off SHALL NOT check the target.
+A revise that turns `enforce` on, or that changes the target or mapping of an enforced reference, SHALL be refused with `REFERENCE_NOT_FOUND` while stored values do not resolve for the author and no target row waits for its classes. The refusal SHALL give the number of rows and at most 20 values, and revise validation SHALL give the same answer. A revise that turns `enforce` off SHALL NOT check the target.
 
 #### Scenario: Stored loans name missing books
 

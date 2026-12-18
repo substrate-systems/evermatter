@@ -40,7 +40,11 @@ One function answers which values name no row. It reads on the writer's own conn
 
 A single write that fails the second check is refused with `REFERENCE_NOT_FOUND`. A bulk write is refused as a moved basis, which plans it again and then rejects the row. An import plans its batch again instead of failing the job.
 
-A target row's classes may still wait for their proof, for example just after another writer saved it. To a writer whose access depends on classes, such a row reads as withheld. While any row of a readable target collection waits, a value that does not resolve gets the retry answer that a write to such a collection already gives, not `REFERENCE_NOT_FOUND`. It gets that answer whether it names a waiting row or no row, so the answer reveals no key. An import leaves the batch for a later tick, as it does today for unassessed rows of its own collection.
+**Rows that wait for their proof.** A row's classes may still wait for their proof, for example just after another writer saved it. To a writer whose access depends on classes, such a row reads as withheld. That state is short, so it never gives a final answer. This rule comes before every `REFERENCE_NOT_FOUND` in this design, for writes, bulk writes, imports and revises:
+
+- While any row of a readable target collection waits, a value that does not resolve gets the retry answer of `RowsUnproven`, which a write to such a collection already gives. It gets that answer whether it names a waiting row or no row, so the answer reveals no key.
+- An import leaves the batch for a later tick, as `_LineagePending` does today. It does not pause the job.
+- A row whose classes are unknown, not waiting, reads as withheld. No later tick changes it, so a retry would never end.
 
 ### D4. Bulk writes and imports reject rows
 
@@ -54,7 +58,7 @@ After the row writes of a transaction, the writer looks up each key that the tra
 
 A key that enforced values name can therefore not be renamed directly. No single write moves a parent and its children, and bulk rows carry no item key. The refusal of a rename names the ways out: hold the reference as a row ref, empty the referring fields first, or turn `enforce` off for the rename. The refusal of a retract names its own: point the referring rows at another row, empty or retract them, or turn `enforce` off.
 
-Only references that the writer may read in full are consulted: the collection, the declaring field and every mapped field. A referring row that the writer may not read does not block and is not mentioned. The retract then succeeds, and the hidden row reads `unresolved`. Refusing instead would reveal that the row exists, and the writer could not act on the refusal.
+Only references that the writer may read in full are consulted: the collection, the declaring field and every mapped field. A referring row that the writer may not read does not block and is not mentioned. The retract then succeeds, and the hidden row reads `unresolved`. Refusing instead would reveal that the row exists, and the writer could not act on the refusal. While any row of a consulted referring collection waits for its proof (D3), the retract or key change gets the retry answer, whether or not a waiting row names the key.
 
 The lookup streams referring rows and stops at the 21st readable one. The refusal lists 20 by collection and item key, and says that there are more when a 21st exists. When releases differ by row, the lookup stops after 1,000 release decisions. A list that is then not empty refuses. An empty one lets the write pass, because a refusal would reveal hidden rows. A collection with one release for all rows needs no decision per row, so no limit applies to it.
 
@@ -66,7 +70,7 @@ The lookup in D5 needs the inverse index of each consulted reference. While one 
 
 ### D7. Turning enforcement on checks the stored rows
 
-Revise already reads and validates every stored row in `_prepare_revision`. When `enforce` turns on, or when the target or the mapping of an enforced reference changes, the same pass checks their values with D3's function. A value that does not resolve refuses the revise with `REFERENCE_NOT_FOUND`, the number of rows, and the first 20 values. `validate_revision` uses the same path, so it gives the same answer.
+Revise already reads and validates every stored row in `_prepare_revision`. When `enforce` turns on, or when the target or the mapping of an enforced reference changes, the same pass checks their values with D3's function. A value that does not resolve refuses the revise with `REFERENCE_NOT_FOUND`, the number of rows, and the first 20 values. While the target has waiting rows, it gets the retry answer of D3 instead. `validate_revision` uses the same path, so it gives the same answer.
 
 The inverse index cannot answer this. A new reference has no entries yet, and a malformed value never gets one.
 
