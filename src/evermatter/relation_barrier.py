@@ -24,7 +24,7 @@ absent one, and the menu is built from the writer's own page and the pages the w
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
@@ -145,19 +145,22 @@ def generic_lines_refusal(
     )
 
 
-def is_untyped_refusal(error: BaseException | None) -> bool:
-    """Whether `error`, or the error that it was raised from, is the barrier's refusal of a generic relation or a plain link.
+def causes(error: BaseException | None) -> Iterator[BaseException]:
+    """`error` and the errors it was raised from, each once.
 
-    A writer wraps the barrier's `SemanticWriteError` in its own error type (`NoteError`, `EditError`),
-    and the surface wraps that again, so the code is read down the `__cause__` chain.
+    A writer wraps a refusal in its own error type (`NoteError`, `EditError`, `ObserveMemoryError`), and the surface
+    wraps that again, so a refusal's code is read down the `__cause__` chain.
     """
     seen: set[int] = set()
     while error is not None and id(error) not in seen:
-        if getattr(error, "code", None) in UNTYPED_CODES:
-            return True
         seen.add(id(error))
+        yield error
         error = error.__cause__
-    return False
+
+
+def is_untyped_refusal(error: BaseException | None) -> bool:
+    """Whether `error`, or the error that it was raised from, is the barrier's refusal of a generic relation or a plain link."""
+    return any(getattr(cause, "code", None) in UNTYPED_CODES for cause in causes(error))
 
 
 #: A `## Relations` bullet and a `related:` entry both author a plain link; a body wikilink (a prose

@@ -19,6 +19,7 @@ import sqlite3
 import threading
 import time
 import tracemalloc
+import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
@@ -55,6 +56,7 @@ from evermatter import (
     relation_options,
     relation_registry,
     request_budget,
+    save_answer,
     semantic_contract,
     semantic_index,
     server_transfer,
@@ -2456,9 +2458,9 @@ def _write_a_page_that_links_the_hub(vault: Path) -> None:
     )
 
 
-def _refused_before_queueing(vault: Path, command: str, call: dict, *, first: str) -> ValueError:
+def _refused_before_queueing(vault: Path, command: str, call: dict, *, first: str) -> ValueError | OpError:
     """The refusal of a save sent behind the queued `first`, with proof that nothing queued for it."""
-    with pytest.raises(ValueError) as refused:
+    with pytest.raises((ValueError, OpError)) as refused:
         _send(_command(command), vault, call, scope="principal:session-b")
     assert [item["ref"] for item in _queue_listing(vault)] == [first]
     return refused.value
@@ -3181,6 +3183,110 @@ def test_an_observation_of_a_page_that_a_queued_note_creates_is_queued_not_refus
     _wait_for_state(vault, note["queued_write"]["ref"], "applied")
     _wait_for_state(vault, observation["queued_write"]["ref"], "applied")
     assert "Keep each step small" in (vault / created).read_text(encoding="utf-8")
+
+
+def _queue_a_note_and_hold_the_replay(vault: Path, holder, monkeypatch: pytest.MonkeyPatch, number: int):
+    """Queue a `remember` of "Queued save <number>" and keep its replay from running until the event is set."""
+    paused = threading.Event()
+    real_claim = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
+    with _Hold(holder, vault):
+        note = _send(_command("remember"), vault, _remember_kwargs(vault, number))
+    assert note["state"] == "queued"
+    return note["queued_write"]["ref"], paused
+
+
+def test_an_observation_of_an_unknown_note_is_refused_behind_a_queued_note_that_cannot_create_it(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: any queued note kept an observation of a mistyped title queued, because the save might create that page,
+    so the typo failed NOT_FOUND only at its replay. A queued note creates the page its own title names and no
+    other, so a title that it does not name is refused at once with the commit's refusal."""
+    _writer, holder = managers
+    call = {**_ADD_TO_THE_FLAG_PAGE, "path": "Zebra migration ledger"}
+    _warm_the_corpus(vault)
+    with pytest.raises((ValueError, OpError)) as committed:
+        _send(_command("observe_memory"), vault, call)
+    note, paused = _queue_a_note_and_hold_the_replay(vault, holder, monkeypatch, 8)
+    try:
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(_command("observe_memory"), vault, call, scope="principal:session-b")
+        assert _code_and_message(refused.value)[0] == _code_and_message(committed.value)[0] == "NOT_FOUND"
+        assert [item["ref"] for item in _queue_listing(vault)] == [note]
+    finally:
+        paused.set()
+    _wait_for_state(vault, note, "applied")
+
+
+@pytest.mark.parametrize("name", ["queued SAVE 8", "queued-save-8", "queued-save-8.md"],
+                         ids=["title", "file-name", "file-name-with-suffix"])
+def test_an_observation_of_a_name_a_queued_note_gives_its_page_is_queued_and_applies(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    """The observation names the page by the queued note's title, written in another case, or by the file name that
+    the note will get. The page does not exist yet, so the observation waits for the note and then lands on it.
+    Defect: the check compared titles only, so the file name of a queued note was refused as an unknown page."""
+    _writer, holder = managers
+    _warm_the_corpus(vault)
+    note, paused = _queue_a_note_and_hold_the_replay(vault, holder, monkeypatch, 8)
+    try:
+        observation = _send(_command("observe_memory"), vault, {**_ADD_TO_THE_FLAG_PAGE, "path": name},
+                            scope="principal:session-b")
+        assert observation["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, note, "applied")
+    _wait_for_state(vault, observation["queued_write"]["ref"], "applied")
+    created = vault / "Knowledge Base/Notes/Insights/queued-save-8.md"
+    assert "Keep each step small" in created.read_text(encoding="utf-8")
+
+
+def _note_citing_a_missing_source() -> dict:
+    return {
+        "content": "# Cites a source\n\n## Observations\n\n- [operating constraint] A cited source must exist #reliability\n",
+        "title": "Cites a source", "slug": "cites-a-source", "suggestions": False,
+        "sources": ["Knowledge Base/Sources/Nothing/missing.md"],
+    }
+
+
+def test_a_note_citing_a_source_that_does_not_exist_is_refused_behind_an_unrelated_save(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the check before queueing dropped the unresolved-source refusal, so a note citing a source the vault
+    does not hold came back queued and failed only at its replay, though no open observation can add a source."""
+    _writer, holder = managers
+    call = _note_citing_a_missing_source()
+    _warm_the_corpus(vault)
+    with pytest.raises((ValueError, OpError)) as committed:
+        _send(_command("remember"), vault, call)
+    assert _code_and_message(committed.value)[0] == "UNRESOLVED_SOURCE_CITATION"
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(_command("remember"), vault, call, scope="principal:session-b")
+        assert _code_and_message(refused.value) == _code_and_message(committed.value)
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_note_citing_a_source_waits_for_a_queued_note_that_may_add_it(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A queued note adds a page, which may be the source that the later note cites, so the citing note queues and its
+    replay judges the citation against what the vault then holds."""
+    _writer, holder = managers
+    _warm_the_corpus(vault)
+    note, paused = _queue_a_note_and_hold_the_replay(vault, holder, monkeypatch, 8)
+    try:
+        citing = _send(_command("remember"), vault, _note_citing_a_missing_source(), scope="principal:session-b")
+        assert citing["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, note, "applied")
+    failed = _wait_for_state(vault, citing["queued_write"]["ref"], "failed")
+    assert failed["error"]["code"] == "UNRESOLVED_SOURCE_CITATION"
 
 
 def test_the_intake_command_without_a_vault_says_what_to_set_and_exits_1(
@@ -8524,7 +8630,7 @@ def test_a_reclaimed_refusal_does_not_wait_on_the_queue_while_it_holds_the_idemp
 @pytest.mark.parametrize(("typed", "says"), [
     ("Gradual percentage rollouts beat big-bang feature release",
      ["Gradual percentage rollout beats big-bang feature releases", _FLAG_PAGE, "Send the call again with one of them"]),
-    ("Zebra migration ledger", ["no close title was found", capabilities.active_tools_text("find"),
+    ("Zebra migration ledger", ["no close title was found", capabilities.active_tools_text("ask_memory"),
                                 capabilities.active_tools_text("remember")]),
 ], ids=["a-near-title", "no-near-title"])
 def test_an_observation_of_an_unknown_note_behind_the_queue_is_refused_naming_what_to_change(
@@ -8675,3 +8781,332 @@ def test_a_replacement_of_a_profile_page_is_refused_before_it_queues(
         paused.set()
     _wait_for_state(vault, first, "applied")
     _wait_for_state(vault, ordinary["queued_write"]["ref"], "applied")
+
+
+_UNKNOWN_KIND = {**_ADD_TO_THE_FLAG_PAGE, "kind": "no_such_kind"}
+
+
+def test_an_observation_of_a_kind_the_registry_does_not_admit_is_refused_before_it_queues(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: an observation of a kind that the registry does not hold queued behind another save and failed
+    UNSUPPORTED_SEMANTIC_KIND only at its replay, though no queued save could register the kind. The call now gets the
+    commit's refusal, with nothing queued for it."""
+    _writer, holder = managers
+    _warm_the_corpus(vault)
+    with pytest.raises((ValueError, OpError)) as committed:
+        _send(_command("observe_memory"), vault, _UNKNOWN_KIND)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        refused = _refused_before_queueing(vault, "observe_memory", _UNKNOWN_KIND, first=first)
+        assert _code_and_message(refused) == _code_and_message(committed.value)
+        assert _code_and_message(refused)[0] == "UNSUPPORTED_SEMANTIC_KIND"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_an_observation_of_an_unknown_kind_queues_behind_a_save_that_may_change_the_registry(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A queued edit of a page's front matter may edit a registry's overlay, which can add the kind, so the
+    observation queues and its replay judges the kind against the registry the edit left."""
+    _writer, holder = managers
+    park = {"path": _FLAG_PAGE, "why": "park the page", "operation": {
+        "kind": "patch_frontmatter", "field": "status", "value": "draft"}}
+    _warm_the_corpus(vault)
+    paused = threading.Event()
+    real_claim = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
+    with _Hold(holder, vault):
+        first = _send(_command("edit_memory"), vault, park)["queued_write"]["ref"]
+        observation = _send(_command("observe_memory"), vault, _UNKNOWN_KIND, scope="principal:session-b")
+    try:
+        assert observation["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    failed = _wait_for_state(vault, observation["queued_write"]["ref"], "failed")
+    assert failed["error"]["code"] == "UNSUPPORTED_SEMANTIC_KIND"
+
+
+@pytest.mark.parametrize("name", ["games", "Knowledge Base/Notes/Profiles/games"], ids=["title", "path-without-extension"])
+def test_an_observation_naming_a_profile_page_by_its_title_is_refused_before_it_queues(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    """Defect: only a profile page named by the path of its file got the PROFILE_PREVIEW_REQUIRED refusal at once; named
+    by its title, or by a path without the `.md` suffix, the observation queued behind another save and failed at its
+    replay. The call now gets the commit's refusal, with nothing queued for it."""
+    _writer, holder = managers
+    _write_the_profile_page(vault)
+    line = {"path": name, "operation": "add", "category": "rule", "content": "Prefer short sessions."}
+    _warm_the_corpus(vault)
+    with pytest.raises((ValueError, OpError)) as committed:
+        _send(_command("observe_memory"), vault, line)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        refused = _refused_before_queueing(vault, "observe_memory", line, first=first)
+        assert _code_and_message(refused) == _code_and_message(committed.value)
+        assert _code_and_message(refused)[0] == "PROFILE_PREVIEW_REQUIRED"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+@pytest.mark.parametrize("name", [_PROFILE_PAGE, "games"], ids=["path", "title"])
+def test_an_observation_of_a_profile_page_that_a_queued_edit_retypes_is_queued_and_applies(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    """A queued edit that sets the profile page's type makes it an ordinary page before the observation replays, so the
+    observation queues, whatever page the edit's own front matter change names, and lands without a preview."""
+    _writer, holder = managers
+    _write_the_profile_page(vault)
+    retype = {"path": _PROFILE_PAGE, "why": "retype the page", "operation": {
+        "kind": "patch_frontmatter", "field": "type", "value": "insight"}}
+    token = commands.op_edit_memory(vault, **{**retype, "validate_only": True})["semantic"]["transition_token"]
+    line = {"path": name, "operation": "add", "category": "rule", "content": "Prefer short sessions."}
+    _warm_the_corpus(vault)
+    paused = threading.Event()
+    real_claim = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
+    with _Hold(holder, vault):
+        edit = _send(_command("edit_memory"), vault, {
+            **retype, "operation": {**retype["operation"], "transition_token": token}})
+        observation = _send(_command("observe_memory"), vault, line, scope="principal:session-b")
+    try:
+        assert edit["state"] == observation["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, edit["queued_write"]["ref"], "applied")
+    _wait_for_state(vault, observation["queued_write"]["ref"], "applied")
+    assert "Prefer short sessions." in (vault / _PROFILE_PAGE).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("line", [
+    {**_UNKNOWN_KIND, "path": "Gradual percentage rollout beats big-bang feature releases"},
+    {"path": "games", "operation": "add", "category": "rule", "content": "Prefer short sessions."},
+], ids=["unknown-kind", "profile-page"])
+def test_an_observation_by_title_queues_behind_a_replacement_that_may_move_the_title(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch, line: dict,
+) -> None:
+    """Both refusals read the page that the title names now. A queued replacement adds a page, which can take the
+    title with another type or project, so the observation is left to its replay."""
+    _writer, holder = managers
+    _write_the_profile_page(vault)
+    _warm_the_corpus(vault)
+    successor = {**_SUCCESSOR, "content": "# Rollout\n\n## Observations\n\n- [operating constraint] Keep retries bounded\n"}
+    paused = threading.Event()
+    real_claim = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
+    with _Hold(holder, vault):
+        first = _send(_command("replace_memory"), vault, successor)["queued_write"]["ref"]
+        observation = _send(_command("observe_memory"), vault, line, scope="principal:session-b")
+    try:
+        assert observation["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+_UNKNOWN_LEDGER = "Nonexistent ledger"
+_NEW_LEDGER = "Ledger of new entries"
+
+
+def _a_ledger_manifest_titled(title: str) -> tuple[str, str]:
+    """The ledger manifest under another title and id, and the path it is created at."""
+    text = LEDGER_MANIFEST_TEXT.replace("title: Publications ledger", f"title: {title}").replace(
+        "5e9d1e2f-8f0a-4b6c-9d21-6f0f4a2b7c31", str(uuid.uuid4()))
+    return text, f"Knowledge Base/Records/{title}/_collection.md"
+
+
+def _queue_saves_and_hold_the_replay(vault: Path, holder, monkeypatch: pytest.MonkeyPatch, *calls: tuple[str, dict]):
+    """Queue each of `calls` (command name, arguments) under a held boundary, and keep the drainer from applying them."""
+    paused = threading.Event()
+    real_claim = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
+    refs = []
+    with _Hold(holder, vault):
+        for name, arguments in calls:
+            receipt = _send(_command(name), vault, arguments)
+            assert receipt["state"] == "queued", receipt
+            refs.append(receipt["queued_write"]["ref"])
+    return refs, paused
+
+
+def _append_to(collection: str) -> dict:
+    return {"action": "append", "collection": collection, "item": ledger_item(), "why": "record an entry"}
+
+
+@pytest.mark.parametrize("command", ["record_memory", "plan_memory"])
+def test_a_save_to_a_collection_title_the_catalogue_does_not_hold_is_refused_before_it_queues(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str,
+) -> None:
+    """Defect: any queued save kept a record or plan save to a mistyped collection title queued, because the save might
+    create that collection, so the typo failed INVALID_COLLECTION_PATH only at its replay, after the sender had been
+    told that the save was accepted. A queued note creates no collection, so the commit's refusal comes at once."""
+    _writer, holder = managers
+    setup_ledger_collection(vault)
+    call = (_append_to(_UNKNOWN_LEDGER) if command == "record_memory" else
+            {"action": "add", "collection": _UNKNOWN_LEDGER, "why": "plan the work", "item": {"title": "Ship it"}})
+    with pytest.raises(OpError) as committed:
+        _send(_command(command), vault, call)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        refused = _refused_before_queueing(vault, command, call, first=first)
+    finally:
+        paused.set()
+    assert isinstance(refused, OpError)
+    assert (refused.code, refused.message) == (committed.value.code, committed.value.message)
+    assert refused.code == "INVALID_COLLECTION_PATH"
+    assert refused.remediation == committed.value.remediation
+    _wait_for_state(vault, first, "applied")
+
+
+@pytest.mark.parametrize("spelled", [_UNKNOWN_LEDGER.upper(), f"  {_UNKNOWN_LEDGER}  "], ids=["case", "padding"])
+def test_a_save_to_a_missing_collection_title_is_refused_in_any_spelling_of_the_title(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, spelled: str,
+) -> None:
+    """The commit compares titles by their key, so a title that differs only in case or padding is as missing as the
+    title itself; a wrong spelling of the check must not let it queue."""
+    _writer, holder = managers
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        refused = _refused_before_queueing(vault, "record_memory", _append_to(spelled), first=first)
+    finally:
+        paused.set()
+    assert refused.code == "INVALID_COLLECTION_PATH"
+    _wait_for_state(vault, first, "applied")
+
+
+@pytest.mark.parametrize("spelled", ["Publications ledger", "PUBLICATIONS LEDGER", LEDGER_COLLECTION_PATH],
+                         ids=["title", "title-in-capitals", "path"])
+def test_a_save_to_a_collection_the_catalogue_holds_queues_as_before(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, spelled: str,
+) -> None:
+    """A collection that exists, named by its title in any case or by its path, is no business of the title check, so
+    its saves queue behind an open save and are applied."""
+    _writer, holder = managers
+    setup_ledger_collection(vault)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(_command("record_memory"), vault, _append_to(spelled), scope="principal:session-b")
+        assert receipt["state"] == "queued", receipt
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+
+
+def _another_collection_created(name: str) -> tuple[str, dict]:
+    """A queueable save that creates the ledger collection `name`, as `(command, arguments)`."""
+    text, path = _a_ledger_manifest_titled(name)
+    return "record_memory", {"action": "create", "manifest_path": path, "manifest_text": text,
+                             "why": f"create the {name}"}
+
+
+def test_a_save_to_a_collection_title_that_a_queued_save_creates_queues_and_applies(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A collection that a queued save creates under that title exists before this save replays, so the save queues and is
+    applied behind it, whether the creation is open when the save is sent or accepted since."""
+    _writer, holder = managers
+    (created,), paused = _queue_saves_and_hold_the_replay(
+        vault, holder, monkeypatch, _another_collection_created(_NEW_LEDGER))
+    try:
+        receipt = _send(_command("record_memory"), vault, _append_to(_NEW_LEDGER), scope="principal:session-b")
+        assert receipt["state"] == "queued", receipt
+    finally:
+        paused.set()
+    _wait_for_state(vault, created, "applied")
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+
+
+def test_a_save_to_a_missing_collection_title_is_refused_behind_a_queued_creation_of_another_title(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A save that creates a collection under a different title cannot give this one its title, so it does not keep the
+    mistyped title queued."""
+    _writer, holder = managers
+    (created,), paused = _queue_saves_and_hold_the_replay(
+        vault, holder, monkeypatch, _another_collection_created("Ledger of other entries"))
+    try:
+        refused = _refused_before_queueing(vault, "record_memory", _append_to(_UNKNOWN_LEDGER), first=created)
+    finally:
+        paused.set()
+    assert refused.code == "INVALID_COLLECTION_PATH"
+    _wait_for_state(vault, created, "applied")
+
+
+def test_a_save_to_a_missing_collection_title_queues_behind_a_queued_save_that_may_retitle_a_collection(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A queued edit that sets the front matter of a page may retitle a collection manifest, and its value is no
+    title that the check can read, so the save waits for it instead of being refused on a title that may then exist."""
+    _writer, holder = managers
+    manifest = setup_ledger_collection(vault)
+    retitle = {"path": LEDGER_COLLECTION_PATH, "why": "retitle the ledger",
+               "operation": {"kind": "patch_frontmatter", "field": "title", "value": _UNKNOWN_LEDGER}}
+    (edit,), paused = _queue_saves_and_hold_the_replay(vault, holder, monkeypatch, ("edit_memory", retitle))
+    try:
+        receipt = _send(_command("record_memory"), vault, _append_to(_UNKNOWN_LEDGER), scope="principal:session-b")
+        assert receipt["state"] == "queued", receipt
+    finally:
+        paused.set()
+    _wait_for_state(vault, edit, "applied")
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    assert f"title: {_UNKNOWN_LEDGER}" in manifest.read_text(encoding="utf-8")
+
+
+@contextmanager
+def _save_in_flight(command: str, arguments: dict):
+    """Another request's save that has entered and not yet answered, listed as the busy intake lists it."""
+    entered, answered = threading.Event(), threading.Event()
+
+    def request() -> None:
+        with save_answer.listed(save_answer.entry_for(_command(command), arguments)):
+            entered.set()
+            answered.wait(10)
+
+    thread = threading.Thread(target=request, daemon=True)
+    thread.start()
+    assert entered.wait(5)
+    try:
+        yield
+    finally:
+        answered.set()
+        thread.join(10)
+
+
+_RETITLING_EDIT = ("edit_memory", {"path": LEDGER_COLLECTION_PATH, "why": "retitle the ledger", "operation": {
+    "kind": "patch_frontmatter", "field": "title", "value": _NEW_LEDGER}})
+
+
+@pytest.mark.parametrize(("in_flight", "refused"), [
+    pytest.param(_another_collection_created(_NEW_LEDGER), False, id="creation-of-the-same-title"),
+    pytest.param(_RETITLING_EDIT, False, id="edit-that-may-retitle"),
+    pytest.param(_another_collection_created("Ledger of other entries"), True, id="creation-of-another-title"),
+])
+def test_a_save_to_a_missing_collection_title_follows_the_collection_a_save_in_flight_creates(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, in_flight: tuple[str, dict], refused: bool,
+) -> None:
+    """A save that has entered and not answered may commit before this one replays, so the missing title is refused
+    only where that save cannot give the title."""
+    _writer, holder = managers
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    command, creation = in_flight
+    receipt = None
+    try:
+        with _save_in_flight(command, creation):
+            if refused:
+                error = _refused_before_queueing(vault, "record_memory", _append_to(_NEW_LEDGER), first=first)
+                assert error.code == "INVALID_COLLECTION_PATH"
+            else:
+                receipt = _send(_command("record_memory"), vault, _append_to(_NEW_LEDGER), scope="principal:session-b")
+                assert receipt["state"] == "queued", receipt
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    if receipt is not None:
+        # The save in flight here is only listed, never committed, so the replay finds no collection and says so.
+        failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
+        assert failed["error"]["code"] == "INVALID_COLLECTION_PATH"
