@@ -2767,6 +2767,8 @@ class StoreServer:
         name = (f"store.read_beside@{_call_site(sys._getframe(1))}"[:call_spans.NAME_MAX_CHARS] if on_path
                 else "store.read_beside")
         with call_spans.span(name, fields), ExitStack() as bounds:
+            # Each try's budgeted lends reuse the readers that the read already opened; they close when it ends.
+            bounds.enter_context(connection.read_readers())
             deadline = None
             # The read's slot sits in its own stack, so a pause between two tries can give it back (design D6).
             held = bounds.enter_context(ExitStack())

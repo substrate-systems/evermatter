@@ -1276,22 +1276,130 @@ def _open_read_only(
 
 @contextmanager
 def _budgeted_reader(path, *, head: bool, oldest: int, checkpoint):
-    """An exclusive lend for a busy proof. A locked reader leaves the save to replay."""
+    """An exclusive lend for a busy proof. A locked reader leaves the save to replay.
+
+    Inside ``read_readers`` a reader that an earlier lend of the same read gave back is lent again, so the read
+    opens each class of reader once instead of once per lend.
+    """
     checkpoint()
-    # A first reader can meet a brief lock as it opens: another connection rebuilding the WAL index, or
-    # the last one checkpointing as it closes. A Records read waits it out within its allowance.
-    allowance = max(0.0, min(BUSY_TIMEOUT_MS / 1000, checkpoint.remaining()))
-    wait_ms = int(allowance * 1000) if checkpoint.waits_for_store_locks else 0
-    conn, version = _open_read_only(
-        path, wait_ms, checkpoint=checkpoint, governed=not head, settled_busy_ms=0 if wait_ms else None,
-    )
-    with closing(conn), checked_sql(conn, checkpoint, on_steps=checkpoint.store_sql_progress):
-        if version < oldest:
-            raise CollectionStoreError(
-                "COLLECTION_STORE_SCHEMA_PENDING", "the collection store has not been migrated by its writer yet")
-        if head:
-            conn.set_authorizer(_head_only)
-        yield conn
+    kept = _READ_READERS.get()
+    reused = None if kept is None else kept.take(path, head)
+    identity = None
+    if reused is None:
+        # A first reader can meet a brief lock as it opens: another connection rebuilding the WAL index, or
+        # the last one checkpointing as it closes. A Records read waits it out within its allowance.
+        allowance = max(0.0, min(BUSY_TIMEOUT_MS / 1000, checkpoint.remaining()))
+        wait_ms = int(allowance * 1000) if checkpoint.waits_for_store_locks else 0
+        before = None if kept is None else _identity_or_none(path)
+        # The settled busy timeout is 0 either way, so a reader lent again never waits longer than a fresh one.
+        conn, version = _open_read_only(
+            path, wait_ms, checkpoint=checkpoint, governed=not head, settled_busy_ms=0 if wait_ms else None,
+        )
+        if before is not None and _identity_or_none(path) == before:
+            identity = before
+    else:
+        conn, identity = reused
+    healthy = False
+    try:
+        with checked_sql(conn, checkpoint, on_steps=checkpoint.store_sql_progress):
+            if reused is not None:
+                # As a pooled lend does: the path still names this reader's file, so only its schema is read again.
+                version = _recorded_version(conn)
+                if version > schema.SCHEMA_VERSION:
+                    raise CollectionStoreError(
+                        "COLLECTION_STORE_SCHEMA_NEWER",
+                        str(schema.SchemaVersionError(version, schema.SCHEMA_VERSION)))
+            if version < oldest:
+                raise CollectionStoreError(
+                    "COLLECTION_STORE_SCHEMA_PENDING", "the collection store has not been migrated by its writer yet")
+            if head:
+                conn.set_authorizer(_head_only)
+            yield conn
+        healthy = identity is not None and _reusable(conn)
+    finally:
+        if not (healthy and kept.give_back(path, head, conn, identity)):
+            _close_quietly(conn)
+
+
+def _identity_or_none(path) -> tuple[int, int] | None:
+    try:
+        return _file_identity(path)
+    except OSError:
+        return None
+
+
+def _reusable(conn: sqlite3.Connection) -> bool:
+    """Whether a later lend of the same read may take ``conn``: no snapshot held and no governed view still bound."""
+    from ..vault_store import governed_views
+
+    # A binding left in place would carry one caller's admitted view into the next lend.
+    return governed_views.bound(conn) is None and _quiet(conn)
+
+
+class _ReadReaders:
+    """The budgeted readers that one store read gave back, for its later lends (``read_readers``).
+
+    A reader is lent to one borrower at a time, on any thread of the read. The lock covers bookkeeping only.
+    """
+
+    #: Idle readers kept per path and protection class; a lend that finds none opens one.
+    IDLE_PER_CLASS = 2
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._closed = False
+        self._idle: dict[tuple[str, bool], list[_Idle]] = {}
+
+    def take(self, path, head: bool) -> tuple[sqlite3.Connection, tuple[int, int]] | None:
+        with self._lock:
+            idle = self._idle.get((str(path), head))
+            reader = idle.pop() if idle else None
+        if reader is None:
+            return None
+        if _identity_or_none(path) != reader.identity:
+            # The path names another file now: this lend opens its own reader.
+            _close_quietly(reader.conn)
+            return None
+        return reader.conn, reader.identity
+
+    def give_back(self, path, head: bool, conn: sqlite3.Connection, identity: tuple[int, int]) -> bool:
+        with self._lock:
+            idle = self._idle.setdefault((str(path), head), [])
+            if self._closed or len(idle) >= self.IDLE_PER_CLASS:
+                return False
+            idle.append(_Idle(conn, identity))
+            return True
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            idle = [reader for readers in self._idle.values() for reader in readers]
+            self._idle.clear()
+        for reader in idle:
+            _close_quietly(reader.conn)
+
+
+_READ_READERS: ContextVar[_ReadReaders | None] = ContextVar("collection_store_read_readers", default=None)
+
+
+@contextmanager
+def read_readers() -> Iterator[None]:
+    """Let the budgeted lends of one read reuse the readers it opened, and close them when the read ends.
+
+    Each fresh reader pays a connect, a schema parse, the governed views and its pragmas. A lent-again reader holds
+    no snapshot (``_quiet``), so it reads the latest commit as a fresh one would. A scope inside another keeps the
+    outer one's readers.
+    """
+    if _READ_READERS.get() is not None:
+        yield
+        return
+    readers = _ReadReaders()
+    token = _READ_READERS.set(readers)
+    try:
+        yield
+    finally:
+        _READ_READERS.reset(token)
+        readers.close()
 
 
 _PINS_GUARD = threading.Lock()
