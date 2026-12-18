@@ -455,9 +455,7 @@ def record_memory(
                 output_format=_query_output_format(output_format),
                 agent_history=history,
             ), profile="records")
-            # A file collection keeps no commit time, and a file's modification time is not the row's.
-            record_currency.mark_unknown(reply.get("rows") or (), manifest.schema.fields)
-            return reply
+            return {**reply, "row_ages": record_currency.UNKNOWN} if reply.get("rows") else reply
         if action == "history":
             assert collection is not None
             return record_history.read(

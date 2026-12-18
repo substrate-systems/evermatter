@@ -103,24 +103,17 @@ class PageAges:
 def for_page(session, collection_id: str, items: str) -> PageAges:
     """The ages of a version-1 row page of ``collection_id`` read through ``session``.
 
-    A store row gets its last change and notes; a derived file's row says its age is unknown; a caller whose field
-    plan withholds a field gets no age, and the reply says so, since a write to that field would move it; a row whose
-    link egress may hold back from the caller says so in its own `changed` (`held_links`).
+    A store row gets its last change and notes. For a derived file's rows the reply says once that ages are unknown.
+    A caller whose field plan withholds a field gets no age, and the reply says so, since a write to that field would
+    move it. A row whose link egress may hold back from the caller says so in its own `changed` (`held_links`).
     """
     from .. import record_currency
 
     fields = session.full_fields(collection_id)
     if fields is None:
         return PageAges(0, lambda rows, ids: {"row_ages": record_currency.WHOLE_ROWS_ONLY} if rows else {})
-    widest = record_currency.widest(fields)
     if items != _STORE_ITEMS:
-        reserve = _added_bytes({record_currency.BASIS_SLOTS[-1]: record_currency.UNKNOWN})
-
-        def unknown(rows, ids):
-            record_currency.mark_unknown(rows, fields)
-            return {}
-
-        return PageAges(reserve, unknown)
+        return PageAges(0, lambda rows, ids: {"row_ages": record_currency.UNKNOWN} if rows else {})
 
     links = held_links(session.vault_root, fields)
 
@@ -130,7 +123,7 @@ def for_page(session, collection_id: str, items: str) -> PageAges:
                              record_currency.owner_day(session.vault_root), links)
         return {}
 
-    return PageAges(_added_bytes(widest), aged)
+    return PageAges(_added_bytes(record_currency.widest(fields)), aged)
 
 
 # The relation a store-backed query reads; a derived file collection reads its own.

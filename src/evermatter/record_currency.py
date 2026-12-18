@@ -29,8 +29,9 @@ NAMED_ROWS = 3
 CHANGED_SLOTS = ("changed", "row_changed")
 BASIS_SLOTS = ("changed_basis", "row_changed_basis")
 NOTE_SLOTS = ("date_passed", "row_date_passed")
-#: The basis of a row whose last change no store records: a file collection's row.
-UNKNOWN = "unknown"
+#: What a reply says once for rows whose last change no store records: a file collection keeps no commit time, and a
+#: file's modification time is not the row's. Said per row, it would grow a page of thousands of rows by a constant.
+UNKNOWN = "Row ages are unknown for this collection."
 #: What a reply says when its caller's field plan withholds a field, so its rows carry no age.
 WHOLE_ROWS_ONLY = "Row ages are shown to readers of whole rows."
 #: A row's `changed` when egress may hold back one of its links from the caller: a write to that link moves the age.
@@ -142,13 +143,6 @@ def mark(rows: Sequence[Any], ages: Sequence[Any], fields: Mapping[str, Any], da
             row[basis] = age.basis
         if found and (noted := _slot(NOTE_SLOTS, taken)) is not None:
             row[noted] = list(found)
-
-
-def mark_unknown(rows: Sequence[Any], fields: Mapping[str, Any]) -> None:
-    """State on each row that its age is unknown: a file collection keeps no commit time, and a file's is not the row's."""
-    for row in rows:
-        if isinstance(row, dict) and (basis := _slot(BASIS_SLOTS, set(fields) | set(row))) is not None:
-            row[basis] = UNKNOWN
 
 
 def widest(fields: Mapping[str, Any]) -> dict[str, Any]:

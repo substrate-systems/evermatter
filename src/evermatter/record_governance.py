@@ -2229,16 +2229,15 @@ def _released_page_bytes(manifest: collections.CollectionManifest, candidate: re
         return 2 * record_page.BUDGET_BYTES
     marked = collection_refs.mark_rows(reply, profile="records")
     cleaned, _blocked = scrubber.scrub_value(marked)
-    # Each row's age goes on after the page is read (`record_currency.mark` or `mark_unknown`): count its widest.
-    return record_page.mcp_bytes(cleaned) + len(reply["rows"]) * _age_bytes(manifest, stored=stored)
+    # A store row's age goes on after the page is read (`record_currency.mark`): count its widest.
+    return record_page.mcp_bytes(cleaned) + (len(reply["rows"]) * _age_bytes(manifest) if stored else 0)
 
 
-def _age_bytes(manifest: collections.CollectionManifest, *, stored: bool) -> int:
+def _age_bytes(manifest: collections.CollectionManifest) -> int:
     """The most bytes that a row's age adds to one row of ``manifest``'s flat page, a comma per member included."""
     from . import record_currency
 
-    added = (record_currency.widest(manifest.schema.fields) if stored
-             else {record_currency.BASIS_SLOTS[-1]: record_currency.UNKNOWN})
+    added = record_currency.widest(manifest.schema.fields)
     return record_page.copy_cost(added) - record_page.copy_cost({}) + 2 * len(added)
 
 

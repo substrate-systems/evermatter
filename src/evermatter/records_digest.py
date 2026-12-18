@@ -595,7 +595,7 @@ def _rows_entry(item: _Item, now: dt.datetime, count: int, fields: int, wide: in
 
 # What an entry says when its rows carry no `changed`, keyed by `records_rows` age state.
 _AGES = {records_rows.AGES_WITHHELD: record_currency.WHOLE_ROWS_ONLY,
-         records_rows.AGES_UNKNOWN: "Its rows' ages are unknown."}
+         records_rows.AGES_UNKNOWN: record_currency.UNKNOWN}
 
 
 def _sentence(item: _Item, now: dt.datetime, count: int, day: record_currency.Day) -> str:

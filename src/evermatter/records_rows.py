@@ -71,7 +71,7 @@ TIMED_OUT = "The read ran out of time."
 
 # Why rows carry no age. A field-limited reader gets none, since a write to a withheld field moves it; a file
 # collection keeps no commit time, and a file's modification time is not the row's.
-AGES_WITHHELD, AGES_UNKNOWN = "withheld", record_currency.UNKNOWN
+AGES_WITHHELD, AGES_UNKNOWN = "withheld", "unknown"
 
 # The field types the item schema fixes, not vocabulary: a collection's own declaration says which field holds a date.
 # nosemgrep: ep-word-set -- the date field types the item schema fixes

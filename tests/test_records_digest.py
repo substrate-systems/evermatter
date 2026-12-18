@@ -1037,8 +1037,8 @@ def test_a_file_collection_query_says_its_rows_ages_are_unknown(vault):
     depot(vault)
     with request_scope(owner_principal()):
         reply = commands.op_record_memory(vault, "query", collection=DEPOT_PATH)
-    assert reply["rows"] and all(row["changed_basis"] == record_currency.UNKNOWN and "changed" not in row
-                                 for row in reply["rows"])
+    assert reply["rows"] and reply["row_ages"] == record_currency.UNKNOWN
+    assert not any({"changed", "changed_basis"} & set(row) for row in reply["rows"])
 
 
 def test_a_query_page_near_its_byte_budget_still_fits_once_each_row_carries_its_age(
