@@ -43,6 +43,7 @@ from slugify import slugify as _slugify
 from . import (
     call_ledger,
     call_spans,
+    directory_listing,
     freshness,
     held_fs,
     kbdir,
@@ -3160,12 +3161,11 @@ class _BatchWorkspace:
             self.recheck_identity()
             return
         self.recheck_identity()
-        iterator = None
-        try:
-            descriptor_relative = os.scandir in getattr(os, "supports_fd", set())
-            iterator = os.scandir(self.descriptor if descriptor_relative else self.path)
+        descriptor_relative = os.scandir in getattr(os, "supports_fd", set())
+        listing = directory_listing.scan(self.descriptor) if descriptor_relative else os.scandir(self.path)
+        with listing as entries:
             seen: set[str] = set()
-            for entry in iterator:
+            for entry in entries:
                 name = entry.name
                 artifact = self.artifacts.get(name)
                 if artifact is None:
@@ -3179,12 +3179,9 @@ class _BatchWorkspace:
                 ):
                     raise PathGuardError("PATH_GUARD_CHANGED", "batch stage changed")
                 seen.add(name)
-            if seen != self.artifacts.keys():
-                raise PathGuardError("PATH_GUARD_CHANGED", "batch workspace census changed")
-            self.recheck_identity()
-        finally:
-            if iterator is not None:
-                iterator.close()
+        if seen != self.artifacts.keys():
+            raise PathGuardError("PATH_GUARD_CHANGED", "batch workspace census changed")
+        self.recheck_identity()
 
     def create_artifact(
         self, name: str, content: bytes, *, custody: _ArtifactCustody | None = None, allocation_vault: Path | None = None,
@@ -4759,17 +4756,13 @@ def _scan_batch_residue_children(
     descriptor_relative: bool,
 ) -> tuple[tuple[str, PathIdentity], ...]:
     """Return one bounded, validated observation of residue children."""
-    iterator = None
     child_names: list[str] = []
-    try:
-        iterator = os.scandir(workspace_descriptor if descriptor_relative else workspace_path)
-        for child in iterator:
+    listing = directory_listing.scan(workspace_descriptor) if descriptor_relative else os.scandir(workspace_path)
+    with listing as entries:
+        for child in entries:
             child_names.append(child.name)
             if len(child_names) > _BATCH_RESIDUE_CHILD_LIMIT:
                 raise _batch_residue_error("BATCH_RESIDUE_LIMIT")
-    finally:
-        if iterator is not None:
-            iterator.close()
 
     observations: list[tuple[str, PathIdentity]] = []
     for child_name in sorted(child_names):
@@ -7790,17 +7783,26 @@ class _PlanByPath(Mapping[str, PlannedWrite]):
     admitted write.
     """
 
-    def __init__(self, vault_resolved: Path, plan: tuple[PlannedWrite, ...]) -> None:
+    def __init__(
+        self, vault_resolved: Path, plan: tuple[PlannedWrite, ...], stored_pages: Mapping[Path, str],
+    ) -> None:
         self._vault_resolved = vault_resolved
         self._plan = plan
+        self._stored_pages = stored_pages
         self._by_path: dict[str, PlannedWrite] | None = None
+
+    def relative(self, path: Path) -> str:
+        # A page's Markdown projection can lag or point elsewhere. Only file targets follow it.
+        if path in self._stored_pages:
+            return self._stored_pages[path]
+        return path.resolve().relative_to(self._vault_resolved).as_posix()
 
     def _resolved(self) -> dict[str, PlannedWrite]:
         if self._by_path is None:
             by_path = {}
             for write in self._plan:
                 try:
-                    by_path[write.path.resolve().relative_to(self._vault_resolved).as_posix()] = write
+                    by_path[self.relative(write.path)] = write
                 except (ValueError, OSError):
                     continue  # The ordinary target check owns external-state and invalid paths.
             self._by_path = by_path
@@ -7825,6 +7827,7 @@ def _validate_batch_write_access(
     defer_registry: bool = False,
     granted_paths: frozenset[str] = frozenset(),
     planned_images: tuple[Any, ...] | None = None,
+    stored_pages: Mapping[Path, str] | None = None,
 ) -> None:
     """Fail closed when any planned target is outside or newly write-protected.
 
@@ -7867,7 +7870,7 @@ def _validate_batch_write_access(
         if registry_primary is not None and "registry-history" in roles.values()
         else set()
     )
-    proposed_by_path = _PlanByPath(vault_resolved, full_plan)
+    proposed_by_path = _PlanByPath(vault_resolved, full_plan, stored_pages or {})
     for write in writes:
         for target in (write.path, *write.ensure_directories):
             if _batch_state_target(vault_root, target):
@@ -7875,7 +7878,7 @@ def _validate_batch_write_access(
                 # placement authority is the state seam, not `_access.yaml`.
                 continue
             try:
-                rel = target.resolve().relative_to(vault_resolved).as_posix()
+                rel = proposed_by_path.relative(target)
             except (ValueError, OSError) as error:
                 # No host path: callers copy this text into replies an agent reads.
                 raise target_unavailable() from error
@@ -10262,6 +10265,12 @@ def _inbound_target_forms(target_rel_path: str) -> tuple[str, str, str, str]:
     target = target_rel_path.replace("\\", "/").removesuffix(".md")
     full = managed_form(target)
     return target, full, managed_relative(full), target.rsplit("/", 1)[-1]
+
+
+def page_link_names(target_rel_path: str) -> tuple[str, str, str]:
+    """The names a wikilink can give this page: its full path, its path inside the managed tree, its basename."""
+    _target, full, stripped, basename = _inbound_target_forms(target_rel_path)
+    return full, stripped, basename
 
 
 def _inbound_candidate_keys(

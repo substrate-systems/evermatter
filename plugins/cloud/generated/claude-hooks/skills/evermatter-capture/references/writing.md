@@ -224,7 +224,7 @@ Use this loop whenever a durable conclusion should enter Evermatter.
    pass, so they stay off unless you pass `suggest_links=true` to `create_note`.
 7. If a near-duplicate warning fires, prefer `edit_note` or `supersede_note` over a parallel page.
 8. If the write returned a `structure_suggestion`, answer it as below.
-9. Report one line: `Saved -> <title>`.
+9. Repeat `user_summary` in one line, including the vault name in parentheses.
 
 ## Closing a multi-step workflow
 
@@ -563,10 +563,13 @@ Read the page with `read_page(part="units")` and use the returned `unit_ref` as
 On a file-mode vault, use the returned versioned `id`. Read the unit again if
 the write reports `STALE_UNIT_REFERENCE`.
 
-If a body edit reports `REFERENCED_UNIT_CHANGED`, edit the unit by reference
-to keep its links. If the user intends to remove it, name its exact reference
-in the body edit's `retire_units`. For a move or embed, give the operation the
-home unit's reference and the destination page. See [tools](tools.md).
+If a body edit reports `REFERENCED_UNIT_CHANGED`, the refusal names the pages
+that link to the unit. Edit the unit by reference to keep its links. To move it
+to another page, use `observations.move`. If the user intends to remove it,
+name its exact reference in the body edit's `retire_units`, then tell the user
+which pages the reply says now link to nothing. For a move or embed, give the
+operation the home unit's reference and the destination page. See
+[tools](tools.md).
 
 An update rebuilds the whole unit. `verdict`, `check_by` and `as_of` persist when you omit them, and an empty
 string clears one. The unit id always persists, and metadata rows the tool does not own carry through.

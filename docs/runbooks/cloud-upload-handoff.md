@@ -14,8 +14,13 @@ authorize a live rollout.
   A download returns the descriptor and a `next_step` command, never a link or blob.
 - It serves one private `POST /upload` route. The route requires the cell bearer,
   then a gateway proof bound to the exact ticket, before it claims the ticket.
-- It refuses the route while `EVERMATTER_CLOUD_READ_ONLY` is set, and leaves the
-  ticket unspent.
+- It refuses the route with status 503 and `VAULT_READ_ONLY` while the cell
+  serves read-only, and leaves the ticket unspent. Either
+  `EVERMATTER_VAULT_READ_ONLY` or `EVERMATTER_CLOUD_READ_ONLY` turns the mode on.
+  cellctl renders the second from `desired_state` or from the `readOnly` field of
+  `cellctl.servingVaultCellSettings`. The same map sets the cell's
+  `EVERMATTER_VAULT_LABEL` and its primary: `EVERMATTER_PRIMARY_VAULT_LABEL`,
+  `EVERMATTER_PRIMARY_VAULT_ADDRESS` and `EVERMATTER_PRIMARY_VAULT_ID`.
 - With the session switch on, it also serves the tus session routes:
   `POST /upload/sessions`, and `HEAD`, `PATCH`, `GET`, `DELETE` and `OPTIONS` on
   `/upload/sessions/{id}`. Creation requires a resumable ticket under

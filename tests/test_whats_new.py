@@ -230,6 +230,19 @@ def test_the_notice_is_one_bounded_sentence_even_when_a_note_is_too_long(image, 
     assert notice["say"].endswith("1 more change: see What's new on Home.")
 
 
+def test_the_notice_names_the_vault_by_the_operators_label(image, vault, monkeypatch):
+    """Defect this prevents: two cells' notices both say "Evermatter Cloud", so the person cannot tell which one changed."""
+    monkeypatch.setenv("EVERMATTER_VAULT_LABEL", "Home notes")
+    image.notes([{"version": "1.3.0", "released_on": "2026-11-20", "notes": [note("Newest change.", "Newest")]}])
+    release_notes.update_notice(vault, APP)
+    image.version = "1.3.0"
+
+    notice = release_notes.update_notice(vault, APP)
+
+    assert notice is not None
+    assert notice["say"].startswith("Tell the user once in this conversation: Home notes was updated. Newest change.")
+
+
 def test_the_whats_new_section_gives_the_running_version_and_the_releases_newest_first_from_one_read(image, vault):
     image.version = "1.3.0"
     image.notes(list(reversed(RELEASES)))  # the file's own order does not matter: the section is newest first
@@ -249,7 +262,11 @@ def test_the_whats_new_section_is_served_to_home_through_the_cell(run_cell, imag
         # Home's call exactly as Home sends it; the cell refuses the command name `bootstrap`.
         return await call(client, "read_instructions", {"profile": "compact", "section": "whats_new"})
 
-    assert run_cell(scenario) == {"whats_new": {"version": "1.3.0", "releases": SERVED, "notes_available": True}}
+    result = run_cell(scenario)
+
+    # Every cell answer names the vault that served it; the section is the rest of the answer.
+    assert result.pop("store")["kind"] == "cloud"
+    assert result == {"whats_new": {"version": "1.3.0", "releases": SERVED, "notes_available": True}}
 
 
 @pytest.mark.parametrize(

@@ -38,6 +38,7 @@ from . import (
     semantic_writes,
     temporal,
     unit_edges,
+    unit_references,
     vault,
     working_set_currency,
 )
@@ -100,6 +101,8 @@ def profile_preview_step(op: str) -> str:
 
     `semantic_writes.require_profile_preview` names it in its refusal.
     """
+    if op in _RELOCATION_OPERATIONS:
+        return "relocate"
     if op in _CLAIM_OPERATIONS:
         return "observe_claim"
     return "observe" if op in _VALIDATE_PREVIEWED else "observe_other"
@@ -109,7 +112,7 @@ def profile_preview_step(op: str) -> str:
 # nosemgrep: ep-word-set -- this command's own argument names, fixed by its tool schema
 _RELOCATION_FORBIDDEN = (
     *_REQUEST_ARGUMENTS, "relation_disposition", "relation_review_hash", "relation_review_reason",
-    "transition_token", "target_fingerprints",
+    "target_fingerprints",
 )
 
 #: Metadata rows this module renders from its own arguments. Every *other*
@@ -205,8 +208,8 @@ def observe_memory(
 ) -> dict[str, Any]:
     """Validate or atomically mutate one semantic unit in a compiled or entity page.
 
-    `validate_only` previews a supersede or assess, as `validate` previews an add or update:
-    the reply carries the transition token that the same call then commits with.
+    `validate_only` previews a supersede, assess, embed or move, as `validate` previews an add or
+    update: the reply carries the transition token that the same call then commits with.
     """
     op = str(operation or "").strip().lower()
     _require_operation(op)
@@ -215,12 +218,13 @@ def observe_memory(
 
         _require_relocation_request(op, {
             "unit_ref": unit_ref, "unit": unit, "span": span, "validate_only": validate_only,
+            "transition_token": transition_token,
             "category": category, "content": content, "kind": kind, "tags": tags,
             "context": context, "relations": relations, "verdict": verdict, "check_by": check_by,
             "as_of": as_of, "until": until, "id": id, "relation_disposition": relation_disposition,
             "relation_review_hash": relation_review_hash,
             "relation_review_reason": relation_review_reason,
-            "transition_token": transition_token, "target_fingerprints": target_fingerprints,
+            "target_fingerprints": target_fingerprints,
         })
         relocate = unit_embeds.embed if op == "embed" else unit_moves.move
         return relocate(
@@ -231,6 +235,8 @@ def observe_memory(
             expected_revision=expected_revision,
             expected_fingerprint=expected_fingerprint,
             reason=reason,
+            validate_only=bool(validate_only),
+            transition_token=transition_token,
         )
     previewing = op == "validate" or bool(validate_only)
     store_edges = store_mode.store_mode_for_reads(vault_root)
@@ -1181,6 +1187,16 @@ def observe_memory(
                 },
             )
 
+        # Read before the commit, while links to the line still resolve. A deliberate remove stays
+        # allowed (deleting a wrong line is common); a refusal would cost each such delete a call.
+        broken_links: tuple[list[dict[str, str]], int] | None = (
+            unit_references.visible_referrers(
+                vault_root, editable.rel_path, current.document, (removed_unit,),
+                after_text=after_source, limit=unit_references.MAX_BROKEN_LINK_PAGES,
+            )
+            if op == "remove" and removed_unit is not None
+            else ([], 0)
+        )
         try:
             relation_intent = f"\0{relationship_plan.digest}" if relationship_plan else ""
             log_plan = vault.plan_log_writes(
@@ -1251,6 +1267,7 @@ def observe_memory(
             placement_outcome=placement_outcome,
             suffix_read=suffix_read,
             suffix_outcome=suffix_outcome,
+            broken_links=broken_links,
             timings=(
                 timings.as_dict() if timings is not None and write_timings_enabled() else None
             ),
@@ -1290,6 +1307,16 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
     path = page.get("path")
     if not isinstance(path, str) or not path.endswith(".md"):
         return []
+    from .vault_store import read as store_read
+
+    if store_read.parser_holds_units(vault_root, path):
+        return {
+            "status": "unavailable",
+            "reason": (
+                "Evermatter is re-reading stored pages after an update "
+                "and has not reached this page's units yet"
+            ),
+        }
     selected = semantic_index.selected_parent_index_state(vault_root, path)
     if selected.definitions_unavailable:
         return {
@@ -2138,12 +2165,11 @@ def _require_operation(op: str) -> None:
 
 
 def _require_relocation_request(op: str, arguments: Mapping[str, Any]) -> None:
-    """Refuse an embed or move that carries more than the destination and the exact home unit."""
+    """Refuse an embed or move that carries more than its destination, home unit and token."""
     if (
         not arguments.get("unit_ref")
         or arguments.get("unit")
         or arguments.get("span")
-        or arguments.get("validate_only")
         or any(arguments.get(name) is not None for name in _RELOCATION_FORBIDDEN)
     ):
         raise ObserveMemoryError(
@@ -2183,7 +2209,8 @@ def _require_edit_request(
     if validate_only and op not in {"supersede", "assess"}:
         raise ObserveMemoryError(
             "INVALID_OBSERVE_INPUT",
-            f"validate_only previews a supersede or assess; preview {op} as operation validate",
+            f"validate_only previews a supersede, assess, embed or move; "
+            f"preview {op} as operation validate",
         )
     # Unlike the drift guards below, the vault mode gates no later check of an insert, so a call
     # that cannot read the mode still checks the rest of its arguments. A file-mode vault refuses
@@ -3525,6 +3552,7 @@ def _result(
     placement_outcome: str | None = None,
     suffix_read: Mapping[str, Any] | None = None,
     suffix_outcome: str | None = None,
+    broken_links: tuple[list[dict[str, str]], int] | None = ([], 0),
     timings: dict[str, Any] | None = None,
     warnings: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -3555,6 +3583,11 @@ def _result(
         value["suffix_read"] = dict(suffix_read)
         outcome = value.get("outcome")
         value["outcome"] = f"{outcome} {suffix_outcome}" if outcome else suffix_outcome
+    if (broken := unit_references.broken_links_report(broken_links)) is not None:
+        sentence = broken.pop("outcome")
+        value.update(broken)
+        outcome = value.get("outcome")
+        value["outcome"] = f"{outcome} {sentence}" if outcome else sentence
     if timings is not None:
         value["timings"] = timings
     if warnings:

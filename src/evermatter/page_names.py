@@ -496,17 +496,14 @@ _RESEMBLANCE_CLOCK_STRIDE = 256
 MIN_CONTAINED_KEY = 3
 
 
-def _titles_nearest(key: str, held: Iterable[str], *, budget_s: float = RESEMBLANCE_BUDGET_S) -> list[str]:
+def _titles_nearest(
+    key: str, held: Iterable[str], *, budget_s: float = RESEMBLANCE_BUDGET_S,
+) -> tuple[list[str], bool]:
     """The held titles that `key` is contained in, shortest first, then those it resembles, best first.
 
-    The resemblances are ranked over the titles that the scan reached within `budget_s`; `_titles_nearest_scan`
-    also says whether it reached them all.
+    The resemblances are ranked over the titles that the scan reached within `budget_s`; the second value says
+    whether it reached them all.
     """
-    return _titles_nearest_scan(key, held, budget_s=budget_s)[0]
-
-
-def _titles_nearest_scan(key: str, held: Iterable[str], *, budget_s: float) -> tuple[list[str], bool]:
-    """`_titles_nearest`'s titles, and whether the resemblance scan reached every held title."""
     titles = list(held)
     containing = sorted(
         (title for title in titles if len(key) >= MIN_CONTAINED_KEY and key in title), key=lambda t: (len(t), t),
@@ -542,7 +539,7 @@ def near_titles(
     near: list[tuple[str, str]] = []
     with egress.decide_without_receipt(root):
         # The value is ranked against titles that the vault holds, so a spelling the vault lacks never decides anything.
-        ranked, complete = _titles_nearest_scan(vault.title_key(raw), resolver.titles, budget_s=budget_s)
+        ranked, complete = _titles_nearest(vault.title_key(raw), resolver.titles, budget_s=budget_s)
         for title in ranked:
             for candidate in vault.wikilink_candidates(
                 resolver.candidates_by_key, resolver.titles[title], title_key=title, visible=visible,

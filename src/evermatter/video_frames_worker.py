@@ -313,7 +313,15 @@ def get_frames(vault_root: Path, path: str, *, max_frames: int = 8,
             ))
 
             authorize(held)
-        except VideoFramesError:
+        except VideoFramesError as error:
+            from . import artifact_recovery, media_store
+            from .governance.principal import effective_principal
+
+            # Never repeat a child's account of an original. Confirm its current status as the caller.
+            if error.code == media_store.RESTORE_READ_ONLY_CODE:
+                notice = artifact_recovery.restore_notice(vault_root, relative, effective_principal(), derived=True)
+                if notice is not None:
+                    _fail(notice.code, notice.reason)
             # Before disclosure, original-dependent failures must look like a missing path.
             # This costs one generic refusal rather than revealing a withheld original.
             _fail("NOT_FOUND", "video does not exist")
