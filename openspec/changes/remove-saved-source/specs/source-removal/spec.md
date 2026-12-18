@@ -2,7 +2,7 @@
 
 ### Requirement: The owner can remove any saved Source
 
-A personal server in store mode SHALL offer `sources.remove` for any Source, whatever saved it and whether or not another page cites it. A vault in file mode and a Cloud cell SHALL refuse it with a plain reason and change nothing. An ordinary delete SHALL keep moving a page to Trash.
+A personal server in store mode SHALL offer `sources.remove` for any Source, whatever saved it and whether or not another page cites it. A vault in file mode and a Cloud cell SHALL refuse it with a plain reason and change nothing. One rule SHALL decide whether an install offers removal, and each feature that depends on removal SHALL ask it. An ordinary delete SHALL keep moving a page to Trash.
 
 #### Scenario: A cited Source
 - **WHEN** the owner removes a Source that another page cites
@@ -51,7 +51,7 @@ The plan SHALL list the pages and files that go, the files that stay because ano
 
 ### Requirement: A Source goes with everything that belongs to it
 
-Removal SHALL take every page of the Source's correction chain, its copies in Trash, the further parts of its text, the pages and originals of its frames and members, its original, its previews and its search rows. It SHALL take the comments page when no other Source points to it. It SHALL clear the Source's text from a recording that copied it, and keep that recording.
+Removal SHALL take every page of the Source's correction chain, its copies in Trash, the further parts of its text, the pages and originals of its frames and members, its original, its previews, its search rows and the retained earlier texts of its pages. It SHALL clear the Source's text from a recording that copied it, and keep that recording.
 
 #### Scenario: A corrected Source
 - **WHEN** the owner removes a Source that replaced an earlier version
@@ -64,6 +64,26 @@ Removal SHALL take every page of the Source's correction chain, its copies in Tr
 #### Scenario: A transcript that a recording uses
 - **WHEN** the owner removes a transcript whose text a recording's page holds
 - **THEN** the recording stays without that text
+
+### Requirement: The pages kept with a Source go with it
+
+Removal SHALL take each page that names the Source as the one it is kept with, such as a recording. It SHALL take each comments page that only this Source names, and one that a job filed and did not link yet. The commit that removes the Source SHALL read these links, Trash included. The removal of such a page alone SHALL leave the Source, its other pages and each open job of its address.
+
+#### Scenario: Several comments pages
+- **WHEN** the owner removes a Source that names two comments pages, and a job has filed a third one without its link
+- **THEN** all three are removed
+
+#### Scenario: Only the recording
+- **WHEN** the owner removes the recording of a saved video while its comments load
+- **THEN** the video's Source stays, and its comments still arrive
+
+### Requirement: A removal ends the jobs of a saved link
+
+When the Source of a saved link goes, the service SHALL close each open job of that address. It SHALL refuse what such a job files afterwards. It SHALL clear the job's folder after its child process has ended. It SHALL NOT block the address. A later save of the link SHALL use nothing that the closed job left.
+
+#### Scenario: The same link again
+- **WHEN** the owner removes a video's Source while its comments load, and saves the link again
+- **THEN** the closed job files no page, and a new job reads the comments for the new Source
 
 ### Requirement: Shared bytes outlive one of their Sources
 
@@ -127,7 +147,7 @@ The store SHALL refuse a page or an original of a removed Source that comes from
 
 #### Scenario: A restored file
 - **WHEN** a sync tool puts the removed Source's file back in the vault
-- **THEN** the service does not add it to the store, and the owner is told that it returned
+- **THEN** the service adds it neither to the store nor to a search index, and the owner is told that it returned
 
 #### Scenario: A rollback and a new migration
 - **WHEN** the vault goes back to file mode and is migrated again, and the removed Source's file is on disk
@@ -167,7 +187,7 @@ Each table of the store, each table of a sidecar index and each file in the serv
 
 ### Requirement: The reply claims only what was checked
 
-The reply SHALL give each place one state from `removed`, `remaining` and `unknown`. `removed` SHALL mean that a check found no file, no row and no search result. `remaining` SHALL give the end date or say that there is none. The first sentence SHALL name every place that still holds a copy or could not be checked. It SHALL say that the Source is removed without naming a place only when none is left.
+The reply SHALL give each place one state from `removed`, `remaining` and `unknown`. `removed` SHALL mean that a check found no file, no row and no search result. `remaining` SHALL give the end date or say that there is none. An index that waits for an update SHALL read `remaining`. The first sentence SHALL name every place that still holds a copy or could not be checked. It SHALL say that the Source is removed without naming a place only when none is left.
 
 #### Scenario: A broken index
 - **WHEN** one index cannot be read during a removal
@@ -181,13 +201,30 @@ The reply SHALL give each place one state from `removed`, `remaining` and `unkno
 - **WHEN** a backup made before the removal still exists
 - **THEN** the reply names it with its end date and says that restoring it brings the Source back
 
+#### Scenario: A backup made during the work
+- **WHEN** a backup is made after the commit and before the indexes are written again
+- **THEN** the reply names it as a copy that still holds the text, with its end date
+
 #### Scenario: A kept copy inside the backups
 - **WHEN** a kept copy of the store lies where new backups read it
 - **THEN** the reply gives no end date for the backups and says which copy the owner must delete first
 
+### Requirement: An index is written again after the last old write
+
+A removal SHALL write each full-text index again without the Source. It SHALL do so only when no waiting or failed index update is left for a page that the removal deleted or changed. It SHALL check this in the transaction that writes the index. A process that read pages before the removal SHALL NOT write them to an index afterwards. A removed Source's file on disk SHALL get no search rows. Until every index is written again, the removal SHALL stay unfinished.
+
+#### Scenario: An index update that fails
+- **WHEN** the index update of the removed page keeps failing
+- **THEN** the reply says that the removal is not finished and names that index as `remaining`
+- **AND** when the update succeeds, the service writes the index again without another call
+
+#### Scenario: A slow reader
+- **WHEN** a process read the Source before the removal and is ready to index it afterwards
+- **THEN** it writes nothing and reads the pages again
+
 ### Requirement: The service says that scraps can remain
 
-Every connection that writes the store, a sidecar or a state database SHALL overwrite what it deletes. A removal SHALL write each full-text index that held the Source again without it, before that place reads `removed`. The plan, the confirmation page and the reply of every removal SHALL say that scraps of the Source's text can remain inside Evermatter's database files and in later backups, where no read or search reaches them. The service SHALL NOT claim that a database file is free of them.
+Every connection that writes the store, a sidecar or a state database SHALL overwrite what it deletes. The plan, the confirmation page and the reply of every removal SHALL say that scraps of the Source's text can remain inside Evermatter's database files and in later backups, where no read or search reaches them. The service SHALL NOT claim that a database file is free of them.
 
 #### Scenario: What the person reads before they confirm
 - **WHEN** the owner opens the confirmation page
