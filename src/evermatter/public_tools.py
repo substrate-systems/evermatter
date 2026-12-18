@@ -877,7 +877,7 @@ class SaveSource(Wire):
     sensitivity: list[str] | None = _SENSITIVITY
     options: dict[str, Any] | None = Field(default=None, description=(
         "raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity, "
-        "link (post record), derivative (from read_media)."))
+        "link (post record), derivative (copied from an image view's region or tile)."))
     detail: Detail | None = _DETAIL
 
 

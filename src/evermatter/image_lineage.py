@@ -34,7 +34,7 @@ def validate(arguments: Mapping) -> dict | None:
     if (not files or len(files) != 1 or arguments.get("content") or arguments.get("fetch_link")
             or any(arguments.get(name) is not None for name in excludes)):
         raise ValueError("INVALID_DERIVATIVE: send the view's derivative with exactly one file in a new Source")
-    error = "INVALID_DERIVATIVE: copy derivative from the region or tile returned by read_media"
+    error = "INVALID_DERIVATIVE: copy derivative from the region or tile that the image view returned"
     if not isinstance(claim, dict):
         raise ValueError(error)
     path = claim.get("path")

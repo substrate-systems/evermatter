@@ -10576,7 +10576,7 @@ def op_capture_source(
             description is kept as inert text.
         discussion: With files, the vault path of the Evidence page that keeps the post's comments, as `evermatter save`
             files it. The Source records it as its `discussion` pointer.
-        derivative: With one attached image, copy the derivative from a read_media region or tile.
+        derivative: With one attached image, copy the derivative that an image view returned for a region or tile.
         transcriptions: With files, {file_id, text} for a file whose text you already hold.
         upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's send line
             moves it once; the file is saved with these arguments as it arrives. Excludes files, content,
