@@ -4,6 +4,13 @@
 
 While a compatible store upgrades from an earlier parser, answer reads SHALL serve their snapshot and SHALL NOT refuse for the upgrade alone. Answer reads include search, recall, activation, and page and graph reads for display. Each answer SHALL carry the registry notice. Diagnostics SHALL mark the answer as degraded with `parser_pass` and report progress when available and permitted.
 
+#### Scenario: An upgrade that also builds owner objects answers
+
+- **WHEN** a release raises the owner schema together with the parser
+- **AND** the store records owner objects at or past the floor that answers can read
+- **THEN** search and recall serve the snapshot's rows with the registry notice and the `parser_pass` marker
+- **AND** a store whose owner objects are older than the floor refuses as before
+
 #### Scenario: Search answers during a parser pass
 
 - **WHEN** the pass has re-derived some pages and a caller searches with a query

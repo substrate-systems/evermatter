@@ -278,6 +278,23 @@ def test_a_restricted_caller_is_served_through_a_pass_without_the_pages_its_poli
         assert "lag" not in answer, "a restricted caller is shown no figure of the vault's writes or pages"
 
 
+def test_an_upgrade_that_also_builds_owner_objects_keeps_answering_above_the_floor(pass_halfway, monkeypatch):
+    """A release can raise the owner schema together with the parser, as one did on 2026-12-18. Answers must keep
+    serving while the pass builds owner objects whose readers withhold what is not filled yet, and refuse only
+    when the stored owner objects are older than the floor that answers can read."""
+    root = pass_halfway.root
+    monkeypatch.setattr(rederive, "OWNER_SCHEMA_VERSION", rederive.OWNER_SCHEMA_VERSION + 1)
+
+    assert search(root)["degraded"] == [read.PARSER_PASS_LANE]
+    assert mode.status(root)["parser_pass"]["state"] == "running"
+
+    monkeypatch.setattr(rederive, "SERVING_OWNER_FLOOR", rederive.OWNER_SCHEMA_VERSION)
+    with pytest.raises(OpError) as refused:
+        search(root)
+    assert refused.value.code == "RETRIEVAL_INDEX_WARMING"
+    assert mode.status(root)["parser_pass"]["state"] == "unknown"
+
+
 def test_a_published_collection_manifest_keeps_its_filtered_graph_during_a_pass(stored, monkeypatch):  # noqa: F811
     """Records manifests have graph rows but are not owned by store_pages."""
     manifest = "Knowledge Base/Records/Work/_collection.md"
