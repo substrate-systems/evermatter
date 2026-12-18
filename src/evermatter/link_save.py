@@ -508,6 +508,10 @@ class _Refused(LinkSaveError):
         reason = reason.removesuffix(serving_vault.FAILED_WRITE_RULE).strip()
         reason = reason.removesuffix(agent_refusal.NOTHING_SAVED).strip()
         self.reason = reason[:400].rstrip(".") or "it gave no reason"
+        found = detail.get("primary")
+        if isinstance(found, dict) and found.get("label") and found.get("address"):
+            # A read-only vault names the one that takes writes; the person can point the command there.
+            self.reason += f"; {found['label']} at {found['address']} takes saves instead"
         # `retry` names a wait only when the same call can succeed later, as for a busy store.
         wait = detail["retry"].get("after_s") if isinstance(detail.get("retry"), dict) else None
         again = f"; run the command again in {wait} seconds" if wait else ""

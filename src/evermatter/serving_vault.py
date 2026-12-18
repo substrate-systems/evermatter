@@ -35,6 +35,8 @@ PRIMARY_LABEL_ENV = "EVERMATTER_PRIMARY_VAULT_LABEL"
 PRIMARY_ADDRESS_ENV = "EVERMATTER_PRIMARY_VAULT_ADDRESS"
 PRIMARY_ID_ENV = "EVERMATTER_PRIMARY_VAULT_ID"
 READ_ONLY_ENV = "EVERMATTER_VAULT_READ_ONLY"
+#: The vault a managed service serves, as `service.env` records it beside the mode.
+VAULT_PATH_ENV = "EVERMATTER_VAULT_PATH"
 #: The mode's two names: the older one predates other deployment kinds and keeps working.
 READ_ONLY_ENVS = (READ_ONLY_ENV, cloud_cell.CLOUD_READ_ONLY_ENV)
 SETTINGS = (LABEL_ENV, PRIMARY_LABEL_ENV, PRIMARY_ADDRESS_ENV, PRIMARY_ID_ENV, *READ_ONLY_ENVS)
@@ -190,6 +192,14 @@ def _lookup(name: str, path: Path) -> tuple[str, str]:
     return status, value
 
 
+def _rebound_to(vault: Path, path: Path) -> bool:
+    """Whether the file's own vault path names `vault`: a rebind rewrites the file before the next upgrade
+    rewrites the manifest, so until then the file describes the vault the service serves."""
+    status, value = _lookup(VAULT_PATH_ENV, path)
+    # A relative path names no vault: the service never serves one, and it would resolve against this process.
+    return status == "set" and Path(value.strip()).is_absolute() and _resolved(value.strip()) == vault
+
+
 def _read_fallback(vault: Path) -> _Fallback:
     from ._hooks.evermatter_local_credentials import service_env_path
     from .install_info import managed_vault_root
@@ -214,7 +224,7 @@ def _read_fallback(vault: Path) -> _Fallback:
             elif status in ("unreadable", "conflict"):
                 unknown[name] = f"{path} cannot say {name} ({status}); {hold.replace('{name}', name)}"
         return _Fallback(modes, unknown, unnamed=hold)
-    if _resolved(managed) != vault:
+    if _resolved(managed) != vault and not _rebound_to(vault, path):
         # The file describes the managed install's default vault, which the manifest names without reading it.
         if not any(os.environ.get(name, "").strip() for name in READ_ONLY_ENVS):
             _warn_once("service.env", str(path), f"{path} belongs to another vault; this process reads only its own environment")
@@ -227,7 +237,8 @@ def _read_fallback(vault: Path) -> _Fallback:
             values[name] = value
         elif status in ("unreadable", "conflict") and name in READ_ONLY_ENVS:
             # A writable vault that refuses one CLI write costs less than a read-only vault that takes one.
-            fail_closed[name] = f"{path} cannot say {name} ({status}); the vault serves read-only"
+            fail_closed[name] = (f"{path} cannot say {name} ({status}); the vault serves read-only; "
+                                 f"repair the file, or set {name}=0 in this process's environment")
     return _Fallback(values, fail_closed)
 
 
@@ -291,12 +302,18 @@ def read_only(vault_root: Path | str | None = None) -> bool:
             held = _mode_value(name, fallback.values[name])
             if held and fallback.unnamed is not None:
                 _warn_once(name, fallback.unnamed, f"{name}: {fallback.unnamed.replace('{name}', name)}")
-            elif held and any(os.environ.get(other, "").strip() for other in READ_ONLY_ENVS):
-                # This process set the mode's other spelling itself, so say which file setting still turns it on.
+            elif held and _turned_off_here(name):
+                # This process turned the mode's other spelling off, so say which file setting still turns it on.
                 _warn_once(name, "file-held", f"{name} in the service file turns the read-only mode on; "
                            f"this process's own setting does not clear it; set {name}=0 to clear it")
             on.append(held)
     return any(on)
+
+
+def _turned_off_here(name: str) -> bool:
+    """Whether this process's environment sets the mode's other spelling, and sets it off."""
+    return any(_mode_value(other, raw) is False for other in READ_ONLY_ENVS
+               if other != name and (raw := os.environ.get(other)) is not None and raw.strip())
 
 
 def display_name(vault_root: Path | str | None = None) -> str:

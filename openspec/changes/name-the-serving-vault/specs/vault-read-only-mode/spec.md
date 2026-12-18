@@ -36,7 +36,7 @@ A personal, hosted or Cloud vault SHALL serve read-only while its operator confi
 
 ### Requirement: Every writer of a managed install reads the same settings
 
-On a managed install, a process whose environment lacks a serving-vault setting SHALL read it from the install's `service.env` through the hooks' loader, when the install manifest names its vault as the default vault. A process on another named vault SHALL log one warning and use its own environment. When the manifest names no vault, the file's mode SHALL still hold and no other setting SHALL be read. In-process CLI writers SHALL therefore refuse new writes as the service does.
+On a managed install, a process whose environment lacks a serving-vault setting SHALL read it from the install's `service.env`, when the install manifest names its vault, or names another while the file's own absolute `EVERMATTER_VAULT_PATH` names it. A process on another named vault SHALL log one warning and use its environment. When the manifest names no vault, only the file's mode SHALL hold, for every writer. CLI writers SHALL thus refuse writes as the service does.
 
 #### Scenario: A CLI writer honours the service's mode
 
@@ -45,8 +45,13 @@ On a managed install, a process whose environment lacks a serving-vault setting 
 
 #### Scenario: A CLI writer on another vault is not affected
 
-- **WHEN** the install manifest names another vault as the default, and a CLI command writes to this vault
+- **WHEN** the install manifest names another vault as the default, `service.env` names no vault or another one, and a CLI command writes to this vault
 - **THEN** the command ignores the settings in `service.env`, logs one warning and reads its own environment
+
+#### Scenario: A rebound service keeps its mode on the vault it now serves
+
+- **WHEN** a rebind has rewritten `service.env`'s vault path to this vault, the manifest still names the old vault, and the file turns the mode on
+- **THEN** a CLI writer on this vault, whose environment lacks the mode, serves read-only
 
 #### Scenario: A manifest that cannot name the vault keeps the mode
 
@@ -61,7 +66,7 @@ On a managed install, a process whose environment lacks a serving-vault setting 
 
 ### Requirement: The managed fallback never leaves the mode off by mistake
 
-When `service.env` exists but cannot be read, a CLI process on the default vault whose environment lacks the mode SHALL turn the mode on and log one warning that names the file. It SHALL do the same when the file's spellings of a mode setting disagree. The label and the primary SHALL fail soft as before. Where the platform has no `service.env` path, as on Windows, a CLI process SHALL read the mode from its own environment only.
+When `service.env` exists but cannot be read, or is a link whose target is gone, a CLI process on the default vault whose environment lacks the mode SHALL turn the mode on and log one warning naming the file. It SHALL do the same when the file's spellings of a mode setting disagree. The label and the primary SHALL fail soft as before. Where the platform has no `service.env` path, as on Windows, a CLI process SHALL read the mode from its own environment only.
 
 #### Scenario: An unreadable service file refuses writes
 

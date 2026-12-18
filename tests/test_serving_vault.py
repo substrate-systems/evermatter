@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -316,6 +317,7 @@ def test_a_service_file_that_cannot_say_the_mode_turns_it_on(
         assert serving_vault.read_only(vault) is True
 
     assert str(service_env) in caplog.text
+    assert "EVERMATTER_VAULT_READ_ONLY=0" in caplog.text  # the warning names the setting that clears it
 
 
 def test_a_cli_writer_on_another_vault_ignores_the_service_file(vault: Path, tmp_path: Path, monkeypatch, caplog) -> None:
@@ -820,3 +822,30 @@ def test_a_file_setting_that_holds_the_mode_past_the_environment_is_named(
         assert serving_vault.read_only(vault) is True
 
     assert "EVERMATTER_CLOUD_READ_ONLY=0" in caplog.text
+
+
+
+@pytest.mark.parametrize("written", ["absolute", "relative"])
+def test_a_rebound_service_file_keeps_its_mode_on_the_vault_it_now_names(
+    vault: Path, tmp_path: Path, monkeypatch, written: str,
+) -> None:
+    """Defect this prevents: after a rebind, the vault the service serves read-only took CLI writes until an upgrade."""
+    service_env = _managed_install(tmp_path, monkeypatch, tmp_path / "old-vault")  # the manifest still names the old one
+    named = str(vault) if written == "absolute" else os.path.relpath(vault)
+    service_env.write_text(f"EVERMATTER_VAULT_PATH={named}\nEVERMATTER_VAULT_READ_ONLY=1\n", encoding="utf-8")
+
+    # A relative path names no vault: the service never serves one, and this process would resolve it on its own.
+    assert serving_vault.read_only(vault) is (written == "absolute")
+
+
+def test_the_override_warning_stays_quiet_when_both_spellings_are_on(
+    vault: Path, tmp_path: Path, monkeypatch, caplog,
+) -> None:
+    """Defect this prevents: a warning told the operator their own setting did not clear a mode it had turned on."""
+    _managed_install(tmp_path, monkeypatch, vault).write_text("EVERMATTER_CLOUD_READ_ONLY=1\n", encoding="utf-8")
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+
+    with caplog.at_level(logging.WARNING, logger="evermatter.serving_vault"):
+        assert serving_vault.read_only(vault) is True
+
+    assert "does not clear it" not in caplog.text
