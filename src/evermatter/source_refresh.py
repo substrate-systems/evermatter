@@ -182,13 +182,14 @@ NOT_READY = object()
 
 
 def _cursor_index(front: Mapping[str, Any], row: connected_sources.Provider) -> str | None:
-    """The name of a declared index whose first key is the cursor field, descending, or None.
+    """The name of a declared index with one key, the cursor field descending, or None.
 
-    The refresh reads the newest item first, and the query engine serves a sort only from an index in that order.
+    The refresh reads the newest item first, and the query engine serves a sort only from an index whose whole key list
+    matches it: a composite index that starts with the cursor field does not serve that read.
     """
     for name, spec in (front.get("indexes") or {}).items():
         keys = spec.get("keys") if isinstance(spec, Mapping) else None
-        if (isinstance(keys, list) and keys and isinstance(keys[0], Mapping)
+        if (isinstance(keys, list) and len(keys) == 1 and isinstance(keys[0], Mapping)
                 and keys[0].get("field") == row.cursor.field and keys[0].get("direction") == "desc"):
             return name
     return None
@@ -229,8 +230,9 @@ def _newest(vault_root: Path, collection_id: str, row: connected_sources.Provide
     return _seconds((reply.get("groups") or [{}])[0].get("newest"))
 
 
-#: The query refusals that mean no ready index serves the read: none is declared, or the read would visit too many rows.
-_NOT_INDEXED = frozenset({"QUERY_UNSUPPORTED", "QUERY_COST_LIMIT"})  # nosemgrep: ep-word-set -- closed query error codes.
+#: The query refusals that mean no ready index serves the read: none is declared, or the read would visit too many
+#: rows or outlast the interactive deadline, which bounds a scan of a large collection before the row budget does.
+_NOT_INDEXED = frozenset({"QUERY_UNSUPPORTED", "QUERY_COST_LIMIT", "QUERY_TIMEOUT"})  # nosemgrep: ep-word-set -- closed query error codes.
 
 
 def _count(vault_root: Path, collection_id: str) -> int:

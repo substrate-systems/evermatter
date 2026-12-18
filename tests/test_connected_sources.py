@@ -376,6 +376,38 @@ def test_an_existing_collection_with_the_template_title_is_adopted(service, orig
     assert [row["listened_at"] for row in newest["rows"]] == ["2025-12-06T05:46:40Z"]
 
 
+def test_a_large_collection_without_an_index_is_connected_then_refreshed(service, origin, silent, monkeypatch):
+    from evermatter import automatic_collection, source_refresh
+    from evermatter.cli_ops import OpError
+
+    row = connected_sources.provider("listenbrainz", "source")
+    front = automatic_collection._minimal_front(
+        row.collection_title, automatic_collection.memory_refs.new_id(), "sqlite",
+        row.item_schema["natural_key"], dict(row.item_schema["fields"]))
+    path = automatic_collection.manifest_path("Music Plays")
+    existing_plays(service.root, path, front)
+    origin.listens = [listen(T0, "m0")]
+    read = source_refresh._query
+    indexed = []
+
+    def large(vault_root, collection_id, query):
+        # A collection too large to scan in the interactive deadline: a read no ready index serves times out.
+        if "aggregates" in query or not indexed:
+            raise OpError("QUERY_TIMEOUT", "the query passed its wall-clock bound", "Lower page.limit.")
+        return read(vault_root, collection_id, query)
+
+    monkeypatch.setattr(source_refresh, "_query", large)
+
+    first = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+
+    assert (first["outcome"], first["collection"], first["saved_to_vault"]) == ("retry_later", path, True), first
+    assert plays(service.root, path) == []
+    indexed.append(True)  # the adoption declared the cursor index, and it is ready now
+    second = refresh(service.root, provider="listenbrainz")
+    assert second["outcome"] == "refreshed", second
+    assert len(plays(service.root, path)) == 1
+
+
 def test_a_saved_import_of_the_same_name_is_never_replaced(service, origin, silent):
     from evermatter import automatic_collection, source_refresh
 
