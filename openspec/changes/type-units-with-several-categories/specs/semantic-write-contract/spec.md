@@ -14,3 +14,10 @@
 #### Scenario: An update without a category keeps the list
 - **WHEN** a caller updates the content of a `[requirement, constraint]` unit without naming `category`
 - **THEN** the unit keeps both categories in their order
+
+### Requirement: A Multi-Category Append Reads Each Populated Category
+An append that names several categories SHALL need a current read of each named category that already holds an observation.
+
+#### Scenario: Both populated categories must be read
+- **WHEN** a caller appends `[requirement, constraint]` to a page whose `requirement` and `constraint` categories both hold observations, with a read of `requirement` only
+- **THEN** nothing is saved, and the response names `constraint` as the category to read first

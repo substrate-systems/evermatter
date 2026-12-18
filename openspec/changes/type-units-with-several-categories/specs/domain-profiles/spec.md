@@ -1,12 +1,16 @@
 ## ADDED Requirements
 
 ### Requirement: Served profile lines carry their categories
-A served profile line that is a semantic unit SHALL carry `categories`. The `domain_profiles` block SHALL carry `category_definitions`: for each category that a served line uses, its `teach` line or else its `description`, at most 160 characters. The definitions SHALL count within `budgets.profiles_max_chars`. A definition that does not fit SHALL be omitted and counted in `omitted`.
+A served profile line that is a semantic unit SHALL carry `categories`, and every renderer of the line SHALL show them before its text. The `domain_profiles` block SHALL carry `category_definitions`: for each category that a served line uses, its `teach` line or else its `description`, and its `skill` when set. Lines SHALL take `budgets.profiles_max_chars` first, and definitions SHALL fill what is left. A definition that does not fit SHALL be counted in `definitions_omitted`.
 
 #### Scenario: A goal line is served as a goal
 - **WHEN** a selected profile holds `- [goal] Keep monthly spending under budget`
-- **THEN** the served line carries `categories` `["goal"]`, and `category_definitions` carries the meaning of `goal`
+- **THEN** the served line carries `categories` `["goal"]`, the rendered block shows `[goal]` before the text, and `category_definitions` carries the meaning of `goal`
 
 #### Scenario: Definitions never push out a profile line
 - **WHEN** the profile block has room for its lines but not for every definition
-- **THEN** every line that fitted before is still served, and each missing definition is counted in `omitted`
+- **THEN** every line that fitted before is still served, `omitted` is unchanged, and `definitions_omitted` counts the missing definitions
+
+#### Scenario: The compact reply keeps the categories
+- **WHEN** a client receives the compact form of a maps response that serves a `[goal]` line
+- **THEN** the line keeps its `categories` and the block keeps its `category_definitions`

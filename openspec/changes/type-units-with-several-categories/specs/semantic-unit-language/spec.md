@@ -13,14 +13,14 @@ Every semantic unit SHALL carry `categories`: its categories in authored order, 
 
 
 ### Requirement: Category Reads Are Partial Until Rederived
-Until a page's units have been rederived with their categories, a reader that needs every category SHALL report `partial` and name the pending pass, and SHALL NOT report an exact miss.
+While the parser pass has not read a page under the parser that accepts several categories, a reader that needs every category SHALL treat that page's units as unproven: the page MAY be a page hit, its units SHALL NOT qualify it for a unit filter, and the result SHALL carry the parser-pass warning. No such read SHALL report an exact miss.
 
 #### Scenario: A pending pass is partial, not empty
 - **WHEN** a constraint-category query runs before the rederive pass has reached a page
-- **THEN** the answer is `partial`, names the pass, and does not claim that the page holds no constraint unit
+- **THEN** the result carries the parser-pass warning and does not claim that the page holds no constraint unit
 
 ### Requirement: Traits Are The Union Over A Unit's Kind And Categories
-A unit SHALL have a trait when its kind or any of its categories carries that trait in the registry. Every reader that decides behaviour from a trait SHALL use that union. No reader SHALL decide behaviour from a category key.
+A unit SHALL have a trait when its kind or any of its categories carries that trait in the registry. Every reader that decides behaviour from a trait SHALL use that union. Any remaining reader that branches on a category key SHALL be named as debt.
 
 #### Scenario: A second category confers a position
 - **WHEN** a unit carries categories `fact` and `preference`, and only `preference` carries the `position` trait
@@ -31,11 +31,11 @@ A unit SHALL have a trait when its kind or any of its categories carries that tr
 - **THEN** every reader of that trait treats the unit as having it, with no code change
 
 ### Requirement: Category Definitions Are Served On Demand
-`schema.inspect` with subject `categories` SHALL return each entry's `description` and `teach`. A vault entry MAY set `teach`, at most 160 characters. Bootstrap SHALL NOT carry category definitions. The shipped pack SHALL include category `goal`, described as an outcome the person is working towards, with no trait.
+A category entry MAY set `teach`, at most 160 characters, and `skill`, the name of a skill that applies to units of the category. `schema.inspect` with subject `categories` SHALL return each entry's `description`, `teach` and `skill`. Bootstrap SHALL NOT carry category definitions. The shipped pack SHALL include category `goal`, with no trait.
 
 #### Scenario: An agent reads what a category means
 - **WHEN** an agent inspects the `categories` schema
-- **THEN** it receives `goal` with its description and `teach` line, beside every vault category's definition
+- **THEN** it receives `goal` with its description and `teach` line, beside every vault category's definition and skill
 
 #### Scenario: Bootstrap does not grow
 - **WHEN** bootstrap is rendered for a vault with many categories
@@ -83,6 +83,10 @@ Suffixes SHALL be parsed from the end in this order: optional terminal Obsidian 
 - **WHEN** a page contains `- [requirement, constraint] Every export is encrypted at rest` outside a fence
 - **THEN** the parser returns one unit with categories `requirement` then `constraint`, and primary category `requirement`
 
+#### Scenario: A bracket of plain labels becomes a unit
+- **WHEN** a page contains `- [Alice, Bob] met at the station`
+- **THEN** the parser returns one unit with categories `alice` then `bob`, as it returns a unit for `- [Alice] met`
+
 #### Scenario: A repeated category is refused by name
 - **WHEN** an observation is written `- [risk, Risk] Disk may fill`
 - **THEN** parsing reports a duplicate-category error that names `risk`, and no unit is emitted for the line
@@ -115,7 +119,7 @@ The system SHALL normalize compact observations and recognized rich semantic blo
 - **THEN** its kind is `decision`, its categories are `constraint` then `requirement`, and its primary category is `constraint`
 
 ### Requirement: Semantic Unit Identity And Anchors
-The system SHALL identify every semantic unit through its parent memory identity plus either an authored anchor or a fingerprint-bound derived reference. Rich `id` metadata and compact Obsidian block anchors SHALL produce durable anchored unit references only when the parent has a stable `exomem_id`. Anonymous signatures SHALL use authoring form plus normalized authored/raw primary category and explicitly authored kind/content/tags/context/relation metadata, not mutable registry alias targets. A unit with two or more categories SHALL add their canonical keys, in order, to its signature; a unit with one category SHALL keep the signature it had before units could carry several. A change to any category of an anonymous unit SHALL change its reference. Anonymous duplicate occurrence SHALL be source order among identical authored signatures. References on legacy path-identified parents SHALL change on move, and semantic edits SHALL change anonymous references.
+The system SHALL identify every semantic unit through its parent memory identity plus either an authored anchor or a fingerprint-bound derived reference. Rich `id` metadata and compact Obsidian block anchors SHALL produce durable anchored unit references only when the parent has a stable `exomem_id`. Anonymous signatures SHALL use authoring form plus normalized authored/raw primary category and explicitly authored kind/content/tags/context/relation metadata, not mutable registry alias targets. A unit with two or more categories SHALL add their canonical keys, in order, to its signature; a unit that parses with one valid category SHALL keep the signature it had before units could carry several. A change to any category of an anonymous unit SHALL change its reference. Anonymous duplicate occurrence SHALL be source order among identical authored signatures. References on legacy path-identified parents SHALL change on move, and semantic edits SHALL change anonymous references.
 
 #### Scenario: Anchored compact unit survives a move
 - **WHEN** a compact observation with `^session-ttl` belongs to a page with an `exomem_id` and that page moves
@@ -144,7 +148,7 @@ The system SHALL identify every semantic unit through its parent memory identity
 - **THEN** existing unit references/fingerprints remain stable while resolved-category retrieval may change
 
 #### Scenario: Single-category units keep their references
-- **WHEN** a vault with no multi-category unit is rederived after units can carry several categories
+- **WHEN** a vault whose units each parse with one valid category is read again by a parser that accepts several
 - **THEN** every unit keeps its reference and fingerprint
 
 #### Scenario: Adding a category is a semantic edit
