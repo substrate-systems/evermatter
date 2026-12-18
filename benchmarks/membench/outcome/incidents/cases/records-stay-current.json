@@ -136,7 +136,7 @@
               {
                 "field": "plan",
                 "op": "contains",
-                "value": "premium"
+                "value": "zenith"
               }
             ],
             "was": [
@@ -345,7 +345,7 @@
               {
                 "field": "plan",
                 "op": "contains",
-                "value": "premium"
+                "value": "zenith"
               }
             ],
             "was": [
@@ -540,7 +540,7 @@
               {
                 "field": "plan",
                 "op": "contains",
-                "value": "premium"
+                "value": "zenith"
               }
             ],
             "was": [
