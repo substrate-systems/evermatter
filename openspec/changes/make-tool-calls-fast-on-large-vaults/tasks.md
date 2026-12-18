@@ -20,14 +20,17 @@
 
 ## 3. Store thread and shared locks
 
-- [x] 3.1 The store thread's commit hooks wait for the resolver lock only up to a short bound, lock waits leave the cost-per-page estimate, and the corpus advance gets its own span (D2).
-      Verify: `test_a_save_does_not_wait_for_a_reader_that_holds_the_resolver_lock`, `test_a_save_beside_a_readers_short_hold_moves_the_resolver_instead_of_leaving_a_rebuild`, `test_a_batch_that_waits_on_a_readers_corpus_build_keeps_its_cost_per_page` and `test_a_hook_that_is_slow_without_a_lock_keeps_its_time_in_the_cost_per_page` pass.
+- [x] 3.1 The store thread's commit hooks wait for the resolver lock only up to a short bound, and the corpus advance gets its own span (D2).
+      Verify: `test_a_save_does_not_wait_for_a_reader_that_holds_the_resolver_lock` and `test_a_save_beside_a_readers_short_hold_moves_the_resolver_instead_of_leaving_a_rebuild` pass.
 - [x] 3.2 In store mode, the background job folds the catalogue from `pages_changed_since` and refreshes membership even on an empty page delta. It logs the trigger for each whole-vault fold (D3).
       Verify: `test_a_request_with_an_older_snapshot_leaves_the_fold_to_the_background` and `test_a_relationship_only_commit_refreshes_membership_without_a_page_edit` pass.
       Verify: `test_a_deleted_and_a_moved_page_leave_the_catalogue_without_a_whole_vault_fold` and `test_a_policy_change_folds_the_whole_vault_and_logs_that_the_policy_changed` pass.
 
-- [ ] 3.3 The store thread's corpus advance tries the corpus lock without blocking, and leaves the corpus to its next reader when another thread holds it (D2).
+- [x] 3.3 The store thread's corpus advance takes no corpus lock: it replaces the entry that it derived from, and derives again when another thread replaced that entry first (D2).
+      Verify: `test_a_save_does_not_wait_for_a_thread_that_updates_the_corpus`, `test_a_save_whose_corpus_another_thread_replaces_still_moves_it`, `test_a_reader_pinned_before_a_save_leaves_the_newer_corpus`, `test_a_reader_gets_each_outside_file_that_its_walk_saw`, `test_a_whole_build_outlives_a_save_during_its_last_census` and `test_the_first_corpus_holds_what_committed_while_it_was_built` pass.
 - [ ] 3.4 Distinguish work outside yield points, waits that reach their limit, and passes that resume because a request waits for bulk work. Check matrix catch-up and warm-ups while requests run, and fix the causes found. Give media eviction a yield hook (Context, cost 4).
+      Done so far: media eviction yields between candidates. The sweep's settle step yields between the chunks that it judges, the chunks that it applies and its media-store checks (`test_settling_evicted_originals_gives_way_to_a_request` covers the checks).
+      Open: matrix catch-up and the warm-ups.
 - [x] 3.5 Reuse the resident corpus's current maps for the writer's shared resolver after a store commit (D2).
       Verify: `test_the_writers_shared_resolver_after_a_commit_reads_no_page_of_the_vault` passes.
 

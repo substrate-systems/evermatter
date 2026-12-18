@@ -8,6 +8,7 @@ the files that it does not own. The cost gate is ``test_vault_store_write_cost``
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import os
 import shutil
@@ -56,7 +57,6 @@ from evermatter.collection_store import connection
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault_store import (
     derivation,
-    derive,
     held,
     importer,
     mode,
@@ -510,39 +510,188 @@ def test_a_save_beside_a_readers_short_hold_moves_the_resolver_instead_of_leavin
     assert page.removesuffix(".md") in resolver.full_paths
     assert builds == [], "a reader rebuilt the whole resolver after a save that met a short hold"
 
-def test_a_batch_that_waits_on_a_readers_corpus_build_keeps_its_cost_per_page(
-    served, writer, corpus_cache_on, monkeypatch  # noqa: F811
-):
-    """Defect that this guards: the hook after a derivation batch waits on the corpus lock while a reader
-    builds the corpus, and the drain counted that wait as the batch's own time. Each later batch of the slice
-    then took one page. The cost per page leaves the wait out."""
-    hold = 4.0
-    derivation.drain(served.resolve(), writer)  # so that the page below is the only batch, and the last one measured
-    with monkeypatch.context() as scoped:
-        scoped.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
-        write.commit(writer, read_write.put(f"{KB}/Notes/Derived during a build.md", b"# Derived during a build\n"))
-    holding = threading.Event()
 
-    def build():  # a reader's corpus build, which holds the lock until it ends
+@pytest.mark.parametrize("switch", [True, False], ids=["worker-writes", "switch-off"])
+def test_a_save_does_not_wait_for_a_thread_that_updates_the_corpus(
+    warm, writer, monkeypatch, switch  # noqa: F811
+):
+    """Defect that this guards: the commit hook waited for the corpus lock, so the save, and each save queued
+    behind it on the store thread, waited for whoever was updating the corpus. The corpus still moves with the
+    save, so a consumer that only borrows it is not refused."""
+    worker_writes(monkeypatch, switch)
+    semantic_contract.build_corpus_context(warm)
+    holding, release, released = threading.Event(), threading.Event(), threading.Event()
+
+    def update():  # a reader that publishes a corpus, which holds the lock until it ends
         with semantic_contract._CORPUS_CONTEXT_UPDATE_LOCK:
             holding.set()
-            time.sleep(hold)
+            release.wait(10)
+        released.set()
 
-    derive_paths = derive.derive_paths
+    reader = threading.Thread(target=update, daemon=True)
+    reader.start()
+    assert holding.wait(10)
+    page = f"{KB}/Notes/Saved during an update.md"
+    try:
+        write.commit(writer, read_write.put(page, b"---\ntitle: Saved during an update\n---\n# Saved\n"))
+        assert not released.is_set(), "the save waited for the thread that held the corpus lock"
+        assert semantic_contract.borrow_published_corpus(warm)._corpus.pages[page].title == "Saved during an update"
+    finally:
+        release.set()
+        reader.join(10)
 
-    def derive_while_a_reader_builds(*arguments, **keywords):
-        if not holding.is_set():
-            threading.Thread(target=build, daemon=True).start()
-            assert holding.wait(10)
-        return derive_paths(*arguments, **keywords)
+    resident = semantic_contract.build_corpus_context(warm)
+    assert resident.pages[page].title == "Saved during an update"
+    assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
 
-    monkeypatch.setattr(derive, "derive_paths", derive_while_a_reader_builds)
-    began = time.monotonic()
-    derivation.drain(served.resolve(), writer, deadline=began + 60)
 
-    assert time.monotonic() - began >= hold, "the batch's hook did not wait on the corpus lock, so this proved nothing"
-    assert writer.handle.derivation_page_seconds is not None
-    assert writer.handle.derivation_page_seconds < hold / 4
+SAVED_MEANWHILE = f"{KB}/Notes/Saved meanwhile.md"
+
+
+def save_meanwhile(writer, outside=None):
+    """Commit a page, with the refresh of ``outside``, a file that the store does not own and that changed just before."""
+    change = read_write.put(SAVED_MEANWHILE, b"# Saved meanwhile\n")
+    if outside is not None:
+        outside.write_text("# Changed meanwhile\n", encoding="utf-8")
+        change = dataclasses.replace(change, refresh=(f"{outside.parent.name}/{outside.name}",))
+    write.commit(writer, change)
+
+
+def read_beside_a_save(monkeypatch, writer, reads, name, *, outside=None):
+    """What ``reads`` answers on another thread when a save commits as its first call of ``semantic_contract.name`` ends."""
+    real, reached, saved, got = getattr(semantic_contract, name), threading.Event(), threading.Event(), []
+
+    def overlapped(*arguments, **keywords):
+        answer = real(*arguments, **keywords)
+        if threading.current_thread() is reader and not reached.is_set():
+            reached.set()
+            saved.wait(10)  # bounded: a save that waits for this reader must fail its test, not hang it
+        return answer
+
+    monkeypatch.setattr(semantic_contract, name, overlapped)
+    reader = threading.Thread(target=lambda: got.append(reads()), daemon=True)
+    reader.start()
+    assert reached.wait(60)
+    save_meanwhile(writer, outside)
+    saved.set()
+    reader.join(60)
+    return got[0]
+
+
+@pytest.mark.parametrize("switch", [True, False], ids=["worker-writes", "switch-off"])
+def test_a_reader_pinned_before_a_save_leaves_the_newer_corpus(warm, writer, monkeypatch, switch):  # noqa: F811
+    """Defect that this guards: a request that reads the store as it was before a save builds its corpus from
+    that older state and caches it over the corpus that the save moved, so each borrower loses the page."""
+    worker_writes(monkeypatch, switch)
+    semantic_contract.build_corpus_context(warm)
+    pinned, saved, got = threading.Event(), threading.Event(), []
+
+    def read_late():
+        with read.request_snapshot(warm):
+            pinned.set()
+            saved.wait(30)
+            got.append(semantic_contract.build_corpus_context(warm))
+
+    reader = threading.Thread(target=read_late, daemon=True)
+    reader.start()
+    assert pinned.wait(30)
+    save_meanwhile(writer)
+    saved.set()
+    reader.join(60)
+
+    assert SAVED_MEANWHILE not in got[0].pages, "the request was not pinned before the save"
+    assert SAVED_MEANWHILE in semantic_contract.borrow_published_corpus(warm)._corpus.pages
+
+
+@pytest.mark.parametrize("switch", [True, False], ids=["worker-writes", "switch-off"])
+@pytest.mark.parametrize("step", ["_reconcile_markdown_delta", "_deferred_corpus_census"], ids=["deriving", "confirming"])
+def test_a_reader_gets_each_outside_file_that_its_walk_saw(warm, writer, monkeypatch, switch, step):  # noqa: F811
+    """Defect that this guards: a save replaces the corpus while a reader takes in a large outside change. The
+    reader then answers from the save's corpus, which lacks every one of those files."""
+    worker_writes(monkeypatch, switch)
+    semantic_contract.build_corpus_context(warm)
+    outside = {f"Reference/Bulk {number}.md" for number in range(semantic_contract._PAGE_DELTA_LIMIT + 5)}
+    for page in outside:
+        keep_file(warm, page)
+
+    answer = read_beside_a_save(monkeypatch, writer, lambda: semantic_contract.build_corpus_context(warm), step)
+    assert outside <= set(answer.pages)
+
+
+def test_a_whole_build_outlives_a_save_during_its_last_census(warm, writer, monkeypatch):  # noqa: F811
+    """Defect that this guards: a save replaces the old corpus while a whole build confirms itself. The build is
+    then dropped, and the next reader reads every page again."""
+    worker_writes(monkeypatch)
+    semantic_contract.build_corpus_context(warm)
+    os.chmod(warm / "Reference/Manual.md", 0o600)  # a mode change is no page delta, so the next reader builds
+    builds, build = [], semantic_contract._build_corpus_context_uncached
+    monkeypatch.setattr(
+        semantic_contract, "_build_corpus_context_uncached",
+        lambda *arguments, **keywords: builds.append(arguments) or build(*arguments, **keywords),
+    )
+    read_beside_a_save(
+        monkeypatch, writer, lambda: semantic_contract.build_corpus_context(warm), "_deferred_corpus_census"
+    )
+    assert len(builds) == 1
+
+    semantic_contract.build_corpus_context(warm)
+    assert len(builds) == 1
+
+
+@pytest.mark.parametrize(("build", "step"), [
+    (semantic_contract.publish_store_corpus, "collect_store_corpus"),
+    (semantic_contract.build_corpus_context, "_deferred_corpus_census"),
+], ids=["builder", "reader"])
+def test_the_first_corpus_holds_what_committed_while_it_was_built(warm, writer, monkeypatch, build, step):  # noqa: F811
+    """Defect that this guards: a commit's hook finds no corpus to move while the first one is built. The build
+    then publishes without the commit's pages, and no later hook names a file that the store does not own."""
+    worker_writes(monkeypatch)
+    semantic_contract.reset_corpus_context_cache()
+    outside = "Reference/Changed meanwhile.md"
+    read_beside_a_save(monkeypatch, writer, lambda: build(warm), step, outside=warm / outside)
+
+    assert {SAVED_MEANWHILE, outside} <= set(semantic_contract.borrow_published_corpus(warm)._corpus.pages)
+
+
+def test_a_build_answers_when_its_catch_up_runs_out_of_budget(warm, writer, monkeypatch):  # noqa: F811
+    """Defect that this guards: a whole build spends most of a read's budget, and the advance after it spends the
+    rest. The read then fails although its corpus is complete."""
+    worker_writes(monkeypatch)
+    semantic_contract.reset_corpus_context_cache()
+
+    def spent(*_arguments):
+        raise request_budget.ReadBudgetExhausted()
+
+    monkeypatch.setattr(semantic_contract, "_moved_unowned_pages", spent)
+    assert "Reference/Manual.md" in semantic_contract.build_corpus_context(warm).pages
+
+
+@pytest.mark.parametrize("switch", [True, False], ids=["worker-writes", "switch-off"])
+def test_a_save_whose_corpus_another_thread_replaces_still_moves_it(warm, writer, monkeypatch, switch):  # noqa: F811
+    """Defect that this guards: another thread publishes a corpus while the hook derives the save's pages, and
+    the hook gives up. No audit row names a file that the store does not own, so nothing would add it later."""
+    worker_writes(monkeypatch, switch)
+    semantic_contract.build_corpus_context(warm)
+    key = semantic_contract._corpus_cache_key(warm)
+    page, outside = f"{KB}/Notes/Raced save.md", "Reference/Raced reference.md"
+    keep_file(warm, outside)
+    derive, replaced = semantic_contract._reconcile_markdown_delta, []
+
+    def raced(*arguments, **keywords):
+        context = derive(*arguments, **keywords)
+        if not replaced:
+            with semantic_contract._CORPUS_CONTEXT_CACHE_LOCK:
+                census, published = semantic_contract._CORPUS_CONTEXT_CACHE[key]
+                semantic_contract._CORPUS_CONTEXT_CACHE[key] = (census, published)
+            replaced.append(True)
+        return context
+
+    monkeypatch.setattr(semantic_contract, "_reconcile_markdown_delta", raced)
+    change = read_write.put(page, b"---\ntitle: Raced save\n---\n# Raced\n")
+    write.commit(writer, dataclasses.replace(change, refresh=(outside,)))
+
+    assert replaced
+    assert {page, outside} <= set(semantic_contract.borrow_published_corpus(warm)._corpus.pages)
 
 
 @pytest.mark.parametrize("switch", [True, False], ids=["worker-writes", "switch-off"])
@@ -1350,27 +1499,3 @@ def test_the_link_snapshot_follows_an_outside_change_to_a_file_the_store_does_no
     lent, declined = semantic_contract.borrow_link_snapshot(served)
     assert declined is None and lent is not None
     assert (stem in lent.resolver.full_paths) is (outside == "created")
-
-
-def test_a_hook_that_is_slow_without_a_lock_keeps_its_time_in_the_cost_per_page(
-    served, writer, corpus_cache_on, monkeypatch  # noqa: F811
-):
-    """Defect that this guards: the drain counted all of the hook's time off this thread's CPU as a lock wait,
-    so time spent waiting for the interpreter lock or a busy core left the cost per page. The batches then grew
-    and the store thread held each unit longer. Only a lock acquire counts as a wait."""
-    slow = 1.0
-    derivation.drain(served.resolve(), writer)
-    with monkeypatch.context() as scoped:
-        scoped.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
-        write.commit(writer, read_write.put(f"{KB}/Notes/Derived beside a busy core.md", b"# Derived beside a busy core\n"))
-    on_store_commit = find.on_store_commit
-
-    def slow_off_cpu(*arguments, **keywords):  # stands in for a wait on a busy core: off CPU, no lock held
-        time.sleep(slow)
-        return on_store_commit(*arguments, **keywords)
-
-    monkeypatch.setattr(find, "on_store_commit", slow_off_cpu)
-    derivation.drain(served.resolve(), writer, deadline=time.monotonic() + 60)
-
-    assert writer.handle.derivation_page_seconds is not None
-    assert writer.handle.derivation_page_seconds >= slow / 2
