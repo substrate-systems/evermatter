@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from test_find_release_borrowed import EXTERNAL, RULE_ID, SCOPE_ID, _drop_caches
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 
-from evermatter import commands
+from evermatter import commands, find
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from evermatter.ranking_config import DEFAULT_RANKING
 
@@ -53,10 +55,10 @@ PAGES = {
     ),
     NEW_LEASE: ("updated: 2025-01-23\nstatus: active", "The garage is now rented by the month."),
     SITE_RULES: ("updated: 2025-01-24", "The landlord checks the fence, the gate and the lamps, and sees each permit."),
-    # More withheld pages than one BM25 ranking holds, each a better match than the site rules.
+    # Each is a better match for the forklift question than the site rules are.
     **{
         f"{PRIVATE}/Forklift {number}.md": ("updated: 2025-01-25", "The forklift permit lapses soon.")
-        for number in range(DEFAULT_RANKING.candidate_floor + 1)
+        for number in range(3)
     },
 }
 
@@ -148,6 +150,9 @@ def test_a_page_the_caller_may_not_see_neither_answers_nor_holds_an_answer_back(
     assert _matches(post, "garage lease march", EXTERNAL, limit=5) == [(NEW_LEASE, {"kind": "partial"})]
 
 
-def test_withheld_pages_at_the_top_of_the_ranking_do_not_empty_the_answer(post) -> None:
+def test_withheld_pages_at_the_top_of_the_ranking_do_not_empty_the_answer(post, monkeypatch) -> None:
     """The pages that the caller may not see fill the first ranking, so a single cut would answer nothing."""
+    # A first ranking of two pages, where the shipped depth would need a fixture of fifty withheld pages.
+    shallow = replace(DEFAULT_RANKING, candidate_multiplier=1, candidate_floor=1)
+    monkeypatch.setattr(find, "_active_ranking", lambda: shallow)
     assert _paths(post, "When does the forklift permit lapse?", EXTERNAL, limit=1) == [SITE_RULES]
