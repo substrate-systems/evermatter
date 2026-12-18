@@ -32,7 +32,7 @@
 
 - [ ] 5.1 Run the scoped tests for every module touched, judged by failure-name diff against the base, and the full corpus once before the PR.
 - [ ] 5.2 Add multi-category units and a `unit.category` filter case to the latency suite's synthetic vault. Cite the `latency-measurements.yml` run ids from before and after merge in the release evidence.
-- [ ] 5.3 Run the smallest decisive real-model check under the eval-loop skill. Run 10 invented capture and profile turns on one current Sonnet model, estimated under $0.40, and state the cost in the programme ledger first. The checks:
+- [x] 5.3 Run the smallest decisive real-model check under the eval-loop skill. Run 10 invented capture and profile turns on one current Sonnet model, estimated under $0.40, and state the cost in the programme ledger first. The checks:
   - agents choose two categories when a statement needs both, and one when it does not;
   - an agent tells a served `goal` line apart from a preference.
 - [ ] 5.4 Add a user note, open the PR, pass a blind review, merge and release. Confirm on the installed service that a `[requirement, constraint]` line is found by a constraint search and that a profile `[goal]` line is served with its category.
