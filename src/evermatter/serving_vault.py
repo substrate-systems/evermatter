@@ -291,11 +291,12 @@ def bound_root() -> Path | None:
 
 
 class _StoreId:
-    __slots__ = ("value", "probed_at")
+    __slots__ = ("value", "probed_at", "warmed")
 
     def __init__(self) -> None:
         self.value: str | None = None
         self.probed_at: float | None = None
+        self.warmed = False
 
 
 _STORE_IDS: dict[Path, _StoreId] = {}
@@ -344,6 +345,33 @@ def vault_id(vault_root: Path | str | None) -> str | None:
         with _STORE_IDS_LOCK:
             entry.value = found
     return found
+
+
+def warm_vault_id(vault_root: Path | str | None) -> None:
+    """Read an existing store's id now, when a tool is bound, so no result pays for the first read.
+
+    Each vault is read once per process, however many tools bind to it. Only a found id is kept: a
+    store that does not exist yet, or cannot say its id, leaves the interval probe to the results,
+    exactly as if this call had not run.
+    """
+    if vault_root is None or cloud_cell.cloud_mode_enabled():
+        return
+    key = _resolved(vault_root)
+    if key is None:
+        return
+    with _STORE_IDS_LOCK:
+        entry = _STORE_IDS.setdefault(key, _StoreId())
+        if entry.warmed or entry.value is not None:
+            return
+        entry.warmed = True
+    try:
+        found = _read_store_id(key)
+    except Exception:  # noqa: BLE001 - a bind never fails on the block's id; the results look for it again
+        log.debug("the store id could not be read ahead of the first result", exc_info=True)
+        return
+    if found is not None:
+        with _STORE_IDS_LOCK:
+            _STORE_IDS.setdefault(key, _StoreId()).value = found
 
 
 # --------------------------------------------------------------------------- admitted work

@@ -1149,6 +1149,12 @@ def bind_vault(
             store_fits.append(_return_takes_another_key(resolved.get("return")))
         return store_fits[0]
 
+    if injected:
+        from . import serving_vault
+
+        # The block reads no store per result: an existing store's id is read here, once, not by the first call.
+        serving_vault.warm_vault_id(injected[0])
+
     @thread_cpu.sampled
     def wrapper(**kwargs):
         from .governance import authorization_request
@@ -1894,6 +1900,12 @@ def with_store_block(result: typing.Any, vault_root: Path | None = None) -> typi
         _log.warning("the store block could not be built", exc_info=True)
         return result
     stamped = {key: item for key, item in payload.items() if key != "store"} | {"store": block}
+    from .collection_store import governance as canonical_governance
+
+    if (evidence := canonical_governance._metadata_evidence(payload)) is not None:  # noqa: SLF001
+        # A plain copy drops the canonical metadata provenance that a later release of this result reads. The
+        # block is the service's own text, so adding it is a trusted terminal transformation, as egress's are.
+        stamped = canonical_governance._seal_metadata_projection(stamped, evidence)  # noqa: SLF001
     if payload is result:
         return stamped
 
