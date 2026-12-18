@@ -89,12 +89,9 @@ A sidecar has no such queue. In one transaction of each sidecar file, the step d
 3. Run `VACUUM`. An empty table has no rows to renumber.
 4. Truncate the write-ahead log and read the result. While a reader holds the log, the item stays on the work list.
 
-The schema, the version marks and the other rows of the three `meta` tables stay, with two exceptions:
+The schema, the version marks and the other rows of the three `meta` tables stay. One kind of row goes, because it could prove an empty file current: the `recall_checkpoint:` and `triple:` rows of the search file, and the recall checkpoint of the graph file. Without them, today's readers treat the search file as stale and compare the graph file with the pages themselves. The graph's availability marker stays, because the reply to a save reads it. Without the recall checkpoint, a reader that finds the marker still compares the file with the pages.
 
-- The rows that could prove an empty file current go: the `recall_checkpoint:` and `triple:` rows of the search file, and the recall checkpoint of the graph file. Without them, today's readers treat the search file as stale and compare the graph file with the pages themselves. The graph's availability marker stays, because the reply to a save reads it.
-- The graph's handoff record names the paths of the last file-mode save. It goes when it names a removed path. The reply to a save then has no `graph_sync` field, as in a vault that was never in file mode.
-
-The state directory keeps the same paths in `.graph-sync.json`, `.graph-sync-floor.json`, `.graph-sync-recovery.json` and `.graph-commit-receipts`. The registry of state files marks them as rebuildable, and a vault that was never in file mode has none of them. So the removal deletes all four through the functions of their owner, in the same step as the handoff record. Their readers then answer as in such a vault.
+**The graph's record of past saves stays.** It is the `graph_sync_*` rows of `.graph.sqlite`, the files `.graph-sync*.json` and the folder `.graph-commit-receipts`. They hold names, digests and result states, and no page text. They are live in store mode: a save that waits reads its receipt as the proof of its commit. Deleting a part of them makes the rest read as damaged.
 
 A rollback fills the three files as it fills missing ones. The search file's check finds no page and adds every page, and the graph and the references are always rebuilt. A maintenance run can fill the search file earlier, from the pages that are left. The next removal empties it again.
 
@@ -154,12 +151,12 @@ A release from before this change ignores the two tables. After a downgrade all 
 The reply comes from registries, not from a list in the operation. The store's table registry and the sidecar registry get one more attribute for each table. A third registry covers the files in the state directory. An entry is one of three kinds, a closed set that the registry's schema fixes:
 
 - `clear`: how removal clears the place and how its absence is checked;
-- `empty`: the place holds nothing that comes from a Source, with the reason. A vector, a face row and a preview come from a Source;
+- `empty`: the place holds nothing that comes from a Source, with the reason. A vector, a face row and a preview come from a Source. A place with only names, digests and result states is of this kind, such as the change history and the graph's record of past saves (D7);
 - `kept`: the place is a kept copy, which removal does not rewrite, with how the owner deletes it. Backups, replicas that cannot be deleted, and whole stores that a takeover, a layout change or a rollback put aside are of this kind. The staged store of a migration that stopped is not, and goes (D3).
 
 The change is not finished while a place has no entry. A test walks a used vault and fails on a table or a state file that no registry names.
 
-The places include the less obvious ones: face rows, media-job results and speech text, claims, entity evidence, read and query logs, replay receipts, held exports, the folders of link jobs, the graph's handoff files, the three files of file mode and the files that no check asks for (D3). The service cannot see a copy outside these places, such as the folder that a rollback exported to. The documentation says so.
+The places include the less obvious ones: face rows, media-job results and speech text, claims, entity evidence, read and query logs, replay receipts, held exports, the folders of link jobs, the three files of file mode and the files that no check asks for (D3). The service cannot see a copy outside these places, such as the folder that a rollback exported to. The documentation says so.
 
 `unknown` therefore has one meaning: a check that should have worked did not.
 
@@ -175,7 +172,7 @@ Each place has one state:
 
 The first sentence can be repeated as it is, and it always names what is left. When no place holds anything, it says that the Source is removed. The fragment notice of D3 follows it in every reply. When every `clear` place is proven empty and kept copies exist, it says that the Source is removed from Evermatter and that copies remain in the named places, with their dates. In every other case it says that the Source is gone from reading and search, and which places still hold it or could not be checked. An index that waits for its queue reads `remaining`, and the reply says whether an entry failed. A backup's date is the latest one that its keep rules allow. A backup made between the commit and the cleaning still holds the text. So that date counts from the end of the cleaning, and until then the reply says that it is unknown. While a kept copy of the store lies where backups read, each new backup holds the Source again, so the reply gives no end date for backups until the owner has deleted that copy.
 
-The name of the Source stays in the change history and in the pages that cite it. The reply says so.
+The name of the Source stays in the change history, in the graph's record of past saves and in the pages that cite it. The reply says that the name stays, and where.
 
 A caller who is not the owner gets the ordinary not-found answer for the old reference.
 
