@@ -1,4 +1,4 @@
 ---
 title: Goals you mention are offered as profile lines
 ---
-When you state a lasting goal in a chat, your assistant is now asked to offer it for that subject's profile, and, where your save settings allow, to keep a goal you leave unanswered for a later review.
+When you state a lasting goal in a chat, your assistant is asked to offer it for that subject's profile. Where your save settings allow, a goal you leave unanswered is kept for a later review.
