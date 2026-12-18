@@ -142,7 +142,7 @@ The units of the subject's own page are entries like any other.
 
 **Egress.** The read applies the caller's egress before paging. A unit the caller may not see is absent, exactly as if it did not exist: there is no count and no gap. A successor the caller may not see is reported as `superseded` with no reference.
 
-**Coverage.** The read reports the states that `inbound_name_mentions` already reports: `available`, `partial`, `pending` with the count of notes not yet derived, `incomplete` with the reason, and `unavailable`. A partial read is never presented as the whole.
+**Coverage.** The read reports the states that `inbound_name_mentions` already reports: `available`, `pending` with the count of notes not yet derived, `incomplete` with the reason, and `unavailable`. A partial read is never presented as the whole.
 
 **Agents read it in two places.**
 
@@ -242,7 +242,7 @@ Then:
 
 - A second unit that names an Entity on the same page gets its row, and so does a unit on the Entity's own page.
 - A cited relation is not a subject.
-- A read across 33 keys pages without loading every row: a page of 50 makes at most 33 bounded scans.
+- A read across 33 keys uses the first 32, reports `incomplete`, and makes at most 32 bounded scans for a page of 50.
 - The read answers `pending` during a rebuild.
 - The `create_note` refusal names `connections.create_entity` and its declared fields for `entity_type`, and does not fire for `aliases`.
 - A `task_context` candidate on an archived page carries `history: true` and no date.

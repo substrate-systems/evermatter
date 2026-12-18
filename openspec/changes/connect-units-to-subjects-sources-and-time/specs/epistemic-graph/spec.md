@@ -145,7 +145,7 @@ The read SHALL return each unit's `lifecycle`, `history`, review date and `super
 
 ### Requirement: A subject read pages in index order and withholds without a trace
 
-The read SHALL return entries in index order, by subject key and then by note and unit, and page them with a cursor. Each key's scan SHALL read at most `limit` rows past the cursor. The read SHALL apply the caller's egress before it pages. A unit that the caller may not see SHALL leave no count, gap or cursor trace. A read that runs out of its read budget while it skips withheld rows SHALL report `incomplete`. A partial, pending or unavailable read SHALL say so and never pass as the whole.
+The read SHALL return entries in index order, by subject key and then by note and unit, and page them with a cursor. Each key's scan SHALL read at most `limit` rows past the cursor. The read SHALL apply the caller's egress before it pages. A unit that the caller may not see SHALL leave no count, gap or cursor trace. A read that runs out of its read budget while it skips withheld rows SHALL report `incomplete`. A pending, incomplete or unavailable read SHALL say so and never pass as the whole.
 
 #### Scenario: Order says nothing about currency
 
