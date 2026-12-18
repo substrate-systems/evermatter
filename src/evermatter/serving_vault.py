@@ -251,8 +251,8 @@ def _read_fallback(vault: Path) -> _Fallback:
     if not rebound:
         # The file describes the managed install's default vault, which the manifest names without reading it.
         if not any(os.environ.get(name, "").strip() for name in READ_ONLY_ENVS):
-            # A file that cannot name its vault is not held either: holding would freeze every vault on the machine,
-            # and since a rebind rewrites the manifest too, only an older rebind or a hand edit leaves one stale.
+            # A file that cannot name its vault is not held either: the manifest is positive evidence that the file
+            # describes another vault, which stays held. The installer keeps that evidence current after each run.
             why = ("cannot say which vault it serves, and the install manifest names another"
                    if rebound is None else "belongs to another vault")
             _warn_once("service.env", str(path), f"{path} {why}; this process reads only its own environment")

@@ -1102,11 +1102,9 @@ fi
 
 TRANSITION_SUCCEEDED=1
 
-if [[ "$EXISTING_SERVICE" == 1 && -n "$PERSISTED_VAULT" && "$PERSISTED_VAULT" != "$VAULT" ]]; then
-    # Only a verified rebind moves the manifest; a failed one above leaves it on the vault still served.
-    evermatter_rebind_managed_manifest_vault "$VENV_PYTHON" "$PERSISTED_VAULT" "$VAULT" \
-        || echo "warning: the managed install manifest still names $PERSISTED_VAULT; run scripts/upgrade.sh to rewrite it" >&2
-fi
+# Only a verified service moves the manifest: a run that failed above left the service stopped, and its resume lands here.
+evermatter_sync_managed_manifest_vault "$SERVICE_DEFINITION" "$VENV_PYTHON" "$VAULT" "http://127.0.0.1:${PORT}" \
+    || echo "warning: could not check that the managed install manifest names $VAULT; run scripts/upgrade.sh to rewrite it" >&2
 
 echo "Installed and verified '$SERVICE_ID' on $OS at ${BIND_HOST}:${PORT}."
 echo "  mode:       $MODE"

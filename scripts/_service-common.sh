@@ -1044,32 +1044,43 @@ evermatter_write_owned_managed_manifest() {
         "$python" "$service_version" "$service_profile" "$service_target" "$vault_root"
 }
 
-# After a deliberate vault rebind, move the manifest's vault_root with the service. Local CLI
-# commands and intake open the vault this field names, so a stale value keeps them on the old
-# vault until the next upgrade rewrites the manifest. Only a manifest that names the old vault
-# moves: one that names another vault belongs to another service, and an absent or unreadable
-# manifest is the next upgrade's to write.
-evermatter_rebind_managed_manifest_vault() {
-    local python="$1" old_vault="$2" new_vault="$3" path outcome
+# After the installer verifies a service, keep the manifest's vault_root on the vault that service now
+# serves. `evermatter intake` opens that vault, and a CLI writer reads the service's read-only mode for
+# it. A rebind that failed once and was resumed has already rewritten service.env, so the move keys on
+# the vault the manifest names, not on whether this run changed service.env. Only the manifest of this
+# service moves (the default unit's, or one whose target is this service), and only the vault: the
+# version and target stay for upgrade.sh, which writes the whole manifest. An absent or unreadable
+# manifest is upgrade.sh's to write, and a relative vault would leave the manifest naming no vault.
+evermatter_sync_managed_manifest_vault() {
+    local unit="$1" python="$2" vault="$3" target="$4" path outcome owned=0
     path="$(evermatter_managed_manifest_path)"
     [[ -f "$path" ]] || return 0
-    outcome="$("$python" - "$path" "$old_vault" "$new_vault" <<'PY'
+    evermatter_unit_is_default "$unit" && owned=1
+    outcome="$("$python" - "$path" "$vault" "$target" "$owned" <<'PY'
 import json
 import os
 import sys
 from pathlib import Path
 
-path, old, new = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+path, vault, target, owned = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4] == "1"
 try:
     payload = json.loads(path.read_text(encoding="utf-8"))
 except (OSError, UnicodeError, ValueError):
+    payload = None
+if not isinstance(payload, dict):
     print("unreadable")
     raise SystemExit(0)
-current = payload.get("vault_root") if isinstance(payload, dict) else None
-if not isinstance(current, str) or (current != old and os.path.realpath(current) != os.path.realpath(old)):
+if not (owned or payload.get("service_target") == target):
     print("other")
     raise SystemExit(0)
-payload["vault_root"] = new
+if not os.path.isabs(vault):
+    print("relative")
+    raise SystemExit(0)
+current = payload.get("vault_root")
+if isinstance(current, str) and (current == vault or os.path.realpath(current) == os.path.realpath(vault)):
+    print("same")
+    raise SystemExit(0)
+payload["vault_root"] = vault
 temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
 temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 os.chmod(temporary, 0o600)
@@ -1078,9 +1089,10 @@ print("moved")
 PY
 )" || return 1
     case "$outcome" in
-        moved) echo "Managed install manifest now names the vault $new_vault: $path" ;;
-        other) echo "Managed install manifest left as is: it does not name $old_vault." ;;
-        *) echo "Managed install manifest left as is: it is unreadable; the next upgrade rewrites it." ;;
+        moved) echo "Managed install manifest now names the vault $vault: $path" ;;
+        other) echo "Managed install manifest left as is: it names another service." ;;
+        relative) echo "warning: managed install manifest left as is: the vault path $vault is relative" >&2 ;;
+        unreadable) echo "Managed install manifest left as is: it is unreadable; the next upgrade rewrites it." ;;
     esac
 }
 

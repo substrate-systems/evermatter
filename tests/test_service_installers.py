@@ -81,7 +81,7 @@ def _fake_python(path: Path) -> None:
             exec(compile(program, "<managed_bootstrap_record>", "exec"), {"__name__": "__main__"})
             raise SystemExit(0)
 
-        if len(sys.argv) == 7 and sys.argv[1] == "-" and Path(sys.argv[2]).name == "managed-install.json":
+        if len(sys.argv) >= 3 and sys.argv[1] == "-" and Path(sys.argv[2]).name == "managed-install.json":
             program = sys.stdin.read()
             sys.argv = sys.argv[1:]
             exec(compile(program, "<managed_install_manifest>", "exec"), {"__name__": "__main__"})
@@ -2207,11 +2207,53 @@ def test_existing_service_rebinds_the_vault_when_opted_in(tmp_path: Path) -> Non
         encoding="utf-8",
     )
 
+    manifest = _manifest_naming(env, tmp_path / "vault")
+
     moved = _invoke(env, service_root, env_file, "--profile", "lean", "--rebind-vault")
 
     assert moved.returncode == 0, moved.stderr
     service_env = Path(env["XDG_CONFIG_HOME"]) / "evermatter" / "service.env"
     assert f'EVERMATTER_VAULT_PATH="{other_vault}"' in service_env.read_text(encoding="utf-8")
+    # `evermatter intake` and the CLI writers' read-only fallback follow the manifest's vault.
+    assert json.loads(manifest.read_text(encoding="utf-8"))["vault_root"] == str(other_vault)
+
+
+def _manifest_naming(env: dict[str, str], vault: Path) -> Path:
+    """The default service's manifest, as upgrade.sh writes it, naming `vault`."""
+    manifest = Path(env["XDG_CONFIG_HOME"]) / "evermatter" / "managed-install.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        json.dumps({"schema_version": 1, "service_target": "http://127.0.0.1:8765", "vault_root": str(vault)}),
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def test_a_resumed_rebind_moves_the_manifest(tmp_path: Path) -> None:
+    """Defect this prevents: a rebind that failed once rewrote service.env, so its resume never moved the manifest."""
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    assert _invoke(env, service_root, env_file, "--profile", "lean").returncode == 0
+    other_vault = tmp_path / "other-vault"
+    other_vault.mkdir()
+    env_file.write_text(
+        env_file.read_text(encoding="utf-8").replace(
+            f"EVERMATTER_VAULT_PATH={tmp_path / 'vault'}", f"EVERMATTER_VAULT_PATH={other_vault}"
+        ),
+        encoding="utf-8",
+    )
+    manifest = _manifest_naming(env, tmp_path / "vault")
+    env["FAKE_DOCTOR_FAIL_PROFILE"] = "lean"
+    assert _invoke(env, service_root, env_file, "--profile", "lean", "--rebind-vault").returncode != 0
+    assert json.loads(manifest.read_text(encoding="utf-8"))["vault_root"] == str(tmp_path / "vault")
+    del env["FAKE_DOCTOR_FAIL_PROFILE"]
+
+    resumed = _invoke(
+        env, service_root, env_file, "--profile", "lean", "--rebind-vault", "--resume-stopped-transition"
+    )
+
+    assert resumed.returncode == 0, resumed.stderr
+    assert json.loads(manifest.read_text(encoding="utf-8"))["vault_root"] == str(other_vault)
 
 
 def test_fresh_install_is_unaffected_by_the_vault_rebinding_refusal(

@@ -53,11 +53,11 @@ On a managed install, a process whose environment lacks a serving-vault setting 
 - **WHEN** a rebind has rewritten `service.env`'s vault path to this vault, the manifest still names the old vault, and the file turns the mode on
 - **THEN** a CLI writer on this vault, whose environment lacks the mode, serves read-only
 
-#### Scenario: A rebind moves the manifest with the service
+#### Scenario: A verified install moves the manifest to the vault it serves
 
-- **WHEN** `install-service.sh --rebind-vault` moves a service to a new vault, the service passes its checks, and the manifest names the old vault
-- **THEN** the manifest's vault becomes the new vault, and its other fields stay as they were
-- **AND** a manifest that names another vault, or cannot be read, stays as it was
+- **WHEN** `install-service.sh` finishes a run that passes its checks, including the resume of a rebind that failed once, and this service's manifest names another vault
+- **THEN** the manifest's vault becomes the vault the service serves; the installer changes no other field, which `upgrade.sh` writes
+- **AND** a manifest of another service, an unreadable manifest, or a relative vault path leaves the manifest as it was
 
 #### Scenario: A manifest that cannot name the vault keeps the mode
 
