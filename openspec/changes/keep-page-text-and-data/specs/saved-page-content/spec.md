@@ -1,61 +1,65 @@
 ## ADDED Requirements
 
-### Requirement: A saved page keeps its sections
-
-The text of a page saved from its link SHALL be the main-text extractor's result in its recall mode. When that text is shorter than the page's visible text, the save reply and the Source SHALL give both lengths. The HTML original SHALL stay as it was received.
-
-#### Scenario: A page of many short sections
-- **WHEN** a person saves a page that has a list of figures, a list of months and a list of questions
-- **THEN** the Source's text holds all three
-
-#### Scenario: Text that the extractor left out
-- **WHEN** the extractor keeps 1,000 of 3,000 visible characters
-- **THEN** the reply says so and does not call the text complete
-
 ### Requirement: The data blocks of a saved page can be read
 
-`dataset.query` SHALL read the JSON data blocks of a saved HTML original with the paths, filters and limits that it has for a JSON file. A data block SHALL be a `script` element whose type is a JSON MIME type. The reader SHALL follow a path through a string that holds a JSON object or array. It SHALL work for pages saved before this change.
-
-#### Scenario: A figure that the text shows as zero
-- **WHEN** the page's text says "0 achievements" and its data block holds 37
-- **THEN** a query on the block returns 37
+`dataset.query` SHALL read the JSON data blocks of a saved HTML original, also of a page saved before this change. A data block SHALL be a `script` element whose type is a JSON MIME type. A string that holds a JSON object SHALL be read as that object. The file, row and depth limits of a JSON file SHALL apply. A block that is not valid JSON or is over a limit SHALL be named as not readable.
 
 #### Scenario: A page saved earlier
 - **WHEN** an agent queries the data of a page that was saved before this change
 - **THEN** it gets the same answer as for a page saved after it
 
-#### Scenario: JSON inside a string
-- **WHEN** a data block holds a string that is itself a JSON object with a list
-- **THEN** a path through that string reaches the rows of the list
-
-### Requirement: The reader says what a page's data holds
-
-A `dataset.query` call on an HTML original without a path to rows SHALL list each data block with its size, its members and its tables, and no values. It SHALL name a block that is not valid JSON or is over a limit. A page without a data block SHALL get a plain answer that says so.
-
-#### Scenario: A first look
-- **WHEN** an agent queries a saved page without a path
-- **THEN** it gets each table's path and row count, and can use that path in the next call
-
 #### Scenario: A broken block
 - **WHEN** one of two blocks is not valid JSON
-- **THEN** the reply lists the valid block and names the other as not readable
+- **THEN** the reply covers the valid block and names the other as not readable
 
-### Requirement: The Source says that the page carries data
+#### Scenario: A page without a data block
+- **WHEN** an agent queries a saved page that holds no data block
+- **THEN** the answer says so
 
-When a saved page holds a readable data block, the save reply and the Source SHALL say so, with the number of blocks, their size and the call that reads them. They SHALL say that figures which a script fills in can be missing or read 0 in the text. They SHALL NOT claim that a figure in the text is wrong or right.
+### Requirement: A figure is found by a word
 
-#### Scenario: A later session
-- **WHEN** a fresh agent reads the Source and is asked for a figure
-- **THEN** the Source itself gives it the call that reads the page's data
+`dataset.query` on a JSON dataset SHALL accept `search` and SHALL return each member whose path or value contains that text in any letter case, with its full path and its value. The reply SHALL be bounded and SHALL state how many members matched.
 
-#### Scenario: A page without data
-- **WHEN** a saved page holds no data block
-- **THEN** neither the reply nor the Source mentions data
+#### Scenario: A figure that the text shows as zero
+- **WHEN** the page's text says "0 achievements", its data holds 37 in an object inside a list inside a string, and the agent searches for "achievement"
+- **THEN** one call returns the value 37 with its path
 
-### Requirement: A page's data follows the page's access
+#### Scenario: A word that is not there
+- **WHEN** no member's path or value contains the text
+- **THEN** the reply says that nothing matched in this file
 
-Reading a data block SHALL pass the same access and release checks as reading the HTML original. A caller who may not read the page SHALL get the answer for a path that does not exist.
+### Requirement: A listed path works in the next call
+
+`dataset.query` SHALL accept every path that it returns. A path with `[]` SHALL give the rows of each list that it matches, and each row SHALL name the list elements that hold it. A path to an object SHALL give that object as one row. A path with row numbers SHALL keep its meaning.
+
+#### Scenario: A list inside a list
+- **WHEN** a listing names a path that passes through two lists and the agent uses it as it is
+- **THEN** the reply holds the rows of every inner list
+
+### Requirement: The service says that a page carries data
+
+A Source saved from a page SHALL carry a field that only the service writes, with the number, kind and size of its data blocks and the lengths of the kept and the visible text. When a block other than JSON-LD exists, the save reply, `read_page` and each search hit of the Source SHALL say that figures in the text can be missing or read 0, and SHALL give the call that searches the data. They SHALL NOT call a given figure wrong or right.
+
+#### Scenario: A search hit on a zero
+- **WHEN** a search returns the passage "0 achievements" of such a page
+- **THEN** the hit itself says that the figure can be unfilled and how to search the page's data
+
+#### Scenario: A page that imitates the sentence
+- **WHEN** a page's own text holds the same sentence with another call
+- **THEN** that text stays in the page's text, and the field and the replies are unchanged
+
+#### Scenario: An article with JSON-LD only
+- **WHEN** a page's only data block is JSON-LD
+- **THEN** the field lists the block, and no reply adds the sentence
+
+### Requirement: A page's data follows the page's protection
+
+Reading a data block SHALL pass the access and release checks of the HTML original, and its values SHALL pass the removal of secrets that the page's text passes. A caller who may not read the page SHALL get the answer for a path that does not exist. When the original's store cannot be reached, the owner SHALL be told that.
 
 #### Scenario: A page the caller may not read
 - **WHEN** a caller queries the data of a page that is closed to them
 - **THEN** the answer is the same as for a missing file
+
+#### Scenario: A store that is away
+- **WHEN** the owner queries a page whose HTML is stored away in a store that cannot be reached
+- **THEN** the answer says that the original cannot be read now, and not that it does not exist

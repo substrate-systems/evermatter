@@ -12,8 +12,9 @@ Two things go wrong:
 ## What Changes
 
 - The extractor runs in its own recall mode, which keeps the sections that it drops today.
-- `dataset.query` reads the JSON data blocks of a saved HTML page, as it reads a JSON file today. It also works for pages that were saved earlier.
-- The save reply and the Source say how much of the page's visible text was kept, and whether the page carries data that its text does not show, with the call that reads it.
+- `dataset.query` reads the JSON data blocks of a saved HTML page, also of pages that were saved earlier. A new `search` argument finds a figure by a word, in one call. It works for every JSON dataset.
+- A field on the Source says what data the page carries. The save reply, the page and its search hits say that figures in the text can be missing or read 0, and how to search the data.
+- A page that holds data and no text is kept, and no longer saved as a link only.
 
 ## What stays the same
 
@@ -23,7 +24,7 @@ Two things go wrong:
 
 ## Reuse
 
-trafilatura has the recall mode. `dataset.query` has the paths, filters, limits and access checks. The HTML Standard defines a data block, so no new format is invented. The custom part is the step from an HTML file to its data blocks, and one sentence in two places.
+trafilatura has the recall mode. `dataset.query` has the paths, filters, limits and access checks. The HTML Standard defines a data block, so no new format is invented. The custom part is the step from an HTML file to its data blocks, the search over one file's members, and the field.
 
 ## Capabilities
 
@@ -31,8 +32,12 @@ trafilatura has the recall mode. `dataset.query` has the paths, filters, limits 
 
 - `saved-page-content`: what a saved page's text holds, how its data is read, and what the reply says is missing.
 
+### Modified Capabilities
+
+- `link-acquisition`: a page without main text that holds data keeps its HTML, and the supplied text comes from recall mode.
+
 ## Impact
 
-- Code: `acquisition_policy.py`, `link_acquisition.py`, `query_data.py`, `source_inspection.py`, the shipped skill and its generated files.
+- Code: `acquisition_policy.py`, `link_acquisition.py`, `query_data.py`, `query_compat.py`, `source_inspection.py`, the Source fields, the search reply, the shipped skill and its generated files.
 - No stored-data migration and no new dependency.
-- Order: after `ingest-media-links`, which changes the same files.
+- Order: after `acquire-sources-from-links` is archived, whose requirements it modifies, and after `ingest-media-links`, which changes the same files.
